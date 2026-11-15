@@ -1,6 +1,6 @@
 //! Paper-specific research members, isolated from council calls.
 use super::{
-    member::{ask_agy, ask_agy_stdin, ask_fable_model, Answer, Ask, Meter},
+    member::{ask_agy, ask_agy_stdin, ask_fable_model, Answer, Ask, Meter, Tools},
     Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
 };
 use crate::{
@@ -80,10 +80,13 @@ fn prepare(call: &MemberCall) -> Result<PathBuf, String> {
     // The child runs in out_dir; relative schema paths must not be interpreted twice.
     path.canonicalize().map_err(|e| e.to_string())
 }
+/// Paper members keep tools off: the paper runner puts every evidence file and the schema in
+/// the prompt, so there is nothing for them to read.
 fn ask<'a>(call: &'a MemberCall, stop: &'a AtomicBool) -> Ask<'a> {
     Ask {
         prompt: call.prompt.clone(),
         cwd: &call.out_dir,
+        readable: &[],
         schema: &call.schema,
         timeout: Duration::from_secs(call.timeout_s),
         stop,
@@ -114,7 +117,13 @@ impl PaperMember for PaperFable {
             return reply(failed(e), "fable", model, None);
         }
         let before = meter.spent_usd();
-        let mut answer = ask_fable_model(&self.command, ask(call, stop), "", &mut meter, model);
+        let mut answer = ask_fable_model(
+            &self.command,
+            ask(call, stop),
+            Tools::None,
+            &mut meter,
+            model,
+        );
         if answer.status == Status::Ok && !meter.observed() {
             answer.status = Status::BudgetCut;
             answer.output = None;

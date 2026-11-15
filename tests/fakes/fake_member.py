@@ -3,7 +3,9 @@
 --fake-log=<path> appends one JSON line per call. --fake-script=<path> selects answers by prompt substring.
 --fake-scenario=<a,b,...> scripts the call:
 quota, crash, garbage, wrong-shape, no-usage, unpriced, r1-near-cap, r1-over-cap, r2-over-cap,
-r2-garbage, r2-quota, result-only, disagree, disagree-bare, hang, shape-top, shape-object, huge, argon-tokens.
+r2-garbage, r2-quota, result-only, disagree, disagree-bare, hang, shape-top, shape-object, huge, argon-tokens,
+empty-response (agy: success with an empty response), prose (Fable: a reply with no JSON).
+A prompt line `READ-EVIDENCE <path>` reads that file under the CLI's own confinement (see may_read).
 """
 import json
 import os
@@ -106,6 +108,38 @@ if script_path:
     script_entry = next((entry for entry in script if entry['match'] in prompt), None)
     if script_entry is not None:
         answer = script_entry['reply']
+
+
+def flag(name):
+    return next((argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == name), None)
+
+
+def may_read(path):
+    """The real CLIs' confinement: agy reads its workspace (cwd and each --add-dir); claude reads
+    only with the Read tool, anywhere under a bare allow, or cwd and --add-dir under --restricted."""
+    if is_fable:
+        if 'Read' not in (flag('--tools') or '').split(','):
+            return False
+        if '--restricted' not in argv:
+            return 'Read' in (flag('--allowedTools') or '').split(',')
+    target = os.path.normcase(os.path.realpath(path))
+    roots = [os.getcwd()] + [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == '--add-dir']
+    for root in roots:
+        root = os.path.normcase(os.path.realpath(root)).rstrip(os.sep)
+        if target == root or target.startswith(root + os.sep):
+            return True
+    return False
+
+
+# A prompt line `READ-EVIDENCE <path>` makes the member read that file and answer with it.
+refused = []
+evidence = re.search(r'^READ-EVIDENCE (.+?)\s*$', prompt, flags=re.M)
+if evidence:
+    if may_read(evidence[1]):
+        with open(evidence[1], encoding='utf-8') as evidence_file:
+            answer = {'answer': evidence_file.read().strip()}
+    else:
+        refused = [evidence[1]]
 garbage = ('fail-third' in scenario and round_n == 3) or 'garbage' in scenario or (round2 and 'r2-garbage' in scenario)
 out_of_quota = 'quota' in scenario or (round2 and 'r2-quota' in scenario)
 
@@ -137,6 +171,13 @@ if not is_fable:
         sys.exit(1)
     if garbage:
         print('this is not json')
+        sys.exit(0)
+    if refused or 'empty-response' in scenario:
+        # What agy printed in the 3.0.0 wish: success, an empty response, the refused read.
+        denied = [{'action': 'read_file', 'display_name': 'ReadFile'}] if refused else []
+        print(json.dumps({'conversation_id': 'fake', 'status': 'SUCCESS', 'response': '', 'num_turns': 1,
+                          'usage': {'input_tokens': 16250, 'output_tokens': 1110, 'total_tokens': 17360},
+                          'denied_actions': denied}))
         sys.exit(0)
     tokens = 900_000 if 'argon-tokens' in scenario else 1234
     if 'shape-top' in scenario:
@@ -178,6 +219,11 @@ if garbage:
     emit({'type': 'result', 'is_error': False, 'result': 'no json here', 'total_cost_usd': 99.0})
     sys.exit(0)
 closing = {'type': 'result', 'is_error': False, 'result': json.dumps(answer, ensure_ascii=False), 'total_cost_usd': 99.0}
+if refused:
+    closing['result'] = f'I could not read {refused[0]}: the read was refused.'
+    closing['permission_denials'] = [{'tool_name': 'Read', 'tool_use_id': 'toolu_fake', 'tool_input': {'file_path': refused[0]}}]
+if 'prose' in scenario:
+    closing['result'] = 'I cannot produce that JSON: I have no findings to report.'
 if 'r1-near-cap' in scenario and not round2:
     # The true total arrives only here, as it does from stream-json.
     closing['usage'] = {'input_tokens': 1000, 'output_tokens': 115_000}

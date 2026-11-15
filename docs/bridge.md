@@ -66,6 +66,7 @@ Every result carries `status`; anything other than `completed` carries `error.ki
 - A session that reaches its turn limit stops with exit code 3 and a `chronos` `max_turns` event; the goal is `blocked` with reason `max_turns`, and `axiom wish --resume <session>` continues it.
 - `"needs": null` in a verdict reads as omitted, and a brief's SCOPE may span lines or bullets; a repeated SCOPE or a note inside it is rejected at registration.
 - The council keeps each member's raw reply, repairs a malformed Argon review once, changes only attribution when anonymising, and records `degraded_members` and `member_degraded` events (progress notifications and `council-events.jsonl`).
+- Council and research-program members read evidence in place, read-only, from the project, the data home, the wish's store and any directory under the data home that the brief names (`council::evidence_dirs`). Fable gets Read, Glob and Grep with `--restricted` and one `--add-dir` per directory; Argon keeps `--sandbox --mode plan` and gets the same `--add-dir` list. An empty agy reply is reported as `argon: empty response` with the actions agy refused, and a Fable reply without the asked-for JSON is reported with what it said and any refused reads. Paper members keep tools off, since the paper runner puts the evidence in the prompt.
 
 
 ### Routing and test-first units

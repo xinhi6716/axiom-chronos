@@ -19,6 +19,8 @@ use std::{
 
 const STDERR_KEEP: usize = 64 * 1024;
 pub(super) const ARGV_LIMIT_UTF16: usize = 30_000;
+/// Windows' CreateProcess limit, less a margin for the executable path and quoting.
+const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
 /// Parent settings that would change a nested claude: the one-hour cache TTL bills cache
 /// writes at a higher rate, and the rest mark it as a child of the wish.
 const FABLE_ENV_CLEARED: [&str; 8] = [
@@ -394,24 +396,69 @@ fn spawn_failure(error: std::io::Error) -> Answer {
 pub(super) struct Ask<'a> {
     pub prompt: String,
     pub cwd: &'a Path,
+    /// Directories the member may read besides `cwd`; each becomes an `--add-dir`.
+    pub readable: &'a [PathBuf],
     pub schema: &'a Value,
     pub timeout: Duration,
     pub stop: &'a AtomicBool,
     pub raw_path: Option<&'a Path>,
 }
 
-/// `tools` empty means the round that may use none; the prompt goes on stdin.
+/// What a Claude member may use. There is no variant that writes or runs commands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Tools {
+    None,
+    /// Read, Glob and Grep, confined by `--restricted` to `cwd` and the `--add-dir` list.
+    ReadOnly,
+}
+pub(super) const READ_ONLY_TOOLS: &str = "Read,Glob,Grep";
+
+fn add_dirs(argv: &mut Vec<String>, readable: &[PathBuf]) {
+    for dir in readable {
+        argv.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+    }
+}
+
+/// The prompt goes on stdin.
 pub(super) fn ask_fable(
     command: &Res<Vec<String>>,
     ask: Ask,
-    tools: &str,
+    tools: Tools,
     meter: &mut Meter,
 ) -> Answer {
     ask_fable_model(command, ask, tools, meter, FABLE_MODEL)
 }
 
-pub(super) fn ask_fable_model(command: &Res<Vec<String>>, ask: Ask, tools: &str, meter: &mut Meter, model: &str) -> Answer {
+pub(super) fn ask_fable_model(command: &Res<Vec<String>>, ask: Ask, tools: Tools, meter: &mut Meter, model: &str) -> Answer {
     ask_claude(command, ask, tools, meter, model)
+}
+
+/// The start of a reply, on one line, so a failure says what the member answered instead.
+fn excerpt(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cut: String = flat.chars().take(240).collect();
+    if cut.len() < flat.len() {
+        cut.push('…');
+    }
+    cut
+}
+
+/// The reads Claude refused, from the result's `permission_denials`.
+fn claude_denials(result: &Value) -> Vec<String> {
+    result["permission_denials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let tool = d["tool_name"].as_str().unwrap_or("tool");
+            let input = &d["tool_input"];
+            let target = ["file_path", "path", "pattern"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .unwrap_or("");
+            format!("{tool} {target}").trim().to_owned()
+        })
+        .collect()
 }
 
 /// Usage observed for a single Claude invocation. Input includes cache reads and writes.
@@ -450,12 +497,13 @@ pub fn claude_call(
         Ask {
             prompt,
             cwd,
+            readable: &[],
             schema,
             timeout,
             stop: &stop,
             raw_path: None,
         },
-        "",
+        Tools::None,
         &mut meter,
         model,
     );
@@ -481,7 +529,7 @@ pub fn claude_call(
 fn ask_claude(
     command: &Res<Vec<String>>,
     ask: Ask,
-    tools: &str,
+    tools: Tools,
     meter: &mut Meter,
     model: &str,
 ) -> Answer {
@@ -513,13 +561,26 @@ fn ask_claude(
             "--strict-mcp-config",
             "--setting-sources",
             "local",
-            "--tools",
-            tools,
         ]
         .map(String::from),
     );
-    if !tools.is_empty() {
-        argv.extend(["--allowedTools".to_string(), tools.to_string()]);
+    match tools {
+        Tools::None => argv.extend(["--tools".to_owned(), String::new()]),
+        Tools::ReadOnly => {
+            // Allowing the tools by bare name would let them read any path; --restricted
+            // confines the file tools to cwd and the --add-dir list instead.
+            argv.extend(
+                [
+                    "--tools",
+                    READ_ONLY_TOOLS,
+                    "--allowedTools",
+                    READ_ONLY_TOOLS,
+                    "--restricted",
+                ]
+                .map(String::from),
+            );
+            add_dirs(&mut argv, ask.readable);
+        }
     }
     let mut child = proc::command(&argv);
     child.current_dir(ask.cwd);
@@ -589,6 +650,27 @@ fn ask_claude(
             if let Some(reply) = reply {
                 let text = reply["result"].as_str().unwrap_or("");
                 let mut answer = checked(json_in(text), ask.schema, tokens, "fable");
+                let denied = claude_denials(reply);
+                let denied =
+                    (!denied.is_empty()).then(|| format!("refused: {}", denied.join("; ")));
+                answer.detail = match (answer.status, answer.detail.take()) {
+                    // A usable answer keeps its status; the refused reads stay on record.
+                    (Status::Ok, _) => denied,
+                    (_, detail) => {
+                        let replied = if text.trim().is_empty() {
+                            "it returned an empty reply".to_owned()
+                        } else {
+                            format!("it replied: {}", excerpt(text))
+                        };
+                        Some(
+                            [detail, denied, Some(replied)]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                        )
+                    }
+                };
                 answer.raw = raw;
                 return answer;
             }
@@ -655,10 +737,98 @@ fn envelope_candidates(value: &Value) -> Vec<Value> {
     found
 }
 
+/// What agy says it refused, from the envelope's `denied_actions`.
+fn agy_denials(envelope: &Value) -> Vec<String> {
+    envelope["denied_actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(
+            |d| match (d["action"].as_str(), d["display_name"].as_str()) {
+                (Some(action), Some(name)) => format!("{action} ({name})"),
+                (Some(action), None) => action.to_owned(),
+                _ => d.to_string(),
+            },
+        )
+        .collect()
+}
+
+/// True when the envelope has answer fields and none of them holds anything: agy finished but
+/// said nothing. An object without those fields may be the answer itself, so it is not empty.
+fn agy_said_nothing(envelope: &Value) -> bool {
+    let fields: Vec<&Value> = [
+        "structured_output",
+        "structuredOutput",
+        "result",
+        "response",
+        "output",
+        "text",
+    ]
+    .iter()
+    .filter_map(|key| envelope.get(*key))
+    .collect();
+    !fields.is_empty()
+        && fields.iter().all(|field| match field {
+            Value::Null => true,
+            Value::String(text) => text.trim().is_empty(),
+            Value::Object(map) => map.is_empty(),
+            _ => false,
+        })
+}
+
+/// Turns a parsed agy envelope into an answer. An empty reply is reported as empty, with the
+/// actions agy refused, rather than as the schema error the empty envelope would produce.
+fn agy_answer(envelope: &Value, shape: &Value) -> Answer {
+    let tokens = token_count(envelope).unwrap_or(0);
+    let denied = agy_denials(envelope);
+    let refused = (!denied.is_empty()).then(|| format!("agy refused {}", denied.join(", ")));
+    let candidates = envelope_candidates(envelope);
+    let valid = candidates
+        .iter()
+        .find(|c| schema::validate(shape, c).is_ok())
+        .cloned();
+    let with_refused = |reason: String| match &refused {
+        Some(refused) => format!("{reason}; {refused}"),
+        None => reason,
+    };
+    if valid.is_none() && agy_said_nothing(envelope) {
+        return Answer::bad(
+            Status::Malformed,
+            tokens,
+            with_refused("argon: empty response".into()),
+        );
+    }
+    // Prose where the answer should be: say what agy answered, not that the envelope lacks fields.
+    let prose = ["result", "response", "output", "text"]
+        .iter()
+        .find_map(|key| envelope.get(*key).and_then(Value::as_str))
+        .filter(|text| !text.trim().is_empty() && json_in(text).is_none());
+    if let (None, Some(text)) = (&valid, prose) {
+        let reason = with_refused("argon: no JSON object".into());
+        return Answer::bad(
+            Status::Malformed,
+            tokens,
+            format!("{reason}; it replied: {}", excerpt(text)),
+        );
+    }
+    let mut answer = checked(
+        valid.or_else(|| candidates.into_iter().last()),
+        shape,
+        tokens,
+        "argon",
+    );
+    answer.detail = match (answer.detail.take(), refused) {
+        (Some(detail), Some(refused)) => Some(format!("{detail}; {refused}")),
+        (detail, refused) => detail.or(refused),
+    };
+    answer
+}
+
 /// The prompt goes last, after `--print`, so it reads correctly whether `--print` takes the
 /// prompt as its value or is a switch followed by the prompt.
 pub(super) fn ask_argon(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path) -> Answer { ask_agy(command, ask, schema_path, ARGON_MODEL) }
 
+/// `--sandbox --mode plan` keeps agy read-only; `--add-dir` widens only what it may read.
 pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
@@ -679,9 +849,22 @@ pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, 
         "--sandbox".to_string(),
         "--mode".to_string(),
         "plan".to_string(),
-        "--print".to_string(),
-        ask.prompt.clone(),
     ]);
+    add_dirs(&mut argv, ask.readable);
+    if argv
+        .iter()
+        .map(|a| a.encode_utf16().count() + 3)
+        .sum::<usize>()
+        + ask.prompt.encode_utf16().count()
+        > COMMAND_LINE_LIMIT_UTF16
+    {
+        return Answer::bad(
+            Status::Failed,
+            0,
+            "prompt and readable directories are too long for a command line",
+        );
+    }
+    argv.extend(["--print".to_string(), ask.prompt.clone()]);
     let mut child = proc::command(&argv);
     child.current_dir(ask.cwd);
     child.env_remove(super::ENV);
@@ -706,22 +889,16 @@ pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, 
         End::Stopped | End::Capped => Answer::bad(Status::Failed, 0, "stopped"),
         End::Exited(Some(0)) => {
             let Ok(parsed) = serde_json::from_str::<Value>(stdout.trim()) else {
-                let mut answer = Answer::bad(Status::Malformed, 0, "argon: stdout is not JSON");
+                let detail = if stdout.trim().is_empty() {
+                    "argon: empty response (no stdout)"
+                } else {
+                    "argon: stdout is not JSON"
+                };
+                let mut answer = Answer::bad(Status::Malformed, 0, detail);
                 answer.raw = raw;
                 return answer;
             };
-            let tokens = token_count(&parsed).unwrap_or(0);
-            let candidates = envelope_candidates(&parsed);
-            let valid = candidates
-                .iter()
-                .find(|c| schema::validate(ask.schema, c).is_ok())
-                .cloned();
-            checked(
-                valid.or_else(|| candidates.into_iter().last()),
-                ask.schema,
-                tokens,
-                "argon",
-            )
+            agy_answer(&parsed, ask.schema)
         }
         End::Exited(code) => {
             let text = format!("{}\n{stdout}", finished.stderr);
@@ -741,7 +918,7 @@ pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, 
 mod claude_call_tests {
     use super::*;
 
-    fn fake(extra: &[String]) -> Res<Vec<String>> {
+    pub(super) fn fake(extra: &[String]) -> Res<Vec<String>> {
         let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
             let names = if cfg!(windows) {
                 ["python", "python3"]
@@ -868,6 +1045,262 @@ mod claude_call_tests {
     }
 }
 
+/// Members read evidence outside their cwd only through the CLIs' own confinement, and a
+/// member that could not read says so instead of answering with nothing.
+#[cfg(test)]
+mod reading_tests {
+    use super::claude_call_tests::fake;
+    use super::*;
+
+    const EVIDENCE: &str = "P1 is confirmed by units.tsv line 12";
+
+    struct Dirs {
+        _root: tempfile::TempDir,
+        cwd: PathBuf,
+        refs: PathBuf,
+        store: PathBuf,
+        file: PathBuf,
+        log: PathBuf,
+        schema_path: PathBuf,
+        shape: Value,
+    }
+    fn dirs() -> Dirs {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let refs = root.path().join("home").join("refs");
+        let store = root.path().join("home").join("orchestrate").join("proj");
+        for dir in [&cwd, &refs, &store] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = refs.join("brief.md");
+        std::fs::write(&file, EVIDENCE).unwrap();
+        assert!(!file.starts_with(&cwd), "the evidence must lie outside cwd");
+        let shape = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+        let schema_path = root.path().join("schema.json");
+        std::fs::write(&schema_path, shape.to_string()).unwrap();
+        Dirs {
+            log: root.path().join("log.jsonl"),
+            _root: root,
+            cwd,
+            refs,
+            store,
+            file,
+            schema_path,
+            shape,
+        }
+    }
+    impl Dirs {
+        fn command(&self, scenario: &str) -> Res<Vec<String>> {
+            fake(&[
+                format!("--fake-log={}", self.log.display()),
+                format!("--fake-scenario={scenario}"),
+            ])
+        }
+        fn ask<'a>(&'a self, readable: &'a [PathBuf], stop: &'a AtomicBool) -> Ask<'a> {
+            Ask {
+                prompt: format!(
+                    "Confirm P1 from the brief.\nREAD-EVIDENCE {}\n",
+                    self.file.display()
+                ),
+                cwd: &self.cwd,
+                readable,
+                schema: &self.shape,
+                timeout: Duration::from_secs(30),
+                stop,
+                raw_path: None,
+            }
+        }
+        fn argv(&self) -> Vec<String> {
+            let text = std::fs::read_to_string(&self.log).unwrap();
+            let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            serde_json::from_value(last["argv"].clone()).unwrap()
+        }
+    }
+    fn added(argv: &[String]) -> Vec<PathBuf> {
+        argv.windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| PathBuf::from(&w[1]))
+            .collect()
+    }
+    fn value_of<'a>(argv: &'a [String], flag: &str) -> &'a str {
+        let at = argv
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("{flag} in {argv:?}"));
+        &argv[at + 1]
+    }
+
+    #[test]
+    fn agy_adds_each_readable_dir_stays_in_plan_mode_and_reads_outside_cwd() {
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+        let answer = ask_agy(
+            &d.command(""),
+            d.ask(&readable, &stop),
+            &d.schema_path,
+            ARGON_MODEL,
+        );
+        assert_eq!(answer.status, Status::Ok, "{:?}", answer.detail);
+        assert_eq!(answer.output, Some(json!({"answer": EVIDENCE})));
+        assert_eq!(answer.detail, None);
+        let argv = d.argv();
+        assert_eq!(added(&argv), readable);
+        assert!(argv.iter().any(|a| a == "--sandbox"));
+        assert_eq!(value_of(&argv, "--mode"), "plan");
+        assert_eq!(argv[argv.len() - 2], "--print");
+        assert!(argv[argv.len() - 1].contains("READ-EVIDENCE"));
+    }
+
+    #[test]
+    fn agy_empty_response_reports_why() {
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let cwd_only = vec![d.cwd.clone()];
+        let refused = ask_agy(
+            &d.command(""),
+            d.ask(&cwd_only, &stop),
+            &d.schema_path,
+            ARGON_MODEL,
+        );
+        assert_eq!(refused.status, Status::Malformed);
+        assert_eq!(
+            refused.detail.as_deref(),
+            Some("argon: empty response; agy refused read_file (ReadFile)")
+        );
+        assert_eq!(refused.tokens, 17360);
+        assert!(refused.raw.unwrap().contains("denied_actions"));
+        let mut ask = d.ask(&cwd_only, &stop);
+        ask.prompt = "Say something.".into();
+        let empty = ask_agy(
+            &d.command("empty-response"),
+            ask,
+            &d.schema_path,
+            ARGON_MODEL,
+        );
+        assert_eq!(empty.status, Status::Malformed);
+        assert_eq!(empty.detail.as_deref(), Some("argon: empty response"));
+    }
+
+    #[test]
+    fn the_observed_argon_envelope_is_an_empty_response_not_a_schema_error() {
+        // The 3.0.0 wish's 01-investigation/argon/raw.txt, trimmed to the fields that matter.
+        let envelope = json!({"conversation_id":"cc32a6cd","status":"SUCCESS","response":"","duration_seconds":18.97,"num_turns":1,
+            "usage":{"input_tokens":16250,"output_tokens":1110,"thinking_tokens":1003,"cache_read_tokens":0,"total_tokens":17360},
+            "denied_actions":[{"action":"read_file","display_name":"ReadFile"}]});
+        let shape =
+            json!({"type":"object","required":["items"],"properties":{"items":{"type":"array"}}});
+        let answer = agy_answer(&envelope, &shape);
+        assert_eq!(answer.status, Status::Malformed);
+        assert_eq!(
+            answer.detail.as_deref(),
+            Some("argon: empty response; agy refused read_file (ReadFile)")
+        );
+        assert_eq!(answer.tokens, 17360);
+        let mut usable = envelope.clone();
+        usable["response"] = json!("{\"items\":[]}");
+        let answer = agy_answer(&usable, &shape);
+        assert_eq!(answer.status, Status::Ok);
+        assert_eq!(
+            answer.detail.as_deref(),
+            Some("agy refused read_file (ReadFile)")
+        );
+        // An object without envelope fields is a (wrong) answer, not an empty one.
+        let answer = agy_answer(&json!({"wrong": true}), &shape);
+        assert_eq!(answer.status, Status::Malformed);
+        assert_eq!(answer.detail.as_deref(), Some("argon: $.items: required"));
+        // Prose instead of JSON is reported as what agy said.
+        let mut prose = envelope.clone();
+        prose["response"] = json!("I could not open the brief, so I have no findings.");
+        let answer = agy_answer(&prose, &shape);
+        assert_eq!(answer.status, Status::Malformed);
+        assert_eq!(
+            answer.detail.as_deref(),
+            Some("argon: no JSON object; agy refused read_file (ReadFile); it replied: I could not open the brief, so I have no findings.")
+        );
+    }
+
+    #[test]
+    fn fable_reads_outside_cwd_with_read_only_tools_confined_to_the_readable_dirs() {
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+        let mut meter = Meter::single_call();
+        let answer = ask_fable(
+            &d.command(""),
+            d.ask(&readable, &stop),
+            Tools::ReadOnly,
+            &mut meter,
+        );
+        assert_eq!(answer.status, Status::Ok, "{:?}", answer.detail);
+        assert_eq!(answer.output, Some(json!({"answer": EVIDENCE})));
+        let argv = d.argv();
+        assert_eq!(value_of(&argv, "--tools"), READ_ONLY_TOOLS);
+        assert_eq!(value_of(&argv, "--allowedTools"), READ_ONLY_TOOLS);
+        assert!(argv.iter().any(|a| a == "--restricted"));
+        assert_eq!(added(&argv), readable);
+        for tool in ["Write", "Edit", "Bash", "PowerShell", "WebFetch"] {
+            assert!(!argv.iter().any(|a| a.contains(tool)), "{tool} in {argv:?}");
+        }
+        // Everything else in the invocation is unchanged.
+        assert_eq!(value_of(&argv, "--model"), FABLE_MODEL);
+        assert_eq!(value_of(&argv, "--setting-sources"), "local");
+        assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    #[test]
+    fn fable_refused_read_and_tools_off_are_reported_with_the_reason() {
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let cwd_only = vec![d.cwd.clone()];
+        let mut meter = Meter::single_call();
+        let refused = ask_fable(
+            &d.command(""),
+            d.ask(&cwd_only, &stop),
+            Tools::ReadOnly,
+            &mut meter,
+        );
+        assert_eq!(refused.status, Status::Malformed);
+        let detail = refused.detail.unwrap();
+        assert!(
+            detail.starts_with("fable: no JSON object; refused: Read "),
+            "{detail}"
+        );
+        assert!(detail.contains(&d.file.display().to_string()), "{detail}");
+        assert!(detail.contains("it replied: I could not read"), "{detail}");
+        let off = ask_fable(
+            &d.command(""),
+            d.ask(&cwd_only, &stop),
+            Tools::None,
+            &mut meter,
+        );
+        assert_eq!(off.status, Status::Malformed);
+        let argv = d.argv();
+        assert_eq!(value_of(&argv, "--tools"), "");
+        assert!(added(&argv).is_empty() && !argv.iter().any(|a| a == "--restricted"));
+        assert!(off.detail.unwrap().contains("it replied: I could not read"));
+    }
+
+    #[test]
+    fn fable_that_cannot_comply_says_what_it_answered() {
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let mut ask = d.ask(&[], &stop);
+        ask.prompt = "Return the failures.".into();
+        let answer = ask_fable(
+            &d.command("prose"),
+            ask,
+            Tools::ReadOnly,
+            &mut Meter::single_call(),
+        );
+        assert_eq!(answer.status, Status::Malformed);
+        assert_eq!(
+            answer.detail.as_deref(),
+            Some("fable: no JSON object; it replied: I cannot produce that JSON: I have no findings to report.")
+        );
+    }
+}
+
 // p8: BEGIN paper-only Argon stream transport
 #[allow(dead_code)]
 pub(super) fn ask_argon_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path) -> Answer { ask_agy_stdin(command, ask, schema_path, ARGON_MODEL) }
@@ -899,6 +1332,7 @@ pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &
         End::Timeout => Answer::bad(Status::Timeout, 0, "timed out"),
         End::Stopped | End::Capped => Answer::bad(Status::Failed, 0, "stopped"),
         End::Exited(Some(0)) => {
+    add_dirs(&mut argv, ask.readable);
             let result = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|event| event["type"] == "result").last();
             if let Some(result) = result {

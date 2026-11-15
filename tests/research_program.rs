@@ -26,6 +26,7 @@ struct Fake {
     calls: AtomicUsize,
     mode: &'static str,
     paths: Mutex<Vec<Vec<std::path::PathBuf>>>,
+    prompts: Mutex<Vec<(String, Value)>>,
     cost: f64,
     stop_on_call: bool,
 }
@@ -36,6 +37,7 @@ impl Fake {
             calls: AtomicUsize::new(0),
             mode: "ok",
             paths: Mutex::new(vec![]),
+            prompts: Mutex::new(vec![]),
             cost: 0.01,
             stop_on_call: false,
         }
@@ -51,6 +53,10 @@ impl ResearchMember for Fake {
         }
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.paths.lock().unwrap().push(call.readable.clone());
+        self.prompts
+            .lock()
+            .unwrap()
+            .push((call.prompt.clone(), call.schema.clone()));
         let status = match self.mode {
             "missing" => Status::Missing,
             "malformed" => Status::Malformed,
@@ -267,11 +273,123 @@ fn degraded_members_are_recorded_and_two_valid_are_required() {
     c.run(10., &stop).unwrap();
     let s = state::load(&c.cfg(10.).store).unwrap().unwrap();
     assert_eq!(s.stages[0].members["c"], "Missing");
+    // The member that delivered nothing is on record with its reason, not only its status.
+    assert_eq!(s.stages[0].detail.as_deref(), Some("c: missing"));
     let mut c = Case::new();
     c.b.mode = "invalid";
     c.c.mode = "missing";
-    assert_eq!(c.run(10., &stop).unwrap_err().kind, "too_few_members");
+    let error = c.run(10., &stop).unwrap_err();
+    assert_eq!(error.kind, "too_few_members");
+    assert!(
+        error.message.contains("b: $.items: required") && error.message.contains("c: missing"),
+        "{}",
+        error.message
+    );
     assert!(!c.cfg(10.).store.join("astra/plan.json").exists());
+}
+#[test]
+fn stage_prompts_ask_for_exactly_the_json_their_schema_checks() {
+    let c = Case::new();
+    c.run(10., &AtomicBool::new(false)).unwrap();
+    for fake in [&c.red, &c.pre, &c.synth] {
+        let seen = fake.prompts.lock().unwrap();
+        let (prompt, schema) = &seen[0];
+        assert!(
+            prompt.contains(&format!("matching this schema exactly:\n{schema}")),
+            "{prompt}"
+        );
+    }
+    let (prompt, schema) = c.pre.prompts.lock().unwrap()[0].clone();
+    assert_eq!(schema["required"], json!(["failures"]));
+    let keys = ["scenario", "item", "likelihood", "mitigation"];
+    assert_eq!(
+        schema["properties"]["failures"]["items"]["required"],
+        json!(keys)
+    );
+    let shown = r#"{"failures":[{"scenario":"...","item":"...","likelihood":"low|medium|high","mitigation":"..."}]}"#;
+    assert!(prompt.contains(shown), "{prompt}");
+    let shown: Value = serde_json::from_str(shown).unwrap();
+    let mut named: Vec<&str> = shown["failures"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut required = keys.to_vec();
+    named.sort();
+    required.sort();
+    assert_eq!(
+        named, required,
+        "the prompt names exactly the required fields"
+    );
+    assert!(
+        !prompt.contains("Pre-mortem: null") && !prompt.contains("Red team: null"),
+        "{prompt}"
+    );
+    let synth = &c.synth.prompts.lock().unwrap()[0].0;
+    assert!(
+        synth.contains("Red team: {") && synth.contains("Pre-mortem: {"),
+        "{synth}"
+    );
+}
+#[test]
+fn program_members_read_evidence_outside_cwd_and_say_when_they_could_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
+    let refs = home.join("refs");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&refs).unwrap();
+    let file = refs.join("brief.md");
+    fs::write(&file, "P1 is confirmed by units.tsv").unwrap();
+    let readable = axiom::council::evidence_dirs(
+        &cwd,
+        &home,
+        None,
+        &format!("the binding brief is {}", file.display()),
+    );
+    assert_eq!(readable, vec![cwd.clone(), home.clone(), refs.clone()]);
+    let member = Ok(common::fake("fake_member"));
+    let setup = axiom::council::Setup::new(member.clone(), member.clone());
+    let shape =
+        json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    let schema_path = temp.path().join("schema.json");
+    fs::write(&schema_path, shape.to_string()).unwrap();
+    let prompt = format!("Confirm P1.\nREAD-EVIDENCE {}\n", file.display());
+    let stop = AtomicBool::new(false);
+    let timeout = std::time::Duration::from_secs(30);
+    let fable = |dirs: &[std::path::PathBuf]| {
+        axiom::council::ask_fable_once(&setup, &prompt, &cwd, dirs, &shape, timeout, &stop)
+    };
+    let argon = |dirs: &[std::path::PathBuf]| {
+        axiom::council::ask_agy_reading(
+            &member,
+            &prompt,
+            &cwd,
+            dirs,
+            &shape,
+            &schema_path,
+            timeout,
+            &stop,
+        )
+    };
+    for reply in [fable(&readable), argon(&readable)] {
+        assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+        assert_eq!(
+            reply.output,
+            Some(json!({"answer": "P1 is confirmed by units.tsv"}))
+        );
+    }
+    let refused = fable(&[]);
+    assert_eq!(refused.status, Status::Malformed);
+    let detail = refused.detail.unwrap();
+    assert!(detail.contains("refused: Read "), "{detail}");
+    assert!(detail.contains("it replied: I could not read"), "{detail}");
+    let refused = argon(&[]);
+    assert_eq!(refused.status, Status::Malformed);
+    assert_eq!(
+        refused.detail.as_deref(),
+        Some("argon: empty response; agy refused read_file (ReadFile)")
+    );
 }
 #[test]
 fn budget_cut_and_missing_ruling() {
@@ -313,8 +431,8 @@ fn fable_once_reports_missing_command() {
         &setup,
         "prompt",
         temp.path(),
+        &[],
         &shape,
-        &temp.path().join("schema.json"),
         std::time::Duration::from_secs(1),
         &AtomicBool::new(false),
     );
@@ -391,7 +509,7 @@ mod council_stage_integration {
         }
         fn run(&self, setup: &Setup, astra: &Astra) -> axiom::base::Res<Value> {
             let cross = |r: &CrossRequest| astra.answer(r);
-            axiom::research_program::runner::CouncilRunner { setup, astra: &cross }.debate(&self.plan, &self.schema, BRIEF, setup.fable_cap_usd, &AtomicBool::new(false))
+            axiom::research_program::runner::CouncilRunner { setup, astra: &cross, cwd: self.plan.parent().unwrap() }.debate(&self.plan, &self.schema, BRIEF, setup.fable_cap_usd, &AtomicBool::new(false))
         }
     }
 

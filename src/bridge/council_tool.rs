@@ -118,6 +118,20 @@ struct ProgramMember<'a> {
     setup: &'a council::Setup,
     cwd: &'a std::path::Path,
     store: &'a std::path::Path,
+    /// `council::evidence_dirs` for this program; Fable and Argon may read these, read-only.
+    evidence: &'a [PathBuf],
+}
+impl ProgramMember<'_> {
+    /// The call's own directories, then the program's evidence, each once.
+    fn readable(&self, call: &crate::research_program::investigation::MemberCall) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in call.readable.iter().chain(self.evidence) {
+            if dir.is_dir() && !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        dirs
+    }
 }
 
 impl crate::research_program::investigation::ResearchMember for ProgramMember<'_> {
@@ -172,15 +186,16 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
                     self.setup,
                     &call.prompt,
                     self.cwd,
+                    &self.readable(call),
                     &call.schema,
-                    &schema_path,
                     std::time::Duration::from_secs(call.timeout_s),
                     stop,
                 ),
-                _ => council::ask_agy(
+                _ => council::ask_agy_reading(
                     &self.setup.argon,
                     &call.prompt,
                     self.cwd,
+                    &self.readable(call),
                     &call.schema,
                     &schema_path,
                     std::time::Duration::from_secs(call.timeout_s),
@@ -258,27 +273,16 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         home: b.home()?.into(),
         initial_cap_usd: setup.fable_cap_usd,
     };
-    let astra = ProgramMember {
-        name: "astra",
+    let evidence = council::evidence_dirs(&cfg.cwd, &cfg.home, Some(&cfg.store), &cfg.question);
+    let member = |name: &'static str| ProgramMember {
+        name,
         bridge: b,
         setup,
         cwd: &cfg.cwd,
         store: &cfg.store,
+        evidence: &evidence,
     };
-    let fable = ProgramMember {
-        name: "fable",
-        bridge: b,
-        setup,
-        cwd: &cfg.cwd,
-        store: &cfg.store,
-    };
-    let argon = ProgramMember {
-        name: "argon",
-        bridge: b,
-        setup,
-        cwd: &cfg.cwd,
-        store: &cfg.store,
-    };
+    let (astra, fable, argon) = (member("astra"), member("fable"), member("argon"));
     let members = Members {
         investigators: vec![&astra, &fable, &argon],
         red_team: &argon,
@@ -289,6 +293,7 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
     let council = CouncilRunner {
         setup,
         astra: &astra_cross,
+        cwd: &cfg.cwd,
     };
     let adjudicator = MemberAdjudicator(&astra);
     let (running, stop) = b.council_flags();

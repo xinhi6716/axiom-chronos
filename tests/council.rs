@@ -503,14 +503,19 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             }
         );
         if role == "fable" {
-            assert_eq!(
-                flag_value(argv, "--tools"),
-                if round == 1 { "Read,Glob,Grep" } else { "" }
-            );
+            // Every turn may check evidence: read-only tools, confined to the readable dirs.
+            assert_eq!(flag_value(argv, "--tools"), "Read,Glob,Grep");
+            assert_eq!(flag_value(argv, "--allowedTools"), "Read,Glob,Grep");
+            assert!(argv.iter().any(|a| a == "--restricted"));
         } else {
             assert!(argv.iter().any(|a| a == "--sandbox"));
             assert_eq!(flag_value(argv, "--mode"), "plan");
         }
+        // The project (the member's cwd) comes first among the readable dirs.
+        assert_eq!(
+            flag_value(argv, "--add-dir"),
+            case.temp.path().to_string_lossy()
+        );
         let prompt = call["prompt"].as_str().unwrap();
         assert!(prompt.contains("[Position"));
         assert!(!prompt.contains("astra evidence"), "{prompt}");
@@ -530,6 +535,138 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
     let usd = stored["cost"]["usd"].as_f64().unwrap();
     let expected = 2.0 * (1000.0 * 8.0 + 2000.0 * 0.20 + 4000.0 * 10.0 + 500.0 * 40.0) / 1e6;
     assert!((usd - expected).abs() < 1e-9, "{usd}");
+}
+
+/// A wish store under a temp data home, with evidence the brief names under that home.
+struct EvidenceCase {
+    case: Case,
+    project: PathBuf,
+    home: PathBuf,
+    store: PathBuf,
+    refs: PathBuf,
+    pstack: PathBuf,
+    brief: String,
+}
+impl EvidenceCase {
+    fn new() -> Self {
+        let case = Case::new();
+        let home = case.temp.path().join("data-home");
+        let store = home.join("orchestrate").join("proj");
+        let (refs, pstack) = (home.join("refs"), home.join("refs").join("pstack"));
+        let project = case.temp.path().join("project");
+        for dir in [
+            &store.join("astra"),
+            &store.join("reports"),
+            &pstack,
+            &project,
+            &home.join("storage"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(home.join("storage/policy.json"), r#"{"reserve_bytes":0}"#).unwrap();
+        fs::write(refs.join("brief.md"), "the binding brief").unwrap();
+        fs::copy(&case.plan, store.join("astra/plan.json")).unwrap();
+        let spell = |p: &Path| p.display().to_string().replace('\\', "/");
+        let brief = format!(
+            "GOAL confirm each problem; the brief is {}; the foundation is Pstack at {} (read it first).\nWISH make it faster",
+            spell(&refs.join("brief.md")),
+            spell(&pstack)
+        );
+        Self {
+            case,
+            project,
+            home,
+            store,
+            refs,
+            pstack,
+            brief,
+        }
+    }
+    fn run(&self, setup: &Setup) -> Value {
+        let astra = Astra::ok();
+        let cross = |r: &CrossRequest| astra.answer(r);
+        let request = council::Request {
+            brief: self.brief.clone(),
+            cwd: self.project.clone(),
+            plan_path: self.store.join("astra/plan.json"),
+            schema_path: self.case.schema.clone(),
+        };
+        council::run(setup, &request, &cross, &AtomicBool::new(false)).unwrap()
+    }
+}
+fn added_dirs(call: &Value) -> Vec<PathBuf> {
+    let argv: Vec<String> = serde_json::from_value(call["argv"].clone()).unwrap();
+    argv.windows(2)
+        .filter(|w| w[0] == "--add-dir")
+        .map(|w| PathBuf::from(&w[1]))
+        .collect()
+}
+
+#[test]
+fn members_may_read_the_project_home_store_and_the_dirs_the_brief_names() {
+    let e = EvidenceCase::new();
+    e.run(&e.case.setup("ok", "ok"));
+    let expected = vec![
+        e.project.clone(),
+        e.home.clone(),
+        e.store.clone(),
+        e.refs.clone(),
+        e.pstack.clone(),
+    ];
+    let calls = e.case.calls();
+    assert!(calls.iter().any(|c| c["role"] == "argon"));
+    assert!(calls.iter().filter(|c| c["role"] == "fable").count() >= 2);
+    for call in &calls {
+        assert_eq!(added_dirs(call), expected, "{}", call["role"]);
+        assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), e.project);
+        let argv = call["argv"].as_array().unwrap();
+        if call["role"] == "argon" {
+            assert!(argv.iter().any(|a| a == "--sandbox"));
+            assert_eq!(flag_value(argv, "--mode"), "plan");
+        } else {
+            assert_eq!(flag_value(argv, "--tools"), "Read,Glob,Grep");
+            assert!(argv.iter().any(|a| a == "--restricted"));
+        }
+    }
+}
+
+#[test]
+fn an_empty_argon_review_is_repaired_with_its_reason_and_recorded() {
+    let e = EvidenceCase::new();
+    let reply = e.run(&e.case.setup("ok", "empty-response"));
+    let argon: Vec<Value> = e
+        .case
+        .calls()
+        .into_iter()
+        .filter(|c| c["role"] == "argon")
+        .collect();
+    assert_eq!(argon.len(), 2, "one review and one repair");
+    let repair = argon[1]["prompt"].as_str().unwrap();
+    assert!(
+        repair.contains("REPAIR: The previous review failed validation: argon: empty response\n"),
+        "{repair}"
+    );
+    assert!(
+        repair.contains("Your previous reply was empty."),
+        "{repair}"
+    );
+    assert!(repair.contains(&e.refs.display().to_string()), "{repair}");
+    assert!(!repair.contains("same review reshaped"), "{repair}");
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(e.store.join("astra/council.json")).unwrap())
+            .unwrap();
+    let turn = &stored["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["phase"] == "B")
+        .unwrap()["turns"][0];
+    assert_eq!(turn["status"], "malformed");
+    assert_eq!(
+        turn["detail"],
+        "initial: argon: empty response; repair: argon: empty response"
+    );
+    assert_eq!(reply["degraded"], true);
 }
 #[test]
 fn streaming_and_unreported_usage_stop_later_turns_and_retries() {

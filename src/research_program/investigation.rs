@@ -181,9 +181,23 @@ pub fn investigate(
         });
     }
     if outcomes.iter().filter(|o| o.findings.is_some()).count() < 2 {
+        let reasons: Vec<String> = outcomes
+            .iter()
+            .filter(|o| o.findings.is_none())
+            .map(|o| {
+                format!(
+                    "{}: {}",
+                    o.member,
+                    o.detail.as_deref().unwrap_or(o.status.word())
+                )
+            })
+            .collect();
         return Err(Failure::new(
             "too_few_members",
-            "fewer than two members delivered valid findings",
+            format!(
+                "fewer than two members delivered valid findings ({})",
+                reasons.join("; ")
+            ),
         ));
     }
     Ok(outcomes)

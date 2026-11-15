@@ -38,6 +38,8 @@ pub trait CouncilStage: Sync {
 pub struct CouncilRunner<'a> {
     pub setup: &'a council::Setup,
     pub astra: &'a (dyn Fn(&council::CrossRequest) -> council::CrossReply + Sync),
+    /// The project directory: the members' cwd, and readable like the rest of the evidence.
+    pub cwd: &'a Path,
 }
 impl CouncilStage for CouncilRunner<'_> {
     fn debate(
@@ -63,7 +65,7 @@ impl CouncilStage for CouncilRunner<'_> {
             &setup,
             &council::Request {
                 brief: brief.into(),
-                cwd: plan_path.parent().unwrap_or(Path::new(".")).into(),
+                cwd: self.cwd.into(),
                 plan_path: plan_path.into(),
                 schema_path: schema_path.into(),
             },
@@ -216,6 +218,10 @@ fn call_member(
         statuses: None,
     }
     .call(&call, stop);
+    // Keep what the member said, so a failed stage can be diagnosed from its reply.
+    if let Some(raw) = &reply.raw {
+        base::atomic_write(&dir.join("raw.txt"), raw.as_bytes()).map_err(io)?;
+    }
     if let Some(e) = failure.lock().unwrap().take() {
         return Err(e);
     }
@@ -239,6 +245,32 @@ fn call_member(
         .ok_or_else(|| Failure::new("malformed", "missing member output"))?;
     schema::validate(&shape, &value).map_err(|e| Failure::new("malformed", e))?;
     Ok(value)
+}
+/// The prompt for a red-team, pre-mortem or synthesis turn. It names the stage's task and
+/// carries the stage's schema itself, so every member is asked for exactly the JSON that is
+/// checked, whether or not its transport also passes the schema.
+fn stage_prompt(stage: Stage, question: &str, dir: &Path, shape: &Value) -> Res<String> {
+    let task = match stage {
+        Stage::RedTeam => "Red team the council's result. Give a verdict (pass, revise or reject) and one finding per problem: its check (out_of_scope, overclaim, unfalsifiable or complexity), the item it concerns and the reason.",
+        Stage::PreMortem => "Pre-mortem: assume the plan was carried out and failed. Return {\"failures\":[{\"scenario\":\"...\",\"item\":\"...\",\"likelihood\":\"low|medium|high\",\"mitigation\":\"...\"}]} with one entry per likely failure: scenario is how it failed, item the claim or change it concerns, likelihood low, medium or high, and mitigation what would prevent it.",
+        _ => "Synthesize the dossier, council, red team and pre-mortem: a summary, conclusions (id, claim, confidence, evidence), open questions, priority checks and the final plan.",
+    };
+    let mut prompt = format!(
+        "Question: {question}\nDossier: {}\nCouncil: {}\n",
+        read_json(&dir.join(Stage::Dossier.artifact()))?,
+        read_json(&dir.join(Stage::Council.artifact()).join("digest.json"))?
+    );
+    if stage == Stage::Synthesis {
+        prompt.push_str(&format!(
+            "Red team: {}\nPre-mortem: {}\n",
+            read_json(&dir.join(Stage::RedTeam.artifact()))?,
+            read_json(&dir.join(Stage::PreMortem.artifact()))?
+        ));
+    }
+    prompt.push_str(&format!(
+        "{task}\nAnswer with one JSON object matching this schema exactly:\n{shape}\n"
+    ));
+    Ok(prompt)
 }
 fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -445,6 +477,7 @@ pub fn run(
         state.stages.retain(|e| e.stage != stage);
         state::save(&cfg.store, &state)?;
         let mut member_status = BTreeMap::new();
+        let mut stage_detail: Option<String> = None;
         let result: Res<()> = (|| {
             match stage {
                 Stage::Investigation => {
@@ -485,9 +518,19 @@ pub fn run(
                         }
                         other => other?,
                     };
+                    let mut reasons = Vec::new();
                     for o in outcomes {
+                        if o.status != Status::Ok {
+                            reasons.push(format!(
+                                "{}: {}",
+                                o.member,
+                                o.detail.as_deref().unwrap_or(o.status.word())
+                            ));
+                        }
                         member_status.insert(o.member, format!("{:?}", o.status));
                     }
+                    // A member that delivered nothing is on record with its reason.
+                    stage_detail = (!reasons.is_empty()).then(|| reasons.join("; "));
                 }
                 Stage::Dossier => {
                     let mut inputs = vec![];
@@ -552,7 +595,7 @@ pub fn run(
                             json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":serde_json::from_str::<Value>(include_str!("../../engine/research/audit.schema.json")).map_err(io)?}}),
                         ),
                     };
-                    let context = format!("Question: {}\nDossier: {}\nCouncil: {}\nRed team: {}\nPre-mortem: {}\nReturn JSON matching the provided schema.", cfg.question, read_json(&dir.join(Stage::Dossier.artifact()))?, read_json(&dir.join(Stage::Council.artifact()).join("digest.json"))?, if stage == Stage::Synthesis { read_json(&dir.join(Stage::RedTeam.artifact()))? } else { Value::Null }, if stage == Stage::Synthesis { read_json(&dir.join(Stage::PreMortem.artifact()))? } else { Value::Null });
+                    let context = stage_prompt(stage, &cfg.question, &dir, &shape)?;
                     let value = call_member(
                         member,
                         stage.as_str(),
@@ -591,7 +634,7 @@ pub fn run(
                     stage,
                     StageStatus::Done,
                     Some(artifact_hash(&path)?),
-                    None,
+                    stage_detail,
                     member_status,
                 );
                 state::save(&cfg.store, &state)?;
