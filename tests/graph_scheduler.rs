@@ -54,20 +54,18 @@ fn disjoint_run_together() {
     assert_eq!(scheduler::claim_ready(&store).unwrap(), vec!["a", "b"]);
 }
 #[test]
-fn references_block_and_removal_unblocks() {
+fn references_are_advice_and_do_not_serialize_the_schedule() {
+    // beta.1 held every module whose code referenced a running module's symbols, so a coupled
+    // crate ran one module at a time. Disjoint PATHS are the separation; references only advise.
     let t = common::temp();
     let (repo, store) = setup(t.path(), true);
     let a = module("a", "a/", None);
     let b = module("b", "b/", None);
-    assert_eq!(scheduler::claim_ready(&store).unwrap(), vec!["a"]);
+    assert_eq!(scheduler::claim_ready(&store).unwrap(), vec!["a", "b"]);
     let next = scheduler::next(&store, None, Duration::ZERO).unwrap();
-    let wait = next.waiting.iter().find(|w| w.module == "b").unwrap();
-    assert_eq!(wait.on, vec!["a"]);
-    assert!(wait.conflict.as_deref().unwrap().starts_with("symbol "));
-    let e = scheduler::claim(&store, "b").unwrap_err();
-    assert_eq!(e.kind, "conflict");
-    assert!(e.message.contains("a"));
+    assert!(next.waiting.iter().all(|w| w.module != "b"), "{:?}", next.waiting);
     let before = conflicts::conflict(t.path(), &repo, &a, &b).unwrap();
+    assert!(before.as_ref().unwrap().reason.starts_with("symbol "));
     let graph = GraphStore::open(t.path()).unwrap();
     let rev = graph.revision().unwrap();
     let computations = conflicts::surface_computations();
@@ -84,15 +82,14 @@ fn references_block_and_removal_unblocks() {
 }
 
 #[test]
-fn earlier_claim_blocks_until_released() {
+fn the_map_keeps_writers_apart_so_only_paths_could_ever_block() {
+    // Separation is structural: the map refuses overlapping PATHS, so two modules the schedule
+    // runs together never write the same files.
     let t = common::temp();
     let (_, store) = setup(t.path(), true);
-    assert_eq!(scheduler::claim_ready(&store).unwrap(), vec!["a"]);
-    assert!(scheduler::claim_ready(&store).unwrap().is_empty());
-    assert_eq!(scheduler::claimed_modules(&store).unwrap(), vec!["a"]);
-    scheduler::release(&store, "a", "finished").unwrap();
-    assert_eq!(scheduler::claim_ready(&store).unwrap(), vec!["b"]);
-    assert_eq!(scheduler::claimed_modules(&store).unwrap(), vec!["b"]);
+    fs::write(store.join("modules.md"),"## a\nPURPOSE x\nPATHS a/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## b\nPURPOSE x\nPATHS a/a.rs\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    let e = scheduler::claim_ready(&store).unwrap_err();
+    assert!(e.message.contains("PATHS overlap"), "{}", e.message);
 }
 
 #[test]

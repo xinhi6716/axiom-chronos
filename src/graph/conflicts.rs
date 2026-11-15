@@ -451,24 +451,25 @@ pub fn repo_for_store(store: &Path) -> Option<PathBuf> {
     }
     None
 }
+/// Only an overlap of owned PATHS blocks a module from running beside an active one.
+///
+/// Owner rule (2026-11-16) and Pstack's separate-before-serializing-shared-state: disjoint
+/// ownership is the separation, so parallel writers never share files. A code reference from
+/// one module to another's symbols, a hotspot directory, or a stale code index is a read
+/// relation, not a shared write target; `conflict` still reports those as advice, but they no
+/// longer serialize the schedule (in beta.1 they held nearly every module of a coupled crate
+/// behind the one running module).
 pub fn blocking(
     store: &Path,
     candidate: &orch::Module,
     active: &[orch::Module],
 ) -> Res<Option<Conflict>> {
-    let repo = repo_for_store(store);
+    let _ = store;
     for other in active {
         if candidate.id == other.id {
             continue;
         }
-        if let Some(repo) = &repo {
-            let Some(home) = store.parent().and_then(Path::parent).and_then(Path::parent) else {
-                continue;
-            };
-            if let Some(c) = conflict(home, repo, candidate, other)? {
-                return Ok(Some(c));
-            }
-        } else if candidate.shared_owner.as_deref() != Some(&other.id)
+        if candidate.shared_owner.as_deref() != Some(&other.id)
             && other.shared_owner.as_deref() != Some(&candidate.id)
         {
             for x in &candidate.paths {
