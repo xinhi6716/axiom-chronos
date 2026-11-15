@@ -13,6 +13,11 @@ pub const VERIFY_TAIL_BYTES: usize = 4096;
 pub const MATRIX_TAIL_BYTES: usize = 2048;
 pub const ACCEPT_TAIL_BYTES: usize = 4096;
 
+/// Failing self-checks one attempt may record on one scope tree: the check after the build
+/// and one re-run. Findings that stood twice on the same files are not sampled again; only
+/// a fix that changes the files clears them.
+pub const FAILED_CHECKS_PER_TREE: usize = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
     pub kind: String,
@@ -31,13 +36,15 @@ pub struct SelfCheck {
 }
 
 /// What `rerun` did: the attempt it checked, whether TEST_MATRIX ran again first, the
-/// self-check it ran (None when none was due), and the self-check state afterwards.
+/// self-check it ran (None when none was due), the self-check state afterwards, and the
+/// block that still stands when the self-check did not pass.
 #[derive(Debug, Clone)]
 pub struct Rerun {
     pub attempt_id: String,
     pub matrix_rerun: bool,
     pub check: Option<SelfCheck>,
     pub state: orch::SelfCheckState,
+    pub block: Option<Failure>,
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -141,16 +148,81 @@ pub fn recorded_evidence(store: &Path, unit: &str, attempt_id: &str, tree: &str)
     Ok(out)
 }
 
+fn report_path(store: &Path, unit: &str) -> std::path::PathBuf {
+    store.join("reports").join(format!("{unit}.selfcheck.json"))
+}
+
+/// Findings shown from a failed earlier check, and the characters shown of each.
+const PREVIOUS_FINDINGS: usize = 20;
+const PREVIOUS_FINDING_CHARS: usize = 400;
+
+/// The findings of the failed self-check of `attempt_id` on `tree` this check re-runs, so
+/// the re-run answers them instead of starting blind. Empty when the latest report is not
+/// a failure of that attempt on that tree.
+pub fn previous_findings(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> String {
+    let Some(report) = std::fs::read(report_path(store, unit))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return String::new();
+    };
+    if report["status"] != "fail" || report["attempt_id"] != attempt_id || report["tree"] != tree {
+        return String::new();
+    }
+    let findings: Vec<Finding> =
+        serde_json::from_value(report["findings"].clone()).unwrap_or_default();
+    let mut out = String::from(
+        "\nPREVIOUS SELF-CHECK\nA self-check of this attempt on these same files failed with the findings below. Answer each one: report it again while it stands, and drop it only when the recorded engine evidence above shows it is not a defect.\n",
+    );
+    for f in findings.iter().take(PREVIOUS_FINDINGS) {
+        let line = format!("{} {}: {}", f.kind, f.reference, f.detail);
+        let line: String = line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(PREVIOUS_FINDING_CHARS)
+            .collect();
+        out.push_str(&format!("- {line}\n"));
+    }
+    if findings.is_empty() {
+        out.push_str("- no findings were listed; the check failed on its verdict or on edits outside SCOPE\n");
+    }
+    out
+}
+
 /// The complete self-check brief: the role, the unit brief, the recorded engine evidence
-/// for `attempt_id` on `tree`, and the unit diff.
+/// for `attempt_id` on `tree`, the findings of a failed earlier check of that attempt on
+/// that tree, and the unit diff.
 pub fn brief(store: &Path, unit: &str, attempt_id: &str, tree: &str, diff: &str) -> Res<String> {
     let role = super::asset("roles/self-check.md")
         .ok_or_else(|| Failure::new("selfcheck", "roles/self-check.md is not embedded"))?;
     Ok(format!(
-        "{role}\n{}\n{}\nDiff:\n{diff}",
+        "{role}\n{}\n{}{}\nDiff:\n{diff}",
         orch::unit_brief(store, unit)?.text,
-        recorded_evidence(store, unit, attempt_id, tree)?
+        recorded_evidence(store, unit, attempt_id, tree)?,
+        previous_findings(store, unit, attempt_id, tree)
     ))
+}
+
+/// Failing self-check rows `attempt_id` recorded on `tree`.
+pub fn failed_checks(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> Res<usize> {
+    let prefix = format!("{attempt_id}|");
+    Ok(orch::evidence(store, unit)?
+        .iter()
+        .filter(|r| {
+            r.kind == "selfcheck" && r.exit_code != 0 && r.commit == tree && r.command.starts_with(&prefix)
+        })
+        .count())
+}
+
+/// Refuses a self-check of `attempt_id` on `tree` once that attempt failed
+/// `FAILED_CHECKS_PER_TREE` self-checks on that tree.
+pub fn refuse_spent(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> Res<()> {
+    if failed_checks(store, unit, attempt_id, tree)? >= FAILED_CHECKS_PER_TREE {
+        return Err(spent(unit));
+    }
+    Ok(())
 }
 
 pub fn run(
@@ -162,6 +234,8 @@ pub fn run(
     repo: &Path,
 ) -> Res<SelfCheck> {
     let brief = orch::unit_brief(store, unit)?;
+    let judged = orch::snapshot(repo, &brief.scope);
+    refuse_spent(store, unit, attempt_id, &judged)?;
     let settings = policy::effective_models(home, store)?.models.self_check;
     let model = codex.resolve_model(&settings.tier)?;
     let all = vec![".".to_string()];
@@ -187,7 +261,7 @@ pub fn run(
             store,
             unit,
             attempt_id,
-            &orch::snapshot(repo, &brief.scope),
+            &judged,
             &String::from_utf8_lossy(&diff.stdout),
         )?,
         cwd: repo.to_string_lossy().into_owned(),
@@ -259,8 +333,23 @@ pub fn run(
     let data = json!({"unit":unit,"attempt_id":attempt_id,"tree":result.tree,"model":model,"effort":settings.effort,"thread_id":result.thread_id,"status":result.status,"changed":result.changed,"fixed":result.fixed,"findings":result.findings});
     let dir = store.join("reports");
     std::fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
+    let path = report_path(store, unit);
+    // A failed report stays on record under the number of its selfcheck row, so a later
+    // check does not erase the findings it answers.
+    if let Ok(previous) = std::fs::read(&path) {
+        if serde_json::from_slice::<serde_json::Value>(&previous)
+            .is_ok_and(|v| v["status"] == "fail")
+        {
+            let n = orch::evidence(store, unit)?
+                .iter()
+                .filter(|r| r.kind == "selfcheck")
+                .count();
+            crate::base::atomic_write(&dir.join(format!("{unit}.selfcheck.{n}.json")), &previous)
+                .map_err(|e| Failure::new("io", e.to_string()))?;
+        }
+    }
     crate::base::atomic_write(
-        &dir.join(format!("{unit}.selfcheck.json")),
+        &path,
         &serde_json::to_vec_pretty(&data).map_err(|e| Failure::new("selfcheck", e.to_string()))?,
     )
     .map_err(|e| Failure::new("io", e.to_string()))?;
@@ -302,22 +391,47 @@ pub fn run_settled(
     Ok(check)
 }
 
-/// The block a failed self-check raises, naming the recovery before its store-relative
-/// report, so a one-line cut of the message keeps the call.
+/// The block a failed self-check raises while its re-run is left, naming the recovery
+/// before its store-relative report, so a one-line cut of the message keeps the call.
 pub fn failed(unit: &str) -> Failure {
     Failure::new(
         "selfcheck_required",
         format!(
-            "self-check failed for {unit}: fix real findings, or re-run it with orch [\"selfcheck\", \"{unit}\", \"--repo\", <dir>]; findings in reports/{unit}.selfcheck.json"
+            "self-check failed for {unit}: fix real findings, or re-run it once with orch [\"selfcheck\", \"{unit}\", \"--repo\", <dir>]; findings in reports/{unit}.selfcheck.json"
         ),
+    )
+}
+
+/// The block once the self-check failed `FAILED_CHECKS_PER_TREE` times for one attempt on
+/// one scope tree: a fix unit, which changes the files, is the only way past it.
+pub fn spent(unit: &str) -> Failure {
+    Failure::new(
+        "selfcheck_failed",
+        format!(
+            "self-check of {unit} failed again on the same files; fix its findings with orch [\"unit\", \"add\", <new>, \"--track\", <module>, \"--brief\", <path>, \"--fixes\", \"{unit}\"]; findings in reports/{unit}.selfcheck.json"
+        ),
+    )
+}
+
+/// The block a failed self-check of `attempt_id` on `tree` leaves: `failed` while a re-run
+/// is left, `spent` after.
+pub fn block(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> Res<Failure> {
+    Ok(
+        if failed_checks(store, unit, attempt_id, tree)? >= FAILED_CHECKS_PER_TREE {
+            spent(unit)
+        } else {
+            failed(unit)
+        },
     )
 }
 
 /// Re-runs the self-check of a built unit for its current attempt without a worker: the
 /// recovery for a unit blocked by a failed, stale or missing self-check. The unit's latest
 /// VERIFY must have passed on its current scope tree, with no standing review and no
-/// running claim on its scope. TEST_MATRIX runs again first only when the attempt lacks a
-/// passing engine run of a row on that tree. A passed self-check is not run again.
+/// running claim on its scope. TEST_MATRIX always runs again first through the engine's
+/// matrix gate, so a row that exits 0 without running a test, or a RED that no longer
+/// holds, refuses the check. A failed self-check re-runs once per attempt and tree; a
+/// passed self-check is not run again.
 pub fn rerun(
     codex: &AppServer,
     home: Option<&Path>,
@@ -334,7 +448,7 @@ pub fn rerun(
     let attempt_id = orch::current_attempt(store, unit)?.unwrap_or_default();
     let state = orch::selfcheck_state(store, unit)?;
     if matches!(state, orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed) {
-        return Ok(Rerun { attempt_id, matrix_rerun: false, check: None, state });
+        return Ok(Rerun { attempt_id, matrix_rerun: false, check: None, state, block: None });
     }
     let brief = orch::unit_brief(store, unit)?;
     if let Some(claim) = orch::read_claims(store)?
@@ -367,22 +481,21 @@ pub fn rerun(
             format!("{unit} has no passing VERIFY of its current files; call orch [\"verify\", \"{unit}\", \"--repo\", <dir>] first"),
         ));
     }
+    refuse_spent(store, unit, &attempt_id, &tree)?;
     budgets::check(store, budgets::Role::Dispatcher, "selfcheck")?;
-    let matrix_recorded = brief.test_matrix.iter().all(|entry| {
-        let command = format!("{attempt_id}|{}|{}", entry.id, entry.command);
-        rows.iter()
-            .rev()
-            .find(|r| r.kind == "matrix" && r.command == command)
-            .is_some_and(|r| r.exit_code == 0 && r.commit == tree)
-    });
-    if !matrix_recorded {
-        orch::lifecycle::final_matrix(store, unit, repo, &attempt_id)?;
-    }
+    orch::lifecycle::final_matrix(store, unit, repo, &attempt_id)?;
     let check = run_settled(codex, home, store, unit, &attempt_id, repo)?;
+    let state = orch::selfcheck_state(store, unit)?;
+    let block = if matches!(state, orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed) {
+        None
+    } else {
+        Some(block(store, unit, &attempt_id, &check.tree)?)
+    };
     Ok(Rerun {
         attempt_id,
-        matrix_rerun: !matrix_recorded,
+        matrix_rerun: !brief.test_matrix.is_empty(),
         check: Some(check),
-        state: orch::selfcheck_state(store, unit)?,
+        state,
+        block,
     })
 }

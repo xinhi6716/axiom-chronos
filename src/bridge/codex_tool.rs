@@ -242,7 +242,7 @@ fn unit_reply(
             repo,
         )?;
         if check.status != "pass" {
-            return Err(crate::engine::self_check::failed(unit));
+            return Err(crate::engine::self_check::block(root, unit, &id, &check.tree)?);
         }
     }
     if built && finished.verify_exit.is_some() {

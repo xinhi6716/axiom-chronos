@@ -1125,7 +1125,7 @@ pub fn selfcheck_state(store: &Path, unit: &str) -> Res<SelfCheckState> {
 pub fn selfcheck_required(unit: &str) -> Failure {
     Failure::new(
         "selfcheck_required",
-        format!("self-check required for {unit}; re-run it with orch [\"selfcheck\", \"{unit}\", \"--repo\", <dir>]"),
+        format!("self-check required for {unit}; re-run it once with orch [\"selfcheck\", \"{unit}\", \"--repo\", <dir>]"),
     )
 }
 
@@ -1137,8 +1137,9 @@ fn attempt_number(attempt_id: &str) -> Option<usize> {
 /// `<n>-<unique>` number the runs. Starting an attempt writes its routing snapshot; an
 /// attempt that ended, unclaimed, before its worker ran (red_invalid, for example)
 /// leaves that snapshot behind without rebuilding anything, so it never replaces the
-/// attempt that built the unit. An attempt still claimed stays current. None when the
-/// store has no routing snapshot.
+/// attempt that built the unit. An attempt still claimed stays current, and so does the
+/// snapshot's when no row names the built attempt. None when the store has no routing
+/// snapshot.
 pub fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
     current_attempt_in(store, unit, &evidence(store, unit)?)
 }
@@ -1155,13 +1156,16 @@ fn current_attempt_in(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Option
     {
         return Ok(Some(snapshot.attempt_id));
     }
-    Ok(rows
-        .iter()
-        .rev()
-        .filter(|r| matches!(r.kind.as_str(), "red" | "matrix" | "selfcheck"))
-        .filter_map(|r| r.command.split('|').next())
-        .find(|id| attempt_number(id) == Some(runs))
-        .map(str::to_owned))
+    // Without a row naming the built attempt, the snapshot stays current: the comparison
+    // stays strict rather than accepting a self-check of any attempt.
+    Ok(Some(
+        rows.iter()
+            .rev()
+            .filter(|r| matches!(r.kind.as_str(), "red" | "matrix" | "selfcheck"))
+            .filter_map(|r| r.command.split('|').next())
+            .find(|id| attempt_number(id) == Some(runs))
+            .map_or(snapshot.attempt_id, str::to_owned),
+    ))
 }
 
 pub fn record_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {

@@ -39,4 +39,4 @@ Before briefs, read and follow `${CLAUDE_PLUGIN_ROOT}/DISPATCH.md`.
 
 ## Report
 
-If a named-module dispatcher stops without `module_done`, call `orch` `["schedule", "release", <module>, "--reason", <text>]`. For a named module, the outcome saying `module_done` is the report: return it without calling `orch report` or `orch status`. Otherwise return `orch` `["report", "--repo", <dir>]` unedited, then at most ten lines for what it cannot show: why a unit is stuck or a long batch command still to run. Put choices in `<store>/decisions.md`, not reports.
+If a named-module dispatcher stops without `module_done`, call `orch` `["schedule", "release", <module>, "--reason", <text>]`. For a named module, the outcome saying `module_done` is the report: return it without calling `orch report` or `orch status`. Otherwise return `orch` `["report", "--repo", <dir>]` unedited, then at most ten lines for what it cannot show: why a unit is stuck or a long batch command still to run.

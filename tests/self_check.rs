@@ -279,13 +279,13 @@ fn gate_through_each_entry() {
                     let error = String::from_utf8_lossy(&out.stderr);
                     assert_eq!(out.status.success(), allowed, "{state:?}: {entry}: {error}");
                     // The CLI renders Failure.message, not Failure.kind.
-                    if !allowed { assert_eq!(error.trim(), r#"error: self-check required for one; re-run it with orch ["selfcheck", "one", "--repo", <dir>]"#); }
+                    if !allowed { assert_eq!(error.trim(), r#"error: self-check required for one; re-run it once with orch ["selfcheck", "one", "--repo", <dir>]"#); }
                 }
                 "hook" => {
                     let out = axiom::hook::handle(&event, Some(home), false).unwrap();
                     let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
                     if allowed { assert!(text.starts_with("Chronos recorded the review."), "{state:?}: {text}"); }
-                    else { assert!(text.contains(r#"did not record the review of one: self-check required for one; re-run it with orch ["selfcheck", "one", "--repo", <dir>]."#), "{state:?}: {text}"); }
+                    else { assert!(text.contains(r#"did not record the review of one: self-check required for one; re-run it once with orch ["selfcheck", "one", "--repo", <dir>]."#), "{state:?}: {text}"); }
                 }
                 "engine" => {
                     let result = axiom::review::roles::engine_review(&f.server, &f.store, "one", &f.repo);
@@ -495,10 +495,44 @@ one	2-y	src/	1	m	w
     row(&f, "selfcheck", "2-y|engine-selfcheck:test", 0, "tree:a");
     assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Passed);
 }
+#[test]
+fn snapshot_stays_current_when_no_row_names_the_built_attempt() {
+    let f = Fixture::new(json!({"status":"pass","changed":false,"fixed":0,"findings":[]}), "");
+    row(&f, "run", "gpt-6-terra", 0, "tree:a");
+    row(&f, "verify", "echo ok", 0, "tree:a");
+    row(&f, "selfcheck", "legacy|engine-selfcheck:test", 0, "tree:a");
+    // The snapshot is ahead of the runs and unclaimed, but no row names attempt 1.
+    snapshot_attempt(&f, "2-y");
+    assert_eq!(orch::current_attempt(&f.store, "one").unwrap().as_deref(), Some("2-y"));
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Stale, "a check of another attempt never stands");
+}
+#[test]
+fn rerun_brief_answers_the_failed_check_of_the_same_attempt_and_files() {
+    let f = Fixture::new(json!({"status":"pass","changed":false,"fixed":0,"findings":[]}), "");
+    let tree = orch::snapshot(&f.repo, &["src/".into()]);
+    fs::create_dir_all(f.store.join("reports")).unwrap();
+    let report = |status: &str, attempt: &str, tree: &str| {
+        fs::write(f.store.join("reports/one.selfcheck.json"), serde_json::to_vec(&json!({"unit":"one","attempt_id":attempt,"tree":tree,"status":status,
+            "findings":[{"kind":"contract_mismatch","reference":"CONTRACT clause 2","detail":"line one\nline two","fixed":false}]})).unwrap()).unwrap();
+    };
+    report("fail", "a1", &tree);
+    let previous = self_check::previous_findings(&f.store, "one", "a1", &tree);
+    assert!(previous.contains("PREVIOUS SELF-CHECK") && previous.contains("- contract_mismatch CONTRACT clause 2: line one line two\n"), "{previous}");
+    assert!(self_check::brief(&f.store, "one", "a1", &tree, "DIFF").unwrap().contains("- contract_mismatch CONTRACT clause 2"));
+    // Another attempt, other files or a passed check: nothing to answer.
+    assert_eq!(self_check::previous_findings(&f.store, "one", "a2", &tree), "");
+    assert_eq!(self_check::previous_findings(&f.store, "one", "a1", "tree:other"), "");
+    report("pass", "a1", &tree);
+    assert_eq!(self_check::previous_findings(&f.store, "one", "a1", &tree), "");
+}
+const MATRIX_TEST: &str = "import pathlib, unittest\nclass Matrix(unittest.TestCase):\n    def test_case(self):\n        self.assertTrue(pathlib.Path('src/implemented').exists())\nunittest.main(verbosity=2)\n";
 fn built_through_bridge(f: &Fixture) -> (axiom::bridge::Bridge, Value) {
+    built_through_bridge_with(f, MATRIX_TEST)
+}
+fn built_through_bridge_with(f: &Fixture, matrix_test: &str) -> (axiom::bridge::Bridge, Value) {
     use axiom::bridge::{call, Bridge, Config};
     let matrix = f.repo.join("src/matrix.py");
-    fs::write(&matrix, "import pathlib, unittest\nclass Matrix(unittest.TestCase):\n    def test_case(self):\n        self.assertTrue(pathlib.Path('src/implemented').exists())\nunittest.main(verbosity=2)\n").unwrap();
+    fs::write(&matrix, matrix_test).unwrap();
     let command = format!("\"{}\" src/matrix.py", common::python());
     let brief = fs::read_to_string(f.store.join("one.brief")).unwrap()
         .replace("src/test.py::test_case | checks behavior | echo ok", &format!("src/matrix.py::test_case | checks behavior | {command}"));
@@ -530,6 +564,13 @@ fn logged_turns(f: &Fixture) -> Vec<Value> {
     fs::read_to_string(&f.log).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap())
         .filter(|r| r["method"] == "turn/start").collect()
 }
+fn pass_answer() -> Value {
+    json!({"status":"pass","changed":false,"fixed":0,"findings":[]})
+}
+fn set_answer(f: &Fixture, from: &Value, to: &Value) {
+    let brief = fs::read_to_string(f.store.join("one.brief")).unwrap().replace(&from.to_string(), &to.to_string());
+    fs::write(f.store.join("one.brief"), brief).unwrap();
+}
 #[test]
 fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     use axiom::bridge::call;
@@ -537,7 +578,7 @@ fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     let (bridge, first) = built_through_bridge(&f);
     // The unit is built and verified, but its self-check failed: review is blocked.
     assert_eq!(first["error"]["kind"], "selfcheck_required", "{first}");
-    assert!(first["error"]["message"].as_str().unwrap().contains(r#"orch ["selfcheck", "one", "--repo", <dir>]"#), "{first}");
+    assert!(first["error"]["message"].as_str().unwrap().contains(r#"re-run it once with orch ["selfcheck", "one", "--repo", <dir>]"#), "{first}");
     assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Failed);
     assert_eq!(orch::derive_state(&orch::evidence(&f.store, "one").unwrap(), false), "built");
     let attempt = orch::current_attempt(&f.store, "one").unwrap().expect("routed attempt");
@@ -545,44 +586,103 @@ fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     let count = |kind: &str| rows().iter().filter(|r| r.kind == kind).count();
     let (runs, matrices) = (count("run"), count("matrix"));
     let args = json!({"project":"demo","args":["selfcheck","one","--repo",f.repo]});
-    // A self-check that still finds a problem stays failed and names the recovery again.
-    fs::write(&f.log, "").unwrap();
-    let again = call(&bridge, "orch", &args)["structuredContent"].clone();
-    assert_eq!(again["status"], "failed", "{again}");
-    assert_eq!(again["state"], "failed", "{again}");
-    assert_eq!(again["error"]["kind"], "selfcheck_required", "{again}");
-    assert_eq!(again["findings"][0]["kind"], "untested", "{again}");
-    assert_eq!(logged_turns(&f).len(), 1);
-    // The checker now passes the unit: the same call records a passing self-check.
-    let brief = fs::read_to_string(f.store.join("one.brief")).unwrap()
-        .replace(&answer("untested").to_string(), &json!({"status":"pass","changed":false,"fixed":0,"findings":[]}).to_string());
-    fs::write(f.store.join("one.brief"), brief).unwrap();
+    // The checker now passes the unit: one re-run records a passing self-check.
+    set_answer(&f, &answer("untested"), &pass_answer());
     fs::write(&f.log, "").unwrap();
     let passed = call(&bridge, "orch", &args)["structuredContent"].clone();
     assert_eq!(passed["status"], "completed", "{passed}");
     assert_eq!(passed["selfcheck"], "pass", "{passed}");
     assert_eq!(passed["state"], "passed", "{passed}");
     assert_eq!(passed["ran"], true, "{passed}");
-    assert_eq!(passed["matrix_rerun"], false, "{passed}");
+    assert_eq!(passed["matrix_rerun"], true, "{passed}");
     assert_eq!(passed["next"], "review", "{passed}");
     assert_eq!(passed["attempt_id"], attempt.as_str(), "{passed}");
+    assert_eq!(passed["error"], Value::Null, "{passed}");
     assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Passed);
     let last = rows().into_iter().rev().find(|r| r.kind == "selfcheck").unwrap();
     assert_eq!(last.exit_code, 0);
     assert!(last.command.starts_with(&format!("{attempt}|engine-selfcheck:")), "{}", last.command);
-    assert_eq!((count("run"), count("matrix")), (runs, matrices), "no worker run and no matrix re-run");
+    // No worker ran; the matrix gate ran each row again before the check.
+    assert_eq!((count("run"), count("matrix")), (runs, matrices + 1));
     let turns = logged_turns(&f);
     assert_eq!(turns.len(), 1, "only the self-check turn");
     assert_eq!(turns[0]["params"]["outputSchema"]["title"], "axiom.self_check.v1");
     let text = turns[0]["params"]["input"][0]["text"].as_str().unwrap();
     assert!(text.contains("RECORDED ENGINE EVIDENCE") && text.contains("TEST_MATRIX s1: exit 0"), "{text}");
     assert!(text.contains("Ran 1 test"), "matrix output reaches the checker: {text}");
+    // The re-run answers the findings it re-judges, and the failed report stays on record.
+    assert!(text.contains("PREVIOUS SELF-CHECK") && text.contains("- untested src/test.py::test_case: problem"), "{text}");
+    let kept: Value = serde_json::from_slice(&fs::read(f.store.join("reports/one.selfcheck.1.json")).unwrap()).unwrap();
+    assert_eq!((kept["status"].clone(), kept["findings"][0]["kind"].clone()), (json!("fail"), json!("untested")), "{kept}");
+    assert_eq!(f.report()["status"], "pass");
     // A passed self-check is not run again.
     fs::write(&f.log, "").unwrap();
     let idle = call(&bridge, "orch", &args)["structuredContent"].clone();
     assert_eq!((idle["status"].clone(), idle["ran"].clone(), idle["state"].clone()), (json!("completed"), json!(false), json!("passed")), "{idle}");
     assert!(logged_turns(&f).is_empty());
-    assert_eq!(count("selfcheck"), 3);
+    assert_eq!(count("selfcheck"), 2);
+}
+#[test]
+fn orch_selfcheck_reruns_a_failed_selfcheck_once_per_attempt_and_files() {
+    use axiom::bridge::call;
+    let f = Fixture::new(answer("untested"), "");
+    let (bridge, first) = built_through_bridge(&f);
+    assert_eq!(first["error"]["kind"], "selfcheck_required", "{first}");
+    let rows = || orch::evidence(&f.store, "one").unwrap();
+    let count = |kind: &str| rows().iter().filter(|r| r.kind == kind).count();
+    let args = json!({"project":"demo","args":["selfcheck","one","--repo",f.repo]});
+    // The one re-run still fails: the block now names the fix path, not another re-run.
+    fs::write(&f.log, "").unwrap();
+    let again = call(&bridge, "orch", &args)["structuredContent"].clone();
+    assert_eq!((again["status"].clone(), again["state"].clone(), again["ran"].clone()), (json!("failed"), json!("failed"), json!(true)), "{again}");
+    assert_eq!(again["findings"][0]["kind"], "untested", "{again}");
+    assert_eq!(again["error"]["kind"], "selfcheck_failed", "{again}");
+    let message = again["error"]["message"].as_str().unwrap();
+    assert!(message.contains(r#""--fixes", "one"]"#) && !message.contains(r#"["selfcheck""#), "{again}");
+    assert_eq!(logged_turns(&f).len(), 1);
+    assert_eq!(count("selfcheck"), 2);
+    let kept: Value = serde_json::from_slice(&fs::read(f.store.join("reports/one.selfcheck.1.json")).unwrap()).unwrap();
+    assert_eq!(kept["status"], "fail", "{kept}");
+    // A third call sends no turn and records nothing, however the model would answer now.
+    set_answer(&f, &answer("untested"), &pass_answer());
+    let matrices = count("matrix");
+    fs::write(&f.log, "").unwrap();
+    let refused = call(&bridge, "orch", &args)["structuredContent"].clone();
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["error"]["kind"], "selfcheck_failed", "{refused}");
+    assert!(logged_turns(&f).is_empty(), "no turn after the re-run failed");
+    assert_eq!((count("selfcheck"), count("matrix")), (2, matrices));
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Failed);
+    // Re-dispatching the built unit, its brief as built, does not sample the self-check again.
+    set_answer(&f, &pass_answer(), &answer("untested"));
+    let redispatch = call(&bridge, "codex_run", &json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":false}))["structuredContent"].clone();
+    assert_eq!(redispatch["error"]["kind"], "selfcheck_failed", "{redispatch}");
+    assert!(logged_turns(&f).is_empty(), "no turn from the re-dispatch");
+    assert_eq!(count("selfcheck"), 2);
+    // The review gates still refuse the unit.
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Failed);
+}
+#[test]
+fn orch_selfcheck_refuses_a_matrix_row_that_ran_no_test() {
+    use axiom::bridge::call;
+    // RED fails a named test; once implemented, the row skips its only test and exits 0.
+    let vacuous = "import pathlib, unittest\nclass Matrix(unittest.TestCase):\n    def test_case(self):\n        if pathlib.Path('src/implemented').exists():\n            self.skipTest('implemented')\n        self.assertTrue(False)\nunittest.main(verbosity=2)\n";
+    let f = Fixture::new(pass_answer(), "");
+    let (bridge, first) = built_through_bridge_with(&f, vacuous);
+    assert_eq!(first["error"]["kind"], "matrix_not_run", "{first}");
+    let rows = || orch::evidence(&f.store, "one").unwrap();
+    assert_eq!(orch::derive_state(&rows(), false), "built");
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Missing);
+    let tree = orch::snapshot(&f.repo, &["src/".into()]);
+    assert!(rows().iter().any(|r| r.kind == "matrix" && r.exit_code == 0 && r.commit == tree), "the vacuous row exited 0 on the current files");
+    // The recovery runs the matrix gate again, which refuses the vacuous row: no self-check.
+    fs::write(&f.log, "").unwrap();
+    let refused = call(&bridge, "orch", &json!({"project":"demo","args":["selfcheck","one","--repo",f.repo]}))["structuredContent"].clone();
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["error"]["kind"], "matrix_not_run", "{refused}");
+    assert!(logged_turns(&f).is_empty(), "no self-check turn");
+    assert!(!rows().iter().any(|r| r.kind == "selfcheck"), "no selfcheck row");
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Missing);
 }
 #[test]
 fn orch_selfcheck_refuses_units_it_cannot_judge() {

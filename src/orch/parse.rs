@@ -649,11 +649,26 @@ pub struct MapProblem {
 /// The first `NAME=value` that opens a command segment. sh runs it as an environment
 /// prefix; Windows cmd, which runs ACCEPT and FULL TEST there, looks for a program named
 /// after it, so the command fails there even though it passes by hand in a POSIX shell.
+/// cmd takes separators inside double quotes literally, so quoted text opens no segment.
 pub fn posix_env_prefix(command: &str) -> Option<String> {
+    // Quoted bytes become `x`, keeping every offset, so a match maps back onto `command`.
+    let mut quoted = false;
+    let masked: String = command
+        .chars()
+        .flat_map(|c| {
+            let keep = c == '"' || !quoted;
+            if c == '"' {
+                quoted = !quoted;
+            }
+            let n = if keep { 0 } else { c.len_utf8() };
+            std::iter::repeat_n('x', n).chain(keep.then_some(c))
+        })
+        .collect();
     regex::Regex::new(r"(?:^|&&|\|\||[;|&(])\s*([A-Za-z_][A-Za-z0-9_]*=[^\s;&|()]*)")
         .unwrap()
-        .captures(command)
-        .map(|c| c[1].to_string())
+        .captures(&masked)
+        .and_then(|c| command.get(c.get(1)?.range()))
+        .map(str::to_owned)
 }
 
 /// Collect independent map errors without letting one malformed module hide the others.

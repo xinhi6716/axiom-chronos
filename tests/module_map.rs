@@ -556,6 +556,29 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
         let found = problems(&map(accept, full), true);
         assert!(found.is_empty(), "{accept} / {full}: {found:?}");
     }
+    // cmd takes separators inside double quotes literally: quoted text opens no segment.
+    for quoted in [
+        r#"curl -f "http://127.0.0.1:8000/h?a=1&b=2""#,
+        r#"python -c "import json; d=json.load(open('x'))""#,
+        r#"go test -run "A|B=1""#,
+        r#"npm test -- --grep "a&b=c""#,
+    ] {
+        assert_eq!(posix_env_prefix(quoted), None, "{quoted}");
+        let found = problems(&map(quoted, quoted), true);
+        assert!(
+            !found.iter().any(|(k, _)| k == "accept_env" || k == "full_test_env"),
+            "{quoted}: {found:?}"
+        );
+    }
+    // A quote closes; a segment after it still opens with the assignment.
+    assert_eq!(
+        posix_env_prefix(r#""C:/my tools/python.exe" -V && CARGO_HOME=x cargo test"#).as_deref(),
+        Some("CARGO_HOME=x")
+    );
+    assert_eq!(
+        posix_env_prefix(r#"RUSTFLAGS="-D warnings" cargo test"#).as_deref(),
+        Some(r#"RUSTFLAGS="-D warnings""#)
+    );
     // sh runs the prefix as an environment assignment, as intended.
     assert!(problems(&map(prefixed, prefixed), false).is_empty());
     assert_eq!(posix_env_prefix(prefixed).as_deref(), Some("CARGO_HOME=x"));

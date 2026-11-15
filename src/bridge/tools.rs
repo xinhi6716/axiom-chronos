@@ -307,10 +307,10 @@ fn selfcheck(b: &Bridge, store: &Path, project: &str, args: &[String]) -> Value 
         if rerun.check.is_some() { "ran" } else { "not due" },
         next.as_str().unwrap_or("unknown")
     );
-    let error = if passed {
-        Value::Null
-    } else {
-        self_check::failed(unit).to_json()
+    let error = match (passed, &rerun.block) {
+        (true, _) => Value::Null,
+        (false, Some(block)) => block.to_json(),
+        (false, None) => self_check::failed(unit).to_json(),
     };
     json!({"status":if passed {"completed"} else {"failed"},"store":store,"exit_code":if passed {0} else {1},
         "unit":unit,"attempt_id":rerun.attempt_id,"ran":rerun.check.is_some(),"matrix_rerun":rerun.matrix_rerun,

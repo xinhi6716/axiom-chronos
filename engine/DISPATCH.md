@@ -29,7 +29,7 @@ TEST_MATRIX
 <id> | <behaviour|edge|failure> | <file>::<case> | <assertion> | <command>
 ```
 
-Test files must be in SCOPE. Both sections are required in routed stores; any matrix is enforced. Write tests first: engine records RED before implementation, and VERIFY runs the matrix. RED must report a failing test matching each row's case, not a compile error, missing command or bare nonzero exit. Do not change matrix test files during implementation (`red_tampered`). Without a real finding, clear `selfcheck_required` with `orch` `["selfcheck", <unit>, "--repo", <dir>]`; a brief edit forces a new attempt.
+Test files must be in SCOPE. Both sections are required in routed stores; any matrix is enforced. Write tests first: engine records RED before implementation, and VERIFY runs the matrix. RED must report a failing test matching each row's case, not a compile error, missing command or bare nonzero exit. Do not change matrix test files during implementation (`red_tampered`). Without a real finding, clear `selfcheck_required` once with `orch` `["selfcheck", <unit>, "--repo", <dir>]`, not a brief edit; `selfcheck_failed` needs a fix unit.
 
 Fix: `unit add --fixes <old>` climbs one routing step and writes TIER/EFFORT into its brief. A plan exception requires `--routing <tier>/<effort> --reason <text>` together; saturation without it gives `escalation_saturated`.
 
@@ -39,7 +39,7 @@ In `CONTEXT`, include the graph packet. For dependencies outside SCOPE, paste th
 
 - Decide every open choice in GOAL or SCOPE and fill every field precisely; if reasonable workers could deliver different results, decide and record it or split the unit.
 - An invariant check gets a negative control: VERIFY includes a case that breaks it and expects the check to fail.
-- VERIFY runs a test file, never inline code. Put the check in a test file in SCOPE and make VERIFY the test runner, such as `python -m unittest test_todo`.
+- VERIFY runs a test file in SCOPE with its runner, such as `python -m unittest test_todo`, never inline code.
 
 ## Write by subtraction
 
