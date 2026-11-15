@@ -646,12 +646,33 @@ pub struct MapProblem {
     pub message: String,
 }
 
+/// The first `NAME=value` that opens a command segment. sh runs it as an environment
+/// prefix; Windows cmd, which runs ACCEPT and FULL TEST there, looks for a program named
+/// after it, so the command fails there even though it passes by hand in a POSIX shell.
+pub fn posix_env_prefix(command: &str) -> Option<String> {
+    regex::Regex::new(r"(?:^|&&|\|\||[;|&(])\s*([A-Za-z_][A-Za-z0-9_]*=[^\s;&|()]*)")
+        .unwrap()
+        .captures(command)
+        .map(|c| c[1].to_string())
+}
+
 /// Collect independent map errors without letting one malformed module hide the others.
 pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapProblem> {
+    lint_map_for_os(text, plan, repo, cfg!(windows))
+}
+
+/// `lint_map` for a host whose ACCEPT and FULL TEST shell is Windows cmd when `windows`.
+pub fn lint_map_for_os(
+    text: &str,
+    plan: Option<&str>,
+    repo: Option<&Path>,
+    windows: bool,
+) -> Vec<MapProblem> {
     let mut sections: Vec<(String, String)> = Vec::new();
     let mut outs: Vec<OutOfScope> = Vec::new();
     let mut global = Vec::new();
     let mut seen_out = Vec::new();
+    let mut full_test = None;
     for line in text.lines() {
         if let Some(v) = line
             .strip_prefix("OUT OF SCOPE")
@@ -676,10 +697,11 @@ pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapP
                     reason: reason.trim().into(),
                 });
             }
-        } else if line
+        } else if let Some(v) = line
             .strip_prefix("FULL TEST")
-            .is_some_and(|v| v.is_empty() || v.starts_with(char::is_whitespace))
+            .filter(|v| v.is_empty() || v.starts_with(char::is_whitespace))
         {
+            full_test = Some(backtick(v).unwrap_or_else(|| v.trim().into()));
             break;
         } else if let Some(id) = line.strip_prefix("## ") {
             sections.push((id.trim().into(), String::new()));
@@ -757,6 +779,18 @@ pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapP
         r"(?i)(?:^|&&|\|\||[;|&(])\s*(?:export|set)(?:\s|$|[;|&(])|%[A-Za-z_][A-Za-z0-9_]*%",
     )
     .unwrap();
+    let env_problems = |what: &str, command: &str| {
+        let mut found = Vec::new();
+        if env.is_match(command) {
+            found.push(format!("{what} command contains environment setup: {command}"));
+        }
+        if let Some(assignment) = posix_env_prefix(command).filter(|_| windows) {
+            found.push(format!(
+                "{what} command starts with the POSIX environment assignment {assignment}, which Windows cmd cannot run; put the build env in the wish environment instead (ACCEPT and FULL TEST inherit it) and keep the command plain: {command}"
+            ));
+        }
+        found
+    };
     let mut problems = Vec::new();
     for (i, (id, _)) in sections.iter().enumerate() {
         let mut add = |kind: &str, message: String| {
@@ -803,11 +837,8 @@ pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapP
             if !a.trim().is_empty() && (first.is_empty() || command.is_empty()) {
                 add("parse", format!("module {id}: missing ACCEPT"));
             }
-            if env.is_match(&command) {
-                add(
-                    "accept_env",
-                    format!("ACCEPT command contains environment setup: {command}"),
-                );
+            for message in env_problems("ACCEPT", &command) {
+                add("accept_env", message);
             }
         }
         let serves = words(f.get("SERVES").map_or("", String::as_str));
@@ -880,6 +911,13 @@ pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapP
         problems.push(MapProblem {
             module: None,
             kind: "parse".into(),
+            message,
+        });
+    }
+    for message in full_test.iter().flat_map(|command| env_problems("FULL TEST", command)) {
+        problems.push(MapProblem {
+            module: None,
+            kind: "full_test_env".into(),
             message,
         });
     }

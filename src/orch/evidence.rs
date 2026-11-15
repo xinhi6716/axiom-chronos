@@ -863,10 +863,7 @@ pub(crate) fn record_review_with_verdict(
             selfcheck_state(store, unit)?,
             SelfCheckState::NotRequired | SelfCheckState::Passed
         ) {
-            return Err(Failure::new(
-                "selfcheck_required",
-                format!("self-check required for {unit}"),
-            ));
+            return Err(selfcheck_required(unit));
         }
         existing
             .iter()
@@ -1111,8 +1108,8 @@ pub fn selfcheck_state(store: &Path, unit: &str) -> Res<SelfCheckState> {
     {
         return Ok(SelfCheckState::Stale);
     }
-    if let Some(snapshot) = crate::codex::routing::read_snapshot(store, unit)? {
-        if check.command.split('|').next() != Some(snapshot.attempt_id.as_str()) {
+    if let Some(current) = current_attempt_in(store, unit, &rows)? {
+        if check.command.split('|').next() != Some(current.as_str()) {
             return Ok(SelfCheckState::Stale);
         }
     }
@@ -1121,6 +1118,50 @@ pub fn selfcheck_state(store: &Path, unit: &str) -> Res<SelfCheckState> {
     } else {
         SelfCheckState::Failed
     })
+}
+
+/// The block every review gate raises until the unit's self-check passes. It names the
+/// recovery so a core never edits the brief or re-dispatches a built unit to get past it.
+pub fn selfcheck_required(unit: &str) -> Failure {
+    Failure::new(
+        "selfcheck_required",
+        format!("self-check required for {unit}; re-run it with orch [\"selfcheck\", \"{unit}\", \"--repo\", <dir>]"),
+    )
+}
+
+fn attempt_number(attempt_id: &str) -> Option<usize> {
+    attempt_id.split_once('-')?.0.parse().ok()
+}
+
+/// The attempt whose worker run the unit's evidence describes, as attempt ids
+/// `<n>-<unique>` number the runs. Starting an attempt writes its routing snapshot; an
+/// attempt that ended, unclaimed, before its worker ran (red_invalid, for example)
+/// leaves that snapshot behind without rebuilding anything, so it never replaces the
+/// attempt that built the unit. An attempt still claimed stays current. None when the
+/// store has no routing snapshot.
+pub fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
+    current_attempt_in(store, unit, &evidence(store, unit)?)
+}
+
+fn current_attempt_in(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Option<String>> {
+    let Some(snapshot) = crate::codex::routing::read_snapshot(store, unit)? else {
+        return Ok(None);
+    };
+    let runs = rows.iter().filter(|r| r.kind == "run").count();
+    if attempt_number(&snapshot.attempt_id).is_none_or(|n| n <= runs)
+        || read_claims(store)?
+            .iter()
+            .any(|c| c.unit == unit && c.attempt == snapshot.attempt_id)
+    {
+        return Ok(Some(snapshot.attempt_id));
+    }
+    Ok(rows
+        .iter()
+        .rev()
+        .filter(|r| matches!(r.kind.as_str(), "red" | "matrix" | "selfcheck"))
+        .filter_map(|r| r.command.split('|').next())
+        .find(|id| attempt_number(id) == Some(runs))
+        .map(str::to_owned))
 }
 
 pub fn record_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {

@@ -250,6 +250,75 @@ fn unit_reply(mut value: Value, b: &Bridge, args: &Value) -> Value {
     }
     bound_reply(value)
 }
+/// `orch ["selfcheck", <unit>, "--repo", <dir>]`: re-runs a built unit's self-check for its
+/// current attempt through this bridge's Codex app server, recording evidence as usual.
+fn selfcheck(b: &Bridge, store: &Path, project: &str, args: &[String]) -> Value {
+    use crate::engine::self_check;
+    let failed = |e: Failure| {
+        json!({"status":"failed","store":store,"exit_code":1,"stdout":"","stderr":format!("error: {}\n", e.message),"error":e.to_json()})
+    };
+    let invalid = |m: &str| Failure::new("invalid_argument", m);
+    let unit = match args.get(1).filter(|s| !s.starts_with("--")) {
+        Some(unit) => unit.as_str(),
+        None => return failed(invalid("selfcheck needs a unit: [\"selfcheck\", <unit>, \"--repo\", <dir>]")),
+    };
+    let repo = match args
+        .iter()
+        .position(|x| x == "--repo")
+        .and_then(|i| args.get(i + 1))
+        .filter(|s| !s.starts_with("--"))
+        .map(|repo| crate::base::require_directory(repo))
+    {
+        Some(Ok(repo)) => repo,
+        Some(Err(e)) => return failed(e),
+        None => return failed(invalid("selfcheck needs --repo <dir>")),
+    };
+    b.note_project_cwd(project, &repo.to_string_lossy());
+    let rerun = match b
+        .codex()
+        .and_then(|codex| self_check::rerun(codex.as_ref(), b.home().ok(), store, unit, &repo))
+    {
+        Ok(rerun) => rerun,
+        Err(e) => return failed(e),
+    };
+    let state = match rerun.state {
+        orch::SelfCheckState::NotRequired => "not_required",
+        orch::SelfCheckState::Missing => "missing",
+        orch::SelfCheckState::Stale => "stale",
+        orch::SelfCheckState::Failed => "failed",
+        orch::SelfCheckState::Passed => "passed",
+    };
+    let next = orch::summary::next_for(store, unit)
+        .map(|n| json!(n))
+        .unwrap_or(Value::Null);
+    let passed = matches!(
+        rerun.state,
+        orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
+    );
+    let findings: Vec<_> = rerun
+        .check
+        .iter()
+        .flat_map(|c| &c.findings)
+        .take(10)
+        .map(|f| json!({"kind":f.kind,"reference":orch::summary::one_line(&f.reference),"detail":orch::summary::one_line(&f.detail),"fixed":f.fixed}))
+        .collect();
+    let text = format!(
+        "{unit}\tself-check {state}\t{}\tnext {}\n",
+        if rerun.check.is_some() { "ran" } else { "not due" },
+        next.as_str().unwrap_or("unknown")
+    );
+    let error = if passed {
+        Value::Null
+    } else {
+        self_check::failed(unit).to_json()
+    };
+    json!({"status":if passed {"completed"} else {"failed"},"store":store,"exit_code":if passed {0} else {1},
+        "unit":unit,"attempt_id":rerun.attempt_id,"ran":rerun.check.is_some(),"matrix_rerun":rerun.matrix_rerun,
+        "selfcheck":rerun.check.as_ref().map(|c| c.status.clone()),"state":state,"next":next,"findings":findings,
+        "report":store.join("reports").join(format!("{unit}.selfcheck.json")),
+        "stdout":text,"stderr":"","error":error})
+}
+
 pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
     match n {
         "codex_run" => {
@@ -327,6 +396,9 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             let json_flag = args.first().map_or(false, |x| x == "--json");
             if json_flag {
                 args.remove(0);
+            }
+            if args.first().map(String::as_str) == Some("selfcheck") {
+                return Ok(bound_reply(selfcheck(b, &path, s(a, "project"), &args)));
             }
             let bounded = matches!(
                 args.first().map(String::as_str),

@@ -216,7 +216,7 @@ fn unit_reply(
     if !reused && built && finished.verify_exit == Some(0) {
         if !orch::unit_brief(root, unit)?.test_matrix.is_empty() {
             let id = attempt_id.as_str().map(str::to_owned)
-                .or(codex::routing::read_snapshot(root, unit)?.map(|s|s.attempt_id))
+                .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
             orch::lifecycle::final_matrix(root, unit, repo, &id)?;
         }
@@ -229,17 +229,11 @@ fn unit_reply(
             orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
         )
     {
-        let id = attempt_id
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| {
-                codex::routing::read_snapshot(root, unit)
-                    .ok()
-                    .flatten()
-                    .map(|s| s.attempt_id)
-            })
-            .unwrap_or_default();
-        let check = crate::engine::self_check::run(
+        let id = match attempt_id.as_str() {
+            Some(id) => id.to_owned(),
+            None => orch::current_attempt(root, unit)?.unwrap_or_default(),
+        };
+        let check = crate::engine::self_check::run_settled(
             b.codex()?.as_ref(),
             b.home().ok(),
             root,
@@ -247,18 +241,8 @@ fn unit_reply(
             &id,
             repo,
         )?;
-        if check.changed {
-            let verify = orch::record_verify(root, unit, repo)?;
-            if verify.exit_code != 0 {
-                return Err(Failure::new(
-                    "verify_failed",
-                    "verification after self-check failed",
-                ));
-            }
-            orch::lifecycle::final_matrix(root, unit, repo, &id)?;
-        }
         if check.status != "pass" {
-            return Err(Failure::new("selfcheck_required", "self-check failed"));
+            return Err(crate::engine::self_check::failed(unit));
         }
     }
     if built && finished.verify_exit.is_some() {

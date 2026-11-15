@@ -55,6 +55,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         "schedule",
         "activity",
         "setup",
+        "selfcheck",
     ]
     .contains(&cmd)
     {
@@ -74,6 +75,9 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         };
         let has = |name: &str| args.iter().any(|s| s == name);
         match cmd {
+            "selfcheck" => Err(invalid(
+                "selfcheck runs a Codex self-check: call it through the bridge orch tool, orch [\"selfcheck\", <unit>, \"--repo\", <dir>]",
+            )),
             "policy" => {
                 let policy = match args {
                     [_, sub] if sub == "show" => crate::engine::policy::load(store)?,

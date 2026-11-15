@@ -1,8 +1,6 @@
 # Dispatch policy
 
-Workers see only the `codex_run` brief, not this file.
-
-Leave nothing to infer: open choices let workers diverge.
+Workers see only their `codex_run` brief.
 
 ## The brief
 
@@ -31,7 +29,7 @@ TEST_MATRIX
 <id> | <behaviour|edge|failure> | <file>::<case> | <assertion> | <command>
 ```
 
-Test files must be in SCOPE. Both sections are required in routed stores; any matrix is enforced. Write tests first: engine records RED before implementation, and VERIFY runs the matrix. RED must report a failing test matching each row's case, not a compile error, missing command or bare nonzero exit. Do not change matrix test files during implementation (`red_tampered`).
+Test files must be in SCOPE. Both sections are required in routed stores; any matrix is enforced. Write tests first: engine records RED before implementation, and VERIFY runs the matrix. RED must report a failing test matching each row's case, not a compile error, missing command or bare nonzero exit. Do not change matrix test files during implementation (`red_tampered`). Without a real finding, clear `selfcheck_required` with `orch` `["selfcheck", <unit>, "--repo", <dir>]`; a brief edit forces a new attempt.
 
 Fix: `unit add --fixes <old>` climbs one routing step and writes TIER/EFFORT into its brief. A plan exception requires `--routing <tier>/<effort> --reason <text>` together; saturation without it gives `escalation_saturated`.
 
@@ -39,14 +37,13 @@ In `CONTEXT`, include the graph packet. For dependencies outside SCOPE, paste th
 
 ## Before dispatch
 
-- Decide every open choice in GOAL or SCOPE. If reasonable workers could deliver different results, the brief is unfinished.
-- If a field cannot be filled precisely, the unit is not ready. Split it or decide and record the missing choice; do not dispatch as is.
+- Decide every open choice in GOAL or SCOPE and fill every field precisely; if reasonable workers could deliver different results, decide and record it or split the unit.
 - An invariant check gets a negative control: VERIFY includes a case that breaks it and expects the check to fail.
 - VERIFY runs a test file, never inline code. Put the check in a test file in SCOPE and make VERIFY the test runner, such as `python -m unittest test_todo`.
 
 ## Write by subtraction
 
-- No prohibitions, warnings or reminders: naming a behaviour puts it in the worker's context. SCOPE and the bridge (sandbox, lean mode) bound what the worker can do.
+- No prohibitions, warnings or reminders: naming a behaviour puts it in the worker's context. SCOPE, sandbox and lean mode bound the worker.
 - No persona, tone or background the unit does not use.
 
 ## HANDOFF

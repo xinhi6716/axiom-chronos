@@ -100,10 +100,7 @@ pub fn engine_review_with_home(
         orch::selfcheck_state(store, unit)?,
         orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
     ) {
-        return Err(Failure::new(
-            "selfcheck_required",
-            format!("self-check required for {unit}"),
-        ));
+        return Err(orch::selfcheck_required(unit));
     }
     base::require_slug("unit", unit)?;
     let tree = orch::evidence(store, unit)?

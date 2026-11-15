@@ -522,3 +522,56 @@ fn directory_without_slash_is_a_plan_match_but_not_a_decision_path_tag() {
     let beta = module_context(p, "beta", p).unwrap();
     assert_eq!(beta.decisions, ["- src/a"]);
 }
+
+#[test]
+fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
+    use axiom::orch::{lint_map_for_os, posix_env_prefix};
+    let prefixed = "CARGO_HOME=x CARGO_INCREMENTAL=0 cargo test --offline --locked";
+    let plain = "cargo test --offline --locked";
+    let map = |accept: &str, full: &str| {
+        format!("{}FULL TEST `{full}`\n", section("a", "src/", "none", "", accept))
+    };
+    let problems = |text: &str, windows: bool| {
+        lint_map_for_os(text, None, None, windows)
+            .into_iter()
+            .map(|p| (p.kind, p.message))
+            .collect::<Vec<_>>()
+    };
+    let wish_env = |found: &[(String, String)], kind: &str| {
+        found
+            .iter()
+            .any(|(k, m)| k == kind && m.contains("CARGO_HOME=x") && m.contains("wish environment"))
+    };
+    let found = problems(&map(prefixed, plain), true);
+    assert!(wish_env(&found, "accept_env"), "{found:?}");
+    let found = problems(&map(&format!("{plain} && {prefixed}"), plain), true);
+    assert!(wish_env(&found, "accept_env"), "{found:?}");
+    let found = problems(&map(plain, prefixed), true);
+    assert!(wish_env(&found, "full_test_env"), "{found:?}");
+    for (accept, full) in [
+        (plain, plain),
+        ("cargo test -- --test-threads=1", "python -m pytest -k a=b"),
+        ("\"C:/tools/python.exe\" -m unittest test_x", plain),
+    ] {
+        let found = problems(&map(accept, full), true);
+        assert!(found.is_empty(), "{accept} / {full}: {found:?}");
+    }
+    // sh runs the prefix as an environment assignment, as intended.
+    assert!(problems(&map(prefixed, prefixed), false).is_empty());
+    assert_eq!(posix_env_prefix(prefixed).as_deref(), Some("CARGO_HOME=x"));
+    assert_eq!(posix_env_prefix(plain), None);
+    // orch map applies the rule of the host it runs on.
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path();
+    init(p);
+    write(p, "modules.md", &map(prefixed, plain));
+    let o = call(p, &["map"], false);
+    if cfg!(windows) {
+        assert_eq!(o.exit_code, 1, "{}", o.stdout);
+        assert!(o.stderr.contains("accept_env:") && o.stderr.contains("wish environment"), "{}", o.stderr);
+    } else {
+        assert_eq!(o.exit_code, 0, "{}", o.stderr);
+    }
+    write(p, "modules.md", &map(plain, plain));
+    assert_eq!(call(p, &["map"], false).exit_code, 0);
+}
