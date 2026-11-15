@@ -15,6 +15,10 @@ if fable:
     prompt = sys.stdin.buffer.read().decode('utf-8')
 elif stream:
     message = json.loads(sys.stdin.buffer.readline().decode('utf-8'))
+    # Real agy rejects a message without its "event" tag.
+    if message.get('event') != 'user':
+        print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'response': '', 'error': 'stream input message is missing the "event" field'}}), flush=True)
+        sys.exit(0)
     prompt = message['message']['content'][0]['text']
 else:
     prompt = args[args.index('--print') + 1]
@@ -57,6 +61,7 @@ if fable:
 elif scenario == 'garbage':
     print('not json', flush=True)
 elif stream:
-    print(json.dumps({'type': 'result', 'result': answer, 'usage': usage, 'model': model}, ensure_ascii=False), flush=True)
+    print(json.dumps({'event': 'init', 'conversation_id': 'fake', 'init': {'model': model}}), flush=True)
+    print(json.dumps({'event': 'result', 'result': {'conversation_id': 'fake', 'status': 'SUCCESS', 'response': answer, 'num_turns': 1, 'usage': usage}}, ensure_ascii=False), flush=True)
 else:
     print(json.dumps({'result': answer, 'usage': usage, 'model': model}, ensure_ascii=False), flush=True)

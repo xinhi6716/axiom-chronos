@@ -28,7 +28,22 @@ scenario = set(filter(None, option('scenario').split(',')))
 argv = [arg for arg in sys.argv[1:] if not arg.startswith('--fake-')]
 is_fable = '--strict-mcp-config' in argv
 role = 'fable' if is_fable else 'argon'
-prompt = sys.stdin.read() if is_fable else argv[-1]
+agy_stream = not is_fable and '--input-format' in argv
+if is_fable:
+    prompt = sys.stdin.read()
+elif agy_stream:
+    message = json.loads(sys.stdin.readline())
+    if message.get('event') != 'user':
+        print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'response': '', 'error': 'stream input message is missing the "event" field'}}))
+        sys.exit(0)
+    prompt = message['message']['content'][0]['text']
+else:
+    prompt = argv[-1]
+
+
+def agy_out(envelope):
+    """agy prints the envelope itself, or wraps it in a result event on stream-json."""
+    print(json.dumps({'event': 'result', 'result': envelope} if agy_stream else envelope, ensure_ascii=False))
 phase_match = re.search(r'COUNCIL PHASE ([ABC])', prompt)
 phase = phase_match[1] if phase_match else ''
 round_match = re.search(r'COUNCIL ROUND (\d+)', prompt)
@@ -180,15 +195,17 @@ if not is_fable:
         # What agy printed in the 3.0.0 wish: success, an empty response, the refused read.
         denied = [{'action': 'read_file', 'display_name': 'ReadFile'}] if refused else []
         response = '{"items":[]}' if refused and 'empty-items' in scenario else ''
-        print(json.dumps({'conversation_id': 'fake', 'status': 'SUCCESS', 'response': response, 'num_turns': 1,
-                          'usage': {'input_tokens': 16250, 'output_tokens': 1110, 'total_tokens': 17360},
-                          'denied_actions': denied}))
+        agy_out({'conversation_id': 'fake', 'status': 'SUCCESS', 'response': response, 'num_turns': 1,
+                 'usage': {'input_tokens': 16250, 'output_tokens': 1110, 'total_tokens': 17360},
+                 'denied_actions': denied})
         sys.exit(0)
     tokens = 900_000 if 'argon-tokens' in scenario else 1234
     if 'shape-top' in scenario:
-        print(json.dumps(answer, ensure_ascii=False))
+        agy_out(answer)
     elif 'shape-object' in scenario:
-        print(json.dumps({'output': answer, 'usageMetadata': {'promptTokenCount': 1000, 'candidatesTokenCount': 234}}, ensure_ascii=False))
+        agy_out({'output': answer, 'usageMetadata': {'promptTokenCount': 1000, 'candidatesTokenCount': 234}})
+    elif agy_stream:
+        agy_out({'status': 'SUCCESS', 'response': json.dumps(answer, ensure_ascii=False), 'usage': {'total_tokens': tokens}})
     else:
         print(json.dumps({'result': json.dumps(answer, ensure_ascii=False), 'usage': {'total_tokens': tokens}}, ensure_ascii=False))
     sys.exit(0)

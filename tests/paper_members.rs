@@ -185,7 +185,14 @@ fn gemini_errors_and_legacy_limit() {
         Duration::from_secs(1),
         &AtomicBool::new(false),
     );
-    assert_eq!(old.status, Status::Failed);
-    assert!(old.detail.unwrap().contains("too long for a command line"));
-    assert!(logs(dir.path()).is_empty());
+    // A prompt over the command-line limit no longer fails: it goes to agy on stdin.
+    assert_eq!(old.status, Status::Ok, "{:?}", old.detail);
+    let calls = logs(dir.path());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["prompt"].as_str(), Some(prompt.as_str()));
+    let args = calls[0]["argv"].as_array().unwrap();
+    assert!(args
+        .windows(2)
+        .any(|a| a[0] == "--input-format" && a[1] == "stream-json"));
+    assert!(!args.iter().any(|a| a == "--print"));
 }

@@ -834,8 +834,9 @@ pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, 
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
+    // A prompt too long for a command line goes on stdin (agy's stream-json input) instead.
     if ask.prompt.encode_utf16().count() > ARGV_LIMIT_UTF16 {
-        return Answer::bad(Status::Failed, 0, "prompt is too long for a command line");
+        return ask_agy_stdin(command, ask, schema_path, model);
     }
     argv.extend([
         "--model".to_string(),
@@ -858,11 +859,7 @@ pub(super) fn ask_agy(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, 
         + ask.prompt.encode_utf16().count()
         > COMMAND_LINE_LIMIT_UTF16
     {
-        return Answer::bad(
-            Status::Failed,
-            0,
-            "prompt and readable directories are too long for a command line",
-        );
+        return ask_agy_stdin(command, ask, schema_path, model);
     }
     argv.extend(["--print".to_string(), ask.prompt.clone()]);
     let mut child = proc::command(&argv);
@@ -1153,6 +1150,52 @@ mod reading_tests {
     }
 
     #[test]
+    fn a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin() {
+        // The official 3.0.0 wish blocked at its council round with "prompt is too long for a
+        // command line": Argon's prompt (with the dossier) exceeded ARGV_LIMIT_UTF16.
+        let d = dirs();
+        let stop = AtomicBool::new(false);
+        let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+        let mut ask = d.ask(&readable, &stop);
+        ask.prompt = format!("{}\n{}", ask.prompt, "dossier 漢 ".repeat(ARGV_LIMIT_UTF16 / 5));
+        assert!(ask.prompt.encode_utf16().count() > ARGV_LIMIT_UTF16);
+        let long = ask.prompt.clone();
+        let answer = ask_agy(&d.command(""), ask, &d.schema_path, ARGON_MODEL);
+        assert_eq!(answer.status, Status::Ok, "{:?}", answer.detail);
+        assert_eq!(answer.output, Some(json!({"answer": EVIDENCE})));
+        let argv = d.argv();
+        assert_eq!(value_of(&argv, "--input-format"), "stream-json");
+        assert_eq!(value_of(&argv, "--output-format"), "stream-json");
+        assert!(!argv.iter().any(|a| a == "--print"));
+        assert_eq!(added(&argv), readable);
+        assert_eq!(value_of(&argv, "--mode"), "plan");
+        let text = std::fs::read_to_string(&d.log).unwrap();
+        let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(last["prompt"].as_str(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn stream_result_reads_the_real_agy_stream() {
+        // Lines the real agy printed on 2026-11-15 for a stream-json turn, trimmed.
+        let stdout = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"73fe\",\"init\":{\"model\":\"gemini-4-argon-high\"}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"text_delta\":\"\"}}\n",
+            "{\"event\":\"result\",\"result\":{\"conversation_id\":\"73fe\",\"status\":\"SUCCESS\",\"response\":\"{\\\"ok\\\":true}\",\"num_turns\":1,",
+            "\"usage\":{\"input_tokens\":15181,\"output_tokens\":1485,\"total_tokens\":16666}}}\n",
+        );
+        let envelope = stream_result(stdout).unwrap();
+        assert_eq!(envelope["status"], "SUCCESS");
+        let shape = json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}});
+        let answer = agy_answer(&envelope, &shape);
+        assert_eq!(answer.status, Status::Ok, "{:?}", answer.detail);
+        assert_eq!(answer.output, Some(json!({"ok": true})));
+        assert_eq!(answer.tokens, 16666);
+        let rejected = "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"response\":\"\",\"error\":\"stream input message is missing the \\\"event\\\" field\"}}\n";
+        assert_eq!(stream_result(rejected).unwrap()["status"], "ERROR");
+        assert!(stream_result("not json\n").is_none());
+    }
+
+    #[test]
     fn agy_empty_response_reports_why() {
         let d = dirs();
         let stop = AtomicBool::new(false);
@@ -1301,10 +1344,15 @@ mod reading_tests {
     }
 }
 
-// p8: BEGIN paper-only Argon stream transport
+// agy stream-json transport: every agy call whose prompt does not fit on a command line.
 #[allow(dead_code)]
 pub(super) fn ask_argon_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path) -> Answer { ask_agy_stdin(command, ask, schema_path, ARGON_MODEL) }
 
+/// The prompt goes on stdin as one stream-json message. agy's protocol (checked against the
+/// real CLI on 2026-11-15): input `{"event":"user","message":{"role":"user","content":[...]}}`;
+/// output NDJSON events ending in `{"event":"result","result":{status,response,usage,...}}`,
+/// where `result` is the same envelope `--output-format json` prints. Same read-only sandbox
+/// and readable directories as the command-line transport.
 pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
@@ -1318,11 +1366,14 @@ pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &
         "--print-timeout".to_owned(), format!("{}s", ask.timeout.as_secs().max(1)),
         "--sandbox".to_owned(), "--mode".to_owned(), "plan".to_owned(),
     ]);
-    let input = format!("{}\n", json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":ask.prompt}]}}));
+    add_dirs(&mut argv, ask.readable);
+    let input = format!("{}\n", json!({"event":"user","message":{"role":"user","content":[{"type":"text","text":ask.prompt}]}}));
     let mut child = proc::command(&argv);
     child.current_dir(ask.cwd);
     child.env_remove(super::ENV);
-    let finished = match run_process(child, Some(input), ask.timeout, ask.stop, "argon", ask.raw_path, &mut |_| true) {
+    // A margin past --print-timeout, so agy can report its own timeout first.
+    let limit = ask.timeout + Duration::from_secs(30);
+    let finished = match run_process(child, Some(input), limit, ask.stop, "argon", ask.raw_path, &mut |_| true) {
         Ok(f) => f,
         Err(e) => return spawn_failure(e),
     };
@@ -1331,18 +1382,14 @@ pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &
     let mut answer = match finished.end {
         End::Timeout => Answer::bad(Status::Timeout, 0, "timed out"),
         End::Stopped | End::Capped => Answer::bad(Status::Failed, 0, "stopped"),
-        End::Exited(Some(0)) => {
-            let result = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter(|event| event["type"] == "result").last();
-            if let Some(result) = result {
-                let tokens = token_count(&result).unwrap_or(0);
-                let candidates = envelope_candidates(&result);
-                let valid = candidates.iter().find(|c| schema::validate(ask.schema, c).is_ok()).cloned();
-                checked(valid.or_else(|| candidates.into_iter().last()), ask.schema, tokens, "argon")
-            } else {
-                Answer::bad(Status::Malformed, 0, "argon: no stream result")
+        End::Exited(Some(0)) => match stream_result(&stdout) {
+            Some(envelope) if envelope["status"] == "ERROR" => {
+                let error = envelope["error"].as_str().unwrap_or("no error text");
+                Answer::bad(Status::Failed, token_count(&envelope).unwrap_or(0), format!("argon: agy stream error: {error}"))
             }
-        }
+            Some(envelope) => agy_answer(&envelope, ask.schema),
+            None => Answer::bad(Status::Malformed, 0, "argon: no stream result"),
+        },
         End::Exited(code) => {
             let text = format!("{}\n{stdout}", finished.stderr);
             let status = if quota(&text) { Status::Quota } else { Status::Failed };
@@ -1352,4 +1399,18 @@ pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &
     answer.raw = raw;
     answer
 }
-// p8: END paper-only Argon stream transport
+
+/// The last `result` event of an agy stream, unwrapped to the envelope `--output-format json`
+/// prints. Events are tagged `event` by agy; `type` is accepted for older stand-ins.
+fn stream_result(stdout: &str) -> Option<Value> {
+    let line = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "result" || event["type"] == "result")
+        .last()?;
+    match line.get("result") {
+        Some(inner) if inner.is_object() => Some(inner.clone()),
+        _ => Some(line),
+    }
+}
+// END agy stream-json transport
