@@ -271,7 +271,13 @@ pub fn run(
         developer_instructions: None,
         timeout_s: 1800,
     };
-    let report = codex.run(&req)?;
+    // The self-check builds in the unit's module lane, like its worker and VERIFY.
+    let lane = orch::unit_lane(store, unit, repo)?;
+    let report = match &lane {
+        Some(lane) => codex.run_with_scratch(&req, &lane.env(), std::slice::from_ref(&lane.dir))?,
+        None => codex.run(&req)?,
+    };
+    drop(lane);
     if report["status"] != "completed" {
         return Err(Failure::new("selfcheck", report["error"].to_string()));
     }

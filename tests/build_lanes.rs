@@ -1,0 +1,436 @@
+mod common;
+use axiom::{
+    base::Res,
+    orch,
+    storage::{
+        lane,
+        ledger::normalize,
+        preflight::Probe,
+        retention::{self, Mode},
+        worktree, Class, EntryState, Ledger, Owner, Policy,
+    },
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Barrier},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+struct Free(u64);
+impl Probe for Free {
+    fn volume(&self, _: &Path) -> Res<String> {
+        Ok("fake".into())
+    }
+    fn free_bytes(&self, _: &Path) -> Res<u64> {
+        Ok(self.0)
+    }
+}
+const PLENTY: Free = Free(u64::MAX / 4);
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    repo: PathBuf,
+    store: PathBuf,
+    owner: Owner,
+}
+impl Fixture {
+    fn new() -> Self {
+        let tmp = common::temp();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname='fixture'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
+        let store = home.join("orchestrate/demo/w-1234567890123-abcdef");
+        assert_eq!(
+            orch::run(&store, &["init".into()], true, false).exit_code,
+            0
+        );
+        Self {
+            _tmp: tmp,
+            home,
+            repo,
+            store,
+            owner: Owner {
+                project: "demo".into(),
+                wish: Some("w-1234567890123-abcdef".into()),
+            },
+        }
+    }
+    fn shared(&self) -> PathBuf {
+        worktree::shared_target(&self.home, &self.repo, &self.owner)
+            .unwrap()
+            .unwrap()
+    }
+    /// A warm shared target: a built `debug` with a fingerprint and an artifact.
+    fn warm(&self) -> PathBuf {
+        let shared = self.shared();
+        for (path, body) in [
+            ("debug/.fingerprint/dep-1/lib-dep", "fp"),
+            ("debug/deps/libdep-1.rlib", "rlib"),
+            (".rustc_info.json", "{}"),
+        ] {
+            let p = shared.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        shared
+    }
+    fn lane(&self, module: &str, probe: &dyn Probe) -> Res<Option<lane::Lane>> {
+        lane::acquire_with_probe(&self.home, &self.repo, &self.owner, module, probe)
+    }
+}
+
+/// A command that prints its `CARGO_TARGET_DIR` and appends it to `log`.
+fn print_target(dir: &Path, log: &Path) -> String {
+    let script = dir.join("target.py");
+    fs::write(
+        &script,
+        "import os, sys\nt = os.environ.get('CARGO_TARGET_DIR', 'missing')\nprint(t)\nopen(sys.argv[1], 'a').write(t + '\\n')\n",
+    )
+    .unwrap();
+    format!(
+        "\"{}\" \"{}\" \"{}\"",
+        common::python(),
+        script.display(),
+        log.display()
+    )
+}
+
+#[test]
+fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target() {
+    let f = Fixture::new();
+    let log = f.home.join("targets.log");
+    let command = print_target(&f.home, &log);
+    let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+    for (unit, module) in [("u1", "alpha"), ("u2", "alpha"), ("u3", "beta")] {
+        let brief = f.store.join(format!("{unit}.brief"));
+        let matrix = if unit == "u2" {
+            format!("CONTRACT\n- prints its target\nTEST_MATRIX\nm1 | behaviour | Cargo.toml::case | prints the target | {command}\n")
+        } else {
+            String::new()
+        };
+        fs::write(
+            &brief,
+            format!("GOAL x\nSCOPE Cargo.toml\nVERIFY {command}\n{matrix}"),
+        )
+        .unwrap();
+        rows.push_str(&format!(
+            "{unit}\t{module}\tpending\t\t\t\t{}\n",
+            brief.display()
+        ));
+        orch::append_evidence(
+            &f.store,
+            unit,
+            &orch::Evidence {
+                kind: "run".into(),
+                command: "worker".into(),
+                exit_code: 0,
+                commit: "".into(),
+                ts: "now".into(),
+            },
+        )
+        .unwrap();
+    }
+    fs::write(f.store.join("units.tsv"), rows).unwrap();
+    fs::write(
+        f.store.join("modules.md"),
+        format!(
+            "## alpha\nPURPOSE x\nPATHS Cargo.toml\nDEPENDS none\nCONTRACT x\nACCEPT test `{command}`\n\n## beta\nPURPOSE y\nPATHS src\nDEPENDS none\nCONTRACT y\nACCEPT test `{command}`\n"
+        ),
+    )
+    .unwrap();
+    let target = |run: axiom::base::proc::ShellRun| {
+        assert_eq!(run.exit_code, 0, "{}", run.output);
+        normalize(Path::new(run.output.trim()))
+    };
+    let shared = f.shared();
+    let lanes = normalize(&shared.join("lanes"));
+    let u1 = target(orch::record_verify(&f.store, "u1", &f.repo).unwrap());
+    let u2 = target(orch::record_verify(&f.store, "u2", &f.repo).unwrap());
+    let u3 = target(orch::record_verify(&f.store, "u3", &f.repo).unwrap());
+    assert_eq!(u1, lanes.join("alpha"));
+    assert_eq!(u1, u2, "two units of one module share one lane");
+    assert_eq!(u3, lanes.join("beta"));
+    assert_ne!(u1, u3, "two modules never share a lane");
+    assert!(u1.is_dir() && u3.is_dir());
+    let last_logged = || {
+        normalize(Path::new(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .trim(),
+        ))
+    };
+    // TEST_MATRIX: the orch matrix gate and the engine's RED/final matrix runs.
+    orch::record_matrix(&f.store, "u2", &f.repo, "a1").unwrap();
+    assert_eq!(last_logged(), u1);
+    let red = orch::lifecycle::record_red(&f.store, "u2", "a1", &f.repo).unwrap_err();
+    assert_eq!(
+        red.kind, "red_invalid",
+        "a passing row is not RED: {}",
+        red.message
+    );
+    let red_output = f.store.join("reports/u2.a1.red.m1.txt");
+    assert_eq!(
+        normalize(Path::new(fs::read_to_string(red_output).unwrap().trim())),
+        u1
+    );
+    assert_eq!(
+        target(orch::record_accept(&f.store, "alpha", &f.repo).unwrap()),
+        u1
+    );
+    assert_eq!(
+        target(orch::record_accept(&f.store, "beta", &f.repo).unwrap()),
+        u3
+    );
+    assert_eq!(
+        target(orch::record_full(&f.store, &f.repo, Some(&command)).unwrap()),
+        shared,
+        "FULL TEST keeps the shared warm target"
+    );
+    let ledger = Ledger::open(&f.home).unwrap();
+    for dir in [&u1, &u3] {
+        let entry = ledger.get(dir).unwrap().unwrap();
+        assert_eq!(entry.class, Class::BuildCache);
+        assert_eq!(entry.owner, f.owner);
+        assert_eq!(entry.meta["lane"], true);
+        assert!(!ledger.in_use(dir).unwrap(), "lease released after the run");
+    }
+}
+
+#[test]
+fn a_lane_is_seeded_once_from_the_shared_warm_target() {
+    let f = Fixture::new();
+    let shared = f.warm();
+    let first = f.lane("alpha", &PLENTY).unwrap().unwrap();
+    assert!(first.seeded);
+    assert_eq!(first.dir, normalize(&shared.join("lanes/alpha")));
+    assert_eq!(
+        fs::read_to_string(first.dir.join("debug/deps/libdep-1.rlib")).unwrap(),
+        "rlib"
+    );
+    assert!(first.dir.join("debug/.fingerprint/dep-1/lib-dep").is_file());
+    assert!(first.dir.join(".rustc_info.json").is_file());
+    assert!(
+        !first.dir.join("lanes").exists(),
+        "a seed never copies other lanes"
+    );
+    drop(first);
+    fs::write(shared.join("debug/deps/libnew-2.rlib"), "new").unwrap();
+    let again = f.lane("alpha", &PLENTY).unwrap().unwrap();
+    assert!(
+        !again.seeded,
+        "an existing lane is reused, not copied again"
+    );
+    assert!(!again.dir.join("debug/deps/libnew-2.rlib").exists());
+    let other = f.lane("beta", &PLENTY).unwrap().unwrap();
+    assert!(other.seeded);
+    assert!(other.dir.join("debug/deps/libnew-2.rlib").is_file());
+    assert_ne!(other.dir, again.dir);
+    assert_eq!(
+        other.env(),
+        vec![(
+            "CARGO_TARGET_DIR".to_string(),
+            other.dir.to_string_lossy().into_owned()
+        )]
+    );
+
+    // Concurrent first users of one module: exactly one copies.
+    let barrier = Arc::new(Barrier::new(4));
+    let (home, repo, owner) = (f.home.clone(), f.repo.clone(), f.owner.clone());
+    let seeded: Vec<bool> = (0..4)
+        .map(|_| {
+            let (barrier, home, repo, owner) =
+                (barrier.clone(), home.clone(), repo.clone(), owner.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                lane::acquire_with_probe(&home, &repo, &owner, "gamma", &PLENTY)
+                    .unwrap()
+                    .unwrap()
+                    .seeded
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert_eq!(seeded.iter().filter(|s| **s).count(), 1, "{seeded:?}");
+    assert!(!shared.join("lanes/gamma.partial").exists());
+
+    // A lane outlives its wish: the next wish building in it takes it over.
+    let next = Owner {
+        project: "demo".into(),
+        wish: Some("w-1234567890124-bcdefa".into()),
+    };
+    let taken = lane::acquire_with_probe(&f.home, &f.repo, &next, "alpha", &PLENTY)
+        .unwrap()
+        .unwrap();
+    assert!(!taken.seeded);
+    let entry = Ledger::open(&f.home)
+        .unwrap()
+        .get(&taken.dir)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.owner, next);
+}
+
+#[test]
+fn a_lane_without_a_warm_shared_target_starts_empty() {
+    let f = Fixture::new();
+    let lane = f.lane("alpha", &Free(0)).unwrap().unwrap();
+    assert!(!lane.seeded);
+    assert!(lane.dir.is_dir());
+    assert_eq!(fs::read_dir(&lane.dir).unwrap().count(), 0);
+}
+
+#[test]
+fn non_cargo_repository_has_no_lane() {
+    let f = Fixture::new();
+    fs::remove_file(f.repo.join("Cargo.toml")).unwrap();
+    assert!(f.lane("alpha", &PLENTY).unwrap().is_none());
+}
+
+#[test]
+fn disk_guard_refuses_a_seed_below_the_build_floor() {
+    let f = Fixture::new();
+    let shared = f.warm();
+    let need = (2 + 4 + 2) as u64; // fingerprint, rlib and .rustc_info.json
+    let floor = Policy::default().lane_floor_bytes;
+    assert_eq!(floor, 100 * GIB);
+    let refused = f.lane("alpha", &Free(floor + need - 1)).err().unwrap();
+    assert_eq!(refused.kind, "disk_space", "{}", refused.message);
+    assert!(
+        refused.message.contains("build lane alpha not seeded"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        refused.message.contains("lane_floor_bytes"),
+        "{}",
+        refused.message
+    );
+    assert!(!shared.join("lanes/alpha").exists());
+    assert!(!shared.join("lanes/alpha.partial").exists());
+    assert!(
+        f.lane("alpha", &Free(floor + need))
+            .unwrap()
+            .unwrap()
+            .seeded
+    );
+
+    // A policy reserve above the lane floor governs.
+    fs::create_dir_all(f.home.join("storage")).unwrap();
+    fs::write(
+        f.home.join("storage/policy.json"),
+        format!(r#"{{"reserve_bytes": {}}}"#, 200 * GIB),
+    )
+    .unwrap();
+    assert_eq!(
+        f.lane("beta", &Free(150 * GIB)).err().unwrap().kind,
+        "disk_space"
+    );
+    assert!(!shared.join("lanes/beta").exists());
+    // An existing lane needs no copy and is never refused.
+    assert!(!f.lane("alpha", &Free(0)).unwrap().unwrap().seeded);
+}
+
+#[test]
+fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
+    let f = Fixture::new();
+    f.warm();
+    let held = f.lane("alpha", &PLENTY).unwrap().unwrap();
+    let dir = held.dir.clone();
+    let policy = Policy::default();
+    let planned = |mode, at| {
+        retention::plan(&f.home, &policy, mode, at)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.path == dir)
+    };
+    assert!(
+        planned(Mode::Pressure, now()).is_none(),
+        "a leased lane is kept"
+    );
+    let later = now() + 8 * 86_400_000;
+    assert!(planned(Mode::Routine, later).is_none());
+    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now()).unwrap();
+    let outcome = retention::execute(
+        &f.home,
+        &plan,
+        now(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(outcome
+        .records
+        .iter()
+        .all(|r| normalize(Path::new(&r.path)) != dir));
+    assert!(dir.is_dir());
+    drop(held);
+    assert!(planned(Mode::Routine, now()).is_none(), "recently used");
+    assert_eq!(planned(Mode::Routine, later).unwrap().reason, "idle_lane");
+    let item = planned(Mode::Pressure, now()).unwrap();
+    assert_eq!(item.reason, "idle_lane");
+    let plan = retention::Plan {
+        items: vec![item],
+        ..Default::default()
+    };
+    let outcome = retention::execute(
+        &f.home,
+        &plan,
+        now(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(outcome.records[0].outcome, "done", "{:?}", outcome.records);
+    assert!(!dir.exists());
+    let ledger = Ledger::open(&f.home).unwrap();
+    assert_eq!(
+        ledger.get(&dir).unwrap().unwrap().state,
+        EntryState::Deleted
+    );
+    // The shared warm target, holding the lanes directory, is never reclaimed with them.
+    assert!(f.shared().join("debug").is_dir());
+    let again = f.lane("alpha", &PLENTY).unwrap().unwrap();
+    assert!(again.seeded, "a reclaimed lane is seeded again on next use");
+    assert_eq!(
+        ledger.get(&dir).unwrap().unwrap().state,
+        EntryState::Present
+    );
+}

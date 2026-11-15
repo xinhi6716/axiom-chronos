@@ -74,6 +74,16 @@ fn cache_reason(e: &Entry, policy: &Policy, mode: Mode, now_ms: i64) -> Option<&
     if shared_busy(e) {
         return None;
     }
+    // A build lane belongs to no worktree: it is reclaimable once idle. Planning skips a
+    // leased lane and deletion re-checks the lease, so a lane in use is never removed.
+    if e.meta["lane"].as_bool() == Some(true) {
+        let days = policy
+            .build_cache_days
+            .saturating_mul(86_400_000)
+            .min(i64::MAX as u64) as i64;
+        let idle = now_ms.saturating_sub(e.last_used_ms) >= days;
+        return (mode == Mode::Pressure || idle).then_some("idle_lane");
+    }
     let reason = match e.meta["worktree_state"].as_str()? {
         "merged" => "merged_worktree_cache",
         "abandoned" => "abandoned_worktree_cache",

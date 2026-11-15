@@ -181,6 +181,38 @@ fn model_and_effort_applied() {
         .any(|r| r["method"] == "turn/start" && r["params"]["effort"] == "high"));
 }
 #[test]
+fn self_check_builds_in_the_unit_module_lane() {
+    let f = Fixture::new(
+        json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
+        "",
+    );
+    fs::write(
+        f.repo.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    f.run();
+    let log = fs::read_to_string(&f.log).unwrap();
+    let start: Value = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    let config = &start["params"]["config"];
+    let target = config["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no lane target: {config}"));
+    assert!(
+        std::path::Path::new(target).ends_with(std::path::Path::new("lanes").join("m")),
+        "{target}"
+    );
+    assert_eq!(
+        config["sandbox_workspace_write"]["writable_roots"],
+        json!([target])
+    );
+}
+
+#[test]
 fn report_schema_and_asset() {
     let f = Fixture::new(
         json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),

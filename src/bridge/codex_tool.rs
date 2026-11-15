@@ -802,6 +802,14 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             (Some(root), Some(u)) => orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?,
             _ => None,
         };
+        // The unit's module lane: its workers build where the engine's VERIFY, TEST_MATRIX,
+        // ACCEPT and self-check of the module build, never in another module's target.
+        let lane = match (&store, unit) {
+            (Some(root), Some(u)) => orch::unit_lane(root, u, Path::new(cwd))?,
+            _ => None,
+        };
+        let lane_env: Vec<(String, String)> = lane.iter().flat_map(|l| l.env()).collect();
+        let lane_roots: Vec<PathBuf> = lane.iter().map(|l| l.dir.clone()).collect();
         if let (Some(root), Some(u)) = (&store, unit) {
             let matrix = orch::unit_brief(root, u)?;
             if !matrix.test_matrix.is_empty() && !orch::lifecycle::validate_red(root, u, &attempt_id, Path::new(cwd))? {
@@ -811,7 +819,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     matrix.test_matrix.iter().map(|r|r.file.as_str()).collect::<Vec<_>>().join(", "),
                     matrix.contract.join("\n"),
                     matrix.test_matrix.iter().map(|r|format!("{} | {} | {}::{} | {} | {}",r.id,r.kind,r.file,r.case,r.assertion,r.command)).collect::<Vec<_>>().join("\n"));
-                let red_worker = server.run(&req)?;
+                let red_worker = if lane.is_some() {
+                    server.run_with_scratch(&req, &lane_env, &lane_roots)?
+                } else {
+                    server.run(&req)?
+                };
                 req.brief = implement_brief;
                 req.output_schema = implement_schema;
                 if red_worker["status"] != "completed" { return Err(Failure::new("red_invalid", "matrix tests-first worker did not complete")); }
@@ -845,15 +857,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 };
                 if unit.is_some() {
                     crate::storage::worktree::register(&home, Path::new(cwd), &owner)?;
-                    let worker_env =
-                        crate::storage::worktree::worker_env(&home, Path::new(cwd), &owner)?;
-                    roots.extend(
-                        worker_env
-                            .iter()
-                            .filter(|(key, _)| key == "CARGO_TARGET_DIR")
-                            .map(|(_, value)| PathBuf::from(value)),
-                    );
-                    env.extend(worker_env);
+                    roots.extend(lane_roots.iter().cloned());
+                    env.extend(lane_env.iter().cloned());
                 }
                 server.run_with_scratch(&req, &env, &roots)
             })();

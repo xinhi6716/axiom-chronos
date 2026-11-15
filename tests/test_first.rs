@@ -236,6 +236,36 @@ fn matrix_runs_after_verify() {
     assert_eq!(turns[0]["params"]["outputSchema"]["title"],"axiom.self_check.v1");
 }
 #[test]
+fn every_codex_turn_of_a_unit_builds_in_its_module_lane() {
+    let f = RunFixture::matrix("normal");
+    std::fs::write(f.repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
+    for args in [
+        vec!["add", "Cargo.toml"],
+        vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "cargo"],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&f.repo).status().unwrap().success());
+    }
+    let r = f.run("terra");
+    assert_eq!(r["status"], "completed", "{r}");
+    let log = std::fs::read_to_string(&f.log).unwrap();
+    let starts: Vec<serde_json::Value> = log
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .filter(|v: &serde_json::Value| v["method"] == "thread/start")
+        .collect();
+    assert_eq!(starts.len(), 3, "tests-first worker, worker and self-check: {log}");
+    let targets: Vec<&str> = starts
+        .iter()
+        .map(|s| s["params"]["config"]["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"].as_str().unwrap_or("missing"))
+        .collect();
+    assert!(targets.iter().all(|t| *t == targets[0]), "{targets:?}");
+    assert!(std::path::Path::new(targets[0]).ends_with(std::path::Path::new("lanes").join("m")), "{targets:?}");
+    for s in &starts {
+        let roots = s["params"]["config"]["sandbox_workspace_write"]["writable_roots"].as_array().unwrap();
+        assert!(roots.iter().any(|root| root == targets[0]), "{s}");
+    }
+}
+#[test]
 fn matrix_failed_and_not_run() {
     for (mode,kind) in [("finalfail","matrix_failed"),("zero","matrix_not_run")] {
         let f=RunFixture::matrix(mode);

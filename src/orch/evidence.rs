@@ -540,13 +540,63 @@ pub fn scratch_dir(store: &Path, parts: &[&str]) -> PathBuf {
         .fold(store.join("scratch"), |path, part| path.join(part))
 }
 
-fn run_scratch(store: &Path, command: &str, repo: &Path, dir: &Path) -> Res<ShellRun> {
+/// The build lane of `module` (its own Cargo target), leased while the value lives; None
+/// when `repo` is not an eligible Cargo repository.
+pub fn module_lane(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+) -> Res<Option<crate::storage::lane::Lane>> {
+    let (home, owner) = super::store::storage_context(store);
+    crate::storage::lane::acquire(&home, repo, &owner, module)
+}
+
+/// The module (track) of `unit`.
+fn unit_module(store: &Path, unit: &str) -> Res<String> {
+    read_units(store)?
+        .into_iter()
+        .find(|u| u.id == unit)
+        .map(|u| u.track)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))
+}
+
+/// The build lane of the module of `unit`.
+pub fn unit_lane(store: &Path, unit: &str, repo: &Path) -> Res<Option<crate::storage::lane::Lane>> {
+    module_lane(store, &unit_module(store, unit)?, repo)
+}
+
+/// Where a command's Cargo builds land.
+#[derive(Clone, Copy)]
+enum Build<'a> {
+    /// The repository's shared warm target: FULL TEST.
+    Shared,
+    /// The lane of a module: its units' VERIFY, TEST_MATRIX and the module ACCEPT.
+    Lane(&'a str),
+}
+
+fn run_scratch(
+    store: &Path,
+    command: &str,
+    repo: &Path,
+    dir: &Path,
+    build: Build,
+) -> Res<ShellRun> {
     let (home, owner) = super::store::storage_context(store);
     crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
     let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
     let result = (|| {
         let mut env = base::proc::scratch_env(dir).map_err(io)?;
-        env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+        let _lane = match build {
+            Build::Shared => {
+                env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+                None
+            }
+            Build::Lane(module) => {
+                let lane = module_lane(store, module, repo)?;
+                env.extend(lane.iter().flat_map(|l| l.env()));
+                lane
+            }
+        };
         base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &env)
     })();
     drop(lease);
@@ -577,6 +627,7 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
         &m.accept_command,
         repo,
         &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
+        Build::Lane(module),
     )?;
     crate::storage::ensure_dir(
         &super::store::storage_context(store).0,
@@ -695,11 +746,13 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
     }
     let brief = unit_brief(store, unit)?;
     guard_verify(store, unit, repo)?;
+    let module = unit_module(store, unit)?;
     let result = run_scratch(
         store,
         &brief.verify,
         repo,
         &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
+        Build::Lane(&module),
     )?;
     let dir = store.join("reports");
     crate::storage::ensure_dir(
@@ -756,6 +809,7 @@ pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<Shel
         &command,
         repo,
         &scratch_dir(store, &["fulltest", &base::unique()]),
+        Build::Shared,
     )?;
     append_evidence(
         store,
@@ -1170,12 +1224,14 @@ fn current_attempt_in(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Option
 
 pub fn record_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
     let brief = unit_brief(store, unit)?;
+    let module = unit_module(store, unit)?;
     for entry in &brief.test_matrix {
         let result = run_scratch(
             store,
             &entry.command,
             repo,
             &scratch_dir(store, &[unit, &format!("matrix-{}", base::unique())]),
+            Build::Lane(&module),
         )?;
         append_evidence(
             store,

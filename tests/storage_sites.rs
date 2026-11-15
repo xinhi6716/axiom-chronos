@@ -278,6 +278,12 @@ fn unit_worker_cargo_env_and_worktree() {
         assert_eq!(roots.len(), if cargo { 2 } else { 1 });
         if cargo {
             assert_eq!(roots[1], env["CARGO_TARGET_DIR"]);
+            // The worker builds in its module's lane, the same one VERIFY uses below.
+            assert!(
+                Path::new(env["CARGO_TARGET_DIR"].as_str().unwrap())
+                    .ends_with(Path::new("lanes").join("m")),
+                "{env}"
+            );
         }
         // VERIFY inherits the runner's environment: the engine injects the shared
         // target only for an eligible Cargo repository and otherwise leaves any

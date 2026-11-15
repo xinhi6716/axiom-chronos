@@ -29,6 +29,9 @@ pub struct Policy {
     pub compress_after_days: u64,
     pub low_disk_bytes: u64,
     pub reserve_bytes: u64,
+    /// Free space a build-lane seed must leave on its volume (the owner's floor for builds);
+    /// a seed uses the larger of this and `reserve_bytes`.
+    pub lane_floor_bytes: u64,
     pub estimates: Estimates,
 }
 impl Default for Policy {
@@ -38,6 +41,7 @@ impl Default for Policy {
             compress_after_days: 30,
             low_disk_bytes: 5 * 1024 * 1024 * 1024,
             reserve_bytes: 2 * 1024 * 1024 * 1024,
+            lane_floor_bytes: 100 * 1024 * 1024 * 1024,
             estimates: Estimates::default(),
         }
     }

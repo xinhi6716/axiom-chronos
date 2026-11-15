@@ -463,6 +463,20 @@ impl Ledger {
             Ok(())
         })
     }
+    /// Hands the entry at `path` to `owner` when it has `class`; an entry of another class
+    /// keeps its owner, so a later `register` still reports the conflict.
+    pub fn reassign(&self, path: &Path, class: Class, owner: &Owner) -> Res<()> {
+        if owner.project != super::SYSTEM_PROJECT {
+            base::require_slug("project", &owner.project)?;
+        }
+        self.conn
+            .execute(
+                "UPDATE ledger_entries SET project=?1, wish=?2 WHERE path_key=?3 AND class=?4",
+                params![owner.project, owner.wish, key(path), class.as_str()],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
     pub fn lease(&self, path: &Path) -> Res<Lease> {
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;

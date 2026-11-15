@@ -1269,9 +1269,11 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
         let lease = crate::storage::Ledger::open(&home)?.lease(&verify_scratch)?;
         let mut verify_env = base::proc::scratch_env(&verify_scratch)
             .map_err(|e| Failure::new("io", e.to_string()))?;
-        verify_env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+        let lane = super::evidence::unit_lane(store, unit, repo)?;
+        verify_env.extend(lane.iter().flat_map(|l| l.env()));
         let verify_result =
             base::proc::run_shell_env(&brief.verify, repo, Duration::from_secs(1800), &verify_env);
+        drop(lane);
         drop(lease);
         drop(verify_cleanup);
         match verify_result {
@@ -1384,10 +1386,12 @@ fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &super::parse::M
     let scratch = scratch_dir(store, &[unit, attempt, kind, &row.id]);
     crate::storage::ensure_dir(&home, &scratch, crate::storage::Class::Scratch, &owner)?;
     let mut env = base::proc::scratch_env(&scratch).map_err(|e| Failure::new("io", e.to_string()))?;
-    env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+    let lane = super::evidence::unit_lane(store, unit, repo)?;
+    env.extend(lane.iter().flat_map(|l| l.env()));
     let lease = crate::storage::Ledger::open(&home)?.lease(&scratch)?;
     let result = base::proc::run_shell_env(&row.command, repo, Duration::from_secs(1800), &env);
     drop(lease);
+    drop(lane);
     let _ = crate::storage::retention::remove_scratch(&home, &scratch, &owner, "unit_ended", false);
     let result = result?;
     let dir = store.join("reports");

@@ -33,7 +33,7 @@ fn bridge_documentation_contract() {
             "Setup preflights disk space before starting each step; `cargo-fetch` and steps with cache directories use the cache-build estimate, and other steps use the setup-step estimate.",
             "In `.axiom/setup.json`, the top-level `estimates` object accepts `wish`, `batch`, `unpack` and `cache_build`, and each step can have an `estimate`; a step estimate takes precedence for that step.",
             "`orch report` writes `<store>/receipts.json` with `T` (wish window), `N` (final verified non-superseded units), `T/N`, mean concurrency (run overlap integrated over the whole window, including idle gaps), `peak` and `cap`; failed and cancelled runs count.",
-            "Per-attempt scratch writable roots: unit runs get workspace-write with `<store>/scratch/<unit>/<attempt>` as an extra writable root, plus the shared `CARGO_TARGET_DIR` for eligible Cargo repositories; Astra stays read-only.",
+            "Per-attempt scratch writable roots: unit runs get workspace-write with `<store>/scratch/<unit>/<attempt>` as an extra writable root, plus the module's build-lane `CARGO_TARGET_DIR` for eligible Cargo repositories; Astra stays read-only.",
             "Workers and VERIFY commands get private scratch (`TMP`, `TEMP`, `TMPDIR`, pytest `--basetemp`) under `<store>/scratch/`",
             "`scope-unattributed`",
             r#"returns `status: "refused"` with `error.kind` `already_running` or `already_verified` and the `owner`"#,

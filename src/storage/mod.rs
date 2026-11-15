@@ -7,6 +7,7 @@ use std::{
 };
 
 pub mod archive;
+pub mod lane;
 pub mod ledger;
 pub mod policy;
 pub mod preflight;
