@@ -1332,7 +1332,6 @@ pub(super) fn ask_agy_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &
         End::Timeout => Answer::bad(Status::Timeout, 0, "timed out"),
         End::Stopped | End::Capped => Answer::bad(Status::Failed, 0, "stopped"),
         End::Exited(Some(0)) => {
-    add_dirs(&mut argv, ask.readable);
             let result = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|event| event["type"] == "result").last();
             if let Some(result) = result {

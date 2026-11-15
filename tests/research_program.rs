@@ -29,6 +29,8 @@ struct Fake {
     prompts: Mutex<Vec<(String, Value)>>,
     cost: f64,
     stop_on_call: bool,
+    /// What the member reports besides its answer, such as reads it was refused.
+    detail: Option<&'static str>,
 }
 impl Fake {
     fn new(name: &'static str) -> Self {
@@ -40,6 +42,7 @@ impl Fake {
             prompts: Mutex::new(vec![]),
             cost: 0.01,
             stop_on_call: false,
+            detail: None,
         }
     }
 }
@@ -63,6 +66,7 @@ impl ResearchMember for Fake {
             _ => Status::Ok,
         };
         let mut output = match call.stage.as_str() {
+            "investigate" if self.mode == "empty" => json!({"items":[]}),
             "investigate" => {
                 json!({"items":[{"claim":"claim", "source":"src/a", "confidence":"high", "evidence":"proof"}]})
             }
@@ -92,7 +96,7 @@ impl ResearchMember for Fake {
             provider: self.name.into(),
             usd: Some(self.cost),
             tokens: 5,
-            detail: None,
+            detail: self.detail.map(str::to_owned),
         }
     }
 }
@@ -286,6 +290,60 @@ fn degraded_members_are_recorded_and_two_valid_are_required() {
         error.message
     );
     assert!(!c.cfg(10.).store.join("astra/plan.json").exists());
+}
+#[test]
+fn refused_reads_and_empty_answers_are_on_record_not_silent() {
+    const AGY: &str = "agy refused read_file (ReadFile)";
+    const FABLE: &str = "refused: Read E:/refs/brief.md";
+    let mut c = Case::new();
+    c.b.detail = Some(FABLE);
+    c.c.mode = "empty";
+    c.c.detail = Some(AGY);
+    for later in [&mut c.red, &mut c.pre, &mut c.synth] {
+        later.detail = Some(FABLE);
+    }
+    let stop = AtomicBool::new(false);
+    assert_eq!(c.run(10., &stop).unwrap()["complete"], true);
+    let s = state::load(&c.cfg(10.).store).unwrap().unwrap();
+    let investigation = &s.stages[0];
+    assert_eq!(investigation.stage, Stage::Investigation);
+    // A usable answer keeps its refused reads on record; a valid but empty one is no finding.
+    assert_eq!(
+        investigation.detail.as_deref(),
+        Some(format!("b: ok; {FABLE}; c: no findings; {AGY}").as_str())
+    );
+    assert_eq!(investigation.members["b"], "Ok");
+    assert_eq!(investigation.members["c"], "NoFindings");
+    let program = research_program::program_dir(&c.cfg(10.).store);
+    assert!(!program.join("01-investigation/c/findings.json").exists());
+    assert!(program.join("01-investigation/b/findings.json").is_file());
+    for (stage, member) in [
+        (Stage::RedTeam, "red"),
+        (Stage::PreMortem, "pre"),
+        (Stage::Synthesis, "synth"),
+    ] {
+        let entry = s.stages.iter().find(|e| e.stage == stage).unwrap();
+        assert_eq!(
+            entry.detail.as_deref(),
+            Some(format!("{member}: ok; {FABLE}").as_str()),
+            "{stage:?}"
+        );
+    }
+    // Empty answers do not make up the quorum, and each says why it counted for nothing.
+    let mut c = Case::new();
+    c.b.mode = "empty";
+    c.c.mode = "empty";
+    c.c.detail = Some(AGY);
+    let error = c.run(10., &stop).unwrap_err();
+    assert_eq!(error.kind, "too_few_members");
+    assert_eq!(
+        error.message,
+        format!("fewer than two members delivered valid findings (b: no findings; c: no findings; {AGY})")
+    );
+    let s = state::load(&c.cfg(10.).store).unwrap().unwrap();
+    assert_eq!(s.stages[0].status, StageStatus::Failed);
+    assert_eq!(s.stages[0].detail.as_deref(), Some(error.message.as_str()));
+    assert_eq!(c.debate.0.load(Ordering::SeqCst), 0);
 }
 #[test]
 fn stage_prompts_ask_for_exactly_the_json_their_schema_checks() {
@@ -575,5 +633,202 @@ mod council_stage_integration {
         let setup = case.setup("disagree,resolve-a", "disagree");
         case.run(&setup, &Astra::ok()).unwrap();
         assert_eq!(case.calls().iter().filter(|c| c["role"] == "argon").count(), 1);
+    }
+}
+
+/// The bridge's own research members (`council` action `program`), end to end with fake agy and
+/// claude: each gets the program's evidence directories, and a valid but empty answer after
+/// refused reads ends up on record in state.json instead of counting as findings.
+mod bridge_program {
+    use super::common;
+    use axiom::{
+        base::{Failure, Res},
+        bridge::{call, Bridge, Config},
+        council::Setup,
+        orch,
+        research_program::{
+            self,
+            state::{self, StageEntry, StageStatus},
+            Stage,
+        },
+    };
+    use serde_json::{json, Value};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    const EVIDENCE: &str = "P1 is confirmed by units.tsv line 12";
+
+    struct Program {
+        _temp: tempfile::TempDir,
+        cwd: PathBuf,
+        home: PathBuf,
+        store: PathBuf,
+        refs: PathBuf,
+        brief: PathBuf,
+        outside: PathBuf,
+        log: PathBuf,
+    }
+    impl Program {
+        fn new() -> Self {
+            let temp = common::temp();
+            let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
+            let refs = home.join("refs");
+            let outside = temp.path().join("elsewhere").join("notes.md");
+            for dir in [&cwd, &refs, &outside.parent().unwrap().to_path_buf()] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let brief = refs.join("brief.md");
+            fs::write(&brief, EVIDENCE).unwrap();
+            fs::write(&outside, "not under any readable directory").unwrap();
+            Self {
+                store: orch::store_for(&home, "demo").unwrap(),
+                log: temp.path().join("calls.jsonl"),
+                _temp: temp,
+                cwd,
+                home,
+                refs,
+                brief,
+                outside,
+            }
+        }
+        fn member(&self, scenario: &str) -> Res<Vec<String>> {
+            let mut argv = common::fake("fake_member");
+            argv.push(format!("--fake-scenario={scenario}"));
+            argv.push(format!("--fake-log={}", self.log.display()));
+            Ok(argv)
+        }
+        /// Runs the program through the bridge; the brief names the binding brief under the data
+        /// home, and every member tries to read `read`. Astra has no Codex here, so it fails.
+        fn run(&self, scenario: &str, read: &Path) -> Value {
+            let bridge = Bridge::new(Config {
+                data_home: Some(self.home.clone()),
+                codex: Err(Failure::new("not_installed", "no Codex in this test")),
+                wsl: None,
+                on_windows: false,
+            })
+            .with_council(Setup::new(self.member(scenario), self.member(scenario)));
+            let brief = format!(
+                "Confirm P1; the binding brief is {}.\nREAD-EVIDENCE {}\n",
+                self.brief.display(),
+                read.display()
+            );
+            call(
+                &bridge,
+                "council",
+                &json!({"action":"program", "project":"demo", "cwd":self.cwd, "brief":brief}),
+            )
+        }
+        /// The investigation turn of `role`, as the fake logged it.
+        fn investigation_call(&self, role: &str) -> Value {
+            fs::read_to_string(&self.log)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|c| {
+                    c["role"] == role && c["prompt"].as_str().unwrap().contains("Findings schema:")
+                })
+                .unwrap_or_else(|| panic!("no {role} investigation call"))
+        }
+        fn investigation(&self) -> StageEntry {
+            let s = state::load(&self.store).unwrap().unwrap();
+            s.stages
+                .into_iter()
+                .find(|e| e.stage == Stage::Investigation)
+                .unwrap()
+        }
+    }
+    fn argv(call: &Value) -> Vec<String> {
+        serde_json::from_value(call["argv"].clone()).unwrap()
+    }
+    fn added(argv: &[String]) -> Vec<PathBuf> {
+        argv.windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| PathBuf::from(&w[1]))
+            .collect()
+    }
+    fn value_of<'a>(argv: &'a [String], flag: &str) -> &'a str {
+        let at = argv
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("{flag} in {argv:?}"));
+        &argv[at + 1]
+    }
+
+    #[test]
+    fn program_members_get_the_project_home_store_and_named_refs_and_read_outside_cwd() {
+        let p = Program::new();
+        p.run("", &p.brief);
+        let expected = vec![
+            p.cwd.clone(),
+            p.home.clone(),
+            p.store.clone(),
+            p.refs.clone(),
+        ];
+        let agy = p.investigation_call("argon");
+        let agy_argv = argv(&agy);
+        assert_eq!(added(&agy_argv), expected);
+        assert!(agy_argv.iter().any(|a| a == "--sandbox"));
+        assert_eq!(value_of(&agy_argv, "--mode"), "plan");
+        let fable = p.investigation_call("fable");
+        let fable_argv = argv(&fable);
+        assert_eq!(added(&fable_argv), expected);
+        assert_eq!(value_of(&fable_argv, "--tools"), "Read,Glob,Grep");
+        assert_eq!(value_of(&fable_argv, "--allowedTools"), "Read,Glob,Grep");
+        assert!(fable_argv.iter().any(|a| a == "--restricted"));
+        for call in [&agy, &fable] {
+            assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), p.cwd);
+        }
+        // Both read the brief under the data home, outside their cwd, and their findings say so.
+        let program = research_program::program_dir(&p.store);
+        for member in ["argon", "fable"] {
+            let findings = program
+                .join("01-investigation")
+                .join(member)
+                .join("findings.json");
+            let findings: Value = serde_json::from_slice(&fs::read(findings).unwrap()).unwrap();
+            assert_eq!(findings["items"][0]["claim"], EVIDENCE, "{member}");
+        }
+        let entry = p.investigation();
+        assert_eq!(entry.status, StageStatus::Done);
+        assert_eq!(entry.members["argon"], "Ok");
+        assert_eq!(entry.members["fable"], "Ok");
+        assert_eq!(
+            entry.detail.as_deref(),
+            Some("astra: no Codex in this test")
+        );
+    }
+
+    #[test]
+    fn an_empty_answer_after_refused_reads_is_on_record_and_not_a_finding() {
+        let p = Program::new();
+        let reply = p.run("empty-items", &p.outside);
+        assert_eq!(
+            reply["structuredContent"]["error"]["kind"], "too_few_members",
+            "{reply}"
+        );
+        let entry = p.investigation();
+        assert_eq!(entry.status, StageStatus::Failed);
+        let detail = entry.detail.unwrap();
+        assert!(
+            detail.contains("argon: no findings; agy refused read_file (ReadFile)"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(&format!(
+                "fable: no findings; refused: Read {}",
+                p.outside.display()
+            )),
+            "{detail}"
+        );
+        assert!(detail.contains("astra: no Codex in this test"), "{detail}");
+        let program = research_program::program_dir(&p.store);
+        for member in ["argon", "fable"] {
+            let dir = program.join("01-investigation").join(member);
+            let raw = fs::read_to_string(dir.join("raw.txt")).unwrap();
+            assert!(raw.contains(r#"{\"items\":[]}"#), "{member}: {raw}");
+            assert!(!dir.join("findings.json").exists(), "{member}");
+        }
     }
 }

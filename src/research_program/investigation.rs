@@ -59,6 +59,9 @@ pub struct MemberOutcome {
     pub reply: MemberReply,
 }
 
+/// The detail of a member whose valid answer held no findings.
+const NO_FINDINGS: &str = "no findings";
+
 fn io_error(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -160,11 +163,22 @@ pub fn investigate(
                 .and_then(|output| schema::validate(&schema, output))
             {
                 Ok(()) => {
-                    let path = call.out_dir.join("findings.json");
-                    let data = serde_json::to_vec_pretty(reply.output.as_ref().unwrap())
-                        .map_err(|e| Failure::new("parse", e.to_string()))?;
-                    fs::write(&path, data).map_err(io_error)?;
-                    findings = Some(path);
+                    let output = reply.output.as_ref().unwrap();
+                    if output["items"].as_array().is_some_and(Vec::is_empty) {
+                        // Valid but empty: nothing was investigated (in the 3.0.0 wish, a Fable
+                        // that could not read). It does not count toward the quorum, and why
+                        // it is empty (refused reads, say) stays on record.
+                        detail = Some(match detail {
+                            Some(why) => format!("{NO_FINDINGS}; {why}"),
+                            None => NO_FINDINGS.into(),
+                        });
+                    } else {
+                        let path = call.out_dir.join("findings.json");
+                        let data = serde_json::to_vec_pretty(output)
+                            .map_err(|e| Failure::new("parse", e.to_string()))?;
+                        fs::write(&path, data).map_err(io_error)?;
+                        findings = Some(path);
+                    }
                 }
                 Err(error) => {
                     status = Status::Malformed;

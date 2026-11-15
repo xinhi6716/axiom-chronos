@@ -176,7 +176,11 @@ impl ResearchMember for Metered<'_> {
                 .and_then(|value| schema::validate(&call.schema, value));
             if let Err(error) = valid {
                 reply.status = Status::Malformed;
-                reply.detail = Some(error);
+                // Keep what the member reported (refused reads, say) after the schema error.
+                reply.detail = Some(match reply.detail.take() {
+                    Some(detail) => format!("{error}; {detail}"),
+                    None => error,
+                });
             }
         }
         if let Some(statuses) = self.statuses {
@@ -191,6 +195,7 @@ impl ResearchMember for Metered<'_> {
         reply
     }
 }
+/// The member's answer, with what it reported besides (refused reads, say) for the stage record.
 fn call_member(
     member: &dyn ResearchMember,
     stage: &str,
@@ -200,7 +205,7 @@ fn call_member(
     budget: &Mutex<Budget>,
     failure: &Mutex<Option<Failure>>,
     stop: &AtomicBool,
-) -> Res<Value> {
+) -> Res<(Value, Option<String>)> {
     fs::create_dir_all(dir).map_err(io)?;
     let call = MemberCall {
         member: member.name().into(),
@@ -244,7 +249,16 @@ fn call_member(
         .output
         .ok_or_else(|| Failure::new("malformed", "missing member output"))?;
     schema::validate(&shape, &value).map_err(|e| Failure::new("malformed", e))?;
-    Ok(value)
+    Ok((value, reply.detail))
+}
+/// One member's line in an investigation's stage detail, or none when it delivered findings
+/// and reported nothing else.
+fn investigator_note(o: &investigation::MemberOutcome) -> Option<String> {
+    match (o.status, o.findings.is_some(), o.detail.as_deref()) {
+        (Status::Ok, true, None) => None,
+        (Status::Ok, true, Some(detail)) => Some(format!("{}: ok; {detail}", o.member)),
+        (status, _, detail) => Some(format!("{}: {}", o.member, detail.unwrap_or(status.word()))),
+    }
 }
 /// The prompt for a red-team, pre-mortem or synthesis turn. It names the stage's task and
 /// carries the stage's schema itself, so every member is asked for exactly the JSON that is
@@ -518,19 +532,18 @@ pub fn run(
                         }
                         other => other?,
                     };
-                    let mut reasons = Vec::new();
+                    // A member that delivered nothing is on record with its reason, and one that
+                    // delivered with something to report (refused reads, say) with that.
+                    let notes: Vec<String> =
+                        outcomes.iter().filter_map(investigator_note).collect();
+                    stage_detail = (!notes.is_empty()).then(|| notes.join("; "));
                     for o in outcomes {
-                        if o.status != Status::Ok {
-                            reasons.push(format!(
-                                "{}: {}",
-                                o.member,
-                                o.detail.as_deref().unwrap_or(o.status.word())
-                            ));
-                        }
-                        member_status.insert(o.member, format!("{:?}", o.status));
+                        let status = match (o.status, o.findings.is_some()) {
+                            (Status::Ok, false) => "NoFindings".to_owned(),
+                            (status, _) => format!("{status:?}"),
+                        };
+                        member_status.insert(o.member, status);
                     }
-                    // A member that delivered nothing is on record with its reason.
-                    stage_detail = (!reasons.is_empty()).then(|| reasons.join("; "));
                 }
                 Stage::Dossier => {
                     let mut inputs = vec![];
@@ -596,7 +609,7 @@ pub fn run(
                         ),
                     };
                     let context = stage_prompt(stage, &cfg.question, &dir, &shape)?;
-                    let value = call_member(
+                    let (value, reported) = call_member(
                         member,
                         stage.as_str(),
                         context,
@@ -606,6 +619,8 @@ pub fn run(
                         &failure,
                         stop,
                     )?;
+                    stage_detail =
+                        reported.map(|detail| format!("{}: ok; {detail}", member.name()));
                     member_status.insert(member.name().into(), "ok".into());
                     write_json(&path, &value)?;
                 }

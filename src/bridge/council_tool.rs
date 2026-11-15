@@ -273,6 +273,8 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         home: b.home()?.into(),
         initial_cap_usd: setup.fable_cap_usd,
     };
+    // The program writes into its store anyway; create it now so the store is in the list.
+    std::fs::create_dir_all(&cfg.store).map_err(|e| Failure::new("io", e.to_string()))?;
     let evidence = council::evidence_dirs(&cfg.cwd, &cfg.home, Some(&cfg.store), &cfg.question);
     let member = |name: &'static str| ProgramMember {
         name,

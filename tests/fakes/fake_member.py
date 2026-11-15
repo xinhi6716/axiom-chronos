@@ -4,8 +4,10 @@
 --fake-scenario=<a,b,...> scripts the call:
 quota, crash, garbage, wrong-shape, no-usage, unpriced, r1-near-cap, r1-over-cap, r2-over-cap,
 r2-garbage, r2-quota, result-only, disagree, disagree-bare, hang, shape-top, shape-object, huge, argon-tokens,
-empty-response (agy: success with an empty response), prose (Fable: a reply with no JSON).
-A prompt line `READ-EVIDENCE <path>` reads that file under the CLI's own confinement (see may_read).
+empty-response (agy: success with an empty response), prose (Fable: a reply with no JSON),
+empty-items (after a refused read, a valid but empty `{"items":[]}` with the refusal on record).
+A prompt line `READ-EVIDENCE <path>` reads that file under the CLI's own confinement (see may_read);
+in a research investigation (its prompt carries `Findings schema:`) the answer is one finding.
 """
 import json
 import os
@@ -138,6 +140,8 @@ if evidence:
     if may_read(evidence[1]):
         with open(evidence[1], encoding='utf-8') as evidence_file:
             answer = {'answer': evidence_file.read().strip()}
+        if 'Findings schema:' in prompt:
+            answer = {'items': [{'claim': answer['answer'], 'source': evidence[1], 'confidence': 'high'}]}
     else:
         refused = [evidence[1]]
 garbage = ('fail-third' in scenario and round_n == 3) or 'garbage' in scenario or (round2 and 'r2-garbage' in scenario)
@@ -175,7 +179,8 @@ if not is_fable:
     if refused or 'empty-response' in scenario:
         # What agy printed in the 3.0.0 wish: success, an empty response, the refused read.
         denied = [{'action': 'read_file', 'display_name': 'ReadFile'}] if refused else []
-        print(json.dumps({'conversation_id': 'fake', 'status': 'SUCCESS', 'response': '', 'num_turns': 1,
+        response = '{"items":[]}' if refused and 'empty-items' in scenario else ''
+        print(json.dumps({'conversation_id': 'fake', 'status': 'SUCCESS', 'response': response, 'num_turns': 1,
                           'usage': {'input_tokens': 16250, 'output_tokens': 1110, 'total_tokens': 17360},
                           'denied_actions': denied}))
         sys.exit(0)
@@ -222,6 +227,8 @@ closing = {'type': 'result', 'is_error': False, 'result': json.dumps(answer, ens
 if refused:
     closing['result'] = f'I could not read {refused[0]}: the read was refused.'
     closing['permission_denials'] = [{'tool_name': 'Read', 'tool_use_id': 'toolu_fake', 'tool_input': {'file_path': refused[0]}}]
+    if 'empty-items' in scenario:
+        closing['result'] = '{"items":[]}'
 if 'prose' in scenario:
     closing['result'] = 'I cannot produce that JSON: I have no findings to report.'
 if 'r1-near-cap' in scenario and not round2:
