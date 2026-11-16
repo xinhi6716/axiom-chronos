@@ -1,0 +1,142 @@
+{
+  "method": {
+    "end_to_end_share": 1,
+    "tuning": "release",
+    "unit_count": 150,
+    "host": "fixture",
+    "repeats": 5,
+    "cpu": "fixture",
+    "scenario": "150-unit-v1",
+    "work_count": 150,
+    "toolchain": "fixture",
+    "interleaved": true,
+    "decision_threshold": 0.05,
+    "limiter": "serial parser",
+    "workers": 4,
+    "os": "fixture",
+    "serial_fraction": 0.5,
+    "error_count": 0,
+    "noise_floor": 0.01,
+    "profile_artifact": "profile.txt",
+    "disk": "fixture",
+    "warm_or_cold": "cold"
+  },
+  "unknown_usage": [],
+  "runs": [
+    {
+      "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_text": "equal work",
+      "host": {
+        "load_1m": 0,
+        "cores": 8
+      },
+      "started_at": 101
+    },
+    {
+      "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_text": "equal work",
+      "host": {
+        "load_1m": 0,
+        "cores": 8
+      },
+      "started_at": 102
+    },
+    {
+      "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_text": "equal work",
+      "host": {
+        "load_1m": 0,
+        "cores": 8
+      },
+      "started_at": 103
+    },
+    {
+      "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_text": "equal work",
+      "host": {
+        "load_1m": 0,
+        "cores": 8
+      },
+      "started_at": 104
+    },
+    {
+      "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_text": "equal work",
+      "host": {
+        "load_1m": 0,
+        "cores": 8
+      },
+      "started_at": 105
+    }
+  ],
+  "script": {
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "path": "bench.py"
+  },
+  "metrics": {
+    "orch_status_ms": {
+      "spread": 0,
+      "p99": 100,
+      "p50": 100,
+      "unit": "ms",
+      "samples": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ],
+      "p95": 100
+    }
+  },
+  "checklist": {
+    "repeats": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.repeats"
+      ]
+    },
+    "limiter": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.limiter"
+      ]
+    },
+    "limits": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.limits"
+      ]
+    },
+    "end_to_end": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.end_to_end"
+      ]
+    },
+    "errors": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.errors"
+      ]
+    },
+    "tuning": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.tuning"
+      ]
+    },
+    "work": {
+      "answer": "fixture evidence",
+      "evidence": [
+        "method.work"
+      ]
+    }
+  },
+  "version": 1,
+  "errors": [],
+  "claim": {
+    "text": "equal work",
+    "written_at": 99
+  }
+}
