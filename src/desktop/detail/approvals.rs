@@ -3,6 +3,13 @@ use crate::desktop::theme::Tokened as _;
 use super::super::ux::seams::{ApprovalCard, ApprovalReceipt, Book, Decision, Verdict};
 use crate::base::Res;
 
+pub(super) fn decide_via_outbox(
+    _service: std::sync::Arc<dyn super::super::ux::seams::ApprovalService>,
+    _decision: Decision,
+) -> Res<ApprovalReceipt> {
+    Err(crate::base::Failure::new("not_implemented", "approval Outbox is not implemented"))
+}
+
 impl Book {
     pub fn key_for(&mut self, card: &ApprovalCard) -> String {
         self.keys
