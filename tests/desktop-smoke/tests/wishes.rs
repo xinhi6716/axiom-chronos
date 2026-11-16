@@ -23,6 +23,41 @@ fn wish_run(session: &str, title: &str) -> Run {
 }
 
 #[gpui_kit::test]
+fn narrow_wishes_panel_contains_observed_children(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true));
+    });
+    let mut initial = demo::state();
+    initial.view = Screen::Wishes;
+    let state = cx.new(|_| initial);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Point::default(), size: size(px(800.), px(600.)),
+        })), ..Default::default()
+    };
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(state, false, window, cx)))
+    }).unwrap();
+    ux_support::capture(cx, window);
+    cx.update_window(window, |_, window, _| {
+        let panel = window.find("wishes.list");
+        let bounds = panel.bounds();
+        let overflow: Vec<_> = window.elements().into_iter().filter(|element| {
+            element.path().contains(&"wishes.list".into()) && element.path().len() > panel.path().len()
+        }).filter(|element| {
+            let child = element.bounds();
+            child.origin.x < bounds.origin.x || child.origin.y < bounds.origin.y
+                || child.origin.x + child.size.width > bounds.origin.x + bounds.size.width
+                || child.origin.y + child.size.height > bounds.origin.y + bounds.size.height
+        }).map(|element| format!("{:?}: {:?}", element.path(), element.bounds())).collect();
+        assert!(overflow.is_empty(), "narrow wishes panel must contain observed children: panel={bounds:?}\n{}", overflow.join("\n"));
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn control_opener_renders_its_real_panel_and_actions(cx: &mut TestAppContext) {
     let mut initial = demo::state();
     let run = &mut initial.runs[initial.current.unwrap()];
