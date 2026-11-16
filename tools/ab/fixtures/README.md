@@ -80,4 +80,3 @@ one review / two verified units = 0.5. Two verified modules divide 1,800,000 Cod
 input tokens into 900,000 per module and 1,450,000 uncached into 725,000. Claude
 tokens are 352,000 + 41,000 = 393,000, or 196,500 per module. work_kind and
 decision_pending were never recorded, so gate_only_units and idle_tokens are null.
-
