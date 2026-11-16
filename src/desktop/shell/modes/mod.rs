@@ -1,3 +1,4 @@
+mod adapter;
 mod routine;
 pub use routine::RoutinePage;
 mod chat;
