@@ -1,3 +1,4 @@
+mod status;
 pub(crate) mod doctor;
 mod modes; // 2c modes
 // p5b-cli begin
@@ -83,9 +84,8 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
                 Ok(bytes) => launch.need_bytes = Some(bytes),
                 Err(e) => return usage(e),
             },
-            flag @ ("--fable-cap" | "--astra-cap" | "--council-rounds") => {
-                let key = match flag { "--fable-cap" => crate::council::budgets::FABLE_CAP, "--astra-cap" => crate::council::budgets::ASTRA_CAP, _ => crate::council::budgets::ROUNDS };
-                match value(args, &mut i, flag) { Ok(v) => { caps.insert(key, v); }, Err(e) => return usage(e) }
+            flag @ "--council-rounds" => {
+                match value(args, &mut i, flag) { Ok(v) => { caps.insert(crate::council::budgets::ROUNDS, v); }, Err(e) => return usage(e) }
             },
             "--" => {
                 i += 1;
@@ -328,7 +328,10 @@ fn lint_command(args: &[String]) -> i32 {
                 Ok(v) => project = v.into(),
                 Err(e) => return usage(e),
             },
-            s => return usage(format!("lint: unrecognized argument: {s}")),
+            s => {
+                if let Some(code) = crate::orch::ext::axiom("lint", args) { return code; }
+                return usage(format!("lint: unrecognized argument: {s}"));
+            }
         }
         i += 1;
     }
@@ -676,6 +679,8 @@ pub fn main(args: Vec<OsString>) -> i32 {
             io::stdout(),
         ),
         "hook" if rest.is_empty() => hook::main_stdin(),
+        "status" => status::command(rest),
+        "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
         "memory" => memory_command(rest),
         "lint" => lint_command(rest),
@@ -692,6 +697,46 @@ pub fn main(args: Vec<OsString>) -> i32 {
             Err(e) => usage(e.message),
         },
         "approval" | "adjudication" => person_command(cmd, rest),
-        _ => usage(format!("unknown command or arguments: {cmd}")),
+        _ => crate::orch::ext::axiom(cmd, rest).unwrap_or_else(|| usage(format!("unknown command or arguments: {cmd}"))),
+    }
+}
+
+fn scaffold_command(cmd: &str, args: &[String]) -> i32 {
+    let result = (|| -> base::Res<serde_json::Value> {
+        let invalid = |s: &str| base::Failure::new("invalid_argument", s);
+        let mut store = std::env::var_os("ORCH_STORE").filter(|s| !s.is_empty()).map(PathBuf::from);
+        let mut repo = None;
+        let mut i = 0;
+        if cmd == "forensics" {
+            if args.first().map(String::as_str) != Some("capture") { return Err(invalid("expected forensics capture")); }
+            i = 1;
+        }
+        while i < args.len() {
+            let flag = args[i].as_str();
+            match flag {
+                "--store" | "--repo" => {
+                    let v = value(args, &mut i, flag).map_err(|e| invalid(&e))?;
+                    if flag == "--store" { store = Some(PathBuf::from(v)); } else { repo = Some(PathBuf::from(v)); }
+                }
+                _ => return Err(invalid(&format!("unrecognized option: {flag}"))),
+            }
+            i += 1;
+        }
+        let store = store.ok_or_else(|| invalid("--store or ORCH_STORE is required"))?;
+        match cmd {
+            "supervise" => {
+                let repo = repo.ok_or_else(|| invalid("--repo is required"))?;
+                orch::supervise::run(&store, &repo)?;
+                Ok(serde_json::Value::Null)
+            }
+            "forensics" => Ok(serde_json::json!(orch::forensics::capture(&store)?)),
+            "pause" => orch::pause::pause(&store),
+            "resume" => orch::pause::resume(&store),
+            _ => Err(invalid("unknown scaffold command")),
+        }
+    })();
+    match result {
+        Ok(value) => { println!("{value}"); 0 }
+        Err(e) => { eprintln!("axiom: {}", e.message); 1 }
     }
 }

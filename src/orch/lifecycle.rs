@@ -595,7 +595,7 @@ fn begin_inner(
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
-    with_lock(store, false, || {
+    let result = with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
             .iter()
@@ -759,7 +759,10 @@ fn begin_inner(
             attempt,
             attempt_id,
         }))
-    })
+    })?;
+    drop(active);
+    if let Some(Begin::Run { attempt_id, .. }) = &result { hooks::on_claim(store, &hooks::attempt_open(store, unit, role, attempt_id)?)?; }
+    Ok(result)
 }
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
@@ -826,8 +829,11 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
     })
 }
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
+    release_claim_as(store, unit, attempt_id, attempts::AttemptEnd::Interrupted)
+}
+fn release_claim_as(store: &Path, unit: &str, attempt_id: &str, end: attempts::AttemptEnd) -> Res<()> {
     let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
-    with_lock(store, false, || {
+    let settled = with_lock(store, false, || {
         let mut disk = read_claims(store)?;
         let index = disk
             .iter()
@@ -838,6 +844,7 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
                     "claim not found or attempt does not match",
                 )
             })?;
+        let settled = hooks::finished_attempt(store, unit)?;
         let removed = disk.remove(index);
         save_claims(store, &disk)?;
         match std::fs::remove_file(checkpoint_path(store, unit)) {
@@ -864,11 +871,14 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
                 serde_json::json!({}),
             )?;
         }
-        Ok(())
-    })
+        Ok(settled)
+    })?;
+    drop(active);
+    if !settled { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
+    Ok(())
 }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
-    release_claim(store, unit, attempt_id).is_ok()
+    release_claim_as(store, unit, attempt_id, attempts::AttemptEnd::Crashed).is_ok()
 }
 pub fn running() -> Vec<String> {
     let mut v: Vec<_> = claims()
@@ -896,7 +906,7 @@ pub fn waiting_units(store: &Path) -> Res<Vec<Waiting>> {
 pub fn next_step_for(store: &Path, unit: &str) -> Res<String> {
     Scan::new(store)?.next_step(unit)
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub enum AutoAccept {
     Ran {
         module: String,
@@ -1000,7 +1010,8 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !pending.is_empty() {
         return Ok(skipped("units_pending", pending.join(", ")));
     }
-    let result = record_accept(store, &trigger.track, repo)?;
+    hooks::refuse_lint(hooks::before_review(store, unit, repo)?)?;
+    let result = hooks::accept_run(store, &trigger.track, repo)?;
     let states = module_units
         .iter()
         .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
@@ -1356,11 +1367,13 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
         pack,
         pack_error,
     };
+    let settled = cp.finished.is_some();
     cp.finished = Some(finished.clone());
     cp.finished_tree = snapshot(repo, &brief.scope);
     cp.stage = if finished.verify_exit.is_some() { "verified" } else { "worker_done" }.into();
     cp.updated = base::now_iso();
     with_lock(store, false, || write_checkpoint(store, &cp))?;
+    if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
     Ok(finished)
 }
 

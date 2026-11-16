@@ -1802,6 +1802,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                         scanned = true;
                     }
                 }
+                super::hooks::add_brief(store, &row)?;
                 let fix_routing = loop {
                     let added = locked(store, force, &mut note, || {
                         if fixes.is_some() {
@@ -2159,6 +2160,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 let o = line(&required_option(args, "--options")?, "options")?;
                 let d = line(&required_option(args, "--default")?, "default")?;
                 let row = serde_json::json!({"kind":"open","id":id,"question":q,"options":o,"defaultAnswer":d});
+                super::hooks::registry_change(args, "gate_park", row.clone())?;
                 locked(store, force, &mut note, || {
                     let mut rows = gates(store)?;
                     if let Some(i) = rows.iter().position(|r| r["id"] == row["id"]) {
@@ -2177,6 +2179,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             ("gate", "resolve") => {
                 let id = line(arg(args, 2)?, "gate id")?;
                 let answer = line(&required_option(args, "--answer")?, "answer")?;
+                super::hooks::registry_change(args, "gate_resolve", serde_json::json!({"id":id,"answer":answer}))?;
                 let row = locked(store, force, &mut note, || {
                     let mut rows = gates(store)?;
                     let r = rows
@@ -2226,6 +2229,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             }
             ("standing", "add") => {
                 let value = line(arg(args, 2)?, "standing order")?;
+                super::hooks::registry_change(args, "standing_add", serde_json::json!({"line":value}))?;
                 let row = locked(store, force, &mut note, || {
                     let mut rows = standing(store)?;
                     let row = serde_json::json!({"number":rows.len()+1,"line":value});

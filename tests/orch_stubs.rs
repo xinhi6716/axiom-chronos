@@ -644,3 +644,517 @@ fn keeps_orch_fulltest_without_platform() {
         "legacy fulltest panicked: {stderr}"
     );
 }
+
+#[test]
+fn keeps_unit_claim_finish_review_accept() {
+    if std::env::var_os("AXIOM_STUB_WORKFLOW").is_none() {
+        let cli = Cli::new();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "keeps_unit_claim_finish_review_accept",
+                "--nocapture",
+            ])
+            .env("AXIOM_STUB_WORKFLOW", "1")
+            .env("AXIOM_HOME", cli.home.path())
+            .env("AXIOM_DATA_HOME", cli.data.path())
+            .current_dir(cli.root.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", combined(&out));
+        eprintln!("{}", combined(&out));
+        return;
+    }
+    use axiom::orch::{self, Begin};
+    use serde_json::json;
+    let cli = Cli::new();
+    let store = cli.init_store();
+    let store = Path::new(&store);
+    let repo = cli.root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    std::fs::write(
+        store.join("modules.md"),
+        "## m\nPURPOSE test\nPATHS a.txt\nDEPENDS none\nCONTRACT test\nACCEPT test `echo ok`\n",
+    )
+    .unwrap();
+    let brief = store.join("a.brief");
+    std::fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = cli.run(&[&["orch", "--store", store.to_str().unwrap()][..], args].concat());
+        assert!(out.status.success(), "{}", combined(&out));
+        out
+    };
+    run(&[
+        "unit",
+        "add",
+        "a",
+        "--track",
+        "m",
+        "--brief",
+        brief.to_str().unwrap(),
+    ]);
+    assert_eq!(orch::read_units(store).unwrap()[0].state, "pending");
+    assert!(orch::events::read_events(store, 0).unwrap().is_empty());
+    let Begin::Run { attempt_id, .. } =
+        orch::begin_unit(store, "a", "worker", &repo, false).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(orch::read_units(store).unwrap()[0].state, "pending");
+    assert!(orch::events::read_events(store, 0).unwrap().is_empty());
+    let finished = orch::finish_unit(
+        store,
+        "a",
+        &attempt_id,
+        &repo,
+        "worker",
+        "unknown",
+        &json!({"status":"completed","file_changes":[]}),
+    )
+    .unwrap();
+    assert_eq!(finished.state, "built");
+    assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
+    assert_eq!(
+        orch::evidence(store, "a")
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["run", "scope", "verify"]
+    );
+    run(&["accept", "m", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
+    run(&["review-pack", "a", "--repo", repo.to_str().unwrap()]);
+    let tree = orch::snapshot(&repo, &["a.txt".into()]);
+    let verdict = store.join("verdict.json");
+    std::fs::write(
+        &verdict,
+        json!({"unit":"a","tree":tree,"verdict":"pass","findings":[]}).to_string(),
+    )
+    .unwrap();
+    run(&[
+        "review",
+        "a",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--reviewer",
+        "chronos:reviewer",
+        "--verdict-file",
+        verdict.to_str().unwrap(),
+    ]);
+    assert_eq!(orch::read_units(store).unwrap()[0].state, "verified");
+    let kinds: Vec<_> = orch::events::read_events(store, 0)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "unit_state",
+            "review_recorded",
+            "unit_state",
+            "module_verified"
+        ]
+    );
+    assert_eq!(
+        orch::evidence(store, "a")
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["run", "scope", "verify", "accept", "review"]
+    );
+}
+
+#[path = "../src/cli/status.rs"]
+mod status_contract;
+
+#[test]
+fn compile_time_table() {
+    use axiom::orch::hooks::{Neighbours, RealNeighbours, RealSupervisor, SupervisorCtl};
+    use axiom::{
+        base::{proc::ShellRun, Res},
+        orch::{attempts::*, validation::*, worktrees::*},
+        storage::{Class, Entry, Ledger, Owner},
+    };
+    use serde_json::Value;
+    use std::{path::PathBuf, time::Duration};
+    let _: fn(&Path, usize) -> Res<Vec<String>> = axiom::orch::dag::ready_units;
+    let _: fn(&Path, &str) -> Res<Vec<String>> = axiom::orch::dag::unit_inputs;
+    let _: fn(&Path, &ValidationKey) -> Res<Option<Value>> = axiom::orch::validation::lookup;
+    let _: fn() -> usize = axiom::orch::validation::lanes;
+    let _: fn(usize) -> PathBuf = axiom::orch::validation::lane_target;
+    let _: fn(&Path, &Path, &str) -> Res<()> = axiom::orch::validation::integration_gate;
+    let _: fn(&Path, &ValidationKey, &mut dyn FnMut() -> Res<Value>) -> Res<Value> =
+        axiom::orch::validation::run_once;
+    let _: fn(&Path, &Path, Option<&str>) -> Res<Value> = axiom::orch::validation::fulltest;
+    let _: fn(&Path, &Path) -> Res<()> = axiom::orch::validation::done_gate;
+    let _: fn(&Path, &str, &Path) -> Res<ValidationKey> = axiom::orch::validation::key_for;
+    let _: fn(&str) -> Res<PortableCommand> = axiom::orch::validation::parse_portable;
+    let _: fn(&PortableCommand, &Path, Duration, &[(String, String)]) -> Res<ShellRun> =
+        axiom::orch::validation::run_portable;
+    let _: fn(&Path, &Path, &str) -> Res<Writer> = axiom::orch::worktrees::writer_for;
+    let _: fn(&Path, &Path, &str) -> Res<()> = axiom::orch::worktrees::release_writer;
+    let _: fn(&Path, &AttemptOpen) -> Res<()> = axiom::orch::attempts::open;
+    let _: fn(&Path, &str, AttemptEnd, &Usage) -> Res<()> = axiom::orch::attempts::settle;
+    let _: fn(&Path) -> Res<Vec<String>> = axiom::orch::attempts::reconcile;
+    let _: fn(&Path, &str, &str) -> Res<()> = axiom::orch::brief_gate::check_brief;
+    let _: fn(&Path, &str, &Path) -> Res<Vec<Value>> = axiom::orch::brief_gate::pre_review_lint;
+    let _: fn(&Path, &Value) -> Res<()> = axiom::orch::registry::check_change;
+    let _: fn(&Path) -> Res<Vec<Value>> = axiom::orch::watch::tick;
+    let _: fn(&Path) -> Res<PathBuf> = axiom::orch::watch::write_status;
+    let _: fn(&Path) -> Res<String> = axiom::orch::packet::packet;
+    let _: fn(&Path, &Path) -> Res<u32> = axiom::orch::supervise::start;
+    let _: fn(&Path, &Path) -> Res<()> = axiom::orch::supervise::run;
+    let _: fn(&Path, &Path, &dyn axiom::orch::hooks::Neighbours) -> Res<()> =
+        axiom::orch::supervise::run_with;
+    let _: fn(&Path) -> Res<Value> = axiom::orch::supervise::status;
+    let _: fn(&Path) -> Res<()> = axiom::orch::supervise::stop;
+    let _: fn(&Path, &Value) -> Res<()> = axiom::orch::decide::decide;
+    let _: fn(&Path, &str, &str, &str) -> Res<Value> = axiom::orch::premise::record;
+    let _: fn(&Path, &str, &str) -> Res<()> = axiom::orch::defect::add;
+    let _: fn(&Path) -> Res<PathBuf> = axiom::orch::forensics::capture;
+    let _: fn(&Path) -> Res<Value> = axiom::orch::pause::pause;
+    let _: fn(&Path) -> Res<Value> = axiom::orch::pause::resume;
+    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
+    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::axiom;
+    let _: fn(&Path, &str, &Value) -> Res<()> = axiom::orch::proof::record;
+    let _: fn(&Path, &str) -> Res<()> = axiom::orch::proof::gate;
+    let _: fn(&Path, &str, &str) -> Res<()> = axiom::orch::hooks::on_unit_add;
+    let _: fn(&Path, &AttemptOpen) -> Res<()> = axiom::orch::hooks::on_claim;
+    let _: fn(&Path, &str, AttemptEnd, &Usage) -> Res<()> = axiom::orch::hooks::on_settle;
+    let _: fn(&Path, &str, &Path) -> Res<Vec<Value>> = axiom::orch::hooks::before_review;
+    let _: fn(&Path, &Value) -> Res<()> = axiom::orch::hooks::on_registry_change;
+    let _: fn(&Path, &ValidationKey, &mut dyn FnMut() -> Res<Value>) -> Res<Value> =
+        axiom::orch::hooks::accept_once;
+    let _: fn(&Ledger, &Path, Class, &Owner, Value) -> Res<Entry> = Ledger::take_over;
+    let _: fn(&[String]) -> i32 = status_contract::command;
+    let _ = ValidationKey {
+        tree: String::new(),
+        command: String::new(),
+        toolchain: String::new(),
+        contract_rev: String::new(),
+        platform: String::new(),
+    };
+    let _ = PortableCommand {
+        text: String::new(),
+        steps: Vec::<Vec<String>>::new(),
+    };
+    let _ = Writer {
+        unit: String::new(),
+        module: String::new(),
+        path: PathBuf::new(),
+        branch: String::new(),
+        base: String::new(),
+    };
+    let _ = AttemptOpen {
+        unit: None::<String>,
+        attempt_id: String::new(),
+        stage: String::new(),
+        role: String::new(),
+        model: String::new(),
+        effort: String::new(),
+        reason: String::new(),
+        claimed_ms: 1u64,
+    };
+    let _ = Usage {
+        input_cached: None::<u64>,
+        input_uncached: None::<u64>,
+        output: None::<u64>,
+        usd: None::<f64>,
+        price_version: None::<String>,
+    };
+    let _ = [
+        AttemptEnd::Completed,
+        AttemptEnd::Failed,
+        AttemptEnd::Timeout,
+        AttemptEnd::Interrupted,
+        AttemptEnd::Crashed,
+    ];
+    fn serde_eq<
+        T: std::fmt::Debug
+            + Clone
+            + PartialEq
+            + Eq
+            + serde::Serialize
+            + for<'de> serde::Deserialize<'de>,
+    >() {
+    }
+    serde_eq::<ValidationKey>();
+    serde_eq::<Writer>();
+    serde_eq::<AttemptEnd>();
+    struct Local;
+    impl Neighbours for Local {
+        fn ready_units(&self, store: &Path, free: usize) -> Res<Vec<String>> {
+            RealNeighbours.ready_units(store, free)
+        }
+        fn brief(&self, store: &Path, unit: &str) -> Res<String> {
+            RealNeighbours.brief(store, unit)
+        }
+        fn check_brief(&self, store: &Path, module: &str, text: &str) -> Res<()> {
+            RealNeighbours.check_brief(store, module, text)
+        }
+        fn writer_for(&self, store: &Path, repo: &Path, unit: &str) -> Res<Writer> {
+            RealNeighbours.writer_for(store, repo, unit)
+        }
+        fn release_writer(&self, store: &Path, repo: &Path, unit: &str) -> Res<()> {
+            RealNeighbours.release_writer(store, repo, unit)
+        }
+        fn accept(&self, store: &Path, repo: &Path, unit: &str) -> Res<Value> {
+            RealNeighbours.accept(store, repo, unit)
+        }
+        fn open(&self, store: &Path, a: &AttemptOpen) -> Res<()> {
+            RealNeighbours.open(store, a)
+        }
+        fn settle(&self, store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
+            RealNeighbours.settle(store, attempt, end, u)
+        }
+        fn tick(&self, store: &Path) -> Res<Vec<Value>> {
+            RealNeighbours.tick(store)
+        }
+    }
+    impl SupervisorCtl for Local {
+        fn start(&self, store: &Path, repo: &Path) -> Res<u32> {
+            RealSupervisor.start(store, repo)
+        }
+        fn status(&self, store: &Path) -> Res<Value> {
+            RealSupervisor.status(store)
+        }
+        fn stop(&self, store: &Path) -> Res<()> {
+            RealSupervisor.stop(store)
+        }
+    }
+    let _: &dyn Neighbours = &Local;
+    let _: &dyn SupervisorCtl = &Local;
+    let _: &dyn Neighbours = &RealNeighbours;
+    let _: &dyn SupervisorCtl = &RealSupervisor;
+}
+
+#[test]
+fn brief_depends_line_parses() {
+    use axiom::orch::parse_brief;
+    let plain = "GOAL test\nSCOPE a.txt\nVERIFY echo ok\nCONTEXT notes\n";
+    let expected = parse_brief(plain).unwrap();
+    assert!(expected.depends.is_empty());
+    for ids in ["a1 b2", "a1,b2", "a1, b2"] {
+        let text = plain.replace("GOAL test\n", &format!("GOAL test\nDEPENDS {ids}\n"));
+        let brief = parse_brief(&text).unwrap();
+        assert_eq!(brief.depends, ["a1", "b2"]);
+        let mut value = serde_json::to_value(brief).unwrap();
+        value["depends"] = serde_json::json!([]);
+        assert_eq!(value, serde_json::to_value(&expected).unwrap());
+    }
+    let bad = plain.replace("GOAL test\n", "GOAL test\nDEPENDS bad/id\n");
+    assert!(parse_brief(&bad).unwrap_err().contains("bad/id"));
+    assert!(
+        parse_brief(&plain.replace("GOAL test\n", "GOAL test\nDEPENDS a1\nDEPENDS b2\n")).is_err()
+    );
+    let context = parse_brief(&format!("{plain}DEPENDS bad/id\n")).unwrap();
+    assert!(context.depends.is_empty());
+    assert!(context.text.ends_with("DEPENDS bad/id\n"));
+}
+
+#[test]
+fn keeps_take_over_ownership_conflict() {
+    use axiom::storage::{Class, Ledger, Owner};
+    let home = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(home.path()).unwrap();
+    let path = home.path().join("writer");
+    let first = Owner {
+        project: "first".into(),
+        wish: None,
+    };
+    let second = Owner {
+        project: "second".into(),
+        wish: None,
+    };
+    ledger
+        .register(&path, Class::Worktree, &first, serde_json::json!({}))
+        .unwrap();
+    assert_eq!(
+        ledger
+            .take_over(&path, Class::Worktree, &second, serde_json::json!({}))
+            .unwrap_err()
+            .kind,
+        "ownership_conflict"
+    );
+    assert_eq!(ledger.get(&path).unwrap().unwrap().owner, first);
+}
+
+#[test]
+fn keeps_run_portable_shell() {
+    use axiom::orch::validation::{parse_portable, run_portable};
+    let cli = Cli::new();
+    let env = vec![
+        ("AXIOM_HOME".into(), cli.home.path().display().to_string()),
+        (
+            "AXIOM_DATA_HOME".into(),
+            cli.data.path().display().to_string(),
+        ),
+    ];
+    let command = parse_portable("echo hi").unwrap();
+    assert_eq!(command.text, "echo hi");
+    assert!(command.steps.is_empty());
+    let result = run_portable(
+        &command,
+        cli.root.path(),
+        std::time::Duration::from_secs(10),
+        &env,
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 0);
+    assert!(result.output.contains("hi"));
+    assert!(!result.timed_out);
+}
+
+#[test]
+fn stubs_behave() {
+    use axiom::orch::{self, attempts::*, validation::*};
+    use serde_json::{json, Value};
+    if std::env::var_os("AXIOM_STUB_BEHAVIOUR").is_none() {
+        let cli = Cli::new();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "stubs_behave", "--nocapture"])
+            .env("AXIOM_STUB_BEHAVIOUR", "1")
+            .env("AXIOM_HOME", cli.home.path())
+            .env("AXIOM_DATA_HOME", cli.data.path())
+            .current_dir(cli.root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", combined(&output));
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let key = key_for(path, "missing", path).unwrap();
+    assert_eq!(
+        (&key.tree, &key.command, &key.toolchain, &key.contract_rev),
+        (
+            &String::new(),
+            &String::new(),
+            &String::new(),
+            &String::new()
+        )
+    );
+    assert_eq!(key.platform, std::env::consts::OS);
+    assert_eq!(lanes(), 2);
+    assert_eq!(
+        lane_target(3),
+        axiom::base::data_home().unwrap().join("build-lanes/3")
+    );
+    assert!(lookup(path, &key).unwrap().is_none());
+    let mut calls = 0;
+    assert_eq!(
+        run_once(path, &key, &mut || {
+            calls += 1;
+            Ok(json!({"called":true}))
+        })
+        .unwrap(),
+        json!({"called":true})
+    );
+    assert_eq!(calls, 1);
+    assert!(integration_gate(path, path, "tree").is_ok());
+    assert!(done_gate(path, path).is_ok());
+    assert!(orch::brief_gate::check_brief(path, "m", "text").is_ok());
+    assert!(orch::brief_gate::pre_review_lint(path, "u", path)
+        .unwrap()
+        .is_empty());
+    assert!(orch::proof::gate(path, "u").is_ok());
+    assert!(orch::proof::record(path, "u", &Value::Null).is_ok());
+    assert!(orch::registry::check_change(path, &Value::Null).is_ok());
+    assert!(orch::watch::tick(path).unwrap().is_empty());
+    assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
+    assert!(orch::attempts::reconcile(path).unwrap().is_empty());
+    let usage = Usage::default();
+    assert_eq!(
+        (
+            usage.input_cached,
+            usage.input_uncached,
+            usage.output,
+            usage.usd,
+            usage.price_version.as_ref()
+        ),
+        (None, None, None, None, None)
+    );
+    let open = AttemptOpen {
+        unit: None,
+        attempt_id: "a".into(),
+        stage: "unknown".into(),
+        role: "unknown".into(),
+        model: "unknown".into(),
+        effort: "unknown".into(),
+        reason: "unknown".into(),
+        claimed_ms: 1,
+    };
+    assert!(orch::attempts::open(path, &open).is_ok());
+    for end in [
+        AttemptEnd::Completed,
+        AttemptEnd::Failed,
+        AttemptEnd::Timeout,
+        AttemptEnd::Interrupted,
+        AttemptEnd::Crashed,
+    ] {
+        assert!(orch::attempts::settle(path, "a", end, &usage).is_ok());
+    }
+    assert_eq!(
+        serde_json::to_value(AttemptEnd::Interrupted).unwrap(),
+        "interrupted"
+    );
+    for cmd in ["", "status", "unknown", "lint", "supervise"] {
+        for args in [vec![], vec!["anything".into()]] {
+            assert_eq!(orch::ext::orch(cmd, &args), None);
+            assert_eq!(orch::ext::axiom(cmd, &args), None);
+        }
+    }
+    fn stub<T>(result: axiom::base::Res<T>) {
+        let err = result.err().expect("not_implemented error");
+        assert_eq!(err.kind, "not_implemented");
+        assert!(err.message.starts_with("not_implemented: "));
+    }
+    stub(fulltest(path, path, None));
+    stub(fulltest(path, path, Some("linux")));
+    stub(orch::watch::write_status(path));
+    stub(orch::packet::packet(path));
+    stub(orch::supervise::start(path, path));
+    stub(orch::supervise::run(path, path));
+    stub(orch::supervise::run_with(
+        path,
+        path,
+        &orch::hooks::RealNeighbours,
+    ));
+    stub(orch::supervise::status(path));
+    stub(orch::supervise::stop(path));
+    stub(orch::decide::decide(path, &Value::Null));
+    stub(orch::premise::record(path, "u", "p", "c"));
+    stub(orch::defect::add(path, "d", "e"));
+    stub(orch::forensics::capture(path));
+    stub(orch::pause::pause(path));
+    stub(orch::pause::resume(path));
+}
+
+#[test]
+fn fulltest_rejects_unknown_platform() {
+    let cli = Cli::new();
+    let store = cli.init_store();
+    let out = cli.run(&[
+        "orch",
+        "--store",
+        &store,
+        "fulltest",
+        "--repo",
+        cli.root.path().to_str().unwrap(),
+        "--platform",
+        "other",
+    ]);
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("--platform must be windows or linux"));
+    assert!(!combined(&out).contains("not_implemented"));
+}

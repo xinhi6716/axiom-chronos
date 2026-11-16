@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Brief {
+    #[serde(default)]
+    pub depends: Vec<String>,
     pub goal: String,
     pub scope: Vec<String>,
     pub verify: String,
@@ -294,11 +296,24 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
     let body = start
         .map(|n| text.lines().skip(n).collect::<Vec<_>>().join("\n"))
         .unwrap_or_default();
+    let (mut depends, mut depends_seen, mut context_seen, mut body_lines) = (Vec::new(), false, false, Vec::new());
+    for line in body.lines() {
+        if is_field(line, "CONTEXT") { context_seen = true; }
+        if !context_seen && is_field(line, "DEPENDS") {
+            if depends_seen { return Err("has DEPENDS twice".into()); }
+            depends_seen = true;
+            for id in words(&line["DEPENDS".len()..]) {
+                crate::base::require_slug("unit id", &id).map_err(|e| format!("invalid DEPENDS id {id:?}: {}", e.message))?;
+                depends.push(id);
+            }
+        } else { body_lines.push(line); }
+    }
+    let body = body_lines.join("\n");
     let f = fields(&body, &["GOAL", "SCOPE", "VERIFY", "CONTEXT"]);
     if f.get("GOAL").is_none_or(|s| s.trim().is_empty()) {
         return Err("is missing GOAL".into());
     }
-    let scope = scope_section(text, start.unwrap_or(0))?;
+    let scope = if depends_seen { scope_section(&body, 0)? } else { scope_section(text, start.unwrap_or(0))? };
     if scope.is_empty() {
         return Err("is missing SCOPE".into());
     }
@@ -323,7 +338,7 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
             setting(line, "TIER", &TIERS, &mut tier)?;
         } else if is_field(line, "RISK") {
             setting(line, "RISK", &RISKS, &mut risk)?;
-        } else {
+        } else if !is_field(line, "DEPENDS") {
             worker_text.push_str(line);
         }
     }
@@ -334,6 +349,7 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
         ));
     }
     Ok(Brief {
+        depends,
         goal: f["GOAL"].clone(),
         scope,
         verify: f["VERIFY"].clone(),
