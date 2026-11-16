@@ -1412,3 +1412,83 @@ fn fixture_upstream_equal_older_numeric_and_invalid() {
 fn fixture_upstream_newer_fails_with_message() {
     assert_eq!(guard::upstream_check(VERSION, "{\"version\":\"0.15.100\"}").unwrap_err(), "Pstack 0.15.100 released: re-vendor and re-map", "newer upstream must name remediation");
 }
+
+#[test]
+fn fixture_continuation_paragraphs_and_label_underscores() {
+    expect_units("continuation", &[
+        ("skills/poteto-mode/playbooks/demo.md", "# Demo\nLead.\n\n1. First.\n\n   Still step one.\n\n   ```text\n   7. Still step one.\n   ```\n\n2. Next.\n\nReal note."),
+        ("skills/poteto-mode/SKILL.md", "# Mode\n\n## Subagents\n**Use `subagent_type: poteto-agent` for every task:** Rule."),
+    ], &["playbook:demo", "playbook:demo#1", "playbook:demo#2", "playbook:demo#note-1", "skill:poteto-mode", "skill:poteto-mode#subagents", "skill:poteto-mode#subagents.use-subagent-type-poteto-agent"]);
+}
+
+#[test]
+fn fixture_release_rejects_wrong_commit_and_dirty_tree() {
+    let fixture = Fixture::new();
+    let evidence = fixture.evidence(&["windows", "linux"]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "current release tree");
+    let valid = fs::read_to_string(&evidence).unwrap();
+    let wrong = valid.lines().map(|line| {
+        let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+        value["commit"] = serde_json::json!("0000000000000000000000000000000000000000");
+        value.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    fs::write(&evidence, wrong).unwrap();
+    finding(&fixture.release(), &["enforces_demo", "exact-tree"]);
+    fs::write(&evidence, valid).unwrap();
+    put(&fixture.repo, "src/fixture_gate.rs", "pub fn enforce_pstack() { let changed = true; }\n");
+    finding(&fixture.release(), &["dirty"]);
+}
+
+#[test]
+fn fixture_release_latest_result_and_no_skips() {
+    let fixture = Fixture::new();
+    let evidence = fixture.evidence(&["windows", "linux"]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "current green evidence");
+    let valid = fs::read_to_string(&evidence).unwrap();
+    let mut failed: serde_json::Value = serde_json::from_str(valid.lines().last().unwrap()).unwrap();
+    failed["status"] = serde_json::json!("failed");
+    failed["exit_code"] = serde_json::json!(1);
+    fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
+    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    failed["status"] = serde_json::json!("green");
+    failed["exit_code"] = serde_json::json!(0);
+    failed["skipped"] = serde_json::json!(1);
+    fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
+    finding(&fixture.release(), &["enforces_demo", "linux"]);
+}
+
+#[test]
+fn fixture_pm42_requires_sha_linked_rust_ports() {
+    let mut fixture = Fixture::new();
+    fixture.crosswalk.get_mut("skill:demo").unwrap().0.push("PM-42".into());
+    fixture.save_map();
+    finding(&fixture.check(), &["PM-42", "cli.test.ts"]);
+    let sources = ["watch-pr/cli.test.ts", "watch-pr/github.test.ts", "watch-pr/policy.test.ts", "check-plan.test.ts"];
+    for source in sources {
+        let path = format!("skills/poteto-mode/scripts/{source}");
+        put(&fixture.root, &path, "upstream test source\n");
+    }
+    let mut text = fs::read_to_string(fixture.maps.join("pstack-drift-guard.toml")).unwrap();
+    for source in sources {
+        let path = format!("skills/poteto-mode/scripts/{source}");
+        text.push_str(&format!("\n[[rust_port]]\nupstream = {}\nsha256 = {}\nport = {}\nstate = \"ported\"\n", quoted(&path), quoted(&sha("upstream test source\n")), quoted(NAMED_TEST)));
+    }
+    put(&fixture.maps, "pstack-drift-guard.toml", &text);
+    let upstream = "skills/poteto-mode/scripts/watch-pr/cli.test.ts";
+    put(&fixture.root, upstream, "changed upstream test\n");
+    finding(&fixture.check(), &["stale", upstream]);
+}
+
+#[test]
+fn fixture_malformed_map_values_fail_closed() {
+    let fixture = Fixture::new();
+    fixture.clean();
+    let path = fixture.maps.join("pstack-drift-guard.toml");
+    let valid = fs::read_to_string(&path).unwrap();
+    fs::write(&path, valid.replace("code = [\"src/fixture_gate.rs::enforce_pstack\"]", "code = [\"src/fixture_gate.rs::enforce_pstack\", true]")).unwrap();
+    finding(&fixture.check(), &[ROW, "code"]);
+    fs::write(&path, valid.replace("adds_change = true", "adds_change = \"true\"")).unwrap();
+    finding(&fixture.check(), &[ROW, "adds_change"]);
+}
