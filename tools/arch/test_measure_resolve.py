@@ -620,5 +620,41 @@ class MeasureResolveContract(unittest.TestCase):
         ])
 
 
+class ImportedModuleContract(unittest.TestCase):
+    setUp = MeasureResolveContract.setUp
+    repo = MeasureResolveContract.repo
+    invoke = MeasureResolveContract.invoke
+    measure = MeasureResolveContract.measure
+    def test_r2_module_import_symbols(self):
+        for declaration in ("use crate::orch;", "use crate::{goal, orch};",
+                            "use crate::orch as units;", "use crate::orch::{self};"):
+            alias = "units" if " as units" in declaration else "orch"
+            repo = self.repo({"src/lib.rs": "pub mod a; pub mod orch; pub mod goal;",
+                              "src/a.rs": declaration + f"\nfn f(_: {alias}::Brief) {{ {alias}::store::load(); }}\n",
+                              "src/orch/mod.rs": "pub struct Brief; pub mod store;",
+                              "src/orch/store.rs": "pub fn load() {}", "src/goal.rs": ""})
+            rows = self.measure(repo)["uses"]
+            symbols = {row["symbol"] for row in rows if row["from"] == "a" and row["to"] == "orch"}
+            self.assertTrue({"orch::Brief", "orch::store::load"} <= symbols,
+                            f"R2-5: imported-module qualified symbols must be recorded: {declaration}: {symbols}")
+            full = next(row for row in rows if row["symbol"] == "orch::store::load")
+            self.assertEqual((full["file"], full["line"], full["target_file"]),
+                             ("src/a.rs", 2, "src/orch/store.rs"))
+
+    def test_r2_alias_scope_and_test_metadata(self):
+        repo = self.repo({"src/lib.rs": "pub mod a; pub mod orch; pub mod goal;",
+                          "src/a.rs": "use crate::orch as unit;\nfn f() { unit::load(); }\n"
+                          "#[cfg(test)] mod tests { use crate::goal as unit; fn f() { unit::load(); } }\n"
+                          "mod other { fn f() { unit::external(); } }\n",
+                          "src/orch.rs": "pub fn load() {}", "src/goal.rs": "pub fn load() {}"})
+        rows = self.measure(repo)["uses"]
+        self.assertTrue(any(row["symbol"] == "orch::load" and not row["test_only"] for row in rows),
+                        "R2-5: parent module alias must resolve in its function")
+        self.assertTrue(any(row["symbol"] == "goal::load" and row["test_only"] for row in rows),
+                        "R2-5: nested module alias keeps its own target and test-only metadata")
+        self.assertFalse(any("external" in row["symbol"] for row in rows),
+                         "R2-5: module imports must not leak into child modules")
+
+
 if __name__ == "__main__":
     unittest.main()
