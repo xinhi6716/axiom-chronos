@@ -841,7 +841,9 @@ impl ResearchPage {
                     ),
                 )
             })
-            .child(marked("research-load", load))
+            .when(!no_research, |page| {
+                page.child(marked("research-load", load.clone()))
+            })
             .children(notice.map(|text| marked("research-notice", text)))
             .child(rail)
             .children(if ready {
@@ -849,18 +851,19 @@ impl ResearchPage {
             } else {
                 None
             })
-            .when(!no_research, |page| {
-                page.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "research.{}.panel",
-                            current.key()
-                        )))
-                        .test_support()
-                        .w_full()
-                        .child(panel),
-                )
-            })
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "research.{}.panel",
+                        current.key()
+                    )))
+                    .test_support()
+                    .w_full()
+                    .when(no_research, |container| {
+                        container.child(marked("research-load", load))
+                    })
+                    .when(!no_research, |container| container.child(panel)),
+            )
             .child(tr(lang, "Research folder"))
             .child({
                 let path = self.path.clone();
