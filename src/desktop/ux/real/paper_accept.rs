@@ -19,14 +19,17 @@ use std::{
 const SESSION: &str = "paper-accept";
 
 fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
-    crate::research_workspace::curl_env::CurlEnvGuard::hold_on(&OPEN_ENV)
+    crate::research_workspace::curl_env::CurlEnvGuard::hold()
 }
 
 #[test]
 fn curl_research_and_paper_interleaving_is_serialized() {
-    use std::{ffi::OsStr, sync::{mpsc, Arc, Barrier}};
-    let previous = std::env::var_os("AXIOM_CURL_CMD");
+    use std::{
+        ffi::OsStr,
+        sync::{mpsc, Arc, Barrier},
+    };
     let mut research = crate::desktop::research::hold_curl_for_test();
+    let previous = std::env::var_os("AXIOM_CURL_CMD");
     research.replace(Some(OsStr::new("research-command")));
     let barrier = Arc::new(Barrier::new(2));
     let start = barrier.clone();
@@ -49,19 +52,23 @@ fn curl_research_and_paper_interleaving_is_serialized() {
     };
     release.send(()).unwrap();
     paper.join().unwrap();
+    let restore_check = crate::desktop::research::hold_curl_for_test();
     let restored = std::env::var_os("AXIOM_CURL_CMD");
-    {
-        let _guard = crate::desktop::research::hold_curl_for_test();
-        match previous.clone() {
-            Some(value) => std::env::set_var("AXIOM_CURL_CMD", value),
-            None => std::env::remove_var("AXIOM_CURL_CMD"),
-        }
-    }
-    assert!(early.is_err(), "paper must wait for research's CURL_ENV lock");
-    assert_eq!(while_research.as_deref(), Some(OsStr::new("research-command")),
-        "research command must survive the paper mutation attempt");
+    drop(restore_check);
+    assert!(
+        early.is_err(),
+        "paper must wait for research's CURL_ENV lock"
+    );
+    assert_eq!(
+        while_research.as_deref(),
+        Some(OsStr::new("research-command")),
+        "research command must survive the paper mutation attempt"
+    );
     assert_eq!(eventual.as_deref(), Some(OsStr::new("paper-command")));
-    assert_eq!(restored, previous, "both guards must restore the original command");
+    assert_eq!(
+        restored, previous,
+        "both guards must restore the original command"
+    );
 }
 struct Rig {
     home: tempfile::TempDir,
@@ -318,26 +325,19 @@ fn gemini_pass_defaults_to_hydrogen() {
 }
 #[test]
 fn second_write_is_busy() {
-    let _guard = OPEN_ENV.lock().unwrap_or_else(|error| error.into_inner());
-    let old = std::env::var_os("AXIOM_CURL_CMD");
+    let mut curl = hold_curl_for_test();
     struct Cleanup {
-        old: Option<std::ffi::OsString>,
         release: PathBuf,
     }
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let _ = fs::write(&self.release, b"release");
-            match self.old.take() {
-                Some(v) => std::env::set_var("AXIOM_CURL_CMD", v),
-                None => std::env::remove_var("AXIOM_CURL_CMD"),
-            }
         }
     }
     let r = Rig::new();
     let ready = r.home.path().join("curl-ready");
     let release = r.home.path().join("curl-release");
     let _cleanup = Cleanup {
-        old,
         release: release.clone(),
     };
     #[cfg(unix)]
@@ -386,7 +386,9 @@ fn second_write_is_busy() {
     }
     #[cfg(any(unix, windows))]
     {
-        std::env::set_var("AXIOM_CURL_CMD", serde_json::to_string(&argv).unwrap());
+        curl.replace(Some(std::ffi::OsStr::new(
+            &serde_json::to_string(&argv).unwrap(),
+        )));
         r.paper
             .request_shortlist(
                 SESSION,

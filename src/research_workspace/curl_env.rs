@@ -1,4 +1,9 @@
-use std::{ffi::OsString, sync::{Mutex, MutexGuard}};
+use std::{
+    ffi::OsString,
+    sync::{Mutex, MutexGuard},
+};
+
+static CURL_ENV: Mutex<()> = Mutex::new(());
 
 pub(crate) struct CurlEnvGuard {
     previous: Option<OsString>,
@@ -6,9 +11,12 @@ pub(crate) struct CurlEnvGuard {
 }
 
 impl CurlEnvGuard {
-    pub(crate) fn hold_on(lock: &'static Mutex<()>) -> Self {
-        let lock = lock.lock().unwrap_or_else(|e| e.into_inner());
-        Self { previous: std::env::var_os("AXIOM_CURL_CMD"), _lock: lock }
+    pub(crate) fn hold() -> Self {
+        let lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        Self {
+            previous: std::env::var_os("AXIOM_CURL_CMD"),
+            _lock: lock,
+        }
     }
 
     pub(crate) fn replace(&mut self, value: Option<&std::ffi::OsStr>) {

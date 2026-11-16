@@ -12,7 +12,11 @@ use axiom::{
     },
     seams::SystemClock,
 };
-use gpui_kit::{component::ThemeMode, test::{TestQueryExt as _, TestWindowExt as _}, AppContext as _, TestAppContext};
+use gpui_kit::{
+    component::ThemeMode,
+    test::{TestQueryExt as _, TestWindowExt as _},
+    AppContext as _, TestAppContext,
+};
 use research_support::*;
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -44,44 +48,85 @@ const PALETTE: &str = if cfg!(target_os = "macos") {
 
 #[gpui_kit::test]
 fn empty_state_has_one_message(cx: &mut TestAppContext) {
-    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
-        ResearchSeams::default(), true);
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        ResearchSeams::default(),
+        true,
+    );
     let lines = capture(cx, window);
-    assert_eq!(lines.iter().filter(|(_, text)| text == "No research open").count(), 1,
-        "Research must show No research open exactly once");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|(_, text)| text == "No research open")
+            .count(),
+        1,
+        "Research must show No research open exactly once"
+    );
 }
 
 #[gpui_kit::test]
 fn folder_form_has_one_open_action(cx: &mut TestAppContext) {
-    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
-        ResearchSeams::default(), true);
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        ResearchSeams::default(),
+        true,
+    );
     cx.update_window(window, |_, window, _| {
-        let count = ["research-open-button", "research-primary"].into_iter()
-            .filter(|id| window.try_find(*id).is_some()).count();
+        let count = ["research-open-button", "research-primary"]
+            .into_iter()
+            .filter(|id| window.try_find(*id).is_some())
+            .count();
         assert_eq!(count, 1, "Research must have one folder-open action");
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
 fn back_control_does_not_span_the_page(cx: &mut TestAppContext) {
-    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
-        ResearchSeams::default(), true);
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        ResearchSeams::default(),
+        true,
+    );
     cx.update_window(window, |_, window, _| {
         let back = window.try_find("research-back");
-        assert!(back.is_none_or(|back| back.bounds().size.width < gpui_kit::px(180.)),
-            "Research Back must be absent or compact");
-    }).unwrap();
+        assert!(
+            back.is_none_or(|back| back.bounds().size.width < gpui_kit::px(180.)),
+            "Research Back must be absent or compact"
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
 fn research_navigation_is_selected(cx: &mut TestAppContext) {
-    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
-        ResearchSeams::default(), true);
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        ResearchSeams::default(),
+        true,
+    );
     cx.update_window(window, |_, window, _| {
-        assert!(window.elements().iter().any(|e|
-            e.label() == Some("Research") && e.selected() == Some(true)),
-            "Research navigation must be present and selected on the Research page");
-    }).unwrap();
+        assert!(
+            window
+                .elements()
+                .iter()
+                .any(|e| e.label() == Some("Research") && e.selected() == Some(true)),
+            "Research navigation must be present and selected on the Research page"
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -304,7 +349,11 @@ fn frames_render_during_indexing(cx: &mut TestAppContext) {
                 .any(|t| t.contains("Reading the research...")),
             "{blocker:?}"
         );
-        assert_eq!(primary.as_deref(), Some("Open a research folder"));
+        assert_eq!(
+            primary.as_deref(),
+            None,
+            "opening uses the single folder form"
+        );
         if load.iter().any(|t| t.contains("Indexing")) {
             frames += 1;
             break;

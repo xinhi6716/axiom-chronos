@@ -55,73 +55,17 @@ pub use crate::desktop::ux::seams::research::{
 pub use adapter::ResearchSeams;
 
 #[cfg(test)]
-static CURL_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
 pub(crate) fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
-    crate::research_workspace::curl_env::CurlEnvGuard::hold_on(&CURL_ENV)
+    crate::research_workspace::curl_env::CurlEnvGuard::hold()
 }
 
 #[cfg(test)]
-mod production_seams_tests {
-    use super::ResearchSeams;
-    use std::{ffi::OsString, sync::Mutex};
-
-    use super::CURL_ENV;
-
-    struct RestoreEnv(Option<OsString>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("AXIOM_CURL_CMD", value),
-                None => std::env::remove_var("AXIOM_CURL_CMD"),
-            }
-        }
-    }
-
-    #[test]
-    fn production_seams_install_paper_without_vault() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        let executable = std::env::current_exe().unwrap();
-        std::env::set_var(
-            "AXIOM_CURL_CMD",
-            serde_json::to_string(&[executable]).unwrap(),
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let seams = ResearchSeams::production(tmp.path());
-        assert_eq!(seams.snapshot_consumer.unwrap().name(), "paper");
-        assert!(seams.vault.is_none());
-    }
-
-    #[test]
-    fn production_seams_skip_paper_when_curl_config_is_invalid() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        std::env::set_var("AXIOM_CURL_CMD", "invalid-json");
-        let tmp = tempfile::tempdir().unwrap();
-        let seams = ResearchSeams::production(tmp.path());
-        assert!(seams.snapshot_consumer.is_none());
-        assert!(seams.vault.is_none());
-    }
-
-    #[test]
-    fn production_seams_skip_paper_when_curl_command_is_missing() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join("nonexistent-curl-executable");
-        std::env::set_var("AXIOM_CURL_CMD", serde_json::to_string(&[missing]).unwrap());
-        let seams = ResearchSeams::production(tmp.path());
-        assert!(seams.snapshot_consumer.is_none());
-        assert!(seams.vault.is_none());
-    }
-}
+mod production_seams_tests;
 
 use crate::desktop::ux::seams::research::OpenEvent;
 #[cfg(test)]
 use crate::research_workspace::index::Index;
-use adapter::{session_queue, Clock, SessionCommand};
+use adapter::{session_queue, Clock, SessionCommand, SessionUpdate};
 
 fn restore_tab(prefs: &SessionPrefs, id: &str) -> Tab {
     prefs
@@ -244,10 +188,38 @@ impl Workbench {
             notice_text: None,
         }
     }
-    fn save(&self) {
-        if let Some(tx) = &self.saves {
-            let _ = tx.send(SessionCommand::Save(self.prefs.clone()));
-        }
+    fn save(&mut self, change: SessionUpdate, cx: &mut Context<Self>) {
+        let Some(tx) = &self.saves else { return };
+        let (reply, response) = mpsc::channel();
+        let sent = tx.send(SessionCommand::Update(change, reply));
+        let task = cx.background_spawn(async move {
+            if sent.is_err() {
+                return Err(crate::base::Failure::new(
+                    "session_save",
+                    "session writer stopped",
+                ));
+            }
+            response.recv().unwrap_or_else(|_| {
+                Err(crate::base::Failure::new(
+                    "session_save",
+                    "session writer did not acknowledge the save",
+                ))
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    let lang = *cx.global::<Lang>();
+                    this.notice_text = Some(format!(
+                        "{}: {}",
+                        tr(lang, "Could not save research preferences"),
+                        error.message
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
     pub fn open_paths(&mut self, root: PathBuf, store: Option<PathBuf>, cx: &mut Context<Self>) {
         self.open(ResearchRef { root, store }, cx);
@@ -316,7 +288,7 @@ impl Workbench {
         self.tab = Tab::Map;
         self.load = LoadState::Opening;
         self.port.remember(&mut self.prefs, r.clone());
-        self.save();
+        self.save(SessionUpdate::Remember(r), cx);
         let deterministic = cx.background_executor().is_test();
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
@@ -408,7 +380,7 @@ impl Workbench {
         self.tab = t;
         if let Some(l) = &self.located {
             self.prefs.views.entry(l.id.clone()).or_default().tab = t.key().into();
-            self.save();
+            self.save(SessionUpdate::Tab(l.id.clone(), t.key().into()), cx);
         }
         cx.notify();
     }
@@ -436,7 +408,6 @@ impl Workbench {
     pub fn set_view(&mut self, t: Tab, f: impl FnOnce(&mut TabView), cx: &mut Context<Self>) {
         if let Some(l) = &self.located {
             update_view(&mut self.prefs, &l.id, t, f);
-            self.save();
             self.port.set_view(t, self.view(t));
             self.refresh_tab_feeds(cx);
             cx.notify();
@@ -557,6 +528,10 @@ const T: Table = &[
     ("Dataset", "資料集"),
     ("Exports", "匯出"),
     ("No research open", "尚未開啟研究"),
+    (
+        "Could not save research preferences",
+        "無法儲存研究偏好設定",
+    ),
     ("Opening", "正在開啟"),
     ("Indexing", "正在建立索引"),
     ("indexer stopped", "索引器已停止"),
@@ -750,6 +725,7 @@ impl ResearchPage {
         let load = load_text(&wb.load, lang);
         let current = wb.tab;
         let ready = matches!(wb.load, LoadState::Ready);
+        let no_research = matches!(wb.load, LoadState::NoResearch);
         let view_state = view_state_text(&wb.tab_view(current), lang);
         let recent = wb.prefs.recent.clone();
         let notice = wb.notice_text.clone();
@@ -823,55 +799,68 @@ impl ResearchPage {
             .p(theme::space(Density::default(), Step::Xl))
             .gap(theme::space(Density::default(), Step::Md))
             .text_color(colors.text)
-            .child(div().id("action:research.back").test_support().child(
-                Button::new("research-back", tr(lang, "Back"), &colors).on_click({
-                    let state = self.state.clone();
-                    move |_, _, cx| state.update(cx, |s, cx| s.close_page(cx))
-                }),
-            ))
-            .child(title)
-            .children(info)
             .child(
                 div()
-                    .when(ready_map.is_some(), |d| {
-                        d.text_color(colors.gold).child("●")
-                    })
-                    .child(marked("research-blocker", blocker)),
+                    .id("action:research.back")
+                    .test_support()
+                    .flex()
+                    .items_start()
+                    .child(
+                        Button::new("research-back", tr(lang, "Back"), &colors).on_click({
+                            let state = self.state.clone();
+                            move |_, _, cx| state.update(cx, |s, cx| s.close_page(cx))
+                        }),
+                    ),
             )
-            .child(
-                Button::new("research-primary", tr(lang, primary.label()), &colors).on_click(
-                    cx.listener(move |this, _, window, cx| match primary {
-                        PrimaryAction::Retry => this.wb.update(cx, |wb, cx| wb.refresh(cx)),
-                        PrimaryAction::Blocker => {
-                            this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Map, cx))
-                        }
-                        PrimaryAction::Freeze => {
-                            this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Exports, cx))
-                        }
-                        PrimaryAction::Open => {
-                            this.path.read(cx).focus_handle(cx).focus(window, cx)
-                        }
-                    }),
-                ),
-            )
+            .child(title)
+            .children(info)
+            .when(!no_research, |page| {
+                page.child(
+                    div()
+                        .when(ready_map.is_some(), |d| {
+                            d.text_color(colors.gold).child("●")
+                        })
+                        .child(marked("research-blocker", blocker)),
+                )
+            })
+            .when(primary != PrimaryAction::Open, |page| {
+                page.child(
+                    Button::new("research-primary", tr(lang, primary.label()), &colors).on_click(
+                        cx.listener(move |this, _, window, cx| match primary {
+                            PrimaryAction::Retry => this.wb.update(cx, |wb, cx| wb.refresh(cx)),
+                            PrimaryAction::Blocker => {
+                                this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Map, cx))
+                            }
+                            PrimaryAction::Freeze => {
+                                this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Exports, cx))
+                            }
+                            PrimaryAction::Open => {
+                                this.path.read(cx).focus_handle(cx).focus(window, cx)
+                            }
+                        }),
+                    ),
+                )
+            })
             .child(marked("research-load", load))
-            .children(notice)
+            .children(notice.map(|text| marked("research-notice", text)))
             .child(rail)
             .children(if ready {
                 view_state.map(|text| marked("research-view-state", text))
             } else {
                 None
             })
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "research.{}.panel",
-                        current.key()
-                    )))
-                    .test_support()
-                    .w_full()
-                    .child(panel),
-            )
+            .when(!no_research, |page| {
+                page.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "research.{}.panel",
+                            current.key()
+                        )))
+                        .test_support()
+                        .w_full()
+                        .child(panel),
+                )
+            })
             .child(tr(lang, "Research folder"))
             .child({
                 let path = self.path.clone();
