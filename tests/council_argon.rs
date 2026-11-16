@@ -316,6 +316,7 @@ mod council {
     #[test]
     #[should_panic]
     fn every_round_negative_control() {
+        if crate::isolated_home(concat!(module_path!(), "::every_round_negative_control")) { return; }
         every_round(false);
     }
 
@@ -348,6 +349,7 @@ mod council {
     #[test]
     #[should_panic]
     fn usage_negative_control() {
+        if crate::isolated_home(concat!(module_path!(), "::usage_negative_control")) { return; }
         usage(false);
     }
 
@@ -468,6 +470,7 @@ mod council {
     #[test]
     #[should_panic(expected = "one repair in")]
     fn malformed_a_negative() {
+        if crate::isolated_home(concat!(module_path!(), "::malformed_a_negative")) { return; }
         malformed(false, "A");
     }
     #[test]
@@ -478,6 +481,7 @@ mod council {
     #[test]
     #[should_panic(expected = "one repair in")]
     fn malformed_b_negative() {
+        if crate::isolated_home(concat!(module_path!(), "::malformed_b_negative")) { return; }
         malformed(false, "B");
     }
     #[test]
@@ -488,11 +492,14 @@ mod council {
     #[test]
     #[should_panic(expected = "one repair in")]
     fn malformed_c_negative() {
+        if crate::isolated_home(concat!(module_path!(), "::malformed_c_negative")) { return; }
         malformed(false, "C");
     }
 }
 
 
+/// A failed should_panic child must return without panicking in its parent, or the
+/// parent's harness could mistake an isolation failure for a successful control.
 fn isolated_home(full_name: &str) -> bool {
     let name = full_name.split_once("::").unwrap().1;
     if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
@@ -509,6 +516,12 @@ fn isolated_home(full_name: &str) -> bool {
         .env("AXIOM_HOME", home.path())
         .env("AXIOM_DATA_HOME", home.path())
         .output().unwrap();
+    if matches!(name.rsplit("::").next().unwrap(), "every_round_negative_control" | "usage_negative_control"
+        | "malformed_a_negative" | "malformed_b_negative" | "malformed_c_negative") {
+        if output.status.success() { panic!("isolated negative control passed: one repair in child"); }
+        eprintln!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return true;
+    }
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     true

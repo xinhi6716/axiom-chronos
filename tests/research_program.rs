@@ -248,8 +248,27 @@ fn complete_gate_resume_and_tamper() {
     for fake in [&c.a, &c.b, &c.c] {
         for paths in fake.paths.lock().unwrap().iter() {
             assert_eq!(paths, &vec![cfg.cwd.clone(), cfg.cwd.join("src/a")]);
-            assert!(!paths.iter().any(|p| p.to_string_lossy().contains("plan")));
+            assert!(!paths.iter().any(|p| reads_plan_below(c.dir.path(), p)));
         }
+    }
+}
+
+fn reads_plan_below(root: &Path, path: &Path) -> bool {
+    let root = root.to_string_lossy().replace('\\', "/");
+    let path = path.to_string_lossy().replace('\\', "/");
+    let below = path.strip_prefix(root.trim_end_matches('/')).expect("readable path must be under the Case temp dir");
+    assert!(below.is_empty() || below.starts_with('/'), "readable path must be below the Case temp dir");
+    below.contains("plan")
+}
+
+#[test]
+fn plan_check_reads_only_below_the_temp_dir() {
+    if crate::isolated_home(concat!(module_path!(), "::plan_check_reads_only_below_the_temp_dir")) { return; }
+    for root in ["/home/u/planb/council/.tmpX", r"C:\Users\u\planb\council\.tmpX"] {
+        assert!(!reads_plan_below(Path::new(root), Path::new(&format!("{root}/src/a"))),
+            "plan_check_reads_only_below_the_temp_dir: ancestor plan must pass: {root}");
+        assert!(reads_plan_below(Path::new(root), Path::new(&format!("{root}/plan/x"))),
+            "plan_check_reads_only_below_the_temp_dir: descendant plan must be caught: {root}");
     }
 }
 #[test]

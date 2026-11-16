@@ -13,24 +13,6 @@ pub const PRICES_SOURCE: &str = "https://platform.claude.com/docs/en/about-claud
 pub const CODEX_PRICES_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
 pub const CODEX_PRICES_AS_OF: &str = "2026-11-10";
 
-pub fn council_usd(_model: &str, _input: u64, _cached_input: u64, _output: u64) -> Option<f64> {
-    None
-}
-
-pub fn council_usd_on(_model: &str, _date: &str, _input: u64, _cached_input: u64, _output: u64) -> Option<f64> {
-    None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PriceOutcome {
-    Usd(f64),
-    Unknown { unpriced_tokens: u64 },
-}
-
-pub fn price_or_unknown(_model: &str, _input: u64, _cached_input: u64, _output: u64) -> PriceOutcome {
-    PriceOutcome::Unknown { unpriced_tokens: 0 }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CodexUsage {
     /// Total input tokens, including cached input.
@@ -76,6 +58,66 @@ pub fn codex_usd(model: &str, usage: &CodexUsage) -> Option<f64> {
             + usage.output as f64 * output_rate)
             / 1e6,
     )
+}
+
+/// Council pricing accepts total input (including cache hits), unlike `CallUsage`.
+/// Only explicit model IDs are recognised; an unknown model is never free.
+pub fn council_usd(model: &str, input: u64, cached_input: u64, output: u64) -> Option<f64> {
+    council_usd_on(model, &crate::base::today(), input, cached_input, output)
+}
+
+/// Standard Gemini USD/million prices from https://aistudio.google.com/docs/pricing,
+/// read 2026-11-16. Argon doubles on 2026-12-01; effort does not affect prices.
+/// The date is the call date in YYYY-MM-DD format.
+pub fn council_usd_on(model: &str, date: &str, input: u64, cached_input: u64, output: u64) -> Option<f64> {
+    let cached = cached_input.min(input);
+    if model.starts_with("claude-") {
+        return usd(
+            model,
+            &CallUsage {
+                input: input - cached,
+                cache_read: cached,
+                output,
+                ..Default::default()
+            },
+        );
+    }
+    if let Some(cost) = codex_usd(
+        model,
+        &CodexUsage {
+            input,
+            cached_input: cached,
+            output,
+        },
+    ) {
+        return Some(cost);
+    }
+    let model = without_date(model);
+    let model = model.rsplit_once('-')
+        .filter(|(_, effort)| matches!(*effort, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
+        .map_or(model, |(base, _)| base);
+    let (i, c, o) = match model {
+        "gemini-4-argon" if date >= "2026-12-01" => (4.0, 0.2, 20.0),
+        "gemini-4-argon" => (2.0, 0.1, 10.0),
+        "gemini-4-hydrogen" => (1.5, 0.075, 7.5),
+        _ => return None,
+    };
+    Some(((input - cached) as f64 * i + cached as f64 * c + output as f64 * o) / 1e6)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PriceOutcome {
+    Usd(f64),
+    Unknown { unpriced_tokens: u64 },
+}
+
+pub fn price_or_unknown(model: &str, input: u64, cached_input: u64, output: u64) -> PriceOutcome {
+    match council_usd(model, input, cached_input, output) {
+        Some(cost) => PriceOutcome::Usd(cost),
+        None => PriceOutcome::Unknown {
+            unpriced_tokens: input.saturating_add(output),
+        },
+    }
 }
 
 const LONG_PROMPT_TOKENS: u64 = 100_000;

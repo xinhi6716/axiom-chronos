@@ -25,21 +25,11 @@ pub struct RunRequest {
 }
 
 impl AppServer {
-    pub fn run_reading(
-        &self,
-        _req: &RunRequest,
-        _stop: Option<&AtomicBool>,
-        _readable: &[PathBuf],
-        _denied: &[PathBuf],
-    ) -> Res<Value> {
-        Err(Failure::new("not_implemented", "run_reading"))
-    }
-
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
         self.run_capped(req, None)
     }
     pub fn run_with_env(&self, req: &RunRequest, env: &[(String, String)]) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, &[])
+        self.run_internal(req, None, None, env, true, &[], None)
     }
     pub fn run_with_scratch(
         &self,
@@ -47,7 +37,7 @@ impl AppServer {
         env: &[(String, String)],
         writable_roots: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, writable_roots)
+        self.run_internal(req, None, None, env, true, writable_roots, None)
     }
     /// A run that is interrupted, with status `token_cap`, once its total tokens reach the cap.
     pub fn run_capped(&self, req: &RunRequest, token_cap: Option<u64>) -> Res<Value> {
@@ -59,7 +49,18 @@ impl AppServer {
         token_cap: Option<u64>,
         stop: Option<&AtomicBool>,
     ) -> Res<Value> {
-        self.run_internal(req, token_cap, stop, &[], false, &[])
+        self.run_internal(req, token_cap, stop, &[], false, &[], None)
+    }
+    /// Restricted, read-only evidence access. The named profile is selected on
+    /// turn/start, so it cannot be replaced by thread/start's legacy sandbox mode.
+    pub fn run_reading(
+        &self,
+        req: &RunRequest,
+        stop: Option<&AtomicBool>,
+        readable: &[PathBuf],
+        denied: &[PathBuf],
+    ) -> Res<Value> {
+        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)))
     }
     fn run_internal(
         &self,
@@ -69,6 +70,7 @@ impl AppServer {
         env: &[(String, String)],
         set_env: bool,
         writable_roots: &[PathBuf],
+        read_access: Option<(&[PathBuf], &[PathBuf])>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -123,6 +125,7 @@ impl AppServer {
             e
         };
         let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":req.cwd});
+        if read_access.is_some() { thread["sandbox"] = json!("read-only"); }
         if let Some(s) = req
             .developer_instructions
             .as_ref()
@@ -185,13 +188,20 @@ impl AppServer {
                 .collect();
             thread["config"]["shell_environment_policy"]["set"] = Value::Object(set);
         }
-        if req.sandbox == "workspace-write" && !writable_roots.is_empty() {
+        if read_access.is_none() && req.sandbox == "workspace-write" && !writable_roots.is_empty() {
             let roots: Vec<PathBuf> = writable_roots
                 .iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<_>>()
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             thread["config"]["sandbox_workspace_write"]["writable_roots"] = json!(roots);
+        }
+        if let Some((readable, denied)) = read_access {
+            let mut filesystem = Map::new();
+            filesystem.insert(":minimal".into(), json!("read"));
+            for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
+            for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+            thread["config"]["permissions"]["axiom-evidence"] = json!({"filesystem":filesystem});
         }
         if let Err(e) = stopped() {
             let mut report = report_error(req, "", "", disabled, &e.kind, &e.kind, &e.message);
@@ -207,6 +217,7 @@ impl AppServer {
             .to_owned();
         let events = self.subscribe(&thread_id);
         let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":req.brief}]});
+        if read_access.is_some() { turn["permissions"] = json!("axiom-evidence"); }
         if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
             turn["effort"] = json!(s);
         }

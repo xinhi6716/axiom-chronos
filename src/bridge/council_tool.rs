@@ -40,7 +40,7 @@ impl Drop for Running<'_> {
 }
 
 // p8: shared with the paper member adapters.
-pub(super) fn cross(b: &Bridge, cwd: &str, request: &CrossRequest) -> CrossReply {
+pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &CrossRequest, extra_readable: &[PathBuf]) -> CrossReply {
     let failed = |e: Failure| CrossReply {
         status: Status::Failed,
         output: None,
@@ -57,7 +57,7 @@ pub(super) fn cross(b: &Bridge, cwd: &str, request: &CrossRequest) -> CrossReply
         Ok(model) => model,
         Err(e) => return failed(e),
     };
-    let run = RunRequest {
+    let mut run = RunRequest {
         brief: request.prompt.clone(),
         cwd: cwd.into(),
         model: model.clone(),
@@ -65,18 +65,45 @@ pub(super) fn cross(b: &Bridge, cwd: &str, request: &CrossRequest) -> CrossReply
         effort: Some("high".into()),
         output_schema: None,
         developer_instructions: Some(
-            "Answer from the text you are given. Do not run commands or read files.".into(),
+            "Read the authorized evidence as needed. Work read-only; never read another member's work directory.".into(),
         ),
         timeout_s: request.timeout_s,
         lean: true,
         keep_plugins: vec![],
         web_search: false,
     };
-    let report =
-        match server.run_cancellable(&run, Some(request.token_cap), Some(b.council_flags().1)) {
+    let home = b.home().unwrap_or(store);
+    let mut readable = council::evidence_dirs(std::path::Path::new(cwd), home, Some(store), &request.prompt);
+    for dir in extra_readable { if dir.is_dir() && !readable.contains(dir) { readable.push(dir.clone()); } }
+    let program = crate::research_program::program_dir(store);
+    let mut denied = Vec::new();
+    for member in ["fable", "argon"] {
+            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Investigation.artifact()).join(member)));
+            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Council.artifact()).join("council").join(member)));
+            denied.push(council::plain_path(&store.join("astra/council").join(member)));
+            denied.push(council::plain_path(&crate::paper::paper_dir(store).join(member)));
+    }
+    let mut report =
+        match server.run_reading(&run, Some(b.council_flags().1), &readable, &denied) {
             Ok(report) => report,
             Err(e) => return failed(e),
         };
+    let refusal = report["error"]["message"].as_str().filter(|message| {
+        report["status"] != "completed" && message.contains("cannot enforce") && message.contains("read restrictions")
+    }).map(str::to_owned);
+    if let Some(message) = refusal {
+        let mut receipt = crate::research_program::budget::UsageReceipt::from_raw(Some(&report.to_string()), &model, 0);
+        receipt.detail = Some(format!("evidence access unavailable: {message}"));
+        if let Err(e) = crate::research_program::budget::record_turn(store, "astra", &receipt, "evidence-refused") {
+            return failed(e);
+        }
+        run.developer_instructions = Some("Answer from the text you are given. Do not run commands or read files.".into());
+        report = match server.run_cancellable(&run, None, Some(b.council_flags().1)) {
+            Ok(report) => report,
+            Err(e) => return failed(Failure::new(&e.kind, format!("evidence access unavailable: {message}; {}", e.message))),
+        };
+        report["evidence_access_unavailable"] = json!(format!("evidence access unavailable: {message}"));
+    }
     let kind = report["error"]["kind"]
         .as_str()
         .unwrap_or("")
@@ -84,7 +111,6 @@ pub(super) fn cross(b: &Bridge, cwd: &str, request: &CrossRequest) -> CrossReply
     let status = match report["status"].as_str() {
         Some("completed") if report["final_message"].is_string() => Status::Ok,
         Some("completed") => Status::Malformed,
-        Some("token_cap") => Status::BudgetCut,
         Some("timeout") => Status::Timeout,
         _ if kind.contains("usagelimit") => Status::Quota,
         _ if kind == "invalid_structured_output" => Status::Malformed,
@@ -92,16 +118,20 @@ pub(super) fn cross(b: &Bridge, cwd: &str, request: &CrossRequest) -> CrossReply
     };
     CrossReply {
         status,
-        output: None,
-        raw: report["final_message"].as_str().map(str::to_owned),
-        tokens: report["usage"]["totalTokens"].as_u64().unwrap_or(0),
+        output: report["final_message"].as_str().and_then(|raw| serde_json::from_str(raw).ok()),
+        raw: Some(report.to_string()),
+        tokens: report["usage"]["totalTokens"].as_u64().or_else(|| {
+            report["usage"]["inputTokens"].as_u64()?.checked_add(report["usage"]["outputTokens"].as_u64()?)
+        }).unwrap_or_default(),
         model: Some(model),
         detail: if status == Status::Ok {
-            report["slot_wait"].as_str().map(str::to_owned)
+            let details: Vec<_> = [report["evidence_access_unavailable"].as_str(), report["slot_wait"].as_str()].into_iter().flatten().collect();
+            (!details.is_empty()).then(|| details.join("; "))
         } else {
             Some(format!(
-                "{}{}",
+                "{}{}{}",
                 report["error"]["message"],
+                report["evidence_access_unavailable"].as_str().map(|s| format!("; {s}")).unwrap_or_default(),
                 report["slot_wait"]
                     .as_str()
                     .map(|s| format!("; {s}"))
@@ -139,6 +169,8 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
         self.name
     }
 
+    fn meters_usage(&self) -> bool { true }
+
     fn call(
         &self,
         call: &crate::research_program::investigation::MemberCall,
@@ -172,6 +204,7 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
                 "astra" => cross(
                     self.bridge,
                     &self.cwd.to_string_lossy(),
+                    self.store,
                     &CrossRequest {
                         prompt: format!(
                             "{}\nReturn only JSON matching this schema:\n{}",
@@ -179,8 +212,9 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
                         ),
                         schema: call.schema.clone(),
                         timeout_s: call.timeout_s,
-                        token_cap: self.setup.astra_token_cap,
+                        token_cap: u64::MAX,
                     },
+                    self.evidence,
                 ),
                 "fable" => council::ask_fable_once(
                     self.setup,
@@ -202,17 +236,33 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
                     stop,
                 ),
             };
-            let _ = budgets::record(
-                self.store,
-                Role::CouncilMember,
-                reply.model.as_deref().unwrap_or(self.name),
-                None,
-                0,
-                reply.tokens,
-                "program",
-            );
             reply
         };
+        if reply.status == Status::Failed && reply.detail.as_deref().is_some_and(|d| d.contains("refused")) {
+            if let Some(raw) = &reply.raw {
+                for line in raw.lines() {
+                    if let Ok(value) = serde_json::from_str::<Value>(line) {
+                        let envelope = value.get("result").filter(|v| v.is_object()).unwrap_or(&value);
+                        let text = envelope["response"].as_str().or_else(|| envelope["result"].as_str());
+                        if let Some(output) = text.and_then(|text| serde_json::from_str::<Value>(text).ok()) {
+                            if output == json!({"items":[]}) && base::schema::validate(&call.schema, &output).is_ok() {
+                                reply.status = Status::Ok;
+                                reply.output = Some(output);
+                                if let Some(detail) = &mut reply.detail {
+                                    if let Some((denial, _)) = detail.split_once("; it replied:") { *detail = denial.to_owned(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
+            reply.raw.as_deref(), reply.model.as_deref().unwrap_or(self.name), reply.tokens);
+        if let Err(e) = crate::research_program::budget::record_turn(self.store, self.name, &receipt, "program") {
+            reply.status = Status::Failed;
+            reply.detail = Some(e.message);
+        }
         if reply.status == Status::Ok && reply.output.is_none() {
             match reply.raw.as_deref().map(serde_json::from_str::<Value>) {
                 Some(Ok(value)) => reply.output = Some(value),
@@ -230,9 +280,9 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
             status: reply.status,
             output: reply.output,
             raw: reply.raw,
-            model: reply.model,
+            model: Some(receipt.model),
             provider: self.name.into(),
-            usd: None,
+            usd: receipt.usd,
             tokens: reply.tokens,
             detail: reply.detail,
         }
@@ -271,10 +321,10 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         question: brief.into(),
         sources,
         home: b.home()?.into(),
-        initial_cap_usd: setup.fable_cap_usd,
+        initial_cap_usd: 0.0,
     };
     // The program writes into its store anyway; create it now so the store is in the list.
-    std::fs::create_dir_all(&cfg.store).map_err(|e| Failure::new("io", e.to_string()))?;
+    std::fs::create_dir_all(cfg.store.join("reports")).map_err(|e| Failure::new("io", e.to_string()))?;
     let evidence = council::evidence_dirs(&cfg.cwd, &cfg.home, Some(&cfg.store), &cfg.question);
     let member = |name: &'static str| ProgramMember {
         name,
@@ -291,7 +341,7 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         pre_mortem: &fable,
         synthesizer: &astra,
     };
-    let astra_cross = |request: &CrossRequest| cross(b, cwd, request);
+    let astra_cross = |request: &CrossRequest| cross(b, cwd, &cfg.store, request, &evidence);
     let council = CouncilRunner {
         setup,
         astra: &astra_cross,
@@ -406,7 +456,13 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                     }
                 };
                 let mut result =
-                    council::run_with_events(setup, &request, &|r| cross(b, cwd, r), stop, &sink);
+                    council::run_with_events(setup, &request, &|r| cross(b, cwd, &store, r, &[]), stop, &sink);
+                if result.is_ok() {
+                    if let Err(e) = crate::research_program::budget::record_council(
+                        &store, &request.plan_path.parent().unwrap().join("council.json"), "council") {
+                        result = Err(e);
+                    }
+                }
                 if let Some(e) = event_error.into_inner().unwrap() {
                     result = Err(Failure::new("io", e));
                 }

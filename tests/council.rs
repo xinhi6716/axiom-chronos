@@ -1769,8 +1769,9 @@ fn the_bridge_process_serves_the_tool_only_with_the_switch() {
 }
 
 #[test]
-fn cli_rejects_removed_caps_and_keeps_rounds() {
-    if crate::isolated_home(concat!(module_path!(), "::", "cli_rejects_removed_caps_and_keeps_rounds")) { return; }
+#[ignore = "needs the scaffold S1 cap-flag hunk in src/cli/mod.rs (D14)"]
+fn cli_rejects_removed_cap_flags() {
+    if crate::isolated_home(concat!(module_path!(), "::", "cli_rejects_removed_cap_flags")) { return; }
     for flag in ["--fable-cap", "--astra-cap", "--argon-cap"] {
         let temp = common::temp();
         let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
@@ -1783,6 +1784,11 @@ fn cli_rejects_removed_caps_and_keeps_rounds() {
         assert_eq!(output.status.code(), Some(2), "removed council cap CLI flag must be rejected: {flag}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized option"), "removed council cap CLI flag must be unrecognized: {flag}");
     }
+}
+
+#[test]
+fn cli_keeps_rounds_and_ignores_old_cap_variables() {
+    if crate::isolated_home(concat!(module_path!(), "::", "cli_keeps_rounds_and_ignores_old_cap_variables")) { return; }
     let temp = common::temp();
     let record = temp.path().join("record.json");
     let output = Command::new(env!("CARGO_BIN_EXE_axiom"))

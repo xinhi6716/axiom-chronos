@@ -6,6 +6,9 @@ pub mod settings;
 pub use budgets::Budgets;
 mod converge;
 mod member;
+mod evidence;
+pub(crate) use evidence::plain_path;
+pub(crate) mod commands;
 pub use member::{claude_call, MemberUsage};
 pub mod running;
 pub use converge::{digest, stage_note, DIGEST_MAX_CHARS};
@@ -31,9 +34,6 @@ pub const SYSTEM_PROMPT: &str = "Advanced research is on for this session: run t
 pub const NOTICE: &str = "advanced research is on: ";
 pub(crate) const MEMBERS: [&str; 3] = ["astra", "fable", "argon"];
 
-/// A later Fable turn costs about $0.40 (30k in, 4k out at $8 and $40 per million). Below this
-/// margin it would be killed part way and buy nothing.
-const NEXT_TURN_FLOOR_USD: f64 = 0.50;
 const CLAIMS_PER_MEMBER: usize = 10;
 const CLAIM_TEXT_CHARS: usize = 400;
 const CLAIM_EVIDENCE_CHARS: usize = 300;
@@ -93,7 +93,10 @@ pub struct Member {
     pub usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unpriced_tokens: u64,
 }
+fn is_zero(n: &u64) -> bool { *n == 0 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Position {
     pub member: String,
@@ -111,6 +114,8 @@ pub struct Round {
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Turn {
+    #[serde(default, flatten)]
+    pub usage: BTreeMap<String, Value>,
     pub member: String,
     pub status: Status,
     pub detail: Option<String>,
@@ -161,13 +166,24 @@ pub struct Claim {
     pub status: ClaimStatus,
     pub ruling: Option<Ruling>,
 }
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug)]
 pub struct Cost {
+    #[serde(default, deserialize_with = "read_cost_usd")]
     pub usd: f64,
     pub cap_usd: f64,
     #[serde(default)]
     pub unpriced_tokens: u64,
     pub cut: Vec<String>,
+}
+fn read_cost_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(0.0))
+}
+impl Serialize for Cost {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        json!({"usd":(self.unpriced_tokens == 0).then_some(self.usd),
+            "cap_usd":self.cap_usd, "unpriced_tokens":self.unpriced_tokens,
+            "cut":self.cut}).serialize(s)
+    }
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Council {
@@ -225,8 +241,8 @@ impl Setup {
         }
         let budgets = Budgets::from_env()?;
         let mut setup = Self::new(
-            base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
-            base::resolve_command("AXIOM_AGY_CMD", "agy"),
+            commands::resolve("AXIOM_CLAUDE_CMD", "claude"),
+            commands::resolve("AXIOM_AGY_CMD", "agy"),
         );
         setup.fable_cap_usd = budgets.fable_cap_usd;
         setup.astra_token_cap = budgets.astra_token_cap;
@@ -265,7 +281,7 @@ pub struct CrossReply {
 
 /// Directory spelling for comparison: one separator, no trailing one, and on Windows one case.
 fn dir_key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let text = plain_path(path).to_string_lossy().replace('\\', "/");
     let text = text.trim_end_matches('/');
     if cfg!(windows) {
         text.to_ascii_lowercase()
@@ -422,25 +438,8 @@ pub fn ask_fable_once(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> CrossReply {
-    let ledger = std::env::temp_dir().join(format!(
-        "research-fable-{}-{}.json",
-        std::process::id(),
-        base::unique()
-    ));
-    let mut meter = match Meter::open(&ledger, "single", setup.fable_cap_usd) {
-        Ok(meter) => meter,
-        Err(e) => {
-            return CrossReply {
-                status: Status::Failed,
-                output: None,
-                raw: None,
-                tokens: 0,
-                model: Some(FABLE_MODEL.into()),
-                detail: Some(e.message),
-            }
-        }
-    };
-    let mut answer = ask_fable(
+    let mut meter = Meter::single_call();
+    let answer = ask_fable(
         &setup.fable,
         Ask {
             prompt: prompt.to_owned(),
@@ -454,16 +453,6 @@ pub fn ask_fable_once(
         Tools::ReadOnly,
         &mut meter,
     );
-    if answer.status == Status::Ok && (meter.exceeded() || !meter.observed()) {
-        answer.status = Status::BudgetCut;
-        answer.output = None;
-        answer.detail = Some(if !meter.observed() {
-            "no usage was reported, so its cost cannot be bounded".into()
-        } else {
-            "Fable budget spent".into()
-        });
-    }
-    let _ = std::fs::remove_file(ledger);
     CrossReply {
         status: answer.status,
         output: answer.output,
@@ -591,6 +580,7 @@ struct Seat {
     tokens: u64,
     usd: Option<f64>,
     detail: Option<String>,
+    unpriced_tokens: u64,
 }
 impl Seat {
     fn new(name: &'static str, model: &str) -> Self {
@@ -601,12 +591,10 @@ impl Seat {
             tokens: 0,
             usd: None,
             detail: None,
+            unpriced_tokens: 0,
         }
     }
-    fn cut(&mut self, reason: impl Into<String>) {
-        self.status = Status::BudgetCut;
-        self.detail = Some(reason.into());
-    }
+
 }
 fn write_position(
     dir: &Path,
@@ -704,7 +692,8 @@ pub fn run_with_events(
         .as_bytes(),
     );
     let council_path = dir.join("council.json");
-    if let Some(existing) = load_council(&council_path).filter(|c| c.key == key) {
+    if let Some(existing) = load_council(&council_path).filter(|c| c.key == key
+        && c.members.iter().all(|m| m.status != Status::BudgetCut) && c.cost.cut.is_empty()) {
         return finish(&dir, &existing, true);
     }
     let work = dir.join("council");
@@ -726,6 +715,9 @@ pub fn run_with_events(
     let store = real_store.unwrap_or(&dir);
     let (home, owner) = crate::orch::store::storage_context(store);
     crate::storage::ensure_dir(&home, &work, crate::storage::Class::ResearchCache, &owner)?;
+    for name in MEMBERS {
+        std::fs::create_dir_all(work.join(name)).map_err(io)?;
+    }
     let readable = evidence_dirs(&request.cwd, &home, Some(store), &request.brief);
     let mut meter = Meter::open(
         &dir.join("council-spend.json"),
@@ -735,6 +727,8 @@ pub fn run_with_events(
     let schema2 = turn_schema();
     let schema2_path = work.join("turn.schema.json");
     base::atomic_write(&schema2_path, schema2.to_string().as_bytes()).map_err(io)?;
+    let argon_meter = std::sync::Mutex::new(Meter::open(&dir.join("council-argon-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?);
+    let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
         if let Err(e) = crate::usage::pools::check(&home, ARGON_MODEL) {
             return Answer {
@@ -745,18 +739,16 @@ pub fn run_with_events(
                 detail: Some(e.message),
             };
         }
-        let answer = ask_argon(&setup.argon, ask, &schema2_path);
+        let mut answer = ask_argon(&setup.argon, ask, &schema2_path);
+        argon_meter.lock().unwrap_or_else(|e| e.into_inner()).charge_answer(&mut answer, ARGON_MODEL);
         let charged = if real_store.is_some() {
-            crate::engine::budgets::record_model(
+            crate::engine::budgets::record_receipt(
                 store,
-                &home,
                 crate::engine::budgets::Role::CouncilMember,
-                ARGON_MODEL,
-                None,
-                0,
-                answer.tokens,
+                &json!(argon_meter.lock().unwrap_or_else(|e| e.into_inner()).run_receipt()),
                 "council",
             )
+            .and_then(|_| crate::usage::pools::charge(&home, ARGON_MODEL, Some(answer.tokens), None, "council"))
             .map(|_| ())
         } else {
             crate::usage::pools::charge(&home, ARGON_MODEL, Some(answer.tokens), None, "council")
@@ -774,7 +766,7 @@ pub fn run_with_events(
         answer
     };
     let mut seats = [
-        Seat::new("astra", "astra"),
+        Seat::new("astra", "gpt-6-astra"),
         Seat::new("fable", FABLE_MODEL),
         Seat::new("argon", ARGON_MODEL),
     ];
@@ -783,7 +775,7 @@ pub fn run_with_events(
     intake(&mut claims, "astra", "A", 1, &plan, &mut dropped);
     let mut rounds = Vec::new();
     let mut phases = Vec::new();
-    let mut cut = Vec::new();
+    let cut = Vec::new();
     let mut objections = Vec::new();
     for phase in ["A", "B", "C"] {
         if phase == "C" && objections.is_empty() {
@@ -816,6 +808,7 @@ pub fn run_with_events(
                         .positions
                         .push(write_position(&work, seat.name, phase, n, &plan)?);
                     round.turns.push(Turn {
+                        usage: BTreeMap::new(),
                         member: seat.name.into(),
                         status: Status::Ok,
                         detail: None,
@@ -829,31 +822,6 @@ pub fn run_with_events(
                         continue;
                     }
                     break;
-                }
-                if index == 0 && seat.tokens >= setup.astra_token_cap {
-                    seat.cut("token budget spent");
-                }
-                if index == 1
-                    && (meter.exceeded()
-                        || (meter.tokens() > 0
-                            && (!meter.observed() || meter.remaining_usd() < NEXT_TURN_FLOOR_USD)))
-                {
-                    seat.cut(format!(
-                        "${:.2} left of the ${:.2} cap",
-                        meter.remaining_usd().max(0.0),
-                        meter.cap_usd()
-                    ));
-                }
-                // A prior unmetered turn also closes the phase, even when its token count is zero.
-                if index == 1
-                    && rounds.iter().any(|r: &Round| {
-                        r.turns
-                            .iter()
-                            .any(|t| t.member == "fable" && t.status == Status::Ok)
-                    })
-                    && !meter.observed()
-                {
-                    seat.cut("no usage was reported, so its cost cannot be bounded");
                 }
                 let mut schema_for = schema2.clone();
                 if (index == 1 || (index == 2 && setup.argon_every_round)) && phase == "A" {
@@ -885,21 +853,14 @@ pub fn run_with_events(
                     setup.round2_timeout
                 };
                 let raw_path = work.join(format!("{phase}-r{n}-{}.raw.txt", seat.name));
-                let mut answer = if seat.status == Status::BudgetCut {
-                    Answer {
-                        status: Status::BudgetCut,
-                        output: None,
-                        raw: None,
-                        tokens: 0,
-                        detail: seat.detail.clone(),
-                    }
-                } else if index == 0 {
+                let argon_run = argon_meter.lock().unwrap_or_else(|e| e.into_inner()).next_run();
+                let mut answer = if index == 0 {
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         astra(&CrossRequest {
                             prompt: prompt.clone(),
                             schema: schema_for.clone(),
                             timeout_s: timeout.as_secs().max(10),
-                            token_cap: setup.astra_token_cap.saturating_sub(seat.tokens),
+                            token_cap: u64::MAX,
                         })
                     }))
                     .unwrap_or_else(|_| CrossReply {
@@ -954,32 +915,7 @@ pub fn run_with_events(
                         }
                     }
                 }
-                if index == 1
-                    && answer.status == Status::Ok
-                    && (meter.exceeded() || !meter.observed())
-                {
-                    answer.status = Status::BudgetCut;
-                    answer.output = None;
-                    answer.detail = Some(if !meter.observed() {
-                        "no usage was reported, so its cost cannot be bounded".into()
-                    } else {
-                        "Fable budget spent".into()
-                    });
-                }
                 seat.tokens = seat.tokens.saturating_add(answer.tokens);
-                let cap = if index == 0 {
-                    setup.astra_token_cap
-                } else {
-                    setup.argon_token_cap
-                };
-                if index != 1
-                    && seat.tokens >= cap
-                    && matches!(answer.status, Status::Ok | Status::Malformed)
-                {
-                    answer.status = Status::BudgetCut;
-                    answer.output = None;
-                    answer.detail = Some(format!("{} tokens reached the {} cap", seat.tokens, cap));
-                }
                 if answer.status == Status::Ok {
                     if let Some(value) = &answer.output {
                         let complete = if index == 1 || index == 2 {
@@ -1045,12 +981,6 @@ pub fn run_with_events(
                         raw_path: Some(&repair_path),
                     });
                     seat.tokens = seat.tokens.saturating_add(repaired.tokens);
-                    if repaired.status == Status::Ok && seat.tokens >= cap {
-                        repaired.status = Status::BudgetCut;
-                        repaired.output = None;
-                        repaired.detail =
-                            Some(format!("{} tokens reached the {} cap", seat.tokens, cap));
-                    }
                     if repaired.status == Status::Ok {
                         let error = repaired.output.as_ref().map_or_else(
                             || Some("no position was returned".to_owned()),
@@ -1104,16 +1034,33 @@ pub fn run_with_events(
                         &json!({"type":"council", "subtype":"member_degraded", "member":item.member, "phase":item.phase, "round":item.round, "status":item.status, "reason":item.reason}),
                     );
                 }
+                let receipt = if index == 1 {
+                    meter.run_receipt()
+                } else if index == 2 {
+                    argon_meter.lock().unwrap_or_else(|e| e.into_inner()).receipt_since(argon_run)
+                } else {
+                    astra_meter.charge_answer(&mut answer, &seat.model);
+                    member::answer_receipt(&answer, &seat.model)
+                };
+                if let Some(model) = receipt.get("model").and_then(Value::as_str) {
+                    seat.model = model.to_owned();
+                }
+                let unknown = receipt.get("unpriced_tokens").and_then(Value::as_u64).unwrap_or(0);
+                seat.unpriced_tokens += unknown;
+                if unknown > 0 { seat.usd = None; }
+                else if seat.unpriced_tokens == 0 {
+                    if let Some(usd) = receipt.get("usd").and_then(Value::as_f64) {
+                        seat.usd = Some(seat.usd.unwrap_or(0.0) + usd);
+                    }
+                }
                 seat.status = answer.status;
                 seat.detail = answer.detail;
                 round.turns.push(Turn {
+                    usage: receipt,
                     member: seat.name.into(),
                     status: seat.status,
                     detail: seat.detail.clone(),
                 });
-                if seat.status == Status::BudgetCut {
-                    cut.push(format!("{}:{phase}:round{n}", seat.name));
-                }
                 if seat.status != Status::Ok {
                     reason = format!(
                         "{}: {}{}",
@@ -1195,7 +1142,8 @@ pub fn run_with_events(
         converge::settle(claim);
     }
     seats[1].tokens = meter.tokens();
-    seats[1].usd = Some(meter.spent_usd());
+    seats[1].usd = meter.priced().then_some(meter.spent_usd());
+    seats[1].unpriced_tokens = meter.unpriced_tokens();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
     let council = Council {
         key,
@@ -1209,6 +1157,7 @@ pub fn run_with_events(
                 status: s.status,
                 tokens: s.tokens,
                 usd: s.usd,
+                unpriced_tokens: s.unpriced_tokens,
                 detail: s.detail,
             })
             .collect(),

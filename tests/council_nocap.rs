@@ -33,6 +33,9 @@ fn child(name: &str, nan: bool, snapshot: Option<&Path>) -> Output {
         .env("AXIOM_NOCAP_CHILD", name)
         .env("AXIOM_HOME", temp.path())
         .env("AXIOM_DATA_HOME", temp.path())
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake("fake_codex")).unwrap())
         .env("AXIOM_COUNCIL_ROUNDS", "2")
         .env("AXIOM_COUNCIL_ARGON_EVERY_ROUND", "1");
     for cap in CAPS {
@@ -1461,5 +1464,54 @@ fn astra_turn_without_usage_is_unknown_not_zero() {
             "missing usage must remain unknown in role_spend: {event:?}");
         assert!(event.data["input_tokens"].is_null() && event.data["output_tokens"].is_null(),
             "missing usage must remain null in token receipts: {event:?}");
+    }
+}
+
+#[test]
+fn no_test_can_launch_a_real_member_cli() {
+    if isolated("no_test_can_launch_a_real_member_cli") { return; }
+    let test = regex::Regex::new(r"(?m)^[ \t]*#\[test\](?:\s*#\[[^\n]*\])*\s*fn\s+(\w+)\s*\([^)]*\)\s*\{").unwrap();
+    let unsafe_env = regex::Regex::new(r#"\.env_clear\s*\(\s*\)|\.env_remove\s*\(\s*"(AXIOM_(?:CLAUDE_CMD|AGY_CMD|CODEX_CMD|HOME))"\s*\)"#).unwrap();
+    let variables = ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD", "AXIOM_HOME"];
+    let env_value = |text: &str, variable: &str| {
+        regex::Regex::new(&format!(r#"\.env\s*\(\s*"{variable}"\s*,\s*([^\n;]+)"#))
+            .unwrap().captures(text).map(|c| c[1].to_owned())
+    };
+    for file in ["council.rs", "council_argon.rs", "council_robust.rs", "council_docs.rs", "council_nocap.rs",
+        "research_program.rs", "research_budget.rs", "program_role_budgets.rs", "role_budgets.rs", "host.rs"] {
+        let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(file)).unwrap();
+        let location = |offset| format!("{file}:{}", source[..offset].lines().count() + 1);
+        for capture in test.captures_iter(&source) {
+            let name = &capture[1];
+            let start = capture.get(0).unwrap().end();
+            let first = source[start..].trim_start().lines().next().unwrap_or("");
+            let allow = [("council_nocap.rs", "old_cap_variables_set_to_nan_change_nothing",
+                "Compares two child() runs with different cap environments; its child body only runs after child() isolation.")];
+            let allowed = allow.iter().any(|(f, n, _reason)| *f == file && *n == name);
+            assert!(allowed || (first.starts_with("if ") && (first.contains("isolated_home(") || first.contains("isolated("))),
+                "no_test_can_launch_a_real_member_cli: {}: {name} must first route through the isolating helper", location(start));
+        }
+        let helper = if file == "council_nocap.rs" { "fn child(" } else { "fn isolated_home(" };
+        let start = source.find(helper).unwrap_or_else(|| panic!(
+            "no_test_can_launch_a_real_member_cli: {file}:1: missing isolating helper"));
+        let body = &source[start..source[start..].find("\n}").map(|end| start + end).unwrap_or(source.len())];
+        assert!(body.contains("tempdir()") || body.contains("common::temp()"),
+            "no_test_can_launch_a_real_member_cli: {}: helper needs a temp home", location(start));
+        for variable in variables {
+            let value = env_value(body, variable).unwrap_or_default();
+            let safe = if variable == "AXIOM_HOME" { value.contains(".path()") } else { value.contains("fake(") };
+            assert!(safe, "no_test_can_launch_a_real_member_cli: {}: helper must set {variable} to a fake or temp value", location(start));
+        }
+        for capture in unsafe_env.captures_iter(&source) {
+            let hit = capture.get(0).unwrap();
+            let start = source[..hit.start()].rfind(';').map_or(0, |i| i + 1);
+            let end = source[hit.end()..].find(';').map_or(source.len(), |i| hit.end() + i);
+            let command = &source[start..end];
+            for variable in variables.into_iter().filter(|v| capture.get(1).is_none_or(|c| c.as_str() == *v)) {
+                let value = env_value(command, variable).unwrap_or_default();
+                let safe = if variable == "AXIOM_HOME" { value.contains(".path()") } else { value.contains("fake(") };
+                assert!(safe, "no_test_can_launch_a_real_member_cli: {}: command removes {variable} without a fake or temp replacement", location(hit.start()));
+            }
+        }
     }
 }

@@ -62,6 +62,9 @@
           "tokens": {
             "type": "integer"
           },
+          "unpriced_tokens": {
+            "type": "integer"
+          },
           "usd": {},
           "detail": {
             "type": "string"
@@ -136,7 +139,33 @@
                     "failed"
                   ]
                 },
-                "detail": {}
+                "detail": {},
+                "model": {
+                  "type": "string"
+                },
+                "input_tokens": {
+                  "type": ["integer", "null"]
+                },
+                "cached_input_tokens": {
+                  "type": ["integer", "null"]
+                },
+                "uncached_input_tokens": {
+                  "type": ["integer", "null"]
+                },
+                "output_tokens": {
+                  "type": ["integer", "null"]
+                },
+                "usd": {
+                  "type": ["number", "null"]
+                },
+                "unpriced_tokens": {
+                  "type": "integer"
+                },
+                "usage_unknown": {"type": "boolean"},
+                "price": {"type": "string"},
+                "token_breakdown": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -309,7 +338,7 @@
       ],
       "properties": {
         "usd": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "cap_usd": {
           "type": "number"
