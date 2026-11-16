@@ -7,6 +7,13 @@ use crate::{
     seams::{sha256_hex, ApprovalRequest, Clock, Decision, PersonApproval},
 };
 
+pub fn status(_: &Store, _: &dyn Clock) -> Res<Vec<super::RoutineStatus>> {
+    Err(Failure::new("not_implemented", "routine status"))
+}
+pub fn retry(_: &Store, _: &dyn Clock, _: &str, _: &dyn WishLauncher, _: &dyn PersonApproval) -> Res<LaunchRecord> {
+    Err(Failure::new("not_implemented", "routine retry"))
+}
+
 pub fn due(routine: &Routine, last_due_ms: Option<i64>, now_ms: i64) -> Option<i64> {
     let schedule = routine.schedule.as_ref()?;
     if schedule.every_minutes == 0 || now_ms < schedule.start_ms {

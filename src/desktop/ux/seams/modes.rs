@@ -1,5 +1,6 @@
 use crate::base::{Failure, Res};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+pub const TRANSCRIPT_CAP: usize = 200;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModeKind {
     #[default]
@@ -28,6 +29,7 @@ pub struct ChatThread {
     pub id: String,
     pub messages: Vec<Message>,
     pub busy: bool,
+    pub older: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuickRequest {
@@ -95,6 +97,7 @@ pub struct PlazaRoom {
     pub speaker: Option<Speaker>,
     pub last_route: Option<RouteDecision>,
     pub pins: Vec<Pin>,
+    pub older: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModeRef {
@@ -103,6 +106,8 @@ pub enum ModeRef {
     Plaza(String),
 }
 pub trait ModeEngine: Send + Sync + 'static {
+    fn chat_recent(&self, thread: &str, _: usize) -> ChatThread { self.chat(thread) }
+    fn plaza_recent(&self, room: &str, _: usize) -> PlazaRoom { self.plaza(room) }
     fn chat_send(&self, thread: &str, text: &str) -> Res<()>;
     fn chat(&self, thread: &str) -> ChatThread;
     fn quick_start(&self, r: &QuickRequest) -> Res<String>;

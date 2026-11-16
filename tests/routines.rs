@@ -1,7 +1,7 @@
 use axiom::{
     base::{Failure, Res},
     routines::{
-        runner::{due, tick},
+        runner::{due, retry, status, tick},
         store::{Outcome, Store},
         validate, Cause, Event, EventKind, FakeLauncher, LaunchRequest, Routine, Schedule, Trigger,
         WishLauncher,
@@ -202,6 +202,177 @@ fn failed_launch_is_logged_and_not_retried() {
         .unwrap()
         .is_empty());
     assert_eq!(launcher.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn status_reports_next_and_last_run() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    let mut scheduled = routine();
+    scheduled.id = "z-scheduled".into();
+    scheduled.schedule = Some(Schedule {
+        every_minutes: 10,
+        start_ms: 0,
+    });
+    scheduled.triggers.clear();
+    let mut disabled = scheduled.clone();
+    disabled.id = "a-disabled".into();
+    disabled.enabled = false;
+    let mut event_only = routine();
+    event_only.id = "m-event-only".into();
+    event_only.schedule = None;
+    for r in [&scheduled, &disabled, &event_only] {
+        store.put(r).unwrap();
+    }
+
+    let clock = FakeClock::new(25 * 60_000);
+    let state_before_status = store.state().unwrap();
+    let initial = status(&store, &clock);
+    assert!(initial.is_ok(), "routine status must be implemented: {initial:?}");
+    let initial = initial.unwrap();
+    assert_eq!(store.state().unwrap(), state_before_status);
+    assert_eq!(initial.len(), 3, "status must include every stored routine");
+    assert_eq!(
+        initial
+            .iter()
+            .map(|s| s.routine.as_str())
+            .collect::<Vec<_>>(),
+        vec!["z-scheduled", "a-disabled", "m-event-only"],
+        "status must preserve store order, including disabled routines"
+    );
+    assert_eq!(initial[0].next_run_ms, Some(1_800_000));
+    assert_eq!(initial[1].next_run_ms, None);
+    assert_eq!(initial[2].next_run_ms, None);
+    for s in &initial {
+        assert_eq!(s.last_run_ms, None);
+        assert_eq!(s.last_outcome, None);
+        assert_eq!(s.last_error, None);
+    }
+
+    clock.set(-1);
+    assert_eq!(status(&store, &clock).unwrap()[0].next_run_ms, Some(0));
+    clock.set(0);
+    assert_eq!(
+        status(&store, &clock).unwrap()[0].next_run_ms,
+        Some(600_000)
+    );
+    let approval = FakeApproval::approving();
+    let launched = tick(&store, &clock, &[], &FakeLauncher::new(), &approval).unwrap();
+    assert_eq!(launched.len(), 1);
+    assert!(matches!(launched[0].outcome, Outcome::Launched { .. }));
+    let after_launch = status(&store, &clock).unwrap();
+    assert_eq!(after_launch[0].last_run_ms, Some(launched[0].at_ms));
+    assert_eq!(after_launch[0].last_outcome.as_deref(), Some("launched"));
+    assert_eq!(after_launch[0].last_error, None);
+
+    clock.set(25 * 60_000);
+    let failed = tick(
+        &store,
+        &clock,
+        &[],
+        &FailingLauncher(AtomicUsize::new(0)),
+        &approval,
+    )
+    .unwrap();
+    assert_eq!(failed.len(), 1);
+    let failure_text = match &failed[0].outcome {
+        Outcome::Failed { message } => message,
+        other => panic!("expected a failed setup launch, got {other:?}"),
+    };
+    assert!(failure_text.contains("failure"));
+    assert_eq!(failed[0].at_ms, 1_500_000);
+
+    // A newer record for another routine must not hide this routine's failure.
+    clock.set(26 * 60_000);
+    let other = tick(&store, &clock, &[event()], &FakeLauncher::new(), &approval).unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].routine, event_only.id);
+    let latest = status(&Store::open(home.path()).unwrap(), &clock).unwrap();
+    assert_eq!(latest.len(), 3);
+    assert_eq!(latest[0].routine, scheduled.id);
+    assert_eq!(latest[0].next_run_ms, Some(1_800_000));
+    assert_eq!(latest[0].last_run_ms, Some(failed[0].at_ms));
+    assert_eq!(latest[0].last_outcome.as_deref(), Some("failed"));
+    assert_eq!(latest[0].last_error.as_deref(), Some(failure_text.as_str()));
+    assert_eq!(latest[1].routine, disabled.id);
+    assert_eq!(latest[1].next_run_ms, None);
+    assert_eq!(latest[1].last_run_ms, None);
+    assert_eq!(latest[1].last_outcome, None);
+    assert_eq!(latest[1].last_error, None);
+    assert_eq!(latest[2].routine, event_only.id);
+    assert_eq!(latest[2].next_run_ms, None);
+    assert_eq!(latest[2].last_run_ms, Some(other[0].at_ms));
+    assert_eq!(latest[2].last_outcome.as_deref(), Some("launched"));
+    assert_eq!(latest[2].last_error, None);
+
+    clock.set(30 * 60_000);
+    let state_before_status = store.state().unwrap();
+    let at_slot = status(&store, &clock).unwrap();
+    assert_eq!(
+        at_slot[0].next_run_ms,
+        Some(2_400_000),
+        "the next slot must be strictly after now, even if now is an unconsumed slot"
+    );
+    assert_eq!(at_slot[0].last_run_ms, Some(failed[0].at_ms));
+    assert_eq!(at_slot[0].last_outcome.as_deref(), Some("failed"));
+    assert_eq!(
+        at_slot[0].last_error.as_deref(),
+        Some(failure_text.as_str())
+    );
+    assert_eq!(
+        store.state().unwrap(),
+        state_before_status,
+        "reading status must not consume a due slot or change launch history"
+    );
+}
+
+#[test]
+fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    // State written by older versions must remain readable.
+    std::fs::write(
+        home.path().join("routines/state.json"),
+        br#"{"last_due_ms":{},"seen":[],"log":[]}"#,
+    )
+    .unwrap();
+    assert!(store.state().unwrap().retried.is_empty());
+    let r = routine();
+    store.put(&r).unwrap();
+    let clock = FakeClock::new(1_000);
+    let launcher = FakeLauncher::new();
+    let denied = tick(&store, &clock, &[], &launcher, &FakeApproval::denying()).unwrap();
+    assert_eq!(denied[0].outcome, Outcome::Denied);
+
+    let approval = FakeApproval::approving();
+    let failed = retry(
+        &store,
+        &clock,
+        &r.id,
+        &FailingLauncher(AtomicUsize::new(0)),
+        &approval,
+    )
+    ;
+    assert!(failed.is_ok(), "failed routine retry must be implemented: {failed:?}");
+    let failed = failed.unwrap();
+    assert!(matches!(failed.outcome, Outcome::Failed { .. }));
+    let denied_again = retry(&store, &clock, &r.id, &launcher, &FakeApproval::denying()).unwrap();
+    assert_eq!(denied_again.outcome, Outcome::Denied);
+    assert!(launcher.launched().is_empty());
+    let launched = retry(&store, &clock, &r.id, &launcher, &approval).unwrap();
+    assert!(matches!(launched.outcome, Outcome::Launched { .. }));
+    assert_eq!(launched.cause, denied[0].cause);
+    assert_eq!(approval.asked().len(), 2);
+    assert_eq!(launcher.launched().len(), 1);
+    let state = Store::open(home.path()).unwrap().state().unwrap();
+    assert_eq!(
+        state.retried.into_iter().collect::<Vec<_>>(),
+        vec!["my-routine/0", "my-routine/1", "my-routine/2"]
+    );
+    assert_eq!(
+        state.log,
+        vec![denied[0].clone(), failed, denied_again, launched]
+    );
 }
 
 #[test]

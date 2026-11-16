@@ -346,6 +346,7 @@ impl ModeEngine for ModesEngine {
             id: thread.into(),
             messages,
             busy: false,
+            older: false,
         }
     }
     fn quick_start(&self, r: &QuickRequest) -> Res<String> {
@@ -578,6 +579,7 @@ impl ModeEngine for ModesEngine {
                     sources: p.sources.iter().map(|s| s.seq).collect(),
                 })
                 .collect(),
+            older: false,
         }
     }
     fn pin(&self, room: &str, message: u64) -> Res<()> {

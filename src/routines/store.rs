@@ -12,6 +12,8 @@ pub struct State {
     pub last_due_ms: BTreeMap<String, i64>,
     pub seen: BTreeSet<String>,
     pub log: Vec<LaunchRecord>,
+    #[serde(default)]
+    pub retried: BTreeSet<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRecord {

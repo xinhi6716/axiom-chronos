@@ -20,6 +20,9 @@ pub struct SchedulerConfig {
     pub approval: Arc<dyn PersonApproval>,
     pub interval: Duration,
 }
+pub fn retry_routine(_: &Path, _: &SchedulerConfig, _: &str) -> Res<crate::routines::store::LaunchRecord> {
+    Err(crate::base::Failure::new("not_implemented", "scheduler retry"))
+}
 impl SchedulerConfig {
     pub fn production(home: &Path) -> Self {
         Self {

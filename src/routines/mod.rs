@@ -36,6 +36,14 @@ pub struct Routine {
     #[serde(default)]
     pub triggers: Vec<Trigger>,
 }
+#[derive(Clone, Debug)]
+pub struct RoutineStatus {
+    pub routine: String,
+    pub next_run_ms: Option<i64>,
+    pub last_run_ms: Option<i64>,
+    pub last_outcome: Option<String>,
+    pub last_error: Option<String>,
+}
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
