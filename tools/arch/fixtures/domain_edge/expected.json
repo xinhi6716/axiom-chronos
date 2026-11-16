@@ -10,7 +10,8 @@
       "to": "research_program",
       "files": [
         "src/orch.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "cycles": [],
@@ -25,7 +26,8 @@
       "to": "research_program",
       "files": [
         "src/orch.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "big_files": [],

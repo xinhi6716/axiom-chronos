@@ -12,7 +12,8 @@
       "to": "a",
       "files": [
         "src/desktop/mod.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "cycles": [],

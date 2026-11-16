@@ -10,14 +10,16 @@
       "to": "b",
       "files": [
         "src/a.rs"
-      ]
+      ],
+      "test_only": false
     },
     {
       "from": "b",
       "to": "a",
       "files": [
         "src/b.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "cycles": [

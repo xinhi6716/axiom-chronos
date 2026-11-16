@@ -25,7 +25,8 @@ FIXTURES = ARCH_DIR / "fixtures"
 KEYS = (
     "version", "commit", "top_modules", "edges", "cycles", "fan_out",
     "domain_edges", "big_files", "pub_mods", "ignored", "group_skips",
-    "private_service_background", "line_comments",
+    "private_service_background", "line_comments", "sccs", "uses", "bin_uses",
+    "reexports",
 )
 FIXTURE_NAMES = (
     "clean", "cycle", "big_file", "domain_edge", "fanout_before",
@@ -115,8 +116,8 @@ class MeasureContractMatrix(unittest.TestCase):
             self.assertTrue(all(isinstance(item, str) for item in values), key)
             self.assertEqual(values, sorted(set(values)), key)
         for key, fields, sort_fields in (
-            ("edges", ("from", "to", "files"), ("from", "to")),
-            ("domain_edges", ("from", "to", "files"), ("from", "to")),
+            ("edges", ("from", "to", "files", "test_only"), ("from", "to")),
+            ("domain_edges", ("from", "to", "files", "test_only"), ("from", "to")),
             ("big_files", ("path", "lines"), ("path",)),
             ("ignored", ("file", "test", "reason"), ("file", "test")),
             ("group_skips", ("group", "reason"), ("group",)),
@@ -132,6 +133,8 @@ class MeasureContractMatrix(unittest.TestCase):
                         self.assertTrue(row[field], key)
                         self.assertTrue(all(isinstance(p, str) for p in row[field]), key)
                         self.assertEqual(row[field], sorted(set(row[field])), key)
+                    elif field == "test_only":
+                        self.assertIs(type(row[field]), bool, key)
                     elif field == "lines":
                         self.assertEqual(type(row[field]), int, key)
                         self.assertGreater(row[field], 1000, key)
@@ -174,6 +177,7 @@ class MeasureContractMatrix(unittest.TestCase):
 
     def test_use_groups_and_nested_paths(self):
         repo = self.repo({
+            "Cargo.toml": '[package]\nname = "fixture"\n',
             "src/lib.rs": (
                 "pub mod caller; pub mod a; pub mod b; pub mod c; pub mod d; "
                 "pub mod x; pub mod y; pub mod z;\n"
@@ -197,7 +201,7 @@ class MeasureContractMatrix(unittest.TestCase):
         actual = self.measure(repo)
         self.assertEqual(actual["top_modules"], ["a", "b", "c", "caller", "d", "x", "y", "z"])
         self.assertEqual(actual["edges"], [
-            {"from": "caller", "to": target, "files": paths}
+            {"from": "caller", "to": target, "files": paths, "test_only": False}
             for target, paths in (
                 ("a", ["src/caller.rs", "src/caller/deep/nested.rs"]),
                 ("b", ["src/caller.rs", "src/caller/deep/nested.rs"]),
@@ -233,7 +237,7 @@ fn after<'a>(_: &'a str) { crate::real::f(); }
         })
         actual = self.measure(repo)
         self.assertEqual(actual["edges"], [
-            {"from": "caller", "to": "real", "files": ["src/caller.rs"]},
+            {"from": "caller", "to": "real", "files": ["src/caller.rs"], "test_only": False},
         ])
         self.assertEqual(actual["fan_out"], {"caller": ["real"]})
         self.assertEqual(actual["line_comments"], 1)
@@ -245,16 +249,16 @@ fn after<'a>(_: &'a str) { crate::real::f(); }
             "src/b.rs": "use crate::{c, a};\n",
             "src/a/z.rs": "use crate::b::z;\n",
             "src/a/deep/first.rs": "fn f() { crate::b::f(); }\n",
-            "src/a.rs": "use crate::b; use crate::b; use crate::a; use crate::unknown;\n",
+            "src/a.rs": "use crate::b; use crate::b; use crate::a;\n",
         })
         actual = self.measure(repo)
         self.assertEqual(actual["edges"], [
             {"from": "a", "to": "b", "files": [
                 "src/a.rs", "src/a/deep/first.rs", "src/a/z.rs",
-            ]},
-            {"from": "b", "to": "a", "files": ["src/b.rs"]},
-            {"from": "b", "to": "c", "files": ["src/b.rs"]},
-            {"from": "c", "to": "b", "files": ["src/c.rs"]},
+            ], "test_only": False},
+            {"from": "b", "to": "a", "files": ["src/b.rs"], "test_only": False},
+            {"from": "b", "to": "c", "files": ["src/b.rs"], "test_only": False},
+            {"from": "c", "to": "b", "files": ["src/c.rs"], "test_only": False},
         ])
         self.assertEqual(actual["cycles"], [["a", "b"], ["b", "c"]])
 
@@ -300,14 +304,14 @@ const TEXT: &str = "pub mod string_only;";
         })
         actual = self.measure(repo)
         self.assertEqual(actual["domain_edges"], [
-            {"from": source, "to": target, "files": [path]}
+            {"from": source, "to": target, "files": [path], "test_only": False}
             for source, path in (
                 ("bridge", "src/bridge/worker.rs"), ("orch", "src/orch.rs"),
             )
             for target in ("paper", "research_program", "research_workspace")
         ])
         self.assertIn(
-            {"from": "desktop", "to": "paper", "files": ["src/desktop.rs"]},
+            {"from": "desktop", "to": "paper", "files": ["src/desktop.rs"], "test_only": False},
             actual["edges"],
         )
 

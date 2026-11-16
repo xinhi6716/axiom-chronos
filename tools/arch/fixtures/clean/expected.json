@@ -10,7 +10,8 @@
       "to": "b",
       "files": [
         "src/a.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "cycles": [],

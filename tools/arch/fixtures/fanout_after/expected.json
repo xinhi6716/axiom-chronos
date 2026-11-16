@@ -12,14 +12,16 @@
       "to": "a",
       "files": [
         "src/desktop/mod.rs"
-      ]
+      ],
+      "test_only": false
     },
     {
       "from": "desktop",
       "to": "b",
       "files": [
         "src/desktop/mod.rs"
-      ]
+      ],
+      "test_only": false
     }
   ],
   "cycles": [],
