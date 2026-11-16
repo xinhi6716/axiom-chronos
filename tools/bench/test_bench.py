@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import bench
 import gate
@@ -188,6 +189,26 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(got.get("max_rustc"), 3, "three coupled units must have three simultaneous compiler PIDs")
             self.assertEqual(len(set(got["targets"])), 3)
             self.assertTrue(got["passed"])
+
+    def test_combined_runs_keep_resolvable_artifact_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tools/bench").mkdir(parents=True)
+            (root / "tools/bench/limits.json").write_text(json.dumps(limits()), encoding="utf-8")
+            def measure(command, out, **kwargs):
+                data = vetted()
+                data["runs"] = data["runs"][:1]
+                data["runs"][0]["artifacts"] = "run-000"
+                return data
+            gate.run_gate(["A"], ["B"], root, root / "out", repeats=5, measure_fn=measure)
+            data = json.loads((root / "out/base.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["runs"][0]["artifacts"], "000-base/run-000",
+                             "combined result must preserve each run's evidence location")
+
+    def test_cargo_probe_requires_locked_offline(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench, "execute", return_value={"exit_code": 0}):
+            with self.assertRaisesRegex(ValueError, "locked.*offline", msg="probe must refuse an unfrozen online Cargo command"):
+                bench.parallel_builds(["cargo", "build"], Path(temp), 1)
 
 
 def metric(samples):
