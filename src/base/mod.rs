@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 pub mod events;
+pub mod goal;
 pub mod ipc;
 pub mod proc;
 pub mod schema;
@@ -338,10 +339,51 @@ pub(crate) fn parse_timestamp(s: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 * 60 + min * 60 + sec) * 1000 + ms)
 }
 
+pub fn is_wish_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 22
+        && &bytes[..2] == b"w-"
+        && bytes[2..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'-'
+        && bytes[16..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+pub fn wish_store(home: &Path, project: &str, wish_id: Option<&str>) -> Res<PathBuf> {
+    require_slug("project", project)?;
+    let store = home.join("orchestrate").join(project);
+    match wish_id {
+        Some(id) if is_wish_id(id) => Ok(store.join(id)),
+        Some(id) => Err(Failure::new(
+            "invalid_argument",
+            format!("invalid wish id: {id:?}"),
+        )),
+        None => Ok(store),
+    }
+}
+
 pub fn wish_of_store(store: &Path) -> String {
     store
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+pub(crate) const MAX_READ_LINES: u64 = 500;
+
+pub fn laya_dir(home: &Path) -> PathBuf {
+    home.join("laya")
+}
+
+pub(crate) fn comma(n: u64) -> String {
+    let t = n.to_string();
+    let mut x = String::new();
+    for (i, c) in t.chars().enumerate() {
+        if i > 0 && (t.len() - i) % 3 == 0 {
+            x.push(',');
+        }
+        x.push(c);
+    }
+    x
 }

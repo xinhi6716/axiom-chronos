@@ -445,3 +445,172 @@ fn s2_comma_moved_to_base() {
     ));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+#[test]
+fn goal_types_are_one_type() {
+    use std::any::TypeId;
+
+    fn same_goal(g: axiom::base::goal::Goal) -> axiom::goal::Goal {
+        g
+    }
+    fn same_interjection(g: axiom::base::goal::Interjection) -> axiom::goal::Interjection {
+        g
+    }
+    fn same_batch(g: axiom::base::goal::Batch) -> axiom::goal::Batch {
+        g
+    }
+    fn same_batch_end(g: axiom::base::goal::BatchEnd) -> axiom::goal::BatchEnd {
+        g
+    }
+    fn same_waited(g: axiom::base::goal::Waited) -> axiom::goal::Waited {
+        g
+    }
+
+    let goal = same_goal(
+        serde_json::from_value(serde_json::json!({"wish": "move types", "status": "active"}))
+            .unwrap(),
+    );
+    assert_eq!(goal.wish, "move types");
+    let interjection = same_interjection(axiom::base::goal::Interjection {
+        id: Some("i-1".into()),
+        prompt: "continue".into(),
+        prior_status: "active".into(),
+        prior_note: None,
+        amendment_index: None,
+    });
+    assert_eq!(interjection.prompt, "continue");
+    let batch = same_batch(axiom::base::goal::Batch {
+        progress_file: "progress.json".into(),
+        marker_file: "done".into(),
+        pid: 42,
+    });
+    let end = same_batch_end(axiom::base::goal::BatchEnd::Finished);
+    let waited = same_waited(axiom::base::goal::Waited {
+        note: "waiting".into(),
+        batch: Some(batch),
+        end: Some(end),
+    });
+    assert_eq!(waited.batch.unwrap().pid, 42);
+    assert_eq!(waited.end, Some(axiom::goal::BatchEnd::Finished));
+
+    assert_eq!(
+        TypeId::of::<axiom::base::goal::Goal>(),
+        TypeId::of::<axiom::goal::Goal>()
+    );
+    assert_eq!(
+        TypeId::of::<axiom::base::goal::Interjection>(),
+        TypeId::of::<axiom::goal::Interjection>()
+    );
+    assert_eq!(
+        TypeId::of::<axiom::base::goal::Batch>(),
+        TypeId::of::<axiom::goal::Batch>()
+    );
+    assert_eq!(
+        TypeId::of::<axiom::base::goal::BatchEnd>(),
+        TypeId::of::<axiom::goal::BatchEnd>()
+    );
+    assert_eq!(
+        TypeId::of::<axiom::base::goal::Waited>(),
+        TypeId::of::<axiom::goal::Waited>()
+    );
+}
+
+#[test]
+fn goal_json_round_trip_through_old_and_new_paths() {
+    let batch = serde_json::json!({
+        "progress_file": "progress.json",
+        "marker_file": "done",
+        "pid": 42
+    });
+    let interjection = serde_json::json!({
+        "id": "i-1",
+        "prompt": "continue",
+        "prior_status": "active",
+        "prior_note": "previous note",
+        "amendment_index": 0
+    });
+    let full = serde_json::json!({
+        "wish": "move types",
+        "wish_id": "w-1730000000000-abcdef",
+        "turn_limit": 10,
+        "need_bytes": 1024,
+        "cwd": "project",
+        "status": "waiting",
+        "amendments": ["keep behavior"],
+        "note": "current note",
+        "batch": batch.clone(),
+        "waited": {"note": "waiting", "batch": batch, "end": "finished"},
+        "project": "project",
+        "mode": "research",
+        "mode_locked": true,
+        "asked": true,
+        "dispatched": true,
+        "reason": "review",
+        "interjection": interjection.clone(),
+        "queued": [interjection],
+        "interjection_counter": 1,
+        "provenance": [{"source": "test"}],
+        "extra": {"preserved": true}
+    });
+    let old: axiom::goal::Goal = serde_json::from_value(full.clone()).unwrap();
+    let new: axiom::base::goal::Goal = serde_json::from_value(full.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), full);
+    assert_eq!(serde_json::to_value(&new).unwrap(), full);
+    assert_eq!(
+        serde_json::to_vec(&old).unwrap(),
+        serde_json::to_vec(&new).unwrap()
+    );
+
+    let minimal = serde_json::json!({"wish": "move types", "status": "active"});
+    let expected = serde_json::json!({
+        "wish": "move types", "status": "active", "cwd": null, "amendments": []
+    });
+    let old: axiom::goal::Goal = serde_json::from_value(minimal.clone()).unwrap();
+    let new: axiom::base::goal::Goal = serde_json::from_value(minimal).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), expected);
+    assert_eq!(serde_json::to_value(&new).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_vec(&old).unwrap(),
+        serde_json::to_vec(&new).unwrap()
+    );
+}
+
+#[test]
+fn wish_store_old_and_new_paths_agree() {
+    let home = tempfile::tempdir().unwrap();
+    let valid = "w-1730000000000-abcdef";
+    let invalid = "invalid";
+    for id in [None, Some(valid), Some(invalid)] {
+        let old = axiom::orch::wish_store(home.path(), "project", id);
+        let new = axiom::base::wish_store(home.path(), "project", id);
+        assert_eq!(old, new);
+        match id {
+            None => assert_eq!(new.unwrap(), home.path().join("orchestrate/project")),
+            Some(id) if id == valid => {
+                assert_eq!(
+                    new.unwrap(),
+                    home.path().join("orchestrate/project").join(id)
+                );
+            }
+            Some(id) => {
+                let error = new.unwrap_err();
+                assert_eq!(error.kind, "invalid_argument");
+                assert_eq!(error.message, format!("invalid wish id: {id:?}"));
+            }
+        }
+    }
+    for (id, expected) in [(valid, true), (invalid, false)] {
+        assert_eq!(axiom::orch::is_wish_id(id), axiom::base::is_wish_id(id));
+        assert_eq!(axiom::base::is_wish_id(id), expected);
+    }
+}
+
+#[test]
+fn laya_dir_old_and_new_paths_agree() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        axiom::laya::laya_dir(home.path()),
+        axiom::base::laya_dir(home.path())
+    );
+    assert_eq!(axiom::base::laya_dir(home.path()), home.path().join("laya"));
+}

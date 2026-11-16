@@ -67,25 +67,8 @@ pub fn store_for(home: &Path, project: &str) -> Res<PathBuf> {
     base::require_slug("project", project)?;
     wish_store(home, project, current_wish(home, project)?.as_deref())
 }
-pub fn is_wish_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    bytes.len() == 22
-        && &bytes[..2] == b"w-"
-        && bytes[2..15].iter().all(u8::is_ascii_digit)
-        && bytes[15] == b'-'
-        && bytes[16..]
-            .iter()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-}
-pub fn wish_store(home: &Path, project: &str, wish_id: Option<&str>) -> Res<PathBuf> {
-    base::require_slug("project", project)?;
-    let store = home.join("orchestrate").join(project);
-    match wish_id {
-        Some(id) if is_wish_id(id) => Ok(store.join(id)),
-        Some(id) => Err(fail(format!("invalid wish id: {id:?}"))),
-        None => Ok(store),
-    }
-}
+pub use crate::base::is_wish_id;
+pub use crate::base::wish_store;
 pub fn wish_stores(project_store: &Path) -> Vec<PathBuf> {
     let mut stores: Vec<_> = std::fs::read_dir(project_store)
         .into_iter()

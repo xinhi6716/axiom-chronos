@@ -1,5 +1,4 @@
 use crate::base::{proc, Failure, Res};
-use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -12,30 +11,7 @@ const STOP_CHECK: Duration = Duration::from_millis(200);
 const PROGRESS_TAIL: u64 = 4096;
 const PROGRESS_CHARS: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Batch {
-    pub progress_file: String,
-    pub marker_file: String,
-    pub pid: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchEnd {
-    Finished,
-    Died,
-}
-
-/// What a goal waited on after it stopped waiting; survives crashes and resumes until the wish moves on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Waited {
-    pub note: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch: Option<Batch>,
-    /// `None` when the goal left waiting before the batch was seen to end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<BatchEnd>,
-}
+pub use crate::base::goal::{Batch, BatchEnd, Waited};
 
 impl Waited {
     pub fn prompt(&self) -> String {
