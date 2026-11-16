@@ -7,6 +7,20 @@ import p3
 
 
 class P3EvidenceTests(unittest.TestCase):
+    def test_gdb_accepts_unqualified_debugger_symbols(self):
+        trace = '''Thread 1 (LWP 77 "p3-06"):
+#0 futex_wait () at futex.c:146
+#5 finish_inner () at src/orch/lifecycle.rs:1092
+Thread 2 (LWP 78 "p3-11"):
+#4 enter () at src/orch/store.rs:504
+Thread 3 (LWP 79 "p3-00"):
+#6 dirty () at src/orch/lifecycle.rs:235
+#10 axiom::orch::lifecycle::begin_inner () at src/orch/lifecycle.rs:598
+'''
+        self.assertEqual([r["wait"] for r in p3.parse_gdb(trace)],
+                         ["claims mutex", "store gate", "fake git child"],
+                         "unqualified frames still identify the captured acquisition")
+
     def test_gdb_maps_each_blocked_acquisition_to_source(self):
         trace = '''Thread 4 (Thread 0x123 (LWP 77) "p3-02-begin"):
 #0 futex_wait () at futex.c:146
