@@ -6,11 +6,17 @@ use super::{
     worktrees::{self, Writer},
 };
 use crate::base::{proc::ShellRun, Failure, Res};
+pub use crate::seams::contracts::{ModuleId, TreeSha, UnitId};
+use crate::orch::report::PackInfo;
 use serde_json::{json, Value};
 use std::path::Path;
 
 pub fn on_unit_add(store: &Path, module: &str, text: &str) -> Res<()> {
     brief_gate::check_brief(store, module, text)
+}
+pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo> {
+    proof::gate(store, unit.as_str())?;
+    crate::orch::report::review_pack(store, unit.as_str(), repo)
 }
 pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
     attempts::open(store, a)

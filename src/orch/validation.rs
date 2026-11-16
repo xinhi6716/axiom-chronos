@@ -1,4 +1,5 @@
 use crate::base::{proc::ShellRun, Failure, Res};
+use crate::seams::contracts::{Requirement, UnitId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -74,4 +75,9 @@ pub fn run_portable(
     env: &[(String, String)],
 ) -> Res<ShellRun> {
     crate::base::proc::run_shell_env(&cmd.text, cwd, timeout, env)
+}
+
+pub fn requirements(store: &Path, unit: &UnitId) -> Res<Vec<Requirement>> {
+    let _ = (store, unit);
+    Ok(vec![])
 }

@@ -262,7 +262,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .get(1)
                     .filter(|s| !s.starts_with("--"))
                     .ok_or_else(|| invalid("missing unit"))?;
-                let pack = review_pack(store, unit, repo)?;
+                let pack = hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo)?;
                 let text = format!(
                     "{}\tfiles={}\tread-directly={}\tbytes={}",
                     pack.path.display(),

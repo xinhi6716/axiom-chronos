@@ -1158,3 +1158,175 @@ fn fulltest_rejects_unknown_platform() {
     assert!(combined(&out).contains("--platform must be windows or linux"));
     assert!(!combined(&out).contains("not_implemented"));
 }
+
+#[test]
+fn planb_compile_time_table() {
+    use axiom::{
+        base::{events::*, proc::ShellRun, Failure, Res},
+        orch::{brief_gate, hooks, parse::Brief, report::PackInfo, supervise, validation::{self, PortableCommand}},
+        seams::contracts::*,
+        storage::{Class, Entry, Ledger, Owner},
+    };
+    use serde_json::Value;
+    use std::{path::PathBuf, time::Duration};
+    let _: [ProgressKind; 6] = ProgressKind::ALL;
+    let _: fn(ProgressKind) -> &'static str = ProgressKind::as_str;
+    let _: fn(&str) -> Option<ProgressKind> = ProgressKind::parse;
+    let Progress { kind, unit, attempt, detail } = Progress { kind: ProgressKind::WorkerStarted, unit: String::new(), attempt: None, detail: Value::Null };
+    let _: (ProgressKind, String, Option<String>, Value) = (kind, unit, attempt, detail);
+    let _: fn(&Path, &Progress) -> Res<Option<Event>> = append_progress;
+    let _: [&str; 6] = [WORKER_STARTED, CODEX_TURN, VERIFY_START, VERIFY_END, MATRIX_START, MATRIX_END];
+    let _: [RowKind; 6] = RowKind::ALL;
+    let _: fn(RowKind) -> &'static str = RowKind::as_str;
+    let _: fn(&str) -> Option<RowKind> = RowKind::parse;
+    let _: fn(RowKind) -> bool = RowKind::needs_red;
+    let TestRow { id, kind, class, file, case, assertion, command } = TestRow { id: String::new(), kind: RowKind::New, class: String::new(), file: String::new(), case: String::new(), assertion: String::new(), command: String::new() };
+    let _: (String, RowKind, String, String, String, String, String) = (id, kind, class, file, case, assertion, command);
+    let _: fn(&Brief) -> Vec<TestRow> = brief_gate::matrix_rows;
+    let _: fn(&Path, &UnitId, &Path) -> Res<PackInfo> = hooks::reviewer_start;
+    let _: usize = CODEX_INPUT_LIMIT;
+    let _: &str = INPUT_TOO_LARGE;
+    let InputTooLarge { section, chars, limit } = InputTooLarge { section: String::new(), chars: 0, limit: 1 };
+    let _: (String, usize, usize) = (section, chars, limit);
+    let _: fn(&[(&str, &str)]) -> Result<(), InputTooLarge> = supervise::preflight;
+    let _: fn(InputTooLarge) -> Failure = Failure::from;
+    let _: fn(&Ledger, &Path, Class, &Owner, Value) -> Res<Entry> = Ledger::take_over;
+    let _: fn(&Path, &UnitId) -> Res<PathBuf> = brief_gate::scratch_dir;
+    let Requirement { unit, id, text, call } = Requirement { unit: UnitId::new("u"), id: String::new(), text: String::new(), call: BridgeCall { tool: String::new(), args: vec![] } };
+    let _: (UnitId, String, String, BridgeCall) = (unit, id, text, call.clone());
+    let BridgeCall { tool, args } = call;
+    let _: (String, Vec<String>) = (tool, args);
+    let _: fn(&Path, &UnitId) -> Res<Vec<Requirement>> = validation::requirements;
+    let PortableCommand { text, steps } = PortableCommand { text: String::new(), steps: vec![] };
+    let _: (String, Vec<Vec<String>>) = (text, steps);
+    let _: fn(&str) -> Res<PortableCommand> = validation::parse_portable;
+    let _: fn(&PortableCommand, &Path, Duration, &[(String, String)]) -> Res<ShellRun> = validation::run_portable;
+}
+
+#[test]
+fn unit_and_module_ids_are_distinct_types() {
+    use axiom::{orch::hooks, seams::contracts::{ModuleId, TreeSha, UnitId}};
+    use std::any::TypeId;
+    assert_ne!(TypeId::of::<UnitId>(), TypeId::of::<ModuleId>());
+    assert_ne!(TypeId::of::<UnitId>(), TypeId::of::<TreeSha>());
+    assert_ne!(TypeId::of::<ModuleId>(), TypeId::of::<TreeSha>());
+    assert_eq!(TypeId::of::<hooks::UnitId>(), TypeId::of::<UnitId>());
+    assert_eq!(TypeId::of::<hooks::ModuleId>(), TypeId::of::<ModuleId>());
+    assert_eq!(TypeId::of::<hooks::TreeSha>(), TypeId::of::<TreeSha>());
+    assert_eq!(UnitId::new("u").as_str(), "u");
+    assert_eq!(ModuleId::new("m").to_string(), "m");
+    assert_eq!(TreeSha::new("tree").to_string(), "tree");
+    assert_eq!(serde_json::to_string(&UnitId::new("u")).unwrap(), "\"u\"");
+    assert_eq!(serde_json::from_str::<ModuleId>("\"m\"").unwrap(), ModuleId::new("m"));
+    assert_eq!(serde_json::to_value(TreeSha::new("tree")).unwrap(), "tree");
+}
+
+#[test]
+fn matrix_rows_marks_every_row_new() {
+    use axiom::{orch::{brief_gate, parse::{Brief, MatrixRow}}, seams::contracts::RowKind};
+    let mut brief = Brief { depends: vec![], goal: String::new(), scope: vec![], verify: String::new(), context: None, effort: None, tier: None, risk: None, text: String::new(), contract: vec![], test_matrix: vec![] };
+    assert!(brief_gate::matrix_rows(&brief).is_empty());
+    for (index, class) in ["behaviour", "edge", "failure"].into_iter().enumerate() {
+        brief.test_matrix.push(MatrixRow { id: format!("r{index}"), kind: class.into(), file: format!("tests/{index}.rs"), case: format!("case_{index}"), assertion: format!("assertion {index}"), command: format!("echo {index}") });
+    }
+    let rows = brief_gate::matrix_rows(&brief);
+    assert_eq!(rows.len(), brief.test_matrix.len());
+    for (row, original) in rows.iter().zip(&brief.test_matrix) {
+        assert_eq!(row.kind, RowKind::New);
+        assert_eq!(row.class, original.kind);
+        assert_eq!(row.id, original.id);
+        assert_eq!(row.file, original.file);
+        assert_eq!(row.case, original.case);
+        assert_eq!(row.assertion, original.assertion);
+        assert_eq!(row.command, original.command);
+    }
+}
+
+#[test]
+fn needs_red_only_for_new_repro_command() {
+    use axiom::seams::contracts::RowKind::*;
+    for kind in [New, Repro, Command] { assert!(kind.needs_red()); }
+    for kind in [Existing, Check, Pin] { assert!(!kind.needs_red()); }
+}
+
+#[test]
+fn row_kind_round_trip() {
+    use axiom::seams::contracts::RowKind;
+    assert_eq!(RowKind::ALL.len(), 6);
+    for (kind, name) in RowKind::ALL.into_iter().zip(["new", "existing", "check", "pin", "repro", "command"]) {
+        assert_eq!(kind.as_str(), name);
+        assert_eq!(RowKind::parse(name), Some(kind));
+        assert_eq!(serde_json::to_value(kind).unwrap(), name);
+        assert_eq!(serde_json::from_value::<RowKind>(serde_json::json!(name)).unwrap(), kind);
+    }
+    assert_eq!(RowKind::parse("unknown"), None);
+}
+
+#[test]
+fn input_too_large_failure_names_section() {
+    use axiom::{base::Failure, seams::contracts::{InputTooLarge, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE}};
+    assert_eq!(CODEX_INPUT_LIMIT, 1_048_576);
+    assert_eq!(INPUT_TOO_LARGE, "input_too_large");
+    let error = InputTooLarge { section: "brief".into(), chars: CODEX_INPUT_LIMIT + 1, limit: CODEX_INPUT_LIMIT };
+    let expected = "input_too_large: section brief has 1048577 characters, over the limit of 1048576";
+    assert_eq!(error.to_string(), expected);
+    let failure = Failure::from(error);
+    assert_eq!(failure.kind, "input_too_large");
+    assert_eq!(failure.message, expected);
+}
+
+#[test]
+fn preflight_stub_is_ok() {
+    use axiom::{orch::supervise::preflight, seams::contracts::CODEX_INPUT_LIMIT};
+    assert!(preflight(&[]).is_ok());
+    assert!(preflight(&[("brief", "small"), ("context", "")]).is_ok());
+    let text = "字".repeat(CODEX_INPUT_LIMIT + 1);
+    assert!(preflight(&[("brief", &text)]).is_ok());
+}
+
+#[test]
+fn scratch_dir_is_under_store() {
+    use axiom::{orch::brief_gate::scratch_dir, seams::contracts::UnitId};
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let repo = root.path().join("repo");
+    let path = scratch_dir(&store, &UnitId::new("u")).unwrap();
+    assert_eq!(path, store.join("scratch").join("u"));
+    assert!(path.starts_with(&store));
+    assert!(!path.starts_with(&repo));
+    assert!(!store.exists());
+}
+
+#[test]
+fn requirements_stub_is_empty() {
+    use axiom::{orch::validation::requirements, seams::contracts::UnitId};
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("missing");
+    assert!(requirements(&store, &UnitId::new("u")).unwrap().is_empty());
+    assert!(!store.exists());
+}
+
+#[test]
+fn keeps_review_pack_output() {
+    use axiom::{orch::{hooks, report, run_extra}, seams::contracts::UnitId};
+    let cli = Cli::new();
+    let store_text = cli.init_store();
+    let store = Path::new(&store_text);
+    let repo = cli.root.path();
+    let before = report::review_pack(store, "missing", repo).unwrap_err();
+    let after = hooks::reviewer_start(store, &UnitId::new("missing"), repo).unwrap_err();
+    assert_eq!(before, after);
+    assert_eq!(before.kind, "not_found");
+    assert_eq!(before.message, "unit missing not found");
+    let args = ["review-pack", "missing", "--repo", repo.to_str().unwrap()].map(String::from);
+    for json in [false, true] {
+        let output = run_extra(store, &args, json).unwrap();
+        assert_eq!(output.exit_code, 2);
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, format!("error: {}\n", before.message));
+    }
+    let output = cli.run(&["orch", "--store", &store_text, "review-pack", "missing", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), format!("error: {}", before.message));
+}

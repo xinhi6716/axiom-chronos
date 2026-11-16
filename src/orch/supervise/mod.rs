@@ -1,4 +1,5 @@
 use crate::base::{Failure, Res};
+use crate::seams::contracts::{InputTooLarge, INPUT_TOO_LARGE};
 use serde_json::Value;
 use std::path::Path;
 pub fn start(store: &Path, repo: &Path) -> Res<u32> {
@@ -20,4 +21,15 @@ pub fn status(store: &Path) -> Res<Value> {
 pub fn stop(store: &Path) -> Res<()> {
     let _ = store;
     Err(Failure::new("not_implemented", "not_implemented: stop"))
+}
+
+pub fn preflight(sections: &[(&str, &str)]) -> Result<(), InputTooLarge> {
+    let _ = sections;
+    Ok(())
+}
+
+impl From<InputTooLarge> for Failure {
+    fn from(error: InputTooLarge) -> Self {
+        Self::new(INPUT_TOO_LARGE, error.to_string())
+    }
 }
