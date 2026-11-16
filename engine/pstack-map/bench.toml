@@ -80,4 +80,3 @@ state = "mechanism"
 adds_change = true
 code = ["tools/bench/gate.py::performance_unit", "tools/bench/gate.py::validate"]
 tests = [{ fn = "tools/bench/test_bench.py::test_performance_unit_needs_vetted_files", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/perf_claims.rs::performance_unit_without_profile_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
-
