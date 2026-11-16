@@ -277,7 +277,7 @@ pub fn evolve_preview() -> EvolvePreview {
     EvolvePreview {
         issues: vec![EvolveIssue { id: "demo.issue".into(), title: "Repeated work".into(), count: 3, cost_usd: Some(1.25) }],
         more_issues: 0, estimate_usd: Some(2.0), estimate_samples: 2, gaps: vec![],
-        repo: Some(std::path::PathBuf::from("/demo/chronos")),
+        repo: Some(if cfg!(windows) { std::path::PathBuf::from(r"\\demo\chronos") } else { std::path::PathBuf::from("/demo/chronos") }),
         text: "Repeated work: 3".into(),
     }
 }

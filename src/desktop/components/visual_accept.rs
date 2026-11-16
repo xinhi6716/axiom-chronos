@@ -171,15 +171,26 @@ fn graph_shortcut_renders_shared_popup_menu() {
 
 #[test]
 fn demo_source_strings_are_neutral() {
-    let file = syn::parse_file(include_str!("../demo.rs")).unwrap();
-    struct Strings(Vec<String>);
-    impl<'a> syn::visit::Visit<'a> for Strings {
-        fn visit_lit_str(&mut self, s: &'a syn::LitStr) { self.0.push(s.value()); }
+    fn collect(tokens: proc_macro2::TokenStream, strings: &mut Vec<String>) {
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Group(group) => collect(group.stream(), strings),
+                proc_macro2::TokenTree::Literal(literal) => {
+                    if let Ok(text) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                        strings.push(text.value());
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    let mut strings = Strings(Vec::new());
-    syn::visit::Visit::visit_file(&mut strings, &file);
+    let mut fixture = Vec::new();
+    collect(r#"vec!["outer", format!("inner")]"#.parse().unwrap(), &mut fixture);
+    assert_eq!(fixture, ["outer", "inner"], "H5 scanner visits nested macro strings");
+    let mut strings = Vec::new();
+    collect(include_str!("../demo.rs").parse().unwrap(), &mut strings);
     let drives = regex::Regex::new(r"(?i)[a-z]:[\\/]").unwrap();
-    let bad: Vec<_> = strings.0.iter().filter(|s| drives.is_match(s) ||
+    let bad: Vec<_> = strings.iter().filter(|s| drives.is_match(s) ||
         ["ml_hfo2", "hfo₂", "chronos-r5", "experiments", "open_design"].iter().any(|x| s.to_lowercase().contains(x))).collect();
     assert!(bad.is_empty(), "H5 demo literals must be neutral: {bad:?}");
 }
