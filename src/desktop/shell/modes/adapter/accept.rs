@@ -9,6 +9,22 @@ fn read(source: &mut ModeSource) -> View {
 }
 
 #[test]
+fn mode_pages_use_the_background_adapter_and_feed() {
+    for (name, source) in [
+        ("chat", include_str!("../chat.rs")),
+        ("quick", include_str!("../quick.rs")),
+        ("plaza", include_str!("../plaza.rs")),
+    ] {
+        assert!(source.contains("self.adapter.submit(command)"), "{name} page must submit actions through the background adapter");
+        assert!(source.contains("Feed::spawn("), "{name} page must read snapshots through Feed");
+        assert!(source.contains("feed.observe(cx)"), "{name} page must observe later replies");
+        for direct in [".chat_send(", ".quick_start(", ".plaza_send("] {
+            assert!(!source.contains(direct), "{name} page must not call model work inline: {direct}");
+        }
+    }
+}
+
+#[test]
 fn mode_source_bounds_and_pages_chat_and_plaza() {
     let modes = Arc::new(FakeModes::new());
     for i in 0..150 {
