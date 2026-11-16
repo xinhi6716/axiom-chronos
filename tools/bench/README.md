@@ -5,6 +5,10 @@ repository and isolated AXIOM_HOME/AXIOM_DATA_HOME/CODEX_HOME per repeat. All mo
 commands resolve to the existing scripted Codex fake; no live model is used.
 Read-only orch calls, fake-worker dispatch and ACCEPT are retained in
 `run-*/calls.jsonl`. Stores, receipts, reports and scorer output are retained too.
+The workload checks the fake-written file contents and records deterministic
+passing reviewer verdicts against each unit's actual review-pack tree. These
+scripted reviews perform no Claude inference; a complete scripted-review marker
+therefore establishes known zero Claude tokens when no assistant logs exist.
 No cleanup of evidence is automatic. Use a fresh output directory for every run.
 
 ```text
@@ -37,6 +41,8 @@ and verified work count. On platforms without `os.getloadavg` the load is null;
 the numbers gate reports inconclusive. It never substitutes zero for unknown
 load. Windows real-run load collection requires an agreed external sampler
 interface before release measurements; this worker has not run real benchmarks.
+Registration is written before calls. The fingerprint covers bench.py, gate.py,
+compiler.py and the reused fake Codex implementation, checked again every run.
 
 The gate runs A,B,A,B in fresh directories, at least five runs per side (30 by
 default). It snapshots only `<base-tree>/tools/bench/limits.json` before any

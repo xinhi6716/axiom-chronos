@@ -324,6 +324,8 @@ def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, cl
 def parallel_builds(build_command, out, workers):
     if workers < 1:
         raise ValueError("positive workers required")
+    if Path(build_command[0]).stem.lower() == "cargo" and not {"--locked", "--offline"} <= set(build_command):
+        raise ValueError("Cargo build probes require --locked --offline")
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     repo = out / "coupled"

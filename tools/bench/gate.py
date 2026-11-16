@@ -233,6 +233,9 @@ def run_gate(base, change, base_tree, out, repeats=30, method=None, measure_fn=N
             order.append(side)
             part = measure_fn(command, out / f"{index:03}-{side}", repeats=1, method=settings,
                               claim=claim, workers=settings.get("workers", 4), **kwargs)
+            for run in part["runs"]:
+                if "artifacts" in run:
+                    run["artifacts"] = (Path(f"{index:03}-{side}") / run["artifacts"]).as_posix()
             part["method"]["interleaved"] = True
             parts[side].append(part)
     combined = {side: combine(values, order) for side, values in parts.items()}
