@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import events
 import sessions
 import timings
+import run as investigation_run
 
 
 class InvestigationTests(unittest.TestCase):
@@ -61,6 +62,44 @@ class InvestigationTests(unittest.TestCase):
         self.assertEqual(result.get("status", {}).get("failed"), 1,
                          "P9: failed measurements cannot count as successful latency")
         self.assertEqual(result["add"]["status"], "NOT_RUN")
+
+    def test_accept_fanout_retains_each_event_and_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rows = [dict(seq=n, ts_ms=15, kind="unit_state", unit=unit, module="m", data=dict(state="accept-failed"))
+                    for n, unit in enumerate(("u1", "u2"), 1)]
+            (root / "events.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            call = dict(name="codex_run", input=dict(unit="u1"), start_ms=10, end_ms=20, source="logs/a:1",
+                        result_source="logs/a:2", text=json.dumps(dict(accept=dict(module="m", exit_code=101,
+                        states=dict(u1="built"), failing=["test deps::m::violations ... FAILED"]))))
+            result = events.failures(root, [call])
+            self.assertEqual([r["class"] for r in result], ["scope_architecture"] * 2,
+                             "one ACCEPT diagnostic must cover all same-module failed transitions")
+            self.assertTrue(all(r["pre_review_lint_candidate"] for r in result))
+            self.assertTrue(all(not r["capability_label_eligible"] for r in result))
+
+    def test_message_fragments_merge_before_activity_classification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = dict(type="assistant", session_id="s", timestamp="2026-01-01T00:00:00Z")
+            rows = [{**base, "message": dict(id="m", content=[dict(type="tool_use", name="Bash", input=dict(command=command))])}
+                    for command in ("sleep 30", "axiom orch unit add u")]
+            (root / "a.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            run = SimpleNamespace(messages={("s", "m"): dict(model="fixture", source="logs/a.jsonl:1",
+                usage=dict(input_tokens=7, output_tokens=3), usage_known=True)})
+            result = sessions.analyse(run, root)
+            self.assertEqual(result["summary"]["messages"], 1, "stream fragments must not multiply usage")
+            self.assertEqual(result["messages"][0]["activity"], "decision")
+            self.assertEqual(result["messages"][0]["tokens"]["input"], 7)
+            self.assertIsNone(result["summary"]["true_tokens_per_decision"])
+
+    def test_timing_commands_follow_dispatch_inventory(self):
+        calls = [dict(name="orch", input=dict(args=args), start_ms=10, end_ms=20,
+                      text=json.dumps(dict(store="wish", exit_code=0)), source="logs/a:1", result_source="logs/a:2")
+                 for args in (["accept", "module-id"], ["inbox", "drain"])]
+        result = investigation_run.observed_timings(calls, "wish", ["accept", "inbox drain"])
+        self.assertEqual([r["command"] for r in result], ["accept", "inbox drain"],
+                         "target ids must not become command names; subcommands must keep their samples")
 
 
 if __name__ == "__main__":

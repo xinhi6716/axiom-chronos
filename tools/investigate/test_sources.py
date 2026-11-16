@@ -19,7 +19,8 @@ class SourceTests(unittest.TestCase):
             (root / "src/ghost.rs").write_text('', encoding="utf-8")
             self.assertEqual(xcheck.measure(root)["pairs"], [["a", "b"]],
                              "scratch xcheck must reproduce pairs independently of comments and strings")
-            self.assertEqual(symbols.symbols(root, "a", "b")[0]["location"], "src/a.rs:1")
+            self.assertEqual([row["location"] for row in symbols.symbols(root, "a", "b")], ["src/a.rs:1"],
+                             "PL-108: symbols must resolve to relative file and line")
 
     def test_layers_reject_unranked_and_preserve_same_layer(self):
         metrics = {"top_modules": ["a", "b", "c"], "edges": [dict(source="a", target="b"), dict(source="b", target="c")]}

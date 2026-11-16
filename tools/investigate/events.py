@@ -33,7 +33,7 @@ def query_store(store):
 
 def classify_release(reason):
     text = reason.lower()
-    if any(s in text for s in ("shared tree", "shared worktree", "shared working", "run_view", "another module's council/member")):
+    if any(s in text for s in ("shared tree", "shared worktree", "shared working", "shared lib", "run_view", "another module's council/member")):
         return "shared_tree"
     if "maximum length" in text or "input exceeds" in text:
         return "input_limit"
@@ -57,7 +57,7 @@ def classify_failure(text):
         (r"amendment.{0,80}(omitt|missing|cut)|missing.{0,30}(amendment|contract)", "missing_contract", "engine", "omitted_contract"),
         (r"red_tampered|red_invalid|selfcheck_failed|ownership_conflict|input exceeds|shared (?:work)?tree", "scope_architecture", "engine", "engine_gate"),
         (r"(?:deps|tokens)::|outside_scope|scope.{0,30}(viola|outside)|architecture", "scope_architecture", "engine", "scope_architecture_gate"),
-        (r"os error (?:5|32)|sharing violation|access is denied|permission denied|timed out|timeout|sandbox", "flaky_environment", "environment", "environment_diagnostic"),
+        (r"os error (?:5|32)|sharing violation|access is denied|permission denied|(?:cargo|build|process|environment).{0,40}(?:timeout|timed out)|sandbox|status_access_violation|0xc0000005|rustc crash", "flaky_environment", "environment", "environment_diagnostic"),
         (r"panicked|assertion.{0,50}failed|wrong returned value|contract_mismatch|untested|vacuous_check|error\[e\d+\]", "real_defect", "model", "defect_diagnostic"),
     ]
     for pattern, category, cause, rule in rules:
@@ -94,15 +94,63 @@ def failures(store, log_calls=()):
             row["diagnostic_sources"].append(call["result_source"])
             row["call_source"] = call["source"]
             row["classification_status"] = "confirmed_join"
+        if command == "accept":
+            cycles = []
+            for call in log_calls:
+                if "codex_run" not in call["name"] or call["start_ms"] is None or call["end_ms"] is None:
+                    continue
+                if not call["start_ms"] <= row["ts"] <= call["end_ms"] + 2000:
+                    continue
+                try:
+                    payload = json.loads(call["text"])
+                except (ValueError, TypeError):
+                    continue
+                accept = payload.get("accept") or {}
+                if accept.get("module") == row["module"] and accept.get("exit_code") not in (None, 0):
+                    cycles.append((call, accept))
+            if cycles:
+                call, accept = min(cycles, key=lambda item: abs(item[0]["end_ms"] - row["ts"]))
+                text = content_text(accept.get("failing") or [])
+                row["diagnostic_sources"] = [call["result_source"]]
+                row["call_source"] = call["source"]
+                row["classification_status"] = "confirmed_join"
+            if classify_failure(text)["class"] == "unknown":
+                readbacks = [c for c in log_calls if row["module"] + ".accept.txt" in str(c["input"])
+                             and c["start_ms"] is not None and row["ts"] <= c["start_ms"] <= row["ts"] + 120_000
+                             and classify_failure(c["text"])["class"] != "unknown"]
+                if readbacks:
+                    call = min(readbacks, key=lambda c: c["start_ms"])
+                    text += "\n" + call["text"]
+                    row["diagnostic_sources"].append(call["result_source"])
+                    row["classification_status"] = "hypothesis_temporal_readback"
         if command == "review":
+            historical = [c for c in log_calls if row["unit"] + ".verdict.json" in str(c["input"])
+                          and c["start_ms"] is not None and abs(c["start_ms"] - row["ts"]) < 600_000
+                          and re.search(r'"(?:check|findings)"', c["text"])]
+            if historical:
+                call = min(historical, key=lambda c: abs(c["start_ms"] - row["ts"]))
+                text = call["text"]
+                row["diagnostic_sources"].append(call["result_source"])
+                row["classification_status"] = "hypothesis_temporal_verdict"
             verdict_path = Path(store) / "reports" / (row["unit"] + ".verdict.json")
-            if verdict_path.is_file():
+            if not historical and verdict_path.is_file():
                 verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
                 if verdict.get("verdict") == "fail":
                     text += "\n" + content_text(verdict.get("findings"))
                     row["diagnostic_sources"].append(f"reports/{verdict_path.name}:1")
                     row["classification_status"] = "hypothesis_latest_sidecar"
+            if classify_failure(text)["class"] == "unknown":
+                handbacks = [c for c in log_calls if c["name"] == "Agent" and row["unit"] in str(c["input"])
+                             and c["end_ms"] is not None and abs(c["end_ms"] - row["ts"]) < 600_000
+                             and classify_failure(c["text"])["class"] != "unknown"]
+                if handbacks:
+                    call = min(handbacks, key=lambda c: abs(c["end_ms"] - row["ts"]))
+                    text += "\n" + call["text"]
+                    row["diagnostic_sources"].append(call["result_source"])
+                    row["classification_status"] = "hypothesis_dispatcher_handback"
         row.update(classify_failure(text))
+        row["capability_label_eligible"] = False
+        row["pre_review_lint_candidate"] = bool(re.search(r"(?:deps|tokens)::[\w:]+[^\n]{0,60}(?:FAILED|violation)", text))
         if row["class"] == "unknown":
             row["classification_status"] = "unknown"
     return rows
@@ -119,3 +167,15 @@ def release_table(store):
                 classification=classify_release(reason), symbols_absent=True, status="hypothesis"))
     return {"rows": result, "counts": dict(Counter(x["classification"] for x in result)),
             "second_family_review": "NOT_RUN"}
+
+
+if __name__ == "__main__":
+    import argparse
+    from logs import calls
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("store", type=Path)
+    parser.add_argument("--logs", type=Path)
+    parser.add_argument("--releases", action="store_true")
+    args = parser.parse_args()
+    result = release_table(args.store) if args.releases else failures(args.store, calls(args.logs) if args.logs else ())
+    print(json.dumps(result, indent=2))

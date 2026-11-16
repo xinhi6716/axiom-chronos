@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
+import statistics
 
 from logs import blocks, records, milliseconds
 
@@ -134,8 +135,24 @@ def codex_analysis(run, store):
         groups[kind] = dict(fix_attempts=len(rows), known_usage=len(known),
                            input_per_attempt=sum(a["input"] for a in known) / len(known) if known else None,
                            output_per_attempt=sum(a["output"] for a in known) / len(known) if known else None)
+    sizes = [a["brief_bytes"] for a in attempts if a["brief_bytes"] is not None]
     return dict(input_output_ratio=total_input / total_output if total_output else None,
         cached_input_share=total_cached / total_input if total_input else None,
         input_tokens=total_input, cached_tokens=total_cached, output_tokens=total_output,
         unknown_attempts=sum(a["input"] is None for a in attempts), attempts=attempts, groups=groups,
+        brief_bytes=dict(n=len(sizes), median=statistics.median(sizes) if sizes else None, max=max(sizes) if sizes else None),
         interpretation="observational_first_seen_session_not_randomized_freshness; per-turn records absent")
+
+
+if __name__ == "__main__":
+    import argparse
+    import scorer
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("store", type=Path)
+    parser.add_argument("--logs", type=Path, required=True)
+    parser.add_argument("--ab-dir", type=Path, required=True)
+    args = parser.parse_args()
+    run = scorer.load(args.ab_dir).load_run(args.store, args.logs)
+    result = analyse(run, args.logs)
+    result.pop("messages")
+    print(json.dumps(dict(claude=result, codex=codex_analysis(run, args.store)), indent=2))
