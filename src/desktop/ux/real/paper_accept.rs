@@ -134,6 +134,23 @@ impl Rig {
         path
     }
 }
+
+#[test]
+fn paper_test_rig_has_explicit_temp_data_home() {
+    let source = include_str!("paper_accept.rs");
+    let constructor = source
+        .split("impl Rig {")
+        .nth(1)
+        .unwrap()
+        .split("    fn seed(")
+        .next()
+        .unwrap();
+    assert!(
+        constructor.contains("SessionPaper::with_data_home("),
+        "paper test rig must explicitly isolate its data home"
+    );
+}
+
 fn requirements() -> Requirements {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/paper/journals/requirements.json"
