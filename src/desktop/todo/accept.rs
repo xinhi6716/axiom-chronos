@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::model::{PanelState, UnitFiles, Usage};
 use std::prelude::v1::test;
 
 fn run() -> Run {
@@ -47,13 +48,26 @@ fn menu_anchor_is_the_bounds_center() {
 
 fn handles_context_menu(source: &str) -> bool {
     source.contains(".on_action(cx.listener(Self::open_cursor_menu))")
-        && source.contains("_: &palette::ContextMenu")
+        && source.contains("_: &OpenChecklistMenu")
+        && source.contains(".key_context(CHECKLIST_CONTEXT)")
 }
 
 #[test]
 fn checklist_handles_context_menu_action() {
-    assert!(handles_context_menu(include_str!("../todo.rs")));
+    assert!(handles_context_menu(&super::production_source()));
     assert!(!handles_context_menu(".on_action(cx.listener(Self::other)) // ContextMenu"));
+}
+#[test]
+fn checklist_menu_keys_are_the_shortcut_table_keys_in_the_list_context() {
+    use crate::desktop::model::facade::keys::{Global, SHORTCUTS};
+    let source = super::production_source();
+    let listed: Vec<&str> = SHORTCUTS.iter().filter(|s| s.global == Some(Global::ContextMenu)).flat_map(|s| s.keys.iter().copied()).collect();
+    assert!(!listed.is_empty());
+    for key in &listed {
+        assert!(source.contains(&format!("KeyBinding::new(\"{key}\", OpenChecklistMenu, Some(CHECKLIST_CONTEXT))")), "{key}");
+    }
+    assert!(!source.contains("palette::"), "the checklist names no palette item");
+    assert_eq!(gpui_kit::Action::name(&OpenChecklistMenu), "chronos_checklist::OpenChecklistMenu");
 }
 
 #[test]
@@ -88,8 +102,8 @@ fn unlisted<'a>(keys: &'a [String], listed: &[&str]) -> Vec<&'a str> {
 
 #[test]
 fn handled_keys_are_checklist_shortcuts() {
-    use super::super::palette::{Area, SHORTCUTS};
-    let source = include_str!("../todo.rs");
+    use crate::desktop::model::facade::keys::{Area, SHORTCUTS};
+    let source = super::production_source();
     let handler = source.split_once("    fn on_key(").unwrap().1.split_once("    fn render_row(").unwrap().0;
     let arms = regex::Regex::new(r#"(?m)^\s*((?:"[a-z0-9-]+"\s*\|\s*)*"[a-z0-9-]+")\s*=>"#).unwrap();
     let literal = regex::Regex::new(r#""([a-z0-9-]+)""#).unwrap();
@@ -99,8 +113,6 @@ fn handled_keys_are_checklist_shortcuts() {
     assert_eq!(unlisted(&keys, &listed), Vec::<&str>::new());
     assert_eq!(unlisted(&["not-listed".into()], &listed), vec!["not-listed"]);
 }
-
-// No literal spacing or type sizes are allowed; height, width and border calls are outside the scanner.
 const ALLOWLIST: &[(&str, &str)] = &[];
 fn raw_scale_literals(source: &str) -> Vec<String> {
     let pattern = regex::Regex::new(r"\.(?:p|px|py|pt|pb|pl|pr|gap|gap_x|gap_y|text_size)\(px\(\s*-?(?:\d+(?:\.\d*)?|\.\d+)\s*\)\)").unwrap();
@@ -108,10 +120,7 @@ fn raw_scale_literals(source: &str) -> Vec<String> {
 }
 #[test]
 fn render_spacing_and_type_use_scales() {
-    let source = include_str!("../todo.rs");
-    for (start, end) in [("    fn render_row(", "    /// How far a row"), ("    fn render_header(", "    fn frame("), ("    fn render_list(", "    fn apply_scene("), ("fn placeholder(", "// HANDOFF OPEN:")] {
-        let body = source.split_once(start).unwrap().1.split_once(end).unwrap().0;
-        assert_eq!(raw_scale_literals(body), Vec::<String>::new(), "{start}");
-    }
+    let source = super::production_source();
+    assert_eq!(raw_scale_literals(&source), Vec::<String>::new());
     assert_eq!(raw_scale_literals("div().gap(px(7.0))"), vec![".gap(px(7.0))"]);
 }

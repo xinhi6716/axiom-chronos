@@ -1,8 +1,7 @@
 use super::*;
-use crate::desktop::{
-    live::activity::{self, LiveStage, Worker},
-    ux::activity::{OpenActivity, Pulse},
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::ElementExt as _;
+use crate::desktop::model::facade::work::{self as activity, LiveStage, OpenActivity, Pulse, Worker};
 use gpui_kit::base::TestTextExt as _;
 use std::rc::Rc;
 
@@ -92,11 +91,7 @@ pub(super) fn who_running(
                         .child(div().flex_1().min_w_0().child(text.clone().test_text(text)))
                         .when_some(session, |row, session| {
                             row.child(
-                                Button::new(("watch-session", i))
-                                    .small()
-                                    .accessibility_label(watch_label)
-                                    .child(watch_label.test_text(watch_label))
-                                    .on_click(move |_, window, cx| {
+                                Button::new(("watch-session", i), watch_label, &t).accessibility_label(watch_label).on_click(move |_, window, cx| {
                                         on_watch(session.clone(), window, cx)
                                     }),
                             )

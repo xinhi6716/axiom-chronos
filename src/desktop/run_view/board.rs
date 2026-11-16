@@ -2,11 +2,11 @@
 use super::super::i18n::{fill, tr, translate, Lang, Table};
 use super::super::model::{board_facts, board_runs_with_prefs, needs_you, AppState, BoardEntry, BoardFacts, BoardStatus, Run};
 use super::super::ornament;
-use super::super::plain_text;
+use crate::desktop::model::facade::{work as plain_text, settings};
+use super::{run_icon, Button, ButtonVariant};
 use super::super::theme::{self, Step, Tokened as _, TypeSize};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
+use gpui_kit::component::{h_flex, v_flex, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,7 +74,7 @@ pub(super) fn board_lines(run: &Run, entry: Option<&BoardEntry>, now_unix: i64, 
     let Some(entry) = entry else { return lines; };
     if matches!(entry.status, BoardStatus::Off) { return lines; }
     if let Some(text) = &entry.text {
-        let localize = |text: &str| super::super::demo::board_sentence(text, lang).unwrap_or(text).to_owned();
+        let localize = |text: &str| crate::desktop::model::facade::work::board_sentence(text, lang).unwrap_or(text).to_owned();
         lines.recent = Some(localize(&text.recent));
         lines.next = text.next.as_deref().map(localize);
     }
@@ -127,7 +127,7 @@ pub(super) fn needs_text(projects: &[&str], lang: Lang) -> Option<String> {
     })
 }
 
-pub(in crate::desktop) fn compact_line(state: &AppState, index: usize, cx: &App) -> String {
+pub(crate) fn compact_line(state: &AppState, index: usize, cx: &App) -> String {
     let run = &state.runs[index];
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
     let lang = *cx.global::<Lang>();
@@ -189,28 +189,26 @@ pub(super) fn card_tooltip(entry: Option<&BoardEntry>, lang: Lang) -> SharedStri
     translate(lang, TEXT, key).into()
 }
 
-fn tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |window, cx| {
-        let text = text.clone();
-        Tooltip::element(move |_, _| div().max_w(theme::READ_WIDTH).whitespace_normal().child(text.clone())).build(window, cx)
-    }
+fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| crate::desktop::components::tooltip("board-tooltip", text.clone(), Some(theme::READ_WIDTH), window, cx)
 }
 
 pub(super) fn board_strip(state: &AppState, cx: &App) -> AnyElement {
     let t = cx.tokens();
     let d = theme::density(cx);
     let lang = *cx.global::<Lang>();
-    let runs = board_runs_with_prefs(state, &super::super::settings::Store::current(cx).ux);
+    let runs = board_runs_with_prefs(state, &settings::Store::current(cx).ux);
     let projects: Vec<&str> = runs.iter().map(|&i| &state.runs[i]).filter(|run| needs_you(run)).map(|run| run.project.as_ref()).collect();
     let Some(text) = needs_text(&projects, lang) else { return div().into_any_element(); };
     let tip = SharedString::from(text.clone());
-    div().id("board-strip").h(px(STRIP_ROW_HEIGHT)).flex().flex_none().w_full().min_w_0().items_center().px(px(4.0))
+    div().id("board-strip").h(px(STRIP_ROW_HEIGHT)).flex().flex_none().w_full().min_w_0().items_center().px(theme::space(d, Step::Xs))
         .tooltip(tooltip(tip)).child(div().flex_1().min_w_0().truncate().text_size(theme::font(d, TypeSize::Body)).text_color(t.text).child(text.clone().test_text(text))).test_support().into_any_element()
 }
 
 pub(super) fn board_with_hover(state: &AppState, compact: bool, limit: Option<usize>, lift: &dyn Fn(&SharedString) -> f32, hover: std::rc::Rc<dyn Fn(SharedString, bool, &mut App)>, cx: &App) -> AnyElement {
     let mark_read = std::rc::Rc::new(|run: Run, cx: &mut App| {
-        super::super::settings::Store::edit(cx, |settings| super::super::wishes::read_state::change_mark(&run, &mut settings.ux, super::super::wishes::read_state::ReadAction::MarkRead));
+        settings::Store::edit(cx, |settings| plain_text::change_mark(&run, &mut settings.ux, plain_text::ReadAction::MarkRead));
         cx.refresh_windows();
     });
     board_with_hover_and_mark_read(state, compact, limit, lift, hover, mark_read, cx)
@@ -221,7 +219,7 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
     let d = theme::density(cx);
     let lang = *cx.global::<Lang>();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
-    let runs = board_runs_with_prefs(state, &super::super::settings::Store::current(cx).ux);
+    let runs = board_runs_with_prefs(state, &settings::Store::current(cx).ux);
     let mut list = v_flex().gap(theme::space(d, Step::Sm)).w_full()
         .when(!compact, |this| this.max_w(theme::READ_WIDTH));
     if runs.is_empty() {
@@ -244,27 +242,25 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
             Some(BoardStatus::Off) | None => (IconName::Dash, t.muted),
         };
         let sentence = |text: String, muted: bool| div().min_w_0().text_size(theme::font(d, TypeSize::Body))
-            .text_color(if muted { t.muted } else { t.text }).when(compact, |this| this.truncate().line_height(px(16.0))).child(text.clone().test_text(text));
+            .text_color(if muted { t.muted } else { t.text }).when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg))).child(text.clone().test_text(text));
         let key = run.session.clone();
         let on_hover = hover.clone();
         let mark_run = run.clone();
         let on_mark_read = mark_read.clone();
-        let unread = super::super::wishes::read_state::is_unread(run, &super::super::settings::Store::current(cx).ux);
+        let unread = plain_text::is_unread(run, &settings::Store::current(cx).ux);
         let card = ornament::raised_card(&t, lift(&run.session), 0.0)
             .id(("board-row", index))
             .when_some(tip, |this, tip| this.tooltip(tooltip(tip)))
             .on_hover(move |inside: &bool, _, cx| on_hover(key.clone(), *inside, cx))
-            .w_full().p(if compact { px(4.0) } else { theme::space(d, Step::Sm) })
+            .w_full().p(if compact { theme::space(d, Step::Xs) } else { theme::space(d, Step::Sm) })
             .when(compact, |this| this.h(px(COMPACT_CARD_ESTIMATE)).flex_none())
-            .child(v_flex().gap(if compact { px(2.0) } else { theme::space(d, Step::Xs) }).min_w_0()
+            .child(v_flex().gap(if compact { theme::space(d, Step::Xs) / 2.0 } else { theme::space(d, Step::Xs) }).min_w_0()
                 .child(h_flex().gap(theme::space(d, Step::Sm)).items_center()
                     .child(div().flex_1().min_w_0().text_size(theme::font(d, TypeSize::Label)).text_color(t.text)
-                        .when(compact, |this| this.truncate().line_height(px(16.0))).child(run.project.clone()))
-                    .when(unread, |this| this.child(gpui_kit::component::button::Button::new("run-mark-read")
-                        .label(super::super::wishes::read_state::action_label(super::super::wishes::read_state::ReadAction::MarkRead, lang))
-                        .on_click(move |_, _, cx| { cx.stop_propagation(); on_mark_read(mark_run.clone(), cx); })))
+                        .when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg))).child(run.project.clone()))
+                    .when(unread, |this| this.child(Button::new("run-mark-read", plain_text::action_label(plain_text::ReadAction::MarkRead, lang), &t).on_click(move |_, _, cx| { cx.stop_propagation(); on_mark_read(mark_run.clone(), cx); })))
                     .child(div().id(("board-status", index)).tooltip(tooltip(card_tooltip(entry, lang)))
-                        .child(Icon::new(icon).size(theme::font(d, TypeSize::Title)).text_color(color))))
+                        .child(run_icon(icon, Step::Lg, color, &t))))
                 .child(sentence(facts, false))
                 .when_some(recent, |this, text| this.child(sentence(text, false)))
                 .when_some(next, |this, text| this.child(sentence(text, false)))
@@ -280,4 +276,3 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
     }
     list.into_any_element()
 }
-

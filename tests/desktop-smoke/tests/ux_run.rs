@@ -470,7 +470,7 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
                 failures.push(format!("{width}x{height}: first row top {:?} overlaps filter bottom {filter_bottom:?}", first_row.origin.y));
             }
 
-            let all = texts.iter().find(|t| t.visible() && t.path().contains(&filters[0]) && t.text() == "All");
+            let all = texts.iter().find(|t| t.visible() && t.path().contains(&filters[0]) && t.text().starts_with("All "));
             let failed_texts: Vec<_> = texts.iter()
                 .filter(|t| t.visible() && t.path().contains(&filters[3]))
                 .collect();

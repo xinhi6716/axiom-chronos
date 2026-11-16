@@ -1,0 +1,243 @@
+//! The Run screen layout: brief, header, stage rail, the three columns and the control bar.
+use super::*;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::ElementExt as _;
+
+pub(super) const CHECKLIST_WIDTH: f32 = 300.0;
+pub(super) const CHECKLIST_RANGE: std::ops::Range<f32> = 240.0..480.0;
+pub(super) const GRAPH_MIN: f32 = 320.0;
+pub(super) const DETAILS_WIDTH: f32 = 380.0;
+pub(super) const DETAILS_RANGE: std::ops::Range<f32> = 300.0..560.0;
+
+pub(super) fn restored_widths(saved: Option<settings::ColumnWidths>, available: f32) -> settings::ColumnWidths {
+    saved.unwrap_or(settings::ColumnWidths { checklist: f32::from(CHECKLIST_WIDTH), details: f32::from(DETAILS_WIDTH) })
+        .clamped(available, f32::from(CHECKLIST_RANGE.start)..f32::from(CHECKLIST_RANGE.end),
+            f32::from(DETAILS_RANGE.start)..f32::from(DETAILS_RANGE.end), f32::from(GRAPH_MIN))
+}
+
+pub(super) fn step_widths(mut w: settings::ColumnWidths, key: &str, available: f32) -> Option<settings::ColumnWidths> {
+    match key {
+        "alt-left" => w.checklist -= 16.,
+        "alt-right" => w.checklist += 16.,
+        "alt-shift-left" => w.details += 16.,
+        "alt-shift-right" => w.details -= 16.,
+        "alt-0" => return Some(restored_widths(None, available)),
+        _ => return None,
+    }
+    Some(restored_widths(Some(w), available))
+}
+
+fn split(available: f32, widths: settings::ColumnWidths) -> layout::split::Split {
+    use layout::split::{Pane, Split};
+    Split { id: "run.columns", panes: vec![
+        Pane { min: f32::from(CHECKLIST_RANGE.start), max: f32::from(CHECKLIST_RANGE.end), default: widths.checklist, collapsible: false },
+        Pane { min: f32::from(GRAPH_MIN), max: f32::MAX, default: (available - widths.checklist - widths.details).max(f32::from(GRAPH_MIN)), collapsible: false },
+        Pane { min: f32::from(DETAILS_RANGE.start), max: f32::from(DETAILS_RANGE.end), default: widths.details, collapsible: false },
+    ] }
+}
+impl RunView {
+    fn remember_widths(&mut self, widths: settings::ColumnWidths, cx: &mut App) {
+        self.column_widths = Some(widths);
+        settings::remember_columns(widths, cx);
+        layout::persist::remember("run.columns", vec![widths.checklist, widths.details], cx);
+    }
+    fn current_widths(&self, available: f32, cx: &App) -> settings::ColumnWidths {
+        let saved = layout::persist::sizes("run.columns", cx).filter(|s| s.len() == 2)
+            .map(|s| settings::ColumnWidths { checklist: s[0], details: s[1] });
+        restored_widths(self.column_widths.or(saved).or_else(|| settings::columns(cx)), available)
+    }
+    fn resize_columns(&mut self, index: usize, delta: f32, available: f32, cx: &mut App) {
+        let widths = self.current_widths(available, cx);
+        let split = split(available, widths);
+        let sizes = split.sizes(available, None);
+        let next = split.resize(&sizes, index, delta, available);
+        self.remember_widths(settings::ColumnWidths { checklist: next[0], details: next[2] }, cx);
+    }
+    fn sync_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = status::selected_store(self.state.read(cx));
+        if store != self.status_store {
+            self.status_store = store.clone();
+            self.status_feed = store.map(|store| {
+                let feed = data::Feed::spawn("run.status", status::StatusSource::new(store), status::PERIOD, cx);
+                feed.observe(cx);
+                feed
+            });
+        }
+        if let Some(feed) = &self.status_feed {
+            for message in status::new_alert_notices(&feed.snapshot(), &mut self.seen_alerts) {
+                let t = cx.tokens();
+                crate::desktop::components::notify(window, cx, crate::desktop::components::Notification::new(
+                    "run-status-alert", message, crate::desktop::components::NotificationKind::Warning, &t));
+            }
+        }
+    }
+}
+
+impl Render for RunView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_status(window, cx);
+        let t = cx.tokens();
+        let entity = self.state.clone();
+        let state = entity.read(cx);
+        let failures = required_failures(&state.checks);
+        let panel_state = panel_view(&panel_state(&state.feeds.runs, state.runs.is_empty()));
+        let mut driver = motion::Driver::new(state.reduce_motion, cx);
+        let Some(run) = state.run() else {
+            let result = match panel_state {
+                PanelView::Error { message, keep_content: true } => v_flex().size_full().child(self.retry_note(message, cx)).child(self.no_run(state.runs.is_empty(), &failures, cx)).into_any_element(),
+                PanelView::Skeleton => ornament::empty_state(&t, tr(cx, TEXT, "Reading your wishes…").into(), "".into()).size_full().into_any_element(),
+                PanelView::Error { message, .. } => self.retry_note(message, cx).into_any_element(),
+                _ => self.no_run(state.runs.is_empty(), &failures, cx).into_any_element(),
+            };
+            driver.finish(window);
+            return result;
+        };
+        if let PanelView::Error { message, keep_content: false } = &panel_state {
+            let result = self.retry_note(message.clone(), cx).into_any_element();
+            driver.finish(window);
+            return result;
+        }
+        if self.viewing.as_ref() != Some(&run.session) {
+            self.viewing = Some(run.session.clone());
+            self.wish_open = false;
+            self.report_open = false;
+        }
+        let animate = run.status == RunStatus::Active && !state.reduce_motion;
+        let d = theme::density(cx);
+        let now = state.ux.now_ms();
+        let lang = *cx.global::<Lang>();
+        let projection = state.ux.activity.get(&run.session);
+        let live_stage = projection.and_then(|p| work::live_stage(run, p, now, lang));
+        let heartbeat = projection.map(|p| p.pulse(now));
+        let mut heights = chrome_heights(d);
+        if heartbeat.is_some() || live_stage.is_some() { heights.rail += caption_line(d) + theme::space(d, Step::Sm); }
+        for (index, unit) in run.units.iter().enumerate() {
+            let key: SharedString = format!("sel:{}", unit.id).into();
+            self.glows.set(&key, if state.selection == Selection::Unit(index) { 1.0 } else { 0.0 }, motion::now(cx), state.reduce_motion);
+        }
+        if let Some(target) = focus_target(settings::Store::current(cx).mode) {
+            let focused = match target {
+                settings::FocusPanel::Graph => panel("focus.graph.panel", div().id("focus.graph.panel").size_full().child(self.graph_column(run, &mut driver, cx))),
+                settings::FocusPanel::Checklist => panel("focus.checklist.panel", div().id("focus.checklist.panel").size_full().child(column(self.todo.clone()).bg(t.surface))),
+            };
+            let result = v_flex().size_full()
+                .when(needs_you(run), |this| this.child(div().flex_none().h(heights.brief).overflow_hidden().child(self.brief(run, cx))))
+                .child(h_flex().w_full().flex_none().justify_end()
+                    .px(theme::space(d, Step::Lg)).py(theme::space(d, Step::Sm))
+                    .child(Button::new(match target { settings::FocusPanel::Graph => "action:focus.graph.exit", settings::FocusPanel::Checklist => "action:focus.checklist.exit" }, tr(cx, TEXT, "Exit focus"), &t).gold_leaf().leading_icon(IconName::ArrowLeft).tooltip(tr(cx, TEXT, "Back to the whole window (Ctrl+Shift+F)")).on_click(|_, _, cx| { settings::set_mode(settings::WindowMode::Full, cx); })))
+                .child(div().flex_1().min_h_0().w_full().child(focused))
+                .into_any_element();
+            driver.finish(window);
+            return result;
+        }
+        let available = f32::from(window.viewport_size().width);
+        if !self.restored && (!available.is_finite() || available <= 0.) {
+            driver.finish(window);
+            return div().size_full().into_any_element();
+        }
+        let widths = self.current_widths(available, cx);
+        self.restored = true;
+        let graph = self.graph_column(run, &mut driver, cx).into_any_element();
+        let details = self.details_column(run, &state.selection, &mut driver, cx).into_any_element();
+        let split = split(available, widths);
+        let arrangement = layout::split::arrange(layout::Breakpoint::of(available), &split);
+        let checklist = panel("run.checklist", column(self.todo.clone()).bg(t.surface));
+        let graph = panel("run.graph", graph);
+        let details = panel("run.details", details);
+        let panes = if arrangement == layout::split::Arrangement::Side {
+            let sizes = split.sizes(available, None);
+            let checklist_width = sizes[0];
+            let details_width = sizes[2];
+            let left = cx.weak_entity();
+            let right = cx.weak_entity();
+            h_flex().size_full().min_h_0().overflow_hidden()
+                .child(div().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
+                .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
+                    let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
+                }))
+                .child(div().flex_1().min_w_0().h_full().min_h_0().child(graph))
+                .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
+                    let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
+                }))
+                .child(div().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
+        } else {
+            let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
+            let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {
+                Button::new(("run-pane", index), if lang == Lang::En { en } else { zh }, &t)
+                    .variant(ButtonVariant::Ghost).selected(self.active_column == index)
+                    .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
+            }));
+            let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
+            v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().w_full().child(pane)).into_any_element()
+        };
+        let result = v_flex()
+            .size_full()
+            .child(h_flex().flex_none().w_full().justify_end().gap(theme::space(d, Step::Sm))
+                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_composing(true, cx)) }))
+                .child(Button::new("action:run.open-wishes", tr(cx, TEXT, "Open Wishes"), &t).variant(ButtonVariant::Ghost)
+                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) })))
+            .child(div().flex_none().h(heights.brief).overflow_hidden().child(self.brief(run, cx)))
+            .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
+            .when_some(self.first_day_card(cx), |this, card| {
+                this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).pt(theme::space(theme::density(cx), Step::Md)).child(card))
+            })
+            .when(!failures.is_empty(), |this| {
+                this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).py(theme::space(theme::density(cx), Step::Md)).child(self.setup_card(&failures, cx)))
+            })
+            .child(div().flex_none().h(heights.header).overflow_hidden().child(self.header(run, cx)))
+            .child(div().flex_none().h(heights.rail).overflow_hidden().child(v_flex().w_full()
+                .child(stage_rail(run, animate, cx))
+                .when(heartbeat.is_some() || live_stage.is_some(), |this| this.child(h_flex().w_full().px(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))
+                    .when_some(live_stage.as_ref(), |this, stage| this.child(activity::live_stage_label(stage, now, lang, &t, d)))
+                    .when_some(heartbeat, |this, pulse| this.child(activity::heartbeat(pulse, now, lang, &t, d)))))))
+            .child(
+                div().flex_1().min_h_0().w_full()
+                    .key_context("RunColumns")
+                    .track_focus(&self.columns_focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let m = event.keystroke.modifiers;
+                        if !m.alt || m.control || m.platform { return; }
+                        let key = format!("alt-{}{}", if m.shift { "shift-" } else { "" }, event.keystroke.key);
+                        match key.as_str() {
+                            "alt-left" | "alt-right" | "alt-shift-left" | "alt-shift-right" | "alt-0" => {
+                                let available = f32::from(window.viewport_size().width);
+                                let current = this.current_widths(available, cx);
+                                if let Some(next) = step_widths(current, &key, available) { this.remember_widths(next, cx); cx.notify(); }
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .child(
+                    panes
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_h(relative(AUXILIARY_MAX_SHARE))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .bg(t.surface)
+                    .child(self.control.clone()),
+            )
+            .into_any_element();
+        if state.view == Screen::Run && !self.columns_shown {
+            self.columns_shown = true;
+            cx.defer_in(window, |this, window, cx| {
+                if this.state.read(cx).view != Screen::Run
+                    || this.state.read(cx).composing
+                    || focus_target(settings::Store::current(cx).mode).is_some()
+                    || window.has_active_dialog(cx) || window.has_active_sheet(cx) { return; }
+                let idle_focus = window.context_stack().iter().all(|context| {
+                    context.primary().is_none_or(|entry| matches!(entry.key.as_ref(), "Root" | "ChronosShell" | "RunColumns"))
+                });
+                if idle_focus { this.columns_focus.focus(window, cx); }
+            });
+        }
+        driver.finish(window);
+        result
+    }
+}

@@ -1,8 +1,7 @@
 use super::*;
-use crate::desktop::{
-    live::events::notice_copy,
-    ux::events::{Notice, NoticeAction, NoticeKind},
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::ElementExt as _;
+use crate::desktop::model::facade::work::{notice_copy, Notice, NoticeAction, NoticeKind};
 use gpui_kit::base::TestTextExt as _;
 use std::rc::Rc;
 
@@ -38,11 +37,7 @@ pub(super) fn notice_card(
         .child(copy.effect.clone().test_text(copy.effect))
         .when_some(copy.action, |card, (action, label)| {
             card.child(
-                Button::new("notice-action")
-                    .small()
-                    .accessibility_label(label.clone())
-                    .child(label.clone().test_text(label))
-                    .on_click(move |_, window, cx| on_action(action.clone(), window, cx)),
+                Button::new("notice-action", label.clone(), &t).accessibility_label(label.clone()).on_click(move |_, window, cx| on_action(action.clone(), window, cx)),
             )
         })
         .into_any_element()
