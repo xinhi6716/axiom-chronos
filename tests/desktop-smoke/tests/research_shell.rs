@@ -12,7 +12,7 @@ use axiom::{
     },
     seams::SystemClock,
 };
-use gpui_kit::{component::ThemeMode, test::TestWindowExt as _, AppContext as _, TestAppContext};
+use gpui_kit::{component::ThemeMode, test::{TestQueryExt as _, TestWindowExt as _}, AppContext as _, TestAppContext};
 use research_support::*;
 use std::{path::Path, sync::Arc, time::Duration};
 
