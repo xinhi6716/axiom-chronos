@@ -19,22 +19,24 @@ def parse_gdb(text):
             continue
         name = re.search(r'"(p3-\d+)"', block.splitlines()[0])
         thread = name.group(1) if name else block.splitlines()[0].split(" (")[0]
-        wait, symbol = "unknown", None
-        if "orch::events::lock" in block:
-            wait, symbol = "events.lock", "orch::events::lock"
-        elif "orch::store::enter" in block:
-            wait, symbol = "store gate", "orch::store::enter"
-        elif "orch::store::acquire_once" in block:
-            wait, symbol = "store file lock", "orch::store::acquire_once"
-        elif "lifecycle::dirty" in block and "lifecycle::begin_inner" in block:
-            wait, symbol = "fake git child", "lifecycle::dirty"
+        def frame(symbol, file, line=None):
+            number = str(line) + r"\b" if line else r"\d+"
+            return re.search(rf"(?m)^#\d+ .*\b{symbol}\b.* at (src/orch/{file}\.rs:{number})", block)
+        wait, mapped = "unknown", None
+        if frame("lock", "events"):
+            wait, mapped = "events.lock", frame("lock", "events")
+        elif frame("enter", "store"):
+            wait, mapped = "store gate", frame("enter", "store")
+        elif frame("acquire_once", "store"):
+            wait, mapped = "store file lock", frame("acquire_once", "store")
+        elif frame("dirty", "lifecycle") and frame("begin_inner", "lifecycle"):
+            wait, mapped = "fake git child", frame("dirty", "lifecycle")
         else:
             for candidate, line in [("begin_inner", 597), ("finish_inner", 1092), ("release_claim", 829)]:
-                if re.search(rf"lifecycle::{candidate}.*src/orch/lifecycle.rs:{line}\b", block):
-                    wait, symbol = "claims mutex", f"lifecycle::{candidate}"
+                if frame(candidate, "lifecycle", line):
+                    wait, mapped = "claims mutex", frame(candidate, "lifecycle", line)
                     break
-        mapped = [line for line in block.splitlines() if symbol and symbol in line]
-        source = re.search(r"(src/[^\s:]+\.rs:\d+)", "\n".join(mapped))
+        source = mapped or re.search(r"(src/[^\s:]+\.rs:\d+)", block)
         records.append({"thread": thread, "wait": wait,
                         "source": source.group(1) if source else None,
                         "symbols_absent": source is None})

@@ -50,9 +50,6 @@ fn p3_manual() {
     fs::create_dir_all(&repo).unwrap();
     let mut units = fs::read_to_string(store.join("units.tsv")).unwrap();
     if !units.ends_with('\n') { units.push('\n'); }
-    let mut map = fs::read_to_string(store.join("modules.md")).unwrap();
-    map.push_str("\n## p3-fix\nPURPOSE injected reproduction fixture\nPATHS p3/\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial fixture\n");
-    fs::write(store.join("modules.md"), map).unwrap();
     for i in 0..17 {
         let unit = format!("p3-u{i}");
         let brief = store.join(format!("briefs/{unit}.md"));
@@ -61,6 +58,13 @@ fn p3_manual() {
         units.push_str(&format!("{unit}\t{track}\tpending\t\t\t\t{}\n", brief.display()));
         fs::write(store.join(format!("reports/{unit}.evidence.tsv")),
             "kind\tcommand\texit_code\tcommit\tts\nrun\tgpt-worker\t0\t\t1\n").unwrap();
+        if i >= 12 {
+            use axiom::codex::routing::{self, RoutingSnapshot, Tier, Effort, Risk, Rule};
+            routing::write_snapshot(&store, &RoutingSnapshot { unit, attempt_id: "fixture".into(),
+                role: "sol".into(), tier: Some(Tier::Terra), effort: Some(Effort::Medium),
+                risk: Some(Risk::Trivial), model: "fake-worker".into(), rule: Rule::RiskRubric,
+                reason: "P3 fake route metadata, no model launch".into(), settings_version: None }).unwrap();
+        }
     }
     fs::write(store.join("units.tsv"), units).unwrap();
     let mut attempts = Vec::new();
