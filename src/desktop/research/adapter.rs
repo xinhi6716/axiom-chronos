@@ -646,6 +646,8 @@ impl Worker {
                 let (reply, response) = mpsc::channel();
                 let _ = session_queue(home).send(SessionCommand::EngineLoad(reply));
                 self.prefs = response.recv().unwrap_or_default();
+                #[cfg(test)]
+                persistence_accept::before_write();
                 self.prefs
                     .views
                     .entry(ix.located().manifest.research_id.clone())
@@ -1813,6 +1815,9 @@ pub(super) fn receipt_poll_interval() -> Duration {
 
 use crate::research_workspace::stages::ResearchMap;
 use std::sync::OnceLock;
+
+#[cfg(test)]
+mod persistence_accept;
 
 // All instances for one home share an ordered queue, including reopen/load.
 pub(super) enum SessionCommand {

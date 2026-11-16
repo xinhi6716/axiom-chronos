@@ -1,0 +1,55 @@
+use super::*;
+use std::{cell::RefCell, sync::Barrier};
+
+thread_local! {
+    static BEFORE_WRITE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+}
+
+pub(super) fn before_write() {
+    BEFORE_WRITE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() { hook(); }
+    });
+}
+
+#[test]
+fn persistence_barrier_preserves_ui_tab_and_worker_view() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let queue = session_queue(&home);
+    let loaded = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let reached = loaded.clone();
+    let release = resume.clone();
+    let worker_home = home.clone();
+    let worker = std::thread::spawn(move || {
+        let located = Arc::new(locate(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rawonly"),
+            &LocateOptions::default(),
+        ).unwrap());
+        let mut worker = Worker::new(ResearchSeams {
+            research_home: Some(worker_home), ..Default::default()
+        }, None, Arc::new(Outputs::default()));
+        worker.index = Some(Arc::new(Index::build(located, Limits::default(), &|_, _| {}).unwrap()));
+        BEFORE_WRITE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            reached.wait();
+            release.wait();
+        })));
+        worker.set_view(dto::Tab::Dataset, dto::TabView { offset: 42, ..Default::default() });
+    });
+    loaded.wait();
+    let mut ui = dto::SessionPrefs::default();
+    ui.views.entry("rawonly".into()).or_default().tab = "evidence".into();
+    queue.send(SessionCommand::Save(ui)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    queue.send(SessionCommand::Load(tx)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    resume.wait();
+    worker.join().unwrap();
+    let (tx, rx) = mpsc::channel();
+    queue.send(SessionCommand::Load(tx)).unwrap();
+    let saved = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(saved.views["rawonly"].tab, "evidence",
+        "UI tab must survive a worker write based on an earlier EngineLoad");
+    assert_eq!(saved.views["rawonly"].tabs["dataset"].offset, 42,
+        "worker view must survive the interleaved UI save");
+}

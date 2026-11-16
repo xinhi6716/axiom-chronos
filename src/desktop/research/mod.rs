@@ -55,11 +55,19 @@ pub use crate::desktop::ux::seams::research::{
 pub use adapter::ResearchSeams;
 
 #[cfg(test)]
+static CURL_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
+    crate::research_workspace::curl_env::CurlEnvGuard::hold_on(&CURL_ENV)
+}
+
+#[cfg(test)]
 mod production_seams_tests {
     use super::ResearchSeams;
     use std::{ffi::OsString, sync::Mutex};
 
-    static CURL_ENV: Mutex<()> = Mutex::new(());
+    use super::CURL_ENV;
 
     struct RestoreEnv(Option<OsString>);
     impl Drop for RestoreEnv {

@@ -17,6 +17,52 @@ use std::{
 };
 
 const SESSION: &str = "paper-accept";
+
+fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
+    crate::research_workspace::curl_env::CurlEnvGuard::hold_on(&OPEN_ENV)
+}
+
+#[test]
+fn curl_research_and_paper_interleaving_is_serialized() {
+    use std::{ffi::OsStr, sync::{mpsc, Arc, Barrier}};
+    let previous = std::env::var_os("AXIOM_CURL_CMD");
+    let mut research = crate::desktop::research::hold_curl_for_test();
+    research.replace(Some(OsStr::new("research-command")));
+    let barrier = Arc::new(Barrier::new(2));
+    let start = barrier.clone();
+    let (entered, observed) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let paper = std::thread::spawn(move || {
+        start.wait();
+        let mut guard = hold_curl_for_test();
+        guard.replace(Some(OsStr::new("paper-command")));
+        entered.send(std::env::var_os("AXIOM_CURL_CMD")).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    barrier.wait();
+    let early = observed.recv_timeout(Duration::from_millis(150));
+    let while_research = std::env::var_os("AXIOM_CURL_CMD");
+    drop(research);
+    let eventual = match &early {
+        Ok(value) => value.clone(),
+        Err(_) => observed.recv_timeout(Duration::from_secs(5)).unwrap(),
+    };
+    release.send(()).unwrap();
+    paper.join().unwrap();
+    let restored = std::env::var_os("AXIOM_CURL_CMD");
+    {
+        let _guard = crate::desktop::research::hold_curl_for_test();
+        match previous.clone() {
+            Some(value) => std::env::set_var("AXIOM_CURL_CMD", value),
+            None => std::env::remove_var("AXIOM_CURL_CMD"),
+        }
+    }
+    assert!(early.is_err(), "paper must wait for research's CURL_ENV lock");
+    assert_eq!(while_research.as_deref(), Some(OsStr::new("research-command")),
+        "research command must survive the paper mutation attempt");
+    assert_eq!(eventual.as_deref(), Some(OsStr::new("paper-command")));
+    assert_eq!(restored, previous, "both guards must restore the original command");
+}
 struct Rig {
     home: tempfile::TempDir,
     slots: tempfile::TempDir,

@@ -4,6 +4,8 @@ pub mod rram;
 pub mod seams;
 pub mod index;
 pub mod session;
+#[cfg(test)]
+pub(crate) mod curl_env;
 pub mod stages;
 pub mod repro;
 pub mod funnel;

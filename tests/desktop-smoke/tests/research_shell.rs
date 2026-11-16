@@ -43,6 +43,48 @@ const PALETTE: &str = if cfg!(target_os = "macos") {
 };
 
 #[gpui_kit::test]
+fn empty_state_has_one_message(cx: &mut TestAppContext) {
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
+        ResearchSeams::default(), true);
+    let lines = capture(cx, window);
+    assert_eq!(lines.iter().filter(|(_, text)| text == "No research open").count(), 1,
+        "Research must show No research open exactly once");
+}
+
+#[gpui_kit::test]
+fn folder_form_has_one_open_action(cx: &mut TestAppContext) {
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
+        ResearchSeams::default(), true);
+    cx.update_window(window, |_, window, _| {
+        let count = ["research-open-button", "research-primary"].into_iter()
+            .filter(|id| window.try_find(*id).is_some()).count();
+        assert_eq!(count, 1, "Research must have one folder-open action");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn back_control_does_not_span_the_page(cx: &mut TestAppContext) {
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
+        ResearchSeams::default(), true);
+    cx.update_window(window, |_, window, _| {
+        let back = window.try_find("research-back");
+        assert!(back.is_none_or(|back| back.bounds().size.width < gpui_kit::px(180.)),
+            "Research Back must be absent or compact");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn research_navigation_is_selected(cx: &mut TestAppContext) {
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.),
+        ResearchSeams::default(), true);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.elements().iter().any(|e|
+            e.label() == Some("Research") && e.selected() == Some(true)),
+            "Research navigation must be present and selected on the Research page");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn palette_is_gated_and_opens_research(cx: &mut TestAppContext) {
     let home = temp_dir();
     let (window, state) = open_shell(
