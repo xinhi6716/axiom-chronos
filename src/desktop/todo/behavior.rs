@@ -60,7 +60,7 @@ impl Todo {
 
     fn set_scroll(&self, position: f32) {
         let position = position.max(0.0);
-        self.scroll.set_offset(point(Pixels::ZERO, px(-position))); 
+        self.scroll.set_offset(point(Pixels::ZERO, px(-position)));
         self.painted_scroll.set(position.max(0.0));
     }
 

@@ -505,7 +505,10 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
                 }
                 observed_bounds.extend([label, count]);
             } else {
-                failures.push(format!("{width}x{height}: missing observed All / Failed / 1 tab text; one-line height is unverified"));
+                let viewport = window.viewport_size();
+                let observed: Vec<_> = texts.iter().filter(|t| filters.iter().any(|id| t.path().contains(id))).map(|t| format!("{}: {:?}", t.text(), t.bounds())).collect();
+                let overflow: Vec<_> = elements.iter().filter(|e| { let b=e.bounds(); b.origin.x < px(0.) || b.origin.y < px(0.) || b.origin.x+b.size.width > viewport.width || b.origin.y+b.size.height > viewport.height }).map(|e| format!("{:?}: {:?}", e.path().last(), e.bounds())).collect();
+                failures.push(format!("{width}x{height}: missing observed All / Failed / 1 tab text; one-line height is unverified; observed={observed:#?}; overflow={overflow:#?}"));
             }
             for b in observed_bounds {
                 if b.size.width <= px(0.) || b.size.height <= px(0.)
