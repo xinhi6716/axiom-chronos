@@ -197,5 +197,19 @@ fn list_handle(count: usize, cx: &App) -> VirtualListHandle {
     VirtualListHandle::uniform(count, f32::from(theme::row_height(theme::density(cx))) * 2.)
 }
 fn error_notice(error: Option<String>, id: &'static str, t: &Tokens) -> Option<AnyElement> {
-    error.map(|text| Notification::new(id, text, NotificationKind::Error, t).into_any_element())
+    error.map(|text| {
+        div()
+            .id(id)
+            .test_support()
+            .child(
+                Notification::new(
+                    SharedString::from(format!("notice:{id}")),
+                    text.clone(),
+                    NotificationKind::Error,
+                    t,
+                )
+                .test_text(text),
+            )
+            .into_any_element()
+    })
 }
