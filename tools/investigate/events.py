@@ -1,16 +1,121 @@
-"""Read-only event and receipt investigation."""
+"""Read-only SQLite event joins and explicit diagnostic classification rules."""
+
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+from logs import records, content_text
+
 
 def load_records(path):
-    return []
+    return [record for _, record in records(path)]
+
 
 def query_store(store):
-    return {"events": 0, "receipts": 0, "failures": []}
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE events(line INTEGER, seq INTEGER, unit TEXT, module TEXT, state TEXT, kind TEXT, ts INTEGER)")
+        db.execute("CREATE TABLE receipts(line INTEGER, unit TEXT, started INTEGER)")
+        for line, e in records(Path(store) / "events.jsonl"):
+            db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?)", (line, e.get("seq"), e.get("unit"),
+                e.get("module"), (e.get("data") or {}).get("state"), e.get("kind"), e.get("ts_ms")))
+        for line, r in records(Path(store) / "receipts/runs.jsonl"):
+            db.execute("INSERT INTO receipts VALUES(?,?,?)", (line, r.get("unit"), r.get("started_ms")))
+        db.row_factory = sqlite3.Row
+        failures = [dict(row) for row in db.execute("""SELECT e.*,
+            (SELECT r.line FROM receipts r WHERE r.unit=e.unit AND r.started<=e.ts
+             ORDER BY r.started DESC LIMIT 1) AS receipt_line
+            FROM events e WHERE e.kind='unit_state' AND e.state IN ('review-failed','accept-failed') ORDER BY e.seq""")]
+        return {"events": db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                "receipts": db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], "failures": failures}
+
 
 def classify_release(reason):
-    return "not_implemented"
+    text = reason.lower()
+    if any(s in text for s in ("shared tree", "shared worktree", "shared working", "run_view", "another module's council/member")):
+        return "shared_tree"
+    if "maximum length" in text or "input exceeds" in text:
+        return "input_limit"
+    if "outside_scope" in text and "council" in text:
+        return "scope_gate"
+    if any(s in text for s in ("self-check", "selfcheck")):
+        return "self_check"
+    if any(s in text for s in ("red_tampered", "red_invalid", "without test_matrix", "red gate")):
+        return "red_gate"
+    if "ownership_conflict" in text:
+        return "ledger"
+    if "correctly refuses" in text:
+        return "domain_ruling"
+    if "fix_rounds" in text or "adjudicator" in text:
+        return "fix_rounds"
+    return "unknown"
+
 
 def classify_failure(text):
-    return {"class": "unknown", "cause": "unknown", "rule": "not_implemented"}
+    rules = [
+        (r"amendment.{0,80}(omitt|missing|cut)|missing.{0,30}(amendment|contract)", "missing_contract", "engine", "omitted_contract"),
+        (r"red_tampered|red_invalid|selfcheck_failed|ownership_conflict|input exceeds|shared (?:work)?tree", "scope_architecture", "engine", "engine_gate"),
+        (r"(?:deps|tokens)::|outside_scope|scope.{0,30}(viola|outside)|architecture", "scope_architecture", "engine", "scope_architecture_gate"),
+        (r"os error (?:5|32)|sharing violation|access is denied|permission denied|timed out|timeout|sandbox", "flaky_environment", "environment", "environment_diagnostic"),
+        (r"panicked|assertion.{0,50}failed|wrong returned value|contract_mismatch|untested|vacuous_check|error\[e\d+\]", "real_defect", "model", "defect_diagnostic"),
+    ]
+    for pattern, category, cause, rule in rules:
+        if re.search(pattern, text, re.I | re.S):
+            return {"class": category, "cause": cause, "rule": rule}
+    return {"class": "unknown", "cause": "unknown", "rule": "no_diagnostic"}
 
-def failures(store):
-    return []
+
+def operation(call, command, target):
+    inp = call["input"]
+    args = inp.get("args") or []
+    if args[:2] == [command, target]:
+        return True
+    return bool(re.search(r"\borch\s+" + re.escape(command) + r"\s+" + re.escape(target) + r"(?:\s|[\"']|$)",
+                          str(inp.get("command", ""))))
+
+
+def failures(store, log_calls=()):
+    rows = query_store(store)["failures"]
+    for row in rows:
+        row["source"] = f"events.jsonl:{row.pop('line')}"
+        row["proof"] = f"events.jsonl#seq={row['seq']}"
+        row["symbols_absent"] = True
+        row["classification_status"] = "hypothesis"
+        row["diagnostic_sources"] = []
+        command = "accept" if row["state"] == "accept-failed" else "review"
+        target = row["module"] if command == "accept" else row["unit"]
+        matches = [c for c in log_calls if operation(c, command, target) and c["start_ms"] is not None
+                   and c["end_ms"] is not None and c["start_ms"] - 2000 <= row["ts"] <= c["end_ms"] + 2000]
+        text = ""
+        if matches:
+            call = min(matches, key=lambda c: abs(c["end_ms"] - row["ts"]))
+            text = call["text"]
+            row["diagnostic_sources"].append(call["result_source"])
+            row["call_source"] = call["source"]
+            row["classification_status"] = "confirmed_join"
+        if command == "review":
+            verdict_path = Path(store) / "reports" / (row["unit"] + ".verdict.json")
+            if verdict_path.is_file():
+                verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
+                if verdict.get("verdict") == "fail":
+                    text += "\n" + content_text(verdict.get("findings"))
+                    row["diagnostic_sources"].append(f"reports/{verdict_path.name}:1")
+                    row["classification_status"] = "hypothesis_latest_sidecar"
+        row.update(classify_failure(text))
+        if row["class"] == "unknown":
+            row["classification_status"] = "unknown"
+    return rows
+
+
+def release_table(store):
+    result = []
+    for line, event in records(Path(store) / "events.jsonl"):
+        if event.get("kind") == "module_released":
+            reason = (event.get("data") or {}).get("reason", "")
+            result.append(dict(seq=event["seq"], module=event.get("module"),
+                source=f"events.jsonl:{line}", proof=f"events.jsonl#seq={event['seq']}",
+                reason_sha256=__import__("hashlib").sha256(reason.encode()).hexdigest(),
+                classification=classify_release(reason), symbols_absent=True, status="hypothesis"))
+    return {"rows": result, "counts": dict(Counter(x["classification"] for x in result)),
+            "second_family_review": "NOT_RUN"}
