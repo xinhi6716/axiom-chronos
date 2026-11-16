@@ -1,6 +1,6 @@
 use crate::desktop::{control::Control, i18n::{tr, Table}, model::AppState, theme};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{div, App, AppContext as _, Entity, ParentElement as _, Styled as _, Window};
+use gpui_kit::{div, App, AppContext as _, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window};
 
 const T: Table = &[("Control", "控制")];
 
