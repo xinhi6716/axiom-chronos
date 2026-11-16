@@ -88,6 +88,30 @@ fn folder_form_has_one_open_action(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn empty_tabs_keep_registered_panels_visible(cx: &mut TestAppContext) {
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        ResearchSeams::default(),
+        true,
+    );
+    for tab in ["map", "sources", "evidence", "dataset", "exports"] {
+        click(cx, window, format!("research-tab-{tab}"));
+        cx.update_window(window, |_, window, _| {
+            assert!(
+                window
+                    .try_find(format!("research.{tab}.panel"))
+                    .is_some_and(|panel| panel.visible()),
+                "empty Research tabs must keep their registered panels visible: {tab}"
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn back_control_does_not_span_the_page(cx: &mut TestAppContext) {
     let (window, _) = open_shell(
         cx,
