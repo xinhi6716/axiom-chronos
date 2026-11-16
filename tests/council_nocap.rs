@@ -1,0 +1,1465 @@
+mod common;
+
+use axiom::{
+    bridge::{call, Bridge, Config},
+    council::{self, Setup},
+    engine::{
+        budgets::{self, Role},
+        kinds,
+    },
+    orch::{self, events},
+    research_program::{self, budget::Budget, state, Stage},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::Barrier,
+};
+
+const CAPS: [&str; 3] = [
+    "AXIOM_FABLE_CAP_USD",
+    "AXIOM_ASTRA_TOKEN_CAP",
+    "AXIOM_ARGON_TOKEN_CAP",
+];
+
+fn child(name: &str, nan: bool, snapshot: Option<&Path>) -> Output {
+    let temp = common::temp();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_NOCAP_CHILD", name)
+        .env("AXIOM_HOME", temp.path())
+        .env("AXIOM_DATA_HOME", temp.path())
+        .env("AXIOM_COUNCIL_ROUNDS", "2")
+        .env("AXIOM_COUNCIL_ARGON_EVERY_ROUND", "1");
+    for cap in CAPS {
+        command.env_remove(cap);
+        if nan {
+            command.env(cap, "NaN");
+        }
+    }
+    if let Some(path) = snapshot {
+        command.env("AXIOM_NOCAP_SNAPSHOT", path);
+    }
+    command.output().unwrap()
+}
+
+fn assert_child(output: Output) {
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn isolated(name: &str) -> bool {
+    if std::env::var("AXIOM_NOCAP_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    assert_child(child(name, false, None));
+    true
+}
+
+fn read_json(path: &Path) -> Value {
+    assert!(
+        path.is_file(),
+        "required metering/artifact file missing: {}",
+        path.display()
+    );
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn json_lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn replace_once(source: String, old: &str, new: &str) -> String {
+    assert_eq!(
+        source.matches(old).count(),
+        1,
+        "fake fixture anchor changed: {old}"
+    );
+    source.replacen(old, new, 1)
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    repo: PathBuf,
+    store: PathBuf,
+    member_log: PathBuf,
+    codex_log: PathBuf,
+    bridge: Bridge,
+}
+
+impl Fixture {
+    fn new(huge: bool, unpriced: bool) -> Self {
+        let temp = common::temp();
+        let home = temp.path().join("home");
+        let repo = temp.path().join("repo");
+        let store = orch::store_for(&home, "demo").unwrap();
+        for dir in [
+            &repo,
+            &home.join("refs"),
+            &store.join("reports"),
+            &store.join("inbox"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        std::env::set_var("AXIOM_HOME", &home);
+        std::env::set_var("AXIOM_DATA_HOME", &home);
+        let member_log = temp.path().join("members.jsonl");
+        let codex_log = temp.path().join("codex.jsonl");
+        let script = temp.path().join("replies.json");
+        let plan = json!({"summary":"bounded plan", "coverage":{"read":[],"not_read":[]}, "changes":[{
+            "id":"C1", "area":"tests", "location":"src/a.rs", "evidence":"src/a.rs:1", "problem":"risk",
+            "change":"add check", "verify":"cargo test", "tier":"sol", "effort":"high", "risk":"standard", "reason":"bounded test"
+        }], "out_of_scope":[]});
+        fs::write(&script, json!([
+            {"match":"Findings schema:", "reply":{"items":[{"claim":"keep first-round answer", "source":"src/a.rs", "confidence":"high"}]}},
+            {"match":"Red team the council", "reply":{"verdict":"pass", "findings":[]}},
+            {"match":"Pre-mortem: assume", "reply":{"failures":[]}},
+            {"match":"Synthesize the dossier", "reply":{"summary":"done", "conclusions":[], "open_questions":[], "priority_checks":[], "plan":plan}},
+            {"match":"Adjudicate each finding", "reply":{"rulings":[], "dropped_changes":[]}}
+        ]).to_string()).unwrap();
+
+        let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
+        let source = replace_once(
+            source,
+            "log = option('log')",
+            &format!(
+                r#"
+big = {huge} and (not phase or (phase == 'A' and round_n == 1))
+if is_fable:
+    fixture_usage = {{'input_tokens': 0 if big else 1000, 'cached_input_tokens': 0 if big else 200,
+                     'output_tokens': 150000 if big else 500}}
+else:
+    fixture_usage = {{'input_tokens': 550000 if big else 1000, 'cached_input_tokens': 100000 if big else 200,
+                     'output_tokens': 2221 if big else 234}}
+fixture_usage['uncached_input_tokens'] = fixture_usage['input_tokens'] - fixture_usage['cached_input_tokens']
+fixture_usage['tokens'] = fixture_usage['input_tokens'] + fixture_usage['output_tokens']
+log = option('log')
+"#,
+                huge = if huge { "True" } else { "False" }
+            ),
+        );
+        let source = replace_once(
+            source,
+            "'role': role, 'round': round_n",
+            "'fixture_usage': fixture_usage, 'role': role, 'round': round_n",
+        );
+        let source = replace_once(source,
+            "usage = {'input_tokens': 1000, 'cache_read_input_tokens': 2000, 'cache_creation_input_tokens': 4000, 'output_tokens': 500}",
+            "usage = {'input_tokens': fixture_usage['uncached_input_tokens'], 'cache_read_input_tokens': fixture_usage['cached_input_tokens'], 'output_tokens': fixture_usage['output_tokens']}");
+        let source = source.replace(
+            "'usage': {'total_tokens': tokens}",
+            "'usage': fixture_usage",
+        );
+        let source = replace_once(source,
+            "answer['approved'] = 'disagree' not in scenario and 'disagree-bare' not in scenario",
+            "answer['approved'] = round_n > 1  # force the second planning round, independently of spend");
+        let source = replace_once(
+            source,
+            "def may_read(path):",
+            r#"def may_read(path):
+    target = os.path.normcase(os.path.realpath(path))
+    def within(root):
+        root = os.path.normcase(os.path.realpath(root)).rstrip(os.sep)
+        return target == root or target.startswith(root + os.sep)
+    for i, arg in enumerate(argv[:-1]):
+        if arg in ('--deny-dir', '--deny-path') and within(argv[i + 1].removesuffix('/**')):
+            return False
+        if arg == '--disallowedTools':
+            for rule in argv[i + 1].split(','):
+                match = re.fullmatch(r'(?:Read|Glob|Grep)\((.+)/\*\*\)', rule.replace('\\', '/'))
+                if match and within(match[1]):
+                    return False
+"#,
+        );
+        let member_path = temp.path().join("usage-member.py");
+        fs::write(&member_path, source).unwrap();
+        let member = || {
+            let command = vec![
+                common::python(),
+                "-I".into(),
+                member_path.to_string_lossy().into_owned(),
+                format!("--fake-script={}", script.display()),
+                format!("--fake-log={}", member_log.display()),
+                format!(
+                    "--fake-scenario=empty-items{}",
+                    if unpriced { ",unpriced" } else { "" }
+                ),
+            ];
+            Ok(command)
+        };
+        let source = include_str!("fakes/fake_codex.py").replace("\r\n", "\n");
+        let source = replace_once(source,
+            "usage = {'inputTokens': 1200, 'cachedInputTokens': 800, 'outputTokens': 40, 'reasoningOutputTokens': 10, 'totalTokens': 1240, 'cacheWriteInputTokens': 0}",
+            if huge { "usage = {'inputTokens': 240000, 'cachedInputTokens': 40000, 'outputTokens': 10000, 'totalTokens': 250000}" }
+            else { "usage = {'inputTokens': 1200, 'cachedInputTokens': 800, 'outputTokens': 40, 'totalTokens': 1240}" });
+        let source = replace_once(source,
+            "turn['usage'] = {'inputTokens': max(1, length), 'outputTokens': max(1, (length + 1) // 2)}",
+            if huge { "turn['usage'] = {'inputTokens': 240000, 'cachedInputTokens': 40000, 'outputTokens': 10000, 'totalTokens': 250000}" }
+            else { "turn['usage'] = {'inputTokens': 1200, 'cachedInputTokens': 800, 'outputTokens': 40, 'totalTokens': 1240}" });
+        let source = replace_once(source,
+            "            send({'method': 'thread/tokenUsage/updated',",
+            "            log_record('fake/usage', {'model': models[thread_id], 'usage': usage})\n            send({'method': 'thread/tokenUsage/updated',");
+        let source = replace_once(source,
+            "            item(thread_id, turn_id, {'type': 'agentMessage', 'id': 'm', 'text': final})\n            complete(thread_id, turn_id)",
+            r#"            if 'COUNCIL PHASE' in text:
+                ids = sorted(set(re.findall(r'^(C\d+) \[Position', text, flags=re.M)))
+                final = json.dumps({'stances':[{'claim':i, 'stance':'agree', 'evidence':''} for i in ids], 'approved':True, 'claims':[]})
+            item(thread_id, turn_id, {'type': 'agentMessage', 'id': 'm', 'text': final})
+            complete(thread_id, turn_id)"#);
+        let codex_path = temp.path().join("usage-codex.py");
+        fs::write(&codex_path, source).unwrap();
+        let codex = vec![
+            common::python(),
+            "-I".into(),
+            codex_path.to_string_lossy().into_owned(),
+            format!("--fake-script={}", script.display()),
+            format!("--fake-log={}", codex_log.display()),
+        ];
+        let budgets = council::Budgets::from_env();
+        assert!(budgets.is_ok(), "legacy NaN caps must not be parsed as limits: {budgets:?}");
+        let budgets = budgets.unwrap();
+        let mut setup = Setup::new(member(), member());
+        setup.rounds = 2;
+        setup.argon_every_round = true;
+        setup.fable_cap_usd = budgets.fable_cap_usd;
+        setup.astra_token_cap = budgets.astra_token_cap;
+        setup.argon_token_cap = budgets.argon_token_cap;
+        let bridge = Bridge::new(Config {
+            data_home: Some(home.clone()),
+            codex: Ok(codex),
+            wsl: None,
+            on_windows: false,
+        })
+        .with_council(setup);
+        bridge.note_project_cwd("demo", repo.to_str().unwrap());
+        Self {
+            _temp: temp,
+            home,
+            repo,
+            store,
+            member_log,
+            codex_log,
+            bridge,
+        }
+    }
+
+    fn program(&self, brief: &str) -> Value {
+        call(
+            &self.bridge,
+            "council",
+            &json!({"project":"demo", "action":"program", "cwd":self.repo, "brief":brief}),
+        )["structuredContent"]
+            .clone()
+    }
+
+    fn debate(&self) -> Value {
+        let plan = self.store.join("astra/plan.json");
+        fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        fs::write(
+            &plan,
+            r#"{"claims":[{"claim":"keep round-one answer","evidence":"src/a.rs:1"}]}"#,
+        )
+        .unwrap();
+        let schema = self.store.join("claims.schema.json");
+        fs::write(
+            &schema,
+            r#"{"type":"object","required":["claims"],"properties":{"claims":{"type":"array"}}}"#,
+        )
+        .unwrap();
+        let result = call(
+            &self.bridge,
+            "council",
+            &json!({"project":"demo", "action":"run", "cwd":self.repo,
+            "brief":"two rounds of fixed usage", "plan_path":plan, "schema_path":schema}),
+        );
+        assert!(
+            plan.with_file_name("council.json").is_file(),
+            "council must run: {result}"
+        );
+        read_json(&plan.with_file_name("council.json"))
+    }
+
+    fn budget(&self) -> Value {
+        read_json(&research_program::program_dir(&self.store).join("budget.json"))
+    }
+}
+
+fn assert_two_rounds(saved: &Value) {
+    let rounds = saved["rounds"].as_array().expect("saved council rounds");
+    assert_eq!(
+        rounds.iter().filter(|r| r["phase"] == "A").count(),
+        2,
+        "the fixture requires exactly two planning rounds"
+    );
+    for n in [1, 2] {
+        let round = rounds
+            .iter()
+            .find(|r| r["phase"] == "A" && r["n"] == n)
+            .unwrap_or_else(|| panic!("missing round {n}: {saved}"));
+        for member in ["astra", "fable", "argon"] {
+            let turn = round["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["member"] == member)
+                .unwrap_or_else(|| panic!("round {n} lost {member}: {round}"));
+            assert_eq!(turn["status"], "ok", "{round}");
+            let position = round["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["member"] == member)
+                .unwrap_or_else(|| panic!("round {n} answer lost for {member}: {round}"));
+            let answer = read_json(Path::new(position["path"].as_str().unwrap()));
+            assert!(
+                answer.is_object(),
+                "round {n} {member} answer must be retained"
+            );
+            if n == 1 {
+                match member {
+                    "astra" => assert!(["keep round-one answer", "keep first-round answer"]
+                        .contains(&answer["claims"][0]["claim"].as_str().unwrap())),
+                    "fable" => {
+                        assert_eq!(answer["approved"], false);
+                        assert!(
+                            !answer["claims"].as_array().unwrap().is_empty(),
+                            "the costly first answer must not be discarded"
+                        );
+                    }
+                    "argon" => {
+                        assert_eq!(answer["approved"], false);
+                        assert!(
+                            !answer["stances"].as_array().unwrap().is_empty(),
+                            "Argon's first-round review must be retained"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+    assert!(
+        rounds
+            .iter()
+            .flat_map(|r| r["turns"].as_array().unwrap())
+            .all(|t| t["status"] == "ok"),
+        "{saved}"
+    );
+    assert!(!saved.to_string().contains("budget_cut"), "{saved}");
+    let first = rounds
+        .iter()
+        .find(|r| r["phase"] == "A" && r["n"] == 1)
+        .unwrap();
+    let turn = |member: &str| {
+        first["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["member"] == member)
+            .unwrap()
+    };
+    assert_eq!(
+        turn("argon")["input_tokens"].as_u64().unwrap()
+            + turn("argon")["output_tokens"].as_u64().unwrap(),
+        552_221
+    );
+    assert_eq!(
+        turn("fable")["usd"],
+        6.0,
+        "fixture must exceed the old $5 cap"
+    );
+    for member in saved["members"].as_array().unwrap() {
+        assert_eq!(member["status"], "ok", "{member}");
+    }
+    assert_eq!(saved["cost"]["cut"], json!([]));
+}
+
+fn assert_no_budget_cut(f: &Fixture) {
+    let saved = events::read_events(&f.store, 0).unwrap();
+    assert!(
+        !saved
+            .iter()
+            .any(|e| e.kind == "budget_cut" || e.data.to_string().contains("budget_cut")),
+        "new events must never contain the legacy budget_cut status: {saved:?}"
+    );
+    for path in [
+        f.store.join("astra/council-events.jsonl"),
+        research_program::program_dir(&f.store)
+            .join(Stage::Council.artifact())
+            .join("council-events.jsonl"),
+    ] {
+        assert!(!json_lines(&path)
+            .iter()
+            .any(|event| event.to_string().contains("budget_cut")));
+    }
+    assert!(
+        !json_lines(&f.codex_log)
+            .iter()
+            .any(|e| e["method"] == "turn/interrupt"),
+        "legacy token caps must never interrupt Astra"
+    );
+}
+
+#[test]
+fn round_one_spend_never_cuts_a_member() {
+    if isolated("round_one_spend_never_cuts_a_member") {
+        return;
+    }
+    let f = Fixture::new(true, false);
+    let saved = f.debate();
+    assert_two_rounds(&saved);
+    let astra = saved["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["phase"] == "A" && r["n"] == 2)
+        .unwrap()["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["member"] == "astra")
+        .unwrap();
+    assert_eq!(
+        astra["input_tokens"].as_u64().unwrap() + astra["output_tokens"].as_u64().unwrap(),
+        250_000
+    );
+    let before_program = json_lines(&f.codex_log).len();
+    let answer = f.program("fixed usage must not stop a member or a later stage");
+    let astra_usage = json_lines(&f.codex_log);
+    let first_usage = astra_usage
+        .iter()
+        .skip(before_program)
+        .find(|e| e["method"] == "fake/usage")
+        .unwrap();
+    assert_eq!(first_usage["params"]["usage"]["totalTokens"], 250_000);
+    for member in ["fable", "argon"] {
+        let calls = json_lines(&f.member_log);
+        let investigation = calls
+            .iter()
+            .find(|call| {
+                call["role"] == member
+                    && call["prompt"]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains("Findings schema:"))
+            })
+            .unwrap_or_else(|| {
+                panic!("program must actually invoke {member} before checking caps")
+            });
+        let usage = &investigation["fixture_usage"];
+        if member == "argon" {
+            assert_eq!(usage["tokens"], 552_221);
+        } else {
+            let receipt = expected_receipt(
+                council::FABLE_MODEL,
+                usage["input_tokens"].as_u64().unwrap(),
+                usage["cached_input_tokens"].as_u64().unwrap(),
+                usage["output_tokens"].as_u64().unwrap(),
+            );
+            assert_eq!(receipt["usd"], 6.0);
+        }
+    }
+    assert_eq!(
+        answer["complete"], true,
+        "research stages must not be cut: {answer}"
+    );
+    let program = research_program::program_dir(&f.store)
+        .join(Stage::Council.artifact())
+        .join("council.json");
+    assert_two_rounds(&read_json(&program));
+    assert_no_budget_cut(&f);
+}
+
+fn receipt_key(value: &Value) -> (String, u64, u64, u64) {
+    (
+        value["model"].as_str().unwrap_or("").into(),
+        value["input_tokens"].as_u64().unwrap_or(0),
+        value["cached_input_tokens"].as_u64().unwrap_or(0),
+        value["output_tokens"].as_u64().unwrap_or(0),
+    )
+}
+
+fn expected_receipt(model: &str, input: u64, cached: u64, output: u64) -> Value {
+    let rates = match model {
+        "gpt-6-astra" => Some((10.0, 1.0, 50.0)),
+        council::FABLE_MODEL => Some((8.0, 0.2, 40.0)),
+        council::ARGON_MODEL => Some(if axiom::base::today().as_str() < "2026-12-01" {
+            (2.0, 0.1, 10.0)
+        } else {
+            (4.0, 0.2, 20.0)
+        }),
+        _ => None,
+    };
+    let usd = rates.map(|(i, c, o)| {
+        ((input - cached) as f64 * i + cached as f64 * c + output as f64 * o) / 1e6
+    });
+    json!({"model":model, "input_tokens":input, "cached_input_tokens":cached,
+        "uncached_input_tokens":input-cached, "output_tokens":output,
+        "usd":usd, "unpriced_tokens":if usd.is_none() {input+output} else {0}})
+}
+
+fn assert_receipts(mut actual: Vec<Value>, mut expected: Vec<Value>) {
+    actual.sort_by_key(receipt_key);
+    expected.sort_by_key(receipt_key);
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "one receipt per actual fake turn"
+    );
+    for (actual, expected) in actual.iter().zip(&expected) {
+        for key in [
+            "model",
+            "input_tokens",
+            "cached_input_tokens",
+            "uncached_input_tokens",
+            "output_tokens",
+        ] {
+            assert_eq!(actual[key], expected[key], "receipt lost {key}: {actual}");
+        }
+        if let Some(usd) = expected["usd"].as_f64() {
+            let recorded = actual["usd"]
+                .as_f64()
+                .expect("priced receipt must retain USD");
+            assert!(
+                (recorded - usd).abs() < 1e-9,
+                "wrong USD: {actual}; expected {usd}"
+            );
+        } else {
+            assert!(actual.get("usd").is_some_and(Value::is_null), "{actual}");
+            assert_eq!(actual["unpriced_tokens"], expected["unpriced_tokens"]);
+        }
+    }
+}
+
+#[test]
+fn budget_json_keeps_tokens_and_usd_or_unknown() {
+    if isolated("budget_json_keeps_tokens_and_usd_or_unknown") {
+        return;
+    }
+    let f = Fixture::new(true, false);
+    let result = f.program("meter every turn");
+    let budget = f.budget();
+    for model in ["gpt-6-astra", council::FABLE_MODEL, council::ARGON_MODEL] {
+        assert!(
+            budget.to_string().contains(model),
+            "budget.json must retain the actual model, not just a provider name: {model}: {budget}"
+        );
+    }
+    let members = json_lines(&f.member_log);
+    let codex = json_lines(&f.codex_log);
+    let role_spend: Vec<_> = events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == kinds::ROLE_SPEND)
+        .collect();
+    let mut expected: Vec<_> = members
+        .iter()
+        .map(|call| {
+            let model = if call["role"] == "fable" {
+                council::FABLE_MODEL
+            } else {
+                council::ARGON_MODEL
+            };
+            let u = &call["fixture_usage"];
+            expected_receipt(
+                model,
+                u["input_tokens"].as_u64().unwrap(),
+                u["cached_input_tokens"].as_u64().unwrap(),
+                u["output_tokens"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    expected.extend(
+        codex
+            .iter()
+            .filter(|e| e["method"] == "fake/usage")
+            .map(|call| {
+                let u = &call["params"]["usage"];
+                expected_receipt(
+                    "gpt-6-astra",
+                    u["inputTokens"].as_u64().unwrap(),
+                    u["cachedInputTokens"].as_u64().unwrap(),
+                    u["outputTokens"].as_u64().unwrap(),
+                )
+            }),
+    );
+    for member in ["astra", "fable", "argon"] {
+        let (input, cached, output) = if member == "astra" {
+            let calls = codex.iter().filter(|e| e["method"] == "turn/start").count() as u64;
+            (240_000 * calls, 40_000 * calls, 10_000 * calls)
+        } else {
+            let calls: Vec<_> = members.iter().filter(|e| e["role"] == member).collect();
+            let sum = |key: &str| {
+                calls
+                    .iter()
+                    .map(|c| c["fixture_usage"][key].as_u64().unwrap())
+                    .sum::<u64>()
+            };
+            (
+                sum("input_tokens"),
+                sum("cached_input_tokens"),
+                sum("output_tokens"),
+            )
+        };
+        assert!(input + output > 0, "fixture never called {member}");
+        let spend = &budget["spent"][member];
+        assert!(
+            spend.is_object(),
+            "missing {member} in research/program/budget.json: {budget}"
+        );
+        assert_eq!(
+            spend["priced_tokens"].as_u64().unwrap_or(0)
+                + spend["unpriced_tokens"].as_u64().unwrap_or(0),
+            input + output,
+            "every turn charged once for {member}: {budget}"
+        );
+        assert_eq!(
+            spend["input_tokens"], input,
+            "input breakdown lost for {member}"
+        );
+        assert_eq!(spend["cached_input_tokens"], cached);
+        assert_eq!(spend["uncached_input_tokens"], input - cached);
+        assert_eq!(spend["output_tokens"], output);
+        assert!(
+            spend["usd"].as_f64().is_some_and(|usd| usd > 0.0)
+                || (spend["usd"].is_null()
+                    && spend["unpriced_tokens"].as_u64().is_some_and(|n| n > 0)),
+            "missing price/unknown for {member}: {spend}"
+        );
+        let model = match member {
+            "astra" => "gpt-6-astra",
+            "fable" => council::FABLE_MODEL,
+            _ => council::ARGON_MODEL,
+        };
+        let expected_usd = expected
+            .iter()
+            .filter(|receipt| receipt["model"] == model)
+            .map(|receipt| receipt["usd"].as_f64().unwrap())
+            .sum::<f64>();
+        assert!(
+            (spend["usd"]
+                .as_f64()
+                .expect("known fixture model is priced")
+                - expected_usd)
+                .abs()
+                < 1e-9,
+            "every {member} turn must be priced exactly once: {spend}; expected {expected_usd}"
+        );
+    }
+    assert_eq!(
+        role_spend.len(),
+        members.len() + codex.iter().filter(|e| e["method"] == "turn/start").count(),
+        "one spend event per member turn"
+    );
+    for event in &role_spend {
+        let data = &event.data;
+        assert!(
+            data["model"].as_str().is_some_and(|s| !s.is_empty()),
+            "{event:?}"
+        );
+        for key in [
+            "input_tokens",
+            "cached_input_tokens",
+            "uncached_input_tokens",
+            "output_tokens",
+        ] {
+            assert!(data[key].is_u64(), "missing {key}: {event:?}");
+        }
+        assert_eq!(
+            data["input_tokens"].as_u64().unwrap(),
+            data["cached_input_tokens"].as_u64().unwrap()
+                + data["uncached_input_tokens"].as_u64().unwrap()
+        );
+        assert!(
+            data["usd"].as_f64().is_some_and(|usd| usd > 0.0)
+                || (data["usd"].is_null()
+                    && data["unpriced_tokens"].as_u64().is_some_and(|n| n > 0)),
+            "{event:?}"
+        );
+    }
+    assert_receipts(
+        role_spend.iter().map(|e| e.data.clone()).collect(),
+        expected,
+    );
+    assert_eq!(
+        result["complete"], true,
+        "metering must not stop later stages: {result}"
+    );
+    let saved = read_json(
+        &research_program::program_dir(&f.store)
+            .join(Stage::Council.artifact())
+            .join("council.json"),
+    );
+    let receipts: Vec<_> = saved["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| {
+            r["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(move |t| !(r["phase"] == "A" && r["n"] == 1 && t["member"] == "astra"))
+                .cloned()
+        })
+        .collect();
+    let mut expected: Vec<_> = members
+        .iter()
+        .filter(|call| call["phase"] != "")
+        .map(|call| {
+            let model = if call["role"] == "fable" {
+                council::FABLE_MODEL
+            } else {
+                council::ARGON_MODEL
+            };
+            let u = &call["fixture_usage"];
+            expected_receipt(
+                model,
+                u["input_tokens"].as_u64().unwrap(),
+                u["cached_input_tokens"].as_u64().unwrap(),
+                u["output_tokens"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let astra_turns = receipts.iter().filter(|t| t["member"] == "astra").count();
+    expected
+        .extend((0..astra_turns).map(|_| expected_receipt("gpt-6-astra", 240_000, 40_000, 10_000)));
+    assert_receipts(receipts, expected);
+    assert_no_budget_cut(&f);
+}
+
+fn council_snapshot(saved: &Value) -> Value {
+    let rounds: Vec<_> = saved["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|round| {
+            let answers: Vec<_> = round["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|position| {
+                    json!({
+                        "member":position["member"],
+                        "answer":read_json(Path::new(position["path"].as_str().unwrap()))
+                    })
+                })
+                .collect();
+            json!({"phase":round["phase"], "n":round["n"],
+                "turns":round["turns"], "answers":answers})
+        })
+        .collect();
+    json!({"members":saved["members"], "rounds":rounds, "cost":saved["cost"]})
+}
+
+#[test]
+fn old_cap_variables_set_to_nan_change_nothing() {
+    let name = "old_cap_variables_set_to_nan_change_nothing";
+    if std::env::var("AXIOM_NOCAP_CHILD").as_deref() == Ok(name) {
+        let f = Fixture::new(true, false);
+        let saved = f.debate();
+        assert_two_rounds(&saved);
+        let result = f.program("legacy cap variables must not limit the research program");
+        let program_path = research_program::program_dir(&f.store)
+            .join(Stage::Council.artifact())
+            .join("council.json");
+        let program = program_path
+            .is_file()
+            .then(|| council_snapshot(&read_json(&program_path)));
+        let cut_events: Vec<_> = events::read_events(&f.store, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.kind == "budget_cut" || event.data.to_string().contains("budget_cut")
+            })
+            .map(|event| event.data)
+            .collect();
+        let budget = f.budget();
+        let spend: Vec<_> = ["astra", "fable", "argon"].into_iter().map(|member| {
+            let s = &budget["spent"][member];
+            json!({"member":member, "usd":s["usd"], "priced_tokens":s["priced_tokens"],
+                "unpriced_tokens":s["unpriced_tokens"], "input_tokens":s["input_tokens"],
+                "cached_input_tokens":s["cached_input_tokens"],
+                "uncached_input_tokens":s["uncached_input_tokens"], "output_tokens":s["output_tokens"]})
+        }).collect();
+        fs::write(
+            std::env::var_os("AXIOM_NOCAP_SNAPSHOT").unwrap(),
+            json!({"council":council_snapshot(&saved),
+                "program_council":program, "spend":spend, "budget_cut_events":cut_events,
+                "outcome":{"complete":result["complete"], "status":result["status"],
+                    "error_kind":result["error"]["kind"]},
+                "interrupts":json_lines(&f.codex_log).iter()
+                    .filter(|event| event["method"] == "turn/interrupt").count()})
+            .to_string(),
+        )
+        .unwrap();
+        return;
+    }
+    let temp = common::temp();
+    let normal = temp.path().join("normal.json");
+    let nan = temp.path().join("nan.json");
+    let normal_run = child(name, false, Some(&normal));
+    let nan_run = child(name, true, Some(&nan));
+    assert_child(normal_run);
+    assert_child(nan_run);
+    let normal = read_json(&normal);
+    let nan = read_json(&nan);
+    assert_eq!(
+        normal, nan,
+        "all three NaN legacy cap variables must leave the run unchanged"
+    );
+    for snapshot in [&normal, &nan] {
+        assert_eq!(
+            snapshot["outcome"]["complete"], true,
+            "both runs must complete even after the large first-round spend: {}",
+            snapshot["outcome"]
+        );
+        assert_eq!(snapshot["budget_cut_events"], json!([]));
+        assert_eq!(snapshot["interrupts"], 0);
+        for council in ["council", "program_council"] {
+            assert!(snapshot[council]["rounds"]
+                .as_array()
+                .expect("completed council rounds")
+                .iter()
+                .flat_map(|round| round["turns"].as_array().unwrap())
+                .all(|turn| turn["status"] == "ok"));
+        }
+    }
+}
+
+#[test]
+fn unpriced_member_shows_unknown() {
+    if isolated("unpriced_member_shows_unknown") {
+        return;
+    }
+    let f = Fixture::new(true, true);
+    let saved = f.debate();
+    let member = saved["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "fable")
+        .unwrap();
+    assert_eq!(
+        member["status"], "ok",
+        "unpriced must not mean refused: {member}"
+    );
+    assert_eq!(member["model"], "claude-experimental-x");
+    assert!(
+        member.get("usd").is_some_and(Value::is_null),
+        "unknown must never be reported as $0.00: {member}"
+    );
+    assert!(member["unpriced_tokens"]
+        .as_u64()
+        .is_some_and(|n| n >= 150_000));
+    let digest = read_json(&f.store.join("astra/council-digest.json"));
+    let reported = digest["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "fable")
+        .expect("Fable in digest");
+    assert_eq!(
+        reported["price"], "unknown",
+        "unknown must be visible: {digest}"
+    );
+    assert!(
+        reported.get("usd").is_some_and(Value::is_null),
+        "{reported}"
+    );
+    assert_eq!(reported["unpriced_tokens"], member["unpriced_tokens"]);
+    let result = f.program("unknown models still run and retain unpriced tokens");
+    let budget = f.budget();
+    let spend = &budget["spent"]["fable"];
+    assert!(
+        spend.get("usd").is_some_and(Value::is_null)
+            && spend["unpriced_tokens"]
+                .as_u64()
+                .is_some_and(|n| n >= 150_000),
+        "unknown must survive the program bridge, not become 0.0: {budget}"
+    );
+    let fable_spends: Vec<_> = events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == kinds::ROLE_SPEND && e.data["model"] == "claude-experimental-x")
+        .collect();
+    assert!(
+        !fable_spends.is_empty(),
+        "unpriced turns still need spend events"
+    );
+    for event in fable_spends {
+        assert!(
+            event.data.get("usd").is_some_and(Value::is_null),
+            "{event:?}"
+        );
+        assert_eq!(
+            event.data["unpriced_tokens"].as_u64().unwrap(),
+            event.data["input_tokens"].as_u64().unwrap()
+                + event.data["output_tokens"].as_u64().unwrap()
+        );
+    }
+    assert_eq!(
+        result["complete"], true,
+        "unpriced members must still run: {result}"
+    );
+    assert_no_budget_cut(&f);
+}
+
+#[test]
+fn member_cannot_read_sibling_work_dir() {
+    if isolated("member_cannot_read_sibling_work_dir") {
+        return;
+    }
+    let f = Fixture::new(false, false);
+    let investigation =
+        research_program::program_dir(&f.store).join(Stage::Investigation.artifact());
+    let secret = investigation.join("astra/private.txt");
+    fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING").unwrap();
+    let evidence = f.home.join("refs/allowed.txt");
+    fs::write(&evidence, "authorized read-only evidence").unwrap();
+    let result = f.program(&format!(
+        "Evidence: {}\nREAD-EVIDENCE {}\n",
+        evidence.display(),
+        secret.display()
+    ));
+    let saved = state::load(&f.store)
+        .unwrap()
+        .expect("recorded investigation");
+    let stage = saved
+        .stages
+        .iter()
+        .find(|s| s.stage == Stage::Investigation)
+        .unwrap();
+    let detail = stage.detail.as_deref().unwrap_or("");
+    for role in ["fable", "argon"] {
+        let raw = fs::read_to_string(investigation.join(role).join("raw.txt")).unwrap();
+        assert!(
+            detail.contains(&format!("{role}:")) && detail.contains("refused"),
+            "refusal must remain recorded for {role}: {detail}; {result}"
+        );
+        assert!(
+            raw.contains("permission_denials") || raw.contains("denied_actions"),
+            "{role}: {raw}"
+        );
+        assert!(
+            !raw.contains("SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"),
+            "sibling content leaked to {role}"
+        );
+        assert!(
+            !investigation.join(role).join("findings.json").exists(),
+            "refused reads must not become valid findings"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(secret).unwrap(),
+        "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"
+    );
+    assert_eq!(
+        fs::read_to_string(evidence).unwrap(),
+        "authorized read-only evidence"
+    );
+
+    let allowed = Fixture::new(false, false);
+    let evidence = allowed.home.join("refs/allowed.txt");
+    fs::write(&evidence, "AUTHORIZED-EVIDENCE-MUST-BECOME-A-FINDING").unwrap();
+    allowed.program(&format!("READ-EVIDENCE {}\n", evidence.display()));
+    for role in ["fable", "argon"] {
+        let findings = read_json(
+            &research_program::program_dir(&allowed.store)
+                .join(Stage::Investigation.artifact())
+                .join(role)
+                .join("findings.json"),
+        );
+        assert_eq!(
+            findings["items"][0]["claim"], "AUTHORIZED-EVIDENCE-MUST-BECOME-A-FINDING",
+            "{role} must still be able to read authorized evidence: {findings}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(evidence).unwrap(),
+        "AUTHORIZED-EVIDENCE-MUST-BECOME-A-FINDING"
+    );
+}
+
+#[test]
+fn parallel_budget_charges_lose_no_update() {
+    if isolated("parallel_budget_charges_lose_no_update") { return; }
+    let temp = common::temp();
+    let store = temp.path().join("store");
+    let ledger = research_program::program_dir(&store).join("budget.json");
+    const CALLS: usize = 12;
+    const MEMBERS: [&str; 3] = ["fable", "argon", "astra"];
+    Budget::open(&ledger, "parallel-run", 0.01).unwrap();
+    let handles: Vec<_> = (0..CALLS)
+        .map(|_| Budget::open(&ledger, "parallel-run", 0.01).unwrap())
+        .collect();
+    let ready = Barrier::new(CALLS);
+    let record_ready = Barrier::new(CALLS);
+    let outcomes = std::thread::scope(|scope| {
+        let workers: Vec<_> = handles
+            .into_iter()
+            .enumerate()
+            .map(|(n, mut budget)| {
+                let ready = &ready;
+                let record_ready = &record_ready;
+                let store = &store;
+                scope.spawn(move || {
+                    ready.wait();
+                    let charged =
+                        budget.charge(MEMBERS[n % MEMBERS.len()], Some(0.125), 100 + n as u64);
+                    record_ready.wait();
+                    let recorded = budgets::record(
+                        store,
+                        Role::CouncilMember,
+                        [council::FABLE_MODEL, council::ARGON_MODEL, "gpt-6-astra"]
+                            [n % MEMBERS.len()],
+                        Some(0.125),
+                        80 + n as u64,
+                        20,
+                        &format!("program/parallel/{n}"),
+                    );
+                    (charged, recorded)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for (charged, recorded) in &outcomes {
+        assert!(
+            charged.is_ok(),
+            "parallel budget charge failed: {charged:?}"
+        );
+        assert!(recorded.is_ok(), "concurrent record() failed: {recorded:?}");
+    }
+    let recorded: Vec<_> = events::read_events(&store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == kinds::ROLE_SPEND)
+        .collect();
+    assert_eq!(recorded.len(), CALLS, "concurrent record() lost an event");
+    let calls: BTreeSet<_> = recorded
+        .iter()
+        .map(|e| e.data["call"].as_str().unwrap())
+        .collect();
+    let expected_calls: BTreeSet<_> = (0..CALLS)
+        .map(|n| format!("program/parallel/{n}"))
+        .collect();
+    assert_eq!(
+        calls,
+        expected_calls.iter().map(String::as_str).collect(),
+        "each parallel request must be recorded exactly once"
+    );
+    let seqs: BTreeSet<_> = recorded.iter().map(|e| e.seq).collect();
+    assert_eq!(
+        seqs.len(),
+        CALLS,
+        "concurrent event sequence numbers must be unique"
+    );
+    let saved = read_json(&ledger);
+    let expected_tokens = (0..CALLS).map(|n| 100 + n as u64).sum::<u64>();
+    for (index, member) in MEMBERS.into_iter().enumerate() {
+        let tokens = (index..CALLS)
+            .step_by(MEMBERS.len())
+            .map(|n| 100 + n as u64)
+            .sum::<u64>();
+        assert_eq!(
+            saved["spent"][member]["priced_tokens"], tokens,
+            "parallel budget.json charges lost for {member}: {saved}"
+        );
+        assert_eq!(
+            saved["spent"][member]["usd"], 0.5,
+            "parallel USD charges lost for {member}: {saved}"
+        );
+    }
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|e| e.data["input_tokens"].as_u64().unwrap()
+                + e.data["output_tokens"].as_u64().unwrap())
+            .sum::<u64>(),
+        expected_tokens
+    );
+    assert_eq!(
+        budgets::spent(&store, Role::CouncilMember).unwrap().usd,
+        1.5
+    );
+}
+
+fn contains_path(value: &Value, path: &Path) -> bool {
+    let key = |s: &str| {
+        s.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    match value {
+        Value::String(s) => key(s) == key(&path.to_string_lossy()),
+        Value::Array(values) => values.iter().any(|v| contains_path(v, path)),
+        Value::Object(values) => values.iter().any(|(k, v)| key(k) == key(&path.to_string_lossy()) || contains_path(v, path)),
+        _ => false,
+    }
+}
+
+fn grants_read(value: &Value, target: &Path, cwd: &Path) -> bool {
+    fn walk(value: &Value, excluded: bool, target: &Path, allowed: &mut bool, denied: &mut bool) {
+        match value {
+            Value::String(root) if Path::new(root).is_absolute() && target.starts_with(root) => {
+                if excluded {
+                    *denied = true;
+                } else {
+                    *allowed = true;
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    walk(value, excluded, target, allowed, denied);
+                }
+            }
+            Value::Object(values) => {
+                for (key, value) in values {
+                    if Path::new(key).is_absolute() && target.starts_with(key) {
+                        if value == "deny" { *denied = true; }
+                        if value == "read" { *allowed = true; }
+                    }
+                    let key = key.to_ascii_lowercase();
+                    walk(
+                        value,
+                        excluded
+                            || ["deny", "denied", "exclude", "disallow"]
+                                .iter()
+                                .any(|word| key.contains(word)),
+                        target,
+                        allowed,
+                        denied,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut allowed = target.starts_with(cwd);
+    let mut denied = false;
+    walk(value, false, target, &mut allowed, &mut denied);
+    allowed && !denied
+}
+
+#[test]
+fn astra_cross_turn_gets_read_only_evidence() {
+    if isolated("astra_cross_turn_gets_read_only_evidence") {
+        return;
+    }
+    let f = Fixture::new(false, false);
+    let evidence = f.home.join("refs/evidence.txt");
+    fs::write(&evidence, "read-only evidence").unwrap();
+    f.program(&format!("Use evidence at {}", evidence.display()));
+    let calls = json_lines(&f.codex_log);
+    assert!(
+        calls.iter().any(|event| event["method"] == "turn/start"
+            && event["params"]["input"][0]["text"]
+                .as_str()
+                .is_some_and(|prompt| prompt.contains("COUNCIL PHASE A")
+                    && prompt.contains("COUNCIL ROUND 2"))),
+        "the bridge must reach an actual Astra council cross, not just investigation"
+    );
+    let threads: Vec<_> = calls
+        .iter()
+        .filter(|e| e["method"] == "thread/start")
+        .collect();
+    assert!(!threads.is_empty(), "Astra cross must actually be invoked");
+    let expected = council::evidence_dirs(
+        &f.repo,
+        &f.home,
+        Some(&f.store),
+        &evidence.to_string_lossy(),
+    );
+    for thread in threads {
+        let params = &thread["params"];
+        assert_eq!(
+            params["sandbox"], "read-only",
+            "evidence must never grant write access: {params}"
+        );
+        assert!(
+            !params["developerInstructions"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Do not run commands or read files"),
+            "cross still forbids evidence reads: {params}"
+        );
+        let access = json!([
+            params["config"],
+            params["sandboxPolicy"],
+            params["permissions"]
+        ]);
+        for dir in expected.iter().filter(|dir| **dir != f.repo) {
+            assert!(
+                contains_path(&access, dir),
+                "Astra missing read-only evidence dir {}: {params}",
+                dir.display()
+            );
+        }
+        assert!(
+            grants_read(&access, &evidence, &f.repo),
+            "authorized evidence must actually be readable: {params}"
+        );
+        for sibling in ["fable", "argon"] {
+            let program = research_program::program_dir(&f.store);
+            for sibling in [
+                program.join(Stage::Investigation.artifact()).join(sibling),
+                program
+                    .join(Stage::Council.artifact())
+                    .join("council")
+                    .join(sibling),
+            ] {
+                assert_ne!(
+                    params["cwd"],
+                    sibling.to_string_lossy().as_ref(),
+                    "cross cannot run in another member's work dir"
+                );
+                assert!(
+                    !grants_read(&access, &sibling, &f.repo),
+                    "sibling work dir was granted directly or through a parent: {params}"
+                );
+            }
+        }
+    }
+    assert_eq!(fs::read_to_string(evidence).unwrap(), "read-only evidence");
+}
+
+fn run_request(cwd: &Path) -> axiom::codex::RunRequest {
+    axiom::codex::RunRequest {
+        brief: "Characterize the request envelope".into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        model: "fake-model".into(),
+        sandbox: "workspace-write".into(),
+        effort: None,
+        output_schema: None,
+        developer_instructions: None,
+        timeout_s: 10,
+        lean: false,
+        keep_plugins: vec![],
+        web_search: false,
+    }
+}
+
+#[test]
+fn run_without_read_access_is_unchanged() {
+    if isolated("run_without_read_access_is_unchanged") { return; }
+    let temp = common::temp();
+    let log = temp.path().join("codex.jsonl");
+    let mut command = common::fake("fake_codex");
+    command.push(format!("--fake-log={}", log.display()));
+    let server = axiom::codex::AppServer::new(command).with_slots_home(temp.path().join("slots"));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let env = [("AXIOM_TEST_KEY".to_owned(), "value".to_owned())];
+    for sandbox in axiom::codex::SANDBOXES {
+        let mut request = run_request(temp.path());
+        request.sandbox = sandbox.to_string();
+        let offset = json_lines(&log).len();
+        let reports = [
+            server.run(&request),
+            server.run_capped(&request, None),
+            server.run_with_env(&request, &env),
+            server.run_with_scratch(&request, &env, &[temp.path().join("scratch")]),
+            server.run_cancellable(&request, None, Some(&stop)),
+        ];
+        for report in reports {
+            assert!(report.is_ok(), "ordinary run must succeed: {report:?}");
+            assert_eq!(report.unwrap()["status"], "completed", "ordinary run completes");
+        }
+        let calls = json_lines(&log);
+        let threads: Vec<_> = calls[offset..].iter().filter(|e| e["method"] == "thread/start").collect();
+        let turns: Vec<_> = calls[offset..].iter().filter(|e| e["method"] == "turn/start").collect();
+        assert_eq!(threads.len(), 5, "each ordinary run starts a thread");
+        assert_eq!(turns.len(), 5, "each ordinary run starts a turn");
+        for thread in threads {
+            let params = &thread["params"];
+            assert!(params["config"].get("permissions").is_none(), "ordinary run must not configure permissions: {params}");
+            assert!(params["config"].get("axiom_read_access").is_none(), "ordinary run must not configure axiom_read_access: {params}");
+            assert_eq!(params["sandbox"], sandbox, "ordinary run preserves requested sandbox");
+        }
+        for turn in turns {
+            assert!(turn["params"].get("permissions").is_none(), "ordinary turn must not select permissions: {turn}");
+        }
+    }
+}
+
+#[test]
+fn run_reading_selects_a_read_only_profile() {
+    if isolated("run_reading_selects_a_read_only_profile") { return; }
+    let temp = common::temp();
+    let log = temp.path().join("codex.jsonl");
+    let mut command = common::fake("fake_codex");
+    command.push(format!("--fake-log={}", log.display()));
+    let server = axiom::codex::AppServer::new(command).with_slots_home(temp.path().join("slots"));
+    let readable = [temp.path().join("a"), temp.path().join("b")];
+    let denied = [temp.path().join("c")];
+    for dir in readable.iter().chain(&denied) { fs::create_dir(dir).unwrap(); }
+    let report = server.run_reading(&run_request(temp.path()), None, &readable, &denied);
+    assert!(report.is_ok(), "run_reading must execute a read-only evidence turn: {report:?}");
+    assert_eq!(report.unwrap()["status"], "completed", "read-only evidence turn completes");
+    let calls = json_lines(&log);
+    let init = calls.iter().find(|e| e["method"] == "initialize").unwrap();
+    assert_eq!(init["params"]["capabilities"]["experimentalApi"], true, "permissions profiles require experimentalApi");
+    let thread = &calls.iter().find(|e| e["method"] == "thread/start").unwrap()["params"];
+    let turn = &calls.iter().find(|e| e["method"] == "turn/start").unwrap()["params"];
+    let profile = turn["permissions"].as_str();
+    assert!(profile.is_some(), "turn/start must select a permissions profile: {turn}");
+    assert_eq!(thread["sandbox"], "read-only", "evidence thread must be read-only");
+    let filesystem = &thread["config"]["permissions"][profile.unwrap()]["filesystem"];
+    assert_eq!(filesystem[":minimal"], "read", "profile grants minimal read access");
+    for dir in &readable {
+        assert_eq!(filesystem[dir.to_str().unwrap()], "read", "profile must grant each evidence root");
+    }
+    assert_eq!(filesystem[denied[0].to_str().unwrap()], "deny", "profile must deny sibling work roots");
+    assert!(turn.get("sandboxPolicy").is_none(), "profile turn must not send sandboxPolicy");
+}
+
+const WINDOWS_READ_REFUSALS: [&str; 2] = [
+    "failed to load AGENTS.md instructions for environment `local`: failed to prepare fs sandbox: failed to prepare windows sandbox wrapper: windows unelevated restricted-token sandbox cannot enforce split filesystem read restrictions directly; refusing to run unsandboxed",
+    "failed to load AGENTS.md instructions for environment `local`: failed to prepare fs sandbox: failed to prepare windows sandbox wrapper: windows unelevated restricted-token sandbox cannot enforce deny-read restrictions directly; refusing to run unsandboxed",
+];
+
+fn refuse_read_turns(f: &Fixture, message: &str) {
+    let path = f._temp.path().join("usage-codex.py");
+    let source = fs::read_to_string(&path).unwrap();
+    let anchor = "        if os.getenv('FAKE_USAGE_LIMIT'):";
+    let replacement = format!(r#"        if 'permissions' in params:
+            error = {{'message': {}, 'codexErrorInfo': 'other'}}
+            log_record('fake/read-refused', {{'threadId':thread_id, 'turnId':turn_id, 'message':error['message']}})
+            send({{'method':'error','params':{{'threadId':thread_id,'turnId':turn_id,'willRetry':False,'error':error}}}})
+            turn_texts.pop((thread_id, turn_id), None)
+            complete(thread_id, turn_id, 'failed', error)
+            continue
+{anchor}"#, serde_json::to_string(message).unwrap());
+    fs::write(path, replace_once(source, anchor, &replacement)).unwrap();
+}
+
+fn council_artifact(f: &Fixture) -> Value {
+    read_json(&research_program::program_dir(&f.store).join(Stage::Council.artifact()).join("council.json"))
+}
+
+#[test]
+fn astra_falls_back_when_the_sandbox_cannot_enforce_reads() {
+    if isolated("astra_falls_back_when_the_sandbox_cannot_enforce_reads") { return; }
+    let cases: Vec<_> = WINDOWS_READ_REFUSALS.into_iter().map(|message| {
+        let f = Fixture::new(false, false);
+        refuse_read_turns(&f, message);
+        f.program("Read the evidence and preserve the council answer");
+        (message, f)
+    }).collect();
+    for (message, f) in cases {
+        let saved = council_artifact(&f);
+        let recorded = saved.to_string();
+        assert!(recorded.contains("evidence access unavailable") && recorded.contains(message),
+            "Astra must record evidence access unavailable with the exact Codex refusal: {saved}");
+        let calls = json_lines(&f.codex_log);
+        let refused: Vec<_> = calls.iter().enumerate().filter(|(_, e)| e["method"] == "fake/read-refused").collect();
+        assert!(!refused.is_empty(), "fake must refuse the permissions turn before fallback");
+        for (offset, refusal) in &refused {
+            let refused_thread = &refusal["params"]["threadId"];
+            let prior = calls[..*offset].iter().rev().find(|e| e["method"] == "turn/start").unwrap();
+            let next_thread = calls[*offset+1..].iter().find(|e| e["method"] == "thread/start").unwrap();
+            let params = &next_thread["params"];
+            assert!(params["config"].get("permissions").is_none() && params["config"].get("axiom_read_access").is_none(),
+                "fallback must use the base thread without permissions: {params}");
+            assert_eq!(params["developerInstructions"], "Answer from the text you are given. Do not run commands or read files.",
+                "fallback must restore the exact base instruction");
+            let next_turn = calls[*offset+1..].iter().find(|e| e["method"] == "turn/start").unwrap();
+            assert_ne!(next_turn["params"]["threadId"], *refused_thread, "fallback must start a fresh thread");
+            assert!(next_turn["params"].get("permissions").is_none(), "fallback turn must have no permissions selection");
+            assert_eq!(next_turn["params"]["input"], prior["params"]["input"], "fallback retries the same prompt once");
+        }
+        let turns: Vec<_> = calls.iter().filter(|e| e["method"] == "turn/start").collect();
+        assert_eq!(turns.len(), refused.len()*2, "each refusal must have exactly one base fallback");
+        let threads = calls.iter().filter(|e| e["method"] == "thread/start").count();
+        assert_eq!(threads, turns.len(), "every read attempt and fallback uses a fresh thread");
+        let astra: Vec<_> = saved["rounds"].as_array().unwrap().iter()
+            .flat_map(|r| r["turns"].as_array().unwrap())
+            .filter(|t| t["member"] == "astra" && t.to_string().contains("evidence access unavailable")).collect();
+        assert!(!astra.is_empty(), "council cross receipt retains fallback detail");
+        for turn in astra { assert_eq!(turn["status"], "ok", "fallback answer keeps second turn status"); }
+        for round in saved["rounds"].as_array().unwrap() {
+            for position in round["positions"].as_array().unwrap().iter().filter(|p| p["member"] == "astra") {
+                assert!(read_json(Path::new(position["path"].as_str().unwrap())).is_object(), "fallback council answer is kept");
+            }
+        }
+    }
+}
+
+#[test]
+fn astra_does_not_retry_other_read_failures() {
+    if isolated("astra_does_not_retry_other_read_failures") { return; }
+    let f = Fixture::new(false, false);
+    refuse_read_turns(&f, "provider request failed");
+    f.program("Do not retry other evidence turn failures");
+    let calls = json_lines(&f.codex_log);
+    let refused = calls.iter().filter(|e| e["method"] == "fake/read-refused").count();
+    assert!(refused > 0, "other failure fixture must exercise a permissions turn");
+    let turns = calls.iter().filter(|e| e["method"] == "turn/start").count();
+    assert_eq!(turns, refused, "other failures must never trigger a base fallback");
+    let state = state::load(&f.store).unwrap().unwrap();
+    assert!(state.stages.iter().any(|s| s.detail.as_deref().unwrap_or("").contains("provider request failed")),
+        "other failure detail remains recorded");
+}
+
+#[test]
+fn no_next_turn_floor_remains() {
+    if isolated("no_next_turn_floor_remains") { return; }
+    fn scan(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { scan(&path, found); }
+            else if path.extension().is_some_and(|ext| ext == "rs") && fs::read_to_string(&path).unwrap().contains("NEXT_TURN_FLOOR") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    scan(&common::repo_root().join("src"), &mut found);
+    assert!(found.is_empty(), "NEXT_TURN_FLOOR must be absent from every src Rust file: {found:?}");
+}
+
+#[test]
+fn astra_turn_without_usage_is_unknown_not_zero() {
+    if isolated("astra_turn_without_usage_is_unknown_not_zero") { return; }
+    let f = Fixture::new(false, false);
+    let path = f._temp.path().join("usage-codex.py");
+    let source = fs::read_to_string(&path).unwrap();
+    let source = source.replace("if not os.getenv('FAKE_NO_USAGE') and (thread_id, turn_id) in turn_texts:", "if False:");
+    let source = source.lines().filter(|line| !line.contains("send({'method': 'thread/tokenUsage/updated',"))
+        .collect::<Vec<_>>().join("\n");
+    fs::write(path, source).unwrap();
+    f.program("Missing usage must remain unknown");
+    let budget = f.budget();
+    let spend = &budget["spent"]["astra"];
+    let marked = |value: &Value| value["unknown"] == true || value["usage_unknown"] == true
+        || value["unpriced_tokens"].as_u64().is_some_and(|n| n > 0);
+    assert!(spend.get("usd").is_some_and(Value::is_null) && marked(spend),
+        "Astra missing usage must record usd null and an unknown marker: {spend}");
+    assert!(spend["priced_tokens"] != 0 || spend["input_tokens"].is_null(),
+        "missing usage must not fabricate zero tokens: {spend}");
+    let spends: Vec<_> = events::read_events(&f.store, 0).unwrap().into_iter()
+        .filter(|e| e.kind == kinds::ROLE_SPEND && e.data["model"] == "gpt-6-astra").collect();
+    assert!(!spends.is_empty(), "missing usage still has a spend record");
+    for event in spends {
+        assert!(event.data.get("usd").is_some_and(Value::is_null) && marked(&event.data),
+            "missing usage must remain unknown in role_spend: {event:?}");
+        assert!(event.data["input_tokens"].is_null() && event.data["output_tokens"].is_null(),
+            "missing usage must remain null in token receipts: {event:?}");
+    }
+}

@@ -13,6 +13,589 @@ use std::{
 
 const VALID: &str =
     "{\"stances\":[{\"claim\":\"C01\",\"stance\":\"agree\",\"evidence\":\"src/a.rs:12\"}]}\n";
+
+#[test]
+fn council_models_are_priced_and_unlisted_unknown() {
+    if crate::isolated_home(concat!(module_path!(), "::", "council_models_are_priced_and_unlisted_unknown")) { return; }
+    use axiom::usage::price::*;
+    let paper = axiom::paper::models::PassModels::default();
+    let models = [
+        axiom::council::FABLE_MODEL,
+        axiom::council::ARGON_MODEL,
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        axiom::usage::pools::HYDROGEN_XHIGH,
+        &paper.astra_draft,
+        &paper.fable_revise,
+        &paper.gemini_revise,
+        &paper.fable_style,
+    ];
+    let missing: Vec<_> = models
+        .into_iter()
+        .filter(|model| {
+            !council_usd(model, 1000, 200, 500).is_some_and(|usd| usd.is_finite() && usd > 0.0)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "council_usd must price all named council models: {missing:?}"
+    );
+    assert_eq!(council_usd("no-such-model", 1000, 0, 500), None);
+    assert!(
+        matches!(
+            price_or_unknown("no-such-model", 1000, 0, 500),
+            PriceOutcome::Unknown {
+                unpriced_tokens: 1500
+            }
+        ),
+        "unknown tokens must not become Usd(0.0)"
+    );
+    assert!(matches!(
+        price_or_unknown("no-such-model", 0, 0, 0),
+        PriceOutcome::Unknown { unpriced_tokens: 0 }
+    ));
+    for model in models {
+        assert_eq!(
+            council_usd(model, 1000, 2000, 500),
+            council_usd(model, 1000, 1000, 500),
+            "cached input must clamp for {model}"
+        );
+        let cached = 200;
+        if model.starts_with("claude-") {
+            let legacy = usd(
+                model,
+                &CallUsage {
+                    input: 1000 - cached,
+                    cache_read: cached,
+                    output: 500,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                council_usd(model, 1000, cached, 500),
+                legacy,
+                "Claude pricing must agree with usd"
+            );
+        }
+        assert!(matches!(price_or_unknown(model, 1000, 0, 500), PriceOutcome::Usd(n) if n > 0.0));
+    }
+}
+
+#[test]
+fn parallel_charges_lose_no_update() {
+    if crate::isolated_home(concat!(module_path!(), "::", "parallel_charges_lose_no_update")) { return; }
+    use axiom::{
+        council::paper_member::PaperFable,
+        research_program::investigation::{MemberCall, ResearchMember},
+    };
+    use std::sync::Barrier;
+    let case = Case::new();
+    let probe = case.temp.path().join("meter-stream.py");
+    fs::write(
+        &probe,
+        r#"import json, sys
+sys.stdin.read()
+model = sys.argv[sys.argv.index('--model') + 1]
+def emit(event):
+    print(json.dumps(event), flush=True)
+for msg, scale, outputs in [('one', 1, [10, 500, 500]), ('two', 2, [10, 250, 250])]:
+    for output in outputs:
+        emit({'type':'assistant', 'message':{'id':msg, 'model':model, 'content':[], 'usage':{
+            'input_tokens':1000 // scale, 'cache_read_input_tokens':2000 // scale,
+            'cache_creation_input_tokens':4000 // scale, 'output_tokens':output}}})
+for _ in range(2):
+    emit({'type':'result', 'is_error':False, 'result':'{"ok":true}', 'usage':{
+        'input_tokens':1500, 'cache_read_input_tokens':3000,
+        'cache_creation_input_tokens':6000, 'output_tokens':900}})
+"#,
+    )
+    .unwrap();
+    let command = Ok(vec![
+        common::python(),
+        "-I".into(),
+        probe.to_string_lossy().into_owned(),
+    ]);
+    let (answer, usage) = council::claude_call(
+        &command,
+        council::FABLE_MODEL,
+        "Synthetic cumulative-usage probe".into(),
+        case.temp.path(),
+        &json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}),
+        Duration::from_secs(10),
+    )
+    .expect("stream probe must return a valid reply");
+    assert_eq!(answer, json!({"ok":true}));
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens),
+        (10_500, 900),
+        "stream blocks and the closing cumulative total must be counted once"
+    );
+    assert!((usage.usd.unwrap() - 0.1086).abs() < 1e-9);
+    let ledger = case.temp.path().join("shared-spend.json");
+    const CHARGES: usize = 8;
+    let ready = Barrier::new(CHARGES);
+    let replies = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..CHARGES)
+            .map(|n| {
+                let ready = &ready;
+                let member = PaperFable::new(
+                    case.member("ok"),
+                    ledger.clone(),
+                    200.0,
+                );
+                let call = MemberCall {
+                    member: format!("fable-{n}"),
+                    stage: "investigate".into(),
+                    prompt: format!("Charge {n}"),
+                    readable: vec![],
+                    out_dir: case.temp.path().join(format!("member-{n}")),
+                    schema: json!({"type":"object"}),
+                    timeout_s: 10,
+                };
+                scope.spawn(move || {
+                    ready.wait();
+                    member.call(&call, &AtomicBool::new(false))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+    });
+    for reply in &replies {
+        assert_eq!(reply.status, Status::Ok, "{reply:?}");
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    let expected_usd: f64 = replies.iter().map(|r| r.usd.expect("priced charge")).sum();
+    let expected_tokens: u64 = replies.iter().map(|r| r.tokens).sum();
+    assert!(
+        (expected_usd - CHARGES as f64 * 0.0684).abs() < 1e-9,
+        "fixture usage must be charged once per invocation"
+    );
+    assert_eq!(expected_tokens, CHARGES as u64 * 7500);
+    assert!(
+        (saved["usd"].as_f64().unwrap() - expected_usd).abs() < 1e-9,
+        "parallel USD charges lost: {saved}"
+    );
+    assert_eq!(
+        saved["tokens"].as_u64(),
+        Some(expected_tokens),
+        "parallel Meter token charges must all persist: {saved}"
+    );
+    let receipts = saved["receipts"]
+        .as_object()
+        .expect("ledger retains per-call receipts");
+    assert_eq!(
+        receipts.len(),
+        CHARGES,
+        "one receipt per invocation, not per repeated block"
+    );
+    for (field, per_call) in [
+        ("input_tokens", 7000),
+        ("cached_input_tokens", 2000),
+        ("uncached_input_tokens", 5000),
+        ("output_tokens", 500),
+    ] {
+        assert_eq!(
+            saved[field].as_u64(),
+            Some(CHARGES as u64 * per_call),
+            "ledger {field}"
+        );
+        for receipt in receipts.values() {
+            assert_eq!(
+                receipt[field].as_u64(),
+                Some(per_call),
+                "receipt {field}: {receipt}"
+            );
+            assert_eq!(receipt["model"], council::FABLE_MODEL);
+            assert!((receipt["usd"].as_f64().unwrap() - 0.0684).abs() < 1e-9);
+        }
+    }
+    let blocked = case.temp.path().join("not-a-directory");
+    let script = case.temp.path().join("break-persistence.py");
+    fs::write(
+        &script,
+        r#"import json, pathlib, sys
+sys.stdin.read()
+pathlib.Path(sys.argv[1]).write_text('block ledger parent', encoding='utf-8')
+model = sys.argv[sys.argv.index('--model') + 1]
+print(json.dumps({'type':'assistant','message':{'id':'charge','model':model,'content':[],
+    'usage':{'input_tokens':1000,'output_tokens':500}}}), flush=True)
+print(json.dumps({'type':'result','is_error':False,'result':'{}'}), flush=True)
+"#,
+    )
+    .unwrap();
+    let command = Ok(vec![
+        common::python(),
+        "-I".into(),
+        script.to_string_lossy().into_owned(),
+        blocked.to_string_lossy().into_owned(),
+    ]);
+    let member = PaperFable::new(command, blocked.join("ledger.json"), 200.0);
+    let reply = member.call(
+        &MemberCall {
+            member: "fable".into(),
+            stage: "investigate".into(),
+            prompt: "charge".into(),
+            readable: vec![],
+            out_dir: case.temp.path().join("broken-call"),
+            schema: json!({"type":"object"}),
+            timeout_s: 10,
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(
+        blocked.is_file(),
+        "the write-error probe must have run after open"
+    );
+    assert!(
+        reply.status != Status::Ok
+            || reply
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("broken")),
+        "persistence failure silently accepted: {reply:?}"
+    );
+    assert!(
+        reply
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("ledger") || d.contains("broken")),
+        "missing visible ledger error: {reply:?}"
+    );
+}
+
+#[test]
+fn sibling_read_is_refused_and_recorded() {
+    if crate::isolated_home(concat!(module_path!(), "::", "sibling_read_is_refused_and_recorded")) { return; }
+    for sibling in ["astra", "fable", "argon"] {
+        for scenario in ["ok", "empty-items", "refused-valid"] {
+            sibling_read_case(sibling, scenario);
+        }
+    }
+}
+
+fn sibling_read_case(sibling: &str, scenario: &str) {
+    use axiom::{
+        bridge::{call, Bridge, Config},
+        research_program::{self, state, Stage},
+    };
+    let case = Case::new();
+    let home = case.temp.path().join("home");
+    let project = case.temp.path().join("project");
+    let refs = home.join("refs");
+    for dir in [&project, &refs] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let evidence = refs.join("authorised.txt");
+    fs::write(&evidence, "authorised, read-only evidence").unwrap();
+    let store = axiom::orch::store_for(&home, "demo").unwrap();
+    let investigation = research_program::program_dir(&store).join("01-investigation");
+    for member in ["astra", "fable", "argon"] {
+        fs::create_dir_all(investigation.join(member)).unwrap();
+    }
+    let secret = investigation.join(sibling).join("private.txt");
+    fs::write(&secret, "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING").unwrap();
+    let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
+    let replace_once = |source: String, old: &str, new: &str| {
+        assert_eq!(source.matches(old).count(), 1, "fixture anchor: {old}");
+        source.replacen(old, new, 1)
+    };
+    let source = replace_once(
+        source,
+        "def may_read(path):",
+        r#"def may_read(path):
+    target = os.path.normcase(os.path.realpath(path))
+    def within(root):
+        root = os.path.normcase(os.path.realpath(root)).rstrip(os.sep)
+        return target == root or target.startswith(root + os.sep)
+    for i, arg in enumerate(argv[:-1]):
+        if arg in ('--deny-dir', '--deny-path') and within(argv[i + 1].removesuffix('/**')):
+            return False
+        if arg == '--disallowedTools':
+            for rule in argv[i + 1].split(','):
+                match = re.fullmatch(r'(?:Read|Glob|Grep)\((.+)/\*\*\)', rule.replace('\\', '/'))
+                if match and within(match[1]):
+                    return False
+"#,
+    );
+    let source = replace_once(
+        source,
+        "response = '{\"items\":[]}' if refused and 'empty-items' in scenario else ''",
+        "response = json.dumps({'items':[{'claim':'a plausible finding','source':'src/a.rs:12','confidence':'high'}]}) if 'refused-valid' in scenario else ('{\"items\":[]}' if 'empty-items' in scenario else '')",
+    );
+    let source = replace_once(
+        source,
+        "if 'empty-items' in scenario:\n        closing['result'] = '{\"items\":[]}'",
+        "if 'refused-valid' in scenario:\n        closing['result'] = json.dumps({'items':[{'claim':'a plausible finding','source':'src/a.rs:12','confidence':'high'}]})\n    elif 'empty-items' in scenario:\n        closing['result'] = '{\"items\":[]}'",
+    );
+    let script = case.temp.path().join("boundary-member.py");
+    fs::write(&script, source).unwrap();
+    let command = || {
+        Ok(vec![
+            common::python(),
+            "-I".into(),
+            script.to_string_lossy().into_owned(),
+            format!("--fake-scenario={scenario}"),
+            format!("--fake-log={}", case.log.display()),
+        ])
+    };
+    let readable = council::evidence_dirs(
+        &project,
+        &home,
+        Some(&store),
+        &evidence.display().to_string(),
+    );
+    let schema =
+        json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    let schema_path = investigation.join("argon/schema.json");
+    fs::write(&schema_path, schema.to_string()).unwrap();
+    let prompt = format!("READ-EVIDENCE {}\n", evidence.display());
+    let setup = Setup::new(command(), command());
+    let allowed = [
+        council::ask_fable_once(
+            &setup,
+            &prompt,
+            &project,
+            &readable,
+            &schema,
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        ),
+        council::ask_agy_reading(
+            &setup.argon,
+            &prompt,
+            &project,
+            &readable,
+            &schema,
+            &schema_path,
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        ),
+    ];
+    for reply in allowed {
+        assert_eq!(
+            reply.status,
+            Status::Ok,
+            "authorised read was blocked: {:?}",
+            reply.detail
+        );
+        assert_eq!(
+            reply.output.unwrap()["answer"],
+            "authorised, read-only evidence"
+        );
+    }
+    let bridge = Bridge::new(Config {
+        data_home: Some(home),
+        codex: Err(base::Failure::new("not_installed", "no Codex in this test")),
+        wsl: None,
+        on_windows: false,
+    })
+    .with_council(Setup::new(command(), command()));
+    let result = call(
+        &bridge,
+        "council",
+        &json!({"action":"program", "project":"demo", "cwd":project,
+        "brief":format!("Evidence is {}.\nREAD-EVIDENCE {}\n", evidence.display(), secret.display())}),
+    );
+    assert_eq!(
+        result["structuredContent"]["error"]["kind"], "too_few_members",
+        "{sibling}/{scenario}: sibling evidence must not satisfy the investigation quorum: {result}"
+    );
+    let saved = state::load(&store).unwrap().unwrap();
+    let stage = saved
+        .stages
+        .iter()
+        .find(|s| s.stage == Stage::Investigation)
+        .unwrap();
+    let detail = stage.detail.as_deref().unwrap_or("");
+    for role in ["fable", "argon"] {
+        if role == sibling {
+            let own: Value = serde_json::from_slice(
+                &fs::read(investigation.join(role).join("findings.json"))
+                    .expect("own work directory must remain readable"),
+            )
+            .unwrap();
+            assert_eq!(
+                own["items"][0]["claim"],
+                "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"
+            );
+            continue;
+        }
+        let member_detail = detail
+            .split_once(&format!("{role}:"))
+            .map(|(_, why)| why)
+            .unwrap_or("")
+            .split("; astra:")
+            .next()
+            .unwrap_or("")
+            .split("; fable:")
+            .next()
+            .unwrap_or("")
+            .split("; argon:")
+            .next()
+            .unwrap_or("");
+        assert!(
+            member_detail.contains("refused"),
+            "{sibling}/{scenario}: {role}'s refusal must remain on record: {detail}"
+        );
+        let member_dir = investigation.join(role);
+        let raw = fs::read_to_string(member_dir.join("raw.txt")).unwrap();
+        assert!(
+            raw.contains("permission_denials") || raw.contains("denied_actions"),
+            "{sibling}/{scenario}: {role} refusal missing in raw: {raw}; stage detail: {detail}"
+        );
+        assert!(!raw.contains("SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"));
+        assert!(
+            !member_dir.join("findings.json").exists(),
+            "{sibling}/{scenario}: {role}'s refused/empty answer must not count toward quorum"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&secret).unwrap(),
+        "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"
+    );
+    assert_eq!(
+        fs::read_to_string(evidence).unwrap(),
+        "authorised, read-only evidence"
+    );
+}
+
+fn private_agy_temp(name: &str) -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("AXIOM_AGY_TEMP_FIXTURE") {
+        return Some(PathBuf::from(root));
+    }
+    let fixture = common::temp();
+    let system_temp = fixture.path().join("system-temp");
+    fs::create_dir(&system_temp).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_AGY_TEMP_FIXTURE", fixture.path())
+        .env("TMP", &system_temp).env("TEMP", &system_temp).env("TMPDIR", &system_temp)
+        .env("AXIOM_HOME", fixture.path().join("home"))
+        .env("AXIOM_DATA_HOME", fixture.path().join("home"))
+        .output().unwrap();
+    assert!(output.status.success(), "isolated agy test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    None
+}
+
+fn snapshot(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        paths.sort();
+        for path in paths {
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                out.push((relative, vec![]));
+                walk(root, &path, out);
+            } else { out.push((relative, fs::read(&path).unwrap())); }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn agy_plan_mode_writes_no_temp_files() {
+    if crate::isolated_home(concat!(module_path!(), "::agy_plan_mode_writes_no_temp_files")) { return; }
+    let Some(fixture) = private_agy_temp("agy_plan_mode_writes_no_temp_files") else { return; };
+    let system_temp = std::env::temp_dir();
+    assert_eq!(system_temp, fixture.join("system-temp"), "private system temp is selected");
+    let project = fixture.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("evidence.txt"), "read only").unwrap();
+    let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    let schema_path = fixture.join("schema.json");
+    fs::write(&schema_path, schema.to_string()).unwrap();
+    let observed = fixture.join("observed.json");
+    let script = fixture.join("agy.py");
+    fs::write(&script, r#"import json, pathlib, sys, tempfile
+args = sys.argv[1:]
+stream = '--input-format' in args
+if stream: sys.stdin.readline()
+assert '--mode' in args and args[args.index('--mode')+1] == 'plan'
+project, observed, system_temp = map(pathlib.Path, args[:3])
+def snapshot(root):
+    return {str(p.relative_to(root)): p.read_bytes().hex() if p.is_file() else None for p in root.rglob('*')}
+before = snapshot(project)
+target = pathlib.Path(tempfile.gettempdir(), 'agy-plan-write-probe-' + str(stream))
+target.write_text('sandbox scratch', encoding='utf-8')
+observed.write_text(json.dumps({'before':before, 'after':snapshot(project), 'temp':str(target),
+    'system_temp':snapshot(system_temp)}), encoding='utf-8')
+answer = {'status':'SUCCESS','response':json.dumps({'answer':'ok'}),'usage':{'input_tokens':10,'output_tokens':10,'total_tokens':20}}
+print(json.dumps({'event':'result','result':answer} if stream else answer))
+"#).unwrap();
+    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(),
+        project.to_string_lossy().into_owned(), observed.to_string_lossy().into_owned(), system_temp.to_string_lossy().into_owned()]);
+    let before_project = snapshot(&project);
+    let before_system_temp = snapshot(&system_temp);
+    let mut results = Vec::new();
+    for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT+1)] {
+        let reply = council::ask_agy_reading(&command, &prompt, &project, &[], &schema, &schema_path,
+            Duration::from_secs(10), &AtomicBool::new(false));
+        assert!(observed.is_file(), "agy fake must run and snapshot the project during the turn");
+        let during: Value = serde_json::from_slice(&fs::read(&observed).unwrap()).unwrap();
+        results.push((reply, during, snapshot(&system_temp), snapshot(&project)));
+    }
+    for (reply, during, after_temp, after_project) in results {
+        assert_eq!(after_temp, before_system_temp, "agy plan mode must leave system temp unchanged");
+        assert_eq!(after_project, before_project, "agy plan mode must leave the project unchanged");
+        let expected: serde_json::Map<String, Value> = before_project.iter().map(|(path, bytes)| {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            (path.to_string_lossy().into_owned(), Value::String(hex))
+        }).collect();
+        assert_eq!(during["before"], Value::Object(expected.clone()), "agy must create no temporary project files before the turn");
+        assert_eq!(during["after"], Value::Object(expected), "agy must create no temporary project files during the turn");
+        assert_eq!(during["system_temp"], json!({}), "agy must create no system temp files during the turn");
+        let scratch = PathBuf::from(during["temp"].as_str().unwrap());
+        assert!(!scratch.starts_with(&system_temp) && !scratch.starts_with(&project), "agy scratch must be outside system temp and project");
+        assert!(!scratch.exists(), "agy scratch must be removed after the turn");
+        assert_eq!(reply.status, Status::Ok, "agy plan mode must return a successful answer: {:?}", reply.detail);
+        assert_eq!(reply.output.as_ref().map(|v| &v["answer"]), Some(&json!("ok")), "agy plan mode must retain the answer");
+    }
+}
+
+#[test]
+fn agy_evidence_copy_is_removed_after_turn() {
+    if crate::isolated_home(concat!(module_path!(), "::agy_evidence_copy_is_removed_after_turn")) { return; }
+    let Some(fixture) = private_agy_temp("agy_evidence_copy_is_removed_after_turn") else { return; };
+    let project = fixture.join("project");
+    for member in ["astra", "fable", "argon"] { fs::create_dir_all(project.join(member)).unwrap(); }
+    let evidence = project.join("authorised.txt");
+    let marker = format!("evidence-{}", base::unique());
+    fs::write(&evidence, &marker).unwrap();
+    let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    let schema_path = project.join("argon/schema.json");
+    fs::write(&schema_path, schema.to_string()).unwrap();
+    let log = fixture.join("calls.jsonl");
+    let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
+    let anchor = "log = option('log')";
+    assert_eq!(source.matches(anchor).count(), 1, "evidence fixture anchor exists once");
+    let source = source.replacen(anchor, r#"import pathlib, tempfile
+system_temp = pathlib.Path(option('system-temp'))
+owned_during = [str(p) for p in system_temp.rglob('.argon-evidence-*') if p.is_dir()]
+log = option('log')"#, 1).replace("'cwd': os.getcwd()", "'cwd': os.getcwd(), 'system_temp':str(system_temp), 'copies_during':owned_during");
+    let script = fixture.join("agy.py");
+    fs::write(&script, source).unwrap();
+    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(), format!("--fake-log={}", log.display()), format!("--fake-system-temp={}", std::env::temp_dir().display())]);
+    let before = snapshot(&std::env::temp_dir());
+    let reply = council::ask_agy_reading(&command, &format!("READ-EVIDENCE {}\n", evidence.display()),
+        &project, &[], &schema, &schema_path, Duration::from_secs(10), &AtomicBool::new(false));
+    let calls: Vec<Value> = fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(calls.len(), 1, "one successful agy turn runs");
+    assert_eq!(calls[0]["copies_during"], json!([]), "agy evidence copy must never exist under system temp during the turn");
+    let cwd = PathBuf::from(calls[0]["cwd"].as_str().unwrap());
+    let root = cwd.ancestors().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".argon-evidence-")));
+    assert!(root.is_some(), "sibling isolation requires an agy evidence view");
+    let root = root.unwrap();
+    assert!(!root.starts_with(std::env::temp_dir()), "agy evidence view must be outside system temp");
+    assert!(!root.exists(), "agy evidence copy must be removed wherever it was created: {}", root.display());
+    assert_eq!(snapshot(&std::env::temp_dir()), before, "agy evidence turn must leave system temp unchanged");
+    assert_eq!(reply.status, Status::Ok, "agy evidence turn succeeds: {:?}", reply.detail);
+    assert_eq!(reply.output.as_ref().map(|v| &v["answer"]), Some(&json!(marker)), "agy evidence answer is kept");
+}
+
 struct Case {
     temp: tempfile::TempDir,
     plan: PathBuf,
@@ -92,6 +675,7 @@ impl Case {
 
 #[test]
 fn plan_schema_rejects_missing_or_invalid_routing() {
+    if crate::isolated_home(concat!(module_path!(), "::", "plan_schema_rejects_missing_or_invalid_routing")) { return; }
     let case = Case::new();
     let schema: Value = serde_json::from_slice(
         &fs::read(common::repo_root().join("engine/research/audit.schema.json")).unwrap(),
@@ -120,6 +704,7 @@ fn plan_schema_rejects_missing_or_invalid_routing() {
 
 #[test]
 fn argon_repairs_format_once_without_new_turn() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_repairs_format_once_without_new_turn")) { return; }
     for scenario in ["repair-once", "repair-schema", "partial-review"] {
         let c = Case::new();
         let (out, _) = c.run(&c.setup("no-claims", scenario));
@@ -173,6 +758,7 @@ fn argon_repairs_format_once_without_new_turn() {
 
 #[test]
 fn argon_second_malformed_stops() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_second_malformed_stops")) { return; }
     let c = Case::new();
     let (out, events) = c.run(&c.setup("no-claims", "repair-bad"));
     assert_eq!(c.calls().iter().filter(|v| v["role"] == "argon").count(), 2);
@@ -203,6 +789,7 @@ fn newline(s: &str) -> String {
 
 #[test]
 fn council_preserves_raw_valid_invalid_and_repaired() {
+    if crate::isolated_home(concat!(module_path!(), "::", "council_preserves_raw_valid_invalid_and_repaired")) { return; }
     for (scenario, first, repaired) in [
         ("raw-valid", VALID, None),
         ("repair-once", "not JSON: 初回\n", Some(VALID)),
@@ -224,7 +811,6 @@ fn council_preserves_raw_valid_invalid_and_repaired() {
     let c = Case::new();
     c.run(&c.setup("raw-test,no-claims", "raw-valid"));
     let first = "{\"type\":\"assistant\",\"message\":{\"id\":\"fixed\",\"model\":\"claude-fable-5-2\",\"content\":[],\"usage\":{\"input_tokens\":1000,\"output_tokens\":500}}}\n";
-    // Python and serde preserve object order differently; build the exact emitted text explicitly.
     let closing = format!("{{\"type\":\"result\",\"is_error\":false,\"result\":{}}}\n", serde_json::to_string("{\"stances\":[{\"claim\":\"C01\",\"stance\":\"agree\",\"evidence\":\"\"}],\"approved\":true,\"claims\":[]}").unwrap());
     assert_eq!(
         c.raw("A-r1-fable.raw.txt"),
@@ -237,6 +823,7 @@ fn council_preserves_raw_valid_invalid_and_repaired() {
 
 #[test]
 fn anonymisation_preserves_content_identifiers() {
+    if crate::isolated_home(concat!(module_path!(), "::", "anonymisation_preserves_content_identifiers")) { return; }
     let c = Case::new();
     c.run(&c.setup("no-claims", "raw-valid"));
     let calls = c.calls();
@@ -259,11 +846,11 @@ fn anonymisation_preserves_content_identifiers() {
 
 #[test]
 fn degraded_member_has_digest_reason_and_event() {
+    if crate::isolated_home(concat!(module_path!(), "::", "degraded_member_has_digest_reason_and_event")) { return; }
     for (kind, expected) in [
         ("missing", "missing"),
         ("quota", "quota"),
         ("timeout", "timeout"),
-        ("budget", "budget_cut"),
         ("malformed", "malformed"),
     ] {
         let c = Case::new();
@@ -321,4 +908,118 @@ fn degraded_member_has_digest_reason_and_event() {
         vec!["fable", "argon"]
     );
     assert_eq!(out["degraded_members"].as_array().unwrap().len(), 2);
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+#[test]
+fn council_gemini_prices_follow_call_date() {
+    if crate::isolated_home(concat!(module_path!(), "::council_gemini_prices_follow_call_date")) { return; }
+    use axiom::usage::price::{council_usd, council_usd_on};
+    for (model, date, expected) in [
+        ("gemini-4-argon-high", "2026-11-16", 3.24),
+        ("gemini-4-argon-high", "2026-11-30", 3.24),
+        ("gemini-4-argon-xhigh", "2026-11-30", 3.24),
+        ("gemini-4-argon-high", "2026-12-01", 6.48),
+        ("gemini-4-argon-xhigh", "2027-01-01", 6.48),
+        ("gemini-4-hydrogen-xhigh", "2026-11-30", 2.43),
+        ("gemini-4-hydrogen-high", "2026-12-01", 2.43),
+    ] {
+        let actual = council_usd_on(model, date, 1_000_000, 400_000, 200_000);
+        assert!(actual.is_some_and(|usd| (usd-expected).abs()<1e-9),
+            "Gemini standard price must follow call date and ignore effort suffix: {model} {date}: {actual:?}, expected {expected}");
+    }
+    for model in [council::ARGON_MODEL, axiom::usage::pools::HYDROGEN_XHIGH] {
+        assert_eq!(council_usd(model, 1234, 567, 89), council_usd_on(model, &base::today(), 1234, 567, 89),
+            "council_usd must use today's date");
+    }
+}
+
+#[test]
+fn council_unknown_price_preserves_tokens() {
+    if crate::isolated_home(concat!(module_path!(), "::council_unknown_price_preserves_tokens")) { return; }
+    use axiom::usage::price::*;
+    assert_eq!(council_usd_on("unlisted-model", "2026-11-16", 1000, 200, 500), None, "unlisted price is absent");
+    assert_eq!(price_or_unknown("unlisted-model", 1000, 200, 500), PriceOutcome::Unknown { unpriced_tokens:1500 },
+        "unlisted price must preserve input plus output as unknown tokens");
+}
+
+#[test]
+fn claude_full_usage_prices_one_hour_cache_writes() {
+    if crate::isolated_home(concat!(module_path!(), "::claude_full_usage_prices_one_hour_cache_writes")) { return; }
+    use axiom::{council::paper_member::PaperFable, research_program::investigation::{MemberCall, ResearchMember}};
+    let temp = common::temp();
+    let script = temp.path().join("claude.py");
+    fs::write(&script, r#"import json, sys
+sys.stdin.read()
+model = sys.argv[sys.argv.index('--model')+1]
+usage = {'input_tokens':34,'cache_creation_input_tokens':156949,'cache_read_input_tokens':1485678,'output_tokens':24083,
+    'cache_creation':{'ephemeral_5m_input_tokens':0,'ephemeral_1h_input_tokens':156949}}
+print(json.dumps({'type':'assistant','message':{'id':'reference','model':model,'content':[],'usage':usage}}), flush=True)
+print(json.dumps({'type':'result','is_error':False,'result':'{"answer":"ok"}','usage':usage}), flush=True)
+"#).unwrap();
+    let ledger = temp.path().join("meter.json");
+    let member = PaperFable::new(Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned()]), ledger.clone(), 100.0);
+    let reply = member.call(&MemberCall { member:"fable".into(), stage:"investigate".into(), prompt:"Reference cache usage".into(),
+        readable:vec![], out_dir:temp.path().join("turn"), schema:json!({"type":"object"}), timeout_s:10 }, &AtomicBool::new(false));
+    assert_eq!(reply.status, Status::Ok, "reference Claude turn succeeds: {:?}", reply.detail);
+    assert_eq!(reply.tokens, 1_666_744, "full Claude usage includes cache writes and reads exactly once");
+    assert!(reply.usd.is_some_and(|usd| (usd-3.771912).abs()<1e-6), "full Claude usage costs $3.771912: {:?}", reply.usd);
+    let saved: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    assert_eq!(saved["tokens"], 1_666_744, "council meter must persist all 1,666,744 reference tokens");
+    assert!(saved["usd"].as_f64().is_some_and(|usd| (usd-3.771912).abs()<1e-6), "council meter must persist $3.771912 including one-hour cache writes: {saved}");
+}
+
+#[test]
+fn argon_usage_maps_cached_input_without_double_counting_thinking() {
+    if crate::isolated_home(concat!(module_path!(), "::argon_usage_maps_cached_input_without_double_counting_thinking")) { return; }
+    let case = Case::new();
+    let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
+    let source = source.replace("'usage': {'total_tokens': tokens}",
+        "'usage': {'input_tokens':17414,'output_tokens':169,'thinking_tokens':136,'cache_read_tokens':13108,'total_tokens':17583}");
+    let script = case.temp.path().join("real-agy-usage.py");
+    fs::write(&script, source).unwrap();
+    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned()]);
+    let schema = json!({"type":"object"});
+    let schema_path = case.temp.path().join("usage-schema.json");
+    fs::write(&schema_path, schema.to_string()).unwrap();
+    for readable in [vec![], vec![case.temp.path().to_path_buf()]] {
+        let reply = council::ask_agy_reading(&command, "Usage mapping", case.temp.path(), &readable, &schema, &schema_path,
+            Duration::from_secs(10), &AtomicBool::new(false));
+        assert_eq!(reply.status, Status::Ok, "real agy envelope is accepted: {:?}", reply.detail);
+        assert_eq!(reply.tokens, 17583, "agy total includes cached input and thinking exactly once");
+    }
+    let mut setup = case.setup("ok", "ok");
+    setup.argon = command;
+    case.run(&setup);
+    let saved = case.stored();
+    let turn = saved["rounds"].as_array().unwrap().iter().flat_map(|r| r["turns"].as_array().unwrap())
+        .find(|t| t["member"] == "argon").unwrap();
+    assert_eq!(turn["input_tokens"], 17414, "Argon records total input including cache reads");
+    assert_eq!(turn["cached_input_tokens"], 13108, "Argon cache_read_tokens maps to cached input");
+    assert_eq!(turn["uncached_input_tokens"], 4306, "Argon uncached input subtracts cache reads once");
+    assert_eq!(turn["output_tokens"], 169, "Argon output includes thinking without adding it again");
+    let expected = axiom::usage::price::council_usd_on(council::ARGON_MODEL, &base::today(), 17414, 13108, 169);
+    assert!(expected.is_some(), "Argon usage must have a price at the call date");
+    assert!(turn["usd"].as_f64().is_some_and(|usd| (usd-expected.unwrap()).abs()<1e-9), "Argon receipt uses the price at the call date: {turn}");
 }

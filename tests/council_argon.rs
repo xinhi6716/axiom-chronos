@@ -1,4 +1,103 @@
 mod common;
+
+#[test]
+fn no_cap_variables_change_nothing() {
+    if crate::isolated_home(concat!(module_path!(), "::", "no_cap_variables_change_nothing")) { return; }
+    use axiom::council::budgets::Budgets;
+    const OLD: [&str; 3] = [
+        "AXIOM_FABLE_CAP_USD",
+        "AXIOM_ASTRA_TOKEN_CAP",
+        "AXIOM_ARGON_TOKEN_CAP",
+    ];
+    if std::env::var_os("AXIOM_TEST_NO_CAP_CHILD").is_none() {
+        let home = common::temp();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no_cap_variables_change_nothing", "--nocapture"])
+            .env("AXIOM_TEST_NO_CAP_CHILD", "1")
+            .env("AXIOM_HOME", home.path())
+            .env("AXIOM_DATA_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for key in OLD {
+        std::env::remove_var(key);
+    }
+    for rounds in [None, Some("2")] {
+        for key in OLD {
+            std::env::remove_var(key);
+        }
+        match rounds {
+            Some(value) => std::env::set_var("AXIOM_COUNCIL_ROUNDS", value),
+            None => std::env::remove_var("AXIOM_COUNCIL_ROUNDS"),
+        }
+        let baseline = Budgets::parse(|key| {
+            (key == "AXIOM_COUNCIL_ROUNDS")
+                .then(|| rounds.map(String::from))
+                .flatten()
+        })
+        .unwrap();
+        assert_eq!(Budgets::from_env().unwrap(), baseline);
+        for mask in 0..8 {
+            for (i, key) in OLD.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    std::env::set_var(key, "NaN");
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+            let parsed = Budgets::parse(|key| {
+                if key == "AXIOM_COUNCIL_ROUNDS" {
+                    rounds.map(String::from)
+                } else {
+                    OLD.iter()
+                        .position(|old| *old == key)
+                        .filter(|i| mask & (1 << i) != 0)
+                        .map(|_| "NaN".into())
+                }
+            });
+            for (context, result) in [
+                ("parse", parsed.map_err(|e| e.to_string())),
+                ("from_env", Budgets::from_env().map_err(|e| e.to_string())),
+            ] {
+                assert!(
+                    result.is_ok(),
+                    "{context}, ROUNDS={rounds:?}, mask={mask}: {result:?}"
+                );
+                assert_eq!(
+                    result.unwrap(),
+                    baseline,
+                    "{context}, ROUNDS={rounds:?}, mask={mask}"
+                );
+            }
+            for notice in [baseline.notice(), baseline.notice_for(true)] {
+                assert!(!notice.to_lowercase().contains("capped"), "{notice}");
+            }
+        }
+    }
+    assert!(Budgets::parse(|key| {
+        assert_eq!(key, "AXIOM_COUNCIL_ROUNDS", "legacy variable was read");
+        Some("2".into())
+    })
+    .is_ok());
+    for key in OLD {
+        std::env::set_var(key, "NaN");
+    }
+    for invalid in ["NaN", "0", "-1", "", "18446744073709551616"] {
+        std::env::set_var("AXIOM_COUNCIL_ROUNDS", invalid);
+        assert!(Budgets::from_env().is_err(), "ROUNDS={invalid:?}");
+        assert!(
+            Budgets::parse(|key| (key == "AXIOM_COUNCIL_ROUNDS").then(|| invalid.into())).is_err()
+        );
+    }
+}
+
 mod council {
     use super::common;
     use axiom::council::{self, CrossReply, CrossRequest, Setup, Status};
@@ -20,6 +119,7 @@ mod council {
 
     #[test]
     fn settings_round_trip_and_override_parsing() {
+    if crate::isolated_home(concat!(module_path!(), "::", "settings_round_trip_and_override_parsing")) { return; }
         let dir = tempfile::tempdir().unwrap();
         assert!(settings::load(dir.path()).unwrap().argon_every_round);
         settings::save(
@@ -41,7 +141,7 @@ mod council {
         assert!(settings::parse_argon_every_round(Some("yes".into())).is_err());
         assert!(Budgets::default()
             .notice_for(true)
-            .contains("per call across rounds"));
+            .contains("reviews every round"), "every-round notice must describe Argon reviewing every round");
     }
 
     struct Case {
@@ -52,6 +152,13 @@ mod council {
     }
     impl Case {
         fn new() -> Self {
+            static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+            HOME.get_or_init(|| {
+                let home = common::temp();
+                std::env::set_var("AXIOM_HOME", home.path());
+                std::env::set_var("AXIOM_DATA_HOME", home.path());
+                home
+            });
             let temp = common::temp();
             let dir = temp.path().join("orchestrate/project/astra");
             fs::create_dir_all(&dir).unwrap();
@@ -203,6 +310,7 @@ mod council {
     }
     #[test]
     fn argon_speaks_in_every_a_b_c_round() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_speaks_in_every_a_b_c_round")) { return; }
         every_round(true);
     }
     #[test]
@@ -227,7 +335,6 @@ mod council {
                 .unwrap()
         };
         assert_eq!(used(Pool::HydrogenFlash), 0);
-        // Off still charges its single B review; distinguish the additional A calls.
         assert!(
             used(Pool::Argon) > 1234,
             "argon usage includes every-round calls"
@@ -235,6 +342,7 @@ mod council {
     }
     #[test]
     fn argon_usage_is_charged_to_the_argon_pool_only() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_usage_is_charged_to_the_argon_pool_only")) { return; }
         usage(true);
     }
     #[test]
@@ -245,6 +353,7 @@ mod council {
 
     #[test]
     fn off_keeps_old_protocol() {
+    if crate::isolated_home(concat!(module_path!(), "::", "off_keeps_old_protocol")) { return; }
         let case = Case::new();
         let result = case
             .run(&case.setup("disagree,resolve-a", "disagree"), &Astra::ok())
@@ -266,6 +375,7 @@ mod council {
     }
     #[test]
     fn setting_changes_cache_key() {
+    if crate::isolated_home(concat!(module_path!(), "::", "setting_changes_cache_key")) { return; }
         let case = Case::new();
         let mut setup = case.setup("ok", "ok");
         case.run(&setup, &Astra::ok()).unwrap();
@@ -352,6 +462,7 @@ mod council {
     }
     #[test]
     fn malformed_a() {
+    if crate::isolated_home(concat!(module_path!(), "::", "malformed_a")) { return; }
         malformed(true, "A");
     }
     #[test]
@@ -361,6 +472,7 @@ mod council {
     }
     #[test]
     fn malformed_b() {
+    if crate::isolated_home(concat!(module_path!(), "::", "malformed_b")) { return; }
         malformed(true, "B");
     }
     #[test]
@@ -370,6 +482,7 @@ mod council {
     }
     #[test]
     fn malformed_c() {
+    if crate::isolated_home(concat!(module_path!(), "::", "malformed_c")) { return; }
         malformed(true, "C");
     }
     #[test]
@@ -377,4 +490,26 @@ mod council {
     fn malformed_c_negative() {
         malformed(false, "C");
     }
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }

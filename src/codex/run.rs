@@ -25,6 +25,16 @@ pub struct RunRequest {
 }
 
 impl AppServer {
+    pub fn run_reading(
+        &self,
+        _req: &RunRequest,
+        _stop: Option<&AtomicBool>,
+        _readable: &[PathBuf],
+        _denied: &[PathBuf],
+    ) -> Res<Value> {
+        Err(Failure::new("not_implemented", "run_reading"))
+    }
+
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
         self.run_capped(req, None)
     }

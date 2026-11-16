@@ -13,6 +13,24 @@ pub const PRICES_SOURCE: &str = "https://platform.claude.com/docs/en/about-claud
 pub const CODEX_PRICES_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
 pub const CODEX_PRICES_AS_OF: &str = "2026-11-10";
 
+pub fn council_usd(_model: &str, _input: u64, _cached_input: u64, _output: u64) -> Option<f64> {
+    None
+}
+
+pub fn council_usd_on(_model: &str, _date: &str, _input: u64, _cached_input: u64, _output: u64) -> Option<f64> {
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PriceOutcome {
+    Usd(f64),
+    Unknown { unpriced_tokens: u64 },
+}
+
+pub fn price_or_unknown(_model: &str, _input: u64, _cached_input: u64, _output: u64) -> PriceOutcome {
+    PriceOutcome::Unknown { unpriced_tokens: 0 }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CodexUsage {
     /// Total input tokens, including cached input.
