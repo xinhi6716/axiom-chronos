@@ -25,6 +25,7 @@ fn mode_pages_use_the_background_adapter_and_feed() {
         ("quick", include_str!("../quick.rs")),
         ("plaza", include_str!("../plaza.rs")),
     ] {
+        let source = source.split("#[cfg(test)]").next().unwrap();
         assert!(
             source.contains("self.adapter.submit(command)"),
             "{name} page must submit actions through the background adapter"
