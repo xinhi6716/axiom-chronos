@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "top_modules": [
+    "a",
+    "b"
+  ],
+  "edges": [
+    {
+      "from": "a",
+      "to": "b",
+      "files": [
+        "src/a.rs"
+      ]
+    },
+    {
+      "from": "b",
+      "to": "a",
+      "files": [
+        "src/b.rs"
+      ]
+    }
+  ],
+  "cycles": [
+    [
+      "a",
+      "b"
+    ]
+  ],
+  "fan_out": {
+    "a": [
+      "b"
+    ],
+    "b": [
+      "a"
+    ]
+  },
+  "domain_edges": [],
+  "big_files": [],
+  "pub_mods": [
+    "a",
+    "b"
+  ],
+  "ignored": [],
+  "group_skips": [],
+  "private_service_background": [],
+  "line_comments": 0
+}

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "top_modules": [
+    "a",
+    "b"
+  ],
+  "edges": [
+    {
+      "from": "a",
+      "to": "b",
+      "files": [
+        "src/a.rs"
+      ]
+    }
+  ],
+  "cycles": [],
+  "fan_out": {
+    "a": [
+      "b"
+    ]
+  },
+  "domain_edges": [],
+  "big_files": [],
+  "pub_mods": [
+    "a",
+    "b"
+  ],
+  "ignored": [],
+  "group_skips": [],
+  "private_service_background": [],
+  "line_comments": 0
+}

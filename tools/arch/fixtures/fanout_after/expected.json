@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "top_modules": [
+    "a",
+    "b",
+    "c",
+    "desktop"
+  ],
+  "edges": [
+    {
+      "from": "desktop",
+      "to": "a",
+      "files": [
+        "src/desktop/mod.rs"
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "b",
+      "files": [
+        "src/desktop/mod.rs"
+      ]
+    }
+  ],
+  "cycles": [],
+  "fan_out": {
+    "desktop": [
+      "a",
+      "b"
+    ]
+  },
+  "domain_edges": [],
+  "big_files": [],
+  "pub_mods": [
+    "a",
+    "b",
+    "c",
+    "desktop"
+  ],
+  "ignored": [],
+  "group_skips": [],
+  "private_service_background": [],
+  "line_comments": 0
+}

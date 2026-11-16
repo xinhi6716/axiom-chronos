@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "top_modules": [
+    "orch",
+    "research_program"
+  ],
+  "edges": [
+    {
+      "from": "orch",
+      "to": "research_program",
+      "files": [
+        "src/orch.rs"
+      ]
+    }
+  ],
+  "cycles": [],
+  "fan_out": {
+    "orch": [
+      "research_program"
+    ]
+  },
+  "domain_edges": [
+    {
+      "from": "orch",
+      "to": "research_program",
+      "files": [
+        "src/orch.rs"
+      ]
+    }
+  ],
+  "big_files": [],
+  "pub_mods": [
+    "orch",
+    "research_program"
+  ],
+  "ignored": [],
+  "group_skips": [],
+  "private_service_background": [],
+  "line_comments": 0
+}
