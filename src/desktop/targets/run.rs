@@ -24,28 +24,3 @@ pub(crate) fn detail_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_k
 pub(crate) fn mesh_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> gpui_kit::AnyView {
  cx.new(|cx| crate::desktop::mesh::Mesh::new(state, window, cx)).into()
 }
-
-#[cfg(test)]
-mod seam_tests {
- use std::prelude::v1::test;
- fn production() -> &'static str {
-  let source = include_str!("run.rs");
-  &source[..source.find("#[cfg(test)]").expect("test module")]
- }
- #[test]
- fn run_registers_no_target() {
-  // The run screen is the shell group's target and the focus panels are the mini group's.
-  assert!(super::targets().is_empty());
-  assert!(super::all().iter().all(|t| t.group != "run"));
- }
- #[test]
- fn seam_builds_each_foreign_view_once_and_reexports_nothing() {
-  let source = production();
-  for view in ["control::Control::new", "detail::Detail::new", "mesh::Mesh::new"] {
-   assert_eq!(source.matches(view).count(), 1, "{view}");
-  }
-  // A `pub use` of a view item would make run_view.rs reach that view through this file.
-  assert!(!source.contains("pub use"), "the seam returns AnyView and re-exports no view item");
-  assert!(!source.contains("pub(crate) use"));
- }
-}

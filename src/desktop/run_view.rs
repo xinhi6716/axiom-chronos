@@ -26,7 +26,6 @@ use gpui_kit::*;
 use gpui_kit::component::ElementExt as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
-
 const BOARD_CARD_SHARE: f32 = 0.30;
 const LINE_HEIGHT_RATIO: f32 = 1.6;
 const AUXILIARY_MAX_SHARE: f32 = 0.5;
@@ -37,17 +36,14 @@ const BRIEF_WASH_OPACITY: f32 = 0.08;
 const STAGE_MAX_WIDTH: f32 = 128.0;
 const STAGE_CONNECTOR_MIN_WIDTH: f32 = 10.0;
 const DETAIL_OVERVIEW_MIN: f32 = 315.0;
-
 fn board_card_max_height(details_height: f32) -> f32 {
     if details_height.is_finite() && details_height >= 0.0 { details_height * BOARD_CARD_SHARE } else { 0.0 }
 }
-
 fn board_card_budget(details_height: f32) -> f32 {
     if details_height.is_finite() && details_height >= 0.0 {
         (details_height - DETAIL_OVERVIEW_MIN).max(0.0).min(board_card_max_height(details_height))
     } else { 0.0 }
 }
-
 /// Subtract the control bar's real height so layout does not depend on a fake height.
 fn layout_height(details_height: f32, seam_installed: bool, padding: f32) -> f32 {
     let threshold = DETAIL_OVERVIEW_MIN + board::STRIP_ROW_HEIGHT;
@@ -674,11 +670,8 @@ impl FirstDay {
     fn of(checks: &[Check], runs: &[Run], has_project: bool) -> Self {
         let tool = |name: &str| checks.iter().find(|c| c.name.eq_ignore_ascii_case(name));
         let pair = [tool("claude"), tool("codex")];
-        // A tool the doctor could not find says so with "not on PATH".
         let found = |c: Option<&Check>| c.is_some_and(|c| !c.detail.contains("not on PATH"));
         let tools = pair.iter().all(|c| found(*c));
-        // The doctor has no sign-in probe of its own: a tool that is found and not failing is
-        // taken as signed in, and a failure such as "not logged in" is what unticks it.
         let signed_in = tools && pair.iter().all(|c| c.is_some_and(|c| c.status != CheckStatus::Fail));
         Self {
             tools,
@@ -751,7 +744,6 @@ fn apply_scene(state: &mut AppState, scene: &str) {
         }
         "run-none" => state.current = None,
         "run-select-unit" => state.selection = Selection::Unit(1),
-        // A first day: no wish has ended yet.
         "run-first-day" => {
             state.runs.retain(|r| r.status != RunStatus::Done);
             state.current = state.runs.iter().position(|r| r.status == RunStatus::Active).or(Some(0));
