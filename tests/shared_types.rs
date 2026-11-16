@@ -210,3 +210,146 @@ fn keeps_base_free_of_other_modules() {
         hits.join("\n")
     );
 }
+
+#[test]
+fn event_is_one_type() {
+    fn same(e: axiom::base::events::Event) -> axiom::orch::events::Event {
+        e
+    }
+
+    assert_eq!(
+        std::any::TypeId::of::<axiom::base::events::Event>(),
+        std::any::TypeId::of::<axiom::orch::events::Event>()
+    );
+    let store = tempfile::tempdir().unwrap();
+    let event = axiom::base::events::append_event(
+        store.path(),
+        "same_type",
+        None,
+        None,
+        serde_json::json!({}),
+    )
+    .unwrap();
+    assert_eq!(same(event.clone()), event);
+}
+
+#[test]
+fn append_round_trip_through_old_and_new_paths() {
+    use axiom::{base::events as new, orch::events as old};
+
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path();
+    let file = path.join("events.jsonl");
+    let first = old::append_event(
+        path,
+        "old_path",
+        Some("module"),
+        Some("unit"),
+        serde_json::json!({"source": "orch"}),
+    )
+    .unwrap();
+    assert_eq!(new::read_events(path, 0).unwrap(), vec![first.clone()]);
+    let first_bytes = std::fs::read(&file).unwrap();
+    let second = new::append_event(
+        path,
+        "new_path",
+        None,
+        None,
+        serde_json::json!({"source": "base"}),
+    )
+    .unwrap();
+    let expected = vec![first, second];
+    assert_eq!(old::read_events(path, 0).unwrap(), expected);
+    assert_eq!(new::read_events(path, 0).unwrap(), expected);
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.starts_with(&first_bytes));
+    let on_disk: Vec<new::Event> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(on_disk, expected);
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec![
+            std::ffi::OsString::from("events.jsonl"),
+            std::ffi::OsString::from("events.lock"),
+        ]
+    );
+}
+
+#[test]
+fn wish_of_store_old_and_new_paths_agree() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("example-wish");
+    assert_eq!(axiom::base::wish_of_store(&store), "example-wish");
+    assert_eq!(
+        axiom::base::wish_of_store(&store),
+        axiom::orch::store::wish_of_store(&store)
+    );
+    assert_eq!(
+        axiom::base::wish_of_store(&store),
+        axiom::orch::wish_of_store(&store)
+    );
+}
+
+#[test]
+fn progress_kinds_round_trip() {
+    use axiom::base::events::*;
+
+    let kinds: std::collections::HashSet<_> = ProgressKind::ALL.into_iter().collect();
+    assert_eq!(ProgressKind::ALL.len(), 6);
+    assert_eq!(kinds.len(), 6);
+    for kind in ProgressKind::ALL {
+        assert_eq!(ProgressKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(ProgressKind::parse("unknown"), None);
+    for (constant, kind) in [
+        (WORKER_STARTED, ProgressKind::WorkerStarted),
+        (CODEX_TURN, ProgressKind::CodexTurn),
+        (VERIFY_START, ProgressKind::VerifyStart),
+        (VERIFY_END, ProgressKind::VerifyEnd),
+        (MATRIX_START, ProgressKind::MatrixStart),
+        (MATRIX_END, ProgressKind::MatrixEnd),
+    ] {
+        assert_eq!(constant, kind.as_str());
+    }
+    assert_eq!(
+        serde_json::to_string(&ProgressKind::CodexTurn).unwrap(),
+        "\"codex_turn\""
+    );
+    assert_eq!(
+        serde_json::from_str::<ProgressKind>("\"codex_turn\"").unwrap(),
+        ProgressKind::CodexTurn
+    );
+}
+
+#[test]
+fn append_progress_is_a_no_op() {
+    use axiom::base::events::{append_progress, Progress, ProgressKind};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let file = store.join("events.jsonl");
+    let progress = Progress {
+        kind: ProgressKind::CodexTurn,
+        unit: "unit".into(),
+        attempt: Some("attempt".into()),
+        detail: serde_json::json!({"turn": 1}),
+    };
+    assert_eq!(append_progress(&store, &progress), Ok(None));
+    assert!(!file.exists());
+    assert!(!store.exists());
+    std::fs::create_dir(&store).unwrap();
+    assert_eq!(append_progress(&store, &progress), Ok(None));
+    assert!(!file.exists());
+    let bytes = b"existing event bytes\n";
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(append_progress(&store, &progress), Ok(None));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}

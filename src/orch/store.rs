@@ -167,13 +167,7 @@ pub(crate) fn storage_context(store: &Path) -> (std::path::PathBuf, crate::stora
     (home, crate::storage::Owner { project, wish })
 }
 
-pub fn wish_of_store(store: &Path) -> String {
-    store
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
+pub use crate::base::wish_of_store;
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
