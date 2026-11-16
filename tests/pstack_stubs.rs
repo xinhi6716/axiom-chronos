@@ -414,3 +414,213 @@ fn keeps_lint_project_behaviour() {
         "lint --project: {stdout}"
     );
 }
+
+#[test]
+fn compile_time_table() {
+    use axiom::{
+        base::Res,
+        engine::{arena, lanes, pstack, pstack_files},
+        playbook, prose, sandbox,
+        seams::{contracts::*, domain},
+        service::steer,
+        slop, verify_harness::{self, feature_map},
+    };
+    use serde_json::Value;
+    use std::{path::PathBuf, sync::Arc};
+
+    let _: fn(&str) -> Res<String> = pstack::skill;
+    let _: fn(&str) -> Res<String> = pstack::role;
+    let _: fn(&pstack::UnitAttrs) -> Vec<pstack::Selected> = pstack::select;
+    let _: fn() -> Vec<String> = pstack::principle_ids;
+    let _: fn(&str) -> Vec<String> = pstack::resolve_principles;
+    let _: fn(&[String]) -> i32 = pstack::help_command;
+    let _: fn(&[String]) -> i32 = pstack::sharpen_command;
+    let pstack::UnitAttrs { risk, area, scope, mode, role, unattended } = pstack::UnitAttrs {
+        risk: vec![], area: None, scope: vec![], mode: String::new(), role: String::new(), unattended: false,
+    };
+    let _: (Vec<String>, Option<String>, Vec<String>, String, String, bool) = (risk, area, scope, mode, role, unattended);
+    let pstack::Selected { skill, lanes, text } = pstack::Selected { skill: String::new(), lanes: vec![], text: String::new() };
+    let _: (String, Vec<String>, String) = (skill, lanes, text);
+    let _: &[(&str, &str)] = pstack_files::FILES;
+    let _: &[(&str, &str)] = axiom::engine::FILES;
+    let _: fn(&Path, &Path, &str, &[lanes::Lane]) -> Res<Vec<lanes::LaneFinding>> = lanes::run;
+    let _: fn(&Path, &Path, &lanes::LaneFinding) -> Res<bool> = lanes::rerun_proof;
+    let _: fn(&Path) -> Res<Value> = lanes::close_audit;
+    let _ = [lanes::Lane::Adversary, lanes::Lane::CommentSicko, lanes::Lane::Why, lanes::Lane::Judge, lanes::Lane::TrailAudit, lanes::Lane::BlastRadius];
+    let lanes::LaneFinding { lane, severity, location, command, output, expected, confidence, text } = lanes::LaneFinding {
+        lane: lanes::Lane::Why, severity: String::new(), location: None, command: None, output: None, expected: None, confidence: lanes::Confidence::Unknown, text: String::new(),
+    };
+    let _: (lanes::Lane, String, Option<String>, Option<String>, Option<String>, Option<String>, lanes::Confidence, String) = (lane, severity, location, command, output, expected, confidence, text);
+    let _: fn(&Path, &arena::ArenaSpec) -> Res<String> = arena::start;
+    let _: fn(&Path, &str, &Path) -> Res<()> = arena::close;
+    let _: fn(&Path, &str) -> Res<Option<Value>> = arena::record;
+    let _: fn(&[String]) -> i32 = arena::command;
+    let arena::ArenaSpec { id, kind, task, rubric, runners, incumbent, references } = arena::ArenaSpec {
+        id: String::new(), kind: String::new(), task: PathBuf::new(), rubric: PathBuf::new(), runners: vec![], incumbent: None, references: None,
+    };
+    let _: (String, String, PathBuf, PathBuf, Vec<String>, Option<PathBuf>, Option<PathBuf>) = (id, kind, task, rubric, runners, incumbent, references);
+    let _: fn(playbook::Playbook) -> &'static str = playbook::id;
+    let _: fn(&str) -> Option<playbook::Playbook> = playbook::parse;
+    let _: fn(&str) -> playbook::Intake = playbook::intake;
+    let _: fn(&str, &str) -> Option<playbook::Playbook> = playbook::classify;
+    let _: fn(playbook::Playbook) -> Vec<&'static str> = playbook::reply_fields;
+    let _: fn(&Path, &str) -> Res<()> = playbook::check_step;
+    let _: fn(&Path) -> Res<()> = playbook::check_reply;
+    let _: fn(&Path) -> Res<()> = playbook::done_gate;
+    let playbook::Intake { done, proof, known, constraints, unattended } = playbook::intake("");
+    let _: (Option<String>, Option<String>, Vec<String>, Vec<String>, bool) = (done, proof, known, constraints, unattended);
+    let _ = [prose::Profile::En, prose::Profile::ZhTw, prose::Profile::Owner, prose::Profile::Docs, prose::Profile::PrBody, prose::Profile::Epistemics];
+    let prose::Hit { rule, line, excerpt } = prose::Hit { rule: String::new(), line: 0, excerpt: String::new() };
+    let _: (String, usize, String) = (rule, line, excerpt);
+    let _: fn(&str, prose::Profile) -> Vec<prose::Hit> = prose::lint;
+    let _: fn(&str, &str) -> Vec<prose::Hit> = prose::against_digest;
+    let _: fn(&[String]) -> i32 = prose::command;
+    let _: fn(&Path) -> Option<verify_harness::Harness> = verify_harness::detect;
+    let _: fn(&Path) -> Res<Option<Value>> = verify_harness::proof;
+    let _: fn(&Path, &str) -> Res<()> = verify_harness::smoke_ok;
+    let verify_harness::Harness { dir, features } = verify_harness::Harness { dir: PathBuf::new(), features: vec![] };
+    let _: (PathBuf, Vec<String>) = (dir, features);
+    let _ = [feature_map::MapProfile::Verify, feature_map::MapProfile::Repro];
+    let feature_map::MapIssue { file, rule } = feature_map::MapIssue { file: String::new(), rule: String::new() };
+    let _: (String, String) = (file, rule);
+    let _: fn(&Path, feature_map::MapProfile) -> Vec<feature_map::MapIssue> = feature_map::lint;
+    struct Local;
+    impl domain::DomainProgram for Local {
+        fn id(&self) -> &'static str { "local" }
+        fn gate(&self, store: &Path) -> Res<()> { let _ = store; Ok(()) }
+        fn tools(&self) -> Vec<String> { vec![] }
+        fn call(&self, tool: &str, args: &Value, store: &Path) -> Res<Value> {
+            let _ = (tool, args, store);
+            Ok(Value::Null)
+        }
+    }
+    let _: Arc<dyn domain::DomainProgram> = Arc::new(Local);
+    let _: fn(Arc<dyn domain::DomainProgram>) = domain::install;
+    let _: fn() -> Vec<Arc<dyn domain::DomainProgram>> = domain::installed;
+    let slop::Violation { file, line, rule_id, why, how } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new() };
+    let _: (String, usize, String, String, String) = (file, line, rule_id, why, how);
+    let _: fn(&slop::Violation) -> String = slop::Violation::for_worker;
+    let _: fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<slop::Violation>> = slop::lint_diff;
+    let _: fn(&[String]) -> i32 = slop::command;
+    let sandbox::Policy { read, write, network } = sandbox::Policy { read: vec![], write: vec![], network: false };
+    let _: (Vec<PathBuf>, Vec<PathBuf>, bool) = (read, write, network);
+    let _: fn(&mut Command, &sandbox::Policy) -> Res<sandbox::Guard> = sandbox::readonly;
+    let _: fn() -> Result<String, String> = sandbox::available;
+    let _: fn(&str, &[String]) -> i32 = steer::command;
+    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
+    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::axiom;
+    let _: fn(String) -> UnitId = UnitId::new;
+    let _: fn(String) -> ModuleId = ModuleId::new;
+    let _: fn(String) -> TreeSha = TreeSha::new;
+    let _: fn(&UnitId) -> &str = UnitId::as_str;
+    let _: fn(&ModuleId) -> &str = ModuleId::as_str;
+    let _: fn(&TreeSha) -> &str = TreeSha::as_str;
+    fn id_traits<T: std::fmt::Debug + Clone + Eq + std::hash::Hash + Ord + serde::Serialize + serde::de::DeserializeOwned + std::fmt::Display>() {}
+    id_traits::<UnitId>(); id_traits::<ModuleId>(); id_traits::<TreeSha>();
+    let _: [RowKind; 6] = RowKind::ALL;
+    let _: fn(RowKind) -> &'static str = RowKind::as_str;
+    let _: fn(&str) -> Option<RowKind> = RowKind::parse;
+    let _: fn(RowKind) -> bool = RowKind::needs_red;
+    let TestRow { id, kind, class, file, case, assertion, command } = TestRow { id: String::new(), kind: RowKind::New, class: String::new(), file: String::new(), case: String::new(), assertion: String::new(), command: String::new() };
+    let _: (String, RowKind, String, String, String, String, String) = (id, kind, class, file, case, assertion, command);
+    let _: usize = CODEX_INPUT_LIMIT;
+    let _: &str = INPUT_TOO_LARGE;
+    let InputTooLarge { section, chars, limit } = InputTooLarge { section: String::new(), chars: 0, limit: 1 };
+    let _: (String, usize, usize) = (section, chars, limit);
+    fn error_trait<T: std::error::Error>() {}
+    error_trait::<InputTooLarge>();
+    let BridgeCall { tool, args } = BridgeCall { tool: String::new(), args: vec![] };
+    let _: (String, Vec<String>) = (tool, args);
+    let Requirement { unit, id, text, call } = Requirement { unit: UnitId::new("u"), id: String::new(), text: String::new(), call: BridgeCall { tool: String::new(), args: vec![] } };
+    let _: (UnitId, String, String, BridgeCall) = (unit, id, text, call);
+    fn wire_traits<T: std::fmt::Debug + Clone + Eq + serde::Serialize + serde::de::DeserializeOwned>() {}
+    wire_traits::<BridgeCall>(); wire_traits::<Requirement>();
+}
+
+#[test]
+fn domain_installed_is_empty() {
+    assert!(axiom::seams::domain::installed().is_empty());
+}
+
+#[test]
+fn sandbox_readonly_runs_child_unchanged() {
+    use axiom::sandbox::{readonly, Policy};
+    #[cfg(windows)]
+    let mut cmd = { let mut cmd = Command::new("cmd"); cmd.args(["/C", "echo hi"]); cmd };
+    #[cfg(not(windows))]
+    let mut cmd = { let mut cmd = Command::new("sh"); cmd.args(["-c", "echo hi"]); cmd };
+    let _guard = readonly(&mut cmd, &Policy { read: vec![], write: vec![], network: false }).unwrap();
+    let output = cmd.output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("hi"));
+    assert_eq!(axiom::sandbox::available(), Err("not_implemented".to_string()));
+}
+
+#[test]
+fn engine_files_still_install() {
+    use axiom::engine::{self, pstack_files};
+    let files: &[(&str, &str)] = engine::FILES;
+    assert!(!files.is_empty());
+    assert!(files.ends_with(pstack_files::FILES));
+    assert_eq!(files[0].0, "agents/pm-qa.md");
+    assert_eq!(engine::content_id(files), engine::build_id());
+    let home = tempfile::tempdir().unwrap();
+    let dir = engine::install(home.path(), "test", files).unwrap();
+    assert!(dir.starts_with(home.path()));
+    for (path, text) in engine::FILES {
+        assert_eq!(std::fs::read_to_string(dir.join(path)).unwrap(), *text);
+    }
+}
+
+#[test]
+fn for_worker_text_is_exact() {
+    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into() };
+    assert_eq!(violation.for_worker(), "[AST GATE VIOLATION: R1] at src/main.rs:42\n[WHY]: reason\n[HOW TO FIX]: repair\n");
+}
+
+#[test]
+fn playbook_ids_round_trip() {
+    use axiom::playbook::{id, parse, Playbook::*};
+    let cases = [
+        (AuthoringASkill, "authoring-a-skill"), (AutonomousRun, "autonomous-run"),
+        (AutopilotFull, "autopilot-full"), (AutopilotStack, "autopilot-stack"),
+        (Babysit, "babysit"), (BugFix, "bug-fix"), (Eval, "eval"), (Feature, "feature"),
+        (Hillclimb, "hillclimb"), (Investigation, "investigation"),
+        (MultiPhasePlan, "multi-phase-plan"), (OpeningAPr, "opening-a-pr"),
+        (Orchestrate, "orchestrate"), (PauseSafely, "pause-safely"),
+        (PerfIssue, "perf-issue"), (Prototype, "prototype"), (Refactoring, "refactoring"),
+        (RuntimeForensics, "runtime-forensics"), (SessionPickup, "session-pickup"),
+        (Shipping, "shipping"), (TraceForensics, "trace-forensics"),
+        (VisualParity, "visual-parity"), (WorktreeCleanup, "worktree-cleanup"), (FigureItOut, "figure-it-out"),
+    ];
+    assert_eq!(cases.len(), 24);
+    for (p, expected) in cases {
+        assert_eq!(id(p), expected);
+        assert_eq!(parse(id(p)), Some(p));
+    }
+    assert_eq!(parse("unknown"), None);
+}
+
+#[test]
+fn confidence_has_three_tiers() {
+    use axiom::engine::lanes::Confidence;
+    fn tier(c: Confidence) -> usize {
+        match c { Confidence::Direct => 0, Confidence::Inferred => 1, Confidence::Unknown => 2 }
+    }
+    assert_eq!([tier(Confidence::Direct), tier(Confidence::Inferred), tier(Confidence::Unknown)], [0, 1, 2]);
+}
+
+#[test]
+fn prose_unknown_profile_refused() {
+    let cli = Cli::new();
+    let output = cli.run(&["lint", "--prose", "--profile", "unknown"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "axiom: lint --prose: unknown profile unknown");
+    for profile in ["en", "zh-tw", "owner", "docs", "pr-body", "epistemics"] {
+        let output = cli.run(&["lint", "--prose", "--profile", profile]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not_implemented"));
+    }
+}

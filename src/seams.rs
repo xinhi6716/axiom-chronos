@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+pub mod domain;
+pub mod contracts;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};

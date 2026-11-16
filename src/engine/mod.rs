@@ -13,8 +13,32 @@ pub mod interjections;
 pub mod kinds;
 pub mod policy;
 pub mod self_check;
+pub mod pstack;
+pub mod pstack_files;
+pub mod lanes;
+pub mod arena;
 
-pub const FILES: &[(&str, &str)] = &[
+pub const FILES: &[(&str, &str)] = &concat_files::<{ OWN_FILES.len() + pstack_files::FILES.len() }>(OWN_FILES, pstack_files::FILES);
+
+const fn concat_files<const N: usize>(
+    own: &[(&'static str, &'static str)],
+    pstack: &[(&'static str, &'static str)],
+) -> [(&'static str, &'static str); N] {
+    let mut files = [("", ""); N];
+    let mut i = 0;
+    while i < own.len() {
+        files[i] = own[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < pstack.len() {
+        files[i + j] = pstack[j];
+        j += 1;
+    }
+    files
+}
+
+const OWN_FILES: &[(&str, &str)] = &[
     (
         "agents/pm-qa.md",
         include_str!("../../engine/agents/pm-qa.md"),
