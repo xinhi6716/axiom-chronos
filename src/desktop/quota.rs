@@ -46,6 +46,21 @@ fn compact_fit(available: f32, quotas: f32, models: Option<f32>, parallel: f32, 
     (show_quotas, show_models, true)
 }
 
+fn visible_strip_rows(rows: &[QuotaRow]) -> Vec<&QuotaRow> { rows.iter().collect() }
+
+fn strip_pool_row(row: &usage::PoolRow, lang: Lang) -> QuotaRow {
+    let value = usage::pool_text(row, lang);
+    QuotaRow {
+        provider: row.label,
+        window_id: row.id,
+        name: row.label.into(),
+        left: None,
+        tooltip: value.clone(),
+        value,
+        tone: usage::pool_tone(row),
+    }
+}
+
 fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, controls: Option<(&Entity<AppState>, f32)>) -> AnyElement {
     let compact = mini.is_some();
     let t = cx.tokens();
@@ -235,4 +250,75 @@ mod tests {
             assert!(!source.contains(forbidden), "found {forbidden}");
         }
     }
+    #[test]
+    fn strip_rows_drop_unknown_windows() {
+        use crate::usage::quota::{self, Quotas};
+        const NOW: i64 = 1_704_067_200;
+        let mut quota = Quotas::default();
+        quota.codex = quota::parse_codex_read(&serde_json::json!({"rateLimits": {
+            "primary": {"windowDurationMins": 300, "usedPercent": 100},
+            "secondary": {"windowDurationMins": 10080, "usedPercent": 0}
+        }}), NOW);
+
+        for lang in [Lang::En, Lang::ZhTw] {
+            let facade_rows = usage::quota_rows(&quota, NOW, 0, lang, false);
+            let known_windows: Vec<_> = facade_rows.iter().filter(|row| row.provider == "Codex").cloned().collect();
+            assert_eq!(known_windows.len(), 2);
+            assert_eq!(known_windows[0].value, "0%");
+            let unknown_pools = usage::unknown_pool_rows();
+            let mut known_used = unknown_pools[0].clone();
+            known_used.used_tokens = Some(0);
+            let mut known_remaining = unknown_pools[1].clone();
+            known_remaining.remaining = usage::PoolRemaining::Known(0);
+            let mut known_cost = unknown_pools[0].clone();
+            known_cost.cost_usd = Some(0.0);
+            let mut unknown_exhausted = unknown_pools[1].clone();
+            unknown_exhausted.exhausted = true;
+
+            let mut rows = facade_rows.clone();
+            rows.push(strip_pool_row(&unknown_pools[0], lang));
+            rows.push(strip_pool_row(&known_used, lang));
+            rows.push(strip_pool_row(&unknown_pools[1], lang));
+            rows.push(strip_pool_row(&known_remaining, lang));
+            rows.push(strip_pool_row(&known_cost, lang));
+            rows.push(strip_pool_row(&unknown_exhausted, lang));
+            let before = rows.clone();
+            let mut expected = known_windows;
+            expected.push(strip_pool_row(&known_used, lang));
+            expected.push(strip_pool_row(&known_remaining, lang));
+            expected.push(strip_pool_row(&known_cost, lang));
+
+            assert_eq!(visible_strip_rows(&rows), expected.iter().collect::<Vec<_>>(),
+                "strip must omit unknown windows and no-data pools, retaining known zero values in order");
+            assert_eq!(rows, before, "filtering the strip must not mutate tooltip/page data");
+            assert_eq!(usage::quota_rows(&quota, NOW, 0, lang, false), facade_rows);
+            assert_eq!(usage::unknown_pool_rows(), unknown_pools);
+        }
+    }
+
+    #[test]
+    fn provider_with_only_unknown_rows_is_dropped() {
+        const NOW: i64 = 1_704_067_200;
+        let quota = crate::usage::quota::Quotas::default();
+        assert!(visible_strip_rows(&[]).is_empty());
+        for lang in [Lang::En, Lang::ZhTw] {
+            let mut rows = usage::quota_rows(&quota, NOW, 0, lang, false);
+            rows.extend(usage::unknown_pool_rows().iter().map(|row| strip_pool_row(row, lang)));
+            for provider in ["Claude", "Codex", "Hydrogen/Flash", "Argon"] {
+                let provider_rows: Vec<_> = rows.iter().filter(|row| row.provider == provider).cloned().collect();
+                assert!(!provider_rows.is_empty(), "fixture must contain {provider}");
+                assert!(visible_strip_rows(&provider_rows).is_empty(),
+                    "{provider} must have no strip rows when all its values are unknown ({lang:?})");
+            }
+            assert!(visible_strip_rows(&rows).is_empty(), "no provider should leave an empty label behind");
+            let mut known = usage::unknown_pool_rows().remove(0);
+            known.used_tokens = Some(1);
+            let known = strip_pool_row(&known, lang);
+            rows.push(known.clone());
+            assert_eq!(visible_strip_rows(&rows), vec![&known],
+                "providers with only unknown rows must also disappear beside a known provider ({lang:?})");
+        }
+    }
+
+
 }

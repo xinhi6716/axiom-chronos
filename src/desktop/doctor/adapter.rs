@@ -9,12 +9,14 @@ pub(super) fn ensure_folder(path: &std::path::Path) -> std::io::Result<()> {
 #[derive(Clone)]
 pub(super) struct SettingsSnapshot {
     pub argon: bool,
+    pub spend: Vec<super::spend::SpendRow>,
     pub fast_cost: Option<crate::desktop::ux::seams::FastCost>,
 }
 pub(super) struct SettingsSource(pub std::path::PathBuf, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
 impl Source<SettingsSnapshot> for SettingsSource {
     fn poll(&mut self, cursor: Cursor) -> crate::base::Res<(Delta<SettingsSnapshot>, Cursor)> {
         Ok((Delta::Replace(SettingsSnapshot {
+            spend: Vec::new(),
             argon: crate::desktop::model::facade::usage::argon_every_round(&self.0),
             fast_cost: self.1.as_ref().and_then(|policy| policy.fast_cost()),
         }), cursor))

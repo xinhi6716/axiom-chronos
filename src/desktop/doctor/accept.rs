@@ -130,3 +130,54 @@ fn new_translations_are_present() {
         if key != "luna" && key != "Haiku" { assert_ne!(key, zh); }
     }
 }
+
+#[test]
+fn budgets_card_has_no_cap_texts() {
+    for key in [
+        "Advanced research budgets",
+        "No spend recorded yet.",
+        "unknown",
+        "{} tokens",
+        "Maximum council rounds",
+        "Tokens and rounds must be positive whole numbers.",
+    ] {
+        assert!(T.iter().any(|(en, zh)| *en == key && !zh.is_empty()), "missing or empty budget translation: {key}");
+    }
+    let removed = T.iter().map(|(en, _)| *en).filter(|key| {
+        ["Fable dollars", "Astra tokens", "Argon tokens (one review)"].contains(key)
+            || key.starts_with("Fable must be a positive dollar amount")
+    }).collect::<Vec<_>>();
+    assert!(removed.is_empty(), "removed member cap texts remain in the translation table: {removed:?}");
+}
+
+#[test]
+fn rounds_require_a_positive_whole_number() {
+    for value in ["1", "3", "18446744073709551615"] {
+        assert!(valid_rounds(value), "{value:?}");
+    }
+    for value in ["", "0", "-1", "1.5", "NaN", "inf", " 3", "3 ", "18446744073709551616"] {
+        assert!(!valid_rounds(value), "{value:?}");
+    }
+}
+
+#[test]
+fn settings_spend_refreshes_and_missing_or_corrupt_files_are_empty() {
+    use crate::desktop::data::{Cursor, Delta, Source};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("research/program/budget.json");
+    let mut source = adapter::SettingsSource(home.path().to_owned(), None);
+    let mut rows = || {
+        let (Delta::Replace(snapshot), _) = source.poll(Cursor(0)).unwrap() else { panic!("expected snapshot"); };
+        snapshot.spend
+    };
+    assert!(rows().is_empty());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"run_id":"doctor-adapter-fixture","initial_cap_usd":20.0,"spent":{"hydrogen":{"usd":2.5,"priced_tokens":1000,"unpriced_tokens":0}},"raises":[]}"#).unwrap();
+    assert_eq!(rows(), vec![spend::SpendRow { member: "Hydrogen".into(), dollars: "$2.50".into(), tokens: "1k".into() }]);
+    for corrupt in ["{", r#"{"spent":{"fable":{"usd":6.0}}}"#, r#"{"spent":[]}"#] {
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(rows().is_empty(), "{corrupt}");
+    }
+    std::fs::remove_file(path).unwrap();
+    assert!(rows().is_empty());
+}

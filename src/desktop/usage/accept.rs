@@ -91,3 +91,24 @@ fn forbidden(source: &str) -> bool {
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../usage.rs")));
 }
+
+
+#[test]
+fn model_labels_are_short_and_recognizable() {
+    for (model, expected) in [
+        ("claude-opus-4-6", "Opus"), ("claude-sonnet-4-6", "Sonnet"),
+        ("claude-haiku-4-5-20251001", "Haiku"), ("claude-fable-5", "Fable"),
+        ("gpt-6.1-terra", "terra"), ("gemini-4-hydrogen-xhigh", "Hydrogen"),
+        ("custom-model", "custom-model"),
+    ] {
+        assert_eq!(model_label(model), expected, "M3 model label must identify the model without the provider prefix");
+    }
+}
+
+#[test]
+fn panel_composition_uses_facades_charts_and_dialog_frame() {
+    let usage = include_str!("../usage.rs");
+    assert!(usage.contains("model::facade"), "usage helpers must pass through model::facade");
+    assert!(usage.contains("viz::chart"), "usage context bars must use bounded viz::chart series");
+    assert!(include_str!("../evolve.rs").contains("DialogFrame"), "evolve dialog must use the shared DialogFrame");
+}

@@ -61,3 +61,5 @@ impl Restore {
     }
     pub(super) fn cancel(&mut self) { self.done = true; }
 }
+
+pub(super) fn model_label(model: &str) -> String { model.to_owned() }

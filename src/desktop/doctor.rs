@@ -11,6 +11,7 @@ pub(in crate::desktop) mod storage;
 pub(in crate::desktop) mod extreme;
 // ux: end
 mod logic;
+mod spend;
 mod adapter;
 pub(super) mod adapter_quota;
 use super::theme::{Tokened as _, Tokens};

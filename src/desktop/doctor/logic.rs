@@ -23,3 +23,5 @@ pub(super) fn checks_view(panel: &PanelState) -> ChecksView {
         PanelState::Stale(message) => ChecksView::Stale(message.clone()),
     }
 }
+
+pub(super) fn valid_rounds(_value: &str) -> bool { false }

@@ -331,3 +331,40 @@ fn settings_extreme_and_storage_entry(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn settings_rounds_input_validates_and_persists_only_rounds(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let path = home.path.join("app-settings.json");
+    let (window, _) = ux_support::open(cx, Lang::En, demo::state(), Screen::Doctor);
+    cx.update(|cx| cx.set_global(Store::at(Some(path.clone()))));
+    let mut expected = cx.update(|cx| Store::current(cx).council_budgets.clone());
+    // The settings panel is fed by a background source, not the test executor.
+    for _ in 0..20 {
+        if shows(cx, window, "settings-extreme", "Applies from the next Codex turn") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    let input_id = |index: usize| (gpui_kit::ElementId::from(("council-budget", index)), "input");
+    cx.update_window(window, |_, window, _| {
+        for index in 0..3_usize {
+            assert!(window.try_find(input_id(index)).is_none());
+        }
+        assert!(window.try_find(input_id(3)).is_some());
+    }).unwrap();
+    click(cx, window, input_id(3));
+    for value in ["0", "1.5", "9"] {
+        cx.update_window(window, |_, window, cx| {
+            window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+            window.input(value, cx);
+        }).unwrap();
+        let lines = ux_support::capture(cx, window);
+        expected.rounds = value.into();
+        assert_eq!(cx.update(|cx| Store::current(cx).council_budgets.clone()), expected);
+        assert_eq!(ux_support::shows(&lines, "council-budget-error", "Tokens and rounds must be positive whole numbers."), value != "9");
+    }
+    tick(cx, window, Duration::from_secs(1));
+    cx.update(|cx| cx.set_global(Store::at(Some(path))));
+    assert_eq!(cx.update(|cx| Store::current(cx).council_budgets.clone()), expected);
+}
+

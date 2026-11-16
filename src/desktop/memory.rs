@@ -1063,4 +1063,27 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), total);
     }
+    #[test]
+    fn sample_data_has_no_real_project_names() {
+        let memory = sample();
+        assert_eq!(memory.len(), 3, "check the existing sample, not an empty replacement");
+        for entry in &memory {
+            for field in [&entry.project, &entry.title, &entry.body, &entry.wish, &entry.confirmed] {
+                let normalized = field.to_ascii_lowercase();
+                for forbidden in ["hfo2", "chronos-r"] {
+                    assert!(!normalized.contains(forbidden),
+                        "sample entry {} field {field:?} contains {forbidden}", entry.id);
+                }
+                for word in field.split_whitespace() {
+                    let path = word.trim_matches(['\"', '\'', '`', '(', ')']).replace('\\', "/");
+                    assert!(!path.starts_with('/') && path.as_bytes().get(1..3) != Some(&b":/"[..]),
+                        "sample data must not contain an absolute local path: {word:?}");
+                }
+            }
+        }
+        let projects: Vec<&str> = memory.iter().map(|entry| entry.project.as_ref()).collect();
+        assert_eq!(projects, ["project-a", "project-b", "project-c"]);
+    }
+
+
 }

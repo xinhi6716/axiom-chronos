@@ -8,6 +8,10 @@ use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, ElementId, En
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<axiom::desktop::model::AppState>) {
+    open_at(cx, 1440.)
+}
+
+fn open_at(cx: &mut TestAppContext, width: f32) -> (AnyWindowHandle, Entity<axiom::desktop::model::AppState>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
@@ -21,7 +25,7 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<axiom::desktop::mod
     initial.quota.claude = ProviderQuota { present: [false; 2], observed_at: None, five_hour: sample(WindowKind::FiveHour, 0.25), weekly: sample(WindowKind::Weekly, 0.5) };
     initial.quota.codex = ProviderQuota { present: [false; 2], observed_at: None, five_hour: sample(WindowKind::FiveHour, 1.0), weekly: sample(WindowKind::Weekly, 0.0) };
     let state = cx.new(|_| initial);
-    let bounds = Bounds { origin: Point::default(), size: size(px(1440.), px(900.)) };
+    let bounds = Bounds { origin: Point::default(), size: size(px(width), px(900.)) };
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
     let (window, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(state.clone(), false, window, cx)))).unwrap();
     frame(cx, window);
@@ -93,19 +97,49 @@ fn check(cx: &mut TestAppContext, handle: AnyWindowHandle, mini: bool, zh: bool)
 }
 
 #[gpui_kit::test]
+fn parallel_text_clear_of_right_edge(cx: &mut TestAppContext) {
+    let (main, state) = open_at(cx, 1100.);
+    cx.update(|cx| state.update(cx, |state, _| state.codex_slots = Some(15)));
+    for (lang, density, prefix) in [
+        (i18n::Lang::En, theme::Density::Comfortable, "Codex parallel 15 /"),
+        (i18n::Lang::En, theme::Density::Dense, "Codex parallel 15 /"),
+        (i18n::Lang::ZhTw, theme::Density::Comfortable, "Codex 並行 15 /"),
+        (i18n::Lang::ZhTw, theme::Density::Dense, "Codex 並行 15 /"),
+    ] {
+        cx.update(|cx| { i18n::set(lang, cx); theme::set_density(density, cx); });
+        frame(cx, main);
+        cx.update_window(main, |_, window, cx| {
+            let strip = window.find("quota-strip").bounds();
+            let parallel = window.find("codex-parallel").bounds();
+            let gap = theme::space(theme::density(cx), theme::Step::Md);
+            assert!(strip.size.width > px(0.) && parallel.size.width > px(0.));
+            assert!(parallel.right() <= strip.right() - gap,
+                "parallel right {:?} must be at most strip right {:?} minus Md {:?} ({lang:?}, {density:?})",
+                parallel.right(), strip.right(), gap);
+            let id: ElementId = "codex-parallel".into();
+            let texts = gpui_kit::base::test_support::texts(window);
+            let text = texts.iter()
+                .find(|text| text.path().contains(&id) && text.visible() && text.text().starts_with(prefix))
+                .expect("measure the visible non-compact parallel readout");
+            assert!(text.bounds().right() <= strip.right() - gap,
+                "the painted parallel text must also respect the Md right gap");
+        }).unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn main_quota_meters(cx: &mut TestAppContext) {
     let (main, _) = open(cx);
     check(cx, main, false, false);
-    for (lang, unknown) in [(i18n::Lang::En, "unknown"), (i18n::Lang::ZhTw, "未知")] {
+    for lang in [i18n::Lang::En, i18n::Lang::ZhTw] {
         cx.update(|cx| i18n::set(lang, cx));
         frame(cx, main);
         cx.update_window(main, |_, window, _| {
             let texts = gpui_kit::base::test_support::texts(window);
-            for (id, label) in [("quota-pool-hydrogen_flash", "Hydrogen/Flash"), ("quota-pool-argon", "Argon")] {
+            for id in ["quota-pool-hydrogen_flash", "quota-pool-argon"] {
                 let id: ElementId = id.into();
                 let painted: Vec<_> = texts.iter().filter(|t| t.path().contains(&id) && t.visible()).map(|t| t.text()).collect();
-                assert!(painted.contains(&label), "{painted:?}");
-                assert!(painted.iter().any(|t| t.contains(unknown) && t.contains('—') && !t.contains('$')), "{painted:?}");
+                assert!(painted.is_empty(), "unknown pools must not paint a value or provider label: {painted:?}");
             }
         }).unwrap();
     }
@@ -165,7 +199,7 @@ fn plan_windows_and_running_models_are_painted_in_strip_order(cx: &mut TestAppCo
 fn fresh_absence_unseen_and_stale_windows_for_both_providers(cx: &mut TestAppContext) {
     let (main,state)=open(cx);
     for (five,weekly,stale,expected) in [(false,true,false,[false,true]),(true,false,false,[true,false]),
-        (false,false,false,[true,true]),(false,true,true,[true,true])] {
+        (false,false,false,[false,false]),(false,true,true,[false,false])] {
         cx.update(|cx|state.update(cx,|state,_| {
             let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
             let sample=|kind|Some(Window { kind,used:0.42,resets_at:None,observed_at:if stale {now-2400}else{now},status:None });
@@ -177,11 +211,13 @@ fn fresh_absence_unseen_and_stale_windows_for_both_providers(cx: &mut TestAppCon
         cx.update_window(main,|_,window,_| {
             let texts=gpui_kit::base::test_support::texts(window);
             for prefix in ["quota-codex","quota-claude"] {
+                let provider_id: ElementId = prefix.into();
+                assert_eq!(texts.iter().any(|t| t.path().contains(&provider_id) && t.visible()),
+                    expected.into_iter().any(|visible| visible), "{prefix} provider label");
                 for (suffix,visible) in [("five-hour",expected[0]),("weekly",expected[1])] {
                     let id:ElementId=format!("{prefix}-{suffix}").into();
                     let painted:Vec<_>=texts.iter().filter(|t|t.path().contains(&id)&&t.visible()).collect();
                     assert_eq!(!painted.is_empty(),visible,"{prefix}-{suffix}");
-                    if visible && (stale || (!five&&!weekly)) { assert!(painted.iter().any(|t|t.text()=="—")); }
                 }
             }
         }).unwrap();
