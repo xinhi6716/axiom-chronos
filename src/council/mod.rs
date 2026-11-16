@@ -91,6 +91,8 @@ pub struct Member {
     pub status: Status,
     pub tokens: u64,
     pub usd: Option<f64>,
+    #[serde(default)]
+    pub usage_unknown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -173,6 +175,8 @@ pub struct Cost {
     pub cap_usd: f64,
     #[serde(default)]
     pub unpriced_tokens: u64,
+    #[serde(default)]
+    pub usage_unknown: bool,
     pub cut: Vec<String>,
 }
 fn read_cost_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -180,7 +184,9 @@ fn read_cost_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error
 }
 impl Serialize for Cost {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        json!({"usd":(self.unpriced_tokens == 0).then_some(self.usd),
+        json!({"usd":(!self.usage_unknown && self.unpriced_tokens == 0).then_some(self.usd),
+            "usage_unknown":self.usage_unknown,
+            "price":if self.usage_unknown || self.unpriced_tokens > 0 { "unknown" } else { "known" },
             "cap_usd":self.cap_usd, "unpriced_tokens":self.unpriced_tokens,
             "cut":self.cut}).serialize(s)
     }
@@ -581,6 +587,7 @@ struct Seat {
     usd: Option<f64>,
     detail: Option<String>,
     unpriced_tokens: u64,
+    usage_unknown: bool,
 }
 impl Seat {
     fn new(name: &'static str, model: &str) -> Self {
@@ -589,9 +596,10 @@ impl Seat {
             model: model.into(),
             status: Status::Ok,
             tokens: 0,
-            usd: None,
+            usd: Some(0.0),
             detail: None,
             unpriced_tokens: 0,
+            usage_unknown: false,
         }
     }
 
@@ -1047,7 +1055,8 @@ pub fn run_with_events(
                 }
                 let unknown = receipt.get("unpriced_tokens").and_then(Value::as_u64).unwrap_or(0);
                 seat.unpriced_tokens += unknown;
-                if unknown > 0 { seat.usd = None; }
+                seat.usage_unknown |= receipt.get("usage_unknown") == Some(&json!(true));
+                if unknown > 0 || seat.usage_unknown { seat.usd = None; }
                 else if seat.unpriced_tokens == 0 {
                     if let Some(usd) = receipt.get("usd").and_then(Value::as_f64) {
                         seat.usd = Some(seat.usd.unwrap_or(0.0) + usd);
@@ -1144,6 +1153,8 @@ pub fn run_with_events(
     seats[1].tokens = meter.tokens();
     seats[1].usd = meter.priced().then_some(meter.spent_usd());
     seats[1].unpriced_tokens = meter.unpriced_tokens();
+    let usage_unknown = seats.iter().any(|s| s.usage_unknown);
+    let unpriced_tokens = seats.iter().map(|s| s.unpriced_tokens).sum();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
     let council = Council {
         key,
@@ -1158,6 +1169,7 @@ pub fn run_with_events(
                 tokens: s.tokens,
                 usd: s.usd,
                 unpriced_tokens: s.unpriced_tokens,
+                usage_unknown: s.usage_unknown,
                 detail: s.detail,
             })
             .collect(),
@@ -1167,7 +1179,8 @@ pub fn run_with_events(
         cost: Cost {
             usd: meter.spent_usd(),
             cap_usd: meter.cap_usd(),
-            unpriced_tokens: meter.unpriced_tokens(),
+            unpriced_tokens,
+            usage_unknown,
             cut,
         },
         dropped,

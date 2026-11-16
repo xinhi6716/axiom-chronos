@@ -123,7 +123,7 @@ pub fn record(
         kinds::ROLE_SPEND,
         None,
         None,
-        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":0,"uncached_input_tokens":input_tokens,"output_tokens":output_tokens,"unpriced_tokens":if usd.is_none() {input_tokens.saturating_add(output_tokens)} else {0},"call":call}),
+        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":output_tokens,"unpriced_tokens":if usd.is_none() {input_tokens.saturating_add(output_tokens)} else {0},"call":call}),
     )
 }
 pub fn check_model(store: &Path, _home: &Path, role: Role, call: &str, _model: &str) -> Res<()> {
@@ -170,6 +170,15 @@ pub fn role_for_codex(role: &str) -> Role {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_keeps_unknown_cache_split_null() {
+        let home = tempfile::tempdir().unwrap();
+        let event = record(home.path(), Role::Reviewer, "model", Some(0.5), 10, 2, "test").unwrap();
+        for field in ["cached_input_tokens", "uncached_input_tokens"] {
+            assert!(event.data.get(field).is_some_and(Value::is_null),
+                "record must preserve an unknown cache split as present null: {field}");
+        }
+    }
     #[test]
     fn spend_limits_and_unknown_are_advisory() {
         let d = tempfile::tempdir().unwrap();

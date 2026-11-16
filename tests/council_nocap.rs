@@ -117,8 +117,6 @@ impl Fixture {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
-        std::env::set_var("AXIOM_HOME", &home);
-        std::env::set_var("AXIOM_DATA_HOME", &home);
         let member_log = temp.path().join("members.jsonl");
         let codex_log = temp.path().join("codex.jsonl");
         let script = temp.path().join("replies.json");
@@ -1468,6 +1466,199 @@ fn astra_turn_without_usage_is_unknown_not_zero() {
 }
 
 #[test]
+fn an_unknown_turn_makes_every_total_unknown() {
+    if isolated("an_unknown_turn_makes_every_total_unknown") { return; }
+    for (missing, ledger_name) in [("astra", "council-astra-spend.json"),
+        ("fable", "council-spend.json"), ("argon", "council-argon-spend.json")] {
+        let f = Fixture::new(false, false);
+        if missing == "astra" {
+            let path = f._temp.path().join("usage-codex.py");
+            let source = fs::read_to_string(&path).unwrap();
+            let source = source.replace("if not os.getenv('FAKE_NO_USAGE') and (thread_id, turn_id) in turn_texts:",
+                "if (thread_id, turn_id) in turn_texts and 'COUNCIL ROUND 1' not in turn_texts[(thread_id, turn_id)]:");
+            let source = source.replace("            send({'method': 'thread/tokenUsage/updated',",
+                "            if 'COUNCIL ROUND 1' not in text: send({'method': 'thread/tokenUsage/updated',");
+            fs::write(path, source).unwrap();
+        } else {
+            let path = f._temp.path().join("usage-member.py");
+            let source = fs::read_to_string(&path).unwrap();
+            let source = if missing == "fable" {
+                source.replace("if 'no-usage' not in scenario and 'result-only' not in scenario:",
+                    "if not (phase == 'B' and round_n == 1) and 'no-usage' not in scenario and 'result-only' not in scenario:")
+            } else {
+                source.replace("'usage': fixture_usage", "**({} if phase == 'B' and round_n == 1 else {'usage': fixture_usage})")
+            };
+            fs::write(path, source).unwrap();
+        }
+        let saved = f.debate();
+        let unknown = |v: &Value| v.get("usd").is_some_and(Value::is_null)
+            && (v["usage_unknown"] == true || v["price"] == "unknown");
+        let seat = saved["members"].as_array().unwrap().iter().find(|m| m["name"] == missing).unwrap();
+        assert!(unknown(seat), "an_unknown_turn_makes_every_total_unknown: seat total must be unknown: {missing}: {seat}");
+        assert!(unknown(&saved["cost"]), "an_unknown_turn_makes_every_total_unknown: council total must be unknown: {}", saved["cost"]);
+        let dir = f.store.join("astra");
+        let ledger = read_json(&dir.join(ledger_name));
+        assert!(unknown(&ledger), "an_unknown_turn_makes_every_total_unknown: member ledger total must be unknown: {ledger}");
+        assert!(ledger["tokens"].as_u64().is_some_and(|n| n > 0), "unknown totals must retain known tokens");
+        for seat in saved["members"].as_array().unwrap().iter().filter(|m| m["name"] != missing) {
+            assert!(seat["usd"].is_number() && seat["usage_unknown"] != true,
+                "unaffected seats must retain known totals: {seat}");
+        }
+        let digest = read_json(&dir.join("council-digest.json"));
+        assert!(unknown(&digest["cost"]), "an_unknown_turn_makes_every_total_unknown: digest cost must be unknown");
+        let seat = digest["members"].as_array().unwrap().iter().find(|m| m["name"] == missing).unwrap();
+        assert!(unknown(seat), "an_unknown_turn_makes_every_total_unknown: digest seat must be unknown");
+        f.program("Unknown council totals must survive program copies");
+        let digest = read_json(&research_program::program_dir(&f.store).join(Stage::Council.artifact()).join("digest.json"));
+        assert!(unknown(&digest["cost"]), "an_unknown_turn_makes_every_total_unknown: program digest cost must be unknown");
+        let budget = f.budget();
+        assert!(unknown(&budget["spent"][missing]), "an_unknown_turn_makes_every_total_unknown: {missing} program spend must be unknown");
+    }
+}
+
+fn explicit_member_command_violations(source: &str) -> Vec<String> {
+    use syn::{spanned::Spanned, visit::{self, Visit}, Expr, ExprCall, Lit, Pat};
+    fn literal(expr: &Expr) -> Option<String> {
+        if let Expr::Lit(value) = expr {
+            if let Lit::Str(value) = &value.lit { return Some(value.value()); }
+        }
+        None
+    }
+    fn path(expr: &Expr) -> String {
+        if let Expr::Path(value) = expr {
+            value.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::")
+        } else { String::new() }
+    }
+    fn protected(variable: &str) -> bool {
+        matches!(variable, "AXIOM_CLAUDE_CMD" | "AXIOM_AGY_CMD" | "AXIOM_CODEX_CMD" | "AXIOM_HOME")
+    }
+    struct Fake(bool);
+    impl<'ast> Visit<'ast> for Fake {
+        fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+            self.0 |= path(&call.func).split("::").last() == Some("fake");
+            visit::visit_expr_call(self, call);
+        }
+    }
+    fn safe_command(value: &Expr) -> bool {
+        let mut fake = Fake(false);
+        fake.visit_expr(value);
+        fake.0 || literal(value).and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .and_then(|argv| argv.first().cloned())
+            .is_some_and(|program| program.starts_with("no-such-") || program.starts_with("no-real-"))
+    }
+    #[derive(Default)]
+    struct Guard {
+        saved: std::collections::HashMap<String, String>,
+        restores: BTreeSet<(usize, usize)>,
+        violations: Vec<String>,
+    }
+    impl Guard {
+        fn reject(&mut self, span: proc_macro2::Span, reason: &str) {
+            self.violations.push(format!("{}: {reason}", span.start().line));
+        }
+    }
+    impl<'ast> Visit<'ast> for Guard {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            let saved = std::mem::take(&mut self.saved);
+            let restores = std::mem::take(&mut self.restores);
+            visit::visit_item_fn(self, item);
+            self.saved = saved;
+            self.restores = restores;
+        }
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let (Pat::Ident(binding), Some(init)) = (&local.pat, &local.init) {
+                if let Expr::Call(call) = &*init.expr {
+                    if path(&call.func) == "std::env::var_os" {
+                        if let Some(variable) = call.args.first().and_then(literal) {
+                            self.saved.insert(binding.ident.to_string(), variable);
+                        }
+                    }
+                }
+            }
+            visit::visit_local(self, local);
+        }
+        fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+            if let Some(variable) = self.saved.get(&path(&expr.expr)) {
+                for arm in &expr.arms {
+                    let Expr::Call(call) = &*arm.body else { continue; };
+                    if call.args.first().and_then(literal).as_ref() != Some(variable) { continue; }
+                    let restore = match &arm.pat {
+                        Pat::TupleStruct(p) if p.path.is_ident("Some") => {
+                            matches!(p.elems.first(), Some(Pat::Ident(binding))
+                                if call.args.get(1).is_some_and(|v| path(v) == binding.ident.to_string()))
+                                && path(&call.func) == "std::env::set_var"
+                        }
+                        Pat::Path(p) if p.path.is_ident("None") => path(&call.func) == "std::env::remove_var",
+                        Pat::Ident(p) if p.ident == "None" => path(&call.func) == "std::env::remove_var",
+                        _ => false,
+                    };
+                    if restore && arm.guard.is_none() {
+                        let start = call.span().start();
+                        self.restores.insert((start.line, start.column));
+                    }
+                }
+            }
+            visit::visit_expr_match(self, expr);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "env" {
+                if let Some(variable) = call.args.first().and_then(literal) {
+                    if protected(&variable) && variable != "AXIOM_HOME" && !call.args.get(1).is_some_and(safe_command) {
+                        self.reject(call.method.span(), &format!("explicit real member command in {variable}"));
+                    }
+                }
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+        fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+            let function = path(&call.func);
+            if matches!(function.as_str(), "std::env::set_var" | "std::env::remove_var") {
+                if let Some(variable) = call.args.first().and_then(literal) {
+                    let start = call.span().start();
+                    if protected(&variable) && !self.restores.contains(&(start.line, start.column)) {
+                        self.reject(call.span(), &format!("unsaved global mutation of {variable}"));
+                    }
+                }
+            }
+            if function.ends_with("Command::new") && call.args.first().and_then(literal)
+                .is_some_and(|p| matches!(p.as_str(), "claude" | "agy" | "codex")) {
+                self.reject(call.span(), "literal real member program");
+            }
+            visit::visit_expr_call(self, call);
+        }
+    }
+    let mut guard = Guard::default();
+    guard.visit_file(&syn::parse_file(source).expect("guard source must parse"));
+    guard.violations
+}
+
+#[test]
+fn guard_catches_explicit_real_member_commands() {
+    if isolated("guard_catches_explicit_real_member_commands") { return; }
+    for variable in ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD"] {
+        let source = format!("fn test() {{ command.env({variable:?}, \"[\\\"claude\\\"]\"); }}");
+        assert!(!explicit_member_command_violations(&source).is_empty(), "guard must catch explicit real member env: {variable}");
+    }
+    for variable in ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD", "AXIOM_HOME"] {
+        for action in ["set_var", "remove_var"] {
+            let value = if action == "set_var" { ", value" } else { "" };
+            let source = format!("fn test() {{ std::env::{action}({variable:?}{value}); }}");
+            assert!(!explicit_member_command_violations(&source).is_empty(), "guard must catch unsaved global mutation: {action} {variable}");
+        }
+        let source = format!("fn test() {{ let saved = std::env::var_os({variable:?}); match saved {{ Some(value) => std::env::set_var({variable:?}, value), None => std::env::remove_var({variable:?}), }} }}");
+        assert!(explicit_member_command_violations(&source).is_empty(), "guard must allow same-variable saved restore: {variable}");
+    }
+    for binary in ["claude", "agy", "codex"] {
+        let source = format!("fn test() {{ Command::new({binary:?}); }}");
+        assert!(!explicit_member_command_violations(&source).is_empty(), "guard must catch literal real member program: {binary}");
+    }
+    for value in [r#"serde_json::to_string(&common::fake("fake_member")).unwrap()"#, r#""[\"no-such-agy\"]""#, r#""[\"no-real-agy\"]""#] {
+        let source = format!("fn test() {{ command.env(\"AXIOM_AGY_CMD\", {value}); }}");
+        assert!(explicit_member_command_violations(&source).is_empty(), "guard must allow fake or missing program: {value}");
+    }
+}
+
+#[test]
 fn no_test_can_launch_a_real_member_cli() {
     if isolated("no_test_can_launch_a_real_member_cli") { return; }
     let test = regex::Regex::new(r"(?m)^[ \t]*#\[test\](?:\s*#\[[^\n]*\])*\s*fn\s+(\w+)\s*\([^)]*\)\s*\{").unwrap();
@@ -1480,6 +1671,8 @@ fn no_test_can_launch_a_real_member_cli() {
     for file in ["council.rs", "council_argon.rs", "council_robust.rs", "council_docs.rs", "council_nocap.rs",
         "research_program.rs", "research_budget.rs", "program_role_budgets.rs", "role_budgets.rs", "host.rs"] {
         let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(file)).unwrap();
+        let violations = explicit_member_command_violations(&source);
+        assert!(violations.is_empty(), "no_test_can_launch_a_real_member_cli: {file}:{}", violations.join(&format!("\n{file}:")));
         let location = |offset| format!("{file}:{}", source[..offset].lines().count() + 1);
         for capture in test.captures_iter(&source) {
             let name = &capture[1];

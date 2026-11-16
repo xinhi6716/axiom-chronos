@@ -223,6 +223,7 @@ impl Meter {
                 record["unpriced_calls"] = json!(unknown_calls);
                 record["priced_usd"] = json!(usd);
                 record["usd"] = json!((unknown_calls == 0).then_some(usd));
+                record["price"] = json!(if unknown_calls == 0 { "known" } else { "unknown" });
                 record["unpriced_tokens"] = json!(unknown);
                 for (field, before, after) in [
                     ("tokens", old.tokens, new.tokens),
@@ -824,6 +825,9 @@ fn ask_claude(
         Ok(f) => f,
         Err(e) => return spawn_failure(e),
     };
+    if !usage_in_this_run {
+        meter.observe_usage(Some(&result_id), model, None);
+    }
     let raw = (!finished.stdout.is_empty())
         .then(|| String::from_utf8_lossy(&finished.stdout).into_owned());
     let tokens = meter.tokens() - tokens_before;

@@ -59,7 +59,7 @@ fn exceeded(store: &Path, expected: Value) {
 #[test]
 fn spent_budget_never_blocks_a_role() {
     if crate::isolated_home(concat!(module_path!(), "::", "spent_budget_never_blocks_a_role")) { return; }
-    let old_command = std::env::var_os("AXIOM_CLAUDE_CMD");
+    let home = std::path::PathBuf::from(std::env::var_os("AXIOM_HOME").unwrap());
     for role in [
         Role::Core,
         Role::Dispatcher,
@@ -72,14 +72,11 @@ fn spent_budget_never_blocks_a_role() {
     ] {
         let temp = common::temp();
         let store = temp.path();
-        let script_path = store.join("script.json");
+        let script_path = home.join("script.json");
         let codex_log = store.join("codex.jsonl");
-        let member_log = store.join("member.jsonl");
+        let member_log = home.join("member.jsonl");
         script(&script_path);
-        std::env::set_var(
-            "AXIOM_CLAUDE_CMD",
-            serde_json::to_string(&fake("fake_member", &script_path, &member_log)).unwrap(),
-        );
+        fs::write(&member_log, "").unwrap();
         let server = AppServer::new(fake("fake_codex", &script_path, &codex_log))
             .with_slots_home(store.join("slots"));
         policy::set(store, &format!("budget.{}", role.name()), "0.5").unwrap();
@@ -120,10 +117,6 @@ fn spent_budget_never_blocks_a_role() {
                 );
             }
         }
-    }
-    match old_command {
-        Some(value) => std::env::set_var("AXIOM_CLAUDE_CMD", value),
-        None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
     }
 }
 
@@ -293,7 +286,7 @@ fn isolated_home(full_name: &str) -> bool {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)
-        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&fake("fake_member", &home.path().join("script.json"), &home.path().join("member.jsonl"))).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))

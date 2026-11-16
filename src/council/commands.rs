@@ -32,12 +32,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refusal_assertions_are_named() {
+        let source = include_str!("commands.rs").rsplit_once("fn unset_member_overrides_refuse_real_binaries()").unwrap().1;
+        assert!(source.contains(&["lib test must refuse to resolve", " {binary} without {variable}"].concat()),
+            "refusal child must carry the named refusal assertion");
+        assert!(source.contains(&["unset_member_overrides_refuse_real_binaries", ": "].concat()),
+            "refusal parent must prefix the child output with its test name");
+    }
+
+    #[test]
     fn unset_member_overrides_refuse_real_binaries() {
         let variables = [("AXIOM_CLAUDE_CMD", "claude"), ("AXIOM_AGY_CMD", "agy"), ("AXIOM_CODEX_CMD", "codex")];
         if std::env::var_os("AXIOM_COMMAND_REFUSAL_CHILD").is_some() {
             for (variable, binary) in variables {
                 assert!(std::env::var_os(variable).is_none());
-                let error = resolve(variable, binary).unwrap_err();
+                let result = resolve(variable, binary);
+                assert!(result.is_err(), "lib test must refuse to resolve {binary} without {variable}");
+                let error = result.unwrap_err();
                 assert_eq!(error.kind, "test_member_command");
                 assert!(error.message.contains(variable));
             }
@@ -49,6 +60,6 @@ mod tests {
             .env("AXIOM_COMMAND_REFUSAL_CHILD", "1").env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());
         for (variable, _) in variables { command.env_remove(variable); }
         let output = command.output().unwrap();
-        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "unset_member_overrides_refuse_real_binaries: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
 }

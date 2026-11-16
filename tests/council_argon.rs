@@ -152,13 +152,6 @@ mod council {
     }
     impl Case {
         fn new() -> Self {
-            static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-            HOME.get_or_init(|| {
-                let home = common::temp();
-                std::env::set_var("AXIOM_HOME", home.path());
-                std::env::set_var("AXIOM_DATA_HOME", home.path());
-                home
-            });
             let temp = common::temp();
             let dir = temp.path().join("orchestrate/project/astra");
             fs::create_dir_all(&dir).unwrap();

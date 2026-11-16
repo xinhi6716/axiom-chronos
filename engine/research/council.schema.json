@@ -66,6 +66,7 @@
             "type": "integer"
           },
           "usd": {},
+          "usage_unknown": {"type": "boolean"},
           "detail": {
             "type": "string"
           }
@@ -343,6 +344,8 @@
         "cap_usd": {
           "type": "number"
         },
+        "usage_unknown": {"type": "boolean"},
+        "price": {"type": "string"},
         "unpriced_tokens": {
           "type": "integer"
         },

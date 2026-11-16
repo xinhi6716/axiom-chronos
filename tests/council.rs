@@ -604,6 +604,7 @@ fn absent() -> axiom::base::Res<Vec<String>> {
 
 struct Case {
     temp: tempfile::TempDir,
+    home: PathBuf,
     plan: PathBuf,
     schema: PathBuf,
     log: PathBuf,
@@ -611,8 +612,6 @@ struct Case {
 impl Case {
     fn new() -> Self {
         let temp = common::temp();
-        std::env::set_var("AXIOM_HOME", temp.path());
-        std::env::set_var("AXIOM_DATA_HOME", temp.path());
         let dir = temp.path().join("store/astra");
         fs::create_dir_all(&dir).unwrap();
         let plan = dir.join("plan.json");
@@ -632,6 +631,7 @@ impl Case {
         let log = temp.path().join("calls.jsonl");
         Self {
             temp,
+            home: PathBuf::from(std::env::var_os("AXIOM_CASE_HOME").unwrap()),
             plan,
             schema,
             log,
@@ -776,8 +776,8 @@ fn flag_value(argv: &[Value], flag: &str) -> String {
 fn case_uses_an_isolated_home() {
     if crate::isolated_home(concat!(module_path!(), "::case_uses_an_isolated_home")) { return; }
     let case = Case::new();
-    assert_eq!(base::axiom_home(), case.temp.path(), "council ledger must resolve the Case temp home");
-    assert_eq!(std::env::var_os("AXIOM_DATA_HOME").unwrap(), case.temp.path().as_os_str(), "Case data home must be isolated");
+    assert_eq!(base::axiom_home(), case.home, "council ledger must resolve the Case temp home");
+    assert_eq!(std::env::var_os("AXIOM_DATA_HOME").unwrap(), case.home.as_os_str(), "Case data home must be isolated");
 }
 
 #[test]
@@ -2112,6 +2112,7 @@ fn isolated_home(full_name: &str) -> bool {
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
+        .env("AXIOM_CASE_HOME", home.path())
         .env("AXIOM_DATA_HOME", home.path())
         .output().unwrap();
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",

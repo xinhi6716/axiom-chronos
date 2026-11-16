@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::PathBuf,
-    sync::{atomic::AtomicBool, Mutex, OnceLock},
+    sync::{atomic::AtomicBool, Mutex},
     time::Duration,
 };
 
@@ -603,13 +603,6 @@ struct Case {
 }
 impl Case {
     fn new() -> Self {
-        static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-        HOME.get_or_init(|| {
-            let d = tempfile::tempdir().unwrap();
-            std::env::set_var("AXIOM_DATA_HOME", d.path());
-            std::env::set_var("AXIOM_HOME", d.path());
-            d
-        });
         let temp = tempfile::tempdir().unwrap();
         let plan = temp.path().join("plan.json");
         fs::write(&plan, serde_json::to_vec(&json!({"summary":"test","coverage":{"read":[],"not_read":[]},"out_of_scope":[],"changes":[{"id":"a1","area":"design","location":"src/a.rs","evidence":"Astra says use AXIOM_CODEX_MAX_PARALLEL and gpt-6.1-terra; by Argon; I am Fable; gpt-6.1-claude evidence","problem":"slow","change":"Fable proposes AXIOM_CODEX_MAX_PARALLEL with gpt-6.1-terra","verify":"test","tier":"sol","effort":"high","risk":"standard","reason":"Bounded design change"}]})).unwrap()).unwrap();
