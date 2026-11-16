@@ -1,6 +1,6 @@
 //! The right-hand panel of the Run screen: an overview of the run, one module, or one unit.
 use super::i18n::{self, tr};
-use super::model::{AppState, FeedKind, LogLevel, LogLine, Module, Need, NeedKind, Note, Phase, Run, RunStatus, Stage, TextSource, Unit, UnitFiles, UnitState, Usage};
+use super::model::{AppState, FeedKind, LogLevel, LogLine, Module, Need, NeedKind, Note, Phase, Run, RunStatus, Selection, Stage, TextSource, Unit, UnitFiles, UnitState, Usage};
 use super::{ornament, theme};
 use super::model::facade::{work as plain_text, usage};
 use super::components::{self, Button, ButtonVariant, CopyButton, Icon, IconColor, ListItem, Tabs, Tag, TextView, notify, Notification, NotificationKind};
