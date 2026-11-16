@@ -7,6 +7,7 @@ pub(super) fn decide_via_outbox(
     service: std::sync::Arc<dyn super::super::ux::seams::ApprovalService>,
     decision: Decision,
 ) -> Res<ApprovalReceipt> {
+    const POLL_MS: u64 = 10;
     use crate::base::Failure;
     use crate::desktop::data::{approval_outbox_for, outbox::TicketState};
     use std::sync::{Arc, Mutex};
@@ -30,7 +31,7 @@ pub(super) fn decide_via_outbox(
     let ticket = outbox.submit(decision, key);
     let final_state = loop {
         match ticket.state() {
-            TicketState::Pending => std::thread::sleep(std::time::Duration::from_millis(10)),
+            TicketState::Pending => std::thread::sleep(std::time::Duration::from_millis(POLL_MS)),
             state => break state,
         }
     };

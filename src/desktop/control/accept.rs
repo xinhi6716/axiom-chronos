@@ -1,3 +1,4 @@
+#![cfg(test)]
 
     use super::*;
     use std::prelude::v1::test;

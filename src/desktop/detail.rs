@@ -1,6 +1,6 @@
 //! The right-hand panel of the Run screen: an overview of the run, one module, or one unit.
 use super::i18n::{self, tr};
-use super::model::*;
+use super::model::{AppState, FeedKind, LogLevel, LogLine, Module, Need, NeedKind, Note, Phase, Run, RunStatus, Stage, TextSource, Unit, UnitFiles, UnitState, Usage};
 use super::{ornament, theme};
 use super::model::facade::{work as plain_text, usage};
 use super::components::{self, Button, ButtonVariant, CopyButton, Icon, IconColor, ListItem, Tabs, Tag, TextView, notify, Notification, NotificationKind};
@@ -38,7 +38,7 @@ const NARROW_WIDTH: Pixels = components::LOG_HEIGHT;
 const TOOLTIP_MAX_WIDTH: Pixels = components::TOOLTIP_MAX_WIDTH;
 const REM_BASE: Pixels = components::REM_BASE;
 /// How long Resume stays disabled after a click if the run does not visibly react.
-const RESUME_SETTLE: Duration = Duration::from_secs(8);
+const RESUME_SETTLE: Duration = components::RESUME_SETTLE;
 const STAGE_NAMES: [&str; 7] = ["Astra", "Critic", "Architect", "Build", "Full test", "Memory", "Report"];
 const BRIEF_FIELDS: [&str; 4] = ["GOAL", "SCOPE", "VERIFY", "CONTEXT"];
 
