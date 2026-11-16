@@ -32,11 +32,11 @@ def parse_gdb(text):
         elif frame("dirty", "lifecycle") and frame("begin_inner", "lifecycle"):
             wait, mapped = "fake git child", frame("dirty", "lifecycle")
         else:
-            for candidate, line in [("begin_inner", 597), ("finish_inner", 1092), ("release_claim", 829)]:
+            for candidate, line in [("begin_inner", 597), ("finish_inner", 1092), ("release_claim", 829), ("waiting", 471)]:
                 if frame(candidate, "lifecycle", line):
                     wait, mapped = "claims mutex", frame(candidate, "lifecycle", line)
                     break
-        source = mapped or re.search(r"(src/[^\s:]+\.rs:\d+)", block)
+        source = mapped or re.search(r" at (src/[^\s:]+\.rs:\d+)", block)
         records.append({"thread": thread, "wait": wait,
                         "source": source.group(1) if source else None,
                         "symbols_absent": source is None})
@@ -93,7 +93,7 @@ def copy_store(source, destination):
 
 def tree_hash(root):
     digest = hashlib.sha256()
-    for path in sorted(Path(root).rglob("*")):
+    for path in sorted(Path(root).rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
         if path.is_file():
             digest.update(path.relative_to(root).as_posix().encode())
             digest.update(b"\0")

@@ -2,11 +2,20 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 import p3
 
 
 class P3EvidenceTests(unittest.TestCase):
+    def test_watchdog_stops_an_alive_unresponsive_workload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = Mock()
+            child.poll.return_value = None
+            with self.assertRaisesRegex(TimeoutError, "watchdog deadline",
+                                        msg="a live process cannot extend the watchdog deadline"):
+                p3.wait_file(Path(tmp) / "never-ready", child, p3.time.monotonic()-1)
+
     def test_add_readiness_scan_waits_on_claims_and_keeps_repo_location(self):
         trace = '''Thread 1 (LWP 77 "p3-11"):
 #1 futex_wait () at library/std/src/sys/sync/futex/unix.rs:63
