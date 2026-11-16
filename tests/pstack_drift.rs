@@ -1532,3 +1532,31 @@ fn fixture_duplicate_heading_text_changes_its_hash() {
     let after = units(&root);
     assert_ne!(before["skill:demo/references/rule.md#rule"], after["skill:demo/references/rule.md#rule"], "repeated section text must remain guarded");
 }
+
+#[test]
+fn fixture_machine_fragment_944_crosswalk_and_amendments() {
+    let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"));
+    assert!(text.is_ok(), "the module must ship its own machine map");
+    let map = guard::parse_map(&text.unwrap()).unwrap();
+    assert_eq!(map.units.keys().cloned().collect::<BTreeSet<_>>(), frozen_units(), "machine map must cover the frozen Appendix A");
+    assert_eq!(map.metadata["pstack_version"], VERSION);
+    for (unit, required) in [
+        ("skill:poteto-mode#subagents.defaults-for-every-task-call", vec!["GD-85"]),
+        ("skill:poteto-mode#subagents.match-the-model-to-the", vec!["GD-85"]),
+        ("skill:setup-pstack#1-detect-available-models", vec!["GD-85"]),
+        ("guide:01-setup#keep-the-cost-in-check", vec!["GD-85", "SK-39"]),
+        ("skill:swarm#phase-a-frame", vec!["GD-02", "SK-39"]),
+        ("skill:swarm#phase-b-fan-out", vec!["PK-06"]),
+        ("playbook:bug-fix#2", vec!["SK-48", "SK-12"]),
+        ("playbook:perf-issue#2", vec!["SK-48"]),
+        ("playbook:hillclimb#1", vec!["SK-48"]),
+        ("playbook:refactoring#1", vec!["SK-48"]),
+    ] {
+        let rows = map.units[unit]["rows"].as_array().unwrap();
+        for row in required { assert!(rows.iter().any(|v| v == row), "{unit} needs {row}"); }
+    }
+    for entry in &map.entries { assert_eq!(entry["module"], "pstack-drift-guard"); }
+    assert_eq!(map.entries.len(), 19, "own rows plus capture-harness Keep rows");
+    assert_eq!(map.ports.len(), 4, "PM-42 needs all four upstream source hashes");
+    for port in &map.ports { assert_eq!(port["sha256"].as_str().unwrap().len(), 64); }
+}
