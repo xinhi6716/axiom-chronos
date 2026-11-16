@@ -747,3 +747,19 @@ fn plaza_recent_preserves_metadata_and_handles_zero_and_full_limits() {
     let zero = engine.chat_recent("unknown", 0);
     assert!(zero.messages.is_empty() && !zero.older);
 }
+
+#[test]
+fn plaza_unknown_spend_is_not_reported_as_zero() {
+    struct Unpriced;
+    impl Provider for Unpriced {
+        fn ask(&self, _: &Ask) -> Res<Reply> {
+            Ok(Reply { text: "unpriced reply".into(), tool_requests: vec![], cost_usd: None, tokens: None })
+        }
+    }
+    let rig = rig();
+    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone());
+    engine.plaza_send("unknown-price", &PlazaAsk::Say { text: "hello".into(), mentions: vec![Speaker::Core] }).unwrap();
+    let room = engine.plaza("unknown-price");
+    let seat = room.seats.iter().find(|seat| seat.member == Speaker::Core).unwrap();
+    assert_eq!(seat.spent_usd, None, "unpriced model usage must remain unknown");
+}
