@@ -387,12 +387,28 @@ Pstack: principle-encode-lessons-in-structure, adopt, 用作業系統邊界與�
 Fix: ro-sandbox。
 Owner rule: 依授權與契約提供唯讀邊界；不把 prompt 限制當成 OS 隔離的驗收證據。
 
+## E2：第二輪裁定後的量測與棘輪
+
+來源仍為 `deddcbde6f8935f15b71820280b9488f14b70e75` 的 git archive。修正模組匯入之後的 `orch::X`、群組匯入、別名與區域解析後，完整記錄為 `docs/architecture/data/metrics-r2-deddcbde.json`；原先兩份歷史量測保留。新的跨模組 uses 為 5,664 筆（同一 file、line、symbol 去重），edges 仍為 218、pairs 仍為 21，SCC 大小仍為 20、2。
+
+`docs/architecture/data/layer-proposal-r2.json` 與 `.md` 使用正式 `ruled_anchor.json`，其 SHA256 記在 JSON 的 inputs.anchors_sha256。結果為 24 條向上邊、88 筆向上 uses、12 條同層邊、0 個同層 SCC。每條邊都有完整 uses；每條向上邊另附 symbols 與 ruling（裁定方法、拆邊方向、importer owners）。原 heuristic proposal 欄位只保留作診斷；ruling 欄位才是 R2-3 的責任與方法。這份 E2 輸出取代 X1 所述的歷史 council 輸入，並非新的分層提案。
+
+`engine/arch/baseline.json` 由 `measure.py --ratchet --rules tools/arch/ruled_r2.json` 產生，含正式 layers、24 條 upward 及 owners、所有 34 個模組的 fan_out_targets。後續 `--ratchet` 只刪除已解除的債務，不能重新加入向上邊或更改 owners／targets。`--reference <integrator-baseline>` 另檢查候選 baseline 相對整合器副本只縮小；`--merging <owner>` 要求該 owner 的向上 import 已消失，共同責任邊以 owner_files 分別檢查 importer 檔案，避免不同批次互相卡住；`--final` 要求完整 DAG 及最終 fan-out。`tests/arch_gates.rs` 以 `AXIOM_ARCH_BASELINE`、逗號分隔的 `AXIOM_ARCH_MERGING_MODULES`、`AXIOM_ARCH_FINAL=1` 接收整合器的檢查條件。模組單獨 ACCEPT 仍允許清單內的既有債務。
+
+Fan-out 投影先移除 24 條裁定向上邊，再加入裁定需要的 sink、trait implementation 與搬移程式碼之目標，最後對目標集合去重，包含 base 與 seams。除了呼叫 seam 的 orch、engine、memory、laya，也計入實作 seam 的 graph、council、evolve；cli 加入 setup，service 加入 doctor 的依賴。依據為 R2-3 第 15、16、18、19、20、23、24 項及 `metrics-r2-deddcbde.json` 中 src/cli/doctor.rs 的 uses：base、codegraph、codex、engine、graph、provenance。只刪舊邊會漏算搬移端與實作端，因此不能作為最終目標。
+
+目標集合及每個數字保存在 E2 proposal 的 ruling.fan_out_targets／fan_out；desktop 21、cli 24、orch 4、bridge 16，service 13、graph 9、evolve 9、council 7。尚未拆完時，檢查允許「最終目標數 + 尚存向上邊數」，完成後即收斂至最終數；E1 的四個 guarded fan-out 集合只額外允許這些明列的目標。這些是結構目標，並非已完成拆邊的宣稱。
+
+完整符號檢查另找到 `goal::accept_hold`（src/orch/lifecycle/scheduler.rs:75）與 `engine::interjections::paused`（同檔 :54）。兩者都是行為，不能當 base sink。前者的 importer 已由 R2-3 第 14 項交給 scheduler，結果可按 from-side pass-as-data 處理。第 13 項則只列 orch-core／accept-gate，但 `engine::interjections::paused` 在 scheduler 的 PATHS，`engine::FILES`（src/orch/restore.rs:9）在 briefs 的 PATHS；列名 owners 無權修改這兩檔。這個 owner／方法缺口已送交接 report 的 `ESCALATE (round 3)`，baseline 以 unassigned_files 明列而不改派。向上邊保留並持續阻擋 final；尚不能宣稱該邊可由原列 owners 完成。
+
+驗證命令為 `cargo test --locked --offline --no-fail-fast --test arch_gates` 與 `python -m unittest discover -s tools/arch -p "test_*.py"`。完整命令輸出、RED commit 與失敗斷言另存交接 report；本模組不執行其他 K／S5 的產品測試或效能量測。
+
 ## Limits
 
 這是 lexical gate，不是 Rust compiler。Macro bodies 與 cfg-gated code 依文字計入；test_only 依量測器的屬性與區域規則判定。覆蓋 crate::、可跨頂層的 super::、binary 的 axiom:: 與 re-exports，不代表已完成語意或型別解析。Unresolved paths 應報錯，不能默默略過。依據 arch-metrics CONTRACT 與 refs/planb/round2/README.md「Known limits」。
 
 Binary-crate 的 crate:: 與 super:: 路徑解析於該 binary，沒有建模為 library edges。bin_uses 只記錄 binary 指向 library 的入口。pub(crate) 不阻擋同一 crate 內的耦合。
 
-S5 在 deddcbde 的當前 desktop layer violation count 為 NOT_RUN，因為需要建置。本次依工作範圍未執行 cargo，也未執行 K 類列出的 Rust 測試。歷史 group 數值不能替代當前結果。Laya 效益仍 unknown；本文件沒有模型執行或獨立評估結果。
+S5 在 deddcbde 的當前 desktop layer violation count 為 NOT_RUN。本次只執行本模組的 arch_gates Rust 測試，未執行 K 類或 S5 的 Rust 測試。歷史 group 數值不能替代當前結果。Laya 效益仍 unknown；本文件沒有模型執行或獨立評估結果。
 
-Layer proposal 的 layers、upward、owner、break method 與 scaffold sink 都是 council round 2 的輸入。Owners 來自 PATHS 抽取表，不能因輸出由 tested code 生成就推論 owner map 也經過測試。最終 D2 裁定與 owner 的 D4 acknowledgement 必須讀取其正式記錄，不能從本文件推測。
+歷史 layer proposal 的 heuristic owners 與 methods 不是裁定；E2 已直接記錄 R2-1／R2-3 的 order、methods 與 importer owners。D4 的 owner acknowledgement 仍須讀取正式記錄，不能從本文件推測。此驗收限 Windows；Linux 交由 lead 的 pre-queue 驗證。

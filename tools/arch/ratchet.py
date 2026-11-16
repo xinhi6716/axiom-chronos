@@ -22,6 +22,7 @@ REASONS = {
         "a growing host or orchestration dependency set increases coupling and the scope of changes (E1)",
         "remove the new dependency by moving shared items down, adding a seam trait, or passing data"),
 }
+RULE_KEYS = ("layers", "upward", "fan_out_targets")
 
 
 def require(condition, message):
@@ -54,6 +55,16 @@ def validate(value):
                         and type(row.get("lines")) is int and row["lines"] > 1000, "invalid big file")
     require(isinstance(value["fan_out"], dict) and all(isinstance(k, str) and strings(v)
             for k, v in value["fan_out"].items()), "invalid fan_out")
+    if any(key in value for key in RULE_KEYS):
+        require(all(key in value for key in RULE_KEYS), "incomplete ruled baseline metadata")
+        require(isinstance(value["layers"], list) and all(isinstance(layer, dict)
+                and strings(layer.get("modules")) for layer in value["layers"]), "invalid layers")
+        modules = {module for layer in value["layers"] for module in layer["modules"]}
+        validate_rules(value, modules)
+        targets = value["fan_out_targets"]
+        require(isinstance(targets, dict) and set(targets) == modules
+                and all(strings(row) and set(row) <= modules - {module}
+                        for module, row in targets.items()), "invalid fan_out_targets")
     return value
 
 
@@ -97,7 +108,8 @@ def violations(metrics, old):
             module = row["path"].split("/")[1].removesuffix(".rs")
             add("big_file", [module], [row["path"]])
     for module in GUARDED:
-        extra = set(metrics["fan_out"].get(module, [])) - set(old["fan_out"].get(module, []))
+        allowed = set(old["fan_out"].get(module, [])) | set(old.get("fan_out_targets", {}).get(module, []))
+        extra = set(metrics["fan_out"].get(module, [])) - allowed
         for target in sorted(extra):
             add("fan_out", [module, target], edge_files(lambda e: e["from"] == module and e["to"] == target))
     return result
@@ -108,7 +120,125 @@ def shrink(metrics, old):
     result["fan_out"] = {module: sorted(set(targets) & set(metrics["fan_out"].get(module, [])))
                          for module, targets in old["fan_out"].items()
                          if set(targets) & set(metrics["fan_out"].get(module, []))}
+    if "layers" in old:
+        present = {(row["from"], row["to"]) for row in metrics["edges"]}
+        result.update(layers=old["layers"], upward=[row for row in old["upward"]
+                      if (row["from"], row["to"]) in present], fan_out_targets=old["fan_out_targets"])
     return result
+
+
+def validate_rules(rules, modules):
+    from layers import validate_anchors
+    require(isinstance(rules, dict), "rules must be an object")
+    _, ranks = validate_anchors({"version": 1, "source": "council-ruled baseline",
+                                "layers": rules.get("layers")}, sorted(modules))
+    require(isinstance(rules.get("upward"), list), "invalid ruled upward list")
+    seen = set()
+    for row in rules["upward"]:
+        require(isinstance(row, dict), "invalid ruled upward row")
+        a, b = row.get("from"), row.get("to")
+        require(a in ranks and b in ranks and ranks[a] < ranks[b] and (a, b) not in seen,
+                "ruled upward rows need distinct upward edges")
+        require(strings(row.get("owners")) and bool(row["owners"])
+                and isinstance(row.get("method"), str) and row["method"]
+                and isinstance(row.get("break_side"), str) and row["break_side"], "invalid ruled owner/method")
+        if "owner_files" in row:
+            require(isinstance(row["owner_files"], dict) and set(row["owner_files"]) == set(row["owners"])
+                    and all(strings(files) and bool(files) for files in row["owner_files"].values()),
+                    "owner_files must map each importer owner to its files")
+        seen.add((a, b))
+    return ranks
+
+
+def attach_rules(metrics, old, rules):
+    ranks = validate_rules(rules, metrics["top_modules"])
+    ruled = {(row["from"], row["to"]) for row in rules["upward"]}
+    additions = rules.get("fan_out_additions", {})
+    require(isinstance(additions, dict) and set(additions) <= set(ranks), "invalid fan_out_additions")
+    for module, targets in additions.items():
+        require(strings(targets) and all(target in ranks and target != module
+                and ranks[target] <= ranks[module] for target in targets), "invalid projected sink edge")
+    if "layers" in old:
+        require(old["layers"] == rules["layers"] and all(row in rules["upward"] for row in old["upward"]),
+                "existing ruled metadata cannot be changed")
+        return old
+    result = dict(old)
+    result.update(layers=rules["layers"], upward=rules["upward"], fan_out_targets={
+        module: sorted(({target for target in metrics["fan_out"].get(module, [])
+                         if (module, target) not in ruled} | set(additions.get(module, []))) - {module})
+        for module in metrics["top_modules"]})
+    return result
+
+
+def reference_failures(candidate, reference):
+    failures = []
+    allowed = (all(pair in reference["cycles"] for pair in candidate["cycles"])
+               and all(any(set(group) <= set(old) for old in reference["sccs"])
+                       for group in candidate["sccs"])
+               and {row["path"] for row in candidate["big_files"]} <= {row["path"] for row in reference["big_files"]})
+    old_domain = {(row["from"], row["to"]): set(row["files"]) for row in reference["domain_edges"]}
+    allowed &= all(set(row["files"]) <= old_domain.get((row["from"], row["to"]), set())
+                   for row in candidate["domain_edges"])
+    allowed &= all(set(targets) <= set(reference["fan_out"].get(module, []))
+                   for module, targets in candidate["fan_out"].items())
+    if "layers" in reference:
+        allowed &= (candidate.get("layers") == reference["layers"]
+                    and candidate.get("fan_out_targets") == reference["fan_out_targets"]
+                    and "upward" in candidate
+                    and all(row in reference["upward"] for row in candidate["upward"]))
+    if not allowed:
+        failures.append(("baseline_growth", [], ["engine/arch/baseline.json"],
+                         "candidate baseline increases or reassigns integrator debt",
+                         "restore the integrator metadata and only remove resolved entries"))
+    return failures
+
+
+def ruled_failures(metrics, old, merging=(), final=False):
+    if "layers" not in old:
+        require(not merging and not final, "merge/final checks require a ruled baseline")
+        return []
+    from rustpaths import strongly_connected
+    ranks = validate_rules(old, metrics["top_modules"])
+    allowed = {(row["from"], row["to"]): row for row in old["upward"]}
+    failures = []
+
+    def add(rule, modules, files, why, fix):
+        failures.append((rule, sorted(modules), sorted(set(files)), why, fix))
+
+    for edge in metrics["edges"]:
+        a, b = edge["from"], edge["to"]
+        if ranks[a] < ranks[b]:
+            if final or (a, b) not in allowed:
+                add("upward_edge", [a, b], edge["files"], "unlisted upward dependencies violate the ruled layer order",
+                    "break this edge using the R2-3 method; never add an allowance")
+            else:
+                assignment = allowed[a, b]
+                owners = set(assignment["owners"]) & set(merging)
+                owned_files = set(edge["files"])
+                if "owner_files" in assignment:
+                    owned_files &= {file for owner in owners for file in assignment["owner_files"][owner]}
+                if owners and owned_files:
+                    add("assigned_upward_edge", [a, b], owned_files, "the merging owner still carries its assigned upward import",
+                        "finish the assigned importer files before merging; other owners retain their own debt")
+    same = [edge for edge in metrics["edges"] if ranks[edge["from"]] == ranks[edge["to"]]]
+    for group in strongly_connected(same):
+        add("same_layer_scc", group, [file for edge in same if edge["from"] in group
+                                     and edge["to"] in group for file in edge["files"]],
+            "same-layer SCCs are independently forbidden by R2-1", "break a direction inside this same-layer cycle")
+    if final:
+        for group in metrics["sccs"]:
+            add("final_scc", group, [file for edge in metrics["edges"] if edge["from"] in group
+                                    and edge["to"] in group for file in edge["files"]],
+                "arch-close requires a DAG", "remove all remaining cycles")
+    for module in metrics["top_modules"]:
+        debt = sum(edge["from"] == module and ranks[module] < ranks[edge["to"]] for edge in metrics["edges"])
+        target = len(old["fan_out_targets"][module])
+        if len(metrics["fan_out"].get(module, [])) > target + (0 if final else debt):
+            add("fan_out_target", [module], [file for edge in metrics["edges"] if edge["from"] == module
+                                           for file in edge["files"]],
+                f"fan-out exceeds ruled target {target} including base and seams (remaining upward debt {debt})",
+                "reduce distinct targets; do not raise the ruled fan-out target")
+    return failures
 
 
 def diagnostic(rows):

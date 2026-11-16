@@ -370,6 +370,44 @@ def module_graph(repo, sources, top_modules, scanner):
     bin_uses = []
     reexports = []
 
+    def imported_paths(info, base):
+        bindings = []
+        scopes = []
+        for i, inline, _ in info.walk():
+            while scopes and i >= scopes[-1][1]:
+                scopes.pop()
+            if info.tokens[i].text == "use" and i + 1 < len(info.tokens):
+                start = i + 1 + (info.tokens[i + 1].text == "::")
+                leaves, _ = path_leaves(info, start)
+                for leaf in leaves:
+                    if leaf.segments and leaf.segments[-1] != "*":
+                        bindings.append((leaf.alias or leaf.segments[-1], leaf.segments,
+                                         base + inline, scopes[-1] if scopes else (-1, len(info.tokens))))
+            if info.tokens[i].text == "{" and i in info.pairs:
+                scopes.append((i, info.pairs[i]))
+        return bindings
+
+    def imported_target(bindings, local, index, module, visited=()):
+        matches = [row for row in bindings if row[0] == local and row[2] == module
+                   and row[3][0] < index < row[3][1]]
+        if not matches:
+            return None
+        binding = max(matches, key=lambda row: row[3][0])
+        if binding in visited:
+            return None
+        parts = binding[1]
+        if parts[0] == "crate":
+            return parts[1:]
+        if parts[0] == "self":
+            return module + parts[1:]
+        if parts[0] == "super":
+            count = 0
+            while count < len(parts) and parts[count] == "super":
+                count += 1
+            return module[:-count] + parts[count:] if count <= len(module) else None
+        imported = imported_target(bindings, parts[0], index, module, (*visited, binding))
+        return imported + parts[1:] if imported else None
+
     def resolve(parts, via):
         visited = set()
         while parts and parts[0] not in modules:
@@ -401,6 +439,7 @@ def module_graph(repo, sources, top_modules, scanner):
         binary = file in binaries
         base = module_paths.get(file, ())
         owner = base[0] if base else "crate"
+        bindings = imported_paths(info, base)
         consumed = 0
         public_end = 0
         for i, inline, test in info.walk():
@@ -412,6 +451,7 @@ def module_graph(repo, sources, top_modules, scanner):
             prefix = None
             via = "crate"
             count = 0
+            imported = None
             if text == "use":
                 public = public_use(info, i)
                 if public:
@@ -429,7 +469,9 @@ def module_graph(repo, sources, top_modules, scanner):
                     if text != lib_name:
                         continue
                 elif text not in ("crate", "super"):
-                    continue
+                    imported = imported_target(bindings, name(tokens[i]), i, module)
+                    if imported is None:
+                        continue
                 if i > 0 and tokens[i - 1].text == "::" and i > 1 and IDENT.fullmatch(tokens[i - 2].text):
                     continue
                 prefix = text
@@ -459,7 +501,8 @@ def module_graph(repo, sources, top_modules, scanner):
                 elif count and count < len(module):
                     continue
                 else:
-                    parts, resolved_via, reason = resolve(leaf.segments, via)
+                    parts, resolved_via, reason = resolve(
+                        imported + leaf.segments if imported is not None else leaf.segments, via)
                 if reason:
                     errors.append((file, tokens[leaf.index].offset,
                                    f"measure: unresolved path {file}:{line}: {written}: {reason}"))

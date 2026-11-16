@@ -488,6 +488,25 @@ def evidence(rows):
             (" [test]" if row["test_only"] else "") for row in rows]
 
 
+def apply_ruling(report, metrics, rules):
+    import ratchet
+    metadata = ratchet.attach_rules(metrics, ratchet.view(metrics), rules)
+    indexed = {(row["from"], row["to"]): row for row in rules["upward"]}
+    require(all((row["from"], row["to"]) in indexed for row in report["upward"]),
+            "measured upward edge is absent from the council ruling")
+    for row in report["upward"]:
+        row["ruling"] = indexed[row["from"], row["to"]]
+    for module, targets in metadata["fan_out_targets"].items():
+        report["fan_out"][module] = {"current": len(metrics["fan_out"].get(module, [])),
+                                     "after_breaks": len(targets), "targets": targets}
+    report["ruling"] = {"source": rules.get("source", "council ruling"),
+                         "upward": rules["upward"], "fan_out_additions": rules.get("fan_out_additions", {}),
+                         "fan_out_targets": metadata["fan_out_targets"],
+                         "projection": "Remove the 24 ruled upward edges, then union the explicit base/seams and moved-code targets. Count every distinct target, including base and seams; retain all other measured edges."}
+    report["provenance"]["note"] += " Ruling metadata overrides heuristic owners/methods; fan-out.after_breaks uses explicit ruled-break projections."
+    return report
+
+
 def markdown(report):
     lines = ["# Architecture layer proposal", "", f'[tested] Commit: {report["commit"]}', "",
              "[tested] = computed by tested code from measure.py output.",
@@ -519,6 +538,15 @@ def markdown(report):
         lines.append("")
 
     measured_summary = {"top_modules", "edges", "test_only_edges", "pairs", "sccs"}
+    if "ruling" in report:
+        lines.extend(["## Council round 2 ruling", "", report["ruling"]["source"], "",
+                      "This table governs owners and methods; heuristic proposal columns below remain diagnostic only.", "",
+                      report["ruling"]["projection"], ""])
+        table("Ruled upward edges", ["Edge", "Importer owners", "Side", "Method", "Full symbols [tested]"], [
+            (f'{row["from"]} → {row["to"]}', row["ruling"]["owners"], row["ruling"]["break_side"],
+             row["ruling"]["method"], row["symbols"]) for row in report["upward"]], tag="ruled")
+        table("Ruled fan-out projection", ["Module", "Target count", "All targets (including base/seams)"], [
+            (module, len(targets), targets) for module, targets in report["ruling"]["fan_out_targets"].items()], tag="ruled")
     table("Summary", ["Metric", "Value"], list(report["summary"].items()), row_tags=[
         "tested" if key in measured_summary else "proposed" for key in report["summary"]])
     table("Layers", ["Layer", "Name", "Modules"], [
@@ -593,11 +621,12 @@ def main():
     parser.add_argument("--metrics", required=True, type=Path)
     parser.add_argument("--anchors", type=Path, default=Path(__file__).with_name("layers_anchor.json"))
     parser.add_argument("--owners", type=Path)
+    parser.add_argument("--rules", type=Path)
     parser.add_argument("--out-json", required=True, type=Path)
     parser.add_argument("--out-md", required=True, type=Path)
     args = parser.parse_args()
     try:
-        inputs = [args.metrics, args.anchors] + ([args.owners] if args.owners else [])
+        inputs = [args.metrics, args.anchors] + ([args.owners] if args.owners else []) + ([args.rules] if args.rules else [])
         check_outputs(inputs, [args.out_json, args.out_md])
         metrics, metrics_hash = read_input(args.metrics, "metrics")
         anchors, anchors_hash = read_input(args.anchors, "anchors")
@@ -605,6 +634,11 @@ def main():
         report = build_report(metrics, anchors, owners, {
             "metrics_sha256": metrics_hash, "anchors_sha256": anchors_hash, "owners_sha256": owners_hash,
         })
+        if args.rules:
+            rules, rules_hash = read_input(args.rules, "rules")
+            require(rules.get("layers") == report["layers"], "rules and anchors must have the same layers")
+            report = apply_ruling(report, metrics, rules)
+            report["inputs"]["rules_sha256"] = rules_hash
         write_outputs([(args.out_json, json.dumps(report, ensure_ascii=False, indent=2) + "\n"),
                        (args.out_md, markdown(report))])
     except (ValueError, OSError, UnicodeError) as error:

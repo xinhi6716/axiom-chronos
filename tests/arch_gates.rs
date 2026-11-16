@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-const VIEW_KEYS: [&str; 7] = [
+const VIEW_KEYS: [&str; 10] = [
     "version",
     "commit",
     "cycles",
@@ -13,6 +13,9 @@ const VIEW_KEYS: [&str; 7] = [
     "domain_edges",
     "big_files",
     "fan_out",
+    "layers",
+    "upward",
+    "fan_out_targets",
 ];
 
 fn read(path: &Path, rule: &str) -> String {
@@ -49,13 +52,27 @@ fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
         "{}: {rule}: measure.py is missing",
         script.display()
     );
-    let result = Command::new(common::python())
+    let mut command = Command::new(common::python());
+    command
         .arg(&script)
         .arg("--check")
         .arg(baseline)
         .arg("--repo")
-        .arg(repo)
-        .output();
+        .arg(repo);
+    if baseline == common::repo_root().join("engine/arch/baseline.json") {
+        if let Some(reference) = std::env::var_os("AXIOM_ARCH_BASELINE") {
+            command.arg("--reference").arg(reference);
+        }
+        if let Ok(owners) = std::env::var("AXIOM_ARCH_MERGING_MODULES") {
+            for owner in owners.split(',').filter(|owner| !owner.is_empty()) {
+                command.arg("--merging").arg(owner);
+            }
+        }
+        if std::env::var("AXIOM_ARCH_FINAL").as_deref() == Ok("1") {
+            command.arg("--final");
+        }
+    }
+    let result = command.output();
     assert!(
         result.is_ok(),
         "{}: {rule}: could not run measure.py: {result:?}",
@@ -123,8 +140,58 @@ fn baseline_has_known_commit_and_view_keys() {
     assert_eq!(
         object.expect("object type was asserted").len(),
         VIEW_KEYS.len(),
-        "engine/arch/baseline.json: baseline view must contain only its seven keys"
+        "engine/arch/baseline.json: baseline view must contain only its ten keys"
     );
+}
+
+#[test]
+fn ruled_metadata_matches_recorded_evidence() {
+    let repo = common::repo_root();
+    let rules: Value =
+        serde_json::from_str(&read(&repo.join("tools/arch/ruled_r2.json"), "R2 ruling"))
+            .expect("R2 ruling must be JSON");
+    let proposal: Value = serde_json::from_str(&read(
+        &repo.join("docs/architecture/data/layer-proposal-r2.json"),
+        "R2 evidence",
+    ))
+    .expect("R2 proposal must be JSON");
+    let (_, data) = baseline();
+    assert_eq!(
+        rules["upward"].as_array().map(Vec::len),
+        Some(24),
+        "R2-3 records exactly 24 ruled upward edges"
+    );
+    assert_eq!(
+        data["layers"], rules["layers"],
+        "R2-1 layer order cannot drift"
+    );
+    assert_eq!(
+        data["fan_out_targets"], proposal["ruling"]["fan_out_targets"],
+        "R2-5 fan-out targets include base and seams and cannot be raised"
+    );
+    let allowed = rules["upward"].as_array().expect("R2 upward list");
+    for edge in data["upward"].as_array().expect("baseline upward list") {
+        assert!(
+            allowed.contains(edge),
+            "R2 upward debt only shrinks, with unchanged importer owners: {edge}"
+        );
+    }
+    assert_eq!(
+        proposal["summary"]["upward_edges"], 24,
+        "R2 full-symbol proposal upward edge count"
+    );
+    for edge in proposal["upward"].as_array().expect("proposal upward list") {
+        assert!(
+            edge["symbols"]
+                .as_array()
+                .is_some_and(|symbols| !symbols.is_empty()),
+            "R2-5 every upward edge needs its complete measured symbols"
+        );
+        assert!(
+            allowed.contains(&edge["ruling"]),
+            "R2 proposal retains the ruled method and importer owners"
+        );
+    }
 }
 
 fn negative_control(case: &str, code: i32, rule: &str, files: &[&str]) {

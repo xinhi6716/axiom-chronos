@@ -320,6 +320,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--merging", action="append", default=[], help="Owner module whose assigned edges must be gone")
     parser.add_argument("--final", action="store_true", help="Require the final DAG and fan-out targets")
     args = parser.parse_args(argv)
+    if args.rules and not args.ratchet:
+        parser.error("--rules requires --ratchet")
+    if (args.reference or args.merging or args.final) and not (args.check or args.ratchet):
+        parser.error("--reference, --merging and --final require --check or --ratchet")
     if args.commit is not None:
         if len(args.commit) > 1:
             parser.exit(2, "measure: --commit was given more than once\n")
@@ -357,7 +361,17 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("baseline does not exist")
             if args.ratchet and not re.fullmatch(r"[0-9a-f]{40}", metrics["commit"]):
                 raise ValueError("ratchet requires a known 40-digit commit")
+            if args.rules:
+                old = ratchet.attach_rules(metrics, old or ratchet.view(metrics), json.loads(args.rules.read_bytes()))
+            if (args.merging or args.final) and old is None:
+                raise ValueError("merge/final checks require a ruled baseline")
             failures = ratchet.violations(metrics, old) if old is not None else []
+            if old is not None:
+                failures.extend(ratchet.ruled_failures(metrics, old, args.merging, args.final))
+            if args.reference:
+                if old is None:
+                    raise ValueError("reference comparison needs a candidate baseline")
+                failures.extend(ratchet.reference_failures(old, ratchet.validate(json.loads(args.reference.read_bytes()))))
             if failures:
                 ratchet.diagnostic(failures)
                 return 1
@@ -367,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                 write_output(baseline, (json.dumps(value, indent=2) + "\n").encode("utf-8"))
             print(f"arch ratchet: ok ({len(metrics['cycles'])} pairs, {len(metrics['sccs'])} SCCs)")
             return 0
-        except (OSError, ValueError, UnicodeError) as error:
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError) as error:
             return output_error(baseline, error)
     # Binary output fixes both the encoding and LF newline on every platform.
     payload = (json.dumps(metrics, indent=2) + "\n").encode("utf-8")

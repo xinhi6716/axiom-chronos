@@ -3,17 +3,17 @@
 import json
 import unittest
 
-from test_measure_ratchet import MeasureRatchetContract
+import test_measure_ratchet as e1
 
 
 class RuledRatchetContract(unittest.TestCase):
-    setUp = MeasureRatchetContract.setUp
-    write_tree = MeasureRatchetContract.write_tree
-    write = MeasureRatchetContract.write
-    save = MeasureRatchetContract.save
-    invoke = MeasureRatchetContract.invoke
-    status = MeasureRatchetContract.status
-    load_json = MeasureRatchetContract.load_json
+    setUp = e1.MeasureRatchetContract.setUp
+    write_tree = e1.MeasureRatchetContract.write_tree
+    write = e1.MeasureRatchetContract.write
+    save = e1.MeasureRatchetContract.save
+    invoke = e1.MeasureRatchetContract.invoke
+    status = e1.MeasureRatchetContract.status
+    load_json = e1.MeasureRatchetContract.load_json
 
     def initialize(self):
         self.write_tree({"a": "use crate::b;", "b": "", "base": "", "seams": ""})
@@ -89,6 +89,21 @@ class RuledRatchetContract(unittest.TestCase):
         result = self.invoke()
         self.status(result, 1, "fan-out counts base and seams even before closure")
         self.assertIn("rule: fan_out_target", result.stdout)
+
+    def test_coowners_only_gate_their_importer_files(self):
+        data = self.initialize()
+        data["upward"][0].update(owners=["owner-a", "owner-b"], owner_files={
+            "owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]})
+        self.save(data)
+        self.write("src/a.rs", "mod first; mod second;")
+        self.write("src/a/first.rs", "use crate::base;")
+        self.write("src/a/second.rs", "use crate::b;")
+        self.status(self.invoke(extra=("--merging", "owner-a")), 0,
+                    "co-owner can merge after its own importer is clean")
+        result = self.invoke(extra=("--merging", "owner-b"))
+        self.status(result, 1, "remaining co-owner importer is still enforced")
+        self.assertIn("file: src/a/second.rs", result.stdout)
+        self.assertNotIn("file: src/a/first.rs", result.stdout)
 
 
 if __name__ == "__main__":
