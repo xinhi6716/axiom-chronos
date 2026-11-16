@@ -1,3 +1,5 @@
+use crate::desktop::components::{Button, TextField};
+use crate::desktop::theme::Tokened as _;
 use super::super::ux::seams::{ApprovalCard, ApprovalReceipt, Book, Decision, Verdict};
 use crate::base::Res;
 
@@ -59,17 +61,15 @@ use super::{AppState, Detail};
 use gpui_kit::{
     base::{TestSupportExt as _, TestTextExt as _},
     component::{
-        button::Button,
         h_flex,
-        input::{Input, InputState},
-        v_flex, Disableable as _, Sizable as _,
+        input::InputState,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::collections::HashMap;
 
-// Snapshots live alongside the app's approval book, not the short-lived panel.
 #[derive(Default)]
 struct CardSnapshots(
     HashMap<EntityId, (WeakEntity<AppState>, HashMap<(String, u64), ApprovalCard>)>,
@@ -241,19 +241,14 @@ pub fn approval_card(
         .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost)))
         .child(marked("approval-reason-label", tr("Reason").to_owned()))
         .child(
-            Input::new(reason)
-                .id("approval-reason")
-                .small()
+            TextField::new("approval-reason", reason, &cx.tokens())
                 .disabled(locked),
         )
         .child(
             h_flex()
                 .gap(theme::space(d, Step::Sm))
                 .child(
-                    Button::new("approval-approve")
-                        .small()
-                        .tooltip(tr("Approve"))
-                        .child(tr("Approve").test_text(tr("Approve")))
+                    Button::new("approval-approve", tr("Approve"), &cx.tokens()).tooltip(tr("Approve"))
                         .disabled(locked)
                         .on_click(move |_, _, cx| {
                             approve_state.update(cx, |state, cx| {
@@ -262,10 +257,7 @@ pub fn approval_card(
                         }),
                 )
                 .child(
-                    Button::new("approval-reject")
-                        .small()
-                        .tooltip(tr("Reject"))
-                        .child(tr("Reject").test_text(tr("Reject")))
+                    Button::new("approval-reject", tr("Reject"), &cx.tokens()).tooltip(tr("Reject"))
                         .disabled(locked || reason_empty)
                         .on_click(move |_, _, cx| {
                             let reason = reason_input.read(cx).value().to_string();

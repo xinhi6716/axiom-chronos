@@ -1,3 +1,4 @@
+use crate::desktop::components::{Button};
 use super::super::{
     i18n::{self, Lang, Table},
     theme::{self, Density, Step, Tokens},
@@ -6,7 +7,7 @@ use super::super::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     base::{TestSupportExt as _, TestTextExt as _},
-    component::{button::Button, v_flex, Sizable as _},
+    component::v_flex,
     *,
 };
 
@@ -47,10 +48,7 @@ pub fn event_row(
         )
         .when_some(s.raw.clone(), |this, raw| {
             this.child(
-                Button::new("event-raw-toggle")
-                    .small()
-                    .tooltip(label)
-                    .child(label.test_text(label))
+                Button::new("event-raw-toggle", label, _t).tooltip(label)
                     .on_click(on_toggle),
             )
             .when(expanded, |this| {

@@ -5,6 +5,13 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions};
 
+mod ux_support;
+mod desktop {
+    pub use axiom::desktop::{components, control, i18n, model, theme};
+}
+#[path = "../../../src/desktop/control/dialogs.rs"]
+mod control_dialog;
+
 fn wish_run(session: &str, title: &str) -> Run {
     let mut run = demo::sample_run();
     run.session = session.to_owned().into();
@@ -13,6 +20,25 @@ fn wish_run(session: &str, title: &str) -> Run {
     run.wish = title.to_owned().into();
     run.status = RunStatus::Active;
     run
+}
+
+#[gpui_kit::test]
+fn control_opener_renders_its_real_panel_and_actions(cx: &mut TestAppContext) {
+    let mut initial = demo::state();
+    let run = &mut initial.runs[initial.current.unwrap()];
+    run.status = RunStatus::Active;
+    run.hosted = true;
+    initial.ux.seams.interjections = None;
+    let (window, state) = ux_support::open(cx, i18n::Lang::En, initial, Screen::Wishes);
+    cx.update_window(window, |_, window, cx| {
+        control_dialog::open_control_dialog(&state, window, cx);
+    }).unwrap();
+    ux_support::capture(cx, window);
+    cx.update_window(window, |_, window, _| {
+        for id in ["dialog.control.panel", "action:dialog.control.send", "action:dialog.control.stop"] {
+            assert!(window.try_find(id).is_some(), "control opener must render {id}");
+        }
+    }).unwrap();
 }
 
 #[gpui_kit::test]

@@ -136,7 +136,7 @@ fn events_preserve_plain_messages_and_summarize_json() {
     let source = include_str!("events.rs");
     assert!(source.contains(".when_some(s.raw.clone()"));
     assert!(source.contains("event-raw-toggle"));
-    assert!(include_str!("../detail.rs").contains("summarize_text(&line.text)"));
+    assert!(include_str!("../wishes/detail/render.rs").contains("summarize_text(&line.text)"));
 }
 #[test]
 fn fake_unit_actions_deduplicate_and_reject_blank_waivers() {

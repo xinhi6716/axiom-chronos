@@ -1,0 +1,15 @@
+use crate::desktop::{control::Control, i18n::{tr, Table}, model::AppState, theme};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{div, App, AppContext as _, Entity, ParentElement as _, Styled as _, Window};
+
+const T: Table = &[("Control", "控制")];
+
+pub(crate) fn open_control_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+    let state = state.clone();
+    let control = cx.new(|cx| Control::new(state, window, cx));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog.w(theme::READ_WIDTH).title(tr(cx, T, "Control"))
+            .on_ok(|_, _, _| false)
+            .child(div().h(crate::desktop::components::LOG_HEIGHT).child(control.clone()))
+    });
+}
