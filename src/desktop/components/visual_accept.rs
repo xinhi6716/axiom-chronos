@@ -152,6 +152,7 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
             assert!(line.width > shape(&text.replace(' ', "")).width, "H2 word spaces have positive laid-out advance");
         }).join().unwrap();
     }
+    assert!(include_str!("heading.rs").contains(".child(text(label))"), "H2 renderer uses the shaped heading text");
     let source = include_str!("../ornament.rs");
     let section = source.split_once("pub fn section_label(").unwrap().1.split("\npub ").next().unwrap();
     assert!(section.contains("components::section_heading"), "H2 ornament must render the tested heading component");
@@ -185,3 +186,10 @@ fn demo_source_strings_are_neutral() {
 }
 
 
+
+#[test]
+fn caption_is_not_hidden_at_fitted_zoom() {
+    let source = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
+    assert!(!source.contains(".when(wide,") && !source.contains("wide.then("),
+        "H3 caption stays visible even when the demo graph is fitted below 60 percent");
+}
