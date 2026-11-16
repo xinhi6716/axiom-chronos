@@ -1,0 +1,528 @@
+{
+  "version": 1,
+  "commit": "deddcbde6f8935f15b71820280b9488f14b70e75",
+  "cycles": [
+    [
+      "bridge",
+      "orch"
+    ],
+    [
+      "cli",
+      "desktop"
+    ],
+    [
+      "codex",
+      "council"
+    ],
+    [
+      "codex",
+      "engine"
+    ],
+    [
+      "codex",
+      "orch"
+    ],
+    [
+      "council",
+      "engine"
+    ],
+    [
+      "council",
+      "orch"
+    ],
+    [
+      "council",
+      "paper"
+    ],
+    [
+      "council",
+      "research_program"
+    ],
+    [
+      "engine",
+      "orch"
+    ],
+    [
+      "engine",
+      "storage"
+    ],
+    [
+      "goal",
+      "orch"
+    ],
+    [
+      "goal",
+      "storage"
+    ],
+    [
+      "graph",
+      "memory"
+    ],
+    [
+      "graph",
+      "orch"
+    ],
+    [
+      "hook",
+      "usage"
+    ],
+    [
+      "laya",
+      "orch"
+    ],
+    [
+      "laya",
+      "usage"
+    ],
+    [
+      "orch",
+      "research_program"
+    ],
+    [
+      "orch",
+      "setup"
+    ],
+    [
+      "orch",
+      "storage"
+    ]
+  ],
+  "sccs": [
+    [
+      "bridge",
+      "codex",
+      "council",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "hook",
+      "laya",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "provenance",
+      "research_program",
+      "review",
+      "session",
+      "setup",
+      "storage",
+      "usage"
+    ],
+    [
+      "cli",
+      "desktop"
+    ]
+  ],
+  "domain_edges": [
+    {
+      "from": "bridge",
+      "to": "paper",
+      "files": [
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "from": "bridge",
+      "to": "research_program",
+      "files": [
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "from": "orch",
+      "to": "research_program",
+      "files": [
+        "src/orch/evidence.rs"
+      ]
+    }
+  ],
+  "big_files": [
+    {
+      "path": "src/bridge/codex_tool.rs",
+      "lines": 1076
+    },
+    {
+      "path": "src/council/member.rs",
+      "lines": 1416
+    },
+    {
+      "path": "src/council/mod.rs",
+      "lines": 1595
+    },
+    {
+      "path": "src/desktop/composer.rs",
+      "lines": 1991
+    },
+    {
+      "path": "src/desktop/control.rs",
+      "lines": 1824
+    },
+    {
+      "path": "src/desktop/detail.rs",
+      "lines": 2529
+    },
+    {
+      "path": "src/desktop/live.rs",
+      "lines": 6704
+    },
+    {
+      "path": "src/desktop/memory.rs",
+      "lines": 1066
+    },
+    {
+      "path": "src/desktop/mesh.rs",
+      "lines": 3672
+    },
+    {
+      "path": "src/desktop/model.rs",
+      "lines": 1356
+    },
+    {
+      "path": "src/desktop/ornament.rs",
+      "lines": 1020
+    },
+    {
+      "path": "src/desktop/palette.rs",
+      "lines": 1830
+    },
+    {
+      "path": "src/desktop/research/adapter.rs",
+      "lines": 1944
+    },
+    {
+      "path": "src/desktop/run_view.rs",
+      "lines": 2589
+    },
+    {
+      "path": "src/desktop/shell.rs",
+      "lines": 2500
+    },
+    {
+      "path": "src/desktop/todo.rs",
+      "lines": 2364
+    },
+    {
+      "path": "src/desktop/usage.rs",
+      "lines": 1815
+    },
+    {
+      "path": "src/desktop/wishes.rs",
+      "lines": 1337
+    },
+    {
+      "path": "src/hook/mod.rs",
+      "lines": 1227
+    },
+    {
+      "path": "src/orch/evidence.rs",
+      "lines": 1254
+    },
+    {
+      "path": "src/orch/lifecycle.rs",
+      "lines": 1482
+    },
+    {
+      "path": "src/orch/store.rs",
+      "lines": 2765
+    },
+    {
+      "path": "src/paper/citations.rs",
+      "lines": 1688
+    },
+    {
+      "path": "src/research_workspace/index.rs",
+      "lines": 1115
+    },
+    {
+      "path": "src/session/run.rs",
+      "lines": 1772
+    }
+  ],
+  "fan_out": {
+    "app": [
+      "base",
+      "goal",
+      "orch",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "board": [
+      "base",
+      "codex"
+    ],
+    "bridge": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "graph",
+      "laya",
+      "linux",
+      "memory",
+      "orch",
+      "paper",
+      "provenance",
+      "research_program",
+      "review",
+      "storage",
+      "usage"
+    ],
+    "cli": [
+      "base",
+      "bridge",
+      "codegraph",
+      "codex",
+      "council",
+      "desktop",
+      "engine",
+      "evolve",
+      "graph",
+      "hook",
+      "laya",
+      "memory",
+      "modes",
+      "orch",
+      "provenance",
+      "research_program",
+      "review",
+      "seams",
+      "service",
+      "session",
+      "storage",
+      "usage",
+      "workshop"
+    ],
+    "codegraph": [
+      "base"
+    ],
+    "codex": [
+      "base",
+      "codegraph",
+      "council",
+      "engine",
+      "orch",
+      "usage"
+    ],
+    "compute": [
+      "base",
+      "seams",
+      "usage"
+    ],
+    "council": [
+      "base",
+      "codex",
+      "engine",
+      "orch",
+      "paper",
+      "research_program",
+      "storage",
+      "usage"
+    ],
+    "desktop": [
+      "app",
+      "base",
+      "board",
+      "bridge",
+      "cli",
+      "codex",
+      "council",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "host",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "research_workspace",
+      "seams",
+      "service",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "engine": [
+      "base",
+      "codex",
+      "council",
+      "goal",
+      "memory",
+      "orch",
+      "storage",
+      "usage"
+    ],
+    "evolve": [
+      "base",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "goal": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "graph": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "usage"
+    ],
+    "hook": [
+      "base",
+      "engine",
+      "goal",
+      "graph",
+      "orch",
+      "usage"
+    ],
+    "host": [
+      "base",
+      "council",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "laya": [
+      "base",
+      "engine",
+      "evolve",
+      "goal",
+      "orch",
+      "usage"
+    ],
+    "linux": [
+      "base"
+    ],
+    "memory": [
+      "base",
+      "graph",
+      "orch"
+    ],
+    "modes": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "memory",
+      "orch",
+      "paper",
+      "review",
+      "usage"
+    ],
+    "orch": [
+      "base",
+      "bridge",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "graph",
+      "laya",
+      "research_program",
+      "seams",
+      "setup",
+      "storage"
+    ],
+    "paper": [
+      "base",
+      "council",
+      "engine",
+      "research_program",
+      "seams",
+      "usage"
+    ],
+    "provenance": [
+      "base",
+      "engine"
+    ],
+    "research_program": [
+      "base",
+      "council",
+      "orch",
+      "seams"
+    ],
+    "research_workspace": [
+      "base",
+      "paper",
+      "research_program",
+      "seams"
+    ],
+    "review": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "orch",
+      "usage"
+    ],
+    "routines": [
+      "base",
+      "seams"
+    ],
+    "service": [
+      "base",
+      "goal",
+      "host",
+      "modes",
+      "routines",
+      "seams",
+      "session",
+      "usage"
+    ],
+    "session": [
+      "base",
+      "codegraph",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "hook",
+      "modes",
+      "orch",
+      "provenance",
+      "setup",
+      "storage"
+    ],
+    "setup": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "storage": [
+      "base",
+      "engine",
+      "goal",
+      "orch"
+    ],
+    "usage": [
+      "base",
+      "hook",
+      "laya",
+      "orch",
+      "session",
+      "storage"
+    ],
+    "workshop": [
+      "base",
+      "codex",
+      "laya",
+      "seams",
+      "usage"
+    ]
+  }
+}

@@ -19,6 +19,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rustpaths import ResolutionError, module_graph, strongly_connected
+import ratchet
 
 
 IDENT = r"(?:r#)?[^\W\d]\w*"
@@ -310,12 +311,11 @@ def main(argv: list[str] | None = None) -> int:
         "--commit", action="append",
         help="Commit id (7 to 40 hex digits or unknown); defaults to Git HEAD or unknown",
     )
-    parser.add_argument("--out", type=Path, help="Write JSON atomically to a file outside --repo")
-    parser.add_argument("--check", type=Path, help="Check a baseline (not implemented)")
-    parser.add_argument("--ratchet", type=Path, help="Ratchet a baseline (not implemented)")
+    output_options = parser.add_mutually_exclusive_group()
+    output_options.add_argument("--out", type=Path, help="Write JSON atomically to a file outside --repo")
+    output_options.add_argument("--check", type=Path, help="Check structural debt against a baseline")
+    output_options.add_argument("--ratchet", type=Path, help="Atomically create or shrink a baseline")
     args = parser.parse_args(argv)
-    if args.check is not None or args.ratchet is not None:
-        return 0
     if args.commit is not None:
         if len(args.commit) > 1:
             parser.exit(2, "measure: --commit was given more than once\n")
@@ -345,6 +345,26 @@ def main(argv: list[str] | None = None) -> int:
     except ResolutionError as error:
         print(str(error), file=sys.stderr)
         return 2
+    baseline = args.check or args.ratchet
+    if baseline is not None:
+        try:
+            old = ratchet.validate(json.loads(baseline.read_bytes())) if baseline.exists() else None
+            if args.check and old is None:
+                raise ValueError("baseline does not exist")
+            if args.ratchet and not re.fullmatch(r"[0-9a-f]{40}", metrics["commit"]):
+                raise ValueError("ratchet requires a known 40-digit commit")
+            failures = ratchet.violations(metrics, old) if old is not None else []
+            if failures:
+                ratchet.diagnostic(failures)
+                return 1
+            if args.ratchet:
+                value = ratchet.shrink(metrics, old) if old is not None else ratchet.view(metrics)
+                baseline.parent.mkdir(parents=True, exist_ok=True)
+                write_output(baseline, (json.dumps(value, indent=2) + "\n").encode("utf-8"))
+            print(f"arch ratchet: ok ({len(metrics['cycles'])} pairs, {len(metrics['sccs'])} SCCs)")
+            return 0
+        except (OSError, ValueError, UnicodeError) as error:
+            return output_error(baseline, error)
     # Binary output fixes both the encoding and LF newline on every platform.
     payload = (json.dumps(metrics, indent=2) + "\n").encode("utf-8")
     if args.out is None:
