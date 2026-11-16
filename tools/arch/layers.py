@@ -187,12 +187,21 @@ def validate_metrics(metrics):
         require(sorted(actual) == cycles, "metrics.cycles: inconsistent with edges")
     fan_out = metrics["fan_out"]
     require(isinstance(fan_out, dict), "metrics.fan_out: expected object")
-    current = Counter(a for a, _ in edges)
-    for module, count in fan_out.items():
-        require(module in module_set and type(count) is int and count >= 0,
-                f"metrics.fan_out: invalid module/count {module}")
-        require(count == current[module], f"metrics.fan_out: inconsistent count for {module}")
-    require(all(module in fan_out for module in current), "metrics.fan_out: missing outgoing module")
+    current = defaultdict(set)
+    for a, b in edges:
+        current[a].add(b)
+    for module, targets in fan_out.items():
+        require(module in module_set, f"metrics.fan_out: unknown module {module}")
+        array(targets, f"metrics.fan_out.{module}")
+        for target in targets:
+            identifier(target, f"metrics.fan_out.{module} target")
+            require(target in module_set, f"metrics.fan_out.{module}: unknown target {target}")
+        require(targets == sorted(set(targets)),
+                f"metrics.fan_out.{module}: expected sorted unique targets")
+        require(targets == sorted(current[module]),
+                f"metrics.fan_out.{module}: targets disagree with edges")
+    missing = sorted(current.keys() - fan_out.keys())
+    require(not missing, f"metrics.fan_out: missing outgoing modules {', '.join(missing)}")
     return sorted(modules), edges, uses, cycles, sorted(groups)
 
 

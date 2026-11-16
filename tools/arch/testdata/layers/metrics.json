@@ -16,7 +16,7 @@
     {"from": "zeta", "to": "delta", "files": ["src/zeta/relay.rs"], "test_only": false}
   ],
   "cycles": [["alpha", "beta"], ["base", "gamma"]],
-  "fan_out": {"alpha": 2, "base": 2, "beta": 1, "delta": 1, "gamma": 1, "omega": 1, "seams": 2, "zeta": 1},
+  "fan_out": {"alpha": ["beta", "omega"], "base": ["gamma", "omega"], "beta": ["alpha"], "delta": ["omega"], "gamma": ["base"], "omega": ["zeta"], "seams": ["delta", "gamma"], "zeta": ["delta"]},
   "domain_edges": [],
   "big_files": [],
   "pub_mods": [],

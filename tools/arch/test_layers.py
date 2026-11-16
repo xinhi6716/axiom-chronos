@@ -457,5 +457,88 @@ class LayersContract(unittest.TestCase):
         self.assertEqual(len(set(modules)), 34)
 
 
+    def test_l10_count_valued_fan_out(self):
+        """L10: Count-valued fan_out is refused with exit 2 and no output."""
+        metrics, path = self.variant("metrics.json", "count-fan-out.json")
+        metrics["fan_out"] = {module: len(targets) for module, targets in metrics["fan_out"].items()}
+        self.write_variant(path, metrics)
+        self.assert_error(metrics=path, name="metrics.fan_out.alpha: expected array")
+
+    def test_l10_invalid_fan_out_targets(self):
+        """L10: Fan-out targets must be sorted, unique, valid and agree with edges."""
+        for targets in (["omega", "beta"], ["beta", "beta", "omega"],
+                        ["ghost"], [1], ["beta"], []):
+            with self.subTest(targets=targets):
+                metrics, path = self.variant("metrics.json", "invalid-fan-out.json")
+                metrics["fan_out"]["alpha"] = targets
+                self.write_variant(path, metrics)
+                self.assert_error(metrics=path, name="metrics.fan_out.alpha")
+        metrics, path = self.variant("metrics.json", "missing-fan-out.json")
+        del metrics["fan_out"]["alpha"]
+        self.write_variant(path, metrics)
+        self.assert_error(metrics=path, name="missing outgoing modules alpha")
+
+    def test_l14_reads_real_measure_output(self):
+        """L14: Real measure.py output feeds layers with hand-counted graph totals."""
+        repo = self.root / "repo"
+        source = repo / "src"
+        source.mkdir(parents=True)
+        files = {
+            "lib.rs": "pub mod alpha;\npub mod beta;\npub mod gamma;\n",
+            "alpha.rs": (
+                "pub fn run() {\n"
+                "    crate::beta::run();\n"
+                "    crate::beta::stop();\n"
+                "}\n"
+            ),
+            "beta.rs": (
+                "pub fn run() { crate::alpha::run(); }\n"
+                "pub fn stop() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn probe() { crate::gamma::run(); }\n"
+                "}\n"
+            ),
+            "gamma.rs": "pub fn run() { crate::alpha::run(); }\n",
+        }
+        for name, content in files.items():
+            (source / name).write_text(content, encoding="utf-8", newline="\n")
+        metrics = self.root / "m.json"
+        result = subprocess.run(
+            [sys.executable, str(ARCH / "measure.py"), "--repo", str(repo),
+             "--json", "--out", str(metrics)],
+            cwd=self.root, capture_output=True, timeout=30, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        anchors = self.root / "anchors.json"
+        self.write_variant(anchors, {
+            "version": 1, "source": "L14 hand-written anchors",
+            "layers": [
+                {"layer": 0, "name": "lower", "modules": ["alpha"]},
+                {"layer": 1, "name": "middle", "modules": ["beta"]},
+                {"layer": 2, "name": "upper", "modules": ["gamma"]},
+            ],
+        })
+        data, _, _ = self.output(metrics=metrics, anchors=anchors, owners=None)
+        self.assertEqual(data.get("summary"), {
+            "top_modules": 3, "edges": 4, "test_only_edges": 1, "pairs": 1,
+            "sccs": [3], "upward_edges": 2, "upward_uses": 3,
+            "upward_test_only_edges": 1, "same_layer_edges": 0, "down_edges": 2,
+        })
+
+    def test_l15_deddcbde_measurement(self):
+        """L15: The recorded real measurement is accepted without owners."""
+        metrics = ARCH.parent.parent / "docs" / "architecture" / "data" / "metrics-deddcbde.json"
+        data, _, _ = self.output(metrics=metrics, anchors=ARCH / "layers_anchor.json", owners=None)
+        summary = data.get("summary")
+        self.assertIsInstance(summary, dict)
+        for key, expected in {
+            "top_modules": 34, "edges": 218, "pairs": 21,
+            "sccs": [20, 2], "test_only_edges": 1,
+        }.items():
+            self.assertEqual(summary.get(key), expected, key)
+
+
 if __name__ == "__main__":
     unittest.main()
