@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-pub(in crate::desktop) fn suggest(text: &str) -> ModeKind {
+pub(super) fn suggest(text: &str) -> ModeKind {
     let text = text.trim();
     let lower = text.to_lowercase();
     if [
@@ -65,7 +65,7 @@ pub(in crate::desktop) fn suggest(text: &str) -> ModeKind {
     ModeKind::Wish
 }
 
-pub(in crate::desktop) fn mode_picker(
+pub(super) fn mode_picker(
     current: ModeKind,
     suggested: Option<ModeKind>,
     lang: Lang,
@@ -76,7 +76,7 @@ pub(in crate::desktop) fn mode_picker(
     picker(current, suggested, lang, t, d, on_pick, None)
 }
 
-pub(in crate::desktop) fn mode_picker_with_routine(
+pub(super) fn mode_picker_with_routine(
     current: ModeKind,
     suggested: Option<ModeKind>,
     lang: Lang,

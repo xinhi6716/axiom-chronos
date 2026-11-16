@@ -224,7 +224,7 @@ impl Render for PlazaPage {
                             .delta
                             .pixel_delta(theme::row_height(theme::density(cx)))
                             .y
-                            > px(0.)
+                            > Pixels::ZERO
                     {
                         this.load_earlier(cx);
                     }
