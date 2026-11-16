@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
-struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, interactive: bool, pending: Vec<(u64, Instant)> }
+struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(u64, Instant)> }
 static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
 fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
@@ -19,7 +19,7 @@ fn install_recorder(path: PathBuf, started: Instant) {
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, interactive: false, pending: Vec::new() });
+ *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new() });
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
@@ -31,6 +31,8 @@ pub fn event_received(seq: u64) {
 fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
   let now = Instant::now();
+  #[cfg(test)]
+  let now = tests::FRAME_CLOCK.with(|clock| clock.get()).unwrap_or(now);
   let interval = r.last.map(|last| us(start.saturating_duration_since(last))).unwrap_or(0); r.last = Some(start);
   send(r, format!("{{\"t\":\"frame\",\"start_us\":{},\"cost_us\":{},\"interval_us\":{interval}}}", us(start.saturating_duration_since(r.started)), us(now.saturating_duration_since(start))));
   if !r.first {
@@ -63,6 +65,128 @@ impl Render for Root {
 mod tests {
  use super::*;
  use std::prelude::v1::test;
+ use std::{cell::Cell, sync::{mpsc::Receiver, MutexGuard}, time::Duration};
+
+ std::thread_local! {
+  pub(super) static FRAME_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+ }
+ static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+ struct PerfLog {
+  started: Instant,
+  lines: Receiver<String>,
+  previous: Option<Recorder>,
+  _exclusive: MutexGuard<'static, ()>,
+ }
+ impl PerfLog {
+  fn new() -> Self {
+   let exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+   let started = Instant::now();
+   let (tx, lines) = sync_channel(1024);
+   let previous = recorder().lock().unwrap().replace(Recorder {
+    tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
+   });
+   Self { started, lines, previous, _exclusive: exclusive }
+  }
+  fn draw_at(&self, since_start: Duration) {
+   let now = self.started + since_start;
+   FRAME_CLOCK.with(|clock| clock.set(Some(now)));
+   frame_end(now, None);
+   FRAME_CLOCK.with(|clock| clock.set(None));
+  }
+  fn records(&self) -> Vec<serde_json::Value> {
+   self.lines.try_iter().map(|line| {
+    assert_eq!(line.lines().count(), 1, "one JSON record per perf log line");
+    serde_json::from_str(&line).expect("perf log must contain JSON")
+   }).collect()
+  }
+ }
+ impl Drop for PerfLog {
+  fn drop(&mut self) {
+   FRAME_CLOCK.with(|clock| clock.set(None));
+   *recorder().lock().unwrap() = self.previous.take();
+  }
+ }
+
+ #[test]
+ fn content_ready_follows_first_frame_after_settle() {
+  let log = PerfLog::new();
+  mark_interactive();
+  event_received(42);
+  let mut records = log.records();
+  assert!(!records.iter().any(|r| r["t"] == "first_frame" || r["t"] == "content_ready"),
+   "no first_frame or content_ready before drawing");
+  assert_eq!(records.len(), 2);
+  assert_eq!(records[0], serde_json::json!({
+   "t": "interactive", "since_start_us": records[0]["since_start_us"],
+  }), "interactive record shape must not change");
+  assert!(records[0]["since_start_us"].is_u64());
+  assert_eq!(records[1], serde_json::json!({
+   "t": "event", "seq": 42, "at_us": records[1]["at_us"],
+  }), "event record shape must not change");
+  assert!(records[1]["at_us"].is_u64());
+
+  let first = Duration::from_secs(9);
+  let mut previous_us = 0;
+  for elapsed_us in [0, 1, 2_399_999, 2_400_000, 2_599_999] {
+   log.draw_at(first + Duration::from_micros(elapsed_us));
+   let frame_records = log.records();
+   let frames: Vec<_> = frame_records.iter().filter(|r| r["t"] == "frame").collect();
+   assert_eq!(frames.len(), 1);
+   assert_eq!(frames[0], &serde_json::json!({
+    "t": "frame", "start_us": 9_000_000 + elapsed_us,
+    "cost_us": 0, "interval_us": elapsed_us - previous_us,
+   }), "existing frame record shape and units must not change");
+   previous_us = elapsed_us;
+   assert!(!frame_records.iter().any(|r| r["t"] == "content_ready"),
+    "content_ready before first_frame + 2.6 s, at +{elapsed_us} us");
+   records.extend(frame_records);
+  }
+  let first_index = records.iter().position(|r| r["t"] == "first_frame").unwrap();
+  assert_eq!(records[first_index], serde_json::json!({
+   "t": "first_frame", "since_start_us": 9_000_000,
+  }));
+  let pixels: Vec<_> = records.iter().filter(|r| r["t"] == "pixel").collect();
+  assert_eq!(pixels.len(), 1, "the input must be acknowledged by a drawn frame");
+  assert_eq!(pixels[0], &serde_json::json!({
+   "t": "pixel", "seq": 42, "latency_us": pixels[0]["latency_us"],
+  }), "pixel record shape must not change");
+  assert!(pixels[0]["latency_us"].is_u64());
+
+  log.draw_at(first + Duration::from_micros(2_600_001));
+  records.extend(log.records());
+  let ready: Vec<_> = records.iter().enumerate().filter(|(_, r)| r["t"] == "content_ready").collect();
+  assert_eq!(ready.len(), 1, "the first drawn frame after settling must emit content_ready");
+  assert!(ready[0].0 > first_index, "content_ready must follow first_frame in the log");
+  assert_eq!(ready[0].1, &serde_json::json!({
+   "t": "content_ready", "since_start_us": 11_600_001,
+  }), "content_ready must retain exactly the contracted JSON shape");
+
+  let render = include_str!("perf.rs").split("impl Render for Root").nth(1).unwrap().split("#[cfg(test)]").next().unwrap();
+  assert!(render.contains("request_animation_frame"),
+   "Root must keep requesting frames so an idle app reaches content_ready");
+ }
+
+ #[test]
+ fn content_ready_is_emitted_once() {
+  let log = PerfLog::new();
+  assert!(log.records().is_empty(), "nothing is emitted before the first frame");
+  let first = Duration::from_secs(4);
+  log.draw_at(first);
+  let mut records = log.records();
+  assert!(!records.iter().any(|r| r["t"] == "content_ready"));
+  for frame in 0..256 {
+   log.draw_at(first + Duration::from_micros(2_600_000 + frame * 16_667));
+   records.extend(log.records());
+  }
+  assert_eq!(records.iter().filter(|r| r["t"] == "frame").count(), 257);
+  assert_eq!(records.iter().filter(|r| r["t"] == "first_frame").count(), 1);
+  let ready: Vec<_> = records.iter().filter(|r| r["t"] == "content_ready").collect();
+  assert_eq!(ready.len(), 1, "many frames at and after the deadline must emit exactly once");
+  assert_eq!(ready[0], &serde_json::json!({
+   "t": "content_ready", "since_start_us": 6_600_000,
+  }));
+ }
  #[test]
  fn display_record_uses_window_refresh_and_is_json() {
   use super::super::targets::place::DisplayInfo;
@@ -81,8 +205,6 @@ mod tests {
  }
  #[test]
  fn window_roots_record_input_and_mini_start_is_instrumented() {
-  // Test support is not enabled for the gpui dependency in this crate; these
-  // assertions guard the actual wiring until a window smoke test can run.
   let render = include_str!("perf.rs").split("impl Render for Root").nth(1).unwrap().split("#[cfg(test)]").next().unwrap();
   assert!(render.contains(".capture_key_down(|_, _, cx| interactive(cx))"));
   assert!(render.contains(".capture_any_mouse_down(|_, _, cx| interactive(cx))"));
@@ -94,6 +216,7 @@ mod tests {
  }
  #[test]
  fn bounded_writer_records_frames_events_and_pixels() {
+  let _exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
   *recorder().lock().unwrap() = None;
   event_received(1); frame_end(Instant::now(), None); mark_interactive();
   assert!(recorder().lock().unwrap().is_none());

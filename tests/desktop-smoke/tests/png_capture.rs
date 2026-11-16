@@ -2,6 +2,285 @@
 mod png_support;
 #[path = "release_support/mod.rs"]
 mod release_support;
+
+#[allow(dead_code)]
+mod contract_stubs {
+    use super::png_support::Png;
+    use std::time::Instant;
+
+    pub trait SplashOnlyStub {
+        fn splash_only(&self) -> bool;
+    }
+    impl SplashOnlyStub for Png {
+        fn splash_only(&self) -> bool {
+            false
+        }
+    }
+    pub fn wait_ready(_log_text_or_path: &str, _deadline: Instant) -> Result<(), String> {
+        Ok(())
+    }
+}
+#[allow(unused_imports)]
+use contract_stubs::{wait_ready, SplashOnlyStub};
+
+fn canvas() -> png_support::Png {
+    png_support::Png {
+        width: 320,
+        height: 200,
+        rgba: [8, 10, 19, 255].repeat(320 * 200),
+    }
+}
+
+fn paint(png: &mut png_support::Png, rect: (u32, u32, u32, u32), rgb: [u8; 3]) {
+    for y in rect.1..rect.3 {
+        for x in rect.0..rect.2 {
+            let i = ((y * png.width + x) * 4) as usize;
+            png.rgba[i..i + 3].copy_from_slice(&rgb);
+        }
+    }
+}
+
+fn starfield_and_emblem() -> png_support::Png {
+    let mut png = canvas();
+    for n in 0..90 {
+        let x = (n * 73 + 17) % 320;
+        let y = (n * 47 + n * n * 3 + 11) % 200;
+        paint(&mut png, (x, y, x + 1, y + 1), [208, 220, 248]);
+    }
+    for y in 76u32..124 {
+        for x in 136u32..184 {
+            if (x as i32 - 160).pow(2) + (y as i32 - 100).pow(2) <= 24 * 24 {
+                paint(&mut png, (x, y, x + 1, y + 1), [120, 164, 224]);
+            }
+        }
+    }
+    png
+}
+
+fn panel_and_text() -> png_support::Png {
+    let mut png = canvas();
+    paint(&mut png, (0, 0, 320, 32), [62, 72, 92]);
+    paint(&mut png, (0, 32, 72, 200), [28, 36, 52]);
+    paint(&mut png, (84, 44, 308, 116), [46, 54, 68]);
+    paint(&mut png, (84, 128, 308, 188), [70, 78, 90]);
+    for (left, top, count) in [(10, 48, 5), (96, 56, 4), (96, 140, 3)] {
+        for row in 0..count {
+            for glyph in 0..8 {
+                let x = left + glyph * 6;
+                let y = top + row * 12;
+                paint(&mut png, (x, y, x + 3 + glyph % 2, y + 5), [216, 224, 236]);
+            }
+        }
+    }
+    png
+}
+
+fn png_entry(root: &std::path::Path, phase: &str, image: &png_support::Png) -> serde_json::Value {
+    let bytes = image.encode().expect("encode synthetic PNG");
+    let file = format!("files/{phase}/run.png");
+    std::fs::create_dir_all(root.join("files").join(phase)).unwrap();
+    std::fs::write(root.join(&file), &bytes).unwrap();
+    serde_json::json!({
+        "view": "run", "state": "live", "lang": "en", "theme": "dark",
+        "size": "320x200", "dpi": 96, "source_id": "synthetic", "commit": "fixture",
+        "scenario": "synthetic/run", "file": file, "sha256": png_support::hash(&bytes),
+        "width": image.width, "height": image.height
+    })
+}
+
+#[test]
+fn splash_only_fixture_fails_gate() {
+    use png_support::*;
+    let splash = Png::decode(&starfield_and_emblem().encode().unwrap()).unwrap();
+    let app = Png::decode(&panel_and_text().encode().unwrap()).unwrap();
+    assert!(
+        splash.nonblank(),
+        "splash must exercise more than the blank-image gate"
+    );
+    assert!(
+        app.nonblank(),
+        "panel fixture must pass the blank-image gate"
+    );
+    let mut errors = Vec::new();
+    if !splash.splash_only() {
+        errors.push("starfield plus emblem must be splash_only".to_owned());
+    }
+    if app.splash_only() {
+        errors.push("panels and text must not be splash_only".to_owned());
+    }
+    let cases = vec![(
+        "run".into(),
+        "live".into(),
+        "en".into(),
+        "dark".into(),
+        "320x200".into(),
+    )];
+    for (label, before, after, reject) in [
+        ("app", &app, &app, false),
+        ("current splash", &app, &splash, true),
+        ("baseline splash", &splash, &app, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let baseline = png_entry(dir.path(), "before", before);
+        let current = png_entry(dir.path(), "after", after);
+        let manifest = serde_json::json!({
+            "baseline": [baseline], "current": [current], "approvals": [],
+            "thresholds": {"run": 1.0}
+        });
+        let result = validate(dir.path(), &manifest, &cases, "synthetic");
+        match result {
+            Err(error) if reject && error.contains("splash") => {}
+            Ok(()) if !reject => {}
+            other => errors.push(format!(
+                "{label}: expected splash rejection={reject}, got {other:?}"
+            )),
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn wait_ready_times_out_without_content_ready() {
+    use png_support::*;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("perf.jsonl");
+    let first = "{\"t\":\"first_frame\",\"since_start_us\":100}\n";
+    let ready = "{\"t\":\"content_ready\",\"since_start_us\":2700100}\n";
+    let mut errors = Vec::new();
+    for (label, text, should_be_ready) in [
+        ("only first_frame", first.to_owned(), false),
+        ("ordered", format!("{first}{ready}"), true),
+        ("reversed", format!("{ready}{first}"), false),
+        ("only content_ready", ready.to_owned(), false),
+        ("empty", String::new(), false),
+        ("later ordered pair", format!("{ready}{first}{ready}"), true),
+    ] {
+        std::fs::write(&log, text).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let result = wait_ready(log.to_str().unwrap(), deadline);
+        let finished = Instant::now();
+        match result {
+            Ok(()) if should_be_ready => {}
+            Err(error) if !should_be_ready && error.contains("content_ready timed out") => {
+                if finished < deadline {
+                    errors.push(format!("{label}: returned timeout before the deadline"));
+                }
+            }
+            other => errors.push(format!("{label}: ready={should_be_ready}, got {other:?}")),
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+fn source_body<'a>(source: &'a str, signature: &str) -> &'a str {
+    let tail = source.split_once(signature).expect("source signature").1;
+    let start = tail.find('{').expect("body opening brace");
+    let mut depth = 0;
+    for (i, byte) in tail.bytes().enumerate().skip(start) {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &tail[start + 1..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed source body: {signature}");
+}
+
+#[test]
+fn capture_has_no_fixed_sleep_after_first_frame() {
+    let native = include_str!("png_support/native.rs");
+    let compact: String = native.chars().filter(|c| !c.is_whitespace()).collect();
+    let capture = source_body(&compact, "pubfncapture(");
+    let mut errors = Vec::new();
+    if !native.contains("content_ready") {
+        errors.push("native.rs must require content_ready".to_owned());
+    }
+    if !capture.contains("wait_ready(") {
+        errors.push("capture must call png_support's wait_ready".to_owned());
+    }
+    if compact.contains("from_millis(500)") {
+        errors.push("the fixed 500 ms sleep must be removed".to_owned());
+    }
+    for (offset, _) in compact.match_indices("thread::sleep(") {
+        let millis = compact[offset..]
+            .strip_prefix("thread::sleep(Duration::from_millis(")
+            .and_then(|s| s.split_once(")"))
+            .and_then(|(n, _)| n.parse::<u64>().ok());
+        let in_poll = compact.match_indices("loop{").any(|(start, _)| {
+            let body = source_body(&compact[start..], "loop");
+            start < offset && offset < start + "loop{".len() + body.len()
+        });
+        if !millis.is_some_and(|ms| (1..=50).contains(&ms)) || !in_poll {
+            errors.push(format!(
+                "only a short polling-loop sleep is allowed: {}",
+                &compact[offset..compact.len().min(offset + 70)]
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn readiness_accepts_inline_logs_and_later_file_records() {
+    use std::time::{Duration, Instant};
+    let first = "{\"t\":\"first_frame\"}\n";
+    let ready = "{\"t\":\"content_ready\"}\n";
+    assert!(wait_ready(
+        &format!("{first}not JSON\n{ready}"),
+        Instant::now() + Duration::from_secs(2),
+    ).is_ok());
+    assert!(wait_ready(
+        &format!("{ready}{first}"),
+        Instant::now() + Duration::from_millis(20),
+    ).unwrap_err().contains("content_ready timed out"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growing.jsonl");
+    std::fs::write(&path, first).unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let log_path = path.clone();
+    let waiter = std::thread::spawn(move || {
+        let result = wait_ready(
+            log_path.to_str().unwrap(), Instant::now() + Duration::from_secs(2),
+        );
+        sent.send(result).unwrap();
+    });
+    let premature = received.recv_timeout(Duration::from_millis(50));
+    std::fs::write(&path, format!("{first}{ready}")).unwrap();
+    let result = received.recv_timeout(Duration::from_secs(3));
+    waiter.join().unwrap();
+    assert!(matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+    assert_eq!(result.unwrap(), Ok(()), "must reread a growing perf log");
+}
+
+#[test]
+fn capture_window_watch_covers_post_capture_work() {
+    let native: String = include_str!("png_support/native.rs")
+        .chars().filter(|c| !c.is_whitespace()).collect();
+    let capture = source_body(&native, "pubfncapture(");
+    assert!(!capture.contains("watch.finish("), "capture must not stop the watch while the process remains alive");
+    assert!(!capture.contains(".take()"), "capture must retain the watch for DPI and PNG persistence");
+    let launch = source_body(&native, "pubfnlaunch(");
+    assert!(launch.contains("WindowWatch::start("), "start watching at launch, before capture polling");
+    assert!(capture.contains("isolation::shown("));
+    assert!(capture.contains("isolation::not_foreground("));
+    let finish = source_body(&native, "pubfnfinish(&self)");
+    let kill = finish.find(".child.kill()").expect("stop the launched process");
+    let wait = finish.find(".child.wait()").expect("reap the launched process");
+    let join = finish.find(".finish()").expect("join and check the watch");
+    assert!(kill < wait && wait < join, "monitor until the process has exited");
+    assert!(source_body(&native, "implDropforApp").contains("self.finish()"));
+    let phase: String = source_body(include_str!("png_capture.rs"), concat!("fn capture_", "phase("))
+        .chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(phase.find("entries.push(").unwrap() < phase.find("app.finish()").expect("propagate final isolation errors"));
+}
+
 #[cfg(windows)]
 fn capture_phase(phase: &str) {
     use serde_json::{json, Value};
