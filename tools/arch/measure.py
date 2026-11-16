@@ -315,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
     output_options.add_argument("--out", type=Path, help="Write JSON atomically to a file outside --repo")
     output_options.add_argument("--check", type=Path, help="Check structural debt against a baseline")
     output_options.add_argument("--ratchet", type=Path, help="Atomically create or shrink a baseline")
+    parser.add_argument("--rules", type=Path, help="Initialize council-ruled layer metadata")
+    parser.add_argument("--reference", type=Path, help="Integrator baseline; candidate debt can only shrink")
+    parser.add_argument("--merging", action="append", default=[], help="Owner module whose assigned edges must be gone")
+    parser.add_argument("--final", action="store_true", help="Require the final DAG and fan-out targets")
     args = parser.parse_args(argv)
     if args.commit is not None:
         if len(args.commit) > 1:
