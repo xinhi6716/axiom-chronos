@@ -88,7 +88,7 @@ impl Rig {
         )
         .unwrap();
         let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
-        let paper = SessionPaper::new(home.path());
+        let paper = SessionPaper::with_data_home(home.path(), home.path());
         Self {
             home,
             slots,
@@ -656,7 +656,7 @@ fn evidence_question_is_loaded_separately_from_status_hash() {
         hash: "evidence-hash".into(),
     };
     evidence::save(&store, &bundle).unwrap();
-    let service = SessionPaper::new(home.path());
+    let service = SessionPaper::with_data_home(home.path(), home.path());
     assert_eq!(
         service.status(session).unwrap().evidence.as_deref(),
         Some("evidence-hash")
