@@ -1,0 +1,69 @@
+# Pstack drift guard
+
+The Rust guard is included by `tests/pstack_drift.rs`. It uses existing locked
+dependencies and never fetches or runs the upstream scripts. The small Python
+unittest adapter preserves the required `PY(tools/pstack)` acceptance entry point;
+all domain checks and assertions run in Rust.
+
+Run with the worker protocol's Cargo environment:
+
+```sh
+cargo test --locked --offline --no-fail-fast --test pstack_drift fixture_
+python -m unittest discover -s tools/pstack -p 'test_*.py'
+```
+
+Integration and release own these gates:
+
+```sh
+cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_
+cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_
+```
+
+`real_tree_emit_unit_hashes` requires `AXIOM_PSTACK_EMIT` as an output filename.
+`AXIOM_PSTACK_ROOT` optionally selects the reference root; its default is
+`third_party/pstack`. A missing tree is a failure. Enumeration excludes the local
+`SOURCE.json` wrapper, which authenticates every other file by raw-byte SHA256.
+Unit hashes normalize CRLF; Markdown units also strip trailing line whitespace.
+Directory units hash sorted `relative/path sha256` lines joined by LF.
+
+The map reader supports the contract's TOML subset: double-quoted strings,
+booleans, unsigned integers, arrays, inline tables, `[units]`, `[external]`,
+`[[entry]]` and `[[rust_port]]`. Unsupported syntax, duplicate keys and incomplete
+values fail. Other owner fragments cannot supply the global crosswalk.
+
+Each PM-42 `[[rust_port]]` has `upstream` relative to the Pstack root, the raw
+`sha256` of that upstream test file, a `port` Rust test reference and `state`.
+Only `ported` passes the guard. All four upstream files are mandatory when PM-42
+is mapped. The initial machine fragment explicitly leaves the four ports
+`planned`: watch and briefs must supply and review the actual Rust ports before
+changing their state. The guard's own tests are not substitutes for those ports.
+
+For the upstream gate, CI first obtains the current manifest from
+`https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json` using
+its existing network step, then passes its JSON content in
+`AXIOM_PSTACK_UPSTREAM_JSON`:
+
+```sh
+cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored ci_upstream_version_is_current
+```
+
+No payload, malformed versions, or a newer version fail. No network operation
+runs during Cargo tests. Scheduling and fetching belong to release's CI workflow.
+
+Release requires a clean Git tree and `AXIOM_PSTACK_EVIDENCE` pointing to a JSONL
+export of accept-gate's full evidence. Each named test/platform needs a record:
+
+```json
+{"test":"tests/example.rs::enforces_rule","platform":"windows","commit":"<40-character HEAD>","status":"green","exit_code":0,"skipped":0}
+```
+
+Both Windows and Linux are required unless a test declares its platforms. The
+latest record for that test/platform/commit wins; failures and skipped results
+cannot reuse an earlier green. Missing commit, exit code or skip counts fail.
+The evidence file should live outside the repository. Release readiness must
+also list named-assertion RED evidence under `## Fail-first evidence` and each
+deviation's id, reason and ruling under `## Pstack adoption`.
+
+The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
+The development reference-copy checks do not establish production vendoring,
+Rust-port completeness, Linux acceptance, or release evidence.

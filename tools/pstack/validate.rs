@@ -1,20 +1,42 @@
-use super::{enumerate, files, map::{parse_map, Mapping}, sha};
+use super::{
+    enumerate, files,
+    map::{parse_map, Mapping},
+    sha,
+};
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::{Component, Path, PathBuf}, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
 use syn::spanned::Spanned;
 
 fn string<'a>(value: &'a Map<String, Value>, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 fn list(value: Option<&Value>) -> Vec<&str> {
-    value.and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    value
+        .and_then(Value::as_array)
+        .map(|v| v.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
 }
 fn path_in(repo: &Path, path: &str) -> Option<PathBuf> {
     let path = Path::new(path);
-    if path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))) { return None; }
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
     let target = repo.join(path).canonicalize().ok()?;
-    if target.starts_with(repo.canonicalize().ok()?) { Some(target) } else { None }
+    if target.starts_with(repo.canonicalize().ok()?) {
+        Some(target)
+    } else {
+        None
+    }
 }
 fn function_text(repo: &Path, reference: &str) -> Option<String> {
     let (file, name) = reference.split_once("::")?;
@@ -23,19 +45,32 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
         let pattern = format!(r"(?m)^\s*def\s+{}\s*\(", regex::escape(name));
         return Regex::new(&pattern).ok()?.is_match(&text).then_some(text);
     }
-    if !file.starts_with("tests/") || !file.ends_with(".rs") { return None; }
+    if !file.starts_with("tests/") || !file.ends_with(".rs") {
+        return None;
+    }
     let parsed = syn::parse_file(&text).ok()?;
     fn find(items: &[syn::Item], name: &str) -> Option<(usize, usize)> {
         let (first, rest) = name.split_once("::").unwrap_or((name, ""));
         for item in items {
             match item {
-                syn::Item::Fn(f) if rest.is_empty() && f.sig.ident == first && f.attrs.iter().any(|a| a.path().is_ident("test")) => {
+                syn::Item::Fn(f)
+                    if rest.is_empty()
+                        && f.sig.ident == first
+                        && f.attrs.iter().any(|a| a.path().is_ident("test")) =>
+                {
                     return Some((f.span().start().line, f.span().end().line));
                 }
                 syn::Item::Mod(m) => {
                     if let Some((_, items)) = &m.content {
-                        if m.ident == first && !rest.is_empty() { if let Some(v) = find(items, rest) { return Some(v); } }
-                        else if rest.is_empty() { if let Some(v) = find(items, name) { return Some(v); } }
+                        if m.ident == first && !rest.is_empty() {
+                            if let Some(v) = find(items, rest) {
+                                return Some(v);
+                            }
+                        } else if rest.is_empty() {
+                            if let Some(v) = find(items, name) {
+                                return Some(v);
+                            }
+                        }
                     }
                 }
                 _ => (),
@@ -44,71 +79,162 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
         None
     }
     let (start, end) = find(&parsed.items, name)?;
-    Some(text.lines().skip(start.saturating_sub(1)).take(end - start + 1).collect::<Vec<_>>().join("\n"))
+    Some(
+        text.lines()
+            .skip(start.saturating_sub(1))
+            .take(end - start + 1)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 fn exists(repo: &Path, reference: &str) -> bool {
-    if reference.contains("::") { function_text(repo, reference).is_some() }
-    else { path_in(repo, reference).is_some_and(|p| p.exists()) }
+    if reference.contains("::") {
+        function_text(repo, reference).is_some()
+    } else {
+        path_in(repo, reference).is_some_and(|p| p.exists())
+    }
 }
 
 fn mappings(maps: &Path, findings: &mut Vec<String>) -> Vec<(String, Mapping)> {
-    let Ok(dir) = fs::read_dir(maps) else { findings.push(format!("missing map fragments {}", maps.display())); return Vec::new(); };
-    let mut paths: Vec<_> = dir.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect();
+    let Ok(dir) = fs::read_dir(maps) else {
+        findings.push(format!("missing map fragments {}", maps.display()));
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = dir
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
     paths.sort();
     let mut out = Vec::new();
     for path in paths {
-        match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| parse_map(&s)) {
-            Ok(map) => out.push((path.file_stem().unwrap().to_string_lossy().into_owned(), map)),
+        match fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| parse_map(&s))
+        {
+            Ok(map) => out.push((
+                path.file_stem().unwrap().to_string_lossy().into_owned(),
+                map,
+            )),
             Err(e) => findings.push(format!("{}: {e}", path.display())),
         }
     }
-    if !out.iter().any(|(name, _)| name == "pstack-drift-guard") { findings.push("missing pstack-drift-guard.toml".into()); }
+    if !out.iter().any(|(name, _)| name == "pstack-drift-guard") {
+        findings.push("missing pstack-drift-guard.toml".into());
+    }
     out
 }
 
-fn validate_entry(repo: &Path, owner: &str, entry: &Map<String, Value>, rulings: &[&str], findings: &mut Vec<String>) {
+fn validate_entry(
+    repo: &Path,
+    owner: &str,
+    entry: &Map<String, Value>,
+    rulings: &[&str],
+    findings: &mut Vec<String>,
+) {
     let id = string(entry, "id");
     let state = string(entry, "state");
     for key in ["code"] {
-        if entry.get(key).is_some_and(|v| v.as_array().is_none_or(|a| a.iter().any(|v| v.as_str().is_none_or(|s| s.trim().is_empty())))) { findings.push(format!("{id}: {key} must be an array of nonempty strings")); }
+        if entry.get(key).is_some_and(|v| {
+            v.as_array().is_none_or(|a| {
+                a.iter()
+                    .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+            })
+        }) {
+            findings.push(format!("{id}: {key} must be an array of nonempty strings"));
+        }
     }
-    if entry.get("adds_change").is_some_and(|v| !v.is_boolean()) { findings.push(format!("{id}: adds_change must be boolean")); }
-    if entry.get("tests").is_some_and(|v| v.as_array().is_none_or(|a| a.iter().any(|v| !v.is_object()))) { findings.push(format!("{id}: tests must be an array of test references")); }
-    if string(entry, "module") != owner { findings.push(format!("{id}: wrong module in {owner}.toml")); }
-    if !["planned", "mechanism", "skill", "deviation"].contains(&state) { findings.push(format!("{id}: invalid state {state}")); }
+    if entry.get("adds_change").is_some_and(|v| !v.is_boolean()) {
+        findings.push(format!("{id}: adds_change must be boolean"));
+    }
+    if entry.get("tests").is_some_and(|v| {
+        v.as_array()
+            .is_none_or(|a| a.iter().any(|v| !v.is_object()))
+    }) {
+        findings.push(format!("{id}: tests must be an array of test references"));
+    }
+    if string(entry, "module") != owner {
+        findings.push(format!("{id}: wrong module in {owner}.toml"));
+    }
+    if !["planned", "mechanism", "skill", "deviation"].contains(&state) {
+        findings.push(format!("{id}: invalid state {state}"));
+    }
     let code = list(entry.get("code"));
-    let tests = entry.get("tests").and_then(Value::as_array).cloned().unwrap_or_default();
+    let tests = entry
+        .get("tests")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if state != "deviation" {
-        if code.is_empty() || tests.is_empty() { findings.push(format!("{id}: needs code and named tests")); }
+        if code.is_empty() || tests.is_empty() {
+            findings.push(format!("{id}: needs code and named tests"));
+        }
         for reference in &code {
             let (file, symbol) = reference.split_once("::").unwrap_or((reference, ""));
             if let Some(path) = path_in(repo, file).filter(|p| p.is_file()) {
                 if !symbol.is_empty() {
                     let text = fs::read_to_string(path).unwrap_or_default();
                     let pattern = format!(r"\b{}\b", regex::escape(symbol));
-                    if !Regex::new(&pattern).unwrap().is_match(&text) { findings.push(format!("{id}: missing code symbol {reference}")); }
+                    if !Regex::new(&pattern).unwrap().is_match(&text) {
+                        findings.push(format!("{id}: missing code symbol {reference}"));
+                    }
                 }
-            } else { findings.push(format!("{id}: missing code path {reference}")); }
+            } else {
+                findings.push(format!("{id}: missing code path {reference}"));
+            }
         }
-        if !code.is_empty() && code.iter().all(|p| matches!(p.split("::").next().unwrap().rsplit('.').next(), Some("md" | "txt"))) {
-            let loader = state == "skill" && tests.iter().any(|t| {
-                let reference = t.get("fn").and_then(Value::as_str).unwrap_or("");
-                reference.starts_with("tests/pstack_skills.rs::") && function_text(repo, reference).is_some_and(|body| code.iter().all(|p| body.contains(p.split("::").next().unwrap())))
-            });
-            if !loader { findings.push(format!("{id}: markdown-only entry lacks a named skill loader test")); }
+        if !code.is_empty()
+            && code.iter().all(|p| {
+                matches!(
+                    p.split("::").next().unwrap().rsplit('.').next(),
+                    Some("md" | "txt")
+                )
+            })
+        {
+            let loader = state == "skill"
+                && tests.iter().any(|t| {
+                    let reference = t.get("fn").and_then(Value::as_str).unwrap_or("");
+                    reference.starts_with("tests/pstack_skills.rs::")
+                        && function_text(repo, reference).is_some_and(|body| {
+                            code.iter()
+                                .all(|p| body.contains(p.split("::").next().unwrap()))
+                        })
+                });
+            if !loader {
+                findings.push(format!(
+                    "{id}: markdown-only entry lacks a named skill loader test"
+                ));
+            }
         }
-        if state != "planned" && (string(entry, "today") != "mechanism" || entry.get("adds_change") == Some(&Value::Bool(true)))
-            && !tests.iter().any(|t| t.get("first").and_then(Value::as_str) == Some("beta1-red")) {
+        if state != "planned"
+            && (string(entry, "today") != "mechanism"
+                || entry.get("adds_change") == Some(&Value::Bool(true)))
+            && !tests
+                .iter()
+                .any(|t| t.get("first").and_then(Value::as_str) == Some("beta1-red"))
+        {
             findings.push(format!("{id}: needs beta1-red test"));
         }
     }
     for test in &tests {
         let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
-        if function_text(repo, name).is_none() { findings.push(format!("{id}: missing named test {name}")); }
-        if !matches!(test.get("first").and_then(Value::as_str), Some("beta1-red" | "pre-existing")) { findings.push(format!("{id}: invalid first evidence for {name}")); }
+        if function_text(repo, name).is_none() {
+            findings.push(format!("{id}: missing named test {name}"));
+        }
+        if !matches!(
+            test.get("first").and_then(Value::as_str),
+            Some("beta1-red" | "pre-existing")
+        ) {
+            findings.push(format!("{id}: invalid first evidence for {name}"));
+        }
         if let Some(platforms) = test.get("platforms") {
             let names = list(Some(platforms));
-            if names.is_empty() || names.iter().any(|p| !["windows", "linux"].contains(p)) || names.len() != platforms.as_array().map(Vec::len).unwrap_or(0) { findings.push(format!("{id}: invalid platforms for {name}")); }
+            if names.is_empty()
+                || names.iter().any(|p| !["windows", "linux"].contains(p))
+                || names.len() != platforms.as_array().map(Vec::len).unwrap_or(0)
+            {
+                findings.push(format!("{id}: invalid platforms for {name}"));
+            }
         }
     }
     if state == "deviation" || entry.contains_key("deviation") {
@@ -116,140 +242,353 @@ fn validate_entry(repo: &Path, owner: &str, entry: &Map<String, Value>, rulings:
         if let Some(d) = deviation {
             let evidence = list(d.get("evidence"));
             let ruling = string(d, "ruling");
-            if string(d, "reason").trim().is_empty() || evidence.is_empty() || evidence.iter().any(|e| !exists(repo, e)) || !rulings.contains(&ruling) {
-                findings.push(format!("{id}: deviation needs reason, existing evidence and approved ruling {ruling}"));
+            if string(d, "reason").trim().is_empty()
+                || evidence.is_empty()
+                || evidence.iter().any(|e| !exists(repo, e))
+                || !rulings.contains(&ruling)
+            {
+                findings.push(format!(
+                    "{id}: deviation needs reason, existing evidence and approved ruling {ruling}"
+                ));
             }
-        } else { findings.push(format!("{id}: missing deviation")); }
+        } else {
+            findings.push(format!("{id}: missing deviation"));
+        }
     }
 }
 
 pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     let mut findings = Vec::new();
-    let all = match files(root) { Ok(v) => v, Err(e) => return vec![e] };
-    let units = match enumerate(root) { Ok(v) => v, Err(e) => return vec![e] };
+    let all = match files(root) {
+        Ok(v) => v,
+        Err(e) => return vec![e],
+    };
+    let units = match enumerate(root) {
+        Ok(v) => v,
+        Err(e) => return vec![e],
+    };
     let fragments = mappings(maps, &mut findings);
-    let Some((_, main)) = fragments.iter().find(|(name, _)| name == "pstack-drift-guard") else { return findings; };
+    let Some((_, main)) = fragments
+        .iter()
+        .find(|(name, _)| name == "pstack-drift-guard")
+    else {
+        return findings;
+    };
     let version = string(&main.metadata, "pstack_version");
-    if version.is_empty() { findings.push("pstack-drift-guard.toml: missing pstack_version".into()); }
-    let source: Value = all.get("SOURCE.json").and_then(|bytes| serde_json::from_slice(bytes).ok()).unwrap_or(Value::Null);
-    if source.get("version").and_then(Value::as_str) != Some(version) { findings.push("SOURCE.json version differs from pstack-drift-guard.toml".into()); }
+    if version.is_empty() {
+        findings.push("pstack-drift-guard.toml: missing pstack_version".into());
+    }
+    let source: Value = all
+        .get("SOURCE.json")
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or(Value::Null);
+    if source.get("version").and_then(Value::as_str) != Some(version) {
+        findings.push("SOURCE.json version differs from pstack-drift-guard.toml".into());
+    }
     for path in ["plugin.json", ".cursor-plugin/plugin.json"] {
-        let manifest: Value = all.get(path).and_then(|bytes| serde_json::from_slice(bytes).ok()).unwrap_or(Value::Null);
-        if manifest.get("version").and_then(Value::as_str) != Some(version) { findings.push(format!("{path} version differs from pstack-drift-guard.toml")); }
+        let manifest: Value = all
+            .get(path)
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or(Value::Null);
+        if manifest.get("version").and_then(Value::as_str) != Some(version) {
+            findings.push(format!(
+                "{path} version differs from pstack-drift-guard.toml"
+            ));
+        }
     }
     if let Some(hashes) = source.get("files").and_then(Value::as_object) {
         for (path, bytes) in &all {
-            if path == "SOURCE.json" { continue; }
-            if hashes.get(path).and_then(Value::as_str) != Some(sha(bytes).as_str()) { findings.push(format!("SOURCE.json raw sha256 mismatch or unmapped file {path}")); }
+            if path == "SOURCE.json" {
+                continue;
+            }
+            if hashes.get(path).and_then(Value::as_str) != Some(sha(bytes).as_str()) {
+                findings.push(format!(
+                    "SOURCE.json raw sha256 mismatch or unmapped file {path}"
+                ));
+            }
         }
-        for path in hashes.keys() { if !all.contains_key(path) { findings.push(format!("SOURCE.json stale file {path}")); } }
-    } else { findings.push("SOURCE.json missing files sha256 table".into()); }
-    if all.get("LICENSE") != fs::read(repo.join("licenses/pstack-MIT.txt")).ok().as_ref() || !all.contains_key("LICENSE") { findings.push("LICENSE differs from licenses/pstack-MIT.txt".into()); }
+        for path in hashes.keys() {
+            if !all.contains_key(path) {
+                findings.push(format!("SOURCE.json stale file {path}"));
+            }
+        }
+    } else {
+        findings.push("SOURCE.json missing files sha256 table".into());
+    }
+    if all.get("LICENSE") != fs::read(repo.join("licenses/pstack-MIT.txt")).ok().as_ref()
+        || !all.contains_key("LICENSE")
+    {
+        findings.push("LICENSE differs from licenses/pstack-MIT.txt".into());
+    }
     let actual: BTreeSet<_> = units.iter().map(|u| u.id.as_str()).collect();
     for unit in &units {
         match main.units.get(&unit.id) {
             None => findings.push(format!("unmapped unit {}", unit.id)),
             Some(value) => {
                 let rows = list(value.get("rows"));
-                if rows.is_empty() { findings.push(format!("{} has no row", unit.id)); }
-                for row in &rows { if !valid_row(row) { findings.push(format!("{} unknown matrix row {row}", unit.id)); } }
-                if value.get("sha256").and_then(Value::as_str) != Some(&unit.text_hash) { findings.push(format!("{} stale sha256; rows {}", unit.id, rows.join(", "))); }
+                if rows.is_empty() {
+                    findings.push(format!("{} has no row", unit.id));
+                }
+                for row in &rows {
+                    if !valid_row(row) {
+                        findings.push(format!("{} unknown matrix row {row}", unit.id));
+                    }
+                }
+                if value.get("sha256").and_then(Value::as_str) != Some(&unit.text_hash) {
+                    findings.push(format!(
+                        "{} stale sha256; rows {}",
+                        unit.id,
+                        rows.join(", ")
+                    ));
+                }
             }
         }
     }
-    for id in main.units.keys() { if !actual.contains(id.as_str()) { findings.push(format!("stale unit {id}")); } }
+    for id in main.units.keys() {
+        if !actual.contains(id.as_str()) {
+            findings.push(format!("stale unit {id}"));
+        }
+    }
     let rulings = list(main.metadata.get("rulings"));
     let mut seen = BTreeSet::new();
-    let required_ports = ["watch-pr/cli.test.ts", "watch-pr/github.test.ts", "watch-pr/policy.test.ts", "check-plan.test.ts"];
-    if main.units.values().any(|v| list(v.get("rows")).contains(&"PM-42")) {
+    let required_ports = [
+        "watch-pr/cli.test.ts",
+        "watch-pr/github.test.ts",
+        "watch-pr/policy.test.ts",
+        "check-plan.test.ts",
+    ];
+    if main
+        .units
+        .values()
+        .any(|v| list(v.get("rows")).contains(&"PK-07"))
+    {
+        for name in [
+            "deslop",
+            "control-cli",
+            "control-ui",
+            "create-skill",
+            "autopilot",
+        ] {
+            let rows = list(main.external.get(name));
+            if rows.is_empty() || rows.iter().any(|r| !valid_row(r)) {
+                findings.push(format!(
+                    "PK-07: external skill {name} needs matrix row links"
+                ));
+            }
+        }
+    }
+    if main
+        .units
+        .values()
+        .any(|v| list(v.get("rows")).contains(&"PM-42"))
+    {
         for suffix in required_ports {
             let upstream = format!("skills/poteto-mode/scripts/{suffix}");
-            if !fragments.iter().flat_map(|(_, m)| &m.ports).any(|p| string(p, "upstream") == upstream) { findings.push(format!("PM-42 missing Rust port for {upstream}")); }
+            if !fragments
+                .iter()
+                .flat_map(|(_, m)| &m.ports)
+                .any(|p| string(p, "upstream") == upstream)
+            {
+                findings.push(format!("PM-42 missing Rust port for {upstream}"));
+            }
         }
     }
     let mut port_sources = BTreeSet::new();
     for (owner, fragment) in &fragments {
-        if owner != "pstack-drift-guard" && (!fragment.units.is_empty() || !fragment.metadata.is_empty()) { findings.push(format!("{owner}.toml: crosswalk/metadata belongs to pstack-drift-guard")); }
+        if owner != "pstack-drift-guard"
+            && (!fragment.units.is_empty() || !fragment.metadata.is_empty())
+        {
+            findings.push(format!(
+                "{owner}.toml: crosswalk/metadata belongs to pstack-drift-guard"
+            ));
+        }
         for entry in &fragment.entries {
             let id = string(entry, "id");
-            if !valid_row(id) { findings.push(format!("unknown matrix entry {id}")); }
-            if !seen.insert(id) { findings.push(format!("duplicate entry {id}")); }
+            if !valid_row(id) {
+                findings.push(format!("unknown matrix entry {id}"));
+            }
+            if !seen.insert(id) {
+                findings.push(format!("duplicate entry {id}"));
+            }
             validate_entry(repo, owner, entry, &rulings, &mut findings);
         }
         for port in &fragment.ports {
-            if !port_sources.insert(string(port, "upstream")) { findings.push(format!("duplicate Rust port {}", string(port, "upstream"))); }
+            if !port_sources.insert(string(port, "upstream")) {
+                findings.push(format!("duplicate Rust port {}", string(port, "upstream")));
+            }
             validate_port(root, repo, port, &mut findings);
         }
     }
     findings
 }
 
-fn valid_row(id: &str) -> bool { include_str!("../../tests/fixtures/pstack_drift/matrix-rows.txt").lines().any(|line| line.trim() == id) }
+fn valid_row(id: &str) -> bool {
+    include_str!("../../tests/fixtures/pstack_drift/matrix-rows.txt")
+        .lines()
+        .any(|line| line.trim() == id)
+}
 
 fn validate_port(root: &Path, repo: &Path, port: &Map<String, Value>, findings: &mut Vec<String>) {
     let upstream = string(port, "upstream");
-    let hash = path_in(root, upstream).and_then(|p| fs::read(p).ok()).map(|bytes| sha(&bytes));
-    if hash.as_deref() != Some(string(port, "sha256")) { findings.push(format!("Rust port stale upstream {upstream}")); }
+    let hash = path_in(root, upstream)
+        .and_then(|p| fs::read(p).ok())
+        .map(|bytes| sha(&bytes));
+    if hash.as_deref() != Some(string(port, "sha256")) {
+        findings.push(format!("Rust port stale upstream {upstream}"));
+    }
     let target = string(port, "port");
-    if !target.starts_with("tests/") || !target.split("::").next().unwrap_or("").ends_with(".rs") || function_text(repo, target).is_none() { findings.push(format!("missing Rust port {target} for {upstream}")); }
-    if string(port, "state") != "ported" { findings.push(format!("Rust port {upstream} not ported")); }
+    if !target.starts_with("tests/")
+        || !target.split("::").next().unwrap_or("").ends_with(".rs")
+        || function_text(repo, target).is_none()
+    {
+        findings.push(format!("missing Rust port {target} for {upstream}"));
+    }
+    if string(port, "state") != "ported" {
+        findings.push(format!("Rust port {upstream} not ported"));
+    }
 }
 
 fn section<'a>(text: &'a str, title: &str) -> &'a str {
-    text.split_once(&format!("## {title}\n")).map(|(_, s)| s.split("\n## ").next().unwrap_or(s)).unwrap_or("")
+    text.split_once(&format!("## {title}\n"))
+        .map(|(_, s)| s.split("\n## ").next().unwrap_or(s))
+        .unwrap_or("")
 }
 
 fn release_commit(repo: &Path) -> Result<String, String> {
     fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-        let output = Command::new("git").arg("--no-optional-locks").arg("-C").arg(repo).args(args).output().map_err(|e| e.to_string())?;
-        if output.status.success() { Ok(String::from_utf8_lossy(&output.stdout).trim().to_string()) }
-        else { Err(format!("cannot identify release tree: {}", String::from_utf8_lossy(&output.stderr))) }
+        let output = Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            Err(format!(
+                "cannot identify release tree: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
     }
     let commit = git(repo, &["rev-parse", "HEAD"])?;
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("invalid release commit".into()); }
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid release commit".into());
+    }
     let status = git(repo, &["status", "--porcelain", "--untracked-files=all"])?;
-    if !status.is_empty() { return Err(format!("dirty release tree: {status}")); }
+    if !status.is_empty() {
+        return Err(format!("dirty release tree: {status}"));
+    }
     Ok(commit)
 }
 
 pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     let mut findings = check_tree(root, maps, repo);
     let fragments = mappings(maps, &mut findings);
-    let Some((_, main)) = fragments.iter().find(|(n, _)| n == "pstack-drift-guard") else { return findings; };
-    let entries: BTreeMap<_, _> = fragments.iter().flat_map(|(_, m)| &m.entries).map(|e| (string(e, "id"), e)).collect();
+    let Some((_, main)) = fragments.iter().find(|(n, _)| n == "pstack-drift-guard") else {
+        return findings;
+    };
+    let entries: BTreeMap<_, _> = fragments
+        .iter()
+        .flat_map(|(_, m)| &m.entries)
+        .map(|e| (string(e, "id"), e))
+        .collect();
     for unit in main.units.values() {
-        for row in list(unit.get("rows")) { if !entries.contains_key(row) { findings.push(format!("missing release entry {row}")); } }
+        for row in list(unit.get("rows")) {
+            if !entries.contains_key(row) {
+                findings.push(format!("missing release entry {row}"));
+            }
+        }
+    }
+    for (name, rows) in &main.external {
+        for row in list(Some(rows)) {
+            if !entries.contains_key(row) {
+                findings.push(format!(
+                    "PK-07: external skill {name} missing release entry {row}"
+                ));
+            }
+        }
     }
     let evidence_path = env::var_os("AXIOM_PSTACK_EVIDENCE").map(PathBuf::from);
-    let evidence_text = evidence_path.and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let evidence_text = evidence_path
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
     let mut evidence = Vec::new();
     for line in evidence_text.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<Value>(line) { Ok(v) => evidence.push(v), Err(e) => findings.push(format!("invalid release evidence: {e}")) }
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => evidence.push(v),
+            Err(e) => findings.push(format!("invalid release evidence: {e}")),
+        }
     }
     let commit = release_commit(repo);
-    if let Err(e) = &commit { findings.push(e.clone()); }
-    let readiness = fs::read_to_string(repo.join("docs/release-readiness-3.0.0.md")).unwrap_or_default().replace("\r\n", "\n");
+    if let Err(e) = &commit {
+        findings.push(e.clone());
+    }
+    let readiness = fs::read_to_string(repo.join("docs/release-readiness-3.0.0.md"))
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
     let reds = section(&readiness, "Fail-first evidence");
     let adoption = section(&readiness, "Pstack adoption");
     for (id, entry) in &entries {
-        if string(entry, "state") == "planned" { findings.push(format!("{id}: planned at release")); }
+        if string(entry, "state") == "planned" {
+            findings.push(format!("{id}: planned at release"));
+        }
         if let Some(tests) = entry.get("tests").and_then(Value::as_array) {
             for test in tests {
                 let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
-                let platforms = if test.get("platforms").is_some() { list(test.get("platforms")) } else { vec!["windows", "linux"] };
+                let platforms = if test.get("platforms").is_some() {
+                    list(test.get("platforms"))
+                } else {
+                    vec!["windows", "linux"]
+                };
                 for platform in platforms {
-                    let row = evidence.iter().rev().find(|e| e.get("test").and_then(Value::as_str) == Some(name) && e.get("platform").and_then(Value::as_str) == Some(platform) && commit.as_ref().ok().is_some_and(|c| e.get("commit").and_then(Value::as_str) == Some(c.as_str())));
-                    let green = row.is_some_and(|e| e.get("status").and_then(Value::as_str) == Some("green") && e.get("exit_code").and_then(Value::as_i64) == Some(0) && e.get("skipped").and_then(Value::as_u64) == Some(0));
-                    if !green { findings.push(format!("{id}: {name} lacks exact-tree green evidence on {platform}")); }
+                    let row = evidence.iter().rev().find(|e| {
+                        e.get("test").and_then(Value::as_str) == Some(name)
+                            && e.get("platform").and_then(Value::as_str) == Some(platform)
+                            && commit.as_ref().ok().is_some_and(|c| {
+                                e.get("commit").and_then(Value::as_str) == Some(c.as_str())
+                            })
+                    });
+                    let green = row.is_some_and(|e| {
+                        e.get("status").and_then(Value::as_str) == Some("green")
+                            && e.get("exit_code").and_then(Value::as_i64) == Some(0)
+                            && e.get("skipped").and_then(Value::as_u64) == Some(0)
+                    });
+                    if !green {
+                        findings.push(format!(
+                            "{id}: {name} lacks exact-tree green evidence on {platform}"
+                        ));
+                    }
                 }
                 if test.get("first").and_then(Value::as_str) == Some("beta1-red") {
-                    let red = reds.lines().any(|line| line.contains(name) && line.contains("FAIL") && line.contains("assertion") && (line.contains("stub") || line.contains("orch-stubs") || line.contains("deddcbde")) && !line.contains("error[E"));
-                    if !red { findings.push(format!("{id}: {name} lacks named-assertion fail-first evidence on stub tree")); }
+                    let red = reds.lines().any(|line| {
+                        line.contains(name)
+                            && line.contains("FAIL")
+                            && line.contains("assertion")
+                            && (line.contains("stub")
+                                || line.contains("orch-stubs")
+                                || line.contains("deddcbde"))
+                            && !line.contains("error[E")
+                    });
+                    if !red {
+                        findings.push(format!(
+                            "{id}: {name} lacks named-assertion fail-first evidence on stub tree"
+                        ));
+                    }
                 }
             }
         }
         if let Some(d) = entry.get("deviation").and_then(Value::as_object) {
-            if !adoption.lines().any(|line| line.contains(id) && line.contains(string(d, "reason")) && line.contains(string(d, "ruling"))) { findings.push(format!("{id}: deviation missing reason/ruling in Pstack adoption")); }
+            if !adoption.lines().any(|line| {
+                line.contains(id)
+                    && line.contains(string(d, "reason"))
+                    && line.contains(string(d, "ruling"))
+            }) {
+                findings.push(format!(
+                    "{id}: deviation missing reason/ruling in Pstack adoption"
+                ));
+            }
         }
     }
     findings

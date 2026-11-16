@@ -1,4 +1,5 @@
-#[path = "../tools/pstack/guard.rs"] mod guard;
+#[path = "../tools/pstack/guard.rs"]
+mod guard;
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -346,10 +347,29 @@ impl Fixture {
     fn evidence(&self, platforms: &[&str]) -> PathBuf {
         let path = self.repo.join("evidence.jsonl");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git").arg("-C").arg(&self.repo)
-                .args(["-c", "user.name=Pstack fixture", "-c", "user.email=fixture@invalid.example", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=.git/no-hooks"])
-                .args(args).output().unwrap();
-            assert!(out.status.success(), "fixture git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args([
+                    "-c",
+                    "user.name=Pstack fixture",
+                    "-c",
+                    "user.email=fixture@invalid.example",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "core.hooksPath=.git/no-hooks",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "fixture git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         if !self.repo.join(".git").exists() {
@@ -357,7 +377,13 @@ impl Fixture {
             put(&self.repo, ".git/info/exclude", "evidence.jsonl\n");
         }
         git(&["add", "."]);
-        git(&["commit", "--quiet", "--allow-empty", "-m", "fixture release tree"]);
+        git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "fixture release tree",
+        ]);
         let commit = git(&["rev-parse", "HEAD"]);
         let lines = platforms
             .iter()
@@ -1416,17 +1442,30 @@ fn release_pstack_adoption_lists_deviations() {
 #[test]
 fn fixture_upstream_equal_older_numeric_and_invalid() {
     for upstream in ["0.15.42", "0.15.9"] {
-        assert!(guard::upstream_check(VERSION, &format!("{{\"version\":\"{upstream}\"}}")).is_ok(), "upstream equal or older must pass: {upstream}");
+        assert!(
+            guard::upstream_check(VERSION, &format!("{{\"version\":\"{upstream}\"}}")).is_ok(),
+            "upstream equal or older must pass: {upstream}"
+        );
     }
     for payload in ["{}", "[]", "not json", "{\"version\":\"0.15.bad\"}"] {
-        assert!(guard::upstream_check(VERSION, payload).is_err(), "invalid upstream must fail: {payload}");
+        assert!(
+            guard::upstream_check(VERSION, payload).is_err(),
+            "invalid upstream must fail: {payload}"
+        );
     }
-    assert!(guard::upstream_check("bad", "{\"version\":\"0.15.42\"}").is_err(), "invalid local version must fail");
+    assert!(
+        guard::upstream_check("bad", "{\"version\":\"0.15.42\"}").is_err(),
+        "invalid local version must fail"
+    );
 }
 
 #[test]
 fn fixture_upstream_newer_fails_with_message() {
-    assert_eq!(guard::upstream_check(VERSION, "{\"version\":\"0.15.100\"}").unwrap_err(), "Pstack 0.15.100 released: re-vendor and re-map", "newer upstream must name remediation");
+    assert_eq!(
+        guard::upstream_check(VERSION, "{\"version\":\"0.15.100\"}").unwrap_err(),
+        "Pstack 0.15.100 released: re-vendor and re-map",
+        "newer upstream must name remediation"
+    );
 }
 
 #[test]
@@ -1444,15 +1483,23 @@ fn fixture_release_rejects_wrong_commit_and_dirty_tree() {
     let _env = EvidenceEnv::set(&evidence);
     assert_clean(&fixture.release(), "current release tree");
     let valid = fs::read_to_string(&evidence).unwrap();
-    let wrong = valid.lines().map(|line| {
-        let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
-        value["commit"] = serde_json::json!("0000000000000000000000000000000000000000");
-        value.to_string()
-    }).collect::<Vec<_>>().join("\n");
+    let wrong = valid
+        .lines()
+        .map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+            value["commit"] = serde_json::json!("0000000000000000000000000000000000000000");
+            value.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     fs::write(&evidence, wrong).unwrap();
     finding(&fixture.release(), &["enforces_demo", "exact-tree"]);
     fs::write(&evidence, valid).unwrap();
-    put(&fixture.repo, "src/fixture_gate.rs", "pub fn enforce_pstack() { let changed = true; }\n");
+    put(
+        &fixture.repo,
+        "src/fixture_gate.rs",
+        "pub fn enforce_pstack() { let changed = true; }\n",
+    );
     finding(&fixture.release(), &["dirty"]);
 }
 
@@ -1463,7 +1510,8 @@ fn fixture_release_latest_result_and_no_skips() {
     let _env = EvidenceEnv::set(&evidence);
     assert_clean(&fixture.release(), "current green evidence");
     let valid = fs::read_to_string(&evidence).unwrap();
-    let mut failed: serde_json::Value = serde_json::from_str(valid.lines().last().unwrap()).unwrap();
+    let mut failed: serde_json::Value =
+        serde_json::from_str(valid.lines().last().unwrap()).unwrap();
     failed["status"] = serde_json::json!("failed");
     failed["exit_code"] = serde_json::json!(1);
     fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
@@ -1478,10 +1526,20 @@ fn fixture_release_latest_result_and_no_skips() {
 #[test]
 fn fixture_pm42_requires_sha_linked_rust_ports() {
     let mut fixture = Fixture::new();
-    fixture.crosswalk.get_mut("skill:demo").unwrap().0.push("PM-42".into());
+    fixture
+        .crosswalk
+        .get_mut("skill:demo")
+        .unwrap()
+        .0
+        .push("PM-42".into());
     fixture.save_map();
     finding(&fixture.check(), &["PM-42", "cli.test.ts"]);
-    let sources = ["watch-pr/cli.test.ts", "watch-pr/github.test.ts", "watch-pr/policy.test.ts", "check-plan.test.ts"];
+    let sources = [
+        "watch-pr/cli.test.ts",
+        "watch-pr/github.test.ts",
+        "watch-pr/policy.test.ts",
+        "check-plan.test.ts",
+    ];
     for source in sources {
         let path = format!("skills/poteto-mode/scripts/{source}");
         put(&fixture.root, &path, "upstream test source\n");
@@ -1489,7 +1547,12 @@ fn fixture_pm42_requires_sha_linked_rust_ports() {
     let mut text = fs::read_to_string(fixture.maps.join("pstack-drift-guard.toml")).unwrap();
     for source in sources {
         let path = format!("skills/poteto-mode/scripts/{source}");
-        text.push_str(&format!("\n[[rust_port]]\nupstream = {}\nsha256 = {}\nport = {}\nstate = \"ported\"\n", quoted(&path), quoted(&sha("upstream test source\n")), quoted(NAMED_TEST)));
+        text.push_str(&format!(
+            "\n[[rust_port]]\nupstream = {}\nsha256 = {}\nport = {}\nstate = \"ported\"\n",
+            quoted(&path),
+            quoted(&sha("upstream test source\n")),
+            quoted(NAMED_TEST)
+        ));
     }
     put(&fixture.maps, "pstack-drift-guard.toml", &text);
     let upstream = "skills/poteto-mode/scripts/watch-pr/cli.test.ts";
@@ -1503,16 +1566,32 @@ fn fixture_malformed_map_values_fail_closed() {
     fixture.clean();
     let path = fixture.maps.join("pstack-drift-guard.toml");
     let valid = fs::read_to_string(&path).unwrap();
-    fs::write(&path, valid.replace("code = [\"src/fixture_gate.rs::enforce_pstack\"]", "code = [\"src/fixture_gate.rs::enforce_pstack\", true]")).unwrap();
+    fs::write(
+        &path,
+        valid.replace(
+            "code = [\"src/fixture_gate.rs::enforce_pstack\"]",
+            "code = [\"src/fixture_gate.rs::enforce_pstack\", true]",
+        ),
+    )
+    .unwrap();
     finding(&fixture.check(), &[ROW, "code"]);
-    fs::write(&path, valid.replace("adds_change = true", "adds_change = \"true\"")).unwrap();
+    fs::write(
+        &path,
+        valid.replace("adds_change = true", "adds_change = \"true\""),
+    )
+    .unwrap();
     finding(&fixture.check(), &[ROW, "adds_change"]);
 }
 
 #[test]
 fn fixture_external_skills_require_named_row_links() {
     let mut fixture = Fixture::new();
-    fixture.crosswalk.get_mut("skill:demo").unwrap().0.push("PK-07".into());
+    fixture
+        .crosswalk
+        .get_mut("skill:demo")
+        .unwrap()
+        .0
+        .push("PK-07".into());
     fixture.save_map();
     finding(&fixture.check(), &["PK-07", "deslop"]);
     let path = fixture.maps.join("pstack-drift-guard.toml");
@@ -1520,17 +1599,37 @@ fn fixture_external_skills_require_named_row_links() {
     let external = "\n[external]\ndeslop = [\"PM-12\"]\ncontrol-cli = [\"PM-14\"]\ncontrol-ui = [\"PM-14\"]\ncreate-skill = [\"PL-001\"]\nautopilot = [\"PL-024\"]\n";
     fs::write(&path, format!("{original}{external}")).unwrap();
     fixture.clean();
-    fs::write(&path, format!("{original}{}", external.replace("[\"PM-12\"]", "[\"NOT-A-ROW\"]"))).unwrap();
+    fs::write(
+        &path,
+        format!(
+            "{original}{}",
+            external.replace("[\"PM-12\"]", "[\"NOT-A-ROW\"]")
+        ),
+    )
+    .unwrap();
     finding(&fixture.check(), &["PK-07", "deslop"]);
 }
 
 #[test]
 fn fixture_duplicate_heading_text_changes_its_hash() {
-    let (_tmp, root) = tree("duplicate-heading-hash", &[("skills/demo/references/rule.md", "## Rule\nFirst.\n\n## Rule\nSecond.")]);
+    let (_tmp, root) = tree(
+        "duplicate-heading-hash",
+        &[(
+            "skills/demo/references/rule.md",
+            "## Rule\nFirst.\n\n## Rule\nSecond.",
+        )],
+    );
     let before = units(&root);
-    put(&root, "skills/demo/references/rule.md", "## Rule\nFirst.\n\n## Rule\nChanged.");
+    put(
+        &root,
+        "skills/demo/references/rule.md",
+        "## Rule\nFirst.\n\n## Rule\nChanged.",
+    );
     let after = units(&root);
-    assert_ne!(before["skill:demo/references/rule.md#rule"], after["skill:demo/references/rule.md#rule"], "repeated section text must remain guarded");
+    assert_ne!(
+        before["skill:demo/references/rule.md#rule"], after["skill:demo/references/rule.md#rule"],
+        "repeated section text must remain guarded"
+    );
 }
 
 #[test]
@@ -1538,13 +1637,29 @@ fn fixture_machine_fragment_944_crosswalk_and_amendments() {
     let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"));
     assert!(text.is_ok(), "the module must ship its own machine map");
     let map = guard::parse_map(&text.unwrap()).unwrap();
-    assert_eq!(map.units.keys().cloned().collect::<BTreeSet<_>>(), frozen_units(), "machine map must cover the frozen Appendix A");
+    assert_eq!(
+        map.units.keys().cloned().collect::<BTreeSet<_>>(),
+        frozen_units(),
+        "machine map must cover the frozen Appendix A"
+    );
     assert_eq!(map.metadata["pstack_version"], VERSION);
     for (unit, required) in [
-        ("skill:poteto-mode#subagents.defaults-for-every-task-call", vec!["GD-85"]),
-        ("skill:poteto-mode#subagents.match-the-model-to-the", vec!["GD-85"]),
-        ("skill:setup-pstack#1-detect-available-models", vec!["GD-85"]),
-        ("guide:01-setup#keep-the-cost-in-check", vec!["GD-85", "SK-39"]),
+        (
+            "skill:poteto-mode#subagents.defaults-for-every-task-call",
+            vec!["GD-85"],
+        ),
+        (
+            "skill:poteto-mode#subagents.match-the-model-to-the",
+            vec!["GD-85"],
+        ),
+        (
+            "skill:setup-pstack#1-detect-available-models",
+            vec!["GD-85"],
+        ),
+        (
+            "guide:01-setup#keep-the-cost-in-check",
+            vec!["GD-85", "SK-39"],
+        ),
         ("skill:swarm#phase-a-frame", vec!["GD-02", "SK-39"]),
         ("skill:swarm#phase-b-fan-out", vec!["PK-06"]),
         ("playbook:bug-fix#2", vec!["SK-48", "SK-12"]),
@@ -1553,10 +1668,38 @@ fn fixture_machine_fragment_944_crosswalk_and_amendments() {
         ("playbook:refactoring#1", vec!["SK-48"]),
     ] {
         let rows = map.units[unit]["rows"].as_array().unwrap();
-        for row in required { assert!(rows.iter().any(|v| v == row), "{unit} needs {row}"); }
+        for row in required {
+            assert!(rows.iter().any(|v| v == row), "{unit} needs {row}");
+        }
     }
-    for entry in &map.entries { assert_eq!(entry["module"], "pstack-drift-guard"); }
-    assert_eq!(map.entries.len(), 19, "own rows plus capture-harness Keep rows");
-    assert_eq!(map.ports.len(), 4, "PM-42 needs all four upstream source hashes");
-    for port in &map.ports { assert_eq!(port["sha256"].as_str().unwrap().len(), 64); }
+    for entry in &map.entries {
+        assert_eq!(entry["module"], "pstack-drift-guard");
+    }
+    assert_eq!(
+        map.entries.len(),
+        19,
+        "own rows plus capture-harness Keep rows"
+    );
+    assert_eq!(
+        map.ports.len(),
+        4,
+        "PM-42 needs all four upstream source hashes"
+    );
+    for port in &map.ports {
+        assert_eq!(port["sha256"].as_str().unwrap().len(), 64);
+    }
+}
+
+#[test]
+#[ignore]
+fn ci_upstream_version_is_current() {
+    let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"))
+        .expect("required machine map");
+    let map = guard::parse_map(&text).expect("valid machine map");
+    let local = map.metadata["pstack_version"]
+        .as_str()
+        .expect("mapped Pstack version");
+    let payload = env::var("AXIOM_PSTACK_UPSTREAM_JSON").expect("CI must supply the freshly fetched upstream plugin.json as AXIOM_PSTACK_UPSTREAM_JSON; cargo never fetches");
+    let result = guard::upstream_check(local, &payload);
+    assert!(result.is_ok(), "{}", result.unwrap_err());
 }
