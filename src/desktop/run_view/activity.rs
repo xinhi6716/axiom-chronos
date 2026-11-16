@@ -102,9 +102,9 @@ pub(super) fn who_running(
                         .child(div().flex_1().min_w_0().child(text.clone().test_text(text)))
                         .when_some(session, |row, session| {
                             row.child(
-                                Button::new(("watch-session", i), watch_label, &t).accessibility_label(watch_label).on_click(move |_, window, cx| {
+                                div().id(("watch-session", i)).child(Button::new(("watch-session-control", i), watch_label, &t).accessibility_label(watch_label).on_click(move |_, window, cx| {
                                         on_watch(session.clone(), window, cx)
-                                    }).test_text(watch_label),
+                                    }).test_text(watch_label)),
                             )
                         })
                 }),

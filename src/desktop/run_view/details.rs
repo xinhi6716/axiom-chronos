@@ -18,7 +18,7 @@ impl RunView {
         let height = self.details_height.get();
         let layout_height = layout_height(height, app.ux.seams.interjections.is_some(), padding);
         let layout = board_layout(layout_height, runs.len(), runs.iter().filter(|&&i| needs_you(&app.runs[i])).count(), padding)
-            .filter(|_| *selection == Selection::None && app.ux.seams.approvals.is_none() && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty());
+            .filter(|_| *selection == Selection::None && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty());
         let measured_height = self.details_height.clone();
         let board = layout.map(|layout| {
             let levels: std::collections::HashMap<SharedString, f32> = runs.iter()
