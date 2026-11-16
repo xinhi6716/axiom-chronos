@@ -7,6 +7,15 @@ import p3
 
 
 class P3EvidenceTests(unittest.TestCase):
+    def test_add_readiness_scan_waits_on_claims_and_keeps_repo_location(self):
+        trace = '''Thread 1 (LWP 77 "p3-11"):
+#1 futex_wait () at library/std/src/sys/sync/futex/unix.rs:63
+#5 waiting () at src/orch/lifecycle.rs:471
+'''
+        record = p3.parse_gdb(trace)[0]
+        self.assertEqual(record["wait"], "claims mutex", "readiness scan acquisition is captured too")
+        self.assertEqual(record["source"], "src/orch/lifecycle.rs:471")
+
     def test_gdb_accepts_unqualified_debugger_symbols(self):
         trace = '''Thread 1 (LWP 77 "p3-06"):
 #0 futex_wait () at futex.c:146
