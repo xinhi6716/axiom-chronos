@@ -5,7 +5,7 @@ use regex::Regex;
 fn slug(text: &str, label: bool) -> String {
     let links = Regex::new(r"\[([^\]]+)\]\([^)]*\)").unwrap();
     let text = links.replace_all(text, "$1");
-    let text = text.replace(['`', '*', '_'], "").to_ascii_lowercase();
+    let text = if label { text.replace(['`', '*'], "") } else { text.replace(['`', '*', '_'], "") }.to_ascii_lowercase();
     let words = Regex::new("[^a-z0-9]+").unwrap();
     let text = words.replace_all(&text, "-");
     let text = text.trim_matches('-');
@@ -59,8 +59,16 @@ fn blocks(lines: &[&str]) -> Vec<Block> {
             Kind::Heading => (),
             Kind::Fence => { while i < lines.len() { let close = lines[i].starts_with("```"); i += 1; if close { break; } } }
             _ => {
-                while i < lines.len() && !lines[i].trim().is_empty() && heading(lines[i]).is_none()
-                    && numbered(lines[i]).is_none() && !bullet(lines[i]) && !lines[i].starts_with("```") && label(lines[i]).is_none() { i += 1; }
+                while i < lines.len() {
+                    if lines[i].trim().is_empty() {
+                        let next = (i + 1..lines.len()).find(|j| !lines[*j].trim().is_empty());
+                        if matches!(kind, Kind::Number | Kind::Bullet | Kind::Label) && next.is_some_and(|j| lines[j].starts_with([' ', '\t'])) {
+                            i = next.unwrap();
+                        } else { break; }
+                    }
+                    if heading(lines[i]).is_some() || numbered(lines[i]).is_some() || bullet(lines[i]) || lines[i].starts_with("```") || label(lines[i]).is_some() { break; }
+                    i += 1;
+                }
             }
         }
         out.push(Block { start, end: i, kind });

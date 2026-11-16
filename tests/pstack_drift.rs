@@ -345,13 +345,27 @@ impl Fixture {
 
     fn evidence(&self, platforms: &[&str]) -> PathBuf {
         let path = self.repo.join("evidence.jsonl");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&self.repo)
+                .args(["-c", "user.name=Pstack fixture", "-c", "user.email=fixture@invalid.example", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=.git/no-hooks"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "fixture git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        if !self.repo.join(".git").exists() {
+            git(&["init", "--quiet"]);
+            put(&self.repo, ".git/info/exclude", "evidence.jsonl\n");
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "fixture release tree"]);
+        let commit = git(&["rev-parse", "HEAD"]);
         let lines = platforms
             .iter()
             .map(|platform| {
                 format!(
-                    "{{\"platform\":{},\"test\":{},\"status\":\"green\"}}\n",
+                    "{{\"platform\":{},\"test\":{},\"status\":\"green\",\"commit\":{},\"exit_code\":0,\"skipped\":0}}\n",
                     quoted(platform),
-                    quoted(&self.entry.tests[0].function)
+                    quoted(&self.entry.tests[0].function), quoted(&commit)
                 )
             })
             .collect::<String>();
@@ -1084,6 +1098,7 @@ fn fixture_planned_entry_fails_release_mode() {
     finding(&fixture.release(), &[ROW, "planned"]);
     fixture.entry.state = "mechanism".into();
     fixture.save_map();
+    fixture.evidence(&["windows", "linux"]);
     assert_clean(&fixture.release(), "implemented entry with evidence");
     let readiness = fixture.repo.join("docs/release-readiness-3.0.0.md");
     let valid = fs::read_to_string(&readiness).unwrap();
@@ -1125,6 +1140,7 @@ fn fixture_planned_entry_fails_release_mode() {
         format!("{valid}\n{ROW}: Deliberate fixture difference; R13.\n"),
     )
     .unwrap();
+    fixture.evidence(&["windows", "linux"]);
     assert_clean(
         &fixture.release(),
         "partial deviation listed with its reason and ruling",

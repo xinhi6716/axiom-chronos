@@ -1,7 +1,7 @@
 use super::{enumerate, files, map::{parse_map, Mapping}, sha};
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::{Component, Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::{Component, Path, PathBuf}, process::Command};
 use syn::spanned::Spanned;
 
 fn string<'a>(value: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -69,6 +69,11 @@ fn mappings(maps: &Path, findings: &mut Vec<String>) -> Vec<(String, Mapping)> {
 fn validate_entry(repo: &Path, owner: &str, entry: &Map<String, Value>, rulings: &[&str], findings: &mut Vec<String>) {
     let id = string(entry, "id");
     let state = string(entry, "state");
+    for key in ["code"] {
+        if entry.get(key).is_some_and(|v| v.as_array().is_none_or(|a| a.iter().any(|v| v.as_str().is_none_or(|s| s.trim().is_empty())))) { findings.push(format!("{id}: {key} must be an array of nonempty strings")); }
+    }
+    if entry.get("adds_change").is_some_and(|v| !v.is_boolean()) { findings.push(format!("{id}: adds_change must be boolean")); }
+    if entry.get("tests").is_some_and(|v| v.as_array().is_none_or(|a| a.iter().any(|v| !v.is_object()))) { findings.push(format!("{id}: tests must be an array of test references")); }
     if string(entry, "module") != owner { findings.push(format!("{id}: wrong module in {owner}.toml")); }
     if !["planned", "mechanism", "skill", "deviation"].contains(&state) { findings.push(format!("{id}: invalid state {state}")); }
     let code = list(entry.get("code"));
@@ -155,6 +160,14 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     for id in main.units.keys() { if !actual.contains(id.as_str()) { findings.push(format!("stale unit {id}")); } }
     let rulings = list(main.metadata.get("rulings"));
     let mut seen = BTreeSet::new();
+    let required_ports = ["watch-pr/cli.test.ts", "watch-pr/github.test.ts", "watch-pr/policy.test.ts", "check-plan.test.ts"];
+    if main.units.values().any(|v| list(v.get("rows")).contains(&"PM-42")) {
+        for suffix in required_ports {
+            let upstream = format!("skills/poteto-mode/scripts/{suffix}");
+            if !fragments.iter().flat_map(|(_, m)| &m.ports).any(|p| string(p, "upstream") == upstream) { findings.push(format!("PM-42 missing Rust port for {upstream}")); }
+        }
+    }
+    let mut port_sources = BTreeSet::new();
     for (owner, fragment) in &fragments {
         if owner != "pstack-drift-guard" && (!fragment.units.is_empty() || !fragment.metadata.is_empty()) { findings.push(format!("{owner}.toml: crosswalk/metadata belongs to pstack-drift-guard")); }
         for entry in &fragment.entries {
@@ -163,7 +176,10 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             if !seen.insert(id) { findings.push(format!("duplicate entry {id}")); }
             validate_entry(repo, owner, entry, &rulings, &mut findings);
         }
-        for port in &fragment.ports { validate_port(root, repo, port, &mut findings); }
+        for port in &fragment.ports {
+            if !port_sources.insert(string(port, "upstream")) { findings.push(format!("duplicate Rust port {}", string(port, "upstream"))); }
+            validate_port(root, repo, port, &mut findings);
+        }
     }
     findings
 }
@@ -183,6 +199,19 @@ fn section<'a>(text: &'a str, title: &str) -> &'a str {
     text.split_once(&format!("## {title}\n")).map(|(_, s)| s.split("\n## ").next().unwrap_or(s)).unwrap_or("")
 }
 
+fn release_commit(repo: &Path) -> Result<String, String> {
+    fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+        let output = Command::new("git").arg("--no-optional-locks").arg("-C").arg(repo).args(args).output().map_err(|e| e.to_string())?;
+        if output.status.success() { Ok(String::from_utf8_lossy(&output.stdout).trim().to_string()) }
+        else { Err(format!("cannot identify release tree: {}", String::from_utf8_lossy(&output.stderr))) }
+    }
+    let commit = git(repo, &["rev-parse", "HEAD"])?;
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("invalid release commit".into()); }
+    let status = git(repo, &["status", "--porcelain", "--untracked-files=all"])?;
+    if !status.is_empty() { return Err(format!("dirty release tree: {status}")); }
+    Ok(commit)
+}
+
 pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     let mut findings = check_tree(root, maps, repo);
     let fragments = mappings(maps, &mut findings);
@@ -197,6 +226,8 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     for line in evidence_text.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Value>(line) { Ok(v) => evidence.push(v), Err(e) => findings.push(format!("invalid release evidence: {e}")) }
     }
+    let commit = release_commit(repo);
+    if let Err(e) = &commit { findings.push(e.clone()); }
     let readiness = fs::read_to_string(repo.join("docs/release-readiness-3.0.0.md")).unwrap_or_default().replace("\r\n", "\n");
     let reds = section(&readiness, "Fail-first evidence");
     let adoption = section(&readiness, "Pstack adoption");
@@ -207,7 +238,8 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                 let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
                 let platforms = if test.get("platforms").is_some() { list(test.get("platforms")) } else { vec!["windows", "linux"] };
                 for platform in platforms {
-                    let green = evidence.iter().any(|e| e.get("test").and_then(Value::as_str) == Some(name) && e.get("platform").and_then(Value::as_str) == Some(platform) && e.get("status").and_then(Value::as_str) == Some("green"));
+                    let row = evidence.iter().rev().find(|e| e.get("test").and_then(Value::as_str) == Some(name) && e.get("platform").and_then(Value::as_str) == Some(platform) && commit.as_ref().ok().is_some_and(|c| e.get("commit").and_then(Value::as_str) == Some(c.as_str())));
+                    let green = row.is_some_and(|e| e.get("status").and_then(Value::as_str) == Some("green") && e.get("exit_code").and_then(Value::as_i64) == Some(0) && e.get("skipped").and_then(Value::as_u64) == Some(0));
                     if !green { findings.push(format!("{id}: {name} lacks exact-tree green evidence on {platform}")); }
                 }
                 if test.get("first").and_then(Value::as_str) == Some("beta1-red") {
