@@ -1,4 +1,4 @@
-use super::{validate, Cause, Routine};
+use super::{validate, Cause, LaunchRequest, Routine};
 use crate::base::{atomic_write, Failure, Res};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -14,6 +14,8 @@ pub struct State {
     pub log: Vec<LaunchRecord>,
     #[serde(default)]
     pub retried: BTreeSet<String>,
+    #[serde(default)]
+    pub launch_requests: BTreeMap<usize, LaunchRequest>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRecord {
@@ -86,6 +88,16 @@ impl Store {
         let _lock = self.lock()?;
         let mut routines: Vec<Routine> = self.read("routines.json")?;
         routines.retain(|routine| routine.id != id);
+        self.write("routines.json", &routines)
+    }
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Res<()> {
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        let routine = routines
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| Failure::new("not_found", "routine not found"))?;
+        routine.enabled = enabled;
         self.write("routines.json", &routines)
     }
     pub fn state(&self) -> Res<State> {
