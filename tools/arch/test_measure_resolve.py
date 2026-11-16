@@ -628,18 +628,19 @@ class ImportedModuleContract(unittest.TestCase):
     def test_r2_module_import_symbols(self):
         for declaration in ("use crate::orch;", "use crate::{goal, orch};",
                             "use crate::orch as units;", "use crate::orch::{self};"):
-            alias = "units" if " as units" in declaration else "orch"
-            repo = self.repo({"src/lib.rs": "pub mod a; pub mod orch; pub mod goal;",
-                              "src/a.rs": declaration + f"\nfn f(_: {alias}::Brief) {{ {alias}::store::load(); }}\n",
-                              "src/orch/mod.rs": "pub struct Brief; pub mod store;",
-                              "src/orch/store.rs": "pub fn load() {}", "src/goal.rs": ""})
-            rows = self.measure(repo)["uses"]
-            symbols = {row["symbol"] for row in rows if row["from"] == "a" and row["to"] == "orch"}
-            self.assertTrue({"orch::Brief", "orch::store::load"} <= symbols,
-                            f"R2-5: imported-module qualified symbols must be recorded: {declaration}: {symbols}")
-            full = next(row for row in rows if row["symbol"] == "orch::store::load")
-            self.assertEqual((full["file"], full["line"], full["target_file"]),
-                             ("src/a.rs", 2, "src/orch/store.rs"))
+            with self.subTest(declaration=declaration):
+                alias = "units" if " as units" in declaration else "orch"
+                repo = self.repo({"src/lib.rs": "pub mod a; pub mod orch; pub mod goal;",
+                                  "src/a.rs": declaration + f"\nfn f(_: {alias}::Brief) {{ {alias}::store::load(); }}\n",
+                                  "src/orch/mod.rs": "pub struct Brief; pub mod store;",
+                                  "src/orch/store.rs": "pub fn load() {}", "src/goal.rs": ""})
+                rows = self.measure(repo)["uses"]
+                symbols = {row["symbol"] for row in rows if row["from"] == "a" and row["to"] == "orch"}
+                self.assertTrue({"orch::Brief", "orch::store::load"} <= symbols,
+                                f"R2-5: imported-module qualified symbols must be recorded: {declaration}: {symbols}")
+                full = next(row for row in rows if row["symbol"] == "orch::store::load")
+                self.assertEqual((full["file"], full["line"], full["target_file"]),
+                                 ("src/a.rs", 2, "src/orch/store.rs"))
 
     def test_r2_alias_scope_and_test_metadata(self):
         repo = self.repo({"src/lib.rs": "pub mod a; pub mod orch; pub mod goal;",
