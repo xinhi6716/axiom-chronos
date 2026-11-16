@@ -376,6 +376,29 @@ fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
 }
 
 #[test]
+fn event_retry_preserves_the_original_launch_context() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    let mut original = routine();
+    original.schedule = None;
+    store.put(&original).unwrap();
+    let clock = FakeClock::new(1_000);
+    let trigger = event();
+    let failed = tick(&store, &clock, &[trigger.clone()], &FailingLauncher(AtomicUsize::new(0)), &FakeApproval::approving()).unwrap();
+    let mut edited = original.clone();
+    edited.wish = "An edited future routine".into();
+    edited.project_dir = home.path().join("other-project");
+    store.put(&edited).unwrap();
+    let launcher = FakeLauncher::new();
+    let result = retry(&store, &clock, &original.id, &launcher, &FakeApproval::approving());
+    assert!(result.is_ok(), "event retry must preserve the failed launch request: {result:?}");
+    let request = launcher.launched().remove(0);
+    assert_eq!(request.wish, format!("{}\n\n{}\n{}", original.wish, trigger.title, trigger.url));
+    assert_eq!(request.project_dir, original.project_dir);
+    assert_eq!(request.cause, failed[0].cause);
+}
+
+#[test]
 fn validation_and_store_operations() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();
