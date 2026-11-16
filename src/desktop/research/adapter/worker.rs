@@ -50,14 +50,22 @@ impl Worker {
                     let _ = reply.send(self.action(request, now));
                 }
                 Command::Refresh => self.open(Vec::new(), None),
-                Command::View(tab, view) => {
+                Command::View(tab, view, persist) => {
                     let old = self.view(tab);
                     if tab == dto::Tab::Evidence
                         && (old.node != view.node || old.offset != view.offset)
                     {
                         self.selected_entity = None;
                     }
-                    self.set_view(tab, view);
+                    if persist {
+                        self.set_view(tab, view);
+                    } else {
+                        self.outputs
+                            .views
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(tab, view);
+                    }
                     self.update_tab(tab);
                 }
                 Command::Filters(tab, filters) => {

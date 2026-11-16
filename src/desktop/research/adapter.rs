@@ -297,7 +297,7 @@ enum Command {
     Export(exports::Action, PathBuf),
     Locate(String, bool),
     Entity(String),
-    View(dto::Tab, dto::TabView),
+    View(dto::Tab, dto::TabView, bool),
     Filters(dto::Tab, Vec<dto::Filter>),
 }
 impl ResearchAdapter {
@@ -421,6 +421,9 @@ impl ResearchAdapter {
     fn send(&self, command: Command) {
         let _ = self.sender.send(command);
     }
+    pub(super) fn view_saved(&self, tab: dto::Tab, view: dto::TabView) {
+        self.send(Command::View(tab, view, false));
+    }
     #[cfg(test)]
     pub(super) fn flush(&self) {
         let (tx, rx) = mpsc::channel();
@@ -497,7 +500,7 @@ impl dto::ResearchPort for ResearchAdapter {
         self.send(Command::Locate(id, true));
     }
     fn set_view(&self, tab: dto::Tab, view: dto::TabView) {
-        self.send(Command::View(tab, view));
+        self.send(Command::View(tab, view, true));
     }
     fn set_filters(&self, tab: dto::Tab, filters: Vec<dto::Filter>) {
         self.send(Command::Filters(tab, filters));

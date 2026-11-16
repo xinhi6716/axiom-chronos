@@ -408,7 +408,10 @@ impl Workbench {
     pub fn set_view(&mut self, t: Tab, f: impl FnOnce(&mut TabView), cx: &mut Context<Self>) {
         if let Some(l) = &self.located {
             update_view(&mut self.prefs, &l.id, t, f);
-            self.port.set_view(t, self.view(t));
+            let id = l.id.clone();
+            let view = self.view(t);
+            self.save(SessionUpdate::View(id, t.key().into(), view.clone()), cx);
+            self.map_adapter.view_saved(t, view);
             self.refresh_tab_feeds(cx);
             cx.notify();
         }
