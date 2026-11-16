@@ -440,7 +440,8 @@ fn retry_claim_is_persisted_before_launch_and_blocks_concurrent_retry() {
     let competing_cfg = config(clock, competing_launcher.clone(), approval.clone());
     std::thread::scope(|scope| {
         let first = scope.spawn(|| retry_routine(temp.path(), &cfg, &r.id));
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let entered = entered_rx.recv_timeout(Duration::from_secs(5));
+        assert!(entered.is_ok(), "retry must reach the configured launcher: {entered:?}");
         let during_launch = Store::open(temp.path()).and_then(|store| store.state());
         let second = retry_routine(temp.path(), &competing_cfg, &r.id);
         release_tx.send(()).unwrap();
@@ -718,6 +719,7 @@ fn retry_without_override_uses_the_scheduler_service_launcher() {
     let result = retry_routine(temp.path(), &cfg, &r.id);
     let snapshot = Client::connect(temp.path()).and_then(|client| client.snapshot());
     finish(s);
+    assert!(result.is_ok(), "retry must use the service launcher: {result:?}");
     let record = result.unwrap();
     assert!(
         matches!(record.outcome, Outcome::Launched { .. }),
