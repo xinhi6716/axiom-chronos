@@ -1041,9 +1041,10 @@ pub(super) fn ask_agy(
 ) -> Answer {
     match agy_evidence(&ask, schema_path) {
         Err(e) => Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
-        Ok(None) => ask_agy_direct(command, ask, schema_path, model),
+        Ok(None) => ask_agy_direct(command, ask.cwd, ask, schema_path, model),
         Ok(Some(view)) => ask_agy_direct(
             command,
+            ask.cwd,
             Ask {
                 prompt: view.prompt.clone(),
                 cwd: &view.cwd,
@@ -1058,14 +1059,14 @@ pub(super) fn ask_agy(
         ),
     }
 }
-fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
+fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_path: &Path, model: &str) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
     // A prompt too long for a command line goes on stdin (agy's stream-json input) instead.
     if ask.prompt.encode_utf16().count() > ARGV_LIMIT_UTF16 {
-        return ask_agy_stdin_direct(command, ask, schema_path, model);
+        return ask_agy_stdin_direct(command, project, ask, schema_path, model);
     }
     argv.extend([
         "--model".to_string(),
@@ -1088,13 +1089,13 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
         + ask.prompt.encode_utf16().count()
         > COMMAND_LINE_LIMIT_UTF16
     {
-        return ask_agy_stdin_direct(command, ask, schema_path, model);
+        return ask_agy_stdin_direct(command, project, ask, schema_path, model);
     }
     argv.extend(["--print".to_string(), ask.prompt.clone()]);
     let mut child = proc::command(&argv);
     child.current_dir(plain_path(ask.cwd));
     child.env_remove(super::ENV);
-    let _temp = match PlanTemp::open(&mut child, ask.cwd, schema_path) {
+    let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
     };
@@ -1621,9 +1622,10 @@ pub(super) fn ask_agy_stdin(
 ) -> Answer {
     match agy_evidence(&ask, schema_path) {
         Err(e) => Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
-        Ok(None) => ask_agy_stdin_direct(command, ask, schema_path, model),
+        Ok(None) => ask_agy_stdin_direct(command, ask.cwd, ask, schema_path, model),
         Ok(Some(view)) => ask_agy_stdin_direct(
             command,
+            ask.cwd,
             Ask {
                 prompt: view.prompt.clone(),
                 cwd: &view.cwd,
@@ -1640,6 +1642,7 @@ pub(super) fn ask_agy_stdin(
 }
 fn ask_agy_stdin_direct(
     command: &Res<Vec<String>>,
+    project: &Path,
     ask: Ask,
     schema_path: &Path,
     model: &str,
@@ -1671,7 +1674,7 @@ fn ask_agy_stdin_direct(
     let mut child = proc::command(&argv);
     child.current_dir(plain_path(ask.cwd));
     child.env_remove(super::ENV);
-    let _temp = match PlanTemp::open(&mut child, ask.cwd, schema_path) {
+    let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
     };

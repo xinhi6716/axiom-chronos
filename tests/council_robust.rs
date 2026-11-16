@@ -557,6 +557,80 @@ print(json.dumps({'event':'result','result':answer} if stream else answer))
 }
 
 #[test]
+fn agy_scratch_stays_in_the_engine_homes() {
+    if crate::isolated_home(concat!(module_path!(), "::agy_scratch_stays_in_the_engine_homes")) { return; }
+    if std::env::var_os("AXIOM_AGY_SCRATCH_FIXTURE").is_none() {
+        let fixture = common::temp();
+        let system = fixture.path().join("system-temp");
+        let home = system.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "agy_scratch_stays_in_the_engine_homes", "--nocapture"])
+            .env("AXIOM_AGY_SCRATCH_FIXTURE", fixture.path())
+            .env("TMP", &system).env("TEMP", &system).env("TMPDIR", &system)
+            .env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
+            .output().unwrap();
+        assert!(output.status.success(), "engine-home scratch test failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let fixture = PathBuf::from(std::env::var_os("AXIOM_AGY_SCRATCH_FIXTURE").unwrap());
+    let home = base::data_home().unwrap().canonicalize().unwrap();
+    let project = fixture.join("project");
+    let refs = home.join("refs");
+    let store = axiom::orch::store_for(&home, "scratch-probe").unwrap();
+    let stage = store.join("research/program/01-investigation");
+    for root in [&project, &stage] {
+        for member in ["astra", "fable", "argon"] { fs::create_dir_all(root.join(member)).unwrap(); }
+    }
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("evidence.txt"), "authorised evidence").unwrap();
+    let observed = fixture.join("observed.json");
+    let script = fixture.join("agy.py");
+    fs::write(&script, r#"import json, pathlib, sys, tempfile
+args = sys.argv[1:]
+stream = '--input-format' in args
+if stream: sys.stdin.readline()
+readable = [args[i+1] for i, arg in enumerate(args[:-1]) if arg == '--add-dir']
+temp = pathlib.Path(tempfile.gettempdir())
+(temp / 'probe.txt').write_text('turn scratch', encoding='utf-8')
+pathlib.Path(args[0]).write_text(json.dumps({'temp':str(temp), 'cwd':str(pathlib.Path.cwd()),
+    'readable':readable, 'readable_exist':all(pathlib.Path(p).is_dir() for p in readable)}), encoding='utf-8')
+answer = {'status':'SUCCESS','response':json.dumps({'answer':'ok'}),'usage':{'total_tokens':20}}
+print(json.dumps({'event':'result','result':answer} if stream else answer))
+"#).unwrap();
+    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(), observed.to_string_lossy().into_owned()]);
+    let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    for schema_path in [stage.join("argon/schema.json"), project.join("argon/schema.json")] {
+        fs::write(&schema_path, schema.to_string()).unwrap();
+        let member = schema_path.parent().unwrap().canonicalize().unwrap();
+        let fallback = home.join("scratch/council/argon");
+        let owner = if member.starts_with(project.canonicalize().unwrap()) { &fallback } else { &member };
+        for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT+1)] {
+            let reply = council::ask_agy_reading(&command, &prompt, &project, &[refs.clone()], &schema, &schema_path,
+                Duration::from_secs(10), &AtomicBool::new(false));
+            assert_eq!(reply.status, Status::Ok, "engine-home scratch turn must succeed: {:?}", reply.detail);
+            let during: Value = serde_json::from_slice(&fs::read(&observed).unwrap()).unwrap();
+            assert_eq!(during["readable_exist"], true, "evidence readable dirs must exist during the turn");
+            assert!(!during["readable"].as_array().unwrap().is_empty(), "fake must record evidence readable dirs");
+            let temp = PathBuf::from(during["temp"].as_str().unwrap());
+            let cwd = PathBuf::from(during["cwd"].as_str().unwrap());
+            for path in std::iter::once(temp.clone()).chain(std::iter::once(cwd.clone()))
+                .chain(during["readable"].as_array().unwrap().iter().map(|v| PathBuf::from(v.as_str().unwrap()))) {
+                let key = |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/").to_lowercase();
+                assert!(key(&path).starts_with(&(key(owner)+"/")), "agy scratch must stay under its engine-owned candidate: {} (owner {})", path.display(), owner.display());
+                assert!(key(&path).starts_with(&(key(&home)+"/")), "agy scratch must not escape the test home beside system temp: {}", path.display());
+                assert!(!key(&path).starts_with(&(key(&project)+"/")), "agy scratch must stay outside the project: {}", path.display());
+                assert_ne!(key(&path), key(&std::env::temp_dir()), "agy must never use shared system temp directly");
+                assert!(!path.exists(), "agy scratch and evidence dirs must be removed after the turn: {}", path.display());
+            }
+            assert!(!std::env::temp_dir().parent().unwrap().join(".axiom-council-scratch").exists(),
+                "agy must never create .axiom-council-scratch beside system temp");
+        }
+    }
+}
+
+#[test]
 fn agy_evidence_copy_is_removed_after_turn() {
     if crate::isolated_home(concat!(module_path!(), "::agy_evidence_copy_is_removed_after_turn")) { return; }
     let Some(fixture) = private_agy_temp("agy_evidence_copy_is_removed_after_turn") else { return; };

@@ -235,16 +235,30 @@ fn scratch(cwd: &Path, schema: &Path, prefix: &str) -> std::io::Result<PathBuf> 
     let project = cwd.canonicalize()?;
     let system = std::env::temp_dir().canonicalize()?;
     let mut candidates = vec![schema.parent().unwrap_or(cwd).to_path_buf()];
-    if let Ok(home) = crate::base::data_home() { candidates.push(home.join("scratch/council/argon")); }
+    let mut rejected = Vec::new();
+    match crate::base::data_home() {
+        Ok(home) => candidates.push(home.join("scratch/council/argon")),
+        Err(error) => rejected.push(format!("data_home()/scratch/council/argon: {}", error.message)),
+    }
     let mut owner = None;
     for candidate in candidates {
-        let real = resolved(&candidate)?;
-        if !real.starts_with(&project) && !real.starts_with(&system) {
-            owner = Some(real);
-            break;
-        }
+        let real = match resolved(&candidate) {
+            Ok(real) => real,
+            Err(error) => {
+                rejected.push(format!("{}: cannot resolve: {error}", candidate.display()));
+                continue;
+            }
+        };
+        let reason = if real.starts_with(&project) {
+            "inside project tree"
+        } else if real == system {
+            "system temp dir itself"
+        } else {
+            owner = Some(real); break;
+        };
+        rejected.push(format!("{}: {reason}", candidate.display()));
     }
-    let owner = owner.unwrap_or_else(|| system.parent().unwrap_or(&system).join(".axiom-council-scratch/argon"));
+    let owner = owner.ok_or_else(|| std::io::Error::other(format!("no engine-owned agy scratch candidate qualifies: {}", rejected.join("; "))))?;
     let owner = if owner.file_name().is_some_and(|name| name == "argon") { owner } else { owner.join("argon") };
     let owner = plain_path(&owner);
     std::fs::create_dir_all(&owner)?;
@@ -253,10 +267,45 @@ fn scratch(cwd: &Path, schema: &Path, prefix: &str) -> std::io::Result<PathBuf> 
     Ok(path)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn scratch_rejects_shared_temp_and_project_without_external_fallback() {
+        if crate::council::commands::isolated_home(concat!(module_path!(), "::scratch_rejects_shared_temp_and_project_without_external_fallback")) { return; }
+        if std::env::var_os("AXIOM_SCRATCH_REJECTION_FIXTURE").is_none() {
+            let fixture = tempfile::tempdir().unwrap();
+            let system = fixture.path().join("system-temp");
+            let project = fixture.path().join("project");
+            std::fs::create_dir(&system).unwrap();
+            std::fs::create_dir(&project).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "council::evidence::tests::scratch_rejects_shared_temp_and_project_without_external_fallback", "--nocapture"])
+                .env("AXIOM_SCRATCH_REJECTION_FIXTURE", &project)
+                .env("TMP", &system).env("TEMP", &system).env("TMPDIR", &system)
+                .env("AXIOM_HOME", &project).env("AXIOM_DATA_HOME", &project)
+                .output().unwrap();
+            assert!(output.status.success(), "scratch rejection test failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let project = PathBuf::from(std::env::var_os("AXIOM_SCRATCH_REJECTION_FIXTURE").unwrap());
+        let system = std::env::temp_dir();
+        let home_scratch = project.join("scratch/council/argon");
+        for (candidate, reason) in [(&system, "system temp dir itself"), (&project, "inside project tree")] {
+            let schema = candidate.join("schema.json");
+            let result = scratch(&project, &schema, ".agy-plan-temp-");
+            assert!(result.is_err(), "scratch must reject all unsafe candidates without an external fallback: {candidate:?}");
+            let error = result.unwrap_err().to_string();
+            for expected in [schema.parent().unwrap().display().to_string(), home_scratch.display().to_string(), reason.into(), "inside project tree".into()] {
+                assert!(error.contains(&expected), "scratch error must name each rejected candidate and reason: missing {expected:?} in {error:?}");
+            }
+        }
+        assert!(!system.parent().unwrap().join(".axiom-council-scratch").exists(), "rejected scratch must never create an external fallback");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn canonical_paths_have_plain_cli_spelling() {
         assert_eq!(plain_path(Path::new(r"\\?\C:\store\argon\schema.json")), PathBuf::from(r"C:\store\argon\schema.json"));

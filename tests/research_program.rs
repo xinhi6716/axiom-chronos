@@ -790,7 +790,9 @@ mod bridge_program {
         assert_eq!(roots[0], PathBuf::from(agy["cwd"].as_str().unwrap()));
         assert_eq!(roots[2], roots[1].join("orchestrate/demo"));
         assert_eq!(roots[3], roots[1].join("refs"));
-        assert!(!roots[1].starts_with(&p.home), "Argon must receive a separate evidence view without sibling work directories");
+        assert!(roots[1] != p.home, "Argon must receive a separate evidence view without sibling work directories");
+        assert!(!p.home.starts_with(&roots[1]), "Argon must receive a separate evidence view without sibling work directories");
+        assert!(roots[1].components().any(|c| c.as_os_str().to_string_lossy().starts_with(".argon-evidence-")), "Argon must receive a separate evidence view without sibling work directories");
         assert!(agy_argv.iter().any(|a| a == "--sandbox"));
         assert_eq!(value_of(&agy_argv, "--mode"), "plan");
         let fable = p.investigation_call("fable");
