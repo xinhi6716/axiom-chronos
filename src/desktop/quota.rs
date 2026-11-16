@@ -17,7 +17,6 @@ fn ink(t: &Tokens, tone: QuotaTone) -> Hsla {
     }
 }
 
-// The shell still calls these hooks; quota changes repaint through state updates.
 pub fn repaint_after<T>(_: &T) -> Option<Duration> { None }
 pub struct Ticker;
 impl Ticker {
@@ -34,7 +33,6 @@ pub fn compact_strip_with(state: &Entity<AppState>, flash: f32, window: &gpui_ki
     strip_layout(state.read(cx), cx, Some(window), Some((state, flash)))
 }
 
-// The two quota providers occupy separate children, hence their extra gap.
 fn compact_fit(available: f32, quotas: f32, models: Option<f32>, parallel: f32, toggle: Option<f32>, notice: Option<f32>, gap: f32) -> (bool, bool, bool) {
     let mut total = parallel;
     if let Some(width) = toggle { total += gap + width; }
@@ -46,7 +44,9 @@ fn compact_fit(available: f32, quotas: f32, models: Option<f32>, parallel: f32, 
     (show_quotas, show_models, true)
 }
 
-fn visible_strip_rows(rows: &[QuotaRow]) -> Vec<&QuotaRow> { rows.iter().collect() }
+fn visible_strip_rows(rows: &[QuotaRow]) -> Vec<&QuotaRow> {
+    rows.iter().filter(|row| row.value.chars().any(|c| c.is_ascii_digit())).collect()
+}
 
 fn strip_pool_row(row: &usage::PoolRow, lang: Lang) -> QuotaRow {
     let value = usage::pool_text(row, lang);
@@ -70,6 +70,9 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs().min(i64::MAX as u64) as i64).unwrap_or(0);
     let offset = adapter_quota::local_offset_minutes(now);
     let rows = usage::quota_rows(&state.quota, now, offset, lang, compact);
+    let rows = visible_strip_rows(&rows);
+    let has_claude = rows.iter().any(|row| row.provider == "Claude");
+    let has_codex = rows.iter().any(|row| row.provider == "Codex");
     let meter = |row: &QuotaRow, id: &'static str| {
         let color = ink(&t, row.tone);
         let tip = row.tooltip.clone();
@@ -116,6 +119,7 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
         }
         let mut quota_width=Pixels::default();
         for name in ["Claude", "Codex"] {
+            if !rows.iter().any(|row| row.provider == name) { continue; }
             quota_width += measure(name);
             for (index, row) in rows.iter().filter(|row| row.provider == name).enumerate() {
                 quota_width += spacing + theme::font(d, TypeSize::Caption) + measure(&row.value);
@@ -154,21 +158,21 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
          super::doctor::storage::low_disk_notice(space, lang, &t, d,
             Rc::new(move |_, cx| open_state.update(cx, |s, cx| s.open_page(super::ux::Page::Storage, cx)))))
     } else { (None, None, None) };
-    let pools = adapter_quota::pool_rows(cx);
+    let pools: Vec<_> = adapter_quota::pool_rows(cx).iter().map(|row| strip_pool_row(row, lang)).collect();
+    let pools = visible_strip_rows(&pools);
     h_flex().id("quota-strip").relative().w_full().h(theme::row_height(d)).min_h(theme::TARGET_MIN)
-        .px(spacing).gap(gap)
+        .px(spacing).pr(if compact { spacing } else { gap }).gap(gap)
         .border_t_1().border_color(t.border).bg(t.surface).text_size(theme::font(d,TypeSize::Caption))
         .children(current.map(|current| div().absolute().top(-theme::ornament_tokens::DIVIDER_LINE_HEIGHT).left_0().right_0().child(current)))
-        .when(show_quotas,|row|row
-            .child(provider("Claude", "quota-claude", "quota-claude-five-hour", "quota-claude-weekly"))
-            .child(provider("Codex", "quota-codex", "quota-codex-five-hour", "quota-codex-weekly")))
-        .when(!compact, |row| row.children(pools.iter().map(|status| {
-            let label = status.label;
-            let value = usage::pool_text(status, lang);
-            let id = format!("quota-pool-{}", status.id);
+        .when(show_quotas && has_claude,|row|row.child(provider("Claude", "quota-claude", "quota-claude-five-hour", "quota-claude-weekly")))
+        .when(show_quotas && has_codex,|row|row.child(provider("Codex", "quota-codex", "quota-codex-five-hour", "quota-codex-weekly")))
+        .when(!compact, |row| row.children(pools.iter().map(|pool| {
+            let label = pool.provider;
+            let value = pool.value.clone();
+            let id = format!("quota-pool-{}", pool.window_id);
             h_flex().id(SharedString::from(id)).flex_none().gap(spacing / 2.)
                 .child(div().text_color(t.gold.opacity(theme::superswitch_art::ALPHA_0_75)).child(label.test_text(label)))
-                .child(div().text_color(ink(&t, usage::pool_tone(status))).child(value.clone().test_text(value)))
+                .child(div().text_color(ink(&t, pool.tone)).child(value.clone().test_text(value)))
                 .test_support()
         })))
         .when(show_models,|row|row.child(model_row))
@@ -183,73 +187,6 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
 
-    #[test]
-    fn pool_readout_is_honest_and_localized() {
-        let mut row = usage::unknown_pool_rows().remove(0);
-        assert_eq!(usage::pool_text(&row, Lang::En), "used — · remaining unknown");
-        assert_eq!(usage::pool_text(&row, Lang::ZhTw), "已用 — · 剩餘 未知");
-        assert_eq!(usage::pool_tone(&row), QuotaTone::Muted);
-        row.used_tokens = Some(12_300);
-        row.cost_usd = Some(1.25);
-        row.remaining = usage::PoolRemaining::Known(42_000);
-        row.exhausted = true;
-        assert_eq!(usage::pool_text(&row, Lang::En), "used 12.3k tok · $1.25 · remaining 42.0k tok · exhausted");
-        assert_eq!(usage::pool_tone(&row), QuotaTone::Cinnabar);
-    }
-
-    #[test]
-    fn fresh_snapshots_hide_absent_windows_but_stale_keeps_unknowns() {
-        use crate::usage::quota::{self, Quotas};
-        const NOW: i64 = 1_704_067_200;
-        for (minutes, id) in [(300, "five-hour"), (10080, "weekly")] {
-            let mut q = Quotas::default();
-            q.codex = quota::parse_codex_read(&serde_json::json!({"rateLimits":{"primary":{"windowDurationMins":minutes,"usedPercent":42}}}), NOW);
-            let rows = usage::quota_rows(&q, NOW, 0, Lang::En, false);
-            let codex: Vec<_> = rows.iter().filter(|r| r.provider == "Codex").collect();
-            assert_eq!(codex.len(), 1);
-            assert_eq!(codex[0].window_id, id);
-            let stale = usage::quota_rows(&q, NOW + quota::STALE_AFTER_S + 1, 0, Lang::En, false);
-            let codex: Vec<_> = stale.iter().filter(|r| r.provider == "Codex").collect();
-            assert_eq!(codex.len(), 2);
-            let last = codex.iter().find(|r| r.window_id == id).unwrap();
-            assert_eq!(last.value, "—");
-            assert!(last.tooltip.starts_with("last known"));
-            assert_eq!(last.tone, QuotaTone::Muted);
-        }
-    }
-
-    #[test]
-    fn compact_budget_preserves_controls_before_readouts() {
-        let fit = |available| compact_fit(available, 60., Some(30.), 20., Some(10.), Some(15.), 5.);
-        assert_eq!(fit(160.), (true, true, true));
-        assert_eq!(fit(159.), (false, true, true));
-        assert_eq!(fit(90.), (false, true, true));
-        assert_eq!(fit(89.), (false, false, true));
-        assert_eq!(fit(55.), (false, false, true));
-        // Only the toggle and notice (including their gap) fit here.
-        assert_eq!(fit(30.), (false, false, false));
-        assert_eq!(compact_fit(35., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, true));
-        assert_eq!(compact_fit(34., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, false));
-    }
-
-    #[test]
-    fn compact_budget_without_controls_keeps_previous_behavior() {
-        let fit = |available| compact_fit(available, 60., Some(30.), 20., None, None, 5.);
-        assert_eq!(fit(125.), (true, true, true));
-        assert_eq!(fit(124.), (false, true, true));
-        assert_eq!(fit(54.), (false, false, true));
-        assert_eq!(fit(0.), (false, false, true));
-        assert_eq!(compact_fit(90., 60., None, 20., None, None, 5.), (true, false, true));
-        assert_eq!(compact_fit(89., 60., None, 20., None, None, 5.), (false, false, true));
-    }
-
-    #[test]
-    fn presentation_does_not_request_frames_or_use_literal_font_sizes() {
-        let source = include_str!("quota.rs").split("#[cfg(test)]").next().unwrap();
-        for forbidden in ["request_animation_frame", "on_next_frame", ".timer(", "text_size(px("] {
-            assert!(!source.contains(forbidden), "found {forbidden}");
-        }
-    }
     #[test]
     fn strip_rows_drop_unknown_windows() {
         use crate::usage::quota::{self, Quotas};
@@ -320,5 +257,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pool_readout_is_honest_and_localized() {
+        let mut row = usage::unknown_pool_rows().remove(0);
+        assert_eq!(usage::pool_text(&row, Lang::En), "used — · remaining unknown");
+        assert_eq!(usage::pool_text(&row, Lang::ZhTw), "已用 — · 剩餘 未知");
+        assert_eq!(usage::pool_tone(&row), QuotaTone::Muted);
+        row.used_tokens = Some(12_300);
+        row.cost_usd = Some(1.25);
+        row.remaining = usage::PoolRemaining::Known(42_000);
+        row.exhausted = true;
+        assert_eq!(usage::pool_text(&row, Lang::En), "used 12.3k tok · $1.25 · remaining 42.0k tok · exhausted");
+        assert_eq!(usage::pool_tone(&row), QuotaTone::Cinnabar);
+    }
 
+    #[test]
+    fn fresh_snapshots_hide_absent_windows_but_stale_keeps_unknowns() {
+        use crate::usage::quota::{self, Quotas};
+        const NOW: i64 = 1_704_067_200;
+        for (minutes, id) in [(300, "five-hour"), (10080, "weekly")] {
+            let mut q = Quotas::default();
+            q.codex = quota::parse_codex_read(&serde_json::json!({"rateLimits":{"primary":{"windowDurationMins":minutes,"usedPercent":42}}}), NOW);
+            let rows = usage::quota_rows(&q, NOW, 0, Lang::En, false);
+            let codex: Vec<_> = rows.iter().filter(|r| r.provider == "Codex").collect();
+            assert_eq!(codex.len(), 1);
+            assert_eq!(codex[0].window_id, id);
+            let stale = usage::quota_rows(&q, NOW + quota::STALE_AFTER_S + 1, 0, Lang::En, false);
+            let codex: Vec<_> = stale.iter().filter(|r| r.provider == "Codex").collect();
+            assert_eq!(codex.len(), 2);
+            let last = codex.iter().find(|r| r.window_id == id).unwrap();
+            assert_eq!(last.value, "—");
+            assert!(last.tooltip.starts_with("last known"));
+            assert_eq!(last.tone, QuotaTone::Muted);
+        }
+    }
+
+    #[test]
+    fn compact_budget_preserves_controls_before_readouts() {
+        let fit = |available| compact_fit(available, 60., Some(30.), 20., Some(10.), Some(15.), 5.);
+        assert_eq!(fit(160.), (true, true, true));
+        assert_eq!(fit(159.), (false, true, true));
+        assert_eq!(fit(90.), (false, true, true));
+        assert_eq!(fit(89.), (false, false, true));
+        assert_eq!(fit(55.), (false, false, true));
+        assert_eq!(fit(30.), (false, false, false));
+        assert_eq!(compact_fit(35., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, true));
+        assert_eq!(compact_fit(34., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, false));
+    }
+
+    #[test]
+    fn compact_budget_without_controls_keeps_previous_behavior() {
+        let fit = |available| compact_fit(available, 60., Some(30.), 20., None, None, 5.);
+        assert_eq!(fit(125.), (true, true, true));
+        assert_eq!(fit(124.), (false, true, true));
+        assert_eq!(fit(54.), (false, false, true));
+        assert_eq!(fit(0.), (false, false, true));
+        assert_eq!(compact_fit(90., 60., None, 20., None, None, 5.), (true, false, true));
+        assert_eq!(compact_fit(89., 60., None, 20., None, None, 5.), (false, false, true));
+    }
+
+    #[test]
+    fn presentation_does_not_request_frames_or_use_literal_font_sizes() {
+        let source = include_str!("quota.rs").split("#[cfg(test)]").next().unwrap();
+        for forbidden in ["request_animation_frame", "on_next_frame", ".timer(", "text_size(px("] {
+            assert!(!source.contains(forbidden), "found {forbidden}");
+        }
+    }
 }

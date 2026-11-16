@@ -5,7 +5,7 @@
 //! Focus rings paint immediately on focused run rows.
 //! Retry button clicks reach AppState::retry for Usage.
 use super::{logic::*, Scope};
-use crate::desktop::{i18n::Lang, model::PanelState, settings::{BoardTokens, ViewMemory}, theme};
+use crate::desktop::{i18n::Lang, model::PanelState, model::facade::settings::{BoardTokens, ViewMemory}, theme};
 
 #[test] fn compact_order_and_warning_text() {
     assert!(one_column_order(1));

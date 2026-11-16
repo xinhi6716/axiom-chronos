@@ -144,7 +144,6 @@ fn preview(cx: &mut TestAppContext, window: AnyWindowHandle, lang: Lang) {
 #[gpui_kit::test]
 fn storage_cleanup_flow(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
-        // Preview and waiting are non-destructive; cancel returns to the list.
         let fake = storage();
         let window = open_storage(cx, lang, &fake);
         preview(cx, window, lang);
@@ -276,7 +275,6 @@ fn settings_extreme_and_storage_entry(cx: &mut TestAppContext) {
                 (Lang::ZhTw, false) => "快速用量成本：—",
             };
             assert!(ux_support::shows(&lines, "settings-extreme", cost_text));
-            // Open an isolated persistent store after ux_support initialized the real Shell.
             let settings_path = home.path.join("app-settings.json");
             if settings_path.exists() {
                 std::fs::remove_file(&settings_path).unwrap();
@@ -339,7 +337,6 @@ fn settings_rounds_input_validates_and_persists_only_rounds(cx: &mut TestAppCont
     let (window, _) = ux_support::open(cx, Lang::En, demo::state(), Screen::Doctor);
     cx.update(|cx| cx.set_global(Store::at(Some(path.clone()))));
     let mut expected = cx.update(|cx| Store::current(cx).council_budgets.clone());
-    // The settings panel is fed by a background source, not the test executor.
     for _ in 0..20 {
         if shows(cx, window, "settings-extreme", "Applies from the next Codex turn") { break; }
         tick(cx, window, Duration::from_millis(60));

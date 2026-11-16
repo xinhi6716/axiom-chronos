@@ -3,7 +3,7 @@ use super::i18n::{fill, tr, Table};
 use super::model::{panel_state, AppState, Check, CheckStatus, FeedKind, PanelState, UnitState, Undoable};
 use super::ornament;
 use super::model::facade::settings::{self, BoardChoice, LanguageChoice, SettingPrior, Store, ThemeChoice};
-use super::components::{Alert, Button, ButtonVariant, Icon, IconColor, Notification, NotificationKind, TextField, Toggle};
+use super::components::{Alert, Button, ButtonVariant, Icon, IconColor, ListRow, Notification, NotificationKind, TextField, Toggle};
 use super::theme::{self, Density, Step, TypeSize};
 
 // ux: begin modules
@@ -12,7 +12,7 @@ pub(in crate::desktop) mod extreme;
 // ux: end
 mod logic;
 mod spend;
-mod adapter;
+pub(super) mod adapter;
 pub(super) mod adapter_quota;
 use super::theme::{Tokened as _, Tokens};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -30,11 +30,10 @@ const T: Table = &[
     ("Codex parallel limit must be a positive whole number.", "Codex 並行上限須為正整數。"),
     ("Invalid limit: {} = {}. {}", "上限無效：{} = {}。{}"),
     ("Advanced research budgets", "進階研究預算"),
-    ("Fable dollars", "Fable 金額（美元）"),
-    ("Astra tokens", "Astra token 上限"),
-    ("Argon tokens (one review)", "Argon token 上限（單次審查）"),
+    ("No spend recorded yet.", "尚無花費紀錄。"),
+    ("unknown", "未知"),
+    ("{} tokens", "{} 個 token"),
     ("Maximum council rounds", "每階段最多輪數"),
-    ("Fable must be a positive dollar amount, at most $200; a larger cap is probably a typo.", "Fable 須為正數金額，最多 $200；超過此值可能是誤植。"),
     ("Tokens and rounds must be positive whole numbers.", "Token 與輪數須為正整數。"),
     ("Saved for the next wish. Advanced research stays off until you turn it on.", "將套用於下一個願望；進階研究仍須自行開啟。"),
     ("Invalid budget: {} = {}. {}", "預算無效：{} = {}。{}"),
@@ -231,7 +230,7 @@ pub struct DoctorView {
     state: Entity<AppState>,
     data_folder: PathBuf,
     recheck: Option<Recheck>,
-    budget_inputs: [Entity<InputState>;4],
+    budget_inputs: [Entity<InputState>;1],
     codex_limit: Entity<InputState>,
     // ux: begin storage page
     storage_page: Option<Entity<storage::StoragePage>>,
@@ -250,20 +249,19 @@ impl DoctorView {
             cx.notify();
         })
         .detach();
-        let values=Store::current(cx).council_budgets.values();
-        let budget_inputs=std::array::from_fn(|i|cx.new(|cx| {
-            let mut input=InputState::new(window,cx);
-            input.set_value(values[i].clone(),window,cx); input
-        }));
-        for (index,input) in budget_inputs.iter().enumerate() {
-            cx.subscribe(input,move |_,input,event:&InputEvent,cx| {
-                if matches!(event,InputEvent::Change) {
-                    let value=input.read(cx).value().to_string();
-                    Store::edit(cx,|s|s.council_budgets.set(index,value));
-                    cx.notify();
-                }
-            }).detach();
-        }
+        let rounds = Store::current(cx).council_budgets.rounds.clone();
+        let budget_inputs = [cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(rounds, window, cx);
+            input
+        })];
+        cx.subscribe(&budget_inputs[0], |_, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                Store::edit(cx, |s| s.council_budgets.set(logic::ROUNDS_INDEX, value));
+                cx.notify();
+            }
+        }).detach();
         let value = Store::current(cx).codex_max_parallel.clone();
         let codex_limit = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
@@ -378,14 +376,27 @@ impl DoctorView {
             .when_some(mismatch, |this, message| this.child(div().pt(theme::space(d, Step::Sm)).child(Alert::new("version-mismatch", tr(cx, T, "Warning"), message, &t).tone(super::components::TagTone::Warning))))
     }
 
-    fn budgets(&self,cx:&mut Context<Self>) -> impl IntoElement {
-        let t=cx.tokens();let d=theme::density(cx);
-        let error=Store::current(cx).council_budgets.validate().err().map(|e|fill(tr(cx,T,"Invalid budget: {} = {}. {}"),&[e.variable,&format!("{:?}",e.value),tr(cx,T,e.reason)]));
-        card(&t,tr(cx,T,"Advanced research budgets"),None,d)
-            .children(["Fable dollars","Astra tokens","Argon tokens (one review)","Maximum council rounds"].into_iter().enumerate().map(|(i,label)| {
-                preference_row(&t,d,tr(cx,T,label),None,
-                    TextField::new(("council-budget",i), &self.budget_inputs[i], &t))
+    fn budgets(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let d = theme::density(cx);
+        let rounds = &Store::current(cx).council_budgets.rounds;
+        let error = (!logic::valid_rounds(rounds)).then(|| fill(tr(cx, T, "Invalid budget: {} = {}. {}"), &[
+            tr(cx, T, "Maximum council rounds"), &format!("{rounds:?}"), tr(cx, T, "Tokens and rounds must be positive whole numbers."),
+        ]));
+        let snapshot = self.page_feed.snapshot();
+        let rows = snapshot.value.as_ref().map(|s| s.spend.as_slice()).unwrap_or_default();
+        card(&t, tr(cx, T, "Advanced research budgets"), None, d)
+            .when(rows.is_empty(), |this| this.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
+                .child(tr(cx, T, "No spend recorded yet."))))
+            .children(rows.iter().enumerate().map(|(i, row)| {
+                let dollars = if row.dollars == "unknown" { tr(cx, T, "unknown") } else { &row.dollars };
+                let tokens = fill(tr(cx, T, "{} tokens"), &[&row.tokens]);
+                ListRow::new(("council-spend", i), row.member.clone(), &t)
+                    .child(h_flex().gap(theme::space(d, Step::Sm)).text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
+                        .child(dollars.to_owned()).child(tokens))
             }))
+            .child(preference_row(&t, d, tr(cx, T, "Maximum council rounds"), None,
+                TextField::new(("council-budget", logic::ROUNDS_INDEX), &self.budget_inputs[0], &t)))
             .child(div().text_size(theme::font(d,TypeSize::Caption)).text_color(t.muted).child(tr(cx,T,"Saved for the next wish. Advanced research stays off until you turn it on.")))
             .when_some(error,|this,error|this.child(div().id("council-budget-error").text_size(theme::font(d,TypeSize::Caption)).text_color(t.fail).child(error.clone().test_text(error)).test_support()))
     }

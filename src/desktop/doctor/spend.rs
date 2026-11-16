@@ -6,8 +6,21 @@ pub(super) struct SpendRow {
     pub tokens: String,
 }
 
-pub(super) fn parse(_input: &str) -> Vec<SpendRow> {
-    Vec::new()
+pub(super) fn parse(input: &str) -> Vec<SpendRow> {
+    #[derive(serde::Deserialize)]
+    struct Budget { spent: std::collections::BTreeMap<String, Meter> }
+    #[derive(serde::Deserialize)]
+    struct Meter { usd: Option<f64>, priced_tokens: u64, unpriced_tokens: u64 }
+    let Ok(budget) = serde_json::from_str::<Budget>(input) else { return Vec::new(); };
+    budget.spent.into_iter().map(|(member, meter)| {
+        let mut chars = member.chars();
+        let member = chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
+        let dollars = meter.usd.filter(|usd| usd.is_finite() && *usd >= 0.0 && meter.unpriced_tokens == 0)
+            .map(|usd| format!("${usd:.2}")).unwrap_or_else(|| "unknown".into());
+        let total = u128::from(meter.priced_tokens) + u128::from(meter.unpriced_tokens);
+        let tokens = if total > 0 && total % 1000 == 0 { format!("{}k", total / 1000) } else { total.to_string() };
+        SpendRow { member, dollars, tokens }
+    }).collect()
 }
 
 #[cfg(test)]

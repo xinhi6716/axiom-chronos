@@ -6,6 +6,11 @@ pub(super) fn record_if_changed(current: SettingPrior, choice: SettingPrior, set
     is_change(current, choice).then(|| Undoable::Setting(setter()))
 }
 pub(super) fn settings_columns(width: Pixels) -> usize { theme::columns_for(width) }
+/// The rounds slot in the existing settings facade's BudgetInputs.
+pub(super) const ROUNDS_INDEX: usize = 3;
+pub(super) fn valid_rounds(value: &str) -> bool {
+    value.parse::<u64>().is_ok_and(|rounds| rounds > 0)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Card { Environment, Versions, Preferences, Budgets }
 pub(super) fn split(columns: usize) -> Vec<Vec<Card>> {
@@ -23,5 +28,3 @@ pub(super) fn checks_view(panel: &PanelState) -> ChecksView {
         PanelState::Stale(message) => ChecksView::Stale(message.clone()),
     }
 }
-
-pub(super) fn valid_rounds(_value: &str) -> bool { false }

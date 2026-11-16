@@ -1,19 +1,19 @@
 //! Auto-evolve preview and explicit confirmation.
 use super::i18n::{self, tr};
-use super::model::{AppState, EvolveOutcome, EvolveState, Verdict};
+use super::model::{AppState, EvolveOutcome, EvolveState};
+use super::doctor::adapter::verdict_label;
 use super::theme::{Tokened as _, Step, TypeSize};
-use super::{ornament, theme};
+use super::theme;
+use super::components::{Button, DialogFrame};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
-const DIALOG_WIDTH: Pixels = px(620.);
-const DIALOG_HEIGHT_RESERVE: Pixels = px(200.);
+const DIALOG_WIDTH: Pixels = theme::READ_WIDTH;
+const DIALOG_HEIGHT_RESERVE: Pixels = super::components::LOG_TIME_WIDTH * 3.0;
 
 const TEXT: i18n::Table = &[
     ("Auto-evolve", "自動演進"),
@@ -65,14 +65,6 @@ fn failure_wording(kind: &str) -> &'static str {
         "busy" => "Auto-evolve is already busy. Wait for it to finish.",
         "unavailable" => "Auto-evolve is unavailable. Check the service and try again.",
         _ => "Auto-evolve failed. Check the details and try again.",
-    }
-}
-
-fn verdict_label(verdict: Verdict) -> &'static str {
-    match verdict {
-        Verdict::Improved => "Improved",
-        Verdict::NotImproved => "Not improved",
-        Verdict::Unknown => "Unknown",
     }
 }
 
@@ -206,7 +198,7 @@ impl EvolvePanel {
                     .child(path.clone().test_text(path)).test_support());
             }
             let pick_label = if repo.is_some() { tr(cx, TEXT, "Change folder") } else { tr(cx, TEXT, "Choose folder") };
-            body = body.child(repository.child(Button::new("evolve-pick").label(pick_label)
+            body = body.child(repository.child(Button::new("evolve-pick", pick_label, &t)
                 .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx)))));
         }
         if let Some(error) = &evolve.error {
@@ -215,7 +207,7 @@ impl EvolvePanel {
             body = body.child(v_flex().gap(theme::space(d, Step::Xs)).text_color(t.fail)
                 .child(div().id("evolve-error").role(Role::Label).aria_label(wording.clone())
                     .child(wording.clone().test_text(wording)).test_support())
-                .child(Button::new("evolve-copy").label(tr(cx, TEXT, "Copy details"))
+                .child(Button::new("evolve-copy", tr(cx, TEXT, "Copy details"), &t)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(message.to_string())))));
         }
         if let Some(outcome) = &evolve.outcome {
@@ -239,43 +231,55 @@ impl EvolvePanel {
         }
         body = body.child(runs);
         let confirm_label: SharedString = tr(cx, TEXT, "Start auto-evolve").into();
-        let footer = DialogFooter::new()
-            .child(Button::new("evolve-cancel").label(tr(cx, TEXT, "Cancel"))
+        let footer = div().flex().justify_end().gap(theme::space(d, Step::Sm))
+            .child(div().id("action:dialog.evolve.cancel").test_support().child(Button::new("evolve-cancel", tr(cx, TEXT, "Cancel"), &t)
                 .track_focus(&self.cancel_focus)
-                .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
-            .child(Button::new("evolve-confirm").map(|b| theme::gold_leaf(b, &t))
+                .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))))
+            .child(div().id("action:dialog.evolve.confirm").test_support().child(Button::new("evolve-confirm", confirm_label.clone(), &t).gold_leaf()
                 .accessibility_label(confirm_label.clone())
                 .child(div().min_w_0().whitespace_nowrap().text_ellipsis()
                     .child(confirm_label.clone().test_text(confirm_label)))
                 .disabled(disabled)
-                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))));
+                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))));
         let viewport = window.viewport_size();
         let mut backdrop = t.canvas;
-        backdrop.a = 0.8;
-        anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.)))
+        backdrop.a = super::components::RAW_STATE_OPACITY;
+        anchored().position_mode(AnchoredPositionMode::Window).position(Point::default())
             .child(div().w(viewport.width).h(viewport.height).bg(backdrop).flex().items_center().justify_center().occlude()
-                .child(ornament::frame(&t, t.gold, t.surface).w(DIALOG_WIDTH).max_w(viewport.width - theme::space(d, Step::Xxl))
-                    .p(theme::space(d, Step::Xl)).shadow_lg().child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
+                .child(div().bg(t.surface).w(DIALOG_WIDTH).max_w(viewport.width - theme::space(d, Step::Xxl))
+                    .p(theme::space(d, Step::Xl)).shadow_lg().child(DialogFrame::new("dialog.evolve.prompt", &t).child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
                         .child(div().text_size(theme::font(d, TypeSize::Title)).font_medium().text_color(t.text).child(tr(cx, TEXT, "Check and improve this repository")))
                         .child(div().id("evolve-content").max_h(viewport.height - DIALOG_HEIGHT_RESERVE).overflow_y_scrollbar().child(body))
-                        .child(footer))))
+                        ).footer(footer))))
     }
 }
 
 impl Render for EvolvePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.state.read(cx).scene.as_deref() == Some("evolve") {
+            self.state.update(cx, |state, _| state.scene = None);
+            if !self.open { self.open(window, cx); }
+        }
         let t = cx.tokens();
         let dialog = self.open.then(|| self.dialog(window, cx).into_any_element());
-        div().child(Button::new("evolve-open").map(|b| theme::gold_leaf(b, &t))
-            .label(tr(cx, TEXT, "Auto-evolve"))
+        div().child(Button::new("evolve-open", tr(cx, TEXT, "Auto-evolve"), &t).gold_leaf()
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))))
             .children(dialog.map(|dialog| deferred(dialog).with_priority(gpui_kit::base::POPUP_PRIORITY)))
     }
 }
 
+pub(crate) fn open_evolve_dialog(state: &Entity<AppState>, _: &mut Window, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        state.scene = Some("evolve".into());
+        state.set_view(super::model::Screen::Usage, cx);
+        cx.notify();
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{confirm_disabled, cost_wording, failure_wording, start_repo, verdict_label, EvolveOutcome, EvolveState, Verdict, TEXT};
+    use super::{confirm_disabled, cost_wording, failure_wording, start_repo, verdict_label, EvolveOutcome, EvolveState, TEXT};
+    use super::super::model::Verdict;
     use super::super::model::{EvolveIssue, EvolvePreview};
     use std::collections::BTreeSet;
     use std::path::PathBuf;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::ux::usage::UsageSession;
+use crate::desktop::model::facade::usage::UsageSession;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]

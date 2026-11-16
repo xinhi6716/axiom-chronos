@@ -2,6 +2,14 @@
 use crate::desktop::{data::{Cursor, Delta, Source}, ux::seams::{StorageItem, StorageService}};
 use std::sync::Arc;
 
+pub(in crate::desktop) fn verdict_label(verdict: crate::desktop::model::Verdict) -> &'static str {
+    match verdict {
+        crate::desktop::model::Verdict::Improved => "Improved",
+        crate::desktop::model::Verdict::NotImproved => "Not improved",
+        crate::desktop::model::Verdict::Unknown => "Unknown",
+    }
+}
+
 pub(super) fn ensure_folder(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
@@ -9,16 +17,17 @@ pub(super) fn ensure_folder(path: &std::path::Path) -> std::io::Result<()> {
 #[derive(Clone)]
 pub(super) struct SettingsSnapshot {
     pub argon: bool,
-    pub spend: Vec<super::spend::SpendRow>,
     pub fast_cost: Option<crate::desktop::ux::seams::FastCost>,
+    pub spend: Vec<super::spend::SpendRow>,
 }
 pub(super) struct SettingsSource(pub std::path::PathBuf, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
 impl Source<SettingsSnapshot> for SettingsSource {
     fn poll(&mut self, cursor: Cursor) -> crate::base::Res<(Delta<SettingsSnapshot>, Cursor)> {
         Ok((Delta::Replace(SettingsSnapshot {
-            spend: Vec::new(),
             argon: crate::desktop::model::facade::usage::argon_every_round(&self.0),
             fast_cost: self.1.as_ref().and_then(|policy| policy.fast_cost()),
+            spend: std::fs::read_to_string(self.0.join("research/program/budget.json"))
+                .map(|input| super::spend::parse(&input)).unwrap_or_default(),
         }), cursor))
     }
 }
