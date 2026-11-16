@@ -161,8 +161,6 @@ fn chat_recent_returns_the_newest_turns_and_flags_older() {
     let short = r.engine.chat("two").messages;
     assert_eq!(all.len(), 8, "fixture must contain eight distinct turns");
     assert_eq!(short.len(), 2);
-    // A read that re-creates a transcript/alias lock is still a write, even
-    // when an existing empty lock file would hide it from a contents diff.
     for path in files(r._home.path()).keys() {
         if matches!(
             path.file_name().and_then(|name| name.to_str()),
@@ -174,7 +172,6 @@ fn chat_recent_returns_the_newest_turns_and_flags_older() {
     let before = files(r._home.path());
     let calls = r.provider.0.load(Ordering::SeqCst);
 
-    // Exercise the object-safe seam, not a concrete-engine-only convenience API.
     let engine: &dyn ModeEngine = &r.engine;
     let two = engine.chat_recent("two", 3);
     let three = engine.chat_recent("eight", 3);
@@ -494,7 +491,6 @@ fn lazy_quick_uses_engine_home_even_when_environment_home_differs() {
     );
 }
 
-// Files and directories are recorded, including empty directories.
 fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
     fn visit(
         root: &std::path::Path,
@@ -626,8 +622,6 @@ fn plaza_writes_no_files_outside_its_record() {
         r.quick.clone(),
     );
 
-    // The seam creates rooms without a project. Create the room first, then attach the
-    // test project to its session so subsequent read requests exercise real project access.
     engine
         .plaza_send(
             "room",

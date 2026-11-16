@@ -1,11 +1,21 @@
 use super::*;
-use crate::desktop::{data::TicketState, ux::seams::{FakeModes, PlazaAsk, QuickRequest, QuickTask, RouteDecision}};
-use std::{sync::{mpsc, Mutex}, thread, time::Duration};
+use crate::desktop::{
+    data::TicketState,
+    ux::seams::{FakeModes, PlazaAsk, QuickRequest, QuickTask, RouteDecision},
+};
 use std::prelude::v1::test;
+use std::{
+    sync::{mpsc, Mutex},
+    thread,
+    time::Duration,
+};
 
 fn read(source: &mut ModeSource) -> View {
     let (delta, _) = source.poll(Cursor(0)).unwrap();
-    match delta { Delta::Replace(value) => value, _ => panic!("expected a snapshot") }
+    match delta {
+        Delta::Replace(value) => value,
+        _ => panic!("expected a snapshot"),
+    }
 }
 
 #[test]
@@ -15,11 +25,23 @@ fn mode_pages_use_the_background_adapter_and_feed() {
         ("quick", include_str!("../quick.rs")),
         ("plaza", include_str!("../plaza.rs")),
     ] {
-        assert!(source.contains("self.adapter.submit(command)"), "{name} page must submit actions through the background adapter");
-        assert!(source.contains("Feed::spawn("), "{name} page must read snapshots through Feed");
-        assert!(source.contains("feed.observe(cx)"), "{name} page must observe later replies");
+        assert!(
+            source.contains("self.adapter.submit(command)"),
+            "{name} page must submit actions through the background adapter"
+        );
+        assert!(
+            source.contains("Feed::spawn("),
+            "{name} page must read snapshots through Feed"
+        );
+        assert!(
+            source.contains("feed.observe(cx)"),
+            "{name} page must observe later replies"
+        );
         for direct in [".chat_send(", ".quick_start(", ".plaza_send("] {
-            assert!(!source.contains(direct), "{name} page must not call model work inline: {direct}");
+            assert!(
+                !source.contains(direct),
+                "{name} page must not call model work inline: {direct}"
+            );
         }
     }
 }
@@ -29,22 +51,50 @@ fn mode_source_bounds_and_pages_chat_and_plaza() {
     let modes = Arc::new(FakeModes::new());
     for i in 0..150 {
         modes.chat_send("chat", &format!("turn {i}")).unwrap();
-        modes.plaza_send("plaza", &PlazaAsk::Say { text: format!("turn {i}"), mentions: vec![] }).unwrap();
+        modes
+            .plaza_send(
+                "plaza",
+                &PlazaAsk::Say {
+                    text: format!("turn {i}"),
+                    mentions: vec![],
+                },
+            )
+            .unwrap();
     }
     for record in [ModeRef::Chat("chat".into()), ModeRef::Plaza("plaza".into())] {
         let chat = matches!(record, ModeRef::Chat(_));
-        let all = if chat { modes.chat("chat").messages } else { modes.plaza("plaza").messages };
+        let all = if chat {
+            modes.chat("chat").messages
+        } else {
+            modes.plaza("plaza").messages
+        };
         let adapter = Adapter::new(Some(modes.clone()), record);
         let mut source = adapter.source.clone();
         let view = read(&mut source);
-        let (rows, older) = if chat { (view.chat.messages, view.chat.older) } else { (view.plaza.messages, view.plaza.older) };
-        assert_eq!(rows.len(), 200, "mode source must expose exactly the newest 200 turns");
-        assert_eq!(rows, all[all.len()-200..]);
+        let (rows, older) = if chat {
+            (view.chat.messages, view.chat.older)
+        } else {
+            (view.plaza.messages, view.plaza.older)
+        };
+        assert_eq!(
+            rows.len(),
+            200,
+            "mode source must expose exactly the newest 200 turns"
+        );
+        assert_eq!(rows, all[all.len() - 200..]);
         assert!(older);
         adapter.earlier(rows[0].id);
         let view = read(&mut source);
-        let (rows, older) = if chat { (view.chat.messages, view.chat.older) } else { (view.plaza.messages, view.plaza.older) };
-        assert_eq!(rows, all[..all.len()-200], "earlier loading must expose the preceding contiguous turns");
+        let (rows, older) = if chat {
+            (view.chat.messages, view.chat.older)
+        } else {
+            (view.plaza.messages, view.plaza.older)
+        };
+        assert_eq!(
+            rows,
+            all[..all.len() - 200],
+            "earlier loading must expose the preceding contiguous turns"
+        );
         assert!(!older);
     }
 }
@@ -60,33 +110,61 @@ impl ModeEngine for Gate {
         self.release.lock().unwrap().recv().unwrap();
         self.fake.chat_send(id, text)
     }
-    fn chat(&self, id: &str) -> ChatThread { self.fake.chat(id) }
-    fn quick_start(&self, request: &QuickRequest) -> Res<String> { self.fake.quick_start(request) }
-    fn quick(&self, id: &str) -> Option<QuickTask> { self.fake.quick(id) }
-    fn plaza_send(&self, id: &str, ask: &PlazaAsk) -> Res<RouteDecision> { self.fake.plaza_send(id, ask) }
-    fn plaza(&self, id: &str) -> PlazaRoom { self.fake.plaza(id) }
-    fn pin(&self, id: &str, message: u64) -> Res<()> { self.fake.pin(id, message) }
-    fn handoff(&self, record: &ModeRef) -> Res<String> { self.fake.handoff(record) }
+    fn chat(&self, id: &str) -> ChatThread {
+        self.fake.chat(id)
+    }
+    fn quick_start(&self, request: &QuickRequest) -> Res<String> {
+        self.fake.quick_start(request)
+    }
+    fn quick(&self, id: &str) -> Option<QuickTask> {
+        self.fake.quick(id)
+    }
+    fn plaza_send(&self, id: &str, ask: &PlazaAsk) -> Res<RouteDecision> {
+        self.fake.plaza_send(id, ask)
+    }
+    fn plaza(&self, id: &str) -> PlazaRoom {
+        self.fake.plaza(id)
+    }
+    fn pin(&self, id: &str, message: u64) -> Res<()> {
+        self.fake.pin(id, message)
+    }
+    fn handoff(&self, record: &ModeRef) -> Res<String> {
+        self.fake.handoff(record)
+    }
 }
 
 #[test]
 fn outbox_dispatch_returns_and_feed_reads_while_model_is_blocked() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let modes = Arc::new(Gate { fake: FakeModes::new(), entered: entered_tx, release: Mutex::new(release_rx) });
+    let modes = Arc::new(Gate {
+        fake: FakeModes::new(),
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+    });
     let adapter = Adapter::new(Some(modes.clone()), ModeRef::Chat("chat".into()));
     let ticket = adapter.submit(Command::Chat("hello".into()));
     let entered = entered_rx.recv_timeout(Duration::from_secs(3));
     if entered.is_err() {
         let _ = release_tx.send(());
     }
-    assert!(entered.is_ok(), "mode command must reach the engine through the Outbox worker: {entered:?}");
+    assert!(
+        entered.is_ok(),
+        "mode command must reach the engine through the Outbox worker: {entered:?}"
+    );
     let worker = entered.unwrap();
     let mut source = adapter.source.clone();
     let before = read(&mut source);
     let _ = release_tx.send(());
-    assert_ne!(worker, thread::current().id(), "model work must run off the caller thread");
-    assert!(before.chat.messages.is_empty(), "a pending call must not block source reads or invent replies");
+    assert_ne!(
+        worker,
+        thread::current().id(),
+        "model work must run off the caller thread"
+    );
+    assert!(
+        before.chat.messages.is_empty(),
+        "a pending call must not block source reads or invent replies"
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while ticket.state() == TicketState::Pending && std::time::Instant::now() < deadline {
         thread::yield_now();

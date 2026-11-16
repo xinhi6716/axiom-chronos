@@ -26,7 +26,8 @@ use crate::{
     service::launcher::ServiceLauncher,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -86,8 +87,6 @@ struct QuickMeta {
     run: String,
 }
 #[derive(Default)]
-// Kept: the seam has no task-discovery API; UI task state lasts for this engine's lifetime,
-// while actual Quick runs and receipts are stored by QuickLauncher.
 struct Tasks {
     tasks: HashMap<String, QuickTask>,
     meta: HashMap<String, QuickMeta>,
@@ -150,7 +149,6 @@ impl ModesEngine {
         }
     }
     fn aliases_path(&self) -> PathBuf {
-        // Kept: the seam's arbitrary UI IDs need a persistent mapping to modes session IDs.
         self.home.join("desktop").join("modes").join("aliases.json")
     }
     fn read_aliases(&self) -> Res<BTreeMap<String, String>> {
@@ -212,7 +210,6 @@ impl ModesEngine {
     }
     fn plaza_room(&self, id: &str) -> Res<plaza::Room> {
         let sid = self.session_for("plaza", id, || {
-            // Kept: bounded per-seat defaults required by plaza; the seam has no budget inputs.
             let budgets = access::Budgets(
                 Member::ALL
                     .into_iter()
@@ -237,29 +234,69 @@ impl ModesEngine {
             .and_then(|s| s.project);
         ReadOnly::new(project.as_deref(), &self.home)
     }
-    fn texts(&self, session: &str, kinds: &[&str]) -> Vec<Message> {
-        let Ok(t) = Transcript::open(&self.home, session) else {
-            return vec![];
+    fn recent_texts(
+        &self,
+        session: &str,
+        kinds: &[&str],
+        limit: usize,
+    ) -> (Vec<Message>, bool, Option<modes::Message>) {
+        if runs::load_session(&self.home, session).is_err() {
+            return (vec![], false, None);
+        }
+        let path = self
+            .home
+            .join("modes")
+            .join("sessions")
+            .join(session)
+            .join("transcript.jsonl");
+        let Ok(file) = std::fs::File::open(path) else {
+            return (vec![], false, None);
         };
-        t.read(0, 100_000)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| kinds.contains(&m.kind.as_str()))
-            .filter_map(|m| {
-                Some(Message {
+        let mut messages = VecDeque::new();
+        let mut older = false;
+        let mut route = None;
+        for line in BufReader::new(file).split(b'\n') {
+            let Ok(line) = line else { break };
+            let Ok(m) = serde_json::from_slice::<modes::Message>(&line) else {
+                continue;
+            };
+            if m.kind == "router" {
+                route = Some(m);
+                continue;
+            }
+            if !kinds.contains(&m.kind.as_str()) {
+                continue;
+            }
+            let Some(from) = author(&m.author) else {
+                continue;
+            };
+            if messages.len() == limit {
+                older = true;
+                messages.pop_front();
+            }
+            if limit > 0 {
+                messages.push_back(Message {
                     id: m.seq,
-                    from: author(&m.author)?,
+                    from,
                     text: m.text,
                     at_ms: 0,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        (messages.into_iter().collect(), older, route)
     }
     fn snapshot_text(&self, session: &str) -> Res<String> {
-        let snap = Transcript::open(&self.home, session)?.snapshot(None)?;
-        let msgs: Vec<_> = snap
-            .messages
-            .into_iter()
+        runs::load_session(&self.home, session)?;
+        let file = std::fs::File::open(
+            self.home
+                .join("modes/sessions")
+                .join(session)
+                .join("transcript.jsonl"),
+        )
+        .map_err(|e| Failure::new("io", e.to_string()))?;
+        let msgs: Vec<modes::Message> = BufReader::new(file)
+            .split(b'\n')
+            .filter_map(|line| serde_json::from_slice::<modes::Message>(&line.ok()?).ok())
             .filter(|m| matches!(m.kind.as_str(), "message" | "reply" | "text" | "vote"))
             .collect();
         Ok(context::bounded(&msgs, context::DEFAULT_CONTEXT_BYTES))
@@ -319,6 +356,65 @@ impl ModesEngine {
     }
 }
 
+impl ModesEngine {
+    fn plaza_view(&self, room: &str, limit: Option<usize>) -> PlazaRoom {
+        let Some(sid) = self.lookup(&format!("plaza:{room}"), room) else {
+            return PlazaRoom {
+                id: room.into(),
+                ..Default::default()
+            };
+        };
+        let budgets = access::load(&self.home, &sid).ok();
+        let spend = access::spend(&self.home, &sid).ok();
+        let seats = Member::ALL
+            .into_iter()
+            .map(|m| PlazaSeat {
+                member: speaker(m),
+                budget_usd: budgets
+                    .as_ref()
+                    .and_then(|b| b.0.get(&m))
+                    .and_then(|b| b.max_usd),
+                spent_usd: spend.as_ref().and_then(|spend| match spend.get(&m) {
+                    Some(s) if s.unpriced_calls > 0 => None,
+                    Some(s) => Some(s.usd),
+                    None => Some(0.0),
+                }),
+            })
+            .collect();
+        let (messages, older, route) =
+            self.recent_texts(&sid, &["text", "vote"], limit.unwrap_or(usize::MAX));
+        let last_route = route
+            .and_then(|m| {
+                serde_json::from_value::<Vec<Pick>>(m.data["picks"].clone())
+                    .ok()
+                    .map(|p| (p, m.text))
+            })
+            .map(|(picks, note)| {
+                let (picked, why) = Self::picks(&picks);
+                RouteDecision {
+                    picked,
+                    reason: if note.is_empty() { why } else { note },
+                }
+            });
+        PlazaRoom {
+            id: room.into(),
+            seats,
+            messages,
+            speaker: None,
+            last_route,
+            pins: pins::pins(&self.home, &sid)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| Pin {
+                    text: p.text,
+                    sources: p.sources.iter().map(|s| s.seq).collect(),
+                })
+                .collect(),
+            older,
+        }
+    }
+}
+
 fn decision(picked: Vec<Speaker>, reason: &str, skipped: usize) -> RouteDecision {
     RouteDecision {
         picked,
@@ -338,15 +434,18 @@ impl ModeEngine for ModesEngine {
             .map(|_| ())
     }
     fn chat(&self, thread: &str) -> ChatThread {
-        let messages = self
+        self.chat_recent(thread, usize::MAX)
+    }
+    fn chat_recent(&self, thread: &str, limit: usize) -> ChatThread {
+        let (messages, older, _) = self
             .lookup(&format!("chat:{thread}"), thread)
-            .map(|sid| self.texts(&sid, &["message", "reply"]))
+            .map(|sid| self.recent_texts(&sid, &["message", "reply"], limit))
             .unwrap_or_default();
         ChatThread {
             id: thread.into(),
             messages,
             busy: false,
-            older: false,
+            older,
         }
     }
     fn quick_start(&self, r: &QuickRequest) -> Res<String> {
@@ -511,7 +610,6 @@ impl ModeEngine for ModesEngine {
                 ))
             }
             PlazaAsk::Vote { question } => {
-                // Kept: the seam supplies only a question, so its vote is a yes/no decision.
                 let result = r.vote(
                     MAIN_THREAD,
                     question,
@@ -528,59 +626,10 @@ impl ModeEngine for ModesEngine {
         }
     }
     fn plaza(&self, room: &str) -> PlazaRoom {
-        let Some(sid) = self.lookup(&format!("plaza:{room}"), room) else {
-            return PlazaRoom {
-                id: room.into(),
-                ..Default::default()
-            };
-        };
-        let budgets = access::load(&self.home, &sid).ok();
-        let spend = access::spend(&self.home, &sid).unwrap_or_default();
-        let seats = Member::ALL
-            .into_iter()
-            .map(|m| PlazaSeat {
-                member: speaker(m),
-                budget_usd: budgets
-                    .as_ref()
-                    .and_then(|b| b.0.get(&m))
-                    .and_then(|b| b.max_usd),
-                spent_usd: Some(spend.get(&m).map_or(0.0, |s| s.usd)),
-            })
-            .collect();
-        let last_route = Transcript::open(&self.home, &sid)
-            .and_then(|t| t.read(0, 100_000))
-            .unwrap_or_default()
-            .into_iter()
-            .rev()
-            .find(|m| m.kind == "router")
-            .and_then(|m| {
-                serde_json::from_value::<Vec<Pick>>(m.data["picks"].clone())
-                    .ok()
-                    .map(|p| (p, m.text))
-            })
-            .map(|(picks, note)| {
-                let (picked, why) = Self::picks(&picks);
-                RouteDecision {
-                    picked,
-                    reason: if note.is_empty() { why } else { note },
-                }
-            });
-        PlazaRoom {
-            id: room.into(),
-            seats,
-            messages: self.texts(&sid, &["text", "vote"]),
-            speaker: None,
-            last_route,
-            pins: pins::pins(&self.home, &sid)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| Pin {
-                    text: p.text,
-                    sources: p.sources.iter().map(|s| s.seq).collect(),
-                })
-                .collect(),
-            older: false,
-        }
+        self.plaza_view(room, None)
+    }
+    fn plaza_recent(&self, room: &str, limit: usize) -> PlazaRoom {
+        self.plaza_view(room, Some(limit))
     }
     fn pin(&self, room: &str, message: u64) -> Res<()> {
         let r = self.plaza_room(room)?;
