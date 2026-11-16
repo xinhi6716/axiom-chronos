@@ -226,3 +226,30 @@ impl Render for ChatPage {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::ux::seams::{FakeModes, ModeEngine};
+    use std::prelude::v1::test;
+
+    #[test]
+    fn chat_handoff_preserves_both_sides_for_the_quick_request() {
+        let modes = FakeModes::new();
+        modes.chat_send("thread", "Investigate this").unwrap();
+        let context = modes.handoff(&ModeRef::Chat("thread".into())).unwrap();
+        let request = crate::desktop::ux::seams::QuickRequest {
+            cwd: None,
+            text: "Fix it".into(),
+            review: false,
+            context: Some(context.clone()),
+        };
+        let id = modes.quick_start(&request).unwrap();
+        assert_eq!(
+            modes.quick(&id).unwrap().request.context.as_deref(),
+            Some(context.as_str())
+        );
+        assert!(context.contains("Investigate this"));
+        assert!(context.contains("identify the next step"));
+    }
+}

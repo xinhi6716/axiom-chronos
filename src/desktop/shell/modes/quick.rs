@@ -195,3 +195,36 @@ impl Render for QuickTaskPage {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::ux::seams::{FakeModes, ModeEngine};
+    use std::prelude::v1::test;
+
+    #[test]
+    fn reviewed_quick_task_reaches_done_and_hands_off_its_request() {
+        let modes = FakeModes::new();
+        let request = QuickRequest {
+            cwd: None,
+            text: "Verify change".into(),
+            review: true,
+            context: Some("Prior chat".into()),
+        };
+        let id = modes.quick_start(&request).unwrap();
+        for expected in [
+            QuickStep::Building,
+            QuickStep::Verifying,
+            QuickStep::Reviewing,
+        ] {
+            modes.step_quick(&id);
+            assert_eq!(modes.quick(&id).unwrap().step, expected);
+        }
+        modes.step_quick(&id);
+        assert!(matches!(
+            modes.quick(&id).unwrap().step,
+            QuickStep::Done { .. }
+        ));
+        assert_eq!(modes.handoff(&ModeRef::Quick(id)).unwrap(), "Verify change");
+    }
+}

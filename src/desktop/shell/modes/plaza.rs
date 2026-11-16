@@ -333,3 +333,20 @@ impl Render for PlazaPage {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::ux::seams::{FakeModes, ModeEngine};
+    use std::prelude::v1::test;
+    #[test]
+    fn mentions_use_only_seated_members_and_whole_names() {
+        let modes = FakeModes::new();
+        let seats = modes.plaza("plaza").seats;
+        assert_eq!(
+            mentioned("@astra, @ARGON hello @Astral", &seats),
+            vec![Speaker::Astra, Speaker::Argon]
+        );
+        assert!(mentioned("mail@Astra or @Astral", &seats).is_empty());
+    }
+}
