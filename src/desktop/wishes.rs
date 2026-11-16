@@ -415,6 +415,21 @@ impl WishesView {
         let bounds = self.bounds.clone();
         let meta = logic::row_meta(run);
         let h = row_height(d);
+        let narrow = super::layout::Breakpoint::of(f32::from(window.viewport_size().width)) == super::layout::Breakpoint::Narrow;
+        let mark_label = work::action_label(work::ReadAction::MarkRead, lang);
+        let mark = move |_: &ClickEvent, _: &mut Window, cx: &mut App| { cx.stop_propagation(); work::mark_read(&mark_state, &mark_session, cx); };
+        let mark_button = if narrow {
+            IconButton::new("run-mark-read", IconName::Check, mark_label, &t).variant(ButtonVariant::Ghost).on_click(mark).into_any_element()
+        } else {
+            Button::new("run-mark-read", mark_label, &t).variant(ButtonVariant::Ghost).on_click(mark).into_any_element()
+        };
+        let usage_label = tr(cx, T, "Usage");
+        let usage = move |_: &ClickEvent, _: &mut Window, cx: &mut App| { cx.stop_propagation(); usage_state.update(cx, |state, cx| state.show_usage_for(Some(usage_wish.clone()), cx)); };
+        let usage_button = if narrow {
+            IconButton::new("wish-usage", IconName::ChartPie, usage_label, &t).variant(ButtonVariant::Ghost).on_click(usage).into_any_element()
+        } else {
+            Button::new("wish-usage", usage_label, &t).variant(ButtonVariant::Ghost).on_click(usage).into_any_element()
+        };
 
         Some(
             div().id(("wish-item", index)).role(Role::ListItem).aria_label(name)
@@ -495,10 +510,8 @@ impl WishesView {
                                         .truncate()
                                         .child(started.clone()),
                                 )
-                                .when(unread, |this| this.child(Button::new("run-mark-read", work::action_label(work::ReadAction::MarkRead, lang), &t).variant(ButtonVariant::Ghost)
-                                    .on_click(move |_, _, cx| { cx.stop_propagation(); work::mark_read(&mark_state, &mark_session, cx); })))
-                                .child(Button::new("wish-usage", tr(cx, T, "Usage"), &t).variant(ButtonVariant::Ghost)
-                                    .on_click(move |_, _, cx| { cx.stop_propagation(); usage_state.update(cx, |state, cx| state.show_usage_for(Some(usage_wish.clone()), cx)); }))
+                                .when(unread, |this| this.child(mark_button))
+                                .child(usage_button)
                                 .child(
                                     cell(theme::TARGET_MIN).child(
                                         div().id(("wish-menu", index)).test_support()

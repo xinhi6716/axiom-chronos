@@ -718,6 +718,10 @@ impl Control {
             });
         };
         match scene {
+            "control-dialog" => {
+                self.state.update(cx, |state, _| state.scene = None);
+                open_control_dialog(&self.state, window, cx);
+            }
             "blocked" => select(RunStatus::Blocked, self, cx),
             "waiting" => select(RunStatus::Waiting, self, cx),
             "done" => select(RunStatus::Done, self, cx),
