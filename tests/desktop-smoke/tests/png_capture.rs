@@ -180,8 +180,8 @@ fn capture_has_no_fixed_sleep_after_first_frame() {
     let compact: String = native.chars().filter(|c| !c.is_whitespace()).collect();
     let capture = source_body(&compact, "pubfncapture(");
     let mut errors = Vec::new();
-    if !native.contains("content_ready") {
-        errors.push("native.rs must require content_ready".to_owned());
+    if !include_str!("png_support/mod.rs").contains("\"content_ready\"") {
+        errors.push("readiness helper must require content_ready".to_owned());
     }
     if !capture.contains("wait_ready(") {
         errors.push("capture must call png_support's wait_ready".to_owned());
