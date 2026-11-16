@@ -72,6 +72,9 @@ impl PopupMenu {
         self.initial = index;
         self
     }
+    fn initial_selection(&self) -> Option<usize> {
+        None
+    }
     fn tab_stop(&self) -> bool {
         true
     }
@@ -313,6 +316,13 @@ impl RenderOnce for ContextMenu {
 mod tests {
     use super::*;
     #[test]
+    fn fresh_menu_selects_first_enabled_item() {
+        let menu = PopupMenu::new("initial", &crate::desktop::theme::night())
+            .item("disabled", "Disabled", false, |_, _| {})
+            .item("open", "Open details", true, |_, _| {});
+        assert_eq!(menu.initial_selection(), Some(1), "new graph PopupMenu starts on first enabled action");
+    }
+    #[test]
     fn menu_navigation_and_builder() {
         for t in crate::desktop::theme::both() {
             let menu = PopupMenu::new("menu", &t)
@@ -340,3 +350,4 @@ mod tests {
         }
     }
 }
+

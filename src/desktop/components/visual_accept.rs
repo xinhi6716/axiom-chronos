@@ -137,7 +137,20 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
         ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目")] {
         let text = super::heading::heading_text(input);
         assert!(text.is_ok(), "H2 production heading text is not_implemented");
-        assert_eq!(text.unwrap(), expected, "H2 keep word spaces without Latin thin-space tracking");
+                let text = text.unwrap();
+        assert_eq!(text, expected, "H2 keep word spaces without Latin thin-space tracking");
+        std::thread::spawn(move || {
+            use gpui_kit::{font, px, TextRun};
+            let application = gpui_kit::platform::headless();
+            let system = application.text_system();
+            let shape = |s: &str| system.shape_line(s.to_owned().into(), px(12.0), &[TextRun {
+                len: s.len(), font: font("Arial"), color: crate::desktop::theme::night().gold,
+                background_color: None, underline: None, strikethrough: None,
+            }], None);
+            let line = shape(&text);
+            assert_eq!(line.text.as_ref(), expected, "H2 shaped heading preserves word spaces");
+            assert!(line.width > shape(&text.replace(' ', "")).width, "H2 word spaces have positive laid-out advance");
+        }).join().unwrap();
     }
     let source = include_str!("../ornament.rs");
     let section = source.split_once("pub fn section_label(").unwrap().1.split("\npub ").next().unwrap();
@@ -170,4 +183,5 @@ fn demo_source_strings_are_neutral() {
         ["ml_hfo2", "hfo₂", "chronos-r5", "experiments", "open_design"].iter().any(|x| s.to_lowercase().contains(x))).collect();
     assert!(bad.is_empty(), "H5 demo literals must be neutral: {bad:?}");
 }
+
 
