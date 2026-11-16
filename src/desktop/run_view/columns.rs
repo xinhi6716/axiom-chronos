@@ -115,13 +115,14 @@ impl Render for RunView {
             let key: SharedString = format!("sel:{}", unit.id).into();
             self.glows.set(&key, if state.selection == Selection::Unit(index) { 1.0 } else { 0.0 }, motion::now(cx), state.reduce_motion);
         }
+        let status_text = self.status_feed.as_ref().map(|feed| status::panel_text(&feed.snapshot(), lang)).unwrap_or_else(|| status::unavailable(lang));
         if let Some(target) = focus_target(settings::Store::current(cx).mode) {
             let focused = match target {
                 settings::FocusPanel::Graph => panel("focus.graph.panel", div().id("focus.graph.panel").size_full().child(self.graph_column(run, &mut driver, cx))),
                 settings::FocusPanel::Checklist => panel("focus.checklist.panel", div().id("focus.checklist.panel").size_full().child(column(self.todo.clone()).bg(t.surface))),
             };
             let result = v_flex().size_full()
-                .when(needs_you(run), |this| this.child(div().flex_none().h(heights.brief).overflow_hidden().child(self.brief(run, cx))))
+                .when(needs_you(run), |this| this.child(div().flex_none().h(heights.brief).overflow_y_scrollbar().child(status::panel(status_text, cx))))
                 .child(h_flex().w_full().flex_none().justify_end()
                     .px(theme::space(d, Step::Lg)).py(theme::space(d, Step::Sm))
                     .child(Button::new(match target { settings::FocusPanel::Graph => "action:focus.graph.exit", settings::FocusPanel::Checklist => "action:focus.checklist.exit" }, tr(cx, TEXT, "Exit focus"), &t).gold_leaf().leading_icon(IconName::ArrowLeft).tooltip(tr(cx, TEXT, "Back to the whole window (Ctrl+Shift+F)")).on_click(|_, _, cx| { settings::set_mode(settings::WindowMode::Full, cx); })))
@@ -172,12 +173,7 @@ impl Render for RunView {
         };
         let result = v_flex()
             .size_full()
-            .child(h_flex().flex_none().w_full().justify_end().gap(theme::space(d, Step::Sm))
-                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
-                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_composing(true, cx)) }))
-                .child(Button::new("action:run.open-wishes", tr(cx, TEXT, "Open Wishes"), &t).variant(ButtonVariant::Ghost)
-                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) })))
-            .child(div().flex_none().h(heights.brief).overflow_hidden().child(self.brief(run, cx)))
+            .child(div().flex_none().h(heights.brief).overflow_y_scrollbar().child(status::panel(status_text, cx)))
             .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
             .when_some(self.first_day_card(cx), |this, card| {
                 this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).pt(theme::space(theme::density(cx), Step::Md)).child(card))

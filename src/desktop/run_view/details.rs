@@ -18,7 +18,7 @@ impl RunView {
         let height = self.details_height.get();
         let layout_height = layout_height(height, app.ux.seams.interjections.is_some(), padding);
         let layout = board_layout(layout_height, runs.len(), runs.iter().filter(|&&i| needs_you(&app.runs[i])).count(), padding)
-            .filter(|_| *selection == Selection::None && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty());
+            .filter(|_| *selection == Selection::None && app.ux.seams.approvals.is_none() && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty());
         let measured_height = self.details_height.clone();
         let board = layout.map(|layout| {
             let levels: std::collections::HashMap<SharedString, f32> = runs.iter()
@@ -64,7 +64,7 @@ impl RunView {
             });
         });
         if let Some(notices) = app.ux.notices.get(&run.session) {
-            live_cards.extend(notices.iter().map(|n| notices::notice_card(n, lang, &t, d, on_action.clone())));
+            live_cards.extend(notices.iter().rev().take(activity::TIMELINE_WINDOW).rev().map(|n| notices::notice_card(n, lang, &t, d, on_action.clone())));
         }
         if let Some(p) = projection {
             if !run.units.iter().any(|u| u.state == UnitState::Running) && p.running_units.is_empty() {
@@ -84,7 +84,6 @@ impl RunView {
                 live_cards.push(activity::who_running(rows, lang, &t, d, watch));
             }
         }
-        let status_text = self.status_feed.as_ref().map(|feed| status::panel_text(&feed.snapshot(), lang)).unwrap_or_else(|| status::unavailable(lang));
         column(
             v_flex()
                 .size_full()
@@ -92,7 +91,6 @@ impl RunView {
                     let height = f32::from(bounds.size.height);
                     if measured_height.replace(height) != height { window.request_animation_frame(); }
                 })
-                .child(div().flex_none().w_full().max_h(theme::row_height(d) * 3.).overflow_y_scrollbar().child(status::panel(status_text, cx)))
                 .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
                 .when(!live_cards.is_empty() && app.ux.approvals.receipts.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
                     .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
@@ -229,6 +227,11 @@ impl RunView {
             .bg(t.surface)
             .border_b_1()
             .border_color(t.border)
+            .child(h_flex().flex_none().gap(theme::space(theme::density(cx), Step::Sm))
+                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_composing(true, cx)) }))
+                .child(Button::new("action:run.open-wishes", tr(cx, TEXT, "Open Wishes"), &t).variant(ButtonVariant::Ghost)
+                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) })))
             .child(
                 v_flex()
                     .flex_1()

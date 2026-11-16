@@ -31,13 +31,13 @@ pub(super) fn notice_card(
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .child(copy.title.clone().test_text(copy.title)),
+                .child(if let Some(at_ms) = n.at_ms { activity::timeline("run-notice-timeline", [crate::desktop::viz::TimelineItem { id: n.key.clone(), at_ms, label: copy.title, tone: crate::desktop::viz::Tone::Warn }], t, d) } else { copy.title.clone().test_text(copy.title).into_any_element() }),
         )
         .child(copy.cause.clone().test_text(copy.cause))
         .child(copy.effect.clone().test_text(copy.effect))
         .when_some(copy.action, |card, (action, label)| {
             card.child(
-                Button::new("notice-action", label.clone(), &t).accessibility_label(label.clone()).on_click(move |_, window, cx| on_action(action.clone(), window, cx)),
+                Button::new("notice-action", label.clone(), &t).accessibility_label(label.clone()).on_click(move |_, window, cx| on_action(action.clone(), window, cx)).test_text(label),
             )
         })
         .into_any_element()
