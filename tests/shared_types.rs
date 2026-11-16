@@ -353,3 +353,95 @@ fn append_progress_is_a_no_op() {
     assert_eq!(append_progress(&store, &progress), Ok(None));
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 }
+
+#[test]
+fn s2_goal_closure_moved_to_base() {
+    let mut problems = missing("src/base/mod.rs", &["pub mod goal;"]);
+    problems.extend(missing(
+        "src/base/goal.rs",
+        &[
+            "pub struct Goal {",
+            "pub struct Interjection {",
+            "pub struct Batch {",
+            "pub enum BatchEnd {",
+            "pub struct Waited {",
+        ],
+    ));
+    problems.extend(absent("src/goal/mod.rs", "pub struct Goal {"));
+    problems.extend(absent("src/goal/mod.rs", "pub struct Interjection {"));
+    problems.extend(missing(
+        "src/goal/mod.rs",
+        &["pub use crate::base::goal::{Goal, Interjection};"],
+    ));
+    problems.extend(absent("src/goal/batch.rs", "pub struct Batch {"));
+    problems.extend(absent("src/goal/batch.rs", "pub enum BatchEnd {"));
+    problems.extend(absent("src/goal/batch.rs", "pub struct Waited {"));
+    problems.extend(missing(
+        "src/goal/batch.rs",
+        &["pub use crate::base::goal::{Batch, BatchEnd, Waited};"],
+    ));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn s2_wish_store_moved_to_base() {
+    let mut problems = missing(
+        "src/base/mod.rs",
+        &[
+            "pub fn is_wish_id(id: &str) -> bool",
+            "pub fn wish_store(home: &Path, project: &str, wish_id: Option<&str>) -> Res<PathBuf>",
+        ],
+    );
+    problems.extend(absent("src/orch/store.rs", "fn is_wish_id("));
+    problems.extend(absent("src/orch/store.rs", "fn wish_store("));
+    problems.extend(missing(
+        "src/orch/store.rs",
+        &[
+            "pub use crate::base::is_wish_id;",
+            "pub use crate::base::wish_store;",
+        ],
+    ));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn s2_max_read_lines_moved_to_base() {
+    let mut problems = missing(
+        "src/base/mod.rs",
+        &["pub(crate) const MAX_READ_LINES: u64 = 500;"],
+    );
+    problems.extend(absent("src/hook/mod.rs", "const MAX_READ_LINES:"));
+    problems.extend(missing(
+        "src/hook/mod.rs",
+        &["pub(crate) use crate::base::MAX_READ_LINES;"],
+    ));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn s2_laya_dir_moved_to_base() {
+    let mut problems = missing(
+        "src/base/mod.rs",
+        &["pub fn laya_dir(home: &Path) -> PathBuf"],
+    );
+    problems.extend(absent("src/laya/mod.rs", "fn laya_dir("));
+    problems.extend(missing(
+        "src/laya/mod.rs",
+        &["pub use crate::base::laya_dir;"],
+    ));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn s2_comma_moved_to_base() {
+    let mut problems = missing(
+        "src/base/mod.rs",
+        &["pub(crate) fn comma(n: u64) -> String"],
+    );
+    problems.extend(absent("src/session/render.rs", "fn comma("));
+    problems.extend(missing(
+        "src/session/render.rs",
+        &["pub(crate) use crate::base::comma;"],
+    ));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
