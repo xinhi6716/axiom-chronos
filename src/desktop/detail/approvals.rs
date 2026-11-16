@@ -4,10 +4,44 @@ use super::super::ux::seams::{ApprovalCard, ApprovalReceipt, Book, Decision, Ver
 use crate::base::Res;
 
 pub(super) fn decide_via_outbox(
-    _service: std::sync::Arc<dyn super::super::ux::seams::ApprovalService>,
-    _decision: Decision,
+    service: std::sync::Arc<dyn super::super::ux::seams::ApprovalService>,
+    decision: Decision,
 ) -> Res<ApprovalReceipt> {
-    Err(crate::base::Failure::new("not_implemented", "approval Outbox is not implemented"))
+    use crate::base::Failure;
+    use crate::desktop::data::{approval_outbox_for, outbox::TicketState};
+    use std::sync::{Arc, Mutex};
+
+    struct Captured {
+        service: Arc<dyn super::super::ux::seams::ApprovalService>,
+        result: Arc<Mutex<Option<Res<ApprovalReceipt>>>>,
+    }
+    impl super::super::ux::seams::ApprovalService for Captured {
+        fn pending(&self) -> Vec<ApprovalCard> { self.service.pending() }
+        fn decide(&self, decision: &Decision) -> Res<ApprovalReceipt> {
+            let result = self.service.decide(decision);
+            *self.result.lock().unwrap_or_else(|error| error.into_inner()) = Some(result.clone());
+            result
+        }
+    }
+
+    let result = Arc::new(Mutex::new(None));
+    let outbox = approval_outbox_for(Arc::new(Captured { service, result: result.clone() }));
+    let key = decision.key.clone();
+    let ticket = outbox.submit(decision, key);
+    let final_state = loop {
+        match ticket.state() {
+            TicketState::Pending => std::thread::sleep(std::time::Duration::from_millis(10)),
+            state => break state,
+        }
+    };
+    let receipt = result.lock().unwrap_or_else(|error| error.into_inner()).take();
+    match (final_state, receipt) {
+        (TicketState::Applied, Some(Ok(receipt))) => Ok(receipt),
+        (TicketState::Refused(_), Some(Err(error))) => Err(error),
+        (TicketState::Failed(reason), Some(Err(error))) if reason == error.to_string() => Err(error),
+        (TicketState::Refused(reason) | TicketState::Failed(reason), _) => Err(Failure::new("outbox", reason)),
+        _ => Err(Failure::new("outbox", "approval receipt unavailable")),
+    }
 }
 
 impl Book {
@@ -158,7 +192,7 @@ pub fn submit(
         .or_insert_with(|| (weak, HashMap::new()))
         .1
         .insert(card_id.clone(), card.clone());
-    let task = cx.background_spawn(async move { service.decide(&decision) });
+    let task = cx.background_spawn(async move { decide_via_outbox(service, decision) });
     cx.notify();
     cx.spawn(async move |state, cx| {
         let result = task.await;

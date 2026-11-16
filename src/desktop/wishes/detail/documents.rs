@@ -586,7 +586,8 @@ pub(super) fn open_cite(url: &str, project: Option<&Path>, window: &mut Window, 
             let opened = cx
                 .background_spawn(async move {
                     let target = checked_target(&path, project.as_deref().ok_or(Refusal::Outside)?)?;
-                    let launched = plain_text::spawn_editor("code", &editor_args(&target, line, column));
+                    let launched = crate::desktop::model::facade::settings::on_path("code")
+                        .is_some_and(|code| plain_text::spawn_editor(&code, &editor_args(&target, line, column)));
                     if !launched && !system_open_allowed(&target) {
                         return Err(Refusal::NoEditor);
                     }
