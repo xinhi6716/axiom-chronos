@@ -472,6 +472,13 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn member_detection_uses_settings_facade() {
+        let source = include_str!("superswitch.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(source.contains("settings::command_exists(\"AXIOM_CLAUDE_CMD\", \"claude\")"), "member detection must use settings facade");
+        assert!(source.contains("settings::command_exists(\"AXIOM_AGY_CMD\", \"agy\")"), "Argon detection must use settings facade");
+    }
+
+    #[test]
     fn a_new_switch_is_off_and_draws_nothing_lit() {
         let switch = Activation::default();
         assert!(!switch.is_on());

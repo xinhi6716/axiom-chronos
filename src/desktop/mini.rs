@@ -199,6 +199,49 @@ impl Render for MiniView {
 }
 
 #[cfg(test)]
+fn contract_window_plan(chosen: &super::targets::place::Chosen, offscreen: bool) -> crate::base::Res<(Bounds<Pixels>, bool, bool)> {
+    let _ = (chosen, offscreen);
+    Err(Failure::new("not_implemented", "installed Mini placement"))
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn installed_placement_controls_bounds_and_focus() {
+        use crate::desktop::targets::place::{self, Chosen};
+        for chosen in [Chosen::Offscreen, Chosen::Display { id: 2, origin: point(px(-1880.), px(40.)) }] {
+            for offscreen in [false, true] {
+                let plan = contract_window_plan(&chosen, offscreen);
+                assert!(plan.is_ok(), "C17: Mini must resolve installed placement");
+                let (bounds, focus, show) = plan.unwrap();
+                assert_eq!(bounds, place::window_bounds(&chosen, size(px(380.), px(520.))), "C17: installed placement chooses Mini bounds");
+                assert!(!focus, "C17: installed placement never takes focus");
+                assert!(!show, "C17: installed placement stays hidden until verification");
+            }
+        }
+    }
+
+    #[test]
+    fn mini_uses_snapshot_and_declared_panel_actions() {
+        let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
+        for required in ["struct MiniSnapshot", "fn snapshot(", "Panel::new(BODY, &body_state)", ".id(BODY)", ".id(PIN)", ".id(BACK)", ".id(OPEN_WISH)"] {
+            assert!(source.contains(required), "Mini snapshot/panel contract missing {required}");
+        }
+    }
+
+    #[test]
+    fn mini_routes_cross_group_actions_through_composition_seam() {
+        let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
+        for required in ["super::targets::mini::open_from_shell(state, on_top, cx)", "super::targets::mini::open_window(state, on_top, offscreen, cx)", "keys_of(Global::ToggleMini)"] {
+            assert!(source.contains(required), "Mini composition contract missing {required}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::{demo, model::RunStatus};

@@ -127,3 +127,14 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     result.push(present && click_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&click_app, |s, _| s.current) == Some(expected));
     assert_eq!(result, vec![true; count + 6], "Tab order, visible gold focus and activation effects");
 }
+
+#[gpui_kit::test]
+fn shell_mini_honors_installed_offscreen_placement(cx: &mut TestAppContext) {
+    use axiom::desktop::targets::place::{self, Place};
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    cx.update(|cx| place::install(Place::Offscreen, cx));
+    let (mini, _) = open(cx, false);
+    let bounds = cx.update_window(mini, |_, window, _| window.bounds()).unwrap();
+    assert_eq!(bounds.origin, gpui_kit::point(px(-3000.), px(-3000.)), "C17: Shell Mini must honor installed offscreen placement");
+    assert_eq!(bounds.size, size(px(380.), px(520.)), "C17: placement preserves Mini size");
+}
