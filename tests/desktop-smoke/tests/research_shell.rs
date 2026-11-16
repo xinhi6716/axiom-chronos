@@ -98,7 +98,7 @@ fn empty_tabs_keep_registered_panels_visible(cx: &mut TestAppContext) {
         true,
     );
     for tab in ["map", "sources", "evidence", "dataset", "exports"] {
-        click(cx, window, format!("research-tab-{tab}"));
+        click(cx, window, &format!("research-tab-{tab}"));
         cx.update_window(window, |_, window, _| {
             assert!(
                 window
