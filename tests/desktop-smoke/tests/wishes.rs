@@ -6,11 +6,6 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions};
 
 mod ux_support;
-mod desktop {
-    pub use axiom::desktop::{components, control, i18n, model, theme};
-}
-#[path = "../../../src/desktop/control/dialogs.rs"]
-mod control_dialog;
 
 fn wish_run(session: &str, title: &str) -> Run {
     let mut run = demo::sample_run();
@@ -64,14 +59,15 @@ fn control_opener_renders_its_real_panel_and_actions(cx: &mut TestAppContext) {
     run.status = RunStatus::Active;
     run.hosted = true;
     initial.ux.seams.interjections = None;
-    let (window, state) = ux_support::open(cx, i18n::Lang::En, initial, Screen::Wishes);
-    cx.update_window(window, |_, window, cx| {
-        control_dialog::open_control_dialog(&state, window, cx);
-    }).unwrap();
+    initial.scene = Some("control-dialog".into());
+    let (window, _) = ux_support::open(cx, i18n::Lang::En, initial, Screen::Run);
     ux_support::capture(cx, window);
     cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("control-dialog-body").is_some(), "control opener must open an actual dialog");
         for id in ["dialog.control.panel", "action:dialog.control.send", "action:dialog.control.stop"] {
-            assert!(window.try_find(id).is_some(), "control opener must render {id}");
+            assert!(window.elements().iter().any(|element|
+                element.path().contains(&"control-dialog-body".into()) && element.path().contains(&id.into())
+            ), "control opener must render {id} inside the dialog");
         }
     }).unwrap();
 }
