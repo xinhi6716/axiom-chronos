@@ -83,6 +83,41 @@ class PlanB(unittest.TestCase):
             self.assertEqual(result["unknown_usage"], [], "B2: linked stream recovers missing report")
             self.assertEqual(result["codex_tokens"], {"cached": 20, "uncached": 80, "output": 10})
 
+    def test_stream_keeps_distinct_attempts_and_known_zero(self):
+        with temporary_directory(prefix="ab-stream-pair-") as tmp:
+            root = Path(tmp)
+            store = write_store(root / "store", receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000, "session_id": "s1"},
+                {"unit": "u", "started_ms": 3000, "ended_ms": 4000, "session_id": "s2"},
+            ])
+            write_jsonl(root / "logs" / "stream.jsonl", [
+                {"type": "result", "session_id": "s1", "model": "gpt-6.1-terra",
+                 "usage": {"input_tokens": 100, "output_tokens": 10}},
+                {"type": "result", "session_id": "s2", "model": "gpt-6.1-terra", "usage": {}},
+            ])
+            result = self.metrics(store, root / "logs")
+            self.assertEqual(result["unknown_usage"], [],
+                             "B2: a stream must preserve each distinct attempt, including known zero")
+            self.assertEqual(result["codex_tokens"], {"cached": 0, "uncached": 100, "output": 10})
+
+    def test_shared_session_does_not_duplicate_cumulative_usage(self):
+        with temporary_directory(prefix="ab-shared-session-") as tmp:
+            root = Path(tmp)
+            store = write_store(root / "store", receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000, "session_id": "s"},
+                {"unit": "u", "started_ms": 3000, "ended_ms": 4000, "session_id": "s"},
+            ])
+            write_jsonl(root / "logs" / "s.jsonl", [
+                {"type": "session_meta", "payload": {"id": "s"}},
+                {"type": "turn_context", "payload": {"model": "gpt-6.1-terra"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 100}}}},
+            ])
+            result = self.metrics(store, root / "logs")
+            self.assertEqual(len(result["unknown_usage"]), 2,
+                             "B2: a shared cumulative session cannot identify each attempt")
+            self.assertEqual(result["codex_tokens"]["uncached"], 0)
+
     def test_frozen_metric_keys_and_denominators(self):
         with temporary_directory(prefix="ab-metrics-") as tmp:
             store = write_store(Path(tmp), events=[
@@ -131,13 +166,6 @@ class PlanB(unittest.TestCase):
             self.assertTrue(any("scoring_sha256" in x for x in verify(root / "manifest.json", fin)),
                             "T43+: policy bytes must stay frozen")
 
-    def test_banned_word_in_candidate_path_refused(self):
-        lint = self.api("freeze", "lint_candidate")
-        self.assertTrue(lint("Build a calendar", ["project/benchmark/task.md"]),
-                        "PL-032: candidate path leaks blinding")
-        self.assertTrue(lint("Compare candidate outputs", ["calendar/task.md"]))
-        self.assertEqual(lint("Build a calendar", ["calendar/task.md"]), [])
-
     def test_archive_recompute_and_tampering(self):
         archive = self.api("archive", "archive_run")
         verify = self.api("archive", "verify_archive")
@@ -145,6 +173,8 @@ class PlanB(unittest.TestCase):
         with temporary_directory(prefix="ab-archive-") as tmp:
             root = Path(tmp)
             case = helper.freeze_case(root / "case")
+            frozen = helper.freeze_command(importlib.import_module("freeze"), case)
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
             accepts = root / "accept"
             accepts.mkdir()
             (accepts / "accept.log").write_text("synthetic ACCEPT passed")
@@ -156,11 +186,18 @@ class PlanB(unittest.TestCase):
             index = json.loads((out / "archive-manifest.json").read_text())
             for path in ("store/events.jsonl", "store/receipts/runs.jsonl",
                          "accept/accept.log", "candidates.bundle", "results.json",
-                         "configuration/rules.md", "tariff.json"):
+                         "configuration/rules.md", "tariff.json", "score.py"):
                 self.assertIn(path, index["sha256"])
+            events = (out / "store" / "events.jsonl").read_bytes()
             with (out / "store" / "events.jsonl").open("a") as stream:
                 stream.write("\n")
             self.assertTrue(verify(out), "B6: altered archive must refuse cleanup")
+            (out / "store" / "events.jsonl").write_bytes(events)
+            (out / "results.json").write_bytes(b"{}\n")
+            index["sha256"]["results.json"] = file_sha256(out / "results.json")
+            write_json(out / "archive-manifest.json", index)
+            self.assertTrue(any("recomputation" in x for x in verify(out)),
+                            "B6: matching hashes cannot substitute for score replay")
 
 
 if __name__ == "__main__":

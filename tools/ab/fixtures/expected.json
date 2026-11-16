@@ -30,5 +30,12 @@
   "priced_cost_usd": 6.553,
   "unknown_usage": [],
   "manual_resumes": 1,
-  "intervention_minutes": 3.5
+  "intervention_minutes": 3.5,
+  "first_pass_rate": 0.0,
+  "reviews_per_verified_unit": 0.5,
+  "gate_only_units": null,
+  "codex_input_per_verified_module": 900000.0,
+  "codex_uncached_per_verified_module": 725000.0,
+  "claude_tokens_per_verified_module": 196500.0,
+  "idle_tokens": null
 }

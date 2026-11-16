@@ -899,7 +899,7 @@ class ABContractMatrix(unittest.TestCase):
             )
 
     def test_missing_report_superseded_only_when_later_attempt(self):
-        """T14: a retry waives missing usage, never its predecessor's time."""
+        """T14 amended by Astra B2: retries never waive missing usage or time."""
         try:
             import freeze
             from score import load_run, score
@@ -973,25 +973,17 @@ class ABContractMatrix(unittest.TestCase):
                 self.assertAlmostEqual(
                     result["priced_cost_usd"], 0.0025 if has_later else 0.0
                 )
-                if retry:
-                    self.assertEqual(result["unknown_usage"], [])
-                    frozen = self.freeze_command(freeze, case)
-                    self.assertEqual(frozen.returncode, 0, frozen.stdout + frozen.stderr)
-                    self.assertEqual(
-                        snapshot(case["out"] / "fin-store"), snapshot(case["source"])
-                    )
-                else:
-                    self.assertEqual(len(result["unknown_usage"]), 1)
-                    unknown = result["unknown_usage"][0]
-                    self.assertIn("receipts/runs.jsonl", unknown["source"])
-                    self.assertNotIn(str(case["source"]), unknown["source"])
-                    self.assertTrue(unknown["reason"].strip())
-                    before = snapshot(root)
-                    frozen = self.freeze_command(freeze, case)
-                    self.assertNotEqual(frozen.returncode, 0, frozen.stdout + frozen.stderr)
-                    self.assertFalse(case["manifest"].exists())
-                    self.assertFalse(case["out"].exists())
-                    self.assertEqual(snapshot(root), before)
+                self.assertEqual(len(result["unknown_usage"]), 1)
+                unknown = result["unknown_usage"][0]
+                self.assertIn("receipts/runs.jsonl", unknown["source"])
+                self.assertNotIn(str(case["source"]), unknown["source"])
+                self.assertTrue(unknown["reason"].strip())
+                before = snapshot(root)
+                frozen = self.freeze_command(freeze, case)
+                self.assertNotEqual(frozen.returncode, 0, frozen.stdout + frozen.stderr)
+                self.assertFalse(case["manifest"].exists())
+                self.assertFalse(case["out"].exists())
+                self.assertEqual(snapshot(root), before)
 
     def test_docs_content(self):
         """T15: check policy meaning without requiring one prose language."""
@@ -1063,7 +1055,7 @@ class ABContractMatrix(unittest.TestCase):
         self.assertRegex(scoring, r"one (?:more|additional) pair|一組\s*a/b\s*配對")
         self.assertRegex(scoring, r"wishes\s*(?:->|→)\s*panels\s*(?:->|→)\s*run\s*(?:->|→)\s*shell\s*(?:->|→)\s*mini")
         self.assertRegex(scoring, r"codex_busy_share\s*(?:>=|≥)\s*0\.70\b")
-        self.assertRegex(scoring, r"codex_mean_concurrency\s*(?:>=|≥)\s*3\s*(?:x|×|\*|times)")
+        self.assertRegex(scoring, r"codex_mean_concurrency\s*>=\s*max\(3\s*\*\s*0\.559,\s*3\s*\*\s*arm a")
         self.assertRegex(scoring, r"ready_to_start_p95_s\s*(?:<=|≤)\s*60\s*(?:s\b|seconds?\b|秒)")
 
         for metric in (
@@ -1367,7 +1359,10 @@ class ABContractMatrix(unittest.TestCase):
                     write_jsonl(stream, [row])
                     result = score(load_run(store, logs), tariff)
                     self.assertEqual(result["priced_cost_usd"], 0.0)
-                    self.assertEqual(result["unknown_usage"], [])
+                    self.assertEqual(result["unknown_usage"], [{
+                        "source": "logs/stream.jsonl:1", "model": "claude-sonnet-5-5",
+                        "reason": "usage is null",
+                    }], "T22/B2: absent assistant usage must remain unknown")
                     self.assertEqual(result["codex_tokens"], {"cached": 0, "uncached": 0, "output": 0})
 
     def test_p95_nearest_rank_at_exact_boundary(self):
@@ -2217,7 +2212,13 @@ class ABContractMatrix(unittest.TestCase):
             # This is the independent test helper, not freeze.tree_sha256.
             manifest_digest = tree_sha256(fin)
             manifest = root / "manifest.json"
-            write_json(manifest, {"version": 1, "fin_store_sha256": manifest_digest})
+            (root / "rules.md").write_text('```json\n{"stop_rule":{'
+                '"signed_by_owner":true,"no_progress_s":7200,"no_verified_s":21600}}\n```\n')
+            write_json(root / "tariff.json", {})
+            (root / "scoring.md").write_text("Synthetic frozen scoring")
+            policy = {f"{name}_sha256": file_sha256(root / (name + suffix))
+                      for name, suffix in (("rules", ".md"), ("scoring", ".md"), ("tariff", ".json"))}
+            write_json(manifest, {"version": 1, "fin_store_sha256": manifest_digest, **policy})
             argv = [
                 sys.executable, "-B", AB_DIR / "freeze.py", "--verify",
                 "--manifest", manifest, "--fin-store", fin,
@@ -2253,7 +2254,7 @@ class ABContractMatrix(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn(mismatches[0], result.stderr)
 
-            write_json(manifest, {"version": 1})
+            write_json(manifest, {"version": 1, **policy})
             mismatches = freeze.verify(manifest, fin)
             self.assertIsInstance(mismatches, list)
             self.assertTrue(mismatches)

@@ -72,3 +72,12 @@ T10 checks the four Claude, five Codex and five Gemini IDs explicitly named in
 the test matrix, their required rate fields, Claude cache-write fields, and Gemini
 pooled zero rates. CONTEXT's PRICES block was not supplied with this request, so
 the test does not invent exact production rates or additional model IDs.
+# Plan B fixture extension
+
+The original expectations are retained. New values are hand-computed: two final
+verified units (w2 replaces w1; p1 has two attempts), hence first_pass_rate 0 and
+one review / two verified units = 0.5. Two verified modules divide 1,800,000 Codex
+input tokens into 900,000 per module and 1,450,000 uncached into 725,000. Claude
+tokens are 352,000 + 41,000 = 393,000, or 196,500 per module. work_kind and
+decision_pending were never recorded, so gate_only_units and idle_tokens are null.
+
