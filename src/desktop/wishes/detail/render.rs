@@ -42,7 +42,7 @@ impl Detail {
                     .gap(theme::space(theme::density(cx), Step::Sm))
                     .items_start()
                     .text_color(t.muted)
-                    .child(Icon::new("detail-icon", IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning))
+                    .child(Icon::new(("detail-warning-icon", i), IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning))
                     .child(div().flex_1().min_w_0().child(SelectableText::new(("warning", i), warning)))
             }))
             .child(self.running_section(run, cx))
@@ -117,16 +117,17 @@ impl Detail {
 
     pub(super) fn need_card(&self, run: &Run, index: usize, need: &Need, with_action: bool, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let (icon, color, kind) = match need.kind {
-            NeedKind::Blocked => (IconName::CircleAlert, t.fail, "Needs you"),
-            NeedKind::Waiting => (IconName::Pause, t.review, "Waiting on batch"),
-            NeedKind::Interjection => (IconName::User, t.run, "Interjection"),
+        let (icon, role, kind) = match need.kind {
+            NeedKind::Blocked => (IconName::CircleAlert, IconColor::Danger, "Needs you"),
+            NeedKind::Waiting => (IconName::Pause, IconColor::Warning, "Waiting on batch"),
+            NeedKind::Interjection => (IconName::User, IconColor::Info, "Interjection"),
         };
+        let color = role.resolve(&t);
         let label = if need.kind == NeedKind::Waiting { "Resume now" } else { "Resume" };
         let resuming = self.resuming.as_ref() == Some(&run.session);
         let title = plain_text::plain(cx, &need.title);
         let note = plain_text::plain(cx, &need.note);
-        ornament::frame(&t, color.opacity(0.6), t.surface.blend(color.opacity(0.06)))
+        ornament::frame(&t, color.opacity(components::FRAME_BORDER_OPACITY), t.surface.blend(color.opacity(components::FRAME_TINT_OPACITY)))
             .flex()
             .flex_col()
             .gap(theme::space(theme::density(cx), Step::Sm))
@@ -137,7 +138,7 @@ impl Detail {
                     .gap(theme::space(theme::density(cx), Step::Sm))
                     .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                     .text_color(color)
-                    .child(Icon::new("detail-icon", icon, &t).size(Step::Md).color(IconColor::Info))
+                    .child(Icon::new(("detail-need-icon", index), icon, &t).size(Step::Md).color(role))
                     .child(tr(cx, TABLE, kind)),
             )
             .child(div().id(("need-title", index)).text_size(theme::font(theme::density(cx), TypeSize::Title)).font_weight(FontWeight::MEDIUM)
@@ -258,7 +259,7 @@ impl Detail {
                                     .gap(theme::space(theme::density(cx), Step::Sm))
                                     .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                                     .text_color(t.unit(module_state(run, module)))
-                                    .child(Icon::new("detail-icon", unit_icon(module_state(run, module)), &t).size(Step::Md).color(IconColor::Info))
+                                    .child(Icon::new(("detail-module-state-icon", index), unit_icon(module_state(run, module)), &t).size(Step::Md).color(state_icon_color(module_state(run, module))))
                                     .child(progress),
                             ),
                     ),
@@ -370,7 +371,7 @@ impl Detail {
                                     .child(
                                         h_flex()
                                             .gap(theme::space(theme::density(cx), Step::Xs))
-                                            .child(Icon::new("detail-icon", unit_icon(unit.state), &t).size(Step::Sm).color(IconColor::Info))
+                                            .child(Icon::new(("detail-unit-state-icon", index), unit_icon(unit.state), &t).size(Step::Sm).color(state_icon_color(unit.state)))
                                                                                         .when(raw_differs, |this| {
                                                 this.child(div().opacity(components::RAW_STATE_OPACITY).child(unit.raw_state.clone()))
                                             }),
@@ -551,7 +552,7 @@ impl Detail {
             .rounded(theme::RADIUS)
             .bg(t.review.opacity(components::REVIEW_BACKGROUND_OPACITY))
             .text_size(theme::font(theme::density(cx), TypeSize::Caption))
-            .child(Icon::new("detail-icon", IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning))
+            .child(Icon::new(("detail-cut-icon", key), IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning))
             .child(div().flex_1().min_w(NOTE_MIN_WIDTH).child(message))
             .when_some(path, |this, path| {
                 this.child(
