@@ -3670,3 +3670,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mesh/visual_test_support.rs"]
+pub(crate) mod visual_test_support;
