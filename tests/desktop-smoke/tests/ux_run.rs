@@ -392,3 +392,135 @@ fn notices_and_actions(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui_kit::test]
+fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppContext) {
+    use axiom::desktop::{i18n, theme, Shell, Store};
+    use gpui_kit::component::ThemeMode;
+    use gpui_kit::{px, size, Bounds, Pixels, Point, WindowBounds, WindowOptions};
+
+    let mut failures = Vec::new();
+    for (width, height) in [(1100., 700.), (1920., 1080.)] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(ThemeMode::Dark, None, cx);
+            i18n::set(Lang::En, cx);
+            cx.set_global(Store::open(true));
+        });
+        let mut s = seed();
+        s.reduce_motion = true;
+        s.selection = Selection::None;
+        s.ux.activity.clear();
+        s.ux.notices.clear();
+        let run = &mut s.runs[s.current.unwrap()];
+        run.needs.clear();
+        run.warnings.clear();
+        for (index, unit) in run.units.iter_mut().enumerate() {
+            unit.state = if index == 0 {
+                UnitState::Failed
+            } else {
+                UnitState::Verified
+            };
+        }
+        assert_eq!(run.count(UnitState::Failed), 1, "the Failed tab fixture must contain exactly one failure");
+        s.view = Screen::Run;
+        let state = cx.new(|_| s);
+        let shell_state = state.clone();
+        let viewport = Bounds {
+            origin: Point::default(),
+            size: size(px(width), px(height)),
+        };
+        let (w, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(viewport)),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| Shell::new(shell_state, false, window, cx)),
+                )
+            })
+            .expect("open in-process run Shell");
+        for _ in 0..4 {
+            ux_support::capture(cx, w);
+        }
+        assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Run);
+        cx.update_window(w, |_, window, _| {
+            assert_eq!(window.viewport_size(), viewport.size, "test must use the requested viewport");
+            let elements = window.elements();
+            let texts = gpui_kit::base::test_support::texts(window);
+            let filters: Vec<_> = (0usize..4)
+                .map(|index| ElementId::from(("todo-filter", index)))
+                .collect();
+            let button_bounds: Vec<_> = filters.iter().map(|id| {
+                elements.iter()
+                    .find(|e| e.path().last() == Some(id))
+                    .unwrap_or_else(|| panic!("{width}x{height}: missing filter {id:?}"))
+                    .bounds()
+            }).collect();
+            let filter_bottom = button_bounds.iter()
+                .map(|b| b.origin.y + b.size.height).max().unwrap();
+            let first_row = elements.iter().filter(|e| {
+                matches!(e.path().last(), Some(ElementId::NamedInteger(name, _))
+                    if matches!(name.as_ref(), "todo-goal" | "todo-section" | "todo-module" | "todo-unit"))
+            }).map(|e| e.bounds()).min_by(|a, b| a.origin.y.partial_cmp(&b.origin.y).unwrap())
+                .expect("the seeded checklist must paint at least one row");
+            if first_row.origin.y < filter_bottom {
+                failures.push(format!("{width}x{height}: first row top {:?} overlaps filter bottom {filter_bottom:?}", first_row.origin.y));
+            }
+
+            let all = texts.iter().find(|t| t.visible() && t.path().contains(&filters[0]) && t.text() == "All");
+            let failed_texts: Vec<_> = texts.iter()
+                .filter(|t| t.visible() && t.path().contains(&filters[3]))
+                .collect();
+            let label = failed_texts.iter().find(|t| t.text() == "Failed");
+            let count = failed_texts.iter().find(|t| t.text() == "1");
+            let combined = failed_texts.iter().find(|t| t.text() == "Failed 1");
+            let mut observed_bounds = button_bounds.clone();
+            observed_bounds.push(first_row);
+            let failed_bounds = if let Some(text) = combined {
+                Some((text.bounds(), text.bounds()))
+            } else {
+                label.zip(count).map(|(label, count)| (label.bounds(), count.bounds()))
+            };
+            if let (Some(all), Some((label, count))) = (all, failed_bounds) {
+                let text_top = label.origin.y.min(count.origin.y);
+                let text_bottom = (label.origin.y + label.size.height).max(count.origin.y + count.size.height);
+                let single_line: Pixels = all.bounds().size.height;
+                if single_line <= px(0.) || text_bottom - text_top != single_line {
+                    failures.push(format!("{width}x{height}: Failed 1 text height {:?}, expected one line {single_line:?}", text_bottom - text_top));
+                }
+                if combined.is_none() && count.origin.x < label.origin.x + label.size.width {
+                    failures.push(format!("{width}x{height}: Failed and 1 are not side by side: {label:?}, {count:?}"));
+                }
+                let tab = button_bounds[3];
+                for text in [label, count] {
+                    if text.origin.x < tab.origin.x || text.origin.y < tab.origin.y
+                        || text.origin.x + text.size.width > tab.origin.x + tab.size.width
+                        || text.origin.y + text.size.height > tab.origin.y + tab.size.height
+                    {
+                        failures.push(format!("{width}x{height}: Failed 1 text escapes its tab: {text:?}, tab {tab:?}"));
+                    }
+                }
+                observed_bounds.extend([label, count]);
+            } else {
+                failures.push(format!("{width}x{height}: missing observed All / Failed / 1 tab text; one-line height is unverified"));
+            }
+            for b in observed_bounds {
+                if b.size.width <= px(0.) || b.size.height <= px(0.)
+                    || b.origin.x < px(0.) || b.origin.y < px(0.)
+                    || b.origin.x + b.size.width > viewport.size.width
+                    || b.origin.y + b.size.height > viewport.size.height
+                {
+                    failures.push(format!("{width}x{height}: observed row/tab is not fully inside the viewport: {b:?}"));
+                }
+            }
+        }).unwrap();
+    }
+    assert!(
+        failures.is_empty(),
+        "M2 layout violations:\n{}",
+        failures.join("\n")
+    );
+}
