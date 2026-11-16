@@ -209,6 +209,38 @@ mod contract_tests {
     use super::*;
     use std::prelude::v1::test;
 
+    fn snapshot_sessions(state: &AppState) -> crate::base::Res<Vec<SharedString>> {
+        let _ = state;
+        Err(Failure::new("not_implemented", "Mini board snapshot"))
+    }
+
+    fn fault_panel(fault: &crate::desktop::data::faults::Fault) -> crate::base::Res<crate::desktop::components::panel::PanelState> {
+        let _ = fault;
+        Err(Failure::new("not_implemented", "Mini fault panel"))
+    }
+
+    #[test]
+    fn snapshot_preserves_board_order_and_empty_state() {
+        let mut state = crate::desktop::demo::state();
+        let expected: Vec<_> = model::board_runs(&state).into_iter().map(|i| state.runs[i].session.clone()).collect();
+        assert!(!expected.is_empty(), "snapshot fixture has board rows");
+        let sessions = snapshot_sessions(&state);
+        assert!(sessions.is_ok(), "Mini must build a board snapshot");
+        assert_eq!(sessions.unwrap(), expected, "Mini snapshot preserves board order");
+        state.runs.clear();
+        assert_eq!(snapshot_sessions(&state).unwrap(), Vec::<SharedString>::new(), "Mini snapshot preserves empty board");
+    }
+
+    #[test]
+    fn mini_faults_produce_panel_states() {
+        use crate::desktop::{components::panel::PanelState, data::faults::Fault};
+        for (fault, expected) in [(Fault::Missing, PanelState::Empty), (Fault::Corrupt, PanelState::Corrupt { reason: "injected corrupt".into() }), (Fault::Offline, PanelState::Offline { reason: "injected offline".into() })] {
+            let state = fault_panel(&fault);
+            assert!(state.is_ok(), "Mini must resolve injected fault states");
+            assert_eq!(state.unwrap(), expected, "Mini panel represents the injected fault");
+        }
+    }
+
     #[test]
     fn installed_placement_controls_bounds_and_focus() {
         use crate::desktop::targets::place::{self, Chosen};
