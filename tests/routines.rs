@@ -282,7 +282,6 @@ fn status_reports_next_and_last_run() {
     assert!(failure_text.contains("failure"));
     assert_eq!(failed[0].at_ms, 1_500_000);
 
-    // A newer record for another routine must not hide this routine's failure.
     clock.set(26 * 60_000);
     let other = tick(&store, &clock, &[event()], &FakeLauncher::new(), &approval).unwrap();
     assert_eq!(other.len(), 1);
@@ -330,7 +329,6 @@ fn status_reports_next_and_last_run() {
 fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();
-    // State written by older versions must remain readable.
     std::fs::write(
         home.path().join("routines/state.json"),
         br#"{"last_due_ms":{},"seen":[],"log":[]}"#,

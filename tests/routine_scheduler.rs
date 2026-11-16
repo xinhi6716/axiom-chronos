@@ -270,7 +270,6 @@ fn retry_launches_a_failed_slot_exactly_once() {
         state.last_due_ms, due_before_retry,
         "a manual retry must not consume a different schedule slot"
     );
-    // The claim must survive reopening the store.
     let persisted = serde_json::to_value(&state).unwrap();
     assert_eq!(persisted["retried"], serde_json::json!(["test/0"]));
     drop(reopened);
@@ -353,7 +352,6 @@ fn retry_of_a_disabled_routine_is_denied_and_recorded() {
     let before_retry = store.state().unwrap();
     clock.set(2_000);
     let launcher = Arc::new(routines::FakeLauncher::new());
-    // An approving seam must not override the routine's disabled state.
     let cfg = config(
         clock.clone(),
         launcher.clone(),
@@ -705,7 +703,6 @@ fn retry_without_override_uses_the_scheduler_service_launcher() {
         approval: Arc::new(EnabledRoutineApproval::new(temp.path())),
         interval: Duration::from_secs(60),
     };
-    // The consumed due slot prevents the background scheduler from launching.
     let s = Server::start_with_scheduler(
         fake_host_options(temp.path()),
         SchedulerConfig {

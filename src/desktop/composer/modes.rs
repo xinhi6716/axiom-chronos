@@ -73,6 +73,39 @@ pub(in crate::desktop) fn mode_picker(
     d: Density,
     on_pick: impl Fn(ModeKind, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    picker(current, suggested, lang, t, d, on_pick, None)
+}
+
+pub(in crate::desktop) fn mode_picker_with_routine(
+    current: ModeKind,
+    suggested: Option<ModeKind>,
+    lang: Lang,
+    t: &Tokens,
+    d: Density,
+    on_pick: impl Fn(ModeKind, &mut Window, &mut App) + 'static,
+    on_routine: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    picker(
+        current,
+        suggested,
+        lang,
+        t,
+        d,
+        on_pick,
+        Some(Rc::new(on_routine)),
+    )
+}
+
+type RoutineCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+fn picker(
+    current: ModeKind,
+    suggested: Option<ModeKind>,
+    lang: Lang,
+    t: &Tokens,
+    d: Density,
+    on_pick: impl Fn(ModeKind, &mut Window, &mut App) + 'static,
+    on_routine: Option<RoutineCallback>,
+) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
     let mut picker = h_flex()
         .id("mode-picker")
@@ -111,6 +144,21 @@ pub(in crate::desktop) fn mode_picker(
             .on_click(move |_, window, cx| callback(mode, window, cx))
             .test_support();
         picker = picker.child(segment);
+    }
+    if let Some(callback) = on_routine.filter(|_| {
+        crate::desktop::model::facade::keys::registered_pages()
+            .iter()
+            .any(|p| p.kind == "routine")
+    }) {
+        let label = if lang == Lang::ZhTw {
+            "例行任務"
+        } else {
+            "Routine"
+        };
+        picker = picker.child(
+            crate::desktop::components::Button::new("mode-routine", label, t)
+                .on_click(move |_, window, cx| callback(window, cx)),
+        );
     }
     picker.test_support()
 }
