@@ -1,0 +1,168 @@
+"""Plan B regressions use synthetic stores and independently computed values."""
+
+import importlib
+import json
+from pathlib import Path
+import shutil
+import unittest
+
+import test_ab as legacy
+from test_ab import (FIXTURES, event, file_sha256,
+                     temporary_directory, tree_sha256, write_json,
+                     write_jsonl, write_store)
+
+
+class PlanB(unittest.TestCase):
+    def api(self, module, name):
+        try:
+            result = getattr(importlib.import_module(module), name, None)
+        except ImportError:
+            result = None
+        self.assertTrue(callable(result), f"{module}.{name} must implement Plan B")
+        return result
+
+    def metrics(self, store, logs=None):
+        return self.api("score", "score")(
+            self.api("score", "load_run")(store, logs),
+            json.loads((FIXTURES / "tariff.json").read_text()))
+
+    def test_superseded_missing_report_is_unknown(self):
+        with temporary_directory(prefix="ab-b2-") as tmp:
+            store = write_store(Path(tmp), receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000},
+                {"unit": "u", "started_ms": 3000, "ended_ms": 4000},
+            ], reports={"later.json": {"run_started_ms": 3000,
+                "model": "gpt-6.1-terra", "usage": {}}})
+            result = self.metrics(store)
+            self.assertEqual(len(result["unknown_usage"]), 1,
+                             "B2: a superseded attempt cannot disappear")
+            self.assertEqual(result["unknown_usage"][0]["source"], "receipts/runs.jsonl:1")
+
+    def test_codex_session_recovers_exact_attempt(self):
+        with temporary_directory(prefix="ab-session-") as tmp:
+            root = Path(tmp)
+            store = write_store(root / "store", receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000,
+                 "session_id": "s1"},
+                {"unit": "u", "started_ms": 3000, "ended_ms": 4000,
+                 "session_id": "s2"},
+            ], reports={"later.json": {"run_started_ms": 3000,
+                "model": "gpt-6.1-terra", "usage": {}}})
+            logs = root / "logs"
+            write_jsonl(logs / "s1.jsonl", [
+                {"type": "session_meta", "payload": {"id": "s1"}},
+                {"type": "turn_context", "payload": {"model": "gpt-6.1-terra"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 100, "cached_input_tokens": 20,
+                                          "output_tokens": 10}}}},
+            ])
+            result = self.metrics(store, logs)
+            self.assertEqual(result["unknown_usage"], [], "B2: recover linked session usage")
+            self.assertEqual(result["codex_tokens"], {"cached": 20, "uncached": 80, "output": 10})
+            self.assertAlmostEqual(result["priced_cost_usd"], 0.00025)
+            write_jsonl(logs / "unrelated.jsonl", [
+                {"type": "session_meta", "payload": {"id": "other"}},
+                {"type": "turn_context", "payload": {"model": "gpt-6.1-terra"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 999999}}}},
+            ])
+            self.assertEqual(self.metrics(store, logs)["codex_tokens"], result["codex_tokens"],
+                             "B2: unrelated sessions must never match by guess")
+
+    def test_stream_recovers_receipt_without_report_once(self):
+        with temporary_directory(prefix="ab-stream-") as tmp:
+            root = Path(tmp)
+            store = write_store(root / "store", receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000, "session_id": "s"},
+            ])
+            write_jsonl(root / "logs" / "s.jsonl", [{
+                "type": "result", "session_id": "s", "model": "gpt-6.1-terra",
+                "usage": {"input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10},
+            }] * 2)
+            result = self.metrics(store, root / "logs")
+            self.assertEqual(result["unknown_usage"], [], "B2: linked stream recovers missing report")
+            self.assertEqual(result["codex_tokens"], {"cached": 20, "uncached": 80, "output": 10})
+
+    def test_frozen_metric_keys_and_denominators(self):
+        with temporary_directory(prefix="ab-metrics-") as tmp:
+            store = write_store(Path(tmp), events=[
+                event(0, "module_claimed"),
+                event(1, "unit_state", unit="u", state="built"),
+                event(2, "activity_start", activity="r", phase="review"),
+                event(3, "activity_finish", activity="r", phase="review"),
+                event(4, "module_verified"),
+            ], receipts=[{"unit": "u", "started_ms": 1000, "ended_ms": 2000}],
+                reports={"u.json": {"run_started_ms": 1000, "model": "gpt-6.1-terra",
+                    "work_kind": "gate_only", "decision_pending": False,
+                    "usage": {"inputTokens": 100, "cachedInputTokens": 20, "outputTokens": 10}}},
+                units={"u": "verified"})
+            result = self.metrics(store)
+            expected = {"first_pass_rate": 1.0, "reviews_per_verified_unit": 1.0,
+                        "gate_only_units": 1, "codex_input_per_verified_module": 100.0,
+                        "codex_uncached_per_verified_module": 80.0,
+                        "claude_tokens_per_verified_module": 0.0, "idle_tokens": 110}
+            for key, value in expected.items():
+                self.assertEqual(result.get(key), value, f"D15: frozen metric {key}")
+            empty = self.metrics(write_store(Path(tmp) / "empty"))
+            self.assertIsNone(empty["first_pass_rate"], "D15: missing denominator is unknown")
+
+    def test_unsigned_stop_rule_and_policy_tampering_refused(self):
+        verify = self.api("freeze", "verify")
+        with temporary_directory(prefix="ab-sign-") as tmp:
+            root = Path(tmp)
+            fin = root / "fin"
+            fin.mkdir()
+            rules = root / "rules.md"
+            rules.write_text('```json\n{"stop_rule":{"signed_by_owner":false,'
+                             '"no_progress_s":7200,"no_verified_s":21600}}\n```\n')
+            write_json(root / "tariff.json", {})
+            (root / "scoring.md").write_text("frozen")
+            manifest = {"version": 1, "fin_store_sha256": tree_sha256(fin),
+                        **{f"{n}_sha256": file_sha256(root / (n + s))
+                           for n, s in (("rules", ".md"), ("scoring", ".md"), ("tariff", ".json"))}}
+            write_json(root / "manifest.json", manifest)
+            self.assertTrue(any("signed_by_owner" in x for x in verify(root / "manifest.json", fin)),
+                            "D6: unsigned owner stop rule must block arm A")
+            rules.write_text(rules.read_text().replace("false", "true"))
+            manifest["rules_sha256"] = file_sha256(rules)
+            write_json(root / "manifest.json", manifest)
+            self.assertEqual(verify(root / "manifest.json", fin), [])
+            (root / "scoring.md").write_text("altered")
+            self.assertTrue(any("scoring_sha256" in x for x in verify(root / "manifest.json", fin)),
+                            "T43+: policy bytes must stay frozen")
+
+    def test_banned_word_in_candidate_path_refused(self):
+        lint = self.api("freeze", "lint_candidate")
+        self.assertTrue(lint("Build a calendar", ["project/benchmark/task.md"]),
+                        "PL-032: candidate path leaks blinding")
+        self.assertTrue(lint("Compare candidate outputs", ["calendar/task.md"]))
+        self.assertEqual(lint("Build a calendar", ["calendar/task.md"]), [])
+
+    def test_archive_recompute_and_tampering(self):
+        archive = self.api("archive", "archive_run")
+        verify = self.api("archive", "verify_archive")
+        helper = legacy.ABContractMatrix()
+        with temporary_directory(prefix="ab-archive-") as tmp:
+            root = Path(tmp)
+            case = helper.freeze_case(root / "case")
+            accepts = root / "accept"
+            accepts.mkdir()
+            (accepts / "accept.log").write_text("synthetic ACCEPT passed")
+            out = root / "archive"
+            archive(case["source"], case["logs"], out, case["tariff"],
+                    case["tariff"].parent, accepts, case["repo"],
+                    [helper.git(case["repo"], "rev-parse", "HEAD")])
+            self.assertEqual(verify(out), [], "B6: archive must recompute identical result bytes")
+            index = json.loads((out / "archive-manifest.json").read_text())
+            for path in ("store/events.jsonl", "store/receipts/runs.jsonl",
+                         "accept/accept.log", "candidates.bundle", "results.json",
+                         "configuration/rules.md", "tariff.json"):
+                self.assertIn(path, index["sha256"])
+            with (out / "store" / "events.jsonl").open("a") as stream:
+                stream.write("\n")
+            self.assertTrue(verify(out), "B6: altered archive must refuse cleanup")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
