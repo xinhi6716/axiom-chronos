@@ -1,15 +1,31 @@
 //! Compact view of unfinished work; window switching is owned by the shell.
-use super::{i18n::{self, tr, Lang, Table}, model::{self, AppState}, ornament::{self, Emblem}, palette, quota, settings::{self, SettingPrior, WindowMode}, shell, theme::{self, Step, Tokened as _, TypeSize}, wishes};
-use crate::base::{Failure, Res};
+//! It renders from a plain snapshot of the board; the window, the shell actions and the
+//! platform title bar come from its composition seam, crate::desktop::targets::mini.
+use super::components::{panel::{Panel, PanelState}, tooltip};
+use super::data::faults::{self, Fault};
+use super::i18n::{self, tr, Lang, Table};
+use super::model::facade::keys::{keys_of, Global};
+use super::model::facade::settings::{SettingPrior, Store, UxPrefs, WindowMode};
+use super::model::facade::work::{glyph_state, is_unread};
+use super::model::{self, AppState, FeedKind, FeedStatus, RunStatus};
+use super::ornament::{self, Emblem};
+use super::theme::{self, Step, Tokened as _, TypeSize};
+use crate::base::Res;
+use crate::desktop::targets::place;
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MINI_WIDTH: f32 = 380.;
-const MINI_HEIGHT: f32 = 520.;
+/// The panel id of the cards area, as declared by the "mini" target.
+const BODY: &str = "mini.body";
+const PIN: &str = "action:mini.pin";
+const BACK: &str = "action:mini.back";
+/// Wraps the first card, so the declared open action is one reachable element.
+const OPEN_WISH: &str = "action:mini.open-wish";
+const RULE_HEIGHT: f32 = 1.;
 const T: Table = &[
     ("Chronos", "Chronos"),
     ("Keep on top", "保持在最上層"),
@@ -28,7 +44,7 @@ const T: Table = &[
 #[derive(Debug, PartialEq, Eq)]
 struct MiniRow { session: SharedString, needs_you: bool }
 
-fn rows(state: &AppState, prefs: &super::ux::prefs::UxPrefs) -> Vec<MiniRow> {
+fn rows(state: &AppState, prefs: &UxPrefs) -> Vec<MiniRow> {
     model::board_runs_with_prefs(state, prefs).into_iter().map(|i| {
         let run = &state.runs[i];
         MiniRow { session: run.session.clone(), needs_you: model::needs_you(run) }
@@ -54,45 +70,40 @@ fn back_tip_text(keys: &str, lang: Lang) -> String {
     if keys.is_empty() { i18n::translate(lang, T, "Back to full app").into() }
     else { i18n::fill(i18n::translate(lang, T, "Back to full app ({})"), &[keys]) }
 }
-
-fn kind_for(on_top: bool) -> WindowKind {
-    if on_top { WindowKind::PopUp } else { WindowKind::Normal }
+#[derive(Debug, PartialEq)]
+pub(crate) struct MiniPlan {
+    pub bounds: Option<Bounds<Pixels>>,
+    pub display_id: Option<u32>,
+    pub focus: bool,
+    pub show: bool,
 }
 
-pub fn open_mini(state: Entity<AppState>, on_top: bool, cx: &mut App) -> Res<AnyWindowHandle> {
-    open_mini_at(state, on_top, false, cx)
-}
-
-pub fn open_mini_at(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
-    let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
-    let bounds = if offscreen { Bounds { origin: point(px(-3000.), px(-3000.)), size: window_size } }
-        else { Bounds::centered(None, window_size, cx) };
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(320.), px(400.))),
-        titlebar: Some(TitleBar::title_bar_options()),
+pub(crate) fn window_plan(placed: Option<&place::Chosen>, offscreen: bool, window_size: Size<Pixels>) -> MiniPlan {
+    if let Some(chosen) = placed {
+        let inputs = place::window_inputs(chosen, window_size);
+        return MiniPlan { bounds: Some(inputs.bounds), display_id: inputs.display_id, show: inputs.show, focus: inputs.focus };
+    }
+    MiniPlan {
+        bounds: offscreen.then_some(Bounds { origin: place::offscreen_origin(), size: window_size }),
+        display_id: None,
         focus: !offscreen,
-        kind: kind_for(on_top),
-        ..Default::default()
-    };
-    gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| MiniView::new(state, window, cx))
-    }).map(|(handle, _)| handle).map_err(|error| Failure::new("window_open", error.to_string()))
+        show: true,
+    }
 }
 
-fn back_transition() -> (WindowMode, SettingPrior) { (WindowMode::Full, SettingPrior::Mode(WindowMode::Full)) }
-fn pin_prior(on: bool) -> SettingPrior { SettingPrior::MiniOnTop(!on) }
 
-pub(super) fn back_to_full(state: &Entity<AppState>, cx: &mut App) {
-    let (mode, next) = back_transition();
-    let prior = settings::set_mode(mode, cx);
-    shell::record_change(state, prior, next, cx);
+/// Opens Mini from the Shell's window switch; the perf root records its frames.
+pub fn open_mini(state: Entity<AppState>, on_top: bool, cx: &mut App) -> Res<AnyWindowHandle> {
+    super::targets::mini::open_from_shell(state, on_top, cx)
 }
 
-fn toggle_pin(state: &Entity<AppState>, on: bool, cx: &mut App) {
-    let prior = settings::set_mini_on_top(!on, cx);
-    shell::record_change(state, prior, pin_prior(on), cx);
+/// Opens Mini at startup; desktop::run instruments the returned window itself.
+pub fn open_mini_at(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
+    super::targets::mini::open_window(state, on_top, offscreen, cx)
 }
+
+pub(crate) fn back_transition() -> (WindowMode, SettingPrior) { (WindowMode::Full, SettingPrior::Mode(WindowMode::Full)) }
+pub(crate) fn pin_prior(on: bool) -> SettingPrior { SettingPrior::MiniOnTop(!on) }
 
 fn open_card(state: &Entity<AppState>, session: &SharedString, cx: &mut App) {
     let opened = state.update(cx, |state, cx| {
@@ -101,7 +112,85 @@ fn open_card(state: &Entity<AppState>, session: &SharedString, cx: &mut App) {
             true
         } else { false }
     });
-    if opened { back_to_full(state, cx); }
+    if opened { super::targets::mini::back_to_full(state, cx); }
+}
+
+/// One card, as plain data.
+#[derive(Clone, Debug, PartialEq)]
+struct MiniCard {
+    session: SharedString,
+    project: SharedString,
+    status: RunStatus,
+    verified_end: bool,
+    status_label: &'static str,
+    line: String,
+}
+
+/// Everything the cards area shows, taken from the model once per frame.
+#[derive(Clone, Debug, PartialEq)]
+struct MiniSnapshot {
+    cards: Vec<MiniCard>,
+    open: usize,
+    needs: usize,
+    unread: usize,
+    feed: FeedStatus,
+}
+
+fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -> MiniSnapshot {
+    let list = rows(state, prefs);
+    let indices = model::board_runs_with_prefs(state, prefs);
+    let unread = indices.iter().filter(|&&i| is_unread(&state.runs[i], prefs)).count();
+    let cards = indices.into_iter().map(|i| {
+        let run = &state.runs[i];
+        MiniCard { session: run.session.clone(), project: run.project.clone(), status: run.status,
+            verified_end: run.verified_end(), status_label: run.status_label(), line: line(i) }
+    }).collect();
+    MiniSnapshot { cards, open: list.len(), needs: list.iter().filter(|row| row.needs_you).count(), unread,
+        feed: state.feeds.get(FeedKind::Runs).clone() }
+}
+
+/// The cards area follows the runs feed; an injected fault wins over it.
+fn panel_state(feed: &FeedStatus, fault: Option<&Fault>, slow_elapsed: bool, now_ms: i64) -> PanelState {
+    match fault {
+        Some(Fault::Slow { .. }) if !slow_elapsed => return PanelState::Loading,
+        Some(Fault::Corrupt) => return PanelState::Corrupt { reason: "injected corrupt".into() },
+        Some(Fault::Missing) => return PanelState::Empty,
+        Some(Fault::Stale { age_ms }) => return PanelState::Stale { since_ms: now_ms.saturating_sub(*age_ms) },
+        Some(Fault::Offline) => return PanelState::Offline { reason: "injected offline".into() },
+        _ => {}
+    }
+    if let Some((message, _)) = &feed.error {
+        PanelState::Failed { reason: message.to_string() }
+    } else if feed.loaded {
+        PanelState::Ready
+    } else {
+        PanelState::Loading
+    }
+}
+
+/// Keeps a fault's state (and a caught render panic) on screen until Retry is pressed.
+#[derive(Debug, Default)]
+struct FaultLatch { held: Option<PanelState>, panicked: bool }
+
+impl FaultLatch {
+    fn resolve(&mut self, state: PanelState, fault: Option<&Fault>, slow_elapsed: bool) -> PanelState {
+        let mut state = state;
+        match fault {
+            Some(Fault::Panic) => self.held = None,
+            Some(Fault::Slow { .. }) if slow_elapsed => self.held = None,
+            Some(_) => self.held = Some(state.clone()),
+            None => if let Some(held) = &self.held { state = held.clone(); },
+        }
+        let panic_active = fault == Some(&Fault::Panic);
+        if panic_active && state == PanelState::Ready { self.panicked = true; }
+        if self.panicked && !panic_active { state = PanelState::Failed { reason: "panel rendering failed".into() }; }
+        state
+    }
+    fn retry(&mut self) { *self = Self::default(); }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
 }
 
 pub struct MiniView {
@@ -110,90 +199,145 @@ pub struct MiniView {
     pin_focus: FocusHandle,
     back_focus: FocusHandle,
     card_focus: HashMap<SharedString, FocusHandle>,
+    latch: FaultLatch,
+    /// The injected slow delay being waited out: (ms, generation, elapsed).
+    slow: Option<(u64, u64, bool)>,
+    slow_generation: u64,
 }
+
 impl MiniView {
-    fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(state: Entity<AppState>, focus_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let closing_state = state.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            back_to_full(&closing_state, cx);
+            super::targets::mini::back_to_full(&closing_state, cx);
             true
         });
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        Self { state, focus, pin_focus: cx.focus_handle().tab_stop(true), back_focus: cx.focus_handle().tab_stop(true), card_focus: HashMap::new() }
+        if focus_window { focus.focus(window, cx); }
+        Self { state, focus, pin_focus: cx.focus_handle().tab_stop(true), back_focus: cx.focus_handle().tab_stop(true),
+            card_focus: HashMap::new(), latch: FaultLatch::default(), slow: None, slow_generation: 0 }
+    }
+
+    /// Whether an injected slow delay has passed; starts its timer the first time it is seen.
+    fn slow_elapsed(&mut self, fault: Option<&Fault>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Fault::Slow { ms }) = fault else { self.slow = None; return false };
+        if !self.slow.is_some_and(|(delay, _, _)| delay == *ms) {
+            self.slow_generation = self.slow_generation.wrapping_add(1);
+            let generation = self.slow_generation;
+            self.slow = Some((*ms, generation, *ms == 0));
+            if *ms > 0 {
+                let delay = Duration::from_millis(*ms);
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        if let Some((_, current, elapsed)) = this.slow.as_mut() {
+                            if *current == generation { *elapsed = true; cx.notify(); }
+                        }
+                    });
+                }).detach();
+            }
+        }
+        self.slow.is_some_and(|(_, _, elapsed)| elapsed)
+    }
+
+    fn body_state(&mut self, feed: &FeedStatus, window: &mut Window, cx: &mut Context<Self>) -> PanelState {
+        let fault = faults::active(BODY, cx);
+        let slow_elapsed = self.slow_elapsed(fault.as_ref(), window, cx);
+        let state = panel_state(feed, fault.as_ref(), slow_elapsed, now_ms());
+        self.latch.resolve(state, fault.as_ref(), slow_elapsed)
     }
 }
 
 impl Render for MiniView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let d = theme::density(cx);
+        let d = if window.viewport_size().height < px(super::targets::mini::MINI_HEIGHT) {
+            theme::Density::Dense
+        } else { theme::density(cx) };
         let lang = *cx.global::<Lang>();
-        let state = self.state.read(cx);
-        let prefs = &settings::Store::current(cx).ux;
-        let list = rows(state, prefs);
-        let indices = model::board_runs_with_prefs(state, prefs);
-        let unread = indices.iter().filter(|&&i| wishes::read_state::is_unread(&state.runs[i], prefs)).count();
-        let summary = summary_with_unread(list.len(), list.iter().filter(|r| r.needs_you).count(), unread, lang);
-        self.card_focus.retain(|session, _| list.iter().any(|row| row.session == *session));
-        let on = settings::Store::current(cx).mini_on_top;
-        let pin_tip = if on { tr(cx, T, "Stop keeping on top") } else { tr(cx, T, "Keep on top") };
-        let pin_state = self.state.clone();
-        let close_state = self.state.clone();
-        let back_state = self.state.clone();
-        let mut content = v_flex().w_full().gap(theme::space(d, Step::Sm))
-            .child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
-                .child(summary));
-        for (position, index) in indices.into_iter().enumerate() {
-            let run = &state.runs[index];
-            let focus = self.card_focus.entry(run.session.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+        let on = Store::current(cx).mini_on_top;
+        let snap = {
+            let app: &App = cx;
+            let state = self.state.read(app);
+            snapshot(state, &Store::current(app).ux, |index| super::targets::mini::board_line(state, index, app))
+        };
+        let body_state = self.body_state(&snap.feed, window, cx);
+        self.card_focus.retain(|session, _| snap.cards.iter().any(|card| card.session == *session));
+        let summary = summary_with_unread(snap.open, snap.needs, snap.unread, lang);
+        let mut list = v_flex().w_full().gap(theme::space(d, Step::Sm))
+            .child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted).child(summary));
+        for (position, card) in snap.cards.into_iter().enumerate() {
+            let focus = self.card_focus.entry(card.session.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
             let ring = focus.is_focused(window);
-            let ink = t.outcome(run.status, run.verified_end());
-            let line = super::run_view::board::compact_line(state, index, cx);
-            let session = run.session.clone();
+            let ink = t.outcome(card.status, card.verified_end);
+            let label = tr(cx, &[], card.status_label);
+            let session = card.session.clone();
             let click_session = session.clone();
             let click_state = self.state.clone();
             let key_state = self.state.clone();
-            content = content.child(v_flex().id(("mini-card", position)).test_support().track_focus(&focus)
+            let element = v_flex().id(("mini-card", position)).test_support().track_focus(&focus)
                 .w_full().min_w_0().gap(theme::space(d, Step::Xs)).p(theme::space(d, Step::Sm))
                 .rounded(theme::RADIUS).border_1().border_color(t.border).bg(t.raised).cursor_pointer()
                 .when(ring, |this| this.border_2().border_color(t.gold).shadow(theme::focus_ring(&t)))
                 .on_click(move |_, _, cx| open_card(&click_state, &click_session, cx))
                 .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); open_card(&key_state, &session, cx); } })
                 .child(h_flex().w_full().min_w_0().gap(theme::space(d, Step::Sm))
-                    .child(ornament::glyph(wishes::glyph_state(run.status, run.verified_end()), f32::from(theme::font(d, TypeSize::Heading)), ink, 0.0))
-                    .child(div().flex_1().min_w_0().truncate().child(run.project.clone().test_text(run.project.clone())))
-                    .child(div().text_color(ink).text_size(theme::font(d, TypeSize::Caption)).child(tr(cx, &[], run.status_label()).test_text(tr(cx, &[], run.status_label())))))
-                .child(div().w_full().text_color(t.muted).text_size(theme::font(d, TypeSize::Caption)).child(line.clone().test_text(line))));
+                    .child(ornament::glyph(glyph_state(card.status, card.verified_end), f32::from(theme::font(d, TypeSize::Heading)), ink, 0.0))
+                    .child(div().flex_1().min_w_0().truncate().child(card.project.clone().test_text(card.project)))
+                    .child(div().text_color(ink).text_size(theme::font(d, TypeSize::Caption)).child(label.test_text(label))))
+                .child(div().w_full().text_color(t.muted).text_size(theme::font(d, TypeSize::Caption)).child(card.line.clone().test_text(card.line)));
+            list = list.child(if position == 0 {
+                div().id(OPEN_WISH).test_support().w_full().child(element).into_any_element()
+            } else { element.into_any_element() });
         }
-        let strip = quota::compact_strip_with(&self.state, 0.0, window, cx);
-        let back_tip = back_tip_text(palette::keys_of(palette::Global::ToggleMini), lang);
+        let content = div().id(BODY).test_support().flex_1().min_h_0().overflow_y_scroll().p(theme::space(d, Step::Md)).child(list);
+        let body = Panel::new(BODY, &body_state)
+            .retry(cx.listener(|this, _, _, cx| {
+                this.latch.retry();
+                this.slow = None;
+                this.state.update(cx, |state, cx| state.retry(FeedKind::Runs, cx));
+                cx.notify();
+            }))
+            .content(move |_, _| content.into_any_element());
+        let strip = super::targets::mini::quota_strip(&self.state, window, cx);
+        let back_tip: SharedString = back_tip_text(keys_of(Global::ToggleMini), lang).into();
+        let pin_tip: SharedString = if on { tr(cx, T, "Stop keeping on top") } else { tr(cx, T, "Keep on top") }.into();
         let pin_ring = self.pin_focus.is_focused(window);
         let back_ring = self.back_focus.is_focused(window);
+        let pin_state = self.state.clone();
         let pin_key_state = self.state.clone();
+        let close_state = self.state.clone();
+        let back_state = self.state.clone();
         let back_key_state = self.state.clone();
+        let header = h_flex().w_full().items_center().gap(theme::space(d, Step::Sm))
+            .child(ornament::emblem(Emblem::Hourglass, f32::from(theme::font(d, TypeSize::Title)), t.gold))
+            .child(div().text_size(theme::font(d, TypeSize::Title)).text_color(t.gold).child(tr(cx, T, "Chronos")))
+            .child(div().flex_1())
+            .child(div().id(PIN).test_support().child(
+                div().id("mini-pin").test_support().track_focus(&self.pin_focus).cursor_pointer().px(theme::space(d, Step::Sm))
+                .border_2().border_color(if pin_ring { t.gold } else { t.canvas }).when(pin_ring, |this| this.shadow(theme::focus_ring(&t)))
+                .text_color(if on { t.gold } else { t.muted }).text_size(theme::font(d, TypeSize::Title))
+                .tooltip(move |window, cx| tooltip("mini-pin-tip", pin_tip.clone(), None, window, cx))
+                .on_click(move |_, _, cx| super::targets::mini::toggle_pin(&pin_state, on, cx))
+                .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); super::targets::mini::toggle_pin(&pin_key_state, on, cx); } })
+                .child(gpui_kit::assets::IconName::Pin)));
         v_flex().track_focus(&self.focus).size_full().bg(t.canvas).text_color(t.text)
-            .child(TitleBar::new().on_close_window(move |_, window, cx| { back_to_full(&close_state, cx); window.remove_window(); })
-                .child(h_flex().w_full().items_center().gap(theme::space(d, Step::Sm))
-                    .child(ornament::emblem(Emblem::Hourglass, f32::from(theme::font(d, TypeSize::Title)), t.gold))
-                    .child(div().text_size(theme::font(d, TypeSize::Title)).text_color(t.gold).child(tr(cx, T, "Chronos")))
-                    .child(div().flex_1())
-                    .child(div().id("mini-pin").test_support().track_focus(&self.pin_focus).cursor_pointer().px(theme::space(d, Step::Sm)).border_2().border_color(if pin_ring { t.gold } else { t.canvas }).when(pin_ring, |this| this.shadow(theme::focus_ring(&t))).text_color(if on { t.gold } else { t.muted })
-                        .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
-                        .on_click(move |_, _, cx| toggle_pin(&pin_state, on, cx))
-                        .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); toggle_pin(&pin_key_state, on, cx); } })
-                        .child(Icon::new(gpui_kit::assets::IconName::Pin).size(theme::font(d, TypeSize::Title))))))
-            .child(div().id("mini-rule").w_full().h(px(1.)).bg(t.gold))
-            .child(div().id("mini-body").flex_1().min_h_0().overflow_y_scroll().p(theme::space(d, Step::Md)).child(content))
+            .child(super::targets::mini::title_bar(header.into_any_element(), move |window, cx| {
+                super::targets::mini::back_to_full(&close_state, cx);
+                window.remove_window();
+            }))
+            .child(div().id("mini-rule").w_full().h(px(RULE_HEIGHT)).bg(t.gold))
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .child(div().px(theme::space(d, Step::Md)).pb(theme::space(d, Step::Sm))
-                .child(div().id("mini-back").test_support().track_focus(&self.back_focus).w_full().h(theme::row_height(d)).flex().items_center().justify_center().cursor_pointer()
+                .child(div().id(BACK).test_support().w_full().child(
+                    div().id("mini-back").test_support().track_focus(&self.back_focus).w_full().h(theme::row_height(d)).flex().items_center().justify_center().cursor_pointer()
                     .rounded(theme::RADIUS).border_1().border_color(t.border).bg(t.raised).text_color(t.text)
                     .when(back_ring, |this| this.border_2().border_color(t.gold).shadow(theme::focus_ring(&t)))
-                    .tooltip(move |window, cx| Tooltip::new(back_tip.clone()).build(window, cx))
-                    .on_click(move |_, _, cx| back_to_full(&back_state, cx))
-                    .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); back_to_full(&back_key_state, cx); } })
-                    .child(tr(cx, T, "Back to full app"))))
+                    .tooltip(move |window, cx| tooltip("mini-back-tip", back_tip.clone(), None, window, cx))
+                    .on_click(move |_, _, cx| super::targets::mini::back_to_full(&back_state, cx))
+                    .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); super::targets::mini::back_to_full(&back_key_state, cx); } })
+                    .child(tr(cx, T, "Back to full app")))))
             .child(strip)
     }
 }
@@ -201,7 +345,8 @@ impl Render for MiniView {
 #[cfg(test)]
 fn contract_window_plan(chosen: &super::targets::place::Chosen, offscreen: bool) -> crate::base::Res<(Bounds<Pixels>, bool, bool)> {
     let _ = (chosen, offscreen);
-    Err(Failure::new("not_implemented", "installed Mini placement"))
+    let plan = window_plan(Some(chosen), offscreen, size(px(380.), px(520.)));
+    Ok((plan.bounds.unwrap(), plan.focus, plan.show))
 }
 
 #[cfg(test)]
@@ -211,12 +356,12 @@ mod contract_tests {
 
     fn snapshot_sessions(state: &AppState) -> crate::base::Res<Vec<SharedString>> {
         let _ = state;
-        Err(Failure::new("not_implemented", "Mini board snapshot"))
+        Ok(snapshot(state, &UxPrefs::default(), |_| String::new()).cards.into_iter().map(|card| card.session).collect())
     }
 
     fn fault_panel(fault: &crate::desktop::data::faults::Fault) -> crate::base::Res<crate::desktop::components::panel::PanelState> {
         let _ = fault;
-        Err(Failure::new("not_implemented", "Mini fault panel"))
+        Ok(panel_state(&FeedStatus { loaded: true, error: None }, Some(fault), false, 1000))
     }
 
     #[test]
@@ -276,7 +421,8 @@ mod contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::{demo, model::RunStatus};
+    use crate::desktop::{demo, model::RunStatus, wishes};
+    use crate::desktop::targets::mini::{kind_for, MINI_WIDTH, MINI_HEIGHT};
     use std::prelude::v1::test;
 
     #[test]
