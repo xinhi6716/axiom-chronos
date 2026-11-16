@@ -2,6 +2,8 @@
 
 This is a lexical measurement, not a Rust compiler: macro bodies and cfg-gated
 code are counted as written. Comments and literals never create code findings.
+Binary crate::/super:: paths resolve within that binary, not the lib graph;
+only library-qualified paths in binary roots and their modules are reported.
 """
 
 import argparse
@@ -14,6 +16,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rustpaths import ResolutionError, module_graph, strongly_connected
 
 
 IDENT = r"(?:r#)?[^\W\d]\w*"
@@ -133,35 +138,6 @@ def delimiters(tokens: list[Token]) -> dict[int, int]:
     return pairs
 
 
-def uses(source: Source) -> set[str]:
-    tokens = source.tokens
-    pairs = delimiters(tokens)
-    targets = set()
-
-    def group(opening):
-        # Anonymous nested groups stay at the crate root. Once a path has a
-        # named prefix, its descendants/aliases are not top-level modules.
-        i = opening + 1
-        end = pairs.get(opening, i)
-        while i < end:
-            if tokens[i].text == "{":
-                group(i)
-            elif re.fullmatch(IDENT, tokens[i].text):
-                targets.add(name(tokens[i]))
-            while i < end and tokens[i].text != ",":
-                i = pairs.get(i, i) + 1
-            i += 1
-
-    for i in range(len(tokens) - 2):
-        if tokens[i].text == "crate" and tokens[i + 1].text == "::":
-            target = tokens[i + 2]
-            if target.text == "{":
-                group(i + 2)
-            elif re.fullmatch(IDENT, target.text):
-                targets.add(name(target))
-    return targets
-
-
 def ignored_tests(source: Source, file: str) -> list[dict]:
     tokens = source.tokens
     pairs = delimiters(tokens)
@@ -236,8 +212,7 @@ def measure(repo: Path, commit: str | None = None) -> dict:
         if (path.is_file() and path.suffix == ".rs" and path.name not in ("lib.rs", "main.rs"))
         or (path.is_dir() and path.name != "bin")
     })
-    modules = set(top_modules)
-    edge_files = {}
+    sources = {}
     big_files = []
     ignored = []
     private_background = []
@@ -257,6 +232,7 @@ def measure(repo: Path, commit: str | None = None) -> dict:
             skips = group_skips(source)
         if relative.parts[0] != "src":
             continue
+        sources[file] = source
         line_comments += source.line_comments
         lines = len(text.splitlines())
         if lines > 1000:
@@ -272,14 +248,8 @@ def measure(repo: Path, commit: str | None = None) -> dict:
                 for line, code in enumerate(source.code.splitlines(), 1)
                 if re.search(r"\bServiceBackground\b", code)
             )
-        owner = path.stem if len(relative.parts) == 2 else relative.parts[1]
-        if owner in modules:
-            for target in uses(source) & modules - {owner}:
-                edge_files.setdefault((owner, target), set()).add(file)
-    edges = [
-        {"from": owner, "to": target, "files": sorted(paths)}
-        for (owner, target), paths in sorted(edge_files.items())
-    ]
+    edges, occurrences, bin_uses, reexports = module_graph(repo, sources, top_modules, scan)
+    edge_pairs = {(edge["from"], edge["to"]) for edge in edges}
     fan_out = {}
     for edge in edges:
         fan_out.setdefault(edge["from"], []).append(edge["to"])
@@ -288,7 +258,7 @@ def measure(repo: Path, commit: str | None = None) -> dict:
         "commit": commit if commit is not None else git_commit(repo),
         "top_modules": top_modules,
         "edges": edges,
-        "cycles": [[a, b] for a, b in sorted(edge_files) if a < b and (b, a) in edge_files],
+        "cycles": [[a, b] for a, b in sorted(edge_pairs) if a < b and (b, a) in edge_pairs],
         "fan_out": fan_out,
         "domain_edges": [edge for edge in edges if edge["from"] in ("orch", "bridge")
                          and edge["to"] in ("research_program", "research_workspace", "paper")],
@@ -298,6 +268,10 @@ def measure(repo: Path, commit: str | None = None) -> dict:
         "group_skips": skips,
         "private_service_background": sorted(private_background),
         "line_comments": line_comments,
+        "sccs": strongly_connected(edges),
+        "uses": occurrences,
+        "bin_uses": bin_uses,
+        "reexports": reexports,
     }
 
 
@@ -362,7 +336,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("output path is an existing directory")
         except (OSError, ValueError, RuntimeError) as error:
             return output_error(args.out, error)
-    metrics = measure(args.repo, args.commit)
+    try:
+        metrics = measure(args.repo, args.commit)
+    except ResolutionError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     # Binary output fixes both the encoding and LF newline on every platform.
     payload = (json.dumps(metrics, indent=2) + "\n").encode("utf-8")
     if args.out is None:
