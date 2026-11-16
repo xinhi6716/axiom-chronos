@@ -9,3 +9,4 @@ pub use tokens::*;
 #[cfg(test)]
 mod visual_accept;
 mod heading;
+pub use heading::section_heading;

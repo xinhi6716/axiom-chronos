@@ -6,7 +6,7 @@ use super::model::{AppState, Run, RunStatus, UnitState, PanelState, MenuTarget, 
 use super::motion::{self, mix, Curve, Driver, Pace, Tween};
 use super::ornament;
 use super::theme::{self, Step as SpaceStep, TypeSize, Tokened as _, Tokens};
-use crate::desktop::components::{Button, IconButton};
+use crate::desktop::components::{Button, IconButton, PopupMenu};
 use crate::desktop::components::tokens::ButtonVariant;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -246,16 +246,6 @@ const CHIP_GAP_SCALE_1: f32 = 4.0;
 const CHIP_GAP_SCALE_2: f32 = 7.0;
 const CHIP_PADDING_SCALE_1: f32 = 6.0;
 const CHIP_PADDING_SCALE_2: f32 = 10.0;
-const RESEARCH_POSITION_1: f32 = 100.0;
-const RESEARCH_POSITION_2: f32 = 0.0;
-const RESEARCH_POSITION_3: f32 = 46.0;
-const RESEARCH_POSITION_4: f32 = 0.0;
-const DUAL_POSITION_1: f32 = 90.0;
-const DUAL_POSITION_2: f32 = 0.0;
-const DUAL_POSITION_3: f32 = 90.0;
-const DUAL_POSITION_4: f32 = 0.0;
-const CORE_LABEL_POSITION_1: f32 = 2.0;
-const CORE_LABEL_POSITION_2: f32 = 22.0;
 const CONTROL_SURFACE_ALPHA: f32 = 0.92;
 const FADE_TRANSPARENT_ALPHA_2: f32 = 0.0;
 const FRAME_STATUS_ALPHA_1: f32 = 0.55;
@@ -461,40 +451,8 @@ struct TipPlace {
     from_bottom: bool,
 }
 
-/// Where a tooltip placed at `place` really ends up: the window keeps it `TIP_EDGE` inside its
-/// edges (the panel stands for the window here), so a corner near the right or bottom edge is
-/// pushed back in. It is measured at its tallest, which is the safe side.
-fn tip_rect(place: TipPlace, width: f32, height: f32) -> Rect {
-    let top = if place.from_bottom { place.at.y - TIP_MAX_H } else { place.at.y };
-    Rect {
-        x: place.at.x.min(width - TIP_W - TIP_EDGE).max(TIP_EDGE),
-        y: top.min(height - TIP_MAX_H - TIP_EDGE).max(TIP_EDGE),
-        w: TIP_W,
-        h: TIP_MAX_H,
-    }
-}
-
-/// Moves a tooltip off the zoom controls. `at` is where it would go, `node` is what it describes
-/// (both in panel pixels). Above the controls is tried first, then beside them; the node stays
-/// uncovered when either allows it.
-fn place_tip(at: Pt, node: Rect, width: f32, height: f32) -> TipPlace {
-    let c = controls_rect(width, height);
-    let keep_out = Rect { x: c.x - CONTROLS_GAP, y: c.y - CONTROLS_GAP, w: c.w + CONTROLS_GAP * 2.0, h: c.h + CONTROLS_GAP * 2.0 };
-    // Every check is made on where the window leaves the tooltip, not where it was asked for.
-    let shown = |at: Pt, from_bottom: bool| tip_rect(TipPlace { at, from_bottom }, width, height);
-    if !shown(at, false).overlaps(&keep_out) {
-        return TipPlace { at, from_bottom: false };
-    }
-    let above = TipPlace { at: Pt { x: at.x, y: keep_out.y }, from_bottom: true };
-    if keep_out.y - TIP_MAX_H >= TIP_EDGE && !shown(above.at, true).overlaps(&node) && !shown(above.at, true).overlaps(&keep_out) {
-        return above;
-    }
-    let left = TipPlace { at: Pt { x: keep_out.x - TIP_W, y: at.y }, from_bottom: false };
-    if left.at.x >= TIP_EDGE && !shown(left.at, false).overlaps(&node) && !shown(left.at, false).overlaps(&keep_out) {
-        return left;
-    }
-    above
-}
+mod labels;
+use labels::{tip_rect, place_tip, label_boxes, label_obstacles};
 
 /// The view that brings `rect` (in graph units) on screen, leaving the view alone when it already is.
 fn reveal_view(view: View, rect: Rect, width: f32, height: f32) -> View {
@@ -1482,7 +1440,7 @@ pub struct Mesh {
     state: Entity<AppState>,
     focus: FocusHandle,
     menu: Option<(MenuTarget, Point<Pixels>)>,
-    menu_index: usize,
+    menu_focus: FocusHandle,
     /// The current run's view; each opening starts fitted again.
     view: View,
     drag: Option<Drag>,
@@ -1607,7 +1565,7 @@ impl Mesh {
             state,
             focus: cx.focus_handle(),
             menu: None,
-            menu_index: 0,
+            menu_focus: cx.focus_handle(),
             view: View::default(),
             drag: None,
             dragged: false,
@@ -1773,29 +1731,8 @@ impl Mesh {
 
     fn open_menu(&mut self, node: Node, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = self.state.read(cx).run().and_then(|run| menu_target(run, node)).map(|target| (target, position));
-        self.menu_index = self.menu.as_ref().and_then(|(target, _)| self.state.read(cx).menu_entries(target).iter().position(|(_, enabled)| *enabled)).unwrap_or(0);
-        window.focus(&self.focus, cx);
+        if self.menu.is_some() { window.focus(&self.menu_focus, cx); }
         cx.notify();
-    }
-
-    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((target, _)) = self.menu.clone() else { return false };
-        let entries = self.state.read(cx).menu_entries(&target);
-        match event.keystroke.key.as_str() {
-            "escape" => { self.menu = None; window.focus(&self.focus, cx); }
-            "up" | "down" => {
-                let forward = event.keystroke.key == "down";
-                for step in 1..=entries.len() {
-                    let i = if forward { (self.menu_index + step) % entries.len() } else { (self.menu_index + entries.len() - step) % entries.len() };
-                    if entries[i].1 { self.menu_index = i; break; }
-                }
-            }
-            "enter" | "space" => {
-                if let Some((action, true)) = entries.get(self.menu_index) { self.run_menu_action(*action, target, window, cx); }
-            }
-            _ => return false,
-        }
-        cx.notify(); cx.stop_propagation(); true
     }
 
     fn run_menu_action(&mut self, action: MenuAction, target: MenuTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -2199,7 +2136,7 @@ impl Mesh {
         Some(body.into_any_element())
     }
 
-    fn tooltip_view(&self, node: Node, run: &Run, t: &Tokens, cx: &App) -> Option<AnyElement> {
+    fn tooltip_view(&self, node: Node, run: &Run, t: &Tokens, labels: &[Rect], cx: &App) -> Option<AnyElement> {
         let d = theme::density(cx);
         let body = self.tooltip_body(node, run, t, cx)?;
         let core = self.graph.core(self.view_h, &self.view);
@@ -2215,14 +2152,17 @@ impl Mesh {
             }
         };
         let node_rect = self.view.rect(self.graph.rect_of(node).unwrap_or(Rect { x: core.x, y: core.y, w: 0.0, h: 0.0 }));
-        let place = place_tip(at, node_rect, self.view_w, self.view_h);
+        let mut obstacles = label_obstacles(&self.graph, self.view, core, (self.view_w, self.view_h));
+        obstacles.extend_from_slice(labels);
+        let place = place_tip(at, node_rect, self.view_w, self.view_h, &obstacles);
+        let shown = tip_rect(place, self.view_w, self.view_h);
         Some(
             deferred(
                 anchored()
                     .position_mode(AnchoredPositionMode::Local)
-                    .position(point(px(place.at.x), px(place.at.y)))
-                    .anchor(if place.from_bottom { Anchor::BottomLeft } else { Anchor::TopLeft })
-                    .snap_to_window_with_margin(px(TIP_EDGE))
+                    .position(point(px(shown.x), px(shown.y)))
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(Pixels::ZERO)
                     .child(
                         div()
                             .w(px(TIP_W))
@@ -2361,11 +2301,8 @@ impl Mesh {
         let this = cx.entity();
         // Keyboard users see what the cursor is on, as a pointer would by hovering.
         let tip_node = hover.or(self.cursor.filter(|_| ring.is_some()));
-        let tooltip = tip_node.and_then(|node| self.tooltip_view(node, run, &t, cx));
         let status = run.status;
         let core = graph.core(view_h, &view);
-        let core_r = graph.core_radius(&view);
-        let label_w = (core_r * 2.0 + 40.0).max(92.0);
         let shown = graph.content().map(|c| view.rect(c));
         let above = shown.is_some_and(|c| c.y < -1.0);
         let below = shown.is_some_and(|c| c.bottom() > view_h + 1.0);
@@ -2375,24 +2312,35 @@ impl Mesh {
             (RunStatus::Active, Some(stage)) => stage,
             _ => tr(cx, TABLE, status.label()).into(),
         };
-        // The core's name needs room: a narrow panel or a far-out zoom would lay it over the cards.
-        let wide = width >= 420.0 && view.zoom >= 0.6;
 
-        // ux-celestial begin
         let lang = *cx.global::<Lang>();
-        let dual = state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d));
-        let research = state.ux.council.get(&run.session).map(|v| v.research_emblem(lang, &t, d));
-        frames.finish(window);
-        // ux-celestial end
-        // p8: begin
-        let paper_button = if state.ux.seams.paper.is_some() && research.is_some() {
-            let state = self.state.clone();
-            let session = run.session.clone();
-            Some(Button::new("write-paper", tr(cx, TABLE, "Write paper"), &t)
-                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Paper(session.clone()), cx))))
-        } else { None };
-        // p8: end
+        let mut make_labels = || -> [Option<AnyElement>; 4] {
+            let research = state.ux.council.get(&run.session).map(|v| v.research_emblem(lang, &t, d));
+            let paper = if state.ux.seams.paper.is_some() && research.is_some() {
+                let state = self.state.clone();
+                let session = run.session.clone();
+                Some(Button::new("write-paper", tr(cx, TABLE, "Write paper"), &t)
+                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Paper(session.clone()), cx)))
+                    .into_any_element())
+            } else { None };
+            [Some(v_flex().items_center()
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child("C H R O N O S"))
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone()))
+                .into_any_element()), research,
+                state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d)), paper]
+        };
+        let measured = make_labels();
+        let label_elements = make_labels();
         let menu_entries = self.menu.as_ref().map(|(target, _)| state.menu_entries(target)).unwrap_or_default();
+        let sizes = measured.map(|element| element.map_or((0.0, 0.0), |mut element| {
+            let size = element.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+            (f32::from(size.width), f32::from(size.height))
+        }));
+        let labels = label_boxes(&graph, view, core, (width, view_h), sizes);
+        let tooltip = self.menu.is_none().then(|| {
+            self.state.read(cx).run().and_then(|run| tip_node.and_then(|node| self.tooltip_view(node, run, &t, &labels, cx)))
+        }).flatten();
+        frames.finish(window);
         let dragging = self.drag.is_some_and(|d| d.moved);
         div()
             .id("mesh-graph")
@@ -2405,7 +2353,7 @@ impl Mesh {
             .when(dragging, |this| this.cursor_grabbing())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
-                if this.menu_key(event, window, cx) { return; }
+                if this.menu.is_some() { return; }
                 if context_menu_shortcut(m, &event.keystroke.key) {
                     this.open_cursor_menu(window, cx);
                 } else { this.key(event, cx); }
@@ -2442,40 +2390,36 @@ impl Mesh {
                         move |bounds, _, window, _| backdrop.paint(bounds, window),
                     ).absolute().w_full().h(px(view_h)))
                     .child(div().absolute().w_full().h(px(view_h)).children(cards).children(chips).children(ring))
-                    // ux-celestial begin
-                    // p8: begin
-                    .when_some(research, |this, emblem| this.child(v_flex().absolute().left(px((core.x - core_r - RESEARCH_POSITION_1).max(RESEARCH_POSITION_2))).top(px((core.y - RESEARCH_POSITION_3).max(RESEARCH_POSITION_4))).child(emblem).children(paper_button)))
-                    // p8: end
-                    .when_some(dual, |this, dual| this.child(div().absolute().left(px((core.x - DUAL_POSITION_1).max(DUAL_POSITION_2))).top(px((core.y - core_r - DUAL_POSITION_3).max(DUAL_POSITION_4))).child(dual)))
-                    // ux-celestial end
                     .when(above, |this| this.child(edge_fade(t, true)))
-                    .when(below, |this| this.child(edge_fade(t, false)))
-                    .when(wide, |this| this.child(
-                        v_flex().absolute().left(px(core.x - label_w / CORE_LABEL_POSITION_1)).top(px(core.y + core_r + CORE_LABEL_POSITION_2))
-                            .w(px(label_w)).items_center()
-                            .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child("C H R O N O S"))
-                            .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub)),
-                    )),
+                    .when(below, |this| this.child(edge_fade(t, false))),
             )
+            .children(label_elements.into_iter().zip(labels).filter_map(|(element, rect)| element.map(|element|
+                div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h)).child(element))))
             .child(self.view_controls(zoom_label, &t, cx))
             .when_some(tooltip, |this, tip| this.child(tip))
             .when_some(self.menu.as_ref(), |this, (target, position)| {
-                let mut menu = v_flex().id("mesh-context-menu").p(theme::space(d, SpaceStep::Xs))
-                    .rounded(theme::RADIUS).border_1().border_color(t.border).bg(t.raised).shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        if this.menu.take().is_some() { window.focus(&this.focus, cx); cx.notify(); }
-                    }));
+                let close = cx.entity().downgrade();
+                let mut menu = PopupMenu::new("popup-menu", &t)
+                    .track_focus(&self.menu_focus)
+                    .on_dismiss(move |window, cx| {
+                        let _ = close.update(cx, |this, cx| {
+                            this.menu = None;
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        });
+                    });
                 for (index, (action, enabled)) in menu_entries.into_iter().enumerate() {
                     let target = target.clone();
-                    let label = menu_label(action, *cx.global::<Lang>());
-                    menu = menu.child(div().id(("mesh-menu-item", index)).px(theme::space(d, SpaceStep::Md))
-                        .py(theme::space(d, SpaceStep::Sm)).text_color(if enabled { t.text } else { t.muted })
-                        .when(index == self.menu_index, |item| item.bg(t.surface))
-                        .when(enabled, |item| item.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation(); this.run_menu_action(action, target.clone(), window, cx);
-                        }))).child(label));
+                    let mesh = cx.entity().downgrade();
+                    menu = menu.item(("mesh-menu-item", index), menu_label(action, lang), enabled, move |window, cx| {
+                        cx.stop_propagation();
+                        let _ = mesh.update(cx, |this, cx| this.run_menu_action(action, target.clone(), window, cx));
+                    });
                 }
+                let menu = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        if this.menu.take().is_some() { window.focus(&this.focus, cx); cx.notify(); }
+                    })).child(menu);
                 this.child(deferred(anchored().position(*position).snap_to_window_with_margin(theme::space(d, SpaceStep::Sm)).child(menu)).with_priority(2))
             })
             .into_any_element()
@@ -3207,16 +3151,16 @@ mod tests {
         let node = Rect { x: 560.0, y: 520.0, w: 90.0, h: 24.0 };
         let wanted = Pt { x: node.right() + 8.0, y: node.y - 2.0 };
         assert!(Rect { x: wanted.x, y: wanted.y, w: TIP_W, h: TIP_MAX_H }.overlaps(&c), "the case needs a clash");
-        let placed = place_tip(wanted, node, w, h);
+        let placed = place_tip(wanted, node, w, h, &[]);
         assert!(!rect(placed).overlaps(&c), "{placed:?}");
         assert!(!rect(placed).overlaps(&node), "{placed:?}");
         // A tooltip that is nowhere near the controls is left exactly where it was.
         let far = Pt { x: 40.0, y: 60.0 };
-        assert_eq!(place_tip(far, Rect { x: 20.0, y: 58.0, w: 10.0, h: 20.0 }, w, h), TipPlace { at: far, from_bottom: false });
+        assert_eq!(place_tip(far, Rect { x: 20.0, y: 58.0, w: 10.0, h: 20.0 }, w, h, &[]), TipPlace { at: far, from_bottom: false });
         // Under a module whose card sits above the controls, it goes beside them instead of over the card.
         let card = Rect { x: 700.0, y: 400.0, w: 150.0, h: 40.0 };
         let below = Pt { x: card.x, y: card.bottom() + 6.0 };
-        let placed = place_tip(below, card, w, h);
+        let placed = place_tip(below, card, w, h, &[]);
         assert!(!rect(placed).overlaps(&c) && !rect(placed).overlaps(&card), "{placed:?}");
     }
 
@@ -3228,7 +3172,7 @@ mod tests {
         // but the window pushes it back left, over them.
         let node = Rect { x: w - 100.0, y: h - 60.0, w: 90.0, h: 24.0 };
         let wanted = Pt { x: node.right() + 8.0, y: node.y - 2.0 };
-        let placed = place_tip(wanted, node, w, h);
+        let placed = place_tip(wanted, node, w, h, &[]);
         let shown = tip_rect(placed, w, h);
         assert!(!shown.overlaps(&c), "{placed:?} lands on {shown:?}, over {c:?}");
         assert!(!shown.overlaps(&node), "{placed:?} lands on {shown:?}, over {node:?}");
@@ -3670,7 +3614,6 @@ mod tests {
         }
     }
 }
-
 #[cfg(test)]
 #[path = "mesh/visual_test_support.rs"]
 pub(crate) mod visual_test_support;

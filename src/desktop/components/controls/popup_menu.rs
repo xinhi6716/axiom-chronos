@@ -73,7 +73,8 @@ impl PopupMenu {
         self
     }
     fn initial_selection(&self) -> Option<usize> {
-        None
+        self.initial.filter(|&i| matches!(self.entries.get(i), Some(Entry::Item { enabled: true, .. })))
+            .or_else(|| self.move_selection(None, true))
     }
     fn tab_stop(&self) -> bool {
         true
@@ -118,7 +119,7 @@ impl RenderOnce for PopupMenu {
         bind(cx);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| MenuState {
             focus: cx.focus_handle(),
-            selected: self.initial,
+            selected: self.initial_selection(),
         });
         let focus = self
             .focus
@@ -350,4 +351,3 @@ mod tests {
         }
     }
 }
-
