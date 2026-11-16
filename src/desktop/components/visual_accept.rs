@@ -142,7 +142,7 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
         std::thread::spawn(move || {
             use gpui_kit::{font, px, TextRun};
             let application = gpui_kit::platform::headless();
-            let system = application.text_system();
+            let system = gpui_kit::WindowTextSystem::new(application.text_system());
             let shape = |s: &str| system.shape_line(s.to_owned().into(), px(12.0), &[TextRun {
                 len: s.len(), font: font("Arial"), color: crate::desktop::theme::night().gold,
                 background_color: None, underline: None, strikethrough: None,
@@ -193,3 +193,4 @@ fn caption_is_not_hidden_at_fitted_zoom() {
     assert!(!source.contains(".when(wide,") && !source.contains("wide.then("),
         "H3 caption stays visible even when the demo graph is fitted below 60 percent");
 }
+
