@@ -1,7 +1,7 @@
 //! The Usage screen: what the work cost, which agent carried too much, and what to do about it.
 use super::i18n::{self, tr};
 use super::evolve::EvolvePanel;
-use super::model::{panel_state, AppState, FeedKind, Note, PanelState, Run, RunStatus, Usage};
+use super::model::{panel_state, AppState, FeedKind, ModelCost, Note, PanelState, Run, RunStatus, Screen, Usage};
 use super::{ornament, theme, viz};
 use super::model::facade::{settings, usage as usage_data};
 use super::components::{Alert, Button, ButtonVariant, EmptyState, Icon, IconColor, Select, Tag, Tabs, TextField, TagTone};
@@ -124,6 +124,7 @@ pub(super) fn warning_texts(run: &Run, lang: i18n::Lang) -> Vec<SharedString> {
 
 mod metrics;
 use metrics::*;
+use metrics::Scope;
 
 /// A table column: a fixed width, or the room left over.
 #[derive(Clone, Copy)]
@@ -700,6 +701,7 @@ impl UsageView {
 
     fn retry_note(&self, message: SharedString, cx: &Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
+        let t = cx.tokens();
         h_flex().w_full().items_center().gap(theme::space(theme::density(cx), Step::Sm))
             .child(ornament::stale_note(&cx.tokens(), message))
             .child(Button::new("usage-retry", tr(cx, TEXT, "Try again"), &t).variant(ButtonVariant::Ghost)

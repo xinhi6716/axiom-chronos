@@ -8,12 +8,11 @@ use super::components::{Button, DialogFrame};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
 const DIALOG_WIDTH: Pixels = theme::READ_WIDTH;
-const DIALOG_HEIGHT_RESERVE: Pixels = super::components::LOG_TIME_WIDTH * 3.0;
+const DIALOG_HEIGHT_RESERVE: Pixels = super::components::LOG_OVERSCAN;
 
 const TEXT: i18n::Table = &[
     ("Auto-evolve", "自動演進"),
@@ -237,8 +236,6 @@ impl EvolvePanel {
                 .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))))
             .child(div().id("action:dialog.evolve.confirm").test_support().child(Button::new("evolve-confirm", confirm_label.clone(), &t).gold_leaf()
                 .accessibility_label(confirm_label.clone())
-                .child(div().min_w_0().whitespace_nowrap().text_ellipsis()
-                    .child(confirm_label.clone().test_text(confirm_label)))
                 .disabled(disabled)
                 .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))));
         let viewport = window.viewport_size();
@@ -246,8 +243,8 @@ impl EvolvePanel {
         backdrop.a = super::components::RAW_STATE_OPACITY;
         anchored().position_mode(AnchoredPositionMode::Window).position(Point::default())
             .child(div().w(viewport.width).h(viewport.height).bg(backdrop).flex().items_center().justify_center().occlude()
-                .child(div().bg(t.surface).w(DIALOG_WIDTH).max_w(viewport.width - theme::space(d, Step::Xxl))
-                    .p(theme::space(d, Step::Xl)).shadow_lg().child(DialogFrame::new("dialog.evolve.prompt", &t).child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
+                .child(div().id("dialog.evolve.prompt").test_support().bg(t.surface).w(DIALOG_WIDTH).max_w(viewport.width - theme::space(d, Step::Xxl))
+                    .p(theme::space(d, Step::Xl)).shadow_lg().child(DialogFrame::new("evolve-dialog-frame", &t).child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
                         .child(div().text_size(theme::font(d, TypeSize::Title)).font_medium().text_color(t.text).child(tr(cx, TEXT, "Check and improve this repository")))
                         .child(div().id("evolve-content").max_h(viewport.height - DIALOG_HEIGHT_RESERVE).overflow_y_scrollbar().child(body))
                         ).footer(footer))))
