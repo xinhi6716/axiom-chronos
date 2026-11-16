@@ -17,7 +17,7 @@ mod contract_stubs {
         }
     }
     pub fn wait_ready(_log_text_or_path: &str, _deadline: Instant) -> Result<(), String> {
-        Ok(())
+        Err("not_implemented".into())
     }
 }
 #[allow(unused_imports)]
@@ -354,4 +354,13 @@ fn capture_before() {
 #[ignore]
 fn capture_after() {
     capture_phase("after");
+}
+
+#[test]
+fn win32_dependency_is_target_specific() {
+    let manifest = include_str!("../Cargo.toml");
+    let windows = manifest.find("[target.'cfg(windows)'.dependencies]");
+    let dependency = manifest.find("windows-sys =");
+    assert!(matches!((windows, dependency), (Some(section), Some(dep)) if section < dep),
+        "windows-sys must be a cfg(windows) dependency so desktop-smoke builds on Linux");
 }
