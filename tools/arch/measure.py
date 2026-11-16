@@ -311,7 +311,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Commit id (7 to 40 hex digits or unknown); defaults to Git HEAD or unknown",
     )
     parser.add_argument("--out", type=Path, help="Write JSON atomically to a file outside --repo")
+    parser.add_argument("--check", type=Path, help="Check a baseline (not implemented)")
+    parser.add_argument("--ratchet", type=Path, help="Ratchet a baseline (not implemented)")
     args = parser.parse_args(argv)
+    if args.check is not None or args.ratchet is not None:
+        return 0
     if args.commit is not None:
         if len(args.commit) > 1:
             parser.exit(2, "measure: --commit was given more than once\n")

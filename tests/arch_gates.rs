@@ -1,0 +1,365 @@
+mod common;
+
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+const VIEW_KEYS: [&str; 7] = [
+    "version",
+    "commit",
+    "cycles",
+    "sccs",
+    "domain_edges",
+    "big_files",
+    "fan_out",
+];
+
+fn read(path: &Path, rule: &str) -> String {
+    assert!(
+        path.is_file(),
+        "{}: {rule}: required file is missing",
+        path.display()
+    );
+    let result = fs::read_to_string(path);
+    assert!(
+        result.is_ok(),
+        "{}: {rule}: cannot read UTF-8: {result:?}",
+        path.display()
+    );
+    result.expect("file readability was asserted")
+}
+
+fn baseline() -> (String, Value) {
+    let path = common::repo_root().join("engine/arch/baseline.json");
+    let text = read(&path, "baseline view");
+    let parsed = serde_json::from_str::<Value>(&text);
+    assert!(
+        parsed.is_ok(),
+        "{}: baseline view: malformed JSON: {parsed:?}",
+        path.display()
+    );
+    (text, parsed.expect("baseline JSON validity was asserted"))
+}
+
+fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
+    let script = common::repo_root().join("tools/arch/measure.py");
+    assert!(
+        script.is_file(),
+        "{}: {rule}: measure.py is missing",
+        script.display()
+    );
+    let result = Command::new(common::python())
+        .arg(&script)
+        .arg("--check")
+        .arg(baseline)
+        .arg("--repo")
+        .arg(repo)
+        .output();
+    assert!(
+        result.is_ok(),
+        "{}: {rule}: could not run measure.py: {result:?}",
+        baseline.display()
+    );
+    result.expect("subprocess launch was asserted")
+}
+
+fn assert_exit(output: &Output, expected: i32, file: &str, rule: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(expected),
+        "{file}: {rule}: expected exit {expected}\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn real_tree_not_worse_than_baseline() {
+    let repo = common::repo_root();
+    let path = repo.join("engine/arch/baseline.json");
+    assert!(
+        path.exists(),
+        "engine/arch/baseline.json: real-tree ratchet: baseline is missing"
+    );
+    let output = check(&repo, &path, "real-tree ratchet");
+    assert_exit(&output, 0, "engine/arch/baseline.json", "real-tree ratchet");
+}
+
+#[test]
+fn baseline_has_known_commit_and_view_keys() {
+    let (text, data) = baseline();
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("  \""))
+        .filter_map(|line| line.split_once('"').map(|(key, _)| key))
+        .collect();
+    assert_eq!(
+        keys, VIEW_KEYS,
+        "engine/arch/baseline.json: baseline view keys and order"
+    );
+    assert_eq!(
+        data["version"], 1,
+        "engine/arch/baseline.json: baseline view version"
+    );
+    let commit = data["commit"].as_str();
+    assert!(
+        commit.is_some(),
+        "engine/arch/baseline.json: known commit must be a string"
+    );
+    let commit = commit.expect("commit string type was asserted");
+    assert!(
+        commit.len() == 40
+            && commit
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "engine/arch/baseline.json: known commit must be 40 lowercase hex digits: {commit:?}"
+    );
+    let object = data.as_object();
+    assert!(
+        object.is_some(),
+        "engine/arch/baseline.json: baseline view must be an object"
+    );
+    assert_eq!(
+        object.expect("object type was asserted").len(),
+        VIEW_KEYS.len(),
+        "engine/arch/baseline.json: baseline view must contain only its seven keys"
+    );
+}
+
+fn negative_control(case: &str, code: i32, rule: &str, files: &[&str]) {
+    let root = common::repo_root()
+        .join("tools/arch/testdata/ratchet")
+        .join(case);
+    let baseline = root.join("baseline.json");
+    assert!(
+        baseline.is_file(),
+        "{}: {rule}: fixture baseline is missing",
+        baseline.display()
+    );
+    let output = check(&root.join("repo"), &baseline, rule);
+    assert_exit(&output, code, &baseline.to_string_lossy(), rule);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if code == 1 {
+        assert!(
+            stdout.lines().any(|line| line == format!("rule: {rule}")),
+            "{}: {rule}: missing rule line\n{stdout}",
+            baseline.display()
+        );
+        for file in files {
+            assert!(
+                stdout.lines().any(|line| line == format!("file: {file}")),
+                "{}: {rule}: missing offending file {file}\n{stdout}",
+                baseline.display()
+            );
+        }
+        for prefix in ["why: ", "fix: "] {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line.starts_with(prefix) && line.len() > prefix.len()),
+                "{}: {rule}: missing nonempty {prefix} line\n{stdout}",
+                baseline.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn negative_control_clean() {
+    negative_control("clean", 0, "clean", &[]);
+}
+
+#[test]
+fn negative_control_new_pair() {
+    negative_control("new_pair", 1, "new_pair", &["src/a.rs", "src/b.rs"]);
+}
+
+#[test]
+fn negative_control_scc_join_three_node() {
+    negative_control(
+        "scc_join_three_node",
+        1,
+        "scc_join",
+        &["src/a.rs", "src/b.rs", "src/c.rs"],
+    );
+}
+
+#[test]
+fn negative_control_scc_merge() {
+    negative_control(
+        "scc_merge",
+        1,
+        "scc_join",
+        &["src/b.rs", "src/c.rs", "src/d.rs"],
+    );
+}
+
+#[test]
+fn negative_control_domain_edge() {
+    negative_control("domain_edge", 1, "domain_edge", &["src/orch.rs"]);
+}
+
+#[test]
+fn negative_control_big_file() {
+    negative_control("big_file", 1, "big_file", &["src/large.rs"]);
+}
+
+#[test]
+fn negative_control_fan_out() {
+    negative_control("fan_out", 1, "fan_out", &["src/desktop.rs"]);
+}
+
+#[test]
+fn negative_control_unresolved() {
+    negative_control("unresolved", 2, "unresolved path", &["src/a.rs"]);
+}
+
+fn section(text: &str, id: &str) -> String {
+    let heading = format!("### {id}");
+    let mut matches = text.lines().filter(|line| *line == heading);
+    assert!(
+        matches.next().is_some(),
+        "docs/architecture/a20-evidence.md: {id}: missing {heading}"
+    );
+    assert!(
+        matches.next().is_none(),
+        "docs/architecture/a20-evidence.md: {id}: duplicate {heading}"
+    );
+    let start = text
+        .lines()
+        .position(|line| line == heading)
+        .expect("section heading existence was asserted");
+    text.lines()
+        .skip(start + 1)
+        .take_while(|line| !line.starts_with("### ") && !line.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn string_list(value: &Value, rule: &str) -> Vec<String> {
+    let array = value.as_array();
+    assert!(
+        array.is_some(),
+        "engine/arch/baseline.json: {rule}: expected array"
+    );
+    array
+        .expect("array type was asserted")
+        .iter()
+        .map(|item| {
+            assert!(
+                item.is_string(),
+                "engine/arch/baseline.json: {rule}: module must be a string"
+            );
+            item.as_str().expect("string type was asserted").to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn evidence_doc_matches_baseline() {
+    let path = common::repo_root().join("docs/architecture/a20-evidence.md");
+    assert!(
+        path.exists(),
+        "docs/architecture/a20-evidence.md: evidence: document is missing"
+    );
+    let text = read(&path, "evidence");
+    assert!(
+        text.lines().any(|line| line == "## Baseline"),
+        "docs/architecture/a20-evidence.md: evidence: missing ## Baseline"
+    );
+    for (prefix, count) in [("K", 4), ("P", 7), ("S", 7), ("X", 7)] {
+        for number in 1..=count {
+            let id = format!("{prefix}{number}");
+            let body = section(&text, &id);
+            for field in ["Evidence:", "Verdict:", "Pstack:", "Fix:"] {
+                assert!(
+                    body.lines().any(|line| line.starts_with(field)),
+                    "docs/architecture/a20-evidence.md: {id}: missing {field}"
+                );
+            }
+        }
+    }
+    let (_, data) = baseline();
+    let cycles = data["cycles"].as_array();
+    assert!(
+        cycles.is_some(),
+        "engine/arch/baseline.json: S1 pairs: cycles must be an array"
+    );
+    let cycles = cycles.expect("cycles array type was asserted");
+    let s1 = section(&text, "S1");
+    let count_line = format!("Pairs (engine/arch/baseline.json): {}", cycles.len());
+    let count_lines: Vec<&str> = s1
+        .lines()
+        .filter(|line| line.starts_with("Pairs (engine/arch/baseline.json):"))
+        .collect();
+    assert_eq!(
+        count_lines,
+        vec![count_line.as_str()],
+        "docs/architecture/a20-evidence.md: S1: pair count must match engine/arch/baseline.json"
+    );
+    let mut expected_pairs: Vec<String> = cycles
+        .iter()
+        .map(|pair| {
+            let names = string_list(pair, "S1 pair");
+            assert_eq!(
+                names.len(),
+                2,
+                "engine/arch/baseline.json: S1 pair must have two modules"
+            );
+            format!("- {} <-> {}", names[0], names[1])
+        })
+        .collect();
+    let mut actual_pairs: Vec<String> = s1
+        .lines()
+        .filter(|line| line.starts_with("- ") && line.contains("<->"))
+        .map(str::to_owned)
+        .collect();
+    expected_pairs.sort();
+    actual_pairs.sort();
+    assert_eq!(
+        actual_pairs, expected_pairs,
+        "docs/architecture/a20-evidence.md: S1: every baseline pair exactly once, no extra pairs"
+    );
+    let sccs = data["sccs"].as_array();
+    assert!(
+        sccs.is_some(),
+        "engine/arch/baseline.json: S1 SCC: sccs must be an array"
+    );
+    let mut sccs: Vec<Vec<String>> = sccs
+        .expect("sccs array type was asserted")
+        .iter()
+        .map(|value| {
+            let mut names = string_list(value, "S1 SCC");
+            names.sort();
+            names
+        })
+        .collect();
+    sccs.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    let sizes = sccs
+        .iter()
+        .map(|scc| scc.len().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sizes_line = format!("SCC sizes: {sizes}");
+    let sizes_lines: Vec<&str> = s1
+        .lines()
+        .filter(|line| line.starts_with("SCC sizes:"))
+        .collect();
+    assert_eq!(
+        sizes_lines,
+        vec![sizes_line.as_str()],
+        "docs/architecture/a20-evidence.md: S1: SCC sizes must match baseline in descending order"
+    );
+    let expected_sccs: Vec<String> = sccs
+        .iter()
+        .enumerate()
+        .map(|(index, scc)| format!("- SCC {}: {}", index + 1, scc.join(", ")))
+        .collect();
+    let actual_sccs: Vec<&str> = s1
+        .lines()
+        .filter(|line| line.starts_with("- SCC "))
+        .collect();
+    assert_eq!(actual_sccs, expected_sccs,
+               "docs/architecture/a20-evidence.md: S1: every baseline SCC exactly once in descending size order");
+}
