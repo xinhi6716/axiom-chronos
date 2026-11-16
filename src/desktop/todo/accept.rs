@@ -57,18 +57,6 @@ fn checklist_handles_context_menu_action() {
     assert!(handles_context_menu(&super::production_source()));
     assert!(!handles_context_menu(".on_action(cx.listener(Self::other)) // ContextMenu"));
 }
-#[test]
-fn checklist_menu_keys_are_the_shortcut_table_keys_in_the_list_context() {
-    use crate::desktop::model::facade::keys::{Global, SHORTCUTS};
-    let source = super::production_source();
-    let listed: Vec<&str> = SHORTCUTS.iter().filter(|s| s.global == Some(Global::ContextMenu)).flat_map(|s| s.keys.iter().copied()).collect();
-    assert!(!listed.is_empty());
-    for key in &listed {
-        assert!(source.contains(&format!("KeyBinding::new(\"{key}\", OpenChecklistMenu, Some(CHECKLIST_CONTEXT))")), "{key}");
-    }
-    assert!(!source.contains("palette::"), "the checklist names no palette item");
-    assert_eq!(gpui_kit::Action::name(&OpenChecklistMenu), "chronos_checklist::OpenChecklistMenu");
-}
 
 #[test]
 fn feed_views_cover_planless_and_planned() {

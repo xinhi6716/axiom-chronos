@@ -874,3 +874,12 @@ fn new_alert_raises_notice_once() {
         ["Review the status report", "Review the status report"]
     );
 }
+
+#[test]
+fn activity_and_notices_use_bounded_timeline_components() {
+    let activity = include_str!("activity.rs");
+    let notices = include_str!("notices.rs");
+    assert!(activity.contains("viz::timeline("), "activity cards must render the shared timeline");
+    assert!(activity.contains("viz::Bounded::new(TIMELINE_WINDOW)"), "timeline display data must have a bounded window");
+    assert!(notices.contains("activity::timeline("), "notice cards must render the same bounded timeline");
+}
