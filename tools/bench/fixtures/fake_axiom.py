@@ -22,7 +22,11 @@ else:
     if command[0] == "ready":
         print("deliberate fake failure", file=sys.stderr)
         sys.exit(7)
+    if command[0] == "review-pack":
+        print(json.dumps({"tree": "tree:fake"}))
+        sys.exit(0)
     if command[0] == "accept":
+        assert len(list((store / "reports").glob("*.scripted-verdict.json"))) == 150
         rows = list(csv.DictReader((store / "units.tsv").open(encoding="utf-8"), delimiter="\t"))
         for row in rows:
             row["state"] = "verified"

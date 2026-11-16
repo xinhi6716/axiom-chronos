@@ -1,11 +1,15 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 
 def load_run(store_dir, logs_dir=None):
     root = Path(store_dir)
     assert len((root / "units.tsv").read_text(encoding="utf-8").splitlines()) == 151
     assert (root / "receipts").is_dir()
-    return root
+    events = [{"kind": "module_claimed", "module": "bench", "ts_ms": 1000}]
+    events += [{"kind": "unit_state", "module": "bench", "unit": f"u{i:03}", "ts_ms": 1000} for i in range(150)]
+    receipts = [{"unit": f"u{i:03}", "started_ms": 1100} for i in range(150)]
+    return SimpleNamespace(events=events, receipts=receipts)
 
 
 def score(run, tariff):

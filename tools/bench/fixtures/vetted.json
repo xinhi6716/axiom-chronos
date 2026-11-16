@@ -105,19 +105,19 @@
     "limits": {
       "answer": "fixture evidence",
       "evidence": [
-        "method.limits"
+        "method.serial_fraction"
       ]
     },
     "end_to_end": {
       "answer": "fixture evidence",
       "evidence": [
-        "method.end_to_end"
+        "method.end_to_end_share"
       ]
     },
     "errors": {
       "answer": "fixture evidence",
       "evidence": [
-        "method.errors"
+        "method.error_count"
       ]
     },
     "tuning": {
@@ -129,7 +129,7 @@
     "work": {
       "answer": "fixture evidence",
       "evidence": [
-        "method.work"
+        "method.work_count"
       ]
     }
   },
