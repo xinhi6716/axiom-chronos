@@ -1508,3 +1508,27 @@ fn fixture_malformed_map_values_fail_closed() {
     fs::write(&path, valid.replace("adds_change = true", "adds_change = \"true\"")).unwrap();
     finding(&fixture.check(), &[ROW, "adds_change"]);
 }
+
+#[test]
+fn fixture_external_skills_require_named_row_links() {
+    let mut fixture = Fixture::new();
+    fixture.crosswalk.get_mut("skill:demo").unwrap().0.push("PK-07".into());
+    fixture.save_map();
+    finding(&fixture.check(), &["PK-07", "deslop"]);
+    let path = fixture.maps.join("pstack-drift-guard.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    let external = "\n[external]\ndeslop = [\"PM-12\"]\ncontrol-cli = [\"PM-14\"]\ncontrol-ui = [\"PM-14\"]\ncreate-skill = [\"PL-001\"]\nautopilot = [\"PL-024\"]\n";
+    fs::write(&path, format!("{original}{external}")).unwrap();
+    fixture.clean();
+    fs::write(&path, format!("{original}{}", external.replace("[\"PM-12\"]", "[\"NOT-A-ROW\"]"))).unwrap();
+    finding(&fixture.check(), &["PK-07", "deslop"]);
+}
+
+#[test]
+fn fixture_duplicate_heading_text_changes_its_hash() {
+    let (_tmp, root) = tree("duplicate-heading-hash", &[("skills/demo/references/rule.md", "## Rule\nFirst.\n\n## Rule\nSecond.")]);
+    let before = units(&root);
+    put(&root, "skills/demo/references/rule.md", "## Rule\nFirst.\n\n## Rule\nChanged.");
+    let after = units(&root);
+    assert_ne!(before["skill:demo/references/rule.md#rule"], after["skill:demo/references/rule.md#rule"], "repeated section text must remain guarded");
+}
