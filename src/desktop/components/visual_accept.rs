@@ -1,10 +1,6 @@
+const PANELS: [(f32, f32); 2] = [(1100.0, 700.0), (1920.0, 1080.0)];
 use crate::desktop::{demo, mesh::visual_test_support, ornament::Box2};
-const PANELS: [(f32, f32); 2] = [(1100.0, 700.0), (1920.0, 1080.0)];
-const PANELS: [(f32, f32); 2] = [(1100.0, 700.0), (1920.0, 1080.0)];
-// Explicit input sizes (panel pixels), independent of the placement implementation.
-// Caption includes BOTH CHRONOS and its status line; dual includes Astra/Argon.
 const LABEL_SIZES: [(f32, f32); 4] = [(110.0, 40.0), (92.0, 92.0), (180.0, 120.0), (130.0, 34.0)];
-// The existing tooltip's full 260 x 220 envelope, including the Agreed content.
 const AGREED_TIP_SIZE: (f32, f32) = (260.0, 220.0);
 
 fn overlaps(a: Box2, b: Box2) -> bool {
@@ -109,11 +105,7 @@ fn tooltip_stays_off_nodes_and_labels() {
     assert!(failures.is_empty(), "H3 place_tip:\n{}", failures.join("\n"));
 }
 
-// The existing mesh probe accepts only the demo scene, not arbitrary obstacles.
-// Bind this signature to production place_tip once that test seam is exposed.
-// None is intentional: an absent seam is an assertion failure, not a fake pass,
-// a duplicated placement algorithm, or a reference to an unavailable symbol.
-mod missing_tip_seam {
+
 
 #[test]
 fn blocked_tooltip_uses_minimum_overlap_without_panicking() {
@@ -178,3 +170,4 @@ fn demo_source_strings_are_neutral() {
         ["ml_hfo2", "hfo₂", "chronos-r5", "experiments", "open_design"].iter().any(|x| s.to_lowercase().contains(x))).collect();
     assert!(bad.is_empty(), "H5 demo literals must be neutral: {bad:?}");
 }
+
