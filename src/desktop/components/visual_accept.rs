@@ -66,7 +66,6 @@ fn graph_labels_do_not_collide() {
         }
     }
     assert!(failures.is_empty(), "H3 label placement:\n{}", failures.join("\n"));
-    // Geometry must be used by rendering, not just computed for the test.
     let production = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
     for fixed_offset in ["RESEARCH_POSITION_", "DUAL_POSITION_", "CORE_LABEL_POSITION_"] {
         assert!(!production.contains(fixed_offset), "renderer still uses fixed offset {fixed_offset}");
@@ -193,4 +192,3 @@ fn caption_is_not_hidden_at_fitted_zoom() {
     assert!(!source.contains(".when(wide,") && !source.contains("wide.then("),
         "H3 caption stays visible even when the demo graph is fitted below 60 percent");
 }
-
