@@ -18,7 +18,7 @@ impl RunView {
         let height = self.details_height.get();
         let layout_height = layout_height(height, app.ux.seams.interjections.is_some(), padding);
         let layout = board_layout(layout_height, runs.len(), runs.iter().filter(|&&i| needs_you(&app.runs[i])).count(), padding)
-            .filter(|_| *selection == Selection::None && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty());
+            .filter(|_| *selection == Selection::None && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty() && app.ux.approvals.errors.is_empty());
         let measured_height = self.details_height.clone();
         let board = layout.map(|layout| {
             let levels: std::collections::HashMap<SharedString, f32> = runs.iter()
@@ -92,7 +92,7 @@ impl RunView {
                     if measured_height.replace(height) != height { window.request_animation_frame(); }
                 })
                 .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
-                .when(!live_cards.is_empty() && app.ux.approvals.receipts.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
+                .when(!live_cards.is_empty() && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty() && app.ux.approvals.errors.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
                     .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
                 .child(div().flex_1().min_h_0().w_full().child(self.detail.clone()))
                 .when_some(subject, |this, subject| {
