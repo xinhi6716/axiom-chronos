@@ -37,6 +37,7 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
   send(r, format!("{{\"t\":\"frame\",\"start_us\":{},\"cost_us\":{},\"interval_us\":{interval}}}", us(start.saturating_duration_since(r.started)), us(now.saturating_duration_since(start))));
   if !r.first {
    r.first = true;
+   r.first_at = Some(now);
    if let Some((window, cx)) = window {
     let display = window.display(cx);
     let id = display.as_ref().map(|display| super::targets::place::display_id(display.as_ref())).unwrap_or(0);
@@ -45,6 +46,9 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
     send(r, display_record(id, &displays, placement));
    }
    send(r, format!("{{\"t\":\"first_frame\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
+  }
+  if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= std::time::Duration::from_millis(2600)) {
+   r.content_ready = r.tx.try_send(format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started)))).is_ok();
   }
   for (seq, at) in std::mem::take(&mut r.pending) { send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}}}", us(now.saturating_duration_since(at)))); }
  }
@@ -57,7 +61,10 @@ impl Render for Root {
   div().relative().size_full()
    .capture_key_down(|_, _, cx| interactive(cx))
    .capture_any_mouse_down(|_, _, cx| interactive(cx))
-   .child(self.view.clone()).child(canvas(|_,_,_| (), move |_,_,window,cx| frame_end(start, Some((window, cx)))).absolute().size_full())
+   .child(self.view.clone()).child(canvas(|_,_,_| (), move |_,_,window,cx| {
+    frame_end(start, Some((window, cx)));
+    if recorder().lock().unwrap().as_ref().is_some_and(|r| !r.content_ready) { window.request_animation_frame(); }
+   }).absolute().size_full())
  }
 }
 

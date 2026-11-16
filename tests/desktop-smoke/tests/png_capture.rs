@@ -3,25 +3,7 @@ mod png_support;
 #[path = "release_support/mod.rs"]
 mod release_support;
 
-#[allow(dead_code)]
-mod contract_stubs {
-    use super::png_support::Png;
-    use std::time::Instant;
-
-    pub trait SplashOnlyStub {
-        fn splash_only(&self) -> bool;
-    }
-    impl SplashOnlyStub for Png {
-        fn splash_only(&self) -> bool {
-            false
-        }
-    }
-    pub fn wait_ready(_log_text_or_path: &str, _deadline: Instant) -> Result<(), String> {
-        Err("not_implemented".into())
-    }
-}
-#[allow(unused_imports)]
-use contract_stubs::{wait_ready, SplashOnlyStub};
+use png_support::wait_ready;
 
 fn canvas() -> png_support::Png {
     png_support::Png {
@@ -231,11 +213,11 @@ fn readiness_accepts_inline_logs_and_later_file_records() {
     use std::time::{Duration, Instant};
     let first = "{\"t\":\"first_frame\"}\n";
     let ready = "{\"t\":\"content_ready\"}\n";
-    assert!(wait_ready(
+    assert!(png_support::wait_ready(
         &format!("{first}not JSON\n{ready}"),
         Instant::now() + Duration::from_secs(2),
     ).is_ok());
-    assert!(wait_ready(
+    assert!(png_support::wait_ready(
         &format!("{ready}{first}"),
         Instant::now() + Duration::from_millis(20),
     ).unwrap_err().contains("content_ready timed out"));
@@ -246,7 +228,7 @@ fn readiness_accepts_inline_logs_and_later_file_records() {
     let (sent, received) = std::sync::mpsc::channel();
     let log_path = path.clone();
     let waiter = std::thread::spawn(move || {
-        let result = wait_ready(
+        let result = png_support::wait_ready(
             log_path.to_str().unwrap(), Instant::now() + Duration::from_secs(2),
         );
         sent.send(result).unwrap();
@@ -329,6 +311,7 @@ fn capture_phase(phase: &str) {
         let file = format!("files/{phase}/{name}");
         fs::write(root.join(&file), &bytes).expect("write PNG");
         entries.push(json!({"view":view,"state":state,"lang":lang,"theme":theme,"size":size,"dpi":dpi,"source_id":source,"commit":commit,"scenario":format!("{view}/{state}/{lang}/{theme}/{size}"),"file":file,"sha256":png_support::hash(&bytes),"width":image.width,"height":image.height}));
+        app.finish().unwrap_or_else(|e| panic!("{view}/{state}/{lang}/{theme}/{size}: {e}"));
     }
     if !pilot {
         manifest[if phase == "before" {

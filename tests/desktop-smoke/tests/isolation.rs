@@ -2,30 +2,6 @@
 mod isolation_support;
 mod release_support;
 
-#[allow(dead_code)]
-mod contract_stubs {
-    use super::isolation_support::{Monitor, Place};
-    use windows_sys::Win32::Foundation::HWND;
-
-    pub struct WinInfo {
-        pub hwnd: HWND,
-        pub pid: u32,
-        pub rect: (i32, i32, i32, i32),
-        pub visible: bool,
-    }
-    pub fn window_violations(
-        _windows: &[WinInfo],
-        _monitors: &[Monitor],
-        _place: Place,
-        _foreground_pid: u32,
-        _pid: u32,
-    ) -> Vec<String> {
-        Vec::new()
-    }
-}
-#[allow(unused_imports)]
-use contract_stubs::{window_violations, WinInfo};
-
 #[test]
 fn late_window_on_primary_fails() {
     use isolation_support::*;

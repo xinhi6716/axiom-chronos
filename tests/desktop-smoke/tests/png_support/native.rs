@@ -1,12 +1,11 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
-use super::Png;
+use super::{wait_ready, Png};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
-    thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -43,6 +42,7 @@ impl Drop for DpiContext {
 }
 pub struct App {
     child: Mutex<isolation::Launched>,
+    watch: Mutex<isolation::WindowWatch>,
     _temp: tempfile::TempDir,
     log: PathBuf,
     stderr: PathBuf,
@@ -70,14 +70,43 @@ pub fn launch(
         args.push("--light");
     }
     args.extend(["--size", &size_arg, "--perf-log", log_arg]);
+    let child = isolation::launch(exe, home, &args, Stdio::from(err));
+    let watch = isolation::WindowWatch::start(child.child.id(), child.place);
     App {
-        child: Mutex::new(isolation::launch(exe, home, &args, Stdio::from(err))),
+        child: Mutex::new(child),
+        watch: Mutex::new(watch),
         _temp: temp,
         log,
         stderr,
     }
 }
+impl App {
+    /// Complete the whole run, including DPI queries and PNG persistence.
+    /// Keep watching until the launched process has actually exited.
+    pub fn finish(&self) -> Result<(), String> {
+        let stopped = (|| {
+            let mut launched = self.child.lock().unwrap();
+            if launched.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                launched.child.kill().map_err(|e| e.to_string())?;
+            }
+            launched.child.wait().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        self.watch.lock().unwrap().finish()?;
+        stopped
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            if !std::thread::panicking() {
+                panic!("capture isolation: {error}");
+            }
+        }
+    }
+}
 fn check(app: &App) -> Result<(), String> {
+    app.watch.lock().unwrap().check()?;
     let stderr = fs::read_to_string(&app.stderr).unwrap_or_default();
     if stderr.contains("unregistered target") {
         return Err(stderr);
@@ -139,98 +168,88 @@ pub fn dpi(app: &App) -> u32 {
         .unwrap_or(0)
 }
 pub fn capture(app: &App) -> Result<Png, String> {
-    let _dpi_context = DpiContext::enter()?;
-    let start = Instant::now();
-    loop {
+    (|| {
+        let _dpi_context = DpiContext::enter()?;
         check(app)?;
-        let ready = fs::read_to_string(&app.log)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<serde_json::Value>(line)
-                    .ok()
-                    .is_some_and(|v| v["t"] == "first_frame")
-            });
-        if ready {
-            break;
+        wait_ready(
+            app.log.to_str().ok_or("capture log path is not UTF-8")?,
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        check(app)?;
+        let hwnd = window(app)?;
+        {
+            let launched = app.child.lock().unwrap();
+            isolation::shown(&launched, hwnd)?;
+            isolation::not_foreground(&launched)?;
         }
-        if start.elapsed() >= Duration::from_secs(30) {
-            return Err("first_frame timed out".into());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(500));
-    check(app)?;
-    let hwnd = window(app)?;
-    {
-        let launched = app.child.lock().unwrap();
-        isolation::shown(&launched, hwnd)?;
-        isolation::not_foreground(&launched)?;
-    }
-    let result = unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return Err("GetWindowRect failed".into());
-        }
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-        if w <= 0 || h <= 0 {
-            return Err("empty window".into());
-        }
-        let dc = GetDC(hwnd);
-        if dc.is_null() {
-            return Err("GetDC failed".into());
-        }
-        let mem = CreateCompatibleDC(dc);
-        if mem.is_null() {
-            ReleaseDC(hwnd, dc);
-            return Err("CreateCompatibleDC failed".into());
-        }
-        let bitmap = CreateCompatibleBitmap(dc, w, h);
-        if bitmap.is_null() {
+        let result = unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return Err("GetWindowRect failed".into());
+            }
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if w <= 0 || h <= 0 {
+                return Err("empty window".into());
+            }
+            let dc = GetDC(hwnd);
+            if dc.is_null() {
+                return Err("GetDC failed".into());
+            }
+            let mem = CreateCompatibleDC(dc);
+            if mem.is_null() {
+                ReleaseDC(hwnd, dc);
+                return Err("CreateCompatibleDC failed".into());
+            }
+            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            if bitmap.is_null() {
+                DeleteDC(mem);
+                ReleaseDC(hwnd, dc);
+                return Err("CreateCompatibleBitmap failed".into());
+            }
+            let old = SelectObject(mem, bitmap);
+            let printed = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
+            SelectObject(mem, old);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            let lines = GetDIBits(
+                mem,
+                bitmap,
+                0,
+                h as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            DeleteObject(bitmap);
             DeleteDC(mem);
             ReleaseDC(hwnd, dc);
-            return Err("CreateCompatibleBitmap failed".into());
-        }
-        let old = SelectObject(mem, bitmap);
-        let printed = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
-        SelectObject(mem, old);
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = w;
-        info.bmiHeader.biHeight = -h;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        let mut pixels = vec![0u8; w as usize * h as usize * 4];
-        let lines = GetDIBits(
-            mem,
-            bitmap,
-            0,
-            h as u32,
-            pixels.as_mut_ptr().cast(),
-            &mut info,
-            DIB_RGB_COLORS,
-        );
-        DeleteObject(bitmap);
-        DeleteDC(mem);
-        ReleaseDC(hwnd, dc);
-        if printed == 0 || lines != h {
-            Err::<Png, String>("PrintWindow or GetDIBits failed".into())
-        } else {
-            for p in pixels.chunks_exact_mut(4) {
-                p.swap(0, 2);
-                p[3] = 255;
+            if printed == 0 || lines != h {
+                Err::<Png, String>("PrintWindow or GetDIBits failed".into())
+            } else {
+                for p in pixels.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                    p[3] = 255;
+                }
+                Ok(Png {
+                    width: w as u32,
+                    height: h as u32,
+                    rgba: pixels,
+                })
             }
-            Ok(Png {
-                width: w as u32,
-                height: h as u32,
-                rgba: pixels,
-            })
+        }?;
+        check(app)?;
+        if !result.nonblank() {
+            return Err("blank or near-uniform capture".into());
         }
-    }?;
-    check(app)?;
-    if !result.nonblank() {
-        return Err("blank or near-uniform capture".into());
-    }
-    Ok(result)
+        if result.splash_only() {
+            return Err("splash-only capture".into());
+        }
+        Ok(result)
+    })()
 }

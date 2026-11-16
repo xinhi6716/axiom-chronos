@@ -26,48 +26,70 @@ pub(super) fn prepare(
             return Err(super::unavailable(t, s));
         }
     }
-    match t.opening {
-        Opening::Page("paper") => super::prepare_basic(t, s, state),
-        Opening::PaperStep(
-            "form" | "shortlist" | "estimate" | "progress" | "changelog" | "preview" | "readiness",
-        ) => super::prepare_basic(&entry("paper", "paper", Opening::Page("paper")), s, state),
-        _ => Err(super::unavailable(t, s)),
+    let step = match t.opening {
+        Opening::Page("paper") => "form",
+        Opening::PaperStep(step @ (
+            "form" | "shortlist" | "estimate" | "progress" | "changelog" | "preview" | "readiness"
+        )) => step,
+        _ => return Err(super::unavailable(t, s)),
+    };
+    let session = state.runs.first().ok_or_else(|| super::unavailable(t, s))?.session.clone();
+    if state.ux.seams.paper.is_none() {
+        state.ux.seams.paper = Some(fixture(session.as_ref(), step));
     }
+    state.scene = Some(step.into());
+    state.ux.page = Some(Page::Paper(session));
+    Ok(())
+}
+
+fn fixture(session: &str, step: &str) -> std::sync::Arc<crate::desktop::ux::seams::FakePaper> {
+    use crate::desktop::ux::seams::{
+        ChangeRow, EstimateRow, FakePaper, GateRow, JournalRow, PaperView, PassRow,
+        PreviewView, ShortlistView,
+    };
+    let fake = std::sync::Arc::new(FakePaper::new());
+    let journal = JournalRow {
+        id: "demo-journal".into(), title: "Example journal".into(),
+        hash: "demo-shortlist".into(), bucket: "NeedsCheck".into(),
+        ..Default::default()
+    };
+    let estimate = EstimateRow {
+        digest: "demo-estimate".into(), usd: Some(1.25), tokens: None, stale: false,
+        line: "Estimated $1.25".into(),
+    };
+    let pdf = std::path::PathBuf::from("demo-paper.pdf");
+    fake.set_shortlist(session, ShortlistView { rows: vec![journal.clone()] });
+    fake.set_estimate(session, estimate.clone());
+    fake.set_preview(session, PreviewView::Unavailable {
+        reason: "Demo preview is not rendered".into(), pdf: pdf.clone(),
+    });
+    fake.set_status(session, PaperView {
+        phase: step.into(),
+        journal: Some(journal.clone()), shortlist: vec![journal], estimate: Some(estimate),
+        passes: (1..=4).map(|number| PassRow { number, status: "Ok".into() }).collect(),
+        changelog: vec![ChangeRow {
+            pass: 1, member: "Astra".into(), location: "abstract".into(), kind: "Edited".into(),
+            reason: "Demo revision".into(), validation: false,
+        }],
+        readiness: vec![GateRow { label: "Review".into(), ok: true, detail: Some("Demo review complete".into()) }],
+        pdf: Some(pdf),
+        ..Default::default()
+    });
+    fake
 }
 
 pub(crate) fn open(
     t: &Target,
     s: CaptureState,
     state: &gpui_kit::Entity<AppState>,
-    window: &mut gpui_kit::Window,
+    _window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> Result<(), Unregistered> {
-    match s {
-        CaptureState::Live => {}
-        CaptureState::Empty | CaptureState::Error | CaptureState::Action => {
-            return Err(super::unavailable(t, s));
-        }
-    }
-    match t.opening {
-        Opening::Page("paper")
-        | Opening::PaperStep(
-            "form" | "shortlist" | "estimate" | "progress" | "changelog" | "preview" | "readiness",
-        ) => {}
-        _ => return Err(super::unavailable(t, s)),
-    }
-    let _ = window;
     state.update(cx, |state, cx| {
-        if !matches!(state.ux.page, Some(Page::Paper(_))) {
-            let session = state
-                .runs
-                .first()
-                .map(|run| run.session.clone())
-                .unwrap_or_default();
-            state.ux.page = Some(Page::Paper(session));
-        }
+        prepare(t, s, state)?;
         cx.notify();
-    });
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(test)]
