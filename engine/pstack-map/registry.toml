@@ -1,0 +1,25 @@
+module = "registry"
+version = "0.15.42"
+
+[rows]
+PL-007 = "tests/gate_registry.rs::change_cannot_loosen_own_gate"
+PL-008 = "tests/gate_registry.rs::gated_action_refused_until_resolved"
+PL-013 = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling"
+PL-026 = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry"
+PL-103 = "tests/gate_registry.rs::live_legacy_entry_blocks_release"
+PL-125 = "tests/gate_registry.rs::png_threshold_change_refused_without_ruling"
+PM-10 = "engine/registry/gates.json"
+PM-18 = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry"
+PM-21 = "tests/gate_registry.rs::ruling_citing_missing_principle_refused"
+PM-40 = "tests/gate_registry.rs::every_ask_by_default_class_never_auto_dismissed"
+PM-43 = "tests/gate_registry.rs::vendored_bugbot_patterns_seeded_with_vendored_confidence"
+PR-04 = "tests/gate_registry.rs::every_rule_names_enforcer_and_test"
+PR-13 = "tests/gate_registry.rs::duplicate_quantity_detected"
+SK-24 = "tests/gate_registry.rs::repeated_correction_opens_candidate"
+GD-61 = "tests/gate_registry.rs::change_loosening_its_own_gate_refused"
+GD-76 = "tests/gate_registry.rs::new_check_fails_on_recorded_past_mistake"
+GD-79 = "tests/gate_registry.rs::engine_prompt_change_without_eval_record_refused"
+GD-81 = "tests/gate_registry.rs::module_mixing_engine_prompts_and_product_paths_refused"
+
+[handoff]
+GD-51 = "Coordinate an actionable Failure inventory with orch-core; dynamic call sites need a stable listing contract."

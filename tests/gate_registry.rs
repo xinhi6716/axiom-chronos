@@ -7,8 +7,16 @@ use tempfile::{tempdir, TempDir};
 const REGISTRY: &str = "engine/registry/gates.json";
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").current_dir(repo).args(args).output().unwrap();
-    assert!(out.status.success(), "fixture git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fixture git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -27,12 +35,37 @@ fn fixture(entries: &[Value]) -> TempDir {
     let repo = dir.path();
     git(repo, &["init", "-q", "--template="]);
     write(repo, REGISTRY, &snapshot(entries).to_string());
-    write(repo, "tests/desktop-smoke/release-gates.json", r#"{"version":1,"budgets":{"frame_p95_ms":8.3}}"#);
-    write(repo, "tests/desktop_architecture.rs", "group_tests!(run, shell);\n");
-    write(repo, "src/check.rs", "#![allow(dead_code)]\nfn enforce_example() {}\n");
+    write(
+        repo,
+        "tests/desktop-smoke/release-gates.json",
+        r#"{"version":1,"budgets":{"frame_p95_ms":8.3}}"#,
+    );
+    write(
+        repo,
+        "tests/desktop_architecture.rs",
+        "group_tests!(run, shell);\n",
+    );
+    write(
+        repo,
+        "src/check.rs",
+        "#![allow(dead_code)]\nfn enforce_example() {}\n",
+    );
     write(repo, "tests/check.rs", "#[test]\nfn rejects_example() {}\n");
     git(repo, &["add", "."]);
-    git(repo, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "registry base"]);
+    git(
+        repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "registry base",
+        ],
+    );
     dir
 }
 
@@ -42,131 +75,301 @@ fn entry(id: &str, kind: &str, scope: &str, asserts: Value, value: Value) -> Val
 }
 
 fn quantity(id: &str, scope: &str, bytes: u64) -> Value {
-    entry(id, "prompt_cap", scope, json!({"quantity":"prompt_bytes","bound":"max"}), json!(bytes))
+    entry(
+        id,
+        "prompt_cap",
+        scope,
+        json!({"quantity":"prompt_bytes","bound":"max"}),
+        json!(bytes),
+    )
 }
 
 fn outcome(result: Res<()>, kind: &str, assertion: &str, ids: &[&str]) {
-    assert_eq!(result.as_ref().err().map(|e| e.kind.as_str()), Some(kind), "{assertion}: {result:?}");
+    assert_eq!(
+        result.as_ref().err().map(|e| e.kind.as_str()),
+        Some(kind),
+        "{assertion}: {result:?}"
+    );
     let err = result.unwrap_err();
     for id in ids {
-        assert!(err.message.contains(id), "{assertion}: must identify {id}: {err}");
+        assert!(
+            err.message.contains(id),
+            "{assertion}: must identify {id}: {err}"
+        );
     }
 }
 
 fn conflict(base: Value, candidate: Value, assertion: &str) {
     let dir = fixture(&[base.clone()]);
-    outcome(check_change(dir.path(), &json!({"op":"add","entry":candidate})), "registry_conflict", assertion,
-        &[base["id"].as_str().unwrap(), candidate["id"].as_str().unwrap()]);
+    outcome(
+        check_change(dir.path(), &json!({"op":"add","entry":candidate})),
+        "registry_conflict",
+        assertion,
+        &[
+            base["id"].as_str().unwrap(),
+            candidate["id"].as_str().unwrap(),
+        ],
+    );
 }
 
 fn require(id: &str, scope: &str, fact: &str, required: bool) -> Value {
-    entry(id, "gate", scope, json!({"fact":fact,"requires":required}), Value::Null)
+    entry(
+        id,
+        "gate",
+        scope,
+        json!({"fact":fact,"requires":required}),
+        Value::Null,
+    )
 }
 
 fn order(id: &str, workflow: &str, before: &str, after: &str) -> Value {
-    entry(id, "gate", "src/orch/**", json!({"workflow":workflow,"before":before,"after":after}), Value::Null)
+    entry(
+        id,
+        "gate",
+        "src/orch/**",
+        json!({"workflow":workflow,"before":before,"after":after}),
+        Value::Null,
+    )
 }
 
 #[test]
 fn conflicting_gate_refused() {
-    conflict(require("allow-child", "src/desktop/**", "child_module", true),
-        require("ban-child", "src/desktop/shell.rs", "child_module", false), "negative control: conflicting gate refused");
+    conflict(
+        require("allow-child", "src/desktop/**", "child_module", true),
+        require("ban-child", "src/desktop/shell.rs", "child_module", false),
+        "negative control: conflicting gate refused",
+    );
 }
 
 #[test]
 fn historical_prompt_cap_conflict() {
-    conflict(quantity("phase7-cap", "engine/agents/dispatcher.md", 9862), quantity("phase11-cap", "engine/agents/dispatcher.md", 9000), "historical phase caps conflict");
+    conflict(
+        quantity("phase7-cap", "engine/agents/dispatcher.md", 9862),
+        quantity("phase11-cap", "engine/agents/dispatcher.md", 9000),
+        "historical phase caps conflict",
+    );
 }
 
 #[test]
 fn historical_seam_conflict() {
-    conflict(require("seam-rule", "src/desktop/**", "root_seam_open", false),
-        require("root-seam-open", "src/desktop/mod.rs", "root_seam_open", true), "historical seam conflict");
+    conflict(
+        require("seam-rule", "src/desktop/**", "root_seam_open", false),
+        require(
+            "root-seam-open",
+            "src/desktop/mod.rs",
+            "root_seam_open",
+            true,
+        ),
+        "historical seam conflict",
+    );
 }
 
 #[test]
 fn historical_module_verified_order_conflict() {
-    conflict(order("verified-before-tests", "module_verified", "mark_verified", "run_tests"),
-        order("tests-before-verified", "module_verified", "run_tests", "mark_verified"), "historical module verified order conflict");
+    conflict(
+        order(
+            "verified-before-tests",
+            "module_verified",
+            "mark_verified",
+            "run_tests",
+        ),
+        order(
+            "tests-before-verified",
+            "module_verified",
+            "run_tests",
+            "mark_verified",
+        ),
+        "historical module verified order conflict",
+    );
 }
 
 #[test]
 fn historical_guard_reuse_conflict() {
-    conflict(require("guard-refuses-reuse", "src/orch/**", "reuse_verified_accept", false),
-        require("test-exercises-reuse", "src/orch/validation.rs", "reuse_verified_accept", true), "historical guard versus reuse test conflict");
+    conflict(
+        require(
+            "guard-refuses-reuse",
+            "src/orch/**",
+            "reuse_verified_accept",
+            false,
+        ),
+        require(
+            "test-exercises-reuse",
+            "src/orch/validation.rs",
+            "reuse_verified_accept",
+            true,
+        ),
+        "historical guard versus reuse test conflict",
+    );
 }
 
 #[test]
 fn historical_lock_order_conflict() {
-    conflict(order("store-first", "lock_order", "store", "events"),
-        order("events-first", "lock_order", "events", "store"), "historical lock order conflict");
+    conflict(
+        order("store-first", "lock_order", "store", "events"),
+        order("events-first", "lock_order", "events", "store"),
+        "historical lock order conflict",
+    );
 }
 
 #[test]
 fn ruling_resolves_only_named_pair_from_base() {
     let base = require("seam-ban", "src/desktop/**", "seam_open", false);
     let candidate = require("seam-open", "src/desktop/mod.rs", "seam_open", true);
-    let mut ruling = entry("owner-ruling", "ruling", "src/desktop/mod.rs", json!("Allow the root seam."), Value::Null);
-    ruling["resolves"] = json!([["seam-ban","seam-open"]]);
+    let mut ruling = entry(
+        "owner-ruling",
+        "ruling",
+        "src/desktop/mod.rs",
+        json!("Allow the root seam."),
+        Value::Null,
+    );
+    ruling["resolves"] = json!([["seam-ban", "seam-open"]]);
     let repo = fixture(&[base.clone(), ruling.clone()]);
     let result = check_change(repo.path(), &json!({"op":"add","entry":candidate}));
-    assert!(result.is_ok(), "matching committed ruling should resolve the pair: {result:?}");
+    assert!(
+        result.is_ok(),
+        "matching committed ruling should resolve the pair: {result:?}"
+    );
     let mut wider = candidate.clone();
     wider["scope"] = json!(["src/desktop/**"]);
-    outcome(check_change(repo.path(), &json!({"op":"add","entry":wider})), "registry_conflict", "narrow ruling cannot authorize a wide conflict", &["seam-ban","seam-open"]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"add","entry":wider})),
+        "registry_conflict",
+        "narrow ruling cannot authorize a wide conflict",
+        &["seam-ban", "seam-open"],
+    );
     let no_ruling = fixture(&[base.clone()]);
-    write(no_ruling.path(), REGISTRY, &snapshot(&[base, ruling]).to_string());
-    outcome(check_change(no_ruling.path(), &json!({"op":"add","entry":candidate})), "registry_conflict", "worktree ruling cannot authorize itself", &["seam-ban","seam-open"]);
+    write(
+        no_ruling.path(),
+        REGISTRY,
+        &snapshot(&[base, ruling]).to_string(),
+    );
+    outcome(
+        check_change(no_ruling.path(), &json!({"op":"add","entry":candidate})),
+        "registry_conflict",
+        "worktree ruling cannot authorize itself",
+        &["seam-ban", "seam-open"],
+    );
 }
 
 #[test]
 fn duplicate_quantity_detected() {
-    conflict(quantity("one-source", "engine/DISPATCH.md", 2824), quantity("duplicate-source", "engine/DISPATCH.md", 2824), "duplicate quantity has two sources of truth");
+    conflict(
+        quantity("one-source", "engine/DISPATCH.md", 2824),
+        quantity("duplicate-source", "engine/DISPATCH.md", 2824),
+        "duplicate quantity has two sources of truth",
+    );
 }
 
 #[test]
 fn disjoint_scopes_are_independent() {
     let repo = fixture(&[quantity("one", "engine/agents/dispatcher.md", 9862)]);
-    let result = check_change(repo.path(), &json!({"op":"add","entry":quantity("two", "engine/DISPATCH.md", 2824)}));
-    assert!(result.is_ok(), "a different prompt can have a different cap: {result:?}");
+    let result = check_change(
+        repo.path(),
+        &json!({"op":"add","entry":quantity("two", "engine/DISPATCH.md", 2824)}),
+    );
+    assert!(
+        result.is_ok(),
+        "a different prompt can have a different cap: {result:?}"
+    );
 }
 
 fn self_loosen() {
     let scope = "engine/DISPATCH.md";
     let repo = fixture(&[quantity("dispatch", scope, 2824)]);
     let proposed = quantity("dispatch", scope, 4000);
-    write(repo.path(), REGISTRY, &snapshot(&[proposed.clone()]).to_string());
-    outcome(check_change(repo.path(), &json!({"op":"change","entry":proposed})), "registry_conflict", "base cap cannot be raised by its candidate", &["dispatch"]);
-    outcome(check_change(repo.path(), &json!({"op":"remove","entry":{"id":"dispatch"}})), "registry_conflict", "base cap cannot be deleted by its candidate", &["dispatch"]);
-    let tightened = check_change(repo.path(), &json!({"op":"change","entry":quantity("dispatch",scope,2800)}));
+    write(
+        repo.path(),
+        REGISTRY,
+        &snapshot(&[proposed.clone()]).to_string(),
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"change","entry":proposed})),
+        "registry_conflict",
+        "base cap cannot be raised by its candidate",
+        &["dispatch"],
+    );
+    outcome(
+        check_change(
+            repo.path(),
+            &json!({"op":"remove","entry":{"id":"dispatch"}}),
+        ),
+        "registry_conflict",
+        "base cap cannot be deleted by its candidate",
+        &["dispatch"],
+    );
+    let tightened = check_change(
+        repo.path(),
+        &json!({"op":"change","entry":quantity("dispatch",scope,2800)}),
+    );
     assert!(tightened.is_ok(), "tightening is allowed: {tightened:?}");
 }
 
 #[test]
-fn change_cannot_loosen_own_gate() { self_loosen(); }
+fn change_cannot_loosen_own_gate() {
+    self_loosen();
+}
 
 #[test]
-fn change_loosening_its_own_gate_refused() { self_loosen(); }
+fn change_loosening_its_own_gate_refused() {
+    self_loosen();
+}
 
 #[test]
 fn added_ignore_attribute_refused_without_ruling() {
     let repo = fixture(&[]);
-    write(repo.path(), "tests/check.rs", "#[test]\n#[ignore = \"weaken\"]\nfn rejects_example() {}\n");
-    outcome(check_change(repo.path(), &json!({"op":"diff"})), "registry_conflict", "added ignore cannot disable acceptance", &["tests/check.rs"]);
-    write(repo.path(), "tests/check.rs", "#[test]\nfn rejects_example() {}\n");
-    write(repo.path(), "tests/desktop_architecture.rs", "group_tests!(run: \"skip\", shell);\n");
-    outcome(check_change(repo.path(), &json!({"op":"diff"})), "registry_conflict", "added desktop group skip cannot disable acceptance", &["tests/desktop_architecture.rs"]);
+    write(
+        repo.path(),
+        "tests/check.rs",
+        "#[test]\n#[ignore = \"weaken\"]\nfn rejects_example() {}\n",
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "added ignore cannot disable acceptance",
+        &["tests/check.rs"],
+    );
+    write(
+        repo.path(),
+        "tests/check.rs",
+        "#[test]\nfn rejects_example() {}\n",
+    );
+    write(
+        repo.path(),
+        "tests/desktop_architecture.rs",
+        "group_tests!(run: \"skip\", shell);\n",
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "added desktop group skip cannot disable acceptance",
+        &["tests/desktop_architecture.rs"],
+    );
 }
 
 #[test]
 fn png_threshold_change_refused_without_ruling() {
     let repo = fixture(&[]);
-    write(repo.path(), "tests/desktop-smoke/release-gates.json", r#"{"version":1,"budgets":{"frame_p95_ms":10}}"#);
-    outcome(check_change(repo.path(), &json!({"op":"diff"})), "registry_conflict", "base thresholds cannot be edited without a ruling", &["release-gates.json"]);
+    write(
+        repo.path(),
+        "tests/desktop-smoke/release-gates.json",
+        r#"{"version":1,"budgets":{"frame_p95_ms":10}}"#,
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "base thresholds cannot be edited without a ruling",
+        &["release-gates.json"],
+    );
 }
 
 fn rule() -> Value {
-    let mut rule = entry("example", "rule", "src/check.rs", json!("Reject the known error."), Value::Null);
+    let mut rule = entry(
+        "example",
+        "rule",
+        "src/check.rs",
+        json!("Reject the known error."),
+        Value::Null,
+    );
     rule["level"] = json!("lint");
     rule["higher_levels_rejected"] = json!({"architecture":"The module edge is valid.","type":"The same type allows both values."});
     rule["enforced_by"] = json!({"file":"src/check.rs","test":"tests/check.rs::rejects_example"});
@@ -176,7 +379,12 @@ fn rule() -> Value {
 
 fn refuse_rule(rule: Value, message: &str, field: &str) {
     let repo = fixture(&[]);
-    outcome(check_change(repo.path(), &json!({"op":"add","entry":rule})), "registry_invalid", message, &[field]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"add","entry":rule})),
+        "registry_invalid",
+        message,
+        &[field],
+    );
 }
 
 #[test]
@@ -186,7 +394,11 @@ fn rule_without_enforcer_refused() {
     refuse_rule(item, "rule must name its enforcer", "enforced_by");
     let mut docs = rule();
     docs["enforced_by"]["file"] = json!("engine/agents/dispatcher.md");
-    refuse_rule(docs, "docs alone do not enforce a structural rule", "enforced_by");
+    refuse_rule(
+        docs,
+        "docs alone do not enforce a structural rule",
+        "enforced_by",
+    );
 }
 
 #[test]
@@ -200,7 +412,11 @@ fn rule_without_past_failure_refused() {
 fn rule_without_higher_level_reason_refused() {
     let mut item = rule();
     item["higher_levels_rejected"] = json!({"architecture":"No invalid edges."});
-    refuse_rule(item, "lint rule must explain rejecting both higher levels", "higher_levels_rejected");
+    refuse_rule(
+        item,
+        "lint rule must explain rejecting both higher levels",
+        "higher_levels_rejected",
+    );
 }
 
 fn prose_rule() -> Value {
@@ -218,152 +434,336 @@ fn judgment_rule_longer_than_one_sentence_refused() {
     refuse_rule(item, "judgment-only rule is one sentence", "asserts");
     let mut item = prose_rule();
     item["asserts"] = json!(format!("{}criterion.", "generic ".repeat(30)));
-    refuse_rule(item, "judgment-only rule is at most thirty words", "asserts");
+    refuse_rule(
+        item,
+        "judgment-only rule is at most thirty words",
+        "asserts",
+    );
 }
 
 #[test]
 fn doc_level_rule_with_two_occurrences_fails() {
     let mut item = prose_rule();
     item["failed_on"] = json!([{"unit":"one"},{"unit":"two"}]);
-    refuse_rule(item, "repeated prose rule must move up the enforcement ladder", "prose");
+    refuse_rule(
+        item,
+        "repeated prose rule must move up the enforcement ladder",
+        "prose",
+    );
 }
 
 #[test]
 fn ruling_citing_missing_principle_refused() {
     let repo = fixture(&[]);
-    let mut ruling = entry("unfounded", "ruling", "src/check.rs", json!("Keep the baseline."), Value::Null);
+    let mut ruling = entry(
+        "unfounded",
+        "ruling",
+        "src/check.rs",
+        json!("Keep the baseline."),
+        Value::Null,
+    );
     ruling["pstack_source"] = json!("skills/no-such-principle/SKILL.md");
-    outcome(check_change(repo.path(), &json!({"op":"add","entry":ruling})), "registry_invalid", "missing vendored principle cannot justify a ruling", &["pstack_source"]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"add","entry":ruling})),
+        "registry_invalid",
+        "missing vendored principle cannot justify a ruling",
+        &["pstack_source"],
+    );
 }
 
 #[test]
 fn engine_prompt_change_without_eval_record_refused() {
     let repo = fixture(&[]);
     write(repo.path(), "engine/agents/example.md", "changed prompt");
-    outcome(check_change(repo.path(), &json!({"op":"diff"})), "registry_conflict", "engine prompt edits need an eval record", &["eval", "engine/agents/example.md"]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "engine prompt edits need an eval record",
+        &["eval", "engine/agents/example.md"],
+    );
 }
 
 #[test]
 fn module_mixing_engine_prompts_and_product_paths_refused() {
     let repo = fixture(&[]);
-    outcome(check_change(repo.path(), &json!({"op":"module_paths","paths":["engine/agents/**", "src/orch/**"]})),
-        "registry_conflict", "product and prompt edits are separate review units", &["engine/agents/**", "src/orch/**"]);
+    outcome(
+        check_change(
+            repo.path(),
+            &json!({"op":"module_paths","paths":["engine/agents/**", "src/orch/**"]}),
+        ),
+        "registry_conflict",
+        "product and prompt edits are separate review units",
+        &["engine/agents/**", "src/orch/**"],
+    );
 }
 
 #[test]
 fn gated_action_refused_until_resolved() {
-    let gate = entry("publish", "operator_gate", "module:release", json!("Require approval to publish."), Value::Null);
+    let gate = entry(
+        "publish",
+        "operator_gate",
+        "module:release",
+        json!("Require approval to publish."),
+        Value::Null,
+    );
     let repo = fixture(&[gate]);
-    outcome(check_change(repo.path(), &json!({"op":"operator_action","id":"publish"})), "registry_conflict", "operator action cannot run before approval", &["publish"]);
-    let result = check_change(repo.path(), &json!({"op":"operator_action","id":"publish","resolved":true}));
-    assert!(result.is_ok(), "resolved operator action should proceed: {result:?}");
+    outcome(
+        check_change(repo.path(), &json!({"op":"operator_action","id":"publish"})),
+        "registry_conflict",
+        "operator action cannot run before approval",
+        &["publish"],
+    );
+    let result = check_change(
+        repo.path(),
+        &json!({"op":"operator_action","id":"publish","resolved":true}),
+    );
+    assert!(
+        result.is_ok(),
+        "resolved operator action should proceed: {result:?}"
+    );
 }
 
 #[test]
 fn live_legacy_entry_blocks_release() {
-    let mut legacy = entry("old-api", "legacy_api", "src/check.rs", json!("Remove old API."), Value::Null);
+    let mut legacy = entry(
+        "old-api",
+        "legacy_api",
+        "src/check.rs",
+        json!("Remove old API."),
+        Value::Null,
+    );
     legacy["deleting_module"] = json!("desk-gates");
     let repo = fixture(&[legacy]);
-    outcome(check_change(repo.path(), &json!({"op":"release"})), "registry_conflict", "release must not retain a registered legacy API", &["old-api","desk-gates"]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"release"})),
+        "registry_conflict",
+        "release must not retain a registered legacy API",
+        &["old-api", "desk-gates"],
+    );
 }
 
 fn manifest() -> Value {
     let data = fs::read_to_string(root().join(REGISTRY));
-    assert!(data.is_ok(), "registry must exist and describe the acceptance gates: {data:?}");
+    assert!(
+        data.is_ok(),
+        "registry must exist and describe the acceptance gates: {data:?}"
+    );
     let parsed = serde_json::from_str(&data.unwrap());
     assert!(parsed.is_ok(), "registry must parse as JSON: {parsed:?}");
     parsed.unwrap()
 }
 
-fn root() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
 
-fn entries(manifest: &Value) -> &[Value] { manifest["entries"].as_array().unwrap() }
+fn entries(manifest: &Value) -> &[Value] {
+    manifest["entries"].as_array().unwrap()
+}
 
 #[test]
 fn scans_desktop_architecture_and_prompt_caps() {
     let data = manifest();
     assert_eq!(data["version"], 1, "versioned registry schema");
-    assert_eq!(data["includes"], json!(["tests/desktop-smoke/release-gates.json"]), "reference release gates without duplicating them");
+    assert_eq!(
+        data["includes"],
+        json!(["tests/desktop-smoke/release-gates.json"]),
+        "reference release gates without duplicating them"
+    );
     let arch = include_str!("desktop_architecture.rs");
-    for family in ["tokens","deps"] {
+    for family in ["tokens", "deps"] {
         let body = arch.split_once(&format!("mod {family} {{")).unwrap().1;
-        let body = body.split_once("group_tests!(").unwrap().1.split_once(");").unwrap().0;
-        let expected: BTreeSet<_> = body.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| line.split([':', ',']).next().unwrap()).collect();
-        let registered: BTreeSet<_> = entries(&data).iter().filter_map(|row| row["id"].as_str()?.strip_prefix(&format!("desktop_architecture.{family}."))).collect();
-        assert_eq!(registered, expected, "every {family} group must have exactly one registry entry");
+        let body = body
+            .split_once("group_tests!(")
+            .unwrap()
+            .1
+            .split_once(");")
+            .unwrap()
+            .0;
+        let expected: BTreeSet<_> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.split([':', ',']).next().unwrap())
+            .collect();
+        let registered: BTreeSet<_> = entries(&data)
+            .iter()
+            .filter_map(|row| {
+                row["id"]
+                    .as_str()?
+                    .strip_prefix(&format!("desktop_architecture.{family}."))
+            })
+            .collect();
+        assert_eq!(
+            registered, expected,
+            "every {family} group must have exactly one registry entry"
+        );
     }
     let caps = include_str!("prompt_size.rs");
-    let list = caps.split_once("let files = [").unwrap().1.split_once("];" ).unwrap().0;
+    let list = caps
+        .split_once("let files = [")
+        .unwrap()
+        .1
+        .split_once("];")
+        .unwrap()
+        .0;
     for path in list.split('"').skip(1).step_by(2) {
-        assert_eq!(entries(&data).iter().filter(|row| row["kind"] == "prompt_cap" && row["scope"] == json!([path])).count(), 1, "one cap for {path}");
+        assert_eq!(
+            entries(&data)
+                .iter()
+                .filter(|row| row["kind"] == "prompt_cap" && row["scope"] == json!([path]))
+                .count(),
+            1,
+            "one cap for {path}"
+        );
     }
-    let max = caps.split_once("total <= ").unwrap().1.lines().next().unwrap().parse::<u64>().unwrap();
-    assert!(entries(&data).iter().any(|row| row["id"] == "prompt.aggregate" && row["value"] == max), "existing aggregate cap was not registered");
-    assert!(entries(&data).iter().any(|row| row["id"] == "arch_gates" && row["unskippable"] == true), "architecture ratchet is unskippable");
+    let max = caps
+        .split_once("total <= ")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!(
+        entries(&data)
+            .iter()
+            .any(|row| row["id"] == "prompt.aggregate" && row["value"] == max),
+        "existing aggregate cap was not registered"
+    );
+    assert!(
+        entries(&data)
+            .iter()
+            .any(|row| row["id"] == "arch_gates" && row["unskippable"] == true),
+        "architecture ratchet is unskippable"
+    );
 }
 
 #[test]
 fn ci_suites_equal_workflow_steps() {
     let data = manifest();
     let ci = include_str!("../.github/workflows/ci.yml");
-    let actual: BTreeSet<_> = ci.lines().filter_map(|line| line.trim().strip_prefix("- run: "))
-        .filter(|run| !run.starts_with("python tools/laya/fetch.py")).collect();
+    let actual: BTreeSet<_> = ci
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- run: "))
+        .filter(|run| !run.starts_with("python tools/laya/fetch.py"))
+        .collect();
     let suites = data["ci_suites"].as_array().unwrap();
-    let current: BTreeSet<_> = suites.iter().filter_map(|row| row["workflow_run"].as_str()).collect();
-    assert_eq!(current, actual, "registry and CI must agree on test commands");
+    let current: BTreeSet<_> = suites
+        .iter()
+        .filter_map(|row| row["workflow_run"].as_str())
+        .collect();
+    assert_eq!(
+        current, actual,
+        "registry and CI must agree on test commands"
+    );
     for platform in ["windows", "linux"] {
-        assert!(suites.iter().any(|row| row["id"] == "desktop-smoke" && row["platforms"].as_array().unwrap().contains(&json!(platform))), "D7 desktop smoke required on {platform}");
+        assert!(
+            suites.iter().any(|row| row["id"] == "desktop-smoke"
+                && row["platforms"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(platform))),
+            "D7 desktop smoke required on {platform}"
+        );
     }
 }
 
 #[test]
 fn every_rule_names_enforcer_and_test() {
     let data = manifest();
-    let rules: Vec<_> = entries(&data).iter().filter(|row| row["kind"] == "rule").collect();
+    let rules: Vec<_> = entries(&data)
+        .iter()
+        .filter(|row| row["kind"] == "rule")
+        .collect();
     assert!(!rules.is_empty(), "registry must enroll real enforcers");
     for row in rules {
-        assert!(row["enforced_by"]["file"].as_str().is_some_and(|p| root().join(p).is_file()), "rule must name existing enforcer: {row}");
-        let test = row["enforced_by"]["test"].as_str().and_then(|s| s.rsplit_once("::"));
-        assert!(test.is_some_and(|(path, name)| fs::read_to_string(root().join(path)).is_ok_and(|src| src.contains(&format!("fn {name}(")))), "rule must name existing test: {row}");
+        assert!(
+            row["enforced_by"]["file"]
+                .as_str()
+                .is_some_and(|p| root().join(p).is_file()),
+            "rule must name existing enforcer: {row}"
+        );
+        let test = row["enforced_by"]["test"]
+            .as_str()
+            .and_then(|s| s.rsplit_once("::"));
+        assert!(
+            test.is_some_and(|(path, name)| fs::read_to_string(root().join(path))
+                .is_ok_and(|src| src.contains(&format!("fn {name}(")))),
+            "rule must name existing test: {row}"
+        );
     }
 }
 
 #[test]
 fn new_check_fails_on_recorded_past_mistake() {
     let data = manifest();
-    let past = entries(&data).iter().find(|row| row["id"] == "rule.lock-order");
-    assert!(past.is_some_and(|row| row["failed_on"][0]["fixture"] == "historical_lock_order_conflict"), "registry cites lock-order reproduction");
+    let past = entries(&data)
+        .iter()
+        .find(|row| row["id"] == "rule.lock-order");
+    assert!(
+        past.is_some_and(|row| row["failed_on"][0]["fixture"] == "historical_lock_order_conflict"),
+        "registry cites lock-order reproduction"
+    );
     historical_lock_order_conflict();
 }
 
 #[test]
 fn render_effect_candidate_inactive_until_failure() {
     let data = manifest();
-    let row = entries(&data).iter().find(|row| row["id"] == "render-effect");
-    assert!(row.is_some_and(|row| row["kind"] == "candidate" && row["failed_on"] == json!([]) && row["promote_to"] == "S06"), "render effect must stay inactive until a failure is recorded");
+    let row = entries(&data)
+        .iter()
+        .find(|row| row["id"] == "render-effect");
+    assert!(
+        row.is_some_and(|row| row["kind"] == "candidate"
+            && row["failed_on"] == json!([])
+            && row["promote_to"] == "S06"),
+        "render effect must stay inactive until a failure is recorded"
+    );
     let repo = fixture(&[row.unwrap().clone()]);
     let mut changed = row.unwrap().clone();
     changed["failed_on"] = json!([{"event_seq":42}]);
     let result = check_change(repo.path(), &json!({"op":"change","entry":changed}));
-    assert!(result.is_ok(), "recorded evidence permits candidate promotion: {result:?}");
+    assert!(
+        result.is_ok(),
+        "recorded evidence permits candidate promotion: {result:?}"
+    );
 }
 
 #[test]
 fn repeated_correction_opens_candidate() {
     let one = json!({"kind":"correction","check":"wrong-layer","unit":"a"});
     let two = json!({"kind":"correction","check":"wrong-layer","unit":"b"});
-    assert!(correction_candidates(&[one.clone(), one.clone()]).is_empty(), "repeating a receipt is not an independent correction");
+    assert!(
+        correction_candidates(&[one.clone(), one.clone()]).is_empty(),
+        "repeating a receipt is not an independent correction"
+    );
     let candidates = correction_candidates(&[one, two]);
-    assert_eq!(candidates.len(), 1, "two independent corrections open one candidate");
-    assert_eq!(candidates[0]["kind"], "candidate", "corrections do not automatically activate a rule");
+    assert_eq!(
+        candidates.len(),
+        1,
+        "two independent corrections open one candidate"
+    );
+    assert_eq!(
+        candidates[0]["kind"], "candidate",
+        "corrections do not automatically activate a rule"
+    );
 }
 
 #[test]
 fn rejected_pattern_becomes_candidate_entry() {
     let one = json!({"kind":"rejected_finding","check":"unused-export","location":"src/example.rs","unit":"a","severity":"minor"});
     let candidates = correction_candidates(&[one]);
-    assert_eq!(candidates.len(), 1, "a rejected finding seeds a review-only pattern");
-    assert_eq!(candidates[0]["confidence"], "candidate", "one rejected finding is not a strong pattern");
+    assert_eq!(
+        candidates.len(),
+        1,
+        "a rejected finding seeds a review-only pattern"
+    );
+    assert_eq!(
+        candidates[0]["confidence"], "candidate",
+        "one rejected finding is not a strong pattern"
+    );
 }
 
 fn strong_pattern() -> Value {
@@ -376,7 +776,11 @@ fn finding() -> Value {
 
 #[test]
 fn recurring_rejected_pattern_preclassifies_dismiss() {
-    assert_eq!(triage_pattern(&strong_pattern(), &finding()), "dismiss", "only an approved matching pattern can preclassify dismissal");
+    assert_eq!(
+        triage_pattern(&strong_pattern(), &finding()),
+        "dismiss",
+        "only an approved matching pattern can preclassify dismissal"
+    );
 }
 
 #[test]
@@ -384,7 +788,11 @@ fn candidate_pattern_never_auto_dismisses() {
     let mut pattern = strong_pattern();
     for confidence in ["candidate", "recurring"] {
         pattern["confidence"] = json!(confidence);
-        assert_eq!(triage_pattern(&pattern, &finding()), "review", "unapproved confidence must not dismiss");
+        assert_eq!(
+            triage_pattern(&pattern, &finding()),
+            "review",
+            "unapproved confidence must not dismiss"
+        );
     }
 }
 
@@ -393,26 +801,60 @@ fn verify_first_pattern_requires_test_run() {
     let mut pattern = strong_pattern();
     pattern["verify_first"] = json!("contract_check");
     let mut finding = finding();
-    assert_eq!(triage_pattern(&pattern, &finding), "verify_first", "verify-first pattern needs the named test before disposition");
+    assert_eq!(
+        triage_pattern(&pattern, &finding),
+        "verify_first",
+        "verify-first pattern needs the named test before disposition"
+    );
     finding["verification"] = json!({"test":"contract_check","passed":true,"tree":"fixture-tip"});
     finding["tree"] = json!("fixture-tip");
-    assert_eq!(triage_pattern(&pattern, &finding), "dismiss", "green evidence of the named test at the same tip can resolve the finding");
+    assert_eq!(
+        triage_pattern(&pattern, &finding),
+        "dismiss",
+        "green evidence of the named test at the same tip can resolve the finding"
+    );
 }
 
 #[test]
 fn every_ask_by_default_class_never_auto_dismissed() {
-    let classes = ["security", "privacy", "auth", "billing", "data_retention", "training_data", "permission_boundary", "migration", "schema", "idempotency", "concurrency", "cross_system_behavior", "data_loss"];
+    let classes = [
+        "security",
+        "privacy",
+        "auth",
+        "billing",
+        "data_retention",
+        "training_data",
+        "permission_boundary",
+        "migration",
+        "schema",
+        "idempotency",
+        "concurrency",
+        "cross_system_behavior",
+        "data_loss",
+    ];
     for class in classes {
         for key in ["check_class", "risk_class"] {
             let mut finding = finding();
             finding[key] = json!(class);
-            assert_eq!(triage_pattern(&strong_pattern(), &finding), "ask", "{key} {class} must remain visible for judgment");
+            assert_eq!(
+                triage_pattern(&strong_pattern(), &finding),
+                "ask",
+                "{key} {class} must remain visible for judgment"
+            );
         }
     }
-    for (key, value) in [("severity", json!("major")), ("severity", json!("blocker")), ("fix_lines", json!(20))] {
+    for (key, value) in [
+        ("severity", json!("major")),
+        ("severity", json!("blocker")),
+        ("fix_lines", json!(20)),
+    ] {
         let mut finding = finding();
         finding[key] = value;
-        assert_eq!(triage_pattern(&strong_pattern(), &finding), "ask", "{key} requires explicit judgment");
+        assert_eq!(
+            triage_pattern(&strong_pattern(), &finding),
+            "ask",
+            "{key} requires explicit judgment"
+        );
     }
 }
 
@@ -420,10 +862,29 @@ fn every_ask_by_default_class_never_auto_dismissed() {
 fn vendored_bugbot_patterns_seeded_with_vendored_confidence() {
     let source = root().join("engine/registry/bugbot-patterns.toml");
     let patterns = fs::read_to_string(source);
-    assert!(patterns.is_ok(), "vendored triage patterns must be seeded: {patterns:?}");
+    assert!(
+        patterns.is_ok(),
+        "vendored triage patterns must be seeded: {patterns:?}"
+    );
     let patterns = patterns.unwrap();
-    let counts = |text: &str| text.lines().filter(|line| line.starts_with("[[pattern]]")).count();
-    assert_eq!(counts(&patterns), 10, "one record for each reference pattern (not the template)");
-    assert_eq!(patterns.matches("confidence = \"recurring\"").count(), 1, "only the self-withdrawn pattern is recurring upstream");
-    assert_eq!(patterns.matches("confidence = \"candidate\"").count(), 9, "do not promote upstream candidate confidence");
+    let counts = |text: &str| {
+        text.lines()
+            .filter(|line| line.starts_with("[[pattern]]"))
+            .count()
+    };
+    assert_eq!(
+        counts(&patterns),
+        10,
+        "one record for each reference pattern (not the template)"
+    );
+    assert_eq!(
+        patterns.matches("confidence = \"recurring\"").count(),
+        1,
+        "only the self-withdrawn pattern is recurring upstream"
+    );
+    assert_eq!(
+        patterns.matches("confidence = \"candidate\"").count(),
+        9,
+        "do not promote upstream candidate confidence"
+    );
 }
