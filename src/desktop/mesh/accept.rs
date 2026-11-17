@@ -87,7 +87,7 @@ fn menu_anchor_and_center() {
 
 fn has_context_menu(source: &str) -> bool {
     source.contains("this.open_cursor_menu(window, cx)")
-        && source.contains("mesh-context-menu") && source.contains("MouseButton::Right")
+        && source.contains("PopupMenu::new(\"popup-menu\"") && source.contains("MouseButton::Right")
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn production_uses_scaled_text_and_radii() {
 #[test]
 fn mesh_has_no_foreign_view_dependencies() {
     let source = include_str!("../mesh.rs");
-    for forbidden in ["palette::", "plain_text::", "superswitch::", "gpui_kit::component::button", "PopupMenu", ".capped()"] {
+    for forbidden in ["palette::", "plain_text::", "superswitch::", "gpui_kit::component::button", ".capped()"] {
         assert!(!source.contains(forbidden), "{forbidden}");
     }
 }
