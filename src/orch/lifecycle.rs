@@ -66,6 +66,10 @@ struct Checkpoint {
     evidence_start: usize,
     #[serde(default)]
     red_tree: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    release_module: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    release_end: Option<attempts::AttemptEnd>,
 }
 pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report: Option<&Value>) -> Res<Option<Value>> {
     with_lock(store, false, || {

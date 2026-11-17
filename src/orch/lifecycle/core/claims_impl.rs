@@ -237,7 +237,7 @@ fn begin_inner(
             pid: std::process::id().to_string(),
             peers,
         });
-        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None };
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
         let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
         write_checkpoint(store, &cp)?;
         save_claims(store, &disk)?;
@@ -332,16 +332,24 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
 }
 fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
     let deadline = base::locks::Rank::Events.deadline();
-    let (end, checkpoint_cleanup) = loop { let result = with_lock(store, false, || {
+    loop { let result = with_lock(store, false, || {
+        let disk = read_claims(store)?;
+        let cp = read_checkpoint(store,unit).ok();
+        let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
+        if !disk.iter().any(|c| c.unit == unit) && pending.is_some() {
+            let cp = pending.unwrap();
+            let guard = base::events::lock_within(store,"release_claim",std::time::Instant::now())?;
+            return complete_release(store,unit,attempt_id,cp.release_end,cp.release_module.as_deref().map(|m| (&guard,m)));
+        }
         let mut disk = check_owner(store, unit, attempt_id)?;
         let index = disk
             .iter()
             .position(|c| c.unit == unit && c.attempt == attempt_id)
             .ok_or_else(|| Failure::new("claim_mismatch", "claim not found or attempt does not match"))?;
-        let end = settle_as.filter(|_| !read_checkpoint(store, unit).is_ok_and(|cp| {
+        let end = settle_as.filter(|_| !cp.as_ref().is_some_and(|cp| {
             cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
         }));
-        if read_checkpoint(store, unit).is_ok_and(|cp| cp.attempt_id != attempt_id) {
+        if cp.as_ref().is_some_and(|cp| cp.attempt_id != attempt_id) {
             discard_local(store, unit, attempt_id)?;
             return Err(Failure::new("conflict", "checkpoint belongs to another attempt"));
         }
@@ -349,27 +357,36 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         let verified_candidate = settle_as.is_some() && !removed.module.is_empty() && store.join("modules.md").is_file()
             && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
         let event_guard = verified_candidate.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
+        if let Some(mut cp) = cp.filter(|_| verified_candidate) {
+            cp.stage = "releasing".into();
+            cp.release_module = Some(removed.module.clone());
+            cp.release_end = end;
+            write_checkpoint(store,&cp)?;
+        }
         if settle_as.is_none() {
             for peer in &mut disk {
                 peer.peers.retain(|id| id != attempt_id);
             }
         }
         save_claims(store, &disk)?;
-        let checkpoint_cleanup = match std::fs::remove_file(checkpoint_path(store, unit)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new("io", e.to_string())),
-            _ => Ok(()),
-        };
-        discard_local(store, unit, attempt_id)?;
-        if let Some(guard) = event_guard {
-            if scheduler::module_verified(store, &removed.module)? { guard.verified_once(&removed.module, attempt_id)?; }
-        }
-        Ok((end, checkpoint_cleanup))
+        complete_release(store,unit,attempt_id,end,event_guard.as_ref().map(|g| (g,removed.module.as_str())))
     }); match result {
-        Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-        other => break other?,
-    }};
+        Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => {
+            drop(base::events::lock_within(store,"release_claim",deadline)?);
+        },
+        other => return other,
+    }}
+}
+fn complete_release(store:&Path,unit:&str,attempt_id:&str,end:Option<attempts::AttemptEnd>,event:Option<(&base::events::EventLock,&str)>) -> Res<()> {
+    discard_local(store,unit,attempt_id)?;
+    if let Some((guard,module)) = event {
+        if scheduler::module_verified(store,module)? { guard.verified_once(module,attempt_id)?; }
+    }
     if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
-    checkpoint_cleanup
+    match std::fs::remove_file(checkpoint_path(store,unit)) {
+        Err(e) if e.kind()!=std::io::ErrorKind::NotFound => Err(Failure::new("io",e.to_string())),
+        _ => Ok(()),
+    }
 }
 fn verified_lock_busy(e: &Failure) -> bool { e.kind == "lock_timeout" && e.message.contains("operation=release_claim") }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
