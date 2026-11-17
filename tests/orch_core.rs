@@ -67,3 +67,36 @@ fn orch_does_not_import_bridge_or_goal() {
     let store = include_str!("../src/orch/store.rs");
     assert!(!summary.contains("crate::bridge") && !store.contains("crate::goal"), "bridge tests and Goal data belong outside the orch upward edges");
 }
+
+#[test]
+fn orch_dispatch_has_no_upper_layer_dependencies() {
+    let commands = include_str!("../src/orch/commands.rs");
+    for edge in ["crate::laya", "crate::engine::policy", "crate::setup"] {
+        assert!(!commands.contains(edge), "CLI composition owns {edge}");
+    }
+}
+
+#[test]
+fn progress_is_a_replayable_attempt_event() {
+    use axiom::base::events::*;
+    let t = tempfile::tempdir().unwrap();
+    let p = Progress { kind: ProgressKind::MatrixEnd, unit:"a".into(), attempt:Some("a-1".into()), detail:serde_json::json!({"case":"finished"}) };
+    append_progress(t.path(), &p).unwrap();
+    let rows = read_events(t.path(), 0).unwrap();
+    assert_eq!(rows.len(), 1, "progress must append an event readable by watch");
+    let row = &rows[0];
+    assert_eq!(row.unit.as_deref(), Some("a"));
+    assert_eq!(row.kind, MATRIX_END);
+    assert_eq!(row.data["attempt"], "a-1");
+    assert_eq!(row.data["detail"], p.detail);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn recursive_store_rank_panics_before_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = orch::lock_store(dir.path()).unwrap();
+    assert!(std::panic::catch_unwind(|| orch::lock_store(dir.path()).is_err()).is_err(), "a recursive store acquisition must trip the debug rank guard");
+    drop(first);
+    assert!(orch::lock_store(dir.path()).is_ok());
+}

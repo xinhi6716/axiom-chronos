@@ -119,7 +119,8 @@ mod p3 {
         thread::sleep(Duration::from_millis(50));
         let results = peers(&store, &repo, &attempts);
         let result = rx.recv_timeout(Duration::from_secs(11).saturating_sub(start.elapsed()));
-        let intact = fs::read(&cp).ok() == Some(before) && orch::read_claims(&store).unwrap().iter().any(|c| c.unit == "u11" && c.attempt == attempts[5]);
+        let owned = format!("u11\t{}\t", attempts[5]);
+        let intact = fs::read(&cp).ok() == Some(before) && fs::read_to_string(store.join("claims.tsv")).unwrap().lines().any(|s| s.starts_with(&owned));
         let pid = holder.id();
         drop(holder.stdin.take());
         assert!(holder.wait().unwrap().success());

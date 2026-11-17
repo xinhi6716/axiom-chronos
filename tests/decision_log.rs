@@ -73,7 +73,10 @@ fn principle_not_in_session_packet_refused() {
         assert!(result.exit_code != 0 && result.stderr.contains("deciding session's packet"), "an index or stale digest must not count as reading the leaf: {result:?}");
     }
     assert!(!dir.path().join("decisions.tsv").exists());
-    fs::write(&packet, json!({"leaves":[{"path":leaf,"sha256":digest}]}).to_string()).unwrap();
+    let leaves = json!([{"path":leaf,"sha256":digest}]);
+    fs::write(&packet, json!({"version":1,"session":"other","leaves":leaves}).to_string()).unwrap();
+    assert_ne!(decide(dir.path(), &row).exit_code, 0, "another session's manifest must not authorize this decision");
+    fs::write(&packet, json!({"version":1,"session":"session","leaves":leaves}).to_string()).unwrap();
     let result = decide(dir.path(), &row);
     assert_eq!(result.exit_code, 0, "the matching leaf and digest must authorize the citation: {result:?}");
 }
