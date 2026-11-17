@@ -8,9 +8,23 @@ use crate::{
     goal, graph, linux,
     memory::{Memory, Record},
     orch,
+    usage::review_stats,
 };
 use serde_json::{json, Value};
 use std::path::Path;
+
+fn astra_review_summary(home: &Path, project: &str) -> String {
+    let Ok(stores) = review_stats::project_summary_stores(home, project) else {
+        return String::new();
+    };
+    let snapshots: Res<Vec<_>> = review_stats::unique_stores(&stores)
+        .map(|store| {
+            let _lock = orch::store::lock_store(store)?;
+            review_stats::load_first_pass(store)
+        })
+        .collect();
+    snapshots.map_or_else(|_| String::new(), |data| review_stats::astra_summary_data(project, data))
+}
 
 fn dual(
     b: &Bridge,
@@ -324,7 +338,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
         "codex_run" => {
             let mut prefixed;
             let args = if s(a, "role") == "astra" && a.get("save_to").is_some() && a.get("unit").is_none() {
-                let summary = crate::usage::review_stats::astra_summary(b.home()?, s(a, "project"));
+                let summary = astra_review_summary(b.home()?, s(a, "project"));
                 if !summary.is_empty() && a["brief"].is_string() {
                     prefixed = a.clone();
                     prefixed["brief"] = json!(format!("{summary}\n{}", s(a, "brief")));

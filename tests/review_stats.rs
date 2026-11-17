@@ -87,6 +87,25 @@ fn root_layout_store_is_summarised() {
     assert!(text.contains("model=root-model"), "{text}");
     assert!(text.contains("n=1 rate=n/a (n<3) verified=1"), "{text}");
 }
+
+#[test]
+fn caller_owned_snapshots_match_the_file_collectors() {
+    use axiom::base::events::read_events;
+    use axiom::usage::review_stats::{astra_summary_data, collect_data, collect_first_pass_data, FirstPassInput, ReviewInput};
+
+    let home = common::temp();
+    let store = root_sample(home.path(), "project", "snapshot-model");
+    let events = read_events(&store, 0).unwrap();
+    let first_pass = || FirstPassInput {
+        events: events.clone(),
+        units: vec![("u".into(), "verified".into())],
+        routing: Default::default(),
+        self_check_fixes: Default::default(),
+    };
+    assert_eq!(astra_summary_data("project", [first_pass()]), astra_summary(home.path(), "project"));
+    assert_eq!(collect_first_pass_data([first_pass()]), collect_first_pass(std::slice::from_ref(&store)).unwrap());
+    assert_eq!(collect_data([ReviewInput { events, fixes: vec![] }]), collect(&[store]).unwrap());
+}
 #[test]
 fn wish_subdir_store_still_summarised() {
     let h = common::temp();

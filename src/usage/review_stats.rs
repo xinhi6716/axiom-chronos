@@ -64,15 +64,41 @@ fn fixed(store: &Path, unit: &str) -> bool {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|v| v["fixed"] == true)
 }
-fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option<String>)> {
-    let mut rows = BTreeMap::<Key, FirstPassRow>::new();
+
+pub struct FirstPassInput {
+    pub events: Vec<Event>,
+    pub units: Vec<(String, String)>,
+    pub routing: HashMap<String, (String, String, String)>,
+    pub self_check_fixes: HashSet<String>,
+}
+
+pub(crate) fn unique_stores(stores: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
     let mut seen = HashSet::new();
+    stores.iter().filter(move |store| seen.insert(fs::canonicalize(store).unwrap_or_else(|_| (*store).clone())))
+}
+
+pub(crate) fn load_first_pass(store: &Path) -> Res<FirstPassInput> {
+    let units: Vec<_> = if store.join("units.tsv").exists() {
+        orch::read_units(store)?.into_iter().map(|u| (u.id, u.state)).collect()
+    } else {
+        vec![]
+    };
+    let events = events::read_events(store, 0)?;
+    let routing = orch::receipts::read_routing(store)?.into_iter().map(|r| {
+        (r.unit, (r.model_used.unwrap_or(r.model_assigned), r.effort.unwrap_or_default(), r.risk.unwrap_or_default()))
+    }).collect();
+    let self_check_fixes = units.iter().map(|(id, _)| id.as_str()).chain(
+        events.iter().filter(|e| e.kind == "review_recorded").map(|e| string(&e.data, "unit")),
+    ).filter(|id| fixed(store, id)).map(str::to_owned).collect();
+    Ok(FirstPassInput { events, units, routing, self_check_fixes })
+}
+
+fn collect_first_pass_impl(stores: impl IntoIterator<Item = Res<FirstPassInput>>) -> Res<(Vec<FirstPassRow>, Option<String>)> {
+    let mut rows = BTreeMap::<Key, FirstPassRow>::new();
     let mut cutoff: Option<(i64, String)> = None;
     for store in stores {
-        if !seen.insert(fs::canonicalize(store).unwrap_or_else(|_| store.clone())) { continue; }
-        let units = if store.join("units.tsv").exists() { orch::read_units(store)? } else { vec![] };
-        let states: HashMap<_, _> = units.iter().map(|u| (u.id.as_str(), u.state.as_str())).collect();
-        let mut events = events::read_events(store, 0)?;
+        let FirstPassInput { units, mut events, routing, self_check_fixes } = store?;
+        let states: HashMap<_, _> = units.iter().map(|(id, state)| (id.as_str(), state.as_str())).collect();
         events.sort_by_key(|e| e.seq);
         let mut reviews = HashMap::new();
         let mut first = BTreeMap::new();
@@ -104,7 +130,7 @@ fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option
             let severe = e.data["findings"].as_array().into_iter().flatten().any(|f|
                 matches!(string(f,"severity").to_ascii_lowercase().as_str(), "blocker" | "major"));
             row.first_pass.num += u64::from(verified && e.data["pass"] == true && !severe);
-            row.self_check_fixes += u64::from(fixed(store, unit));
+            row.self_check_fixes += u64::from(self_check_fixes.contains(*unit));
         }
         for ((id, _), e) in verifications {
             if e.data["status"] != "rejected" || e.data["failed"] != false { continue; }
@@ -115,20 +141,13 @@ fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option
                 counted(e);
             }
         }
-        let mut routing = HashMap::new();
-        for receipt in orch::receipts::read_routing(store)? {
-            routing.insert(receipt.unit.clone(), receipt);
-        }
-        for unit in &units {
-            let unfinished = unit.state != "verified" && !unit.state.starts_with("superseded:");
-            let unreviewed = !first.contains_key(unit.id.as_str());
-            let superseded = unit.state.starts_with("superseded:") && unreviewed;
-            let fixes = unreviewed && fixed(store, &unit.id);
+        for (id, state) in &units {
+            let unfinished = state != "verified" && !state.starts_with("superseded:");
+            let unreviewed = !first.contains_key(id.as_str());
+            let superseded = state.starts_with("superseded:") && unreviewed;
+            let fixes = unreviewed && self_check_fixes.contains(id);
             if !unfinished && !superseded && !fixes { continue; }
-            let key = routing.get(&unit.id).map(|r| (
-                r.model_used.as_ref().unwrap_or(&r.model_assigned).clone(),
-                r.effort.clone().unwrap_or_default(), r.risk.clone().unwrap_or_default()
-            )).unwrap_or_default();
+            let key = routing.get(id).cloned().unwrap_or_default();
             let row = rows.entry(key.clone()).or_insert_with(|| first_row(&key));
             row.unfinished += u64::from(unfinished);
             row.unreviewed_supersedes += u64::from(superseded);
@@ -147,21 +166,39 @@ fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option
     Ok((rows, cutoff.map(|(_, ts)| ts)))
 }
 pub fn collect_first_pass(stores: &[PathBuf]) -> Res<Vec<FirstPassRow>> {
-    collect_first_pass_impl(stores).map(|(rows, _)| rows)
+    collect_first_pass_impl(unique_stores(stores).map(|p| load_first_pass(p))).map(|(rows, _)| rows)
+}
+
+pub fn collect_first_pass_data(stores: impl IntoIterator<Item = FirstPassInput>) -> Vec<FirstPassRow> {
+    collect_first_pass_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller").0
 }
 fn display_key(value: &str) -> String {
     let value = regex::Regex::new("(?i)unknown").unwrap().replace_all(value, "-").into_owned();
     if value.is_empty() { "-".into() } else { value.replace(['\r','\n','\t'], " ") }
 }
 pub fn astra_summary(home: &Path, project: &str) -> String {
-    let Ok(root) = orch::wish_store(home, project, None) else { return String::new(); };
+    let Ok(stores) = project_summary_stores(home, project) else { return String::new(); };
+    let Ok((rows, cutoff)) = collect_first_pass_impl(unique_stores(&stores).map(|p| load_first_pass(p))) else { return String::new(); };
+    render_astra_summary(project, &rows, cutoff.as_deref())
+}
+
+pub(crate) fn project_summary_stores(home: &Path, project: &str) -> Res<Vec<PathBuf>> {
+    let root = crate::base::wish_store(home, project, None)?;
     let mut stores = orch::wish_stores(&root);
     if root.join("events.jsonl").exists() || root.join("units.tsv").exists() {
         stores.push(root);
     }
-    let Ok((rows, cutoff)) = collect_first_pass_impl(&stores) else { return String::new(); };
+    Ok(stores)
+}
+
+pub fn astra_summary_data(project: &str, stores: impl IntoIterator<Item = FirstPassInput>) -> String {
+    let (rows, cutoff) = collect_first_pass_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller");
+    render_astra_summary(project, &rows, cutoff.as_deref())
+}
+
+fn render_astra_summary(project: &str, rows: &[FirstPassRow], cutoff: Option<&str>) -> String {
     if rows.is_empty() { return String::new(); }
-    let mut text = format!("FIRST-PASS STATS (project {project}, cutoff {})\n", cutoff.as_deref().unwrap_or("1970-01-01T00:00:00Z"));
+    let mut text = format!("FIRST-PASS STATS (project {project}, cutoff {})\n", cutoff.unwrap_or("1970-01-01T00:00:00Z"));
     let mut shown = 0;
     for row in rows.iter().take(40) {
         let rate = if row.units < 3 { "rate=n/a (n<3)".into() }
@@ -253,17 +290,44 @@ fn latest<'a>(
         .max_by_key(|r| r.seq)
 }
 
-pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
-    let mut counts = BTreeMap::<Key, Counts>::new();
-    let mut seen = HashSet::new();
-    for store in stores {
-        let identity = fs::canonicalize(store).unwrap_or_else(|_| store.clone());
-        if !seen.insert(identity) {
-            continue;
+pub struct FixInput {
+    pub unit: String,
+    pub scope: Vec<String>,
+    pub timestamps_ms: Vec<i64>,
+}
+
+pub struct ReviewInput {
+    pub events: Vec<Event>,
+    pub fixes: Vec<FixInput>,
+}
+
+fn load_reviews(store: &Path) -> Res<ReviewInput> {
+    let events = events::read_events(store, 0)?;
+    let mut fixes = Vec::new();
+    if events.iter().any(|event| event.kind == "review_recorded") && store.join("units.tsv").exists() {
+        for unit in orch::read_units(store)? {
+            let evidence = orch::evidence(store, &unit.id)?;
+            let Some(brief) = fs::read_to_string(&unit.brief).ok().and_then(|s| orch::parse_brief(&s).ok()) else {
+                continue;
+            };
+            fixes.push(FixInput {
+                unit: unit.id,
+                scope: brief.scope,
+                timestamps_ms: evidence.iter().filter(|e| e.kind == orch::FIXES_KIND)
+                    .filter_map(|e| orch::receipts::parse_timestamp(&e.ts)).collect(),
+            });
         }
+    }
+    Ok(ReviewInput { events, fixes })
+}
+
+fn collect_impl(stores: impl IntoIterator<Item = Res<ReviewInput>>) -> Res<Vec<Row>> {
+    let mut counts = BTreeMap::<Key, Counts>::new();
+    for store in stores {
+        let ReviewInput { events, fixes } = store?;
         let mut reviews = HashMap::<String, Event>::new();
         let mut verifications = HashMap::<(String, Value), Event>::new();
-        for event in events::read_events(store, 0)? {
+        for event in events {
             match event.kind.as_str() {
                 "review_recorded" => {
                     reviews
@@ -327,31 +391,18 @@ pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
                 }
             }
         }
-        if !reviews.is_empty() && store.join("units.tsv").exists() {
-            for unit in orch::read_units(store)? {
-                let fixes = orch::evidence(store, &unit.id)?;
-                let Some(brief) = fs::read_to_string(&unit.brief)
-                    .ok()
-                    .and_then(|s| orch::parse_brief(&s).ok())
-                else {
-                    continue;
-                };
-                let candidate = fixes
-                    .iter()
-                    .filter(|e| e.kind == orch::FIXES_KIND)
-                    .filter_map(|e| orch::receipts::parse_timestamp(&e.ts))
-                    .filter_map(|ts| {
-                        latest(&reviews, |r| {
-                            r.ts_ms < ts
-                                && string(&r.data, "unit") != unit.id
-                                && paths(r)
-                                    .any(|p| brief.scope.iter().any(|scope| covered(p, scope)))
-                        })
+        for fix in fixes {
+            let candidate = fix.timestamps_ms.into_iter()
+                .filter_map(|ts| {
+                    latest(&reviews, |r| {
+                        r.ts_ms < ts
+                            && string(&r.data, "unit") != fix.unit
+                            && paths(r).any(|p| fix.scope.iter().any(|scope| covered(p, scope)))
                     })
-                    .max_by_key(|r| r.seq);
-                if let Some(review) = candidate {
-                    counts.get_mut(&group(review)).unwrap().escapes += 1;
-                }
+                })
+                .max_by_key(|r| r.seq);
+            if let Some(review) = candidate {
+                counts.get_mut(&group(review)).unwrap().escapes += 1;
             }
         }
     }
@@ -370,6 +421,14 @@ pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
             escape_rate: Rate::new(c.escapes, c.passing),
         })
         .collect())
+}
+
+pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
+    collect_impl(unique_stores(stores).map(|p| load_reviews(p)))
+}
+
+pub fn collect_data(stores: impl IntoIterator<Item = ReviewInput>) -> Vec<Row> {
+    collect_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller")
 }
 fn format_rate(rate: &Rate) -> String {
     let mut text = format!("{}/{}", rate.num, rate.den);
