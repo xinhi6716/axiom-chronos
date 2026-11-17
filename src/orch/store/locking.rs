@@ -227,42 +227,13 @@ pub(super) fn clear_dead_lock(path: &Path, pid: &str, raw: &str, force: bool) ->
     cleared
 }
 /// The kind of the error a wait for the store lock ends with at its deadline.
-pub const LOCK_TIMEOUT: &str = "store_locked";
+pub const LOCK_TIMEOUT: &str = "lock_timeout";
 fn locked_out(message: String) -> Failure {
     Failure::new(LOCK_TIMEOUT, message)
 }
-thread_local! {
-    static PATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-/// Until dropped, a store lock this thread takes waits past the deadline instead of failing,
-/// reporting the holder each time. For writes that must not be lost, such as a unit's finish;
-/// a thread must hold no other lock while it waits this way.
-pub struct PatientScope {
-    previous: bool,
-}
-impl Drop for PatientScope {
-    fn drop(&mut self) {
-        PATIENT.with(|p| p.set(self.previous));
-    }
-}
-pub fn patient_scope() -> PatientScope {
-    PatientScope {
-        previous: PATIENT.with(|p| p.replace(true)),
-    }
-}
-pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
-    loop {
-        match acquire_once(store, force, note, wait) {
-            Err(e) if e.kind == LOCK_TIMEOUT && PATIENT.with(|p| p.get()) => {
-                eprintln!("{}; still waiting", e.message);
-            }
-            taken => return taken,
-        }
-    }
-}
 /// One wait with one deadline: the other threads of this process first, then the lock file
 /// with what is left of the time.
-pub(super) fn acquire_once(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
+pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
     let deadline = Instant::now() + wait;
     let key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
     let gate: &'static Gate = *LOCKS

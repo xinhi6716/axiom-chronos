@@ -43,7 +43,7 @@ fn begin_inner(
     _cycle: bool,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
-    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let mut active = lock_claims()?;
     let (result, opened) = with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
@@ -218,7 +218,7 @@ fn begin_inner(
 }
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
-    let active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let active = lock_claims()?;
     with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
@@ -261,7 +261,7 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
 }
 /// Relinquish ownership without finishing (or discarding) the attempt.
 pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
-    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let mut active = lock_claims()?;
     with_lock(store, false, || {
         let mut disk = read_claims(store)?;
         let claim = disk.iter_mut().find(|c| c.unit == unit && c.attempt == attempt_id)
@@ -282,7 +282,7 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
     clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
 }
 fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
-    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let mut active = lock_claims()?;
     let (end, checkpoint_cleanup) = with_lock(store, false, || {
         let mut disk = read_claims(store)?;
         let index = disk
@@ -331,9 +331,14 @@ pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
     clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)).is_ok()
 }
 pub fn running() -> Vec<String> {
-    let mut v: Vec<_> = claims()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    let active = match lock_claims() {
+        Ok(active) => active,
+        Err(e) => {
+            eprintln!("{e}");
+            return Vec::new();
+        }
+    };
+    let mut v: Vec<_> = active
         .keys()
         .map(|k| k.rsplit('|').next().unwrap_or(k).to_owned())
         .collect();

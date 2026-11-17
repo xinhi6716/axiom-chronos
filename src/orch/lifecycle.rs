@@ -173,6 +173,22 @@ fn key(store: &Path, unit: &str) -> String {
 fn claims() -> &'static Mutex<HashMap<String, Claim>> {
     RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
 }
+fn lock_claims() -> Res<std::sync::MutexGuard<'static, HashMap<String, Claim>>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match claims().try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(Failure::new("lock_timeout", format!("claims held by pid={}", std::process::id())));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        }
+    }
+}
 fn claim_owner(store: &Path, c: &DiskClaim, units: &[Unit]) -> Owner {
     Owner {
         wish: if c.wish.is_empty() {
@@ -465,9 +481,7 @@ impl<'a> Scan<'a> {
         }
         let ready = self.ready()?;
         // Copy the attempts out so no file is read while the process-wide claims are locked.
-        let active: HashMap<String, String> = claims()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let active: HashMap<String, String> = lock_claims()?
             .iter()
             .map(|(k, c)| (k.clone(), c.attempt_id.clone()))
             .collect();
@@ -620,7 +634,7 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
 
     let brief = unit_brief(store, unit)?;
     let (before, had_peers, base_tree) = {
-        let active = claims().lock().unwrap_or_else(|e| e.into_inner());
+        let active = lock_claims()?;
         let c = active
             .get(&key(store, unit))
             .filter(|c| c.attempt_id == attempt_id)

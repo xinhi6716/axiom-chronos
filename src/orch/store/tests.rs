@@ -194,40 +194,6 @@ fn a_thread_that_takes_the_lock_it_holds_is_refused_at_once() {
     drop(lock_store(t.path()).expect("released"));
 }
 
-#[test]
-fn a_patient_thread_waits_past_the_deadline_and_others_still_fail() {
-    let t = tempfile::tempdir().unwrap();
-    let store = t.path().to_path_buf();
-    let wait = Duration::from_millis(150);
-    let (held_tx, held_rx) = std::sync::mpsc::channel();
-    let holder = std::thread::spawn({
-        let store = store.clone();
-        move || {
-            let lock = lock_store(&store).unwrap();
-            held_tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(700));
-            drop(lock);
-        }
-    });
-    held_rx.recv().unwrap();
-    let impatient = acquire(&store, false, &mut String::new(), wait)
-        .err()
-        .expect("an ordinary wait ends at its deadline");
-    assert_eq!(impatient.kind, LOCK_TIMEOUT, "{}", impatient.message);
-    let started = Instant::now();
-    let patient = std::thread::spawn({
-        let store = store.clone();
-        move || {
-            let _patient = patient_scope();
-            acquire(&store, false, &mut String::new(), wait).map(drop)
-        }
-    });
-    patient.join().unwrap().expect("a patient wait outlasts the holder");
-    assert!(started.elapsed() > wait, "{:?}", started.elapsed());
-    holder.join().unwrap();
-    assert!(!PATIENT.with(|p| p.get()));
-}
-
 fn live_process() -> std::process::Child {
     let mut command = crate::base::proc::cmd(if cfg!(windows) { "cmd" } else { "sh" });
     command.args(if cfg!(windows) {

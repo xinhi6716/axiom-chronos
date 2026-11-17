@@ -2,9 +2,9 @@ use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -35,7 +35,19 @@ fn io(e: std::io::Error) -> Failure {
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
-fn lock(store: &Path) -> Res<File> {
+struct EventLock {
+    holder: PathBuf,
+    _lock: File,
+}
+
+impl Drop for EventLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.holder);
+    }
+}
+
+fn lock(store: &Path) -> Res<EventLock> {
+    let deadline = Instant::now() + Duration::from_secs(30);
     fs::create_dir_all(store).map_err(io)?;
     let f = OpenOptions::new()
         .read(true)
@@ -43,8 +55,24 @@ fn lock(store: &Path) -> Res<File> {
         .create(true)
         .open(store.join("events.lock"))
         .map_err(io)?;
-    f.lock().map_err(io)?;
-    Ok(f)
+    let holder = store.join("events.holder");
+    loop {
+        match f.try_lock() {
+            Ok(()) => {
+                base::atomic_write(&holder, format!("pid={}\nstarted={}\n", std::process::id(), base::now_iso()).as_bytes()).map_err(io)?;
+                return Ok(EventLock { holder, _lock: f });
+            }
+            Err(TryLockError::Error(e)) => return Err(io(e)),
+            Err(TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    let record = fs::read_to_string(&holder).unwrap_or_else(|_| "pid=unknown (no holder record)".into());
+                    return Err(Failure::new("lock_timeout", format!("{}: {}", store.join("events.lock").display(), record.trim())));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+        }
+    }
 }
 
 // Return the length of the valid prefix too, so an interrupted append can be repaired.
