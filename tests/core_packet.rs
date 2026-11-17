@@ -481,3 +481,110 @@ fn session_no_longer_uses_external_codegraph() {
         );
     }
 }
+
+#[test]
+fn kill_at_three_points_resumes_without_repeating_runs() {
+    use std::sync::atomic::AtomicBool;
+    struct Journal {
+        killed_at: usize,
+        recovered: AtomicBool,
+        clock: AtomicUsize,
+    }
+    impl SupervisorCtl for Journal {
+        fn start(&self, store: &Path, _: &Path) -> Res<u32> {
+            let file = store.join("fake-steps");
+            let mut completed = fs::read_to_string(&file).unwrap_or_default();
+            for (n, step) in ["claim", "run", "accept"].iter().enumerate() {
+                if !self.recovered.load(Ordering::Relaxed) && n == self.killed_at {
+                    break;
+                }
+                if completed.lines().any(|s| s == *step) {
+                    continue;
+                }
+                self.clock.fetch_add(10, Ordering::Relaxed);
+                completed.push_str(&format!("{step}\n"));
+                fs::write(&file, &completed).unwrap();
+                if *step == "claim" || *step == "accept" {
+                    let rows = if *step == "claim" {
+                        "u1\t1\tlib\t0\n"
+                    } else {
+                        ""
+                    };
+                    fs::write(
+                        store.join("claims.tsv"),
+                        format!("unit\tattempt\tscope\tstarted\n{rows}"),
+                    )
+                    .unwrap();
+                }
+            }
+            Ok(1)
+        }
+        fn status(&self, _: &Path) -> Res<serde_json::Value> {
+            Ok(json!({}))
+        }
+        fn stop(&self, _: &Path) -> Res<()> {
+            panic!("core exit stopped the supervisor")
+        }
+    }
+    for point in [0, 1, 3] {
+        let (home, store) = fixture("finish the review");
+        fs::write(
+            store.join("units.tsv"),
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tmod1\tbuilt\t\t\t\t\n",
+        )
+        .unwrap();
+        let mut watch: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.join("status.json")).unwrap()).unwrap();
+        watch["running"] = json!([{"unit":"u1"}]);
+        fs::write(store.join("status.json"), watch.to_string()).unwrap();
+        fs::write(store.join("adjudication.pending"), "review u1").unwrap();
+        let ctl = Journal {
+            killed_at: point,
+            recovered: AtomicBool::new(false),
+            clock: AtomicUsize::new(0),
+        };
+        let done = Cell::new(false);
+        let live = Cell::new(false);
+        let repo = home.path().join("demo");
+        let killed = run_pending(
+            &ctl,
+            &store,
+            &repo,
+            || Ok(!done.get()),
+            |_, _| {
+                Ok(FakeSession {
+                    signals: [Signal::Exited].into(),
+                    completed: &done,
+                    live: &live,
+                })
+            },
+        );
+        assert_eq!(killed.unwrap_err().kind, "decision_interrupted");
+        let start = ctl.clock.fetch_add(10, Ordering::Relaxed);
+        ctl.recovered.store(true, Ordering::Relaxed);
+        run_pending(
+            &ctl,
+            &store,
+            &repo,
+            || Ok(!done.get()),
+            |_, packet| {
+                assert!(
+                    packet.contains("PENDING DECISION: review u1")
+                        && !packet.contains("[running u1]"),
+                    "recovery trusts the settled claim journal over stale running status"
+                );
+                Ok(FakeSession {
+                    signals: [Signal::Recorded].into(),
+                    completed: &done,
+                    live: &live,
+                })
+            },
+        )
+        .unwrap();
+        assert!(done.get() && ctl.clock.load(Ordering::Relaxed) - start <= 60);
+        assert_eq!(
+            fs::read_to_string(store.join("fake-steps")).unwrap(),
+            "claim\nrun\naccept\n"
+        );
+    }
+}
