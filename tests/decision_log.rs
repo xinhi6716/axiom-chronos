@@ -49,3 +49,31 @@ fn unknown_principle_id_refused() {
     assert!(result.exit_code != 0 && format!("{result:?}").contains("principle-no-such-leaf"), "unknown principle id must be named: {result:?}");
     assert!(!dir.path().join("decisions.tsv").exists());
 }
+
+#[test]
+fn principle_not_in_session_packet_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let principle = "principle-make-operations-idempotent";
+    let leaf = format!("skills/{principle}/SKILL.md");
+    let path = dir.path().join("third_party/pstack").join(&leaf);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = b"# Make operations idempotent\n";
+    fs::write(path, bytes).unwrap();
+    fs::create_dir(dir.path().join("packets")).unwrap();
+    fs::write(dir.path().join("proof.txt"), "check passed").unwrap();
+    let packet = dir.path().join("packets/session.json");
+    let mut row = row();
+    row["principles"] = json!([{"id":principle,"decision_changed":"reuse the recorded proof"}]);
+    row["session"] = json!("session");
+    row["repo"] = json!(dir.path());
+    let digest = axiom::seams::sha256_hex(bytes);
+    for entry in [json!({"path":"skills/poteto-mode/SKILL.md","sha256":digest}), json!({"path":leaf,"sha256":"stale"})] {
+        fs::write(&packet, json!({"leaves":[entry]}).to_string()).unwrap();
+        let result = decide(dir.path(), &row);
+        assert!(result.exit_code != 0 && result.stderr.contains("deciding session's packet"), "an index or stale digest must not count as reading the leaf: {result:?}");
+    }
+    assert!(!dir.path().join("decisions.tsv").exists());
+    fs::write(&packet, json!({"leaves":[{"path":leaf,"sha256":digest}]}).to_string()).unwrap();
+    let result = decide(dir.path(), &row);
+    assert_eq!(result.exit_code, 0, "the matching leaf and digest must authorize the citation: {result:?}");
+}

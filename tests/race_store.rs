@@ -52,6 +52,45 @@ fn a_live_holder_is_waited_for() {
 }
 
 #[test]
+fn foreign_events_holder_times_out_naming_holder() {
+    const HOLDER: &str = "AXIOM_TEST_EVENTS_HOLDER";
+    if let Some(root) = std::env::var_os(HOLDER) {
+        let root = std::path::PathBuf::from(root);
+        let lock = fs::OpenOptions::new().create_new(true).write(true).read(true).open(root.join("events.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(root.join("events.holder"), format!("pid={}\n", std::process::id())).unwrap();
+        assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "foreign_events_holder_times_out_naming_holder"])
+        .env(HOLDER, &root)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !root.join("events.holder").is_file() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ready = root.join("events.holder").is_file();
+    let pid = holder.id();
+    let (send, recv) = std::sync::mpsc::channel();
+    let call = std::thread::spawn(move || {
+        let result = axiom::base::events::append_event(&root, "test", None, None, serde_json::Value::Null);
+        let _ = send.send(result);
+    });
+    let bounded = recv.recv_timeout(Duration::from_secs(35));
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    call.join().unwrap();
+    assert!(ready, "fixture holder must acquire and record the lock");
+    assert!(matches!(bounded, Ok(Err(ref e)) if e.kind == "lock_timeout" && e.message.contains(&format!("pid={pid}"))), "blocked event append must time out naming its foreign holder: {bounded:?}");
+    assert!(axiom::base::events::append_event(dir.path(), "after", None, None, serde_json::Value::Null).is_ok());
+}
+
+#[test]
 fn evidence_appended_by_many_processes_is_all_kept() {
     const WRITERS: usize = 8;
     const ROWS: usize = 20;
