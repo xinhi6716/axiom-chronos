@@ -141,6 +141,27 @@ mod p3 {
         orch::release_claim(&store, "u11", &attempts[5]).unwrap();
         assert_eq!(orch::events::read_events(&store,0).unwrap().iter().filter(|e| e.kind == orch::events::MODULE_VERIFIED && e.data["attempt"] == attempts[5]).count(), 1, "retry must publish exactly one verified event for the attempt");
     }
+
+    pub(super) fn recover() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, _, attempts) = fixture(t.path());
+        let path = store.join("checkpoints/u11.json");
+        let mut cp: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        cp["stage"] = serde_json::json!("releasing");
+        cp["release_module"] = serde_json::json!("m11");
+        cp["release_end"] = serde_json::json!("interrupted");
+        let bytes = serde_json::to_vec(&cp).unwrap();
+        let claims = fs::read_to_string(store.join("claims.tsv")).unwrap().lines().filter(|l| !l.starts_with("u11\t")).collect::<Vec<_>>().join("\n")+"\n";
+        fs::write(store.join("claims.tsv"),claims).unwrap();
+        for _ in 0..2 {
+            fs::write(&path,&bytes).unwrap();
+            let result = orch::release_claim(&store,"u11",&attempts[5]);
+            assert!(result.is_ok(), "a durable release intent must reconcile after claims.tsv changes: {result:?}");
+            assert!(!path.exists());
+            let events = orch::events::read_events(&store,0).unwrap();
+            assert_eq!(events.iter().filter(|e| e.kind == orch::events::MODULE_VERIFIED && e.data["attempt"] == attempts[5]).count(),1);
+        }
+    }
 }
 
 #[test]
@@ -151,6 +172,9 @@ fn begin_conflicts_on_changed_evidence_after_reserving() { p3::slow_begin(true) 
 
 #[test]
 fn p3_foreign_events_lock_bounds_release_claim() { p3::events() }
+
+#[test]
+fn release_replays_missing_event_exactly_once() { p3::recover() }
 use std::{
     collections::HashSet,
     fs,
