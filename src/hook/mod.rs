@@ -253,7 +253,7 @@ fn agent_running(event: &Value) -> bool {
 }
 
 const MAX_WHOLE_READ: u64 = 256 * 1024;
-pub(crate) const MAX_READ_LINES: u64 = 500;
+pub(crate) use crate::base::MAX_READ_LINES;
 
 fn waiting_loop(input: &Value) -> bool {
     static WAIT: OnceLock<regex::Regex> = OnceLock::new();

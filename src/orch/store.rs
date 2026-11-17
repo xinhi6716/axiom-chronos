@@ -67,25 +67,8 @@ pub fn store_for(home: &Path, project: &str) -> Res<PathBuf> {
     base::require_slug("project", project)?;
     wish_store(home, project, current_wish(home, project)?.as_deref())
 }
-pub fn is_wish_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    bytes.len() == 22
-        && &bytes[..2] == b"w-"
-        && bytes[2..15].iter().all(u8::is_ascii_digit)
-        && bytes[15] == b'-'
-        && bytes[16..]
-            .iter()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-}
-pub fn wish_store(home: &Path, project: &str, wish_id: Option<&str>) -> Res<PathBuf> {
-    base::require_slug("project", project)?;
-    let store = home.join("orchestrate").join(project);
-    match wish_id {
-        Some(id) if is_wish_id(id) => Ok(store.join(id)),
-        Some(id) => Err(fail(format!("invalid wish id: {id:?}"))),
-        None => Ok(store),
-    }
-}
+pub use crate::base::is_wish_id;
+pub use crate::base::wish_store;
 pub fn wish_stores(project_store: &Path) -> Vec<PathBuf> {
     let mut stores: Vec<_> = std::fs::read_dir(project_store)
         .into_iter()
@@ -167,13 +150,7 @@ pub(crate) fn storage_context(store: &Path) -> (std::path::PathBuf, crate::stora
     (home, crate::storage::Owner { project, wish })
 }
 
-pub fn wish_of_store(store: &Path) -> String {
-    store
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
+pub use crate::base::wish_of_store;
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -1802,6 +1779,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                         scanned = true;
                     }
                 }
+                super::hooks::add_brief(store, &row)?;
                 let fix_routing = loop {
                     let added = locked(store, force, &mut note, || {
                         if fixes.is_some() {
@@ -2159,6 +2137,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 let o = line(&required_option(args, "--options")?, "options")?;
                 let d = line(&required_option(args, "--default")?, "default")?;
                 let row = serde_json::json!({"kind":"open","id":id,"question":q,"options":o,"defaultAnswer":d});
+                super::hooks::registry_change(args, "gate_park", row.clone())?;
                 locked(store, force, &mut note, || {
                     let mut rows = gates(store)?;
                     if let Some(i) = rows.iter().position(|r| r["id"] == row["id"]) {
@@ -2177,6 +2156,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             ("gate", "resolve") => {
                 let id = line(arg(args, 2)?, "gate id")?;
                 let answer = line(&required_option(args, "--answer")?, "answer")?;
+                super::hooks::registry_change(args, "gate_resolve", serde_json::json!({"id":id,"answer":answer}))?;
                 let row = locked(store, force, &mut note, || {
                     let mut rows = gates(store)?;
                     let r = rows
@@ -2226,6 +2206,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             }
             ("standing", "add") => {
                 let value = line(arg(args, 2)?, "standing order")?;
+                super::hooks::registry_change(args, "standing_add", serde_json::json!({"line":value}))?;
                 let row = locked(store, force, &mut note, || {
                     let mut rows = standing(store)?;
                     let row = serde_json::json!({"number":rows.len()+1,"line":value});

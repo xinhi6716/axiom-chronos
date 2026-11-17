@@ -39,6 +39,7 @@ fn cut(text: &str) -> String {
 pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     let cmd = args.first()?.as_str();
     if ![
+        "supervise", "packet", "decide", "premise", "defect",
         "policy",
         "ready",
         "verify",
@@ -59,7 +60,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     ]
     .contains(&cmd)
     {
-        return None;
+        return crate::orch::ext::orch(cmd, &args[1..]).map(|exit_code| Output { exit_code, stdout: String::new(), stderr: String::new() });
     }
     let result = (|| -> Res<(i32, String, serde_json::Value)> {
         let invalid = |s: &str| Failure::new("invalid_argument", s);
@@ -75,6 +76,37 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         };
         let has = |name: &str| args.iter().any(|s| s == name);
         match cmd {
+            "supervise" => {
+                let value = match args.get(1).map(String::as_str) {
+                    Some("start") => serde_json::json!(super::supervise::start(store, Path::new(option("--repo")?))?),
+                    Some("run") => { super::supervise::run(store, Path::new(option("--repo")?))?; serde_json::Value::Null },
+                    Some("status") => super::supervise::status(store)?,
+                    Some("stop") => { super::supervise::stop(store)?; serde_json::Value::Null },
+                    _ => return Err(invalid("expected supervise start, run, status or stop")),
+                };
+                Ok((0, value.to_string(), value))
+            }
+            "packet" => {
+                let text = super::packet::packet(store)?;
+                Ok((0, text.clone(), serde_json::json!(text)))
+            }
+            "decide" => {
+                let row = serde_json::from_str(args.get(1).ok_or_else(|| invalid("missing JSON"))?)
+                    .map_err(|e| invalid(&format!("invalid JSON: {e}")))?;
+                super::decide::decide(store, &row)?;
+                Ok((0, String::new(), serde_json::Value::Null))
+            }
+            "premise" => {
+                let unit = args.get(1).filter(|s| !s.starts_with("--")).ok_or_else(|| invalid("missing unit"))?;
+                let value = super::premise::record(store, unit, option("--premise")?, option("--check")?)?;
+                Ok((0, value.to_string(), value))
+            }
+            "defect" => {
+                if args.get(1).map(String::as_str) != Some("add") { return Err(invalid("expected defect add")); }
+                let code = args.get(2).filter(|s| !s.starts_with("--")).ok_or_else(|| invalid("missing code"))?;
+                super::defect::add(store, code, option("--evidence")?)?;
+                Ok((0, String::new(), serde_json::Value::Null))
+            }
             "selfcheck" => Err(invalid(
                 "selfcheck runs a Codex self-check: call it through the bridge orch tool, orch [\"selfcheck\", <unit>, \"--repo\", <dir>]",
             )),
@@ -230,7 +262,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .get(1)
                     .filter(|s| !s.starts_with("--"))
                     .ok_or_else(|| invalid("missing unit"))?;
-                let pack = review_pack(store, unit, repo)?;
+                let pack = hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo)?;
                 let text = format!(
                     "{}\tfiles={}\tread-directly={}\tbytes={}",
                     pack.path.display(),
@@ -322,12 +354,24 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             }
             "accept" | "fulltest" => {
                 let repo = Path::new(option("--repo")?);
+                if cmd == "fulltest" && has("--platform") {
+                    let platform = option("--platform")?;
+                    if !["windows", "linux"].contains(&platform) { return Err(invalid("--platform must be windows or linux")); }
+                    let value = super::validation::fulltest(store, repo, Some(platform))?;
+                    return Ok((0, value.to_string(), value));
+                }
                 let (name, result) = if cmd == "accept" {
                     let name = args
                         .get(1)
                         .filter(|s| !s.starts_with("--"))
                         .ok_or_else(|| invalid("missing module"))?;
-                    (name.as_str(), record_accept(store, name, repo)?)
+                    for unit in read_units(store)?
+                        .iter()
+                        .filter(|u| u.track == *name && u.superseded_by().is_none())
+                    {
+                        hooks::refuse_lint(hooks::before_review(store, &unit.id, repo)?)?;
+                    }
+                    (name.as_str(), hooks::accept_run(store, name, repo)?)
                 } else if has("--external") {
                     if has("--command") {
                         return Err(invalid("--external cannot be combined with --command"));
@@ -459,6 +503,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                         ),
                     ));
                 }
+                hooks::refuse_lint(hooks::before_review(store, &units[0], repo)?)?;
                 let rows = super::evidence::record_review_with_verdict(store, &units, reviewer, pass, repo, Some(&v))?;
                 if path != default_path {
                     base::atomic_write(&default_path, data.as_bytes())

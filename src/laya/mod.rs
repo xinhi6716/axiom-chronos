@@ -7,12 +7,10 @@ pub mod train;
 pub mod shadow;
 pub mod pipeline;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub fn home_from_env() -> Option<PathBuf> {
     crate::base::data_home().ok()
 }
 
-pub fn laya_dir(home: &Path) -> PathBuf {
-    home.join("laya")
-}
+pub use crate::base::laya_dir;
