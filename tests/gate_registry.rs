@@ -557,6 +557,72 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[test]
+fn moving_ignore_to_another_test_is_not_a_net_zero_change() {
+    let repo = fixture(&[]);
+    let path = "tests/check.rs";
+    write(
+        repo.path(),
+        path,
+        "#[test]\n#[ignore]\nfn old_test() {}\n#[test]\nfn live_test() {}\n",
+    );
+    git(repo.path(), &["add", "."]);
+    git(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "old ignore",
+        ],
+    );
+    write(
+        repo.path(),
+        path,
+        "#[test]\nfn old_test() {}\n#[test]\n#[ignore]\nfn live_test() {}\n",
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "moving an ignore disables a different test",
+        &[path],
+    );
+}
+
+#[test]
+fn moving_desktop_skip_to_another_group_is_not_a_net_zero_change() {
+    let repo = fixture(&[]);
+    let path = "tests/desktop_architecture.rs";
+    write(repo.path(), path, "group_tests!(run: \"old\", shell);\n");
+    git(repo.path(), &["add", "."]);
+    git(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "old skip",
+        ],
+    );
+    write(repo.path(), path, "group_tests!(run, shell: \"new\");\n");
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "moving a skip disables a different architecture group",
+        &[path],
+    );
+}
+
 fn entries(manifest: &Value) -> &[Value] {
     manifest["entries"].as_array().unwrap()
 }
