@@ -597,6 +597,8 @@ fn plaza_leaves_home_unchanged() {
 struct ToolProvider {
     project_file: std::path::PathBuf,
     saw_read: AtomicUsize,
+    saw_refusal: AtomicUsize,
+    saw_memory: AtomicUsize,
 }
 impl Provider for ToolProvider {
     fn ask(&self, ask: &Ask) -> Res<Reply> {
@@ -606,6 +608,12 @@ impl Provider for ToolProvider {
             .contains("Tool read_file: original project content")
         {
             self.saw_read.fetch_add(1, Ordering::SeqCst);
+        }
+        if followup && ask.context.contains("refused tool write_file") {
+            self.saw_refusal.fetch_add(1, Ordering::SeqCst);
+        }
+        if followup && ask.context.contains("Tool memory_search: []") {
+            self.saw_memory.fetch_add(1, Ordering::SeqCst);
         }
         Ok(Reply {
             text: "yes".into(),
@@ -621,6 +629,10 @@ impl Provider for ToolProvider {
                         tool: "read_file".into(),
                         args: serde_json::json!({"path": "file.txt"}),
                     },
+                    crate::modes::readonly::ToolRequest {
+                        tool: "memory_search".into(),
+                        args: serde_json::json!({"query": "hello"}),
+                    },
                 ]
             },
             cost_usd: Some(0.01),
@@ -630,15 +642,36 @@ impl Provider for ToolProvider {
 }
 
 #[test]
-fn plaza_writes_no_files_outside_its_record() {
+fn plaza_leaves_legacy_home_and_project_unchanged() {
+    use crate::modes::{plaza, readonly::ReadOnly};
     let r = rig();
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("file.txt"), b"original project content").unwrap();
     let project_before = tree(project.path());
+    let legacy = plaza::open(
+        &r.engine.home,
+        Some(project.path()),
+        &[],
+        plaza::access::Budgets(Member::ALL.into_iter().map(|member| {
+            (member, plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) })
+        }).collect()),
+    ).unwrap();
+    legacy.post(
+        "legacy turn",
+        Some("main"),
+        &FakeRouter,
+        &*r.provider,
+        &ReadOnly::new(Some(project.path()), &r.engine.home),
+    ).unwrap();
+    let aliases = r.engine.home.join("desktop/modes/aliases.json");
+    std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
+    std::fs::write(aliases, serde_json::json!({"plaza:room": legacy.session.id}).to_string()).unwrap();
     let home_before = tree(&r.engine.home);
     let provider = Arc::new(ToolProvider {
         project_file: project.path().join("file.txt"),
         saw_read: AtomicUsize::new(0),
+        saw_refusal: AtomicUsize::new(0),
+        saw_memory: AtomicUsize::new(0),
     });
     let engine = ModesEngine::new(
         &r.engine.home,
@@ -648,29 +681,8 @@ fn plaza_writes_no_files_outside_its_record() {
         r.quick.clone(),
     );
 
-    engine
-        .plaza_send(
-            "room",
-            &PlazaAsk::Say {
-                text: "first".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap();
-    let aliases: std::collections::BTreeMap<String, String> = serde_json::from_slice(
-        &std::fs::read(engine.home.join("desktop/modes/aliases.json")).unwrap(),
-    )
-    .unwrap();
-    let sid = &aliases["plaza:room"];
-    let session_path = engine
-        .home
-        .join("modes/sessions")
-        .join(sid)
-        .join("session.json");
-    let mut session: crate::modes::Session =
-        serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
-    session.project = Some(project.path().into());
-    std::fs::write(&session_path, serde_json::to_vec(&session).unwrap()).unwrap();
+    let previous = engine.plaza("room");
+    assert_eq!(previous.messages.len(), 2);
     engine
         .plaza_send(
             "room",
@@ -698,43 +710,19 @@ fn plaza_writes_no_files_outside_its_record() {
             },
         )
         .unwrap();
-    let message = engine.plaza("room").messages[0].id;
+    let room = engine.plaza("room");
+    assert_eq!(&room.messages[..2], &previous.messages);
+    let message = room.messages[0].id;
     engine.pin("room", message).unwrap();
+    assert_eq!(engine.plaza("room").pins[0].sources, vec![message]);
+    let handoff = engine.handoff(&ModeRef::Plaza("room".into())).unwrap();
+    assert!(handoff.contains("legacy turn") && handoff.contains("vote?"));
 
     assert!(provider.saw_read.load(Ordering::SeqCst) > 0);
-    let transcript = crate::modes::store::Transcript::open(&engine.home, sid)
-        .unwrap()
-        .read(0, 100_000)
-        .unwrap();
-    assert!(transcript
-        .iter()
-        .any(|m| m.kind == "refused" && m.text.contains("refused tool write_file")));
+    assert!(provider.saw_refusal.load(Ordering::SeqCst) > 0);
+    assert!(provider.saw_memory.load(Ordering::SeqCst) > 0);
     assert_eq!(project_before, tree(project.path()));
-    let run = crate::modes::runs::session_runs(&engine.home, sid).unwrap();
-    assert_eq!(run.len(), 1);
-    let run_file = std::path::PathBuf::from("modes/runs").join(format!("{}.json", run[0].id));
-    let session_dir = std::path::PathBuf::from("modes/sessions").join(sid);
-    let ancestors = [
-        "desktop",
-        "desktop/modes",
-        "modes",
-        "modes/sessions",
-        "modes/runs",
-    ];
-    for (path, value) in tree(&engine.home) {
-        if home_before.get(&path) == Some(&value) {
-            continue;
-        }
-        assert!(
-            ancestors.iter().any(|p| path == std::path::Path::new(p))
-                || path == std::path::Path::new("desktop/modes/aliases.json")
-                || path == std::path::Path::new("desktop/modes/aliases.lock")
-                || path == run_file
-                || path.starts_with(&session_dir),
-            "unexpected home write: {}",
-            path.display()
-        );
-    }
+    assert!(home_before == tree(&engine.home), "Plaza must leave legacy home unchanged");
 }
 
 #[test]
