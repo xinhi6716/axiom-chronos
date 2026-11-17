@@ -1,5 +1,5 @@
 use axiom::{
-    base::Res,
+    base::{Failure, Res},
     routines::{followup::*, store::Store, Event, EventKind, Routine},
     seams::{FakeApproval, FakeClock},
 };
@@ -37,16 +37,27 @@ impl Gh for FakeGh {
 struct Work {
     wishes: Mutex<Vec<(Mode, String)>>,
     commands: Mutex<Vec<Vec<String>>>,
+    missing_skill: Option<&'static str>,
+    harness_unavailable: bool,
 }
 
 impl RoutineWork for Work {
     fn check_verify_harness(&self, _: &Path) -> Res<()> {
+        if self.harness_unavailable {
+            return Err(Failure::new(
+                "missing_verify_harness",
+                "fixture control adapter is not ready",
+            ));
+        }
         Ok(())
     }
     fn check_feature_map(&self, _: &Path) -> Res<()> {
         Ok(())
     }
     fn skill(&self, name: &str) -> Res<String> {
+        if self.missing_skill == Some(name) {
+            return Err(Failure::new("unknown_skill", name));
+        }
         Ok(format!("shipped {name}"))
     }
     fn wish(&self, _: &Routine, mode: Mode, text: &str) -> Res<String> {
@@ -488,5 +499,110 @@ fn template_with_unfilled_placeholder_refused() {
             &[("REPO", "octo/project"), ("ISSUE", "19")]
         ),
         Ok("octo/project#19".into())
+    );
+}
+
+#[test]
+fn benny_enable_refused_when_shared_skill_missing() {
+    let mut f = Fixture::new();
+    f.work.missing_skill = Some("why");
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 0).unwrap();
+    assert_eq!(
+        error(f.run().enable_benny(&project, "octo/project")),
+        "missing_shared_skill",
+        "missing shared skill prevents enabling both routines"
+    );
+    assert!(f.store.routines().unwrap().iter().all(|r| !r.enabled));
+}
+
+#[test]
+fn routine_fails_closed_without_verify_harness() {
+    let mut f = Fixture::new();
+    f.work.harness_unavailable = true;
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 0).unwrap();
+    assert_eq!(
+        error(f.run().enable_benny(&project, "octo/project")),
+        "missing_verify_harness",
+        "unverified harness prevents enabling both routines"
+    );
+    assert!(f.store.routines().unwrap().iter().all(|r| !r.enabled));
+}
+
+#[test]
+fn routine_fails_closed_without_feature_map() {
+    let f = Fixture::new();
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 0).unwrap();
+    fs::remove_file(project.join(axiom::routines::benny_config::FEATURE_MAP)).unwrap();
+    assert_eq!(
+        error(f.run().enable_benny(&project, "octo/project")),
+        "missing_feature_map",
+        "a missing feature map prevents enabling both routines"
+    );
+    assert!(f.store.routines().unwrap().iter().all(|r| !r.enabled));
+}
+
+#[test]
+fn benny_config_inside_engine_plugin_refused() {
+    use axiom::routines::benny_config::{BennyConfig, CONFIG, FEATURE_MAP};
+    let f = Fixture::new();
+    let project = f.project();
+    let plugin = project.join("engine/pstack");
+    fs::create_dir_all(plugin.join(".axiom/routines")).unwrap();
+    fs::copy(project.join(CONFIG), plugin.join(CONFIG)).unwrap();
+    fs::copy(project.join(FEATURE_MAP), plugin.join(FEATURE_MAP)).unwrap();
+    let issue = Issue {
+        repo: "octo/project".into(),
+        number: 19,
+    };
+    assert_eq!(
+        error(BennyConfig::load(&plugin, &issue, &f.work)),
+        "plugin_config_refused",
+        "an engine plugin cannot supply project configuration"
+    );
+}
+
+#[test]
+fn every_vendored_benny_config_key_mapped() {
+    let relative = "automations/benny/templates/configuration.example.yaml";
+    let vendored = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("third_party/pstack")
+        .join(relative);
+    let yaml = fs::read_to_string(&vendored).unwrap_or_else(|error| {
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        include_str!("../src/routines/fixtures/configuration.example.yaml").into()
+    });
+    let mut parents: Vec<(usize, &str)> = Vec::new();
+    let mut missing = Vec::new();
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let level = line.len() - line.trim_start().len();
+        let (key, value) = trimmed
+            .split_once(':')
+            .expect("fixture must use simple YAML keys");
+        while parents.last().is_some_and(|(indent, _)| *indent >= level) {
+            parents.pop();
+        }
+        let dotted = parents
+            .iter()
+            .map(|(_, part)| *part)
+            .chain([key])
+            .collect::<Vec<_>>()
+            .join(".");
+        if axiom::routines::benny_config::key_disposition(&dotted).is_none_or(str::is_empty) {
+            missing.push(dotted);
+        }
+        if value.trim().is_empty() {
+            parents.push((level, key));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "every Benny YAML key needs an explicit disposition: {missing:?}"
     );
 }

@@ -7,6 +7,10 @@ pub const CONFIG: &str = ".axiom/routines/benny.json";
 pub const FEATURE_MAP: &str = ".axiom/routines/feature-map.md";
 pub const ROUTING_MAP: &str = ".axiom/routines/routing.toml";
 
+pub fn key_disposition(_: &str) -> Option<&'static str> {
+    None
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BennyConfig {

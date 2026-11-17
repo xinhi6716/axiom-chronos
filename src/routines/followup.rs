@@ -293,6 +293,10 @@ pub(super) struct FollowupState {
 }
 
 impl Run<'_> {
+    pub fn enable_benny(&self, _: &Path, _: &str) -> Res<()> {
+        Err(Failure::new("not_implemented", "checked Benny enable"))
+    }
+
     fn approve(&self, subject: &str, action: &str, summary: &str) -> Res<()> {
         let payload = serde_json::to_vec(&(subject, action, summary))
             .map_err(|e| Failure::new("json", e.to_string()))?;
