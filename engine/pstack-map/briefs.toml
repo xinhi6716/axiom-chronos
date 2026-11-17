@@ -1,0 +1,59 @@
+[[rust_port]]
+upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
+sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
+port = "tests/module_map.rs::check_plan_markdown_port"
+state = "ported"
+
+[[entry]]
+id = "PL-085"
+module = "briefs"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/brief_gate.rs::pre_review_lint"]
+tests = [{ fn = "tests/brief_gate.rs::diff_outside_paths_yields_scope_finding", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-27"
+module = "briefs"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/orch/brief_gate.rs::fix_route", "src/orch/premise.rs::route"]
+tests = [{ fn = "tests/fix_units.rs::scope_rule_failure_keeps_parent_route", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-01"
+module = "briefs"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route"]
+tests = [{ fn = "tests/fix_units.rs::third_fix_requires_engine_run_premise_check", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-36"
+module = "briefs"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/findings.rs::plan_lint", "src/orch/parse.rs::lint_map_for_os"]
+tests = [{ fn = "tests/module_map.rs::surface_and_architecture_requirements_name_each_gap", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-051"
+module = "briefs"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/findings.rs::plan_lint"]
+tests = [{ fn = "tests/module_map.rs::surface_and_architecture_requirements_name_each_gap", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-053"
+module = "briefs"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/brief_gate.rs::check_brief", "src/orch/findings.rs::plan_lint"]
+tests = [{ fn = "tests/brief_gate.rs::invariant_without_negative_control_refused", first = "beta1-red" }, { fn = "tests/module_map.rs::check_plan_markdown_port", first = "beta1-red" }]

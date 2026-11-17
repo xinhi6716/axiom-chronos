@@ -44,8 +44,14 @@ fn redispatch_brief_missing_new_evidence_refused() {
     fs::write(p.join("reports/u.verdict.json"), bytes).unwrap();
     let path = "reports/u.verdict.json";
     let stale = brief_gate::dispatch_evidence(p, "u", BASIC).err();
-    assert!(stale.is_some_and(|e| e.kind == "brief_stale_evidence" && e.message.contains(path)), "redispatch must name the missing evidence path and SHA");
-    let text = format!("{BASIC}CONTEXT\n  EVIDENCE {path} {}\n", axiom::seams::sha256_hex(bytes.as_bytes()));
+    assert!(
+        stale.is_some_and(|e| e.kind == "brief_stale_evidence" && e.message.contains(path)),
+        "redispatch must name the missing evidence path and SHA"
+    );
+    let text = format!(
+        "{BASIC}CONTEXT\n  EVIDENCE {path} {}\n",
+        axiom::seams::sha256_hex(bytes.as_bytes())
+    );
     assert!(brief_gate::dispatch_evidence(p, "u", &text).is_ok());
 }
 
@@ -263,14 +269,38 @@ fn complete_brief(contract: &str) -> String {
 fn unit_add_warns_on_contract_file_outside_scope() {
     let store = tempfile::tempdir().unwrap();
     let p = store.path();
-    assert_eq!(axiom::orch::run(p, &["init".into()], false, false).exit_code, 0);
+    assert_eq!(
+        axiom::orch::run(p, &["init".into()], false, false).exit_code,
+        0
+    );
     fs::write(p.join("modules.md"), MAP).unwrap();
     let file = p.join("unit.brief");
-    fs::write(&file, complete_brief("`fn run()` in `src/lib.rs` and tests/smoke.rs")).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_axiom")).env("ORCH_STORE",p).env("AXIOM_HOME",p).args(["orch","unit","add","u","--track","component","--brief"]).arg(file).output().unwrap();
+    fs::write(
+        &file,
+        complete_brief("`fn run()` in `src/lib.rs` and tests/smoke.rs"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .env("ORCH_STORE", p)
+        .env("AXIOM_HOME", p)
+        .args([
+            "orch",
+            "unit",
+            "add",
+            "u",
+            "--track",
+            "component",
+            "--brief",
+        ])
+        .arg(file)
+        .output()
+        .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "fixture registration: {stderr}");
-    assert!(stderr.contains("src/lib.rs") && stderr.contains("outside SCOPE"), "unit-add must warn without refusing an out-of-scope contract path: {stderr}");
+    assert!(
+        stderr.contains("src/lib.rs") && stderr.contains("outside SCOPE"),
+        "unit-add must warn without refusing an out-of-scope contract path: {stderr}"
+    );
 }
 
 #[test]
@@ -278,8 +308,13 @@ fn invariant_without_negative_control_refused() {
     let store = tempfile::tempdir().unwrap();
     fs::write(store.path().join("modules.md"), MAP).unwrap();
     let text = complete_brief("fn run(): INVARIANT only legal inputs pass");
-    let check = |t: &str| brief_gate::check_brief(store.path(),"component",t);
-    assert!(check(&text).err().is_some_and(|e| e.message.contains("negative control")), "an invariant needs a separate negative control in its matrix");
+    let check = |t: &str| brief_gate::check_brief(store.path(), "component", t);
+    assert!(
+        check(&text)
+            .err()
+            .is_some_and(|e| e.message.contains("negative control")),
+        "an invariant needs a separate negative control in its matrix"
+    );
     let with_control = text.replace("CONTEXT\n", "  negative | failure | tests/smoke.rs::invalid | rejects invalid input | cargo test --test smoke\nCONTEXT\n");
     assert!(check(&with_control).is_ok());
 }
@@ -288,8 +323,16 @@ fn invariant_without_negative_control_refused() {
 fn state_machine_brief_without_state_type_refused() {
     let store = tempfile::tempdir().unwrap();
     fs::write(store.path().join("modules.md"), MAP).unwrap();
-    let text = complete_brief("fn run()").replace("GOAL implement component\n", "GOAL implement component\nRISK state_machine\n");
-    assert!(brief_gate::check_brief(store.path(),"component", &text).err().is_some_and(|e| e.message.contains("transition")), "state-machine CONTRACT must name its state and transitions");
+    let text = complete_brief("fn run()").replace(
+        "GOAL implement component\n",
+        "GOAL implement component\nRISK state_machine\n",
+    );
+    assert!(
+        brief_gate::check_brief(store.path(), "component", &text)
+            .err()
+            .is_some_and(|e| e.message.contains("transition")),
+        "state-machine CONTRACT must name its state and transitions"
+    );
 }
 
 #[test]

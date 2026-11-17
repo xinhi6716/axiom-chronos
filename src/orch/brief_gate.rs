@@ -154,6 +154,23 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     let Some(entry) = map.modules.iter().find(|entry| entry.id == module) else {
         return Ok(());
     };
+    if let Ok(brief) = parse_brief(text) {
+        let named: std::collections::BTreeSet<_> = brief
+            .contract
+            .iter()
+            .flat_map(|s| s.split(|c: char| !(c.is_alphanumeric() || "_/.-\\".contains(c))))
+            .map(|s| s.trim_end_matches('.'))
+            .filter(|s| {
+                !s.is_empty()
+                    && (s.contains('/') || s.contains('.') || s.contains('\\'))
+                    && covers(&entry.paths, s)
+                    && !covers(&brief.scope, s)
+            })
+            .collect();
+        for path in named {
+            eprintln!("warning: {module} CONTRACT names {path} outside SCOPE");
+        }
+    }
     if entry.serves.is_empty() && !store.join("astra/plan-final.md").is_file() {
         return Ok(());
     }
@@ -183,6 +200,30 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
             .any(|shape| line.contains(shape))
     }) {
         return Err(incomplete("CONTRACT must name a data shape"));
+    }
+    let contract = brief.contract.join("\n");
+    if brief.risk.as_deref() == Some("state_machine")
+        && (!(contract.contains("enum ") || contract.contains("STATE_TYPE "))
+            || !contract.to_ascii_lowercase().contains("transition"))
+    {
+        return Err(incomplete(
+            "state_machine CONTRACT must name its state type and transition table",
+        ));
+    }
+    if contract
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("invariant"))
+        && !brief.test_matrix.iter().any(|r| {
+            (r.kind == "failure" || r.id.starts_with("negative"))
+                && brief
+                    .test_matrix
+                    .iter()
+                    .any(|other| r.file != other.file || r.case != other.case)
+        })
+    {
+        return Err(incomplete(
+            "invariant requires a distinct negative control in TEST_MATRIX",
+        ));
     }
     let context = brief.context.as_deref().unwrap_or("");
     if let Some(block) = super::restore::contract_block(&map_text, module) {
