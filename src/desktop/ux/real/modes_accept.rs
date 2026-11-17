@@ -612,7 +612,7 @@ impl Provider for ToolProvider {
         if followup && ask.context.contains("refused tool write_file") {
             self.saw_refusal.fetch_add(1, Ordering::SeqCst);
         }
-        if followup && ask.context.contains("Tool memory_search: []") {
+        if followup && ask.context.contains("Tool memory_search: {\"entries\":[]") {
             self.saw_memory.fetch_add(1, Ordering::SeqCst);
         }
         Ok(Reply {
