@@ -81,6 +81,18 @@ fn dispatcher_edit_of_project_file_denied() {
 }
 
 #[test]
+fn dispatcher_can_use_the_own_brief_tool_but_not_another_store() {
+    let h = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let opened = goal::open(h.path(), "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h.path(), "s", "change").unwrap();
+    let store = axiom::base::wish_store(h.path(), opened.project.as_deref().unwrap(), opened.wish_id.as_deref()).unwrap();
+    let call_write = |path| call(h.path(), true, "Write", json!({"file_path":path,"content":"GOAL one observable outcome"}));
+    assert!(call_write(store.join("briefs/unit.md")).is_null(), "own brief is writable");
+    denied(call_write(h.path().join("orchestrate/unrelated/briefs/unit.md")), "briefs");
+}
+
+#[test]
 fn direct_write_to_store_and_decision_log_denied() {
     let h = session();
     for path in ["orchestrate/demo/modules.md", "orchestrate/demo/w-123/decisions.tsv"] {
@@ -116,10 +128,76 @@ fn every_prompt_under_cap() {
     let mut caps: std::collections::BTreeMap<String, usize> = serde_json::from_str(&data.unwrap()).unwrap();
     for &(path, text) in axiom::engine::FILES {
         if path == "DISPATCH.md" || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
-            || (!path.starts_with("pstack/") && path.ends_with("/SKILL.md")) {
+            || (path.starts_with("skills/") && path.ends_with("/SKILL.md")) {
             let cap = caps.remove(path).unwrap_or_else(|| panic!("missing cap for {path}"));
             assert!(text.replace("\r\n", "\n").len() <= cap, "prompt exceeds cap: {path}");
         }
     }
     assert!(caps.is_empty(), "caps name uninstalled prompts: {caps:?}");
+}
+
+#[test]
+fn dispatcher_prompt_carries_contract_block() {
+    let h = session();
+    let out = call(h.path(), false, "Agent", json!({"subagent_type":"chronos:dispatcher","prompt":"Decide next action."}));
+    assert_eq!(out["permissionDecision"], "allow");
+    let prompt = out["updatedInput"]["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("<chronos-contract>\n"));
+    assert!(prompt.ends_with("</chronos-contract>\n\nDecide next action."));
+}
+
+#[test]
+fn agent_without_contract_denied() {
+    let h = session();
+    denied(call(h.path(), false, "Agent", json!({"subagent_type":"chronos:architect","prompt":" "})), "contract");
+}
+
+const PROMPT_SUITES: &[&str] = &[
+    include_str!("engine_text.rs"),
+    include_str!("phase11_prompts.rs"),
+    include_str!("phase7_prompts.rs"),
+    include_str!("prompt_size.rs"),
+];
+
+fn literal_prompt_pins(source: &str) -> usize {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Pins(usize);
+    impl<'ast> Visit<'ast> for Pins {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if !item.attrs.iter().any(|attr| attr.path().is_ident("test")) {
+                return;
+            }
+            let mut includes = PromptIncludes(false);
+            includes.visit_block(&item.block);
+            self.0 += usize::from(includes.0);
+        }
+    }
+    struct PromptIncludes(bool);
+    impl<'ast> Visit<'ast> for PromptIncludes {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if mac.path.is_ident("include_str") {
+                if let Ok(path) = mac.parse_body::<syn::LitStr>() {
+                    let path = path.value();
+                    self.0 |= path.contains("/engine/") && path.ends_with(".md");
+                }
+            }
+        }
+    }
+    let mut pins = Pins::default();
+    pins.visit_file(&syn::parse_file(source).unwrap());
+    pins.0
+}
+
+#[test]
+fn no_new_prompt_text_only_assertions() {
+    let pinned = r#"
+        #[test]
+        fn wording() { let prompt = include_str!("../engine/DISPATCH.md"); assert!(prompt.contains("wording")); }
+    "#;
+    assert_eq!(literal_prompt_pins(pinned), 1, "negative control must catch an inline prompt include");
+    for suite in PROMPT_SUITES {
+        assert_eq!(literal_prompt_pins(suite), 0, "prompt suites must not test literal included prompts");
+    }
 }

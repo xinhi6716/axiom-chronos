@@ -36,10 +36,10 @@ fn prompt(text: &str) -> Value {
     e
 }
 fn question(n: usize) -> Value {
-    tool("AskUserQuestion", json!({"questions":vec![json!({}); n]}))
+    tool("AskUserQuestion", json!({"class":"preference","questions":vec![json!({}); n]}))
 }
 fn dispatch(name: &str) -> Value {
-    tool(name, json!({"subagent_type":"chronos:dispatcher"}))
+    tool(name, json!({"subagent_type":"chronos:dispatcher","prompt":"Decide the next action."}))
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn dispatch_agent_and_task() {
         goal::set_mode(h, "s", "change").unwrap();
         denial(call(h, &sub(dispatch(name))));
         assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
-        assert!(call(h, &dispatch(name)).is_none());
+        assert_eq!(call(h, &dispatch(name)).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
         assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
         denial(call(h, &question(1)));
     }
@@ -226,7 +226,7 @@ fn mode_restrictions() {
                 let e = dispatch(name);
                 let e = if agent { sub(e) } else { e };
                 if mode == Some("change") && !agent {
-                    assert!(call(h, &e).is_none());
+                    assert_eq!(call(h, &e).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
                 } else {
                     denial(call(h, &e));
                 }

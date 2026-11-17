@@ -1,0 +1,120 @@
+[[entry]]
+id = "PM-22"
+module = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/hook/policy.rs::shell_reason", "src/engine/approvals.rs::execute"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-023"
+module = "prompts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/hook/policy.rs::shell_reason", "src/hook/policy.rs::poll_reason"]
+tests = [
+    { fn = "tests/pstack_mechanisms.rs::dispatcher_sleep_loop_denied", first = "beta1-red" },
+    { fn = "tests/pstack_mechanisms.rs::repeated_schedule_poll_denied", first = "beta1-red" },
+    { fn = "tests/pstack_mechanisms.rs::background_command_without_wakeup_denied", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-075"
+module = "prompts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/hook/pre_tool.rs::handle", "src/hook/policy.rs::dispatcher_brief"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_denied", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-080"
+module = "prompts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/hook/policy.rs::status_message"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::status_only_message_to_running_worker_denied", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-68"
+module = "prompts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/hook/pre_tool.rs::handle", "src/hook/policy.rs::dispatcher_brief"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_denied", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-03"
+module = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/hook/policy.rs::question_reason"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_route", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-19"
+module = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/hook/policy.rs::shell_reason", "src/orch/defect.rs::add"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_sed_on_store_brief_denied", first = "beta1-red" }]
+
+[[entry]]
+id = "AG-02"
+module = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/hook/contract.rs::load", "src/hook/pre_tool.rs::handle"]
+tests = []
+
+[[entry]]
+id = "PR-27"
+module = "prompts"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["tests/engine_text.rs", "tests/phase7_prompts.rs", "tests/phase11_prompts.rs"]
+tests = []
+
+[[entry]]
+id = "GD-07"
+module = "prompts"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/hook/mod.rs::handle"]
+tests = [{ fn = "tests/hook.rs::amendments_reopen_and_preserve_text", first = "pre-existing" }]
+
+[[entry]]
+id = "GD-12"
+module = "prompts"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/hook/mod.rs::handle"]
+tests = [{ fn = "tests/idle_loop.rs::stop_allows_an_unchanged_goal_and_resets_on_each_progress_source", first = "pre-existing" }]
+
+[[entry]]
+id = "GD-69"
+module = "prompts"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/hook/mod.rs::stop_reason_in"]
+tests = [{ fn = "tests/handoff_guard.rs::each_field_is_refused_without_writing", first = "pre-existing" }]
+
+[[entry]]
+id = "GD-77"
+module = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["tests/phase7_prompts.rs", "tests/installed_assets.rs"]
+tests = []

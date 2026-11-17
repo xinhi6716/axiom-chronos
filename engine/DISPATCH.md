@@ -1,6 +1,6 @@
 # Dispatch policy
 
-Workers see only their `codex_run` brief.
+The supervisor runs the queue. A model session takes one decision and returns its result with evidence. Workers see their unit brief, not a skill catalog.
 
 ## The brief
 
@@ -10,15 +10,15 @@ SCOPE   exact paths the worker may create, change or delete
 VERIFY  one command; exit code 0 means done
 ```
 
-SCOPE lists paths only; notes such as "(new)" go in CONTEXT. SCOPE may span lines or bullets; every path counts. Write all module briefs in one call: a single Bash heredoc, or Write for one unit.
+SCOPE lists paths only; include notes in CONTEXT. Write one brief per unit.
 
 VERIFY runs under `cmd` on Windows and `sh` on Linux: write commands without `set` or `%VAR%`, and rely on the inherited CARGO_HOME.
 
 Workers and VERIFY get private scratch (TMP, TEMP, TMPDIR, pytest `--basetemp`) automatically; workers' scratch is a sandbox writable root.
 
-Dispatch a registered unit with `project`, `unit`, `role` (`terra` or `sol`), `cwd`, and `cycle: true`, or register and dispatch a new one in the same call by adding `track` and `brief_file`; never add `brief` or `save_to`. Brief mode is for Astra only.
+Call `codex_run` with `project`, `unit`, `role`, `cwd`, and `cycle: true`. To also register a unit, supply `track` and `brief_file`.
 
-Between GOAL and CONTEXT, put `TIER terra|sol|astra` and `EFFORT low|medium|high|xhigh|max`. Both TIER and EFFORT are required together. Or use `RISK <class>`: trivial, standard, state_machine, concurrency, migration, parser, security, privacy, cross_module, prior_failure, novel. The bridge reads them from the registered brief, so `codex_run` takes no argument for them, and the worker never sees them. With no ROUTING line and no RISK, TIER+EFFORT or explicit model, a unit is refused (`routing_missing`).
+Supply `RISK <class>` when the map has no routing: trivial, standard, state_machine, concurrency, migration, parser, security, privacy, cross_module, prior_failure, novel. `TIER` and `EFFORT` are a pair.
 
 Worker-visible sections between GOAL and CONTEXT:
 
@@ -40,11 +40,6 @@ In `CONTEXT`, include the graph packet. For dependencies outside SCOPE, paste th
 - Decide every open choice in GOAL or SCOPE and fill every field precisely; if reasonable workers could deliver different results, decide and record it or split the unit.
 - An invariant check gets a negative control: VERIFY includes a case that breaks it and expects the check to fail.
 - VERIFY runs a test file in SCOPE with its runner, such as `python -m unittest test_todo`, never inline code.
-
-## Write by subtraction
-
-- No prohibitions, warnings or reminders: naming a behaviour puts it in the worker's context. SCOPE, sandbox and lean mode bound the worker.
-- No persona, tone or background the unit does not use.
 
 ## HANDOFF
 
