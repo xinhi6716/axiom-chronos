@@ -1,0 +1,80 @@
+use axiom::{engine::budgets::{self, Role}, seams::{self, ClaudeRequest}, usage::pools};
+use serde_json::json;
+use std::{fs, path::Path, time::Duration};
+
+#[test]
+fn member_files_stay_under_line_limit() {
+    fn check(path: &Path) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                check(&entry.unwrap().path());
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let lines = fs::read_to_string(path).unwrap().lines().count();
+            assert!(lines <= 1000, "member source exceeds 1000 lines: {} ({lines})", path.display());
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/council");
+    check(&root.join("member.rs"));
+    let children = root.join("member");
+    assert!(children.is_dir(), "member implementation must be split into child modules");
+    check(&children);
+}
+
+#[test]
+fn compose_installs_claude_adapter_and_preserves_unknown_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = temp.path().join("member.py");
+    fs::write(&fake, r#"import json
+print(json.dumps({"type": "result", "result": '{"answer":"ok"}'}))
+"#).unwrap();
+    axiom::cli::compose::compose();
+    axiom::cli::compose::compose();
+    let seam = seams::claude_call();
+    assert!(seam.is_ok(), "compose must install the council Claude adapter");
+    let seam = seam.unwrap();
+    let request = ClaudeRequest {
+        command: vec![std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python3".into()), "-I".into(), fake.to_string_lossy().into_owned()],
+        model: "claude-fable-5-2".into(),
+        prompt: "Return a JSON answer".into(),
+        cwd: temp.path().to_owned(),
+        schema: json!({"type":"object", "required":["answer"]}),
+        timeout: Duration::from_secs(15),
+    };
+    let (value, usage) = seam.call(&request).unwrap();
+    assert_eq!(value, json!({"answer":"ok"}));
+    assert_eq!(usage.model, request.model);
+    assert_eq!((usage.input_tokens, usage.output_tokens, usage.usd), (None, None, None));
+    fs::write(&fake, r#"import json
+print(json.dumps({"type": "result", "result": '{"answer":"ok"}', "usage": {"input_tokens": 0, "output_tokens": 0}}))
+"#).unwrap();
+    let (_, usage) = seam.call(&request).unwrap();
+    assert_eq!((usage.input_tokens, usage.output_tokens), (Some(0), Some(0)), "reported zero is not unknown");
+}
+
+#[test]
+fn isolated_budget_records_do_not_write_live_ledgers() {
+    let store = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    let (store, home, isolated) = (store.path(), home.path(), isolated.path());
+    let model = "gemini-4-argon-high";
+    budgets::record_model(store, home, Role::Reviewer, model, Some(0.5), 10, 2, "live").unwrap();
+    let record = budgets::record_model_in(isolated, Role::Reviewer, model, None, 20, 3, "isolated");
+    assert!(record.is_ok(), "record_model_in must write to the explicit role and pool ledger root");
+    assert_eq!(budgets::spent(store, Role::Reviewer).unwrap().usd, 0.5);
+    assert!(!budgets::spent(store, Role::Reviewer).unwrap().unknown);
+    assert!(budgets::spent_in(store, isolated, Role::Reviewer).unwrap().unknown);
+    pools::mark_exhausted_in(isolated, pools::Pool::Argon, 100, "provider").unwrap();
+    let argon = |rows: Vec<pools::PoolStatus>| rows.into_iter().find(|s| s.pool == pools::Pool::Argon).unwrap();
+    let live = argon(pools::status(home, 0).unwrap());
+    assert_eq!((live.used_tokens, live.exhausted_until_ms), (Some(12), None));
+    let total = argon(pools::status_in(home, isolated, 0).unwrap());
+    assert_eq!((total.used_tokens, total.cost_usd, total.exhausted_until_ms), (Some(35), None, Some(100)));
+    assert_eq!(argon(pools::status_in(home, home, 0).unwrap()), live, "do not double-count a shared ledger");
+    axiom::engine::policy::set(store, "budget.reviewer", "0.5").unwrap();
+    budgets::check_model_in(isolated, store, Role::Reviewer, "advisory", model).unwrap();
+    assert_eq!(axiom::orch::events::read_events(store, 0).unwrap().len(), 1);
+    let events = axiom::orch::events::read_events(isolated, 0).unwrap();
+    assert_eq!(events.last().unwrap().data["reason"], "unknown_spend");
+}

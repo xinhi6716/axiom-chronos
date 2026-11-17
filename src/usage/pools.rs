@@ -220,6 +220,14 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
     Ok(statuses)
 }
 
+pub fn status_in(_home: &Path, _ledger_root: &Path, _now_ms: i64) -> Res<Vec<PoolStatus>> {
+    Err(Failure::new("not_implemented", "combined pool ledger"))
+}
+
+pub fn mark_exhausted_in(_ledger_root: &Path, _pool: Pool, _until_ms: i64, _reason: &str) -> Res<()> {
+    Err(Failure::new("not_implemented", "isolated exhaustion mark"))
+}
+
 pub fn check(home: &Path, model: &str) -> Res<()> {
     let Some(pool) = pool_for_model(model) else {
         return Ok(());

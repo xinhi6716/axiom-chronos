@@ -79,6 +79,18 @@ pub fn spent(store: &Path, role: Role) -> Res<Spend> {
     }
     Ok(spend)
 }
+pub fn spent_in(_store: &Path, _ledger_root: &Path, _role: Role) -> Res<Spend> {
+    Err(Failure::new("not_implemented", "combined role ledger"))
+}
+pub fn check_model_in(_ledger_root: &Path, _store: &Path, _role: Role, _call: &str, _model: &str) -> Res<()> {
+    Err(Failure::new("not_implemented", "isolated budget check"))
+}
+pub fn record_model_in(
+    _ledger_root: &Path, _role: Role, _model: &str, _usd: Option<f64>,
+    _input_tokens: u64, _output_tokens: u64, _call: &str,
+) -> Res<Event> {
+    Err(Failure::new("not_implemented", "isolated role ledger"))
+}
 pub fn check(store: &Path, role: Role, call: &str) -> Res<()> {
     let Some(limit) = policy::load(store)?.budgets.get(&role).copied() else {
         return Ok(());
