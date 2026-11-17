@@ -149,3 +149,23 @@ pub struct Requirement {
     pub text: String,
     pub call: BridgeCall,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixRoute {
+    Fix,
+    Rebrief { reason: String },
+    PremiseCheck { tree: TreeSha },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PacketLeaf {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PacketManifest {
+    pub version: u32,
+    pub session: String,
+    pub leaves: Vec<PacketLeaf>,
+}
