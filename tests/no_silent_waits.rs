@@ -407,3 +407,131 @@ fn stalled_merge_candidate_alerts() {
     s.start("merge_queue");
     fault(&s, FALLBACK, true, "deadline_elapsed", "alert");
 }
+
+#[test]
+fn interrupted_trail_append_is_repaired_without_losing_checkpoint() {
+    let s = Store::new();
+    s.start("orch");
+    s.tick(START + 1, true);
+    let path = s.path().join("trail.jsonl");
+    let original = fs::read(&path).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"{\"tick\":")
+        .unwrap();
+    fault(&s, FALLBACK, true, "deadline_elapsed", "mark_interrupted");
+    let repaired = fs::read(path).unwrap();
+    assert!(
+        repaired.starts_with(&original),
+        "repair preserves committed checkpoints"
+    );
+    let suffix = &repaired[original.len()..];
+    let row = serde_json::from_slice::<Value>(suffix).ok();
+    assert_eq!(
+        row.as_ref().and_then(|v| v["tick"].as_u64()),
+        Some(FALLBACK),
+        "partial tail is replaced by one valid checkpoint"
+    );
+}
+
+#[test]
+fn forensics_summary_bounded() {
+    let stacks = (0..50)
+        .map(|i| format!("thread {i}\n[<00>] {i}{}", "x".repeat(300)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let summary = axiom::orch::forensics::summarize_stacks(&stacks);
+    let rows = summary["top_frames"].as_array().unwrap();
+    assert_eq!(
+        summary["distinct_frames"], 50,
+        "the reducer counts all distinct frames"
+    );
+    assert!(
+        rows.len() == 10
+            && rows
+                .iter()
+                .all(|r| r["frame"].as_str().unwrap_or("").len() <= 160),
+        "only bounded frame summaries are returned"
+    );
+}
+
+#[test]
+fn events_and_receipts_loaded_one_row_per_record() {
+    let s = Store::new();
+    s.start("codex");
+    s.event("heartbeat", START + 1, json!({}));
+    s.receipt("open", None);
+    s.receipt("settle", Some("completed"));
+    for name in ["events.jsonl", "receipts/attempts.jsonl"] {
+        let path = s.path().join(name);
+        let original = fs::read(&path).unwrap();
+        let result = axiom::orch::forensics::query::inspect(&path).unwrap();
+        assert_eq!(
+            result["query"], "records_by_kind",
+            "the query name is recorded with its rows"
+        );
+        assert_eq!(
+            result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["value"].as_u64().unwrap())
+                .sum::<u64>(),
+            2,
+            "each source record contributes exactly once"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original,
+            "querying must not mutate the capture"
+        );
+    }
+}
+
+#[test]
+fn test_format_detected_and_large_artifact_never_inlined() {
+    let s = Store::new();
+    let path = s.path().join("unknown.data");
+    let large = "untrusted frame name".repeat(30_000);
+    fs::write(
+        &path,
+        json!({"traceEvents":[{"ph":"X","name":large,"dur":42}]}).to_string(),
+    )
+    .unwrap();
+    let result = axiom::orch::forensics::query::inspect(&path).unwrap();
+    assert_eq!(
+        result["format"], "trace_json",
+        "content identifies a trace despite its filename"
+    );
+    assert!(
+        result.to_string().len() < 512,
+        "large artifacts are never inlined into the report"
+    );
+}
+
+#[test]
+fn test_hot_path_query_recorded_with_result_rows() {
+    let s = Store::new();
+    let path = s.path().join("profile.cpuprofile");
+    fs::write(&path, json!({"nodes":[{"id":1,"callFrame":{"functionName":"root"},"children":[2]},{"id":2,"callFrame":{"functionName":"hot","url":"app.js","lineNumber":9}}],"samples":[2,1,2],"timeDeltas":[40,2,60]}).to_string()).unwrap();
+    let result = axiom::orch::forensics::query::inspect(&path).unwrap();
+    assert_eq!(
+        result["query"], "top_self_time_us",
+        "the hot-path query is named"
+    );
+    assert_eq!(
+        result["rows"][0],
+        json!({"name":"hot","value":100}),
+        "sample deltas score the hottest frame"
+    );
+    assert_eq!(
+        result["hot_path"][0]["url"], "app.js",
+        "the hot frame is attributed to source"
+    );
+    assert_eq!(
+        result["hot_path"][1]["frame"], "root",
+        "the hot path walks from the leaf to its caller"
+    );
+}

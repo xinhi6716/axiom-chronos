@@ -1,0 +1,42 @@
+module = "watch"
+reference = "0.15.42"
+
+[[mechanism]]
+rows = ["PM-20", "PL-003", "PL-006", "PL-014", "PL-059", "PL-087", "PO-142"]
+implementation = "src/orch/watch.rs"
+tests = "tests/no_silent_waits.rs"
+deviation = "Provisional per-site deadlines; the investigation did not publish p99s. Supervisor consumes fenced recovery recommendations."
+
+[[mechanism]]
+rows = ["SK-27", "GD-45", "GD-64", "GD-84"]
+implementation = "src/cli/status.rs"
+tests = "tests/no_silent_waits.rs"
+deviation = "Status does not own narrator, orch report, or video."
+
+[[mechanism]]
+rows = ["PL-105", "PL-106", "PL-121", "PL-160", "PL-161", "PO-67"]
+implementation = "src/orch/forensics.rs"
+tests = "tests/no_silent_waits.rs"
+deviation = "No Windows debugger approval; minidump header detection does not resolve symbols; Linux kernel stack reads require permission."
+
+[[mechanism]]
+rows = ["PM-37", "PM-42", "PL-119"]
+implementation = "src/orch/watch.rs"
+tests = "tests/no_silent_waits.rs"
+deviation = "Rust fixture coverage for the engine CI evidence/classify-before-retrigger policy only. Not a complete watch-pr CLI/GitHub/policy port."
+
+[[upstream_reference]]
+path = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
+sha256 = "e58e3c386f88e26b3e8a9e8255c97f33fdda05b818321f34be4f72305a54c01c"
+port = "not_ported"
+
+[[upstream_reference]]
+path = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
+sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
+port = "not_ported"
+
+[[upstream_reference]]
+path = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
+sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
+port = "partial"
+rust_test = "tests/no_silent_waits.rs::infra_failure_classified_before_retrigger"

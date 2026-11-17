@@ -207,7 +207,8 @@ fn append(path: &Path, row: &Value) -> Res<()> {
     let mut f = OpenOptions::new()
         .create(true)
         .read(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(path)
         .map_err(io_error)?;
     use std::io::{Read, Seek, SeekFrom};
@@ -224,6 +225,7 @@ fn append(path: &Path, row: &Value) -> Res<()> {
     if f.metadata().map_err(io_error)?.len() != end {
         f.set_len(end).map_err(io_error)?;
     }
+    f.seek(SeekFrom::Start(end)).map_err(io_error)?;
     f.write_all(&bytes).map_err(io_error)
 }
 
