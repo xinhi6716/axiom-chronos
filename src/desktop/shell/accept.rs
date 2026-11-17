@@ -31,6 +31,13 @@ fn first_frame_input_reaches_the_shell_and_is_reported() {
     assert!(!render.contains(".occlude()"));
     let new = source.split("pub fn new(").nth(1).unwrap().split("fn apply_wanted(").next().unwrap();
     assert!(new.rfind("focus.focus(window, cx)").unwrap() > new.find("Composer::new").unwrap());
+    assert!(new.contains("if window.focused(cx).is_none()"), "shell startup focus must not replace focus already claimed by a view");
+}
+
+#[test]
+fn close_prompt_uses_the_shared_dialog_frame() {
+    assert!(include_str!("../shell.rs").contains("DialogFrame::new(\"dialog.close.prompt\""),
+        "the close prompt is a shared DialogFrame");
 }
 
 #[test]

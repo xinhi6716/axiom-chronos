@@ -1,12 +1,53 @@
 //! Opens the real shell on the demo state in a headless window, switches through every screen and
 //! checks each one renders. A panic in any view's render fails the test.
 use axiom::desktop::model::Screen;
+use axiom::desktop::ux::Page;
 use axiom::desktop::{demo, i18n, theme, Shell, Store};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions};
 
 const SCREENS: [Screen; 5] = [Screen::Run, Screen::Wishes, Screen::Memory, Screen::Usage, Screen::Doctor];
+
+#[gpui_kit::test]
+fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true));
+    });
+    let state = cx.new(|_| {
+        let mut state = demo::state();
+        state.reduce_motion = true;
+        state
+    });
+    let shell_state = state.clone();
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(shell_state, false, window, cx))
+        })
+    }).expect("open the headless shell");
+    let frame = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| w.render_frame(cx)).unwrap();
+    };
+    let shown = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, _| w.try_find(id).is_some()).unwrap()
+    };
+    frame(cx);
+    assert!(shown(cx, "nav-research"), "the rail offers Research before a page is open");
+    assert!(!shown(cx, "nav-research-active"), "Research is not highlighted initially");
+    cx.update_window(window, |_, w, cx| w.click("nav-research", cx)).unwrap();
+    frame(cx);
+    assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), Some(Page::Research));
+    assert!(shown(cx, "research.page"), "the Research page renders after opening from the rail");
+    assert!(shown(cx, "nav-research-active"), "Research is highlighted while its page is open");
+    cx.update_window(window, |_, w, cx| w.press("escape", cx)).unwrap();
+    frame(cx);
+    assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
+    assert!(!shown(cx, "nav-research-active"), "closing the page clears the Research highlight");
+}
 
 #[gpui_kit::test]
 fn every_screen_renders_on_the_demo_state(cx: &mut TestAppContext) {
