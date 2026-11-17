@@ -6,7 +6,8 @@ use super::{
     worktrees::{self, Writer},
 };
 use crate::base::{proc::ShellRun, Failure, Res};
-pub use crate::seams::contracts::{FixRoute, ModuleId, TreeSha, UnitId};
+pub use crate::seams::contracts::FixRoute;
+pub use crate::seams::contracts::{ModuleId, TreeSha, UnitId};
 use crate::orch::report::PackInfo;
 use serde_json::{json, Value};
 use std::path::Path;
