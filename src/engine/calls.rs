@@ -5,7 +5,7 @@ use super::{
 use crate::{
     base::{self, Failure, Res},
     codex::{AppServer, RunRequest},
-    council,
+    seams::{self, ClaudeRequest},
     usage::price::{self, CodexUsage},
 };
 use serde_json::Value;
@@ -83,33 +83,36 @@ pub fn codex_low(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> 
 }
 pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
     budgets::check(store, c.role, c.case)?;
-    let command = base::resolve_command("AXIOM_CLAUDE_CMD", "claude");
-    let (answer, usage) = council::claude_call(
-        &command,
-        model,
-        prompt_head(c.role.name(), c.case) + &c.pack,
-        c.cwd,
-        &c.schema,
-        Duration::from_secs(c.timeout_s),
-    )?;
-    budgets::record(
-        store,
-        c.role,
-        &usage.model,
-        usage.usd,
-        usage.input_tokens,
-        usage.output_tokens,
-        c.case,
-    )?;
+    let request = ClaudeRequest {
+        command: base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?,
+        model: model.into(),
+        prompt: prompt_head(c.role.name(), c.case) + &c.pack,
+        cwd: c.cwd.to_owned(),
+        schema: c.schema.clone(),
+        timeout: Duration::from_secs(c.timeout_s),
+    };
+    let (answer, usage) = seams::claude_call()?.call(&request)?;
+    if let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens) {
+        budgets::record(store, c.role, &usage.model, usage.usd, input, output, c.case)?;
+    } else {
+        if usage.usd.is_some_and(|v| !v.is_finite() || v < 0.0) {
+            return Err(Failure::new("invalid_argument", "invalid spend"));
+        }
+        base::events::append_event(
+            store, super::kinds::ROLE_SPEND, None, None,
+            serde_json::json!({
+                "role": c.role.name(), "model": usage.model, "usd": usage.usd,
+                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
+                "call": c.case,
+            }),
+        )?;
+    }
     Ok(answer)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        engine::{kinds, policy},
-        orch::events,
-    };
+    use crate::{base::events, engine::{kinds, policy}, seams::{CallUsage, ClaudeCall}};
     use serde_json::json;
     fn python() -> String {
         std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
@@ -212,20 +215,23 @@ mod tests {
     }
     #[test]
     fn claude_checks_budget_and_records_unpriced_usage() {
+        use std::sync::{Arc, Mutex};
+        struct Fake(Arc<Mutex<Vec<ClaudeRequest>>>);
+        impl ClaudeCall for Fake {
+            fn call(&self, request: &ClaudeRequest) -> Res<(Value, CallUsage)> {
+                self.0.lock().unwrap().push(request.clone());
+                Ok((json!({"answer":"ok"}), CallUsage {
+                    model: request.model.clone(), usd: None,
+                    input_tokens: Some(7000), output_tokens: None,
+                }))
+            }
+        }
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        seams::install_claude_call(Box::new(Fake(requests.clone()))).unwrap();
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
-        let script = p.join("script.json");
-        let log = p.join("log.jsonl");
-        std::fs::write(
-            &script,
-            json!([{"match":"AXIOM-ENGINE reviewer test","reply":{"answer":"ok"}}]).to_string(),
-        )
-        .unwrap();
         let previous = std::env::var_os("AXIOM_CLAUDE_CMD");
-        std::env::set_var(
-            "AXIOM_CLAUDE_CMD",
-            serde_json::to_string(&fake("fake_member", &script, &log)).unwrap(),
-        );
+        std::env::set_var("AXIOM_CLAUDE_CMD", r#"["fake-claude"]"#);
         let c = EngineCall {
             role: Role::Reviewer,
             case: "test",
@@ -241,19 +247,21 @@ mod tests {
                 .kind,
             "budget_exceeded"
         );
-        assert!(lines(&log).is_empty());
+        assert!(requests.lock().unwrap().is_empty());
         policy::set(p, "budget.reviewer", "none").unwrap();
-        assert_eq!(
-            claude_quick(p, &c, "claude-experimental-x").unwrap(),
-            json!({"answer":"ok"})
-        );
+        let result = claude_quick(p, &c, "claude-experimental-x");
         match previous {
             Some(v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
             None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
         };
-        let log = lines(&log);
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0]["prompt"], "AXIOM-ENGINE reviewer test\nevidence");
+        assert_eq!(result.unwrap(), json!({"answer":"ok"}));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].command, ["fake-claude"]);
+        assert_eq!(requests[0].prompt, "AXIOM-ENGINE reviewer test\nevidence");
+        assert_eq!(requests[0].schema, c.schema);
+        assert_eq!(requests[0].cwd, c.cwd);
+        assert_eq!(requests[0].timeout, Duration::from_secs(10));
         let rows: Vec<_> = events::read_events(p, 0)
             .unwrap()
             .into_iter()
@@ -262,5 +270,6 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].data["usd"].is_null());
         assert_eq!(rows[0].data["input_tokens"], 7000);
+        assert_eq!(rows[0].data["output_tokens"], Value::Null);
     }
 }

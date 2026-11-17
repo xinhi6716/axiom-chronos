@@ -1,5 +1,4 @@
-use crate::base::{Failure, Res};
-use crate::orch::{self, events::Event};
+use crate::{base::{events::{self, Event}, Failure, Res}, orch};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -73,7 +72,7 @@ fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option
         if !seen.insert(fs::canonicalize(store).unwrap_or_else(|_| store.clone())) { continue; }
         let units = if store.join("units.tsv").exists() { orch::read_units(store)? } else { vec![] };
         let states: HashMap<_, _> = units.iter().map(|u| (u.id.as_str(), u.state.as_str())).collect();
-        let mut events = orch::events::read_events(store, 0)?;
+        let mut events = events::read_events(store, 0)?;
         events.sort_by_key(|e| e.seq);
         let mut reviews = HashMap::new();
         let mut first = BTreeMap::new();
@@ -136,7 +135,7 @@ fn collect_first_pass_impl(stores: &[PathBuf]) -> Res<(Vec<FirstPassRow>, Option
             row.self_check_fixes += u64::from(fixes);
         }
         for e in &events {
-            if e.kind == orch::events::UNIT_STATE && e.unit.as_deref()
+            if e.kind == events::UNIT_STATE && e.unit.as_deref()
                 .or_else(|| e.data["unit"].as_str()).is_some_and(|u| states.contains_key(u)) {
                 counted(e);
             }
@@ -264,7 +263,7 @@ pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
         }
         let mut reviews = HashMap::<String, Event>::new();
         let mut verifications = HashMap::<(String, Value), Event>::new();
-        for event in orch::events::read_events(store, 0)? {
+        for event in events::read_events(store, 0)? {
             match event.kind.as_str() {
                 "review_recorded" => {
                     reviews
@@ -481,7 +480,7 @@ pub fn command(home: &Path, args: &[String]) -> i32 {
         eprintln!("axiom: --wish requires --project");
         return 2;
     }
-    if wish.is_some_and(|id| !orch::is_wish_id(id)) {
+    if wish.is_some_and(|id| !crate::base::is_wish_id(id)) {
         eprintln!("axiom: invalid wish id");
         return 2;
     }

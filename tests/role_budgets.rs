@@ -59,6 +59,7 @@ fn exceeded(store: &Path, expected: Value) {
 // Only this test changes AXIOM_CLAUDE_CMD in this integration-test process.
 #[test]
 fn spent_budget_blocks_each_role_before_the_call() {
+    axiom::cli::compose::compose();
     let old_command = std::env::var_os("AXIOM_CLAUDE_CMD");
     for role in [
         Role::Core,
