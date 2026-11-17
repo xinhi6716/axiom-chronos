@@ -704,6 +704,7 @@ pub fn lint_map_for_os(
         }
     }
     let names = [
+        "DOC", "DEPENDS_REASON", "YOU_SEE", "VERIFY_LIVE", "VERIFY_PERF", "SURFACE", "KIND",
         "PURPOSE",
         "PATHS",
         "DEPENDS",
@@ -930,6 +931,7 @@ pub fn lint_map_for_os(
     }
     if let Some(plan) = plan {
         let items = parse_plan(plan);
+        problems.extend(super::findings::plan_lint(plan, text, &items, &ids, &fs, &paths, &deps));
         if !items.is_empty() {
             for (i, (id, _)) in sections.iter().enumerate() {
                 for s in words(fs[i].get("SERVES").map_or("", String::as_str)) {

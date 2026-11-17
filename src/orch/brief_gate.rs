@@ -29,8 +29,7 @@ pub fn routed_store(store: &Path) -> Res<bool> {
 }
 
 pub fn dispatch_evidence(store: &Path, unit: &str, text: &str) -> Res<()> {
-    let _ = (store, unit, text);
-    Err(Failure::new("not_implemented", "dispatch evidence"))
+    super::findings::dispatch_evidence(store, unit, text)
 }
 
 pub fn for_attempt(
@@ -44,6 +43,7 @@ pub fn for_attempt(
     settings: impl FnOnce() -> Res<String>,
 ) -> Res<crate::codex::routing::RoutingSnapshot> {
     use crate::codex::routing;
+    dispatch_evidence(store, unit, &brief.text)?;
     if let Some(s) = routing::read_snapshot(store, unit)?.filter(|s| s.attempt_id == attempt) {
         routing::check_floor(s.tier, &s.model)?;
         return Ok(s);
@@ -395,6 +395,7 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
     if let Some(module) = &module {
         architecture_lint(repo, &module.accept_command, &mut findings)?;
     }
+    super::premise::capture_candidate(store, unit, repo)?;
     if changed.is_empty() {
         return Ok(findings);
     }
@@ -594,13 +595,8 @@ fn normalized_path(path: &str) -> String {
     path.trim_start_matches("./").to_owned()
 }
 
-pub fn fix_route(
-    _store: &Path,
-    _unit: &UnitId,
-    _fix_round: u32,
-    _findings: &[Value],
-) -> Res<FixRoute> {
-    Ok(FixRoute::Fix)
+pub fn fix_route(store: &Path, unit: &UnitId, fix_round: u32, findings: &[Value]) -> Res<FixRoute> {
+    super::premise::route(store, unit.as_str(), fix_round, findings)
 }
 
 pub fn matrix_rows(brief: &Brief) -> Vec<TestRow> {
