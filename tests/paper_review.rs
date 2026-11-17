@@ -677,13 +677,14 @@ fn reviewer_charge_recorded() {
     c.assert_charge();
 }
 #[test]
-fn budget_refusal_never_calls() {
+fn zero_budget_never_refuses_and_still_meters() {
     let c = Case::new();
     policy::set(c.store(), "budget.reviewer", "0").unwrap();
     let f = Fake::new("ready", json!([]));
-    assert_eq!(c.run_review(&f).unwrap_err().kind, "budget_exceeded");
-    assert!(f.calls.lock().unwrap().is_empty());
-    c.no_review();
+    let record = c.run_review(&f).expect("owner no-caps rule: a budget never refuses a review");
+    assert_eq!(record.verdict, "ready");
+    assert_eq!(f.calls.lock().unwrap().len(), 1);
+    assert_eq!(record.tokens, 10, "the review's usage is still metered");
 }
 fn failed_review(mut f: Fake, kind: &str, cancel: bool) {
     let c = Case::new();
