@@ -1,4 +1,4 @@
-use super::{validate, Cause, LaunchRequest, Routine};
+use super::{followup::FollowupState, validate, Cause, LaunchRequest, Routine};
 use crate::base::{atomic_write, Failure, Res};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -72,6 +72,30 @@ impl Store {
     pub fn routines(&self) -> Res<Vec<Routine>> {
         let _lock = self.lock()?;
         self.read("routines.json")
+    }
+    pub(super) fn insert_templates(&self, templates: Vec<Routine>) -> Res<()> {
+        for template in &templates {
+            validate(template)?;
+        }
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        for template in templates {
+            if !routines.iter().any(|r| r.id == template.id) {
+                routines.push(template);
+            }
+        }
+        self.write("routines.json", &routines)
+    }
+
+    pub(super) fn update_followup<T>(
+        &self,
+        update: impl FnOnce(&mut FollowupState) -> Res<T>,
+    ) -> Res<T> {
+        let _lock = self.lock()?;
+        let mut state = self.read("followup.json")?;
+        let result = update(&mut state)?;
+        self.write("followup.json", &state)?;
+        Ok(result)
     }
     pub fn put(&self, routine: &Routine) -> Res<()> {
         validate(routine)?;

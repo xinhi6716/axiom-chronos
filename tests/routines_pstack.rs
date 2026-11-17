@@ -40,6 +40,12 @@ struct Work {
 }
 
 impl RoutineWork for Work {
+    fn check_verify_harness(&self, _: &Path) -> Res<()> {
+        Ok(())
+    }
+    fn check_feature_map(&self, _: &Path) -> Res<()> {
+        Ok(())
+    }
     fn skill(&self, name: &str) -> Res<String> {
         Ok(format!("shipped {name}"))
     }
@@ -92,7 +98,13 @@ impl Fixture {
     }
     fn project(&self) -> PathBuf {
         let project = self.directory.path().join("project");
-        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(project.join(".axiom/routines")).unwrap();
+        fs::write(project.join(".axiom/routines/benny.json"), r#"{"schema_version":1,"repo":"octo/project","triage_identity":"triage-bot","verdict_wait_minutes":45,"triage_follow_up_minutes":10,"scope":"src"}"#).unwrap();
+        fs::write(
+            project.join(".axiom/routines/feature-map.md"),
+            "fixture map",
+        )
+        .unwrap();
         project
     }
     fn routine(&self, id: &str) -> Routine {
@@ -102,7 +114,10 @@ impl Fixture {
             wish: "fixture".into(),
             enabled: true,
             schedule: None,
-            triggers: vec![],
+            triggers: vec![axiom::routines::Trigger {
+                kind: EventKind::GithubIssue,
+                repo: event().repo,
+            }],
         }
     }
     fn triage(&self) -> Source {
@@ -144,6 +159,9 @@ fn verdict() -> Verdict<'static> {
         class: Class::Bug,
         evidence: "report L2 to src/view.rs",
         body: "Confirmed ordinary rendering regression",
+        area: None,
+        code_path: None,
+        measurements: &[],
     }
 }
 
@@ -227,6 +245,7 @@ fn triage_posts_one_verdict_and_refuses_second() {
         at_ms: 101,
     };
     f.clock.set(102);
+    f.gh.report.lock().unwrap().comments.push(addressed.clone());
     assert_eq!(
         error(
             f.run()

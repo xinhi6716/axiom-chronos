@@ -1,3 +1,4 @@
+pub mod benny_config;
 pub mod followup;
 pub mod runner;
 pub mod store;
@@ -74,6 +75,10 @@ pub struct LaunchRequest {
 }
 pub trait WishLauncher: Send + Sync {
     fn launch(&self, request: &LaunchRequest) -> Res<String>;
+
+    fn followup_services(&self) -> Option<followup::Services<'_>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]
