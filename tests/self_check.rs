@@ -42,6 +42,14 @@ impl Fixture {
                 .unwrap()
                 .success());
         }
+        let base_tree = orch::snapshot(&repo, &["src/".into()]);
+        assert!(base_tree.starts_with("tree:"), "fixture needs a scoped Git tree");
+        fs::create_dir_all(store.join("checkpoints")).unwrap();
+        fs::write(
+            store.join("checkpoints/one.json"),
+            json!({"unit":"one", "attempt_id":"a1", "base_tree":base_tree}).to_string(),
+        )
+        .unwrap();
         let brief = store.join("one.brief");
         fs::write(&brief,format!("GOAL test\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTRACT behavior\nTEST_MATRIX\ns1 | behaviour | src/test.py::test_case | checks behavior | echo ok\nCONTEXT\nFAKE_SELFCHECK {}\nFAKE_SELFCHECK_WRITE {}\n",answer,edit)).unwrap();
         fs::write(
@@ -213,8 +221,14 @@ fn report_schema_and_asset() {
         json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
         "",
     );
+    let base_tree = orch::snapshot(&f.repo, &["src/".into()]);
+    fs::write(f.repo.join("src/worker.py"), "result = 1\n").unwrap();
+    let built_tree = orch::snapshot(&f.repo, &["src/".into()]);
+    assert_ne!(base_tree, built_tree);
     f.run();
     let r = f.report();
+    assert_eq!(r["base_tree"], base_tree, "retain the recorded attempt base");
+    assert_eq!(r["tree"], built_tree, "judge the worker's current scoped tree");
     for k in [
         "unit",
         "attempt_id",
@@ -277,6 +291,18 @@ fn gate_through_each_entry() {
     axiom::engine::policy::save(&f.store, &policy).unwrap();
     let add = |kind: &str, exit_code: i32, commit: &str| orch::append_evidence(&f.store, "one", &orch::Evidence {kind: kind.into(), command: "a1|engine-selfcheck:test".into(), exit_code, commit: commit.into(), ts: "1".into()}).unwrap();
     add("verify", 0, &tree);
+    orch::proof::record(&f.store, "one", &json!({
+        "v": 1, "unit": "one", "attempt_id": "a1", "tree": tree,
+        "e01_revision": {"status":"PASS", "commit":tree},
+        "e02_repro": {"status":"NOT_RUN"},
+        "e03_run": [
+            {"kind":"types", "status":"PASS", "command":"cargo check", "exit":0},
+            {"kind":"lint", "status":"PASS", "command":"axiom lint --code", "exit":0},
+            {"kind":"matrix", "status":"PASS", "command":"echo ok", "exit":0}
+        ],
+        "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/one.evidence.tsv"},
+        "e05_limits": {"status":"PASS", "not_run":[]}
+    })).unwrap();
     orch::review_pack(&f.store, "one", &f.repo).unwrap();
     let pack = orch::pack_path(&f.store, "one");
     fs::write(&pack, format!("{}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
