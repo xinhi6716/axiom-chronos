@@ -1,0 +1,41 @@
+{
+  "wall_clock_s": 300.0,
+  "finished": true,
+  "codex_busy_share": 0.5666666666666667,
+  "slot_idle_while_eligible_share": 0.43333333333333335,
+  "codex_mean_concurrency": 0.6333333333333333,
+  "idle_split": {
+    "wish_down": 0.0,
+    "hangs": 0.0,
+    "waiting_claude": 8.0,
+    "accept_queue": 60.0,
+    "builds": 0.0,
+    "barriers": 0.0,
+    "other": 62.0
+  },
+  "accept_runs": 3,
+  "accept_queue_wait_p95_s": 50.0,
+  "ready_to_start_p95_s": 180.0,
+  "reviews": 1,
+  "fix_units": 1,
+  "max_fix_chain": 1,
+  "claude_usd_by_model": {
+    "claude-sonnet-5-5": 0.738
+  },
+  "codex_tokens": {
+    "cached": 350000,
+    "uncached": 1450000,
+    "output": 180000
+  },
+  "priced_cost_usd": 6.553,
+  "unknown_usage": [],
+  "manual_resumes": 1,
+  "intervention_minutes": 3.5,
+  "first_pass_rate": 0.0,
+  "reviews_per_verified_unit": 0.5,
+  "gate_only_units": null,
+  "codex_input_per_verified_module": 900000.0,
+  "codex_uncached_per_verified_module": 725000.0,
+  "claude_tokens_per_verified_module": 196500.0,
+  "idle_tokens": null
+}
