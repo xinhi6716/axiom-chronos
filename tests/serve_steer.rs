@@ -1,8 +1,10 @@
 use axiom::{
     goal,
     service::{
-        login, protocol::{SteerMessage, SteerRequest}, steer::{self, Steering}, tray, Client,
-        Server, ServerOptions,
+        login,
+        protocol::{SteerMessage, SteerRequest},
+        steer::{self, Steering},
+        tray, Client, Server, ServerOptions,
     },
 };
 
@@ -18,7 +20,8 @@ fn attach(client: &str) -> SteerMessage {
 fn inject(client: &str) -> SteerMessage {
     SteerMessage {
         request: SteerRequest::InjectInterjection {
-            wish: WISH.into(), text: "Review the assumptions first.".into(),
+            wish: WISH.into(),
+            text: "Review the assumptions first.".into(),
         },
         client: client.into(),
     }
@@ -36,11 +39,23 @@ fn second_attach_refused() {
     let home = tempfile::tempdir().unwrap();
     let mut steering = Steering::default();
     let send = |steering: &mut Steering, msg| steering.handle(home.path(), Some(WISH), &msg);
-    assert!(send(&mut steering, attach("first")).is_ok(), "running wish accepts its first client");
-    assert!(send(&mut steering, attach("first")).is_ok(), "the same client can replay attach");
-    assert!(matches!(send(&mut steering, attach("second")), Err(e) if e.kind == "attached_elsewhere"));
-    assert!(matches!(send(&mut steering, inject("second")), Err(e) if e.kind == "attached_elsewhere"));
-    assert!(matches!(send(&mut steering, release("second")), Err(e) if e.kind == "attached_elsewhere"));
+    assert!(
+        send(&mut steering, attach("first")).is_ok(),
+        "running wish accepts its first client"
+    );
+    assert!(
+        send(&mut steering, attach("first")).is_ok(),
+        "the same client can replay attach"
+    );
+    assert!(
+        matches!(send(&mut steering, attach("second")), Err(e) if e.kind == "attached_elsewhere")
+    );
+    assert!(
+        matches!(send(&mut steering, inject("second")), Err(e) if e.kind == "attached_elsewhere")
+    );
+    assert!(
+        matches!(send(&mut steering, release("second")), Err(e) if e.kind == "attached_elsewhere")
+    );
 }
 
 #[test]
@@ -48,14 +63,24 @@ fn inject_read_by_core_at_next_decision() {
     let home = tempfile::tempdir().unwrap();
     let cwd = home.path().to_str().unwrap();
     let _ = goal::open(home.path(), WISH, "Original wish", Some(cwd)).unwrap();
-    let next_decision = || goal::load(home.path(), WISH).unwrap().and_then(|g| g.interjection);
+    let next_decision = || {
+        goal::load(home.path(), WISH)
+            .unwrap()
+            .and_then(|g| g.interjection)
+    };
     let mut steering = Steering::default();
     let _ = steering.handle(home.path(), Some(WISH), &attach("owner"));
-    assert!(next_decision().is_none(), "attachment itself does not change the core's input");
+    assert!(
+        next_decision().is_none(),
+        "attachment itself does not change the core's input"
+    );
     let result = steering.handle(home.path(), Some(WISH), &inject("owner"));
     let pending = next_decision();
-    assert_eq!(pending.as_ref().map(|i| i.prompt.as_str()), Some("Review the assumptions first."),
-        "fake core finds injected text in its next goal read");
+    assert_eq!(
+        pending.as_ref().map(|i| i.prompt.as_str()),
+        Some("Review the assumptions first."),
+        "fake core finds injected text in its next goal read"
+    );
     assert_eq!(result.unwrap().interjection, pending.unwrap().id);
 }
 
@@ -65,18 +90,30 @@ fn release_returns_control_to_daemon() {
     let mut steering = Steering::default();
     let _ = steering.handle(home.path(), Some(WISH), &attach("owner"));
     for _ in 0..2 {
-        assert!(steering.handle(home.path(), Some(WISH), &release("owner")).is_ok(),
-            "release and replay hand back control without error");
+        assert!(
+            steering
+                .handle(home.path(), Some(WISH), &release("owner"))
+                .is_ok(),
+            "release and replay hand back control without error"
+        );
     }
-    assert!(matches!(steering.handle(home.path(), Some(WISH), &inject("owner")), Err(e) if e.kind == "not_attached"));
-    assert!(steering.handle(home.path(), Some(WISH), &attach("another")).is_ok());
+    assert!(
+        matches!(steering.handle(home.path(), Some(WISH), &inject("owner")), Err(e) if e.kind == "not_attached")
+    );
+    assert!(steering
+        .handle(home.path(), Some(WISH), &attach("another"))
+        .is_ok());
 }
 
 #[test]
 fn rejects_attach_without_a_running_wish() {
     let home = tempfile::tempdir().unwrap();
     let result = Steering::default().handle(home.path(), None, &attach("owner"));
-    assert_eq!(result.err().map(|e| e.kind), Some("not_running".into()), "non-running wish rejects attach");
+    assert_eq!(
+        result.err().map(|e| e.kind),
+        Some("not_running".into()),
+        "non-running wish rejects attach"
+    );
 }
 
 #[test]
@@ -89,20 +126,33 @@ fn daemon_dispatches_new_operations_and_preserves_legacy_replies() {
         desktop: Box::new(tray::Recording::default()),
         login: Box::new(login::Recording::default()),
         login_launch: false,
-    }).unwrap();
+    })
+    .unwrap();
     let old_status = Client::connect(home.path()).and_then(|client| client.status());
     let new_result = steer::request(home.path(), &attach("owner"));
     let old_unknown = {
         use axiom::base::ipc::{self, Conn};
         let mut conn = Conn::connect(&server.endpoint, std::time::Duration::from_secs(2)).unwrap();
-        ipc::write_json(&mut conn, &serde_json::json!({"op":"future_unknown_operation"})).unwrap();
-        ipc::read_json(&mut std::io::BufReader::new(conn), 4096).unwrap().unwrap()
+        ipc::write_json(
+            &mut conn,
+            &serde_json::json!({"op":"future_unknown_operation"}),
+        )
+        .unwrap();
+        ipc::read_json(&mut std::io::BufReader::new(conn), 4096)
+            .unwrap()
+            .unwrap()
     };
     server.quit(false).unwrap();
     assert_eq!(server.wait(), 0);
-    assert!(old_status.is_ok(), "version-1 client still connects and reads status");
+    assert!(
+        old_status.is_ok(),
+        "version-1 client still connects and reads status"
+    );
     assert_eq!(old_unknown["error"]["kind"], "invalid_argument");
     assert_eq!(old_unknown["error"]["message"], "unknown operation");
-    assert_eq!(new_result.err().map(|e| e.kind), Some("not_found".into()),
-        "live daemon dispatches attach and reports the missing wish, not an unknown operation");
+    assert_eq!(
+        new_result.err().map(|e| e.kind),
+        Some("not_found".into()),
+        "live daemon dispatches attach and reports the missing wish, not an unknown operation"
+    );
 }

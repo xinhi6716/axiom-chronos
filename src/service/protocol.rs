@@ -9,6 +9,16 @@ pub enum SteerRequest {
     ReleaseToDaemon { wish: String },
 }
 
+impl SteerRequest {
+    pub fn wish(&self) -> &str {
+        match self {
+            Self::AttachSteer { wish }
+            | Self::InjectInterjection { wish, .. }
+            | Self::ReleaseToDaemon { wish } => wish,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SteerMessage {
     #[serde(flatten)]
