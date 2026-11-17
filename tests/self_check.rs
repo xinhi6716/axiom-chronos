@@ -64,8 +64,8 @@ impl Fixture {
             log,
         }
     }
-    fn run(&self) -> self_check::SelfCheck {
-        self_check::run(
+    fn check(&self) -> axiom::base::Res<self_check::SelfCheck> {
+        self_check::run_settled(
             &self.server,
             Some(self._temp.path()),
             &self.store,
@@ -73,7 +73,9 @@ impl Fixture {
             "a1",
             &self.repo,
         )
-        .unwrap()
+    }
+    fn run(&self) -> self_check::SelfCheck {
+        self.check().unwrap()
     }
     fn report(&self) -> Value {
         serde_json::from_slice(&fs::read(self.store.join("reports/one.selfcheck.json")).unwrap())
@@ -109,24 +111,17 @@ fn finds_contract_mismatch() {
     assert_eq!(f.run().findings[0].kind, "contract_mismatch");
 }
 #[test]
-fn fix_inside_scope_reverifies() {
-    let f = Fixture::new(
-        json!({"status":"pass","changed":true,"fixed":1,"findings":[]}),
-        "src/test.py",
+fn read_only_judge_edit_fails_without_reverification() {
+    let f = Fixture::new(pass_answer(), "src/test.py");
+    let check = f.check();
+    assert!(
+        check.as_ref().is_ok_and(|c| c.status == "fail" && c.changed && c.fixed == 0),
+        "an unreported in-scope edit must fail the self-check: {check:?}"
     );
-    let x = f.run();
-    assert!(x.changed);
-    assert_eq!(x.fixed, 1);
-    assert_eq!(x.status, "pass");
-    assert_eq!(f.report()["changed"], true);
-    assert_eq!(
-        orch::evidence(&f.store, "one")
-            .unwrap()
-            .last()
-            .unwrap()
-            .exit_code,
-        0
-    );
+    assert_eq!(f.report()["status"], "fail");
+    let evidence = orch::evidence(&f.store, "one").unwrap();
+    let outcomes: Vec<_> = evidence.iter().map(|r| (r.kind.as_str(), r.exit_code)).collect();
+    assert_eq!(outcomes, [("selfcheck", 1)], "a judge edit must never trigger VERIFY or matrix");
 }
 #[test]
 fn edit_outside_scope_fails() {
@@ -181,7 +176,7 @@ fn model_and_effort_applied() {
         .any(|r| r["method"] == "turn/start" && r["params"]["effort"] == "high"));
 }
 #[test]
-fn self_check_builds_in_the_unit_module_lane() {
+fn read_only_judge_has_no_writable_build_lane() {
     let f = Fixture::new(
         json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
         "",
@@ -191,24 +186,24 @@ fn self_check_builds_in_the_unit_module_lane() {
         "[package]\nname='fixture'\nversion='0.1.0'\n",
     )
     .unwrap();
-    f.run();
+    let before = orch::snapshot(&f.repo, &["src/".into()]);
+    let check = f.check();
+    assert!(
+        check.as_ref().is_ok_and(|c| c.status == "pass" && !c.changed && c.fixed == 0),
+        "an unchanged attempt must pass its read-only self-check: {check:?}"
+    );
+    assert_eq!(orch::snapshot(&f.repo, &["src/".into()]), before);
     let log = fs::read_to_string(&f.log).unwrap();
     let start: Value = log
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .find(|r| r["method"] == "thread/start")
         .unwrap();
-    let config = &start["params"]["config"];
-    let target = config["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no lane target: {config}"));
+    assert_eq!(start["params"]["sandbox"], "read-only", "the judge must request read-only access");
+    let roots = &start["params"]["config"]["sandbox_workspace_write"]["writable_roots"];
     assert!(
-        std::path::Path::new(target).ends_with(std::path::Path::new("lanes").join("m")),
-        "{target}"
-    );
-    assert_eq!(
-        config["sandbox_workspace_write"]["writable_roots"],
-        json!([target])
+        roots.is_null() || roots.as_array().is_some_and(Vec::is_empty),
+        "the judge must not request writable roots: {roots}"
     );
 }
 
