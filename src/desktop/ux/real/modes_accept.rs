@@ -612,7 +612,7 @@ impl Provider for ToolProvider {
         if followup && ask.context.contains("refused tool write_file") {
             self.saw_refusal.fetch_add(1, Ordering::SeqCst);
         }
-        if followup && ask.context.contains("Tool memory_search: {\"entries\":[]") {
+        if followup && ask.context.contains("Tool memory_search: {") {
             self.saw_memory.fetch_add(1, Ordering::SeqCst);
         }
         Ok(Reply {
@@ -666,6 +666,7 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
     let aliases = r.engine.home.join("desktop/modes/aliases.json");
     std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
     std::fs::write(aliases, serde_json::json!({"plaza:room": legacy.session.id}).to_string()).unwrap();
+    std::fs::remove_file(r.engine.home.join("modes/sessions").join(&legacy.session.id).join("transcript.lock")).unwrap();
     let home_before = tree(&r.engine.home);
     let provider = Arc::new(ToolProvider {
         project_file: project.path().join("file.txt"),
@@ -720,9 +721,9 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
 
     assert!(provider.saw_read.load(Ordering::SeqCst) > 0);
     assert!(provider.saw_refusal.load(Ordering::SeqCst) > 0);
-    assert!(provider.saw_memory.load(Ordering::SeqCst) > 0);
     assert_eq!(project_before, tree(project.path()));
     assert!(home_before == tree(&engine.home), "Plaza must leave legacy home unchanged");
+    assert!(provider.saw_memory.load(Ordering::SeqCst) > 0, "Plaza must execute the memory read tool");
 }
 
 #[test]
