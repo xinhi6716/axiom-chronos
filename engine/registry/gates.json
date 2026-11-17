@@ -21,6 +21,14 @@
     {"id":"formal-verify","platforms":["windows","linux"],"command":"cargo test --locked --offline --no-fail-fast --test formal_verify","stage":"formal-verify"},
     {"id":"statechart","platforms":["windows","linux"],"command":"cargo test --locked --offline --no-fail-fast --test statechart","stage":"formal-verify"}
   ],
+  "prose_lint": {
+    "source": "skills/unslop/SKILL.md",
+    "filler_phrases": [
+      {"rule":"unslop-23","phrase":"In order to","fix":"To"},
+      {"rule":"unslop-23","phrase":"Due to the fact that","fix":"Because"},
+      {"rule":"unslop-23","phrase":"It is important to note that","fix":""}
+    ]
+  },
   "windows_only_owner_signoff": null,
   "windows_only": [
     {"id":"win32-isolation","path":"tests/desktop-smoke/tests/isolation.rs","why":"Win32 off-primary-display window placement and cleanup."},
@@ -41,6 +49,8 @@
     {"id":"prompt.dispatch","kind":"prompt_cap","asserts":{"quantity":"prompt_bytes","bound":"max"},"why":"Preserve the current individual LF-byte budget without adding a runtime work cap.","source":{"file":"tests/prompt_size.rs","test":"prompt_sizes_stay_within_caps"},"scope":["engine/DISPATCH.md"],"value":3412},
     {"id":"prompt.wish","kind":"prompt_cap","asserts":{"quantity":"prompt_bytes","bound":"max"},"why":"Preserve the current individual LF-byte budget without adding a runtime work cap.","source":{"file":"tests/prompt_size.rs","test":"prompt_sizes_stay_within_caps"},"scope":["engine/skills/wish/SKILL.md"],"value":7893},
     {"id":"prompt.aggregate","kind":"prompt_cap","asserts":{"quantity":"aggregate_prompt_bytes","bound":"max"},"why":"Keep the existing combined LF-byte cap unchanged.","source":{"file":"tests/prompt_size.rs","test":"prompt_sizes_stay_within_caps"},"scope":["engine/agents/dispatcher.md","engine/DISPATCH.md","engine/skills/wish/SKILL.md"],"value":20813},
+    {"id":"prompt.agy-argv","kind":"prompt_cap","asserts":{"quantity":"argv_prompt_utf16_units","bound":"max"},"why":"Record the existing argv delivery boundary; this is not a cap on model work or on stdin delivery.","source":{"file":"tests/gate_registry.rs","test":"existing_command_line_prompt_limits_are_registered"},"scope":["src/council/**","src/review/**"],"value":30000},
+    {"id":"prompt.agy-review","kind":"prompt_cap","asserts":{"quantity":"review_prompt_capture_utf16_units","bound":"max"},"why":"The existing review budget reserves 4000 UTF-16 units below the argv delivery boundary.","source":{"file":"tests/gate_registry.rs","test":"existing_command_line_prompt_limits_are_registered"},"scope":["src/review/**"],"derived_from":"prompt.agy-argv","headroom":4000,"value":26000},
     {"id":"render-effect","kind":"candidate","asserts":"Keep the proposed per-frame effect check inactive until proven by a recorded failure.","why":"A once-only effect guarded by presence of the stored handle is not a per-frame effect.","source":{"file":"tests/gate_registry.rs","test":"render_effect_candidate_inactive_until_failure"},"scope":["src/desktop/**"],"pattern":"Unguarded cx.observe, cx.subscribe or cx.spawn in fn render; exclude creation guarded by presence of the stored handle.","failed_on":[],"promote_to":"S06","value":null},
     {"id":"rule.lock-order","kind":"rule","asserts":{"workflow":"lock_order","before":"claims","after":"store"},"why":"P3/P8 found the written order reversed the observed order: claims mutex before the store file lock.","source":{"file":"tests/gate_registry.rs","test":"historical_lock_order_conflict"},"scope":["src/orch/**"],"level":"runtime","higher_levels_rejected":{"architecture":"Acquisitions occur within the same store layer.","type":"The order spans an in-process mutex and an independent file lock.","lint":"Local syntax cannot establish acquisition order across call sites."},"enforced_by":{"file":"src/orch/registry.rs","test":"tests/gate_registry.rs::historical_lock_order_conflict"},"failed_on":[{"fixture":"historical_lock_order_conflict"}],"value":null},
     {"id":"legacy.council-cap-fields","kind":"legacy_api","asserts":"Remove the retired council cap fields before release.","why":"Display-only fields are transitional and must not outlive their deleting module.","source":{"file":"refs/planb/decisions.md","line":33},"scope":["module:desk-gates","src/council/**"],"deleting_module":"desk-gates","value":null},

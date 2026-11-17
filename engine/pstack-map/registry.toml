@@ -136,7 +136,7 @@ code = ["src/orch/registry.rs::check_module_paths"]
 tests = [{ fn = "tests/gate_registry.rs::module_mixing_engine_prompts_and_product_paths_refused", first = "beta1-red" }]
 
 # Co-module evidence (the owner fragment registers the row ID).
-# PM-10: prose-lint; shared registry word rules still open.
+# PM-10: prose-lint; engine/registry/gates.json; word_rules_are_registered_for_prose_lint.
 # PM-40: pstack-gates; engine/registry/ask-by-default.toml; every_ask_by_default_class_never_auto_dismissed.
 # PR-13: briefs; src/orch/registry.rs; duplicate_quantity_detected.
 # GD-51: orch-core; actionable Failure inventory contract still open.
