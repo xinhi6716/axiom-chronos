@@ -139,5 +139,5 @@ tests = [{ fn = "tests/gate_registry.rs::module_mixing_engine_prompts_and_produc
 # PM-10: prose-lint; engine/registry/gates.json; word_rules_are_registered_for_prose_lint.
 # PM-40: pstack-gates; engine/registry/ask-by-default.toml; every_ask_by_default_class_never_auto_dismissed.
 # PR-13: briefs; src/orch/registry.rs; duplicate_quantity_detected.
-# GD-51: orch-core; actionable Failure inventory contract still open.
+# GD-51: orch-core; engine/registry/failure-actions.json; every_failure_kind_has_actionable_message.
 # GD-79: evolve-loop; src/orch/registry.rs; engine_prompt_change_without_eval_record_refused.

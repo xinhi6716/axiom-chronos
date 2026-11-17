@@ -1,6 +1,6 @@
 use axiom::base::Res;
 use axiom::orch::registry::{check_change, correction_candidates, triage_pattern};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 use syn::visit::{self, Visit};
-use tempfile::{TempDir, tempdir};
+use tempfile::{tempdir, TempDir};
 
 const REGISTRY: &str = "engine/registry/gates.json";
 
@@ -636,7 +636,7 @@ fn entries(manifest: &Value) -> &[Value] {
 #[derive(Default)]
 struct FailureCalls {
     literal: BTreeSet<String>,
-    dynamic: BTreeMap<String, usize>,
+    dynamic: usize,
 }
 
 impl<'ast> Visit<'ast> for FailureCalls {
@@ -653,21 +653,21 @@ impl<'ast> Visit<'ast> for FailureCalls {
                 {
                     self.literal.insert(kind.value());
                 } else {
-                    let expression = match call.args.first() {
-                        Some(syn::Expr::Path(path)) => path
-                            .path
-                            .segments
-                            .iter()
-                            .map(|s| s.ident.to_string())
-                            .collect::<Vec<_>>()
-                            .join("::"),
-                        _ => panic!("register the expression for non-path Failure::new kind"),
-                    };
-                    *self.dynamic.entry(expression).or_default() += 1;
+                    self.dynamic += 1;
                 }
             }
         }
         visit::visit_expr_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if let Ok(args) = mac.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) {
+            for arg in &args {
+                self.visit_expr(arg);
+            }
+        }
     }
 }
 
@@ -680,6 +680,7 @@ fn every_failure_kind_has_actionable_message() {
     );
     let inventory: Value =
         serde_json::from_str(&fs::read_to_string(inventory_path).unwrap()).unwrap();
+    assert_eq!(inventory["version"], 1, "versioned Failure inventory");
     let mut literals = BTreeSet::new();
     let mut dynamics = BTreeMap::new();
     for file in git(root(), &["ls-files", "--", "src"])
@@ -695,12 +696,9 @@ fn every_failure_kind_has_actionable_message() {
             &syn::parse_file(&source).unwrap_or_else(|err| panic!("parse {file}: {err}")),
         );
         literals.extend(calls.literal);
-        dynamics.extend(
-            calls
-                .dynamic
-                .into_iter()
-                .map(|(expr, n)| (format!("{file}::{expr}"), n)),
-        );
+        if calls.dynamic > 0 {
+            dynamics.insert(file.to_owned(), calls.dynamic);
+        }
     }
     assert!(
         !literals.is_empty(),
@@ -717,7 +715,13 @@ fn every_failure_kind_has_actionable_message() {
     );
     for (site, row) in dynamic {
         let kinds = row["kinds"].as_array().unwrap();
-        assert!(!kinds.is_empty(), "list possible kinds for {site}");
+        assert!(
+            !kinds.is_empty()
+                || row["forwards"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            "list possible kinds or identify the upstream source of forwarded kinds for {site}"
+        );
         for kind in kinds {
             literals.insert(kind.as_str().unwrap().to_owned());
         }
@@ -768,7 +772,7 @@ fn active_rulings_match_core_roster() {
     let expected: BTreeSet<_> = (2..=16)
         .map(|n| format!("D{n}"))
         .chain((1..=6).map(|n| format!("R2-{n}")))
-        .chain([3, 4, 8, 9, 10, 11, 12, 13, 14, 18, 21, 22, 23, 24].map(|n| format!("PB-{n}")))
+        .chain([3, 4, 8, 9, 10, 11, 12, 13, 14, 18, 21, 22, 23, 24, 25].map(|n| format!("PB-{n}")))
         .collect();
     assert_eq!(
         active, expected,
@@ -789,12 +793,19 @@ fn planned_ruling_cannot_resolve_conflict() {
     );
     ruling["resolves"] = json!([["seam-ban", "seam-open"]]);
     ruling["status"] = json!("planned");
-    let repo = fixture(&[base, ruling]);
+    let repo = fixture(&[base, ruling.clone()]);
     outcome(
         check_change(repo.path(), &json!({"op":"add", "entry":candidate})),
         "registry_conflict",
         "planned ruling is not authority",
         &["seam-ban", "seam-open"],
+    );
+    ruling["status"] = json!("active");
+    outcome(
+        check_change(repo.path(), &json!({"op":"change", "entry":ruling})),
+        "registry_conflict",
+        "a candidate cannot promote its own planned ruling",
+        &["planned-ruling"],
     );
 }
 

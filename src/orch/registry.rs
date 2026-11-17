@@ -133,10 +133,10 @@ impl Entry {
             Assertion::Test(TestAssertion::Quantity { quantity, .. })
                 if quantity.trim().is_empty() || !self.value.is_number() =>
             {
-                return Err(bad("quantity and numeric value"))
+                return Err(bad("quantity and numeric value"));
             }
             Assertion::Test(TestAssertion::Fact { fact, .. }) if fact.trim().is_empty() => {
-                return Err(bad("fact"))
+                return Err(bad("fact"));
             }
             Assertion::Test(TestAssertion::Order {
                 workflow,
@@ -147,7 +147,7 @@ impl Entry {
                 || after.trim().is_empty()
                 || before == after =>
             {
-                return Err(bad("order between distinct steps"))
+                return Err(bad("order between distinct steps"));
             }
             Assertion::Text(s) if s.trim().is_empty() => return Err(bad("asserts")),
             _ => {}
@@ -165,6 +165,14 @@ impl Entry {
         }
         if self.kind == Kind::LegacyApi && text(self.meta("deleting_module")).is_none() {
             return Err(bad("deleting_module"));
+        }
+        if self.kind == Kind::Ruling
+            && self
+                .meta
+                .get("status")
+                .is_some_and(|status| !matches!(status.as_str(), Some("active" | "planned")))
+        {
+            return Err(bad("ruling status (active or planned)"));
         }
         if self.kind == Kind::Candidate {
             if text(self.meta("pattern")).is_none() || !failures(self.meta("failed_on"), true) {
@@ -304,6 +312,7 @@ impl Registry {
     fn ruling_for(&self, left: &str, right: &str, scope: &str) -> bool {
         self.entries.iter().any(|ruling| {
             ruling.kind == Kind::Ruling
+                && ruling.meta("status") != "planned"
                 && ruling.scope.iter().any(|s| covers(s, scope))
                 && ruling
                     .meta("resolves")
@@ -372,7 +381,9 @@ impl Registry {
                 || old.meta("enforced_by") != row.meta("enforced_by")
                 || old.meta("accept") != row.meta("accept")
                 || (old.meta("unskippable") == true && row.meta("unskippable") != true)
-                || (old.meta("resolves") != row.meta("resolves") && old.kind == Kind::Ruling);
+                || (old.kind == Kind::Ruling
+                    && (old.meta("resolves") != row.meta("resolves")
+                        || old.meta("status") != row.meta("status")));
             let promoted = old.kind == Kind::Candidate
                 && row.kind == Kind::Rule
                 && failures(row.meta("failed_on"), false)
@@ -391,12 +402,15 @@ impl Registry {
                 )));
             }
         }
-        if row.kind == Kind::Candidate {
+        if row.kind == Kind::Candidate
+            || (row.kind == Kind::Ruling && row.meta("status") == "planned")
+        {
             return Ok(());
         }
         for base in &self.entries {
             if base.id == row.id
                 || base.kind == Kind::Candidate
+                || (base.kind == Kind::Ruling && base.meta("status") == "planned")
                 || !contradicts(&base.asserts, &row.asserts)
             {
                 continue;
