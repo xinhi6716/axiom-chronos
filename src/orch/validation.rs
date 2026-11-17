@@ -113,6 +113,20 @@ pub fn run_once(
         previous = Some((exit, hash));
     }
 }
+pub fn run_once_checked(
+    store: &Path,
+    k: &ValidationKey,
+    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
+    run: &mut dyn FnMut() -> Res<Value>,
+) -> Res<Value> {
+    if !still_valid(k)? {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "The ACCEPT validation key changed; recompute it before running ACCEPT",
+        ));
+    }
+    run_once(store, k, run)
+}
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
     let m = module_spec(store, module)?;
     Ok(ValidationKey {
