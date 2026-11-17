@@ -1,6 +1,7 @@
 use super::types::*;
 use crate::base::{Failure, Res};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -496,4 +497,34 @@ pub fn apply_typed(
         nodes: typed.nodes.len(),
         links: typed.links.len(),
     })
+}
+
+pub(crate) struct GraphTxAdapter;
+
+impl crate::seams::GraphTx for GraphTxAdapter {
+    fn migrate(&self, tx: &Transaction<'_>) -> Res<()> {
+        migrate(tx)
+    }
+
+    fn apply_typed(
+        &self,
+        tx: &Transaction<'_>,
+        project_dir: &Path,
+        entry_id: i64,
+        typed: &Value,
+    ) -> Res<Value> {
+        let typed = TypedWrite::deserialize(typed).map_err(invalid)?;
+        let report = apply_typed(tx, project_dir, entry_id, &typed)?;
+        tx.execute("UPDATE g_meta SET revision=revision+1 WHERE singleton=1", [])
+            .map_err(err)?;
+        serde_json::to_value(report).map_err(err)
+    }
+
+    fn lint(&self, home: &Path, project_dir: &Path) -> Res<Vec<Value>> {
+        let store = GraphStore::open_existing(home)?.ok_or_else(|| err("memory database missing"))?;
+        Ok(super::lint::check(&store, project_dir)?
+            .into_iter()
+            .map(|problem| serde_json::json!({"kind": problem.kind, "message": problem.message}))
+            .collect())
+    }
 }
