@@ -196,6 +196,7 @@ impl Context {
 }
 
 struct HeldWriter {
+    attempt: Option<String>,
     _file: File,
     _storage: Lease,
     _target: Option<Lease>,
@@ -324,10 +325,9 @@ fn writer_impl(
     base::require_slug("unit", unit)?;
     let ctx = Context::new(store, repo)?;
     let path = ctx.path(store, unit);
-    let file = lock(
-        &ctx.lock_dir()?.join(format!("writer-{unit}.lock")),
-        "writer_held",
-    )?;
+    let lock_path = ctx.lock_dir()?.join(format!("writer-{unit}.lock"));
+    let file = lock(&lock_path, "writer_held")?;
+    let attempt = current_attempt(store, unit)?;
     let units = super::read_units(store)?;
     let u = units
         .iter()
@@ -379,6 +379,7 @@ fn writer_impl(
     let result: Res<(Writer, Option<Lease>)> = (|| {
         let work = worktree::register_engine(&ctx.home, &path, &ctx.owner)?
             .ok_or_else(|| Failure::new("git", "writer is not a linked worktree"))?;
+        storage.set_meta(&path, json!({"writer_lock": lock_path}))?;
         let head = commit(&path, "HEAD")?;
         let resumed = work.meta["writer_base"]
             .as_str()
@@ -422,9 +423,16 @@ fn writer_impl(
         ))
     })();
     let (writer, target) = result?;
+    if current_attempt(store, unit)? != attempt {
+        return Err(Failure::new(
+            "conflict",
+            "attempt changed during writer build",
+        ));
+    }
     held()?.insert(
         path,
         HeldWriter {
+            attempt,
             _file: file,
             _storage: lease,
             _target: target,
@@ -435,10 +443,107 @@ fn writer_impl(
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum Disposition { Failed, Superseded, Paused }
+pub enum Disposition {
+    Failed,
+    Superseded,
+    Paused,
+}
 
-pub fn settle_writer(_store: &Path, _repo: &Path, _unit: &str, _attempt: &str, _end: Disposition) -> Res<Value> {
-    Err(Failure::new("not_implemented", "settle_writer"))
+fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
+    Ok(store::read_claims(store)?
+        .into_iter()
+        .find(|c| c.unit == unit)
+        .map(|c| c.attempt))
+}
+
+fn owned(ctx: &Context, storage: &Ledger, path: &Path, unit: &str) -> Res<bool> {
+    Ok(storage
+        .get(path)?
+        .is_some_and(|e| e.owner == ctx.owner && e.meta["engine_created"] == true)
+        && worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
+        && git(path, &["symbolic-ref", "HEAD"])? == format!("refs/heads/{}", ctx.branch(unit)))
+}
+
+pub fn settle_writer(
+    store: &Path,
+    repo: &Path,
+    unit: &str,
+    attempt: &str,
+    end: Disposition,
+) -> Res<Value> {
+    base::require_slug("unit", unit)?;
+    base::require_slug("attempt", attempt)?;
+    let ctx = Context::new(store, repo)?;
+    let path = ctx.path(store, unit);
+    let conflict = || Failure::new("conflict", "writer lease and current attempt must match");
+    if current_attempt(store, unit)?.as_deref() != Some(attempt) {
+        return Err(conflict());
+    }
+    let local = {
+        let mut writers = held()?;
+        if writers.get(&path).and_then(|w| w.attempt.as_deref()) != Some(attempt) {
+            return Err(conflict());
+        }
+        writers.remove(&path).ok_or_else(conflict)?
+    };
+    let result = (|| {
+        let storage = Ledger::open(&ctx.home)?;
+        if !owned(&ctx, &storage, &path, unit)? {
+            return Err(conflict());
+        }
+        let dir = ledger::normalize(store).join("writer-attempts");
+        fs::create_dir_all(&dir).map_err(io)?;
+        let log = dir.join(format!("{unit}.jsonl"));
+        let mut branch = ctx.branch(unit);
+        let mut location = path.clone();
+        let mut head = commit(&path, "HEAD")?;
+        let mut row = json!({"v":1,"unit":unit,"attempt_id":attempt,"outcome":end,"head":head,"path":path,"branch":branch});
+        if end == Disposition::Paused {
+            worktree::checkpoint(&path, attempt)?;
+            head = commit(&path, "HEAD")?;
+            clean_checkout(&path, &head)?;
+        } else {
+            branch = format!("preserved/{}/{unit}/{attempt}", ctx.wish);
+            let parent = dir.join(unit);
+            fs::create_dir_all(&parent).map_err(io)?;
+            location = parent.join(attempt);
+            if location.try_exists().map_err(io)? {
+                return Err(Failure::new("conflict", "archive already exists"));
+            }
+            row["stage"] = json!("preserving");
+            row["archive"] = json!(location);
+            append(&log, &row)?;
+            git(&path, &["branch", "-m", &branch])?;
+            if let Err(error) = run(
+                repo,
+                &[
+                    OsStr::new("worktree"),
+                    OsStr::new("move"),
+                    OsStr::new("--"),
+                    path.as_os_str(),
+                    location.as_os_str(),
+                ],
+            )
+            .and_then(checked)
+            {
+                git(&path, &["branch", "-m", &ctx.branch(unit)])?;
+                return Err(error);
+            }
+            worktree::register(&ctx.home, &location, &ctx.owner)?;
+            storage.set_meta(&location, json!({"keep": true}))?;
+            storage.mark_deleted(&path, ledger::now())?;
+        }
+        row["path"] = json!(location);
+        row["branch"] = json!(branch);
+        row["head"] = json!(head);
+        row["stage"] = json!("preserved");
+        append(&log, &row)?;
+        Ok(row)
+    })();
+    if result.is_err() {
+        held()?.insert(path, local);
+    }
+    result
 }
 
 pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
@@ -460,11 +565,7 @@ pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     let Some(row) = storage.get(&path)? else {
         return Ok(());
     };
-    if !path.is_dir()
-        || row.meta["engine_created"] != true
-        || worktree::common_dir(&path)?.as_ref() != Some(&ctx.common)
-        || git(&path, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{}", ctx.branch(unit))
-    {
+    if !owned(&ctx, &storage, &path, unit)? || storage.kept(&path)? {
         return Ok(());
     }
     let head = commit(&path, "HEAD")?;
@@ -544,15 +645,19 @@ fn rows(store: &Path) -> Res<Vec<Row>> {
 
 fn record(store: &Path, row: &Row) -> Res<Value> {
     let value = serde_json::to_value(row).map_err(io)?;
+    append(&store.join("merge-queue.jsonl"), &value)?;
+    Ok(value)
+}
+
+fn append(path: &Path, value: &Value) -> Res<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(store.join("merge-queue.jsonl"))
+        .open(path)
         .map_err(io)?;
     file.write_all(format!("{value}\n").as_bytes())
         .map_err(io)?;
-    file.sync_data().map_err(io)?;
-    Ok(value)
+    file.sync_data().map_err(io)
 }
 
 fn modules(store: &Path) -> Res<Option<super::Map>> {

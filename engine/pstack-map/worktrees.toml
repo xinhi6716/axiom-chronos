@@ -15,10 +15,10 @@ tests = [
 id = "PL-004"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::release_writer", "src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::failed_attempt_changes_never_reach_integration_ref", first = "beta1-red" }]
+code = ["src/orch/worktrees.rs::settle_writer", "src/orch/worktrees.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-010"
@@ -156,7 +156,7 @@ tests = [
 id = "PL-016"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/worktrees.rs::land_enabled", "src/orch/worktrees.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::land_false_stops_at_gated", first = "beta1-red" }]
@@ -165,7 +165,7 @@ tests = [{ fn = "tests/writer_worktrees.rs::land_false_stops_at_gated", first = 
 id = "PL-019"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/worktrees.rs::next_row"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
@@ -192,10 +192,10 @@ tests = [{ fn = "tests/writer_worktrees.rs::merge_record_names_pre_ref", first =
 id = "PL-042"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::release_writer"]
-tests = [{ fn = "tests/writer_worktrees.rs::failed_attempt_changes_never_reach_integration_ref", first = "beta1-red" }]
+code = ["src/orch/worktrees.rs::settle_writer"]
+tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-062"
@@ -219,16 +219,16 @@ tests = [{ fn = "tests/writer_worktrees.rs::merge_record_names_pre_ref", first =
 id = "PL-092"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::release_writer"]
-tests = [{ fn = "tests/writer_worktrees.rs::failed_attempt_changes_never_reach_integration_ref", first = "beta1-red" }]
+code = ["src/orch/worktrees.rs::settle_writer", "src/storage/worktree.rs::checkpoint"]
+tests = [{ fn = "tests/writer_worktrees.rs::pause_commits_wip_on_writer_branch", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-116"
 module = "worktrees"
 today = "absent"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/worktrees.rs::next_row"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
@@ -246,10 +246,10 @@ tests = [{ fn = "tests/writer_worktrees.rs::conflicting_candidate_marked_conflic
 id = "PL-133"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/storage/worktree.rs::writer_target", "src/storage/retention.rs::pressure_cleanup"]
-tests = [{ fn = "tests/storage_worktree.rs::nested_cache_survives_dirty_active_and_leased_cleanup", first = "pre-existing" }]
+code = ["src/storage/worktree.rs::writer_target", "src/storage/ledger.rs::kept", "src/storage/worktree.rs::remove"]
+tests = [{ fn = "tests/storage_worktree.rs::finished_worktree_target_reclaimed_unless_kept", first = "beta1-red" }]
 deviation = { reason = "Chronos has no iOS simulator surface", evidence = ["src/storage/worktree.rs"], ruling = "R13" }
 
 [[entry]]
@@ -258,8 +258,8 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/storage/worktree.rs::remove"]
-tests = [{ fn = "tests/storage_worktree.rs::merged_worktree_cleanup_requires_confirmation", first = "pre-existing" }]
+code = ["src/storage/worktree.rs::cleanup"]
+tests = [{ fn = "tests/storage_worktree.rs::cleanup_report_shows_space_reclaimed_and_held_back_reasons", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-159"
@@ -310,7 +310,7 @@ tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dep
 id = "GD-67"
 module = "worktrees"
 today = "absent"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/worktrees.rs::input_tips", "src/orch/worktrees.rs::land_enabled"]
 tests = [{ fn = "tests/writer_worktrees.rs::writer_branch_bases_only_on_dag_inputs", first = "beta1-red" }]
