@@ -568,6 +568,32 @@ fn reading_modes_writes_nothing() {
     assert_eq!(before, tree(&r.engine.home));
 }
 
+#[test]
+fn plaza_leaves_home_unchanged() {
+    let r = rig();
+    let before = tree(&r.engine.home);
+    r.engine
+        .plaza_send(
+            "read-only",
+            &PlazaAsk::Say {
+                text: "What do you think?".into(),
+                mentions: vec![],
+            },
+        )
+        .unwrap();
+    let room = r.engine.plaza("read-only");
+    assert_eq!(room.messages.len(), 2, "Plaza must still deliver a reply");
+    r.engine.pin("read-only", room.messages[1].id).unwrap();
+
+    let after = tree(&r.engine.home);
+    let changed: std::collections::BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .collect();
+    assert!(changed.is_empty(), "Plaza must not write under home: {changed:?}");
+}
+
 struct ToolProvider {
     project_file: std::path::PathBuf,
     saw_read: AtomicUsize,
