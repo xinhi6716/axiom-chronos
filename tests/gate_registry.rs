@@ -628,6 +628,63 @@ fn entries(manifest: &Value) -> &[Value] {
 }
 
 #[test]
+fn existing_command_line_prompt_limits_are_registered() {
+    let data = manifest();
+    let member = include_str!("../src/council/member.rs");
+    let limit = regex::Regex::new(r"\bARGV_LIMIT_UTF16: usize = ([\d_]+);")
+        .unwrap()
+        .captures(member)
+        .expect("Argon argv limit has a source")[1]
+        .replace('_', "")
+        .parse::<u64>()
+        .unwrap();
+    let row = entries(&data)
+        .iter()
+        .find(|row| row["id"] == "prompt.agy-argv");
+    assert!(
+        row.is_some_and(|row| row["kind"] == "prompt_cap" && row["value"] == limit),
+        "existing UTF-16 argv prompt limit must be registered at its exact value"
+    );
+    let review = include_str!("../src/review/mod.rs");
+    let headroom = regex::Regex::new(r"\bAGY_BUDGET: usize = AGY_PROMPT_LIMIT - ([\d_]+);")
+        .unwrap()
+        .captures(review)
+        .expect("review argv headroom has a source")[1]
+        .replace('_', "")
+        .parse::<u64>()
+        .unwrap();
+    let row = entries(&data)
+        .iter()
+        .find(|row| row["id"] == "prompt.agy-review");
+    assert!(
+        row.is_some_and(|row| row["kind"] == "prompt_cap" && row["value"] == limit - headroom),
+        "derived review prompt size must agree with its transport headroom"
+    );
+}
+
+#[test]
+fn word_rules_are_registered_for_prose_lint() {
+    let data = manifest();
+    let rules = &data["prose_lint"];
+    for phrase in [
+        "In order to",
+        "Due to the fact that",
+        "It is important to note that",
+    ] {
+        assert!(
+            rules["filler_phrases"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["phrase"] == phrase && row["fix"].is_string())),
+            "vendored filler phrase needs a deterministic rule and fix: {phrase}"
+        );
+    }
+    assert_eq!(
+        rules["source"], "skills/unslop/SKILL.md",
+        "prose rules point to the vendored Pstack source"
+    );
+}
+
+#[test]
 fn scans_desktop_architecture_and_prompt_caps() {
     let data = manifest();
     assert_eq!(data["version"], 1, "versioned registry schema");
