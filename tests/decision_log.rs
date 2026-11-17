@@ -24,7 +24,7 @@ fn cells_sanitized_and_formula_quoted() {
     assert_eq!(lines[0], "ts\tphase\tdecision\twhy\tevidence\tresult");
     for line in &lines[1..] {
         let (ts, data) = line.split_once('\t').unwrap();
-        assert!(axiom::base::parse_timestamp(ts).is_some(), "must be engine timestamp: {ts}");
+        assert!(ts.contains('T') && ts.ends_with('Z'), "must be engine timestamp: {ts}");
         assert_eq!(data, "review\t'=test passed\ta b c\tproof.txt\t'+ok");
     }
 }

@@ -50,11 +50,11 @@ fn sixteen_thread_appends_lose_no_event() {
             let barrier = &barrier;
             s.spawn(move || {
                 barrier.wait();
-                orch::append_event(dir.path(), "test", None, None, serde_json::json!(n)).unwrap();
+                axiom::base::events::append_event(dir.path(), "test", None, None, serde_json::json!(n)).unwrap();
             });
         }
     });
-    let rows = orch::read_events(dir.path(), 0).unwrap();
+    let rows = axiom::base::events::read_events(dir.path(), 0).unwrap();
     assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), (1..=16).collect::<Vec<_>>());
     let mut payloads = rows.iter().map(|r| r.data.as_u64().unwrap()).collect::<Vec<_>>();
     payloads.sort_unstable();
