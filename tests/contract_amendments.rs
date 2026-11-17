@@ -95,3 +95,16 @@ fn module_context_carries_amendments_and_marks_a_cut() {
         "oversized module context must reference the whole contract instead of clipping it"
     );
 }
+#[test]
+fn upstream_handoff_by_reference_in_module_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    std::fs::create_dir_all(p.join("handoffs/module")).unwrap();
+    let file = p.join("handoffs/module/up.json");
+    let data = serde_json::json!({"report":"x".repeat(9000)}).to_string();
+    std::fs::write(&file,&data).unwrap();
+    std::fs::write(p.join("modules.md"),"## up\nPURPOSE up\nPATHS a/\nDEPENDS none\nCONTRACT fn up()\nACCEPT a/test `echo ok`\n## down\nPURPOSE down\nPATHS b/\nDEPENDS up\nCONTRACT fn down()\nACCEPT b/test `echo ok`\n").unwrap();
+    let ctx = module_context(p,"down",p).unwrap();
+    let rendered = axiom::orch::render_module_context(&ctx);
+    assert!(rendered.contains("HANDOFF up") && rendered.contains(file.to_str().unwrap()) && rendered.contains(&axiom::seams::sha256_hex(data.as_bytes())), "module context must identify the complete upstream handoff by file and SHA");
+}

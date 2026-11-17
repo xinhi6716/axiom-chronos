@@ -533,6 +533,11 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
     Ok(findings)
 }
 
+pub fn pre_review_lint_with(store: &Path, unit: &str, repo: &Path, lint: impl FnOnce(&Path,&str,&str,Option<&Value>)->Res<Vec<crate::slop::Violation>>) -> Res<Vec<Value>> {
+    let _ = (store,unit,repo,lint);
+    Err(Failure::new("not_implemented","slop findings"))
+}
+
 fn architecture_lint(repo: &Path, accept: &str, findings: &mut Vec<Value>) -> Res<()> {
     if !accept.contains("desktop_architecture") {
         return Ok(());

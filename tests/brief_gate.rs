@@ -107,6 +107,29 @@ fn architecture_groups_run_on_candidate_before_review() {
 }
 
 #[test]
+fn slop_finding_preserves_ruled_layers_and_worker_text() {
+    let store = lint_store("src/");
+    let p = store.path();
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    assert!(std::process::Command::new("git").args(["init","-q"]).current_dir(r).status().unwrap().success());
+    fs::create_dir(r.join("src")).unwrap();
+    fs::write(r.join("src/lib.rs"), "pub fn before() {}\n").unwrap();
+    let base = axiom::orch::snapshot(r,&["src/".into()]);
+    fs::write(r.join("src/lib.rs"), "pub fn after() {}\n").unwrap();
+    fs::write(p.join("reports/u.changed.json"), "[\"src/lib.rs\"]").unwrap();
+    fs::write(p.join("reports/u.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tfake\t0\t{base}\tfixture\n")).unwrap();
+    let layers = serde_json::json!([{"name":"base","modules":["a"]}]);
+    fs::create_dir_all(r.join("docs/investigation/council")).unwrap();
+    fs::write(r.join("docs/investigation/council/record.json"),serde_json::json!({"structure":{"layers":layers}}).to_string()).unwrap();
+    let result = brief_gate::pre_review_lint_with(p, "u", r, |repo,b,h,l| {
+        assert_eq!(l,Some(&layers)); assert_eq!(repo,r); assert_ne!(b,h);
+        Ok(vec![axiom::slop::Violation { file:"src/lib.rs".into(), line:1, rule_id:"S03".into(), why:"ruled reason".into(), how:"allowed primitive".into() }])
+    });
+    assert!(result.is_ok_and(|rows| rows.iter().any(|r| r["kind"]=="slop" && r["message"]=="[AST GATE VIOLATION: S03] at src/lib.rs:1\n[WHY]: ruled reason\n[HOW TO FIX]: allowed primitive\n")), "pre-review must pass the ruled layers and preserve the violation for the worker");
+}
+
+#[test]
 fn new_allow_of_correctness_lint_refused_with_reason() {
     let store = lint_store("src/");
     let repo = tempfile::tempdir().unwrap();
