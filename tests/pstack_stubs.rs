@@ -82,6 +82,7 @@ fn sa_05_graph_tx_accepts_the_callers_transaction() {
     assert!(
         seams.contains("pubtraitGraphTx:")
             && seams.contains("fnapply_typed(&self,tx:&Transaction<'_>,")
+            && seams.contains("typed:&Value,)->Res<Value>;")
             && seams.contains("pubfninstall_graph_tx(")
             && seams.contains("pubfngraph_tx()->Res<&'staticdynGraphTx>"),
         "SA-5: graph seam applies typed writes inside the caller's transaction"
@@ -581,7 +582,7 @@ fn compile_time_table() {
     let _: fn(Box<dyn GraphTx>) -> Res<()> = seams::install_graph_tx;
     let _: fn() -> Res<&'static dyn GraphTx> = seams::graph_tx;
     let _: fn(&dyn GraphTx, &Transaction<'_>) -> Res<()> = |g, tx| g.migrate(tx);
-    let _: fn(&dyn GraphTx, &Transaction<'_>, &Path, i64, &Value) -> Res<()> = |g, tx, dir, id, typed| g.apply_typed(tx, dir, id, typed);
+    let _: fn(&dyn GraphTx, &Transaction<'_>, &Path, i64, &Value) -> Res<Value> = |g, tx, dir, id, typed| g.apply_typed(tx, dir, id, typed);
     let _: fn(&dyn GraphTx, &Path, &Path) -> Res<Vec<Value>> = |g, home, dir| g.lint(home, dir);
     let _: fn(u32, String, Vec<PacketLeaf>) -> PacketManifest = |version, session, leaves| PacketManifest { version, session, leaves };
     let _: fn(String, String) -> PacketLeaf = |path, sha256| PacketLeaf { path, sha256 };

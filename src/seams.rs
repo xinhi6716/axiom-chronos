@@ -130,7 +130,7 @@ pub trait GraphTx: Send + Sync {
         project_dir: &Path,
         entry_id: i64,
         typed: &Value,
-    ) -> Res<()>;
+    ) -> Res<Value>;
     fn lint(&self, home: &Path, project_dir: &Path) -> Res<Vec<Value>>;
 }
 
