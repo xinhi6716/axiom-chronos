@@ -1423,50 +1423,22 @@ fn council_artifact(f: &Fixture) -> Value {
 }
 
 #[test]
-fn astra_falls_back_when_the_sandbox_cannot_enforce_reads() {
-    if isolated("astra_falls_back_when_the_sandbox_cannot_enforce_reads") { return; }
-    let cases: Vec<_> = WINDOWS_READ_REFUSALS.into_iter().map(|message| {
+fn astra_does_not_fall_back_when_the_sandbox_cannot_enforce_reads() {
+    if isolated("astra_does_not_fall_back_when_the_sandbox_cannot_enforce_reads") { return; }
+    for message in WINDOWS_READ_REFUSALS {
         let f = Fixture::new(false, false);
         refuse_read_turns(&f, message);
-        f.program("Read the evidence and preserve the council answer");
-        (message, f)
-    }).collect();
-    for (message, f) in cases {
-        let saved = council_artifact(&f);
-        let recorded = saved.to_string();
-        assert!(recorded.contains("evidence access unavailable") && recorded.contains(message),
-            "Astra must record evidence access unavailable with the exact Codex refusal: {saved}");
+        let reply = f.program("Read the evidence only if isolated");
         let calls = json_lines(&f.codex_log);
-        let refused: Vec<_> = calls.iter().enumerate().filter(|(_, e)| e["method"] == "fake/read-refused").collect();
-        assert!(!refused.is_empty(), "fake must refuse the permissions turn before fallback");
-        for (offset, refusal) in &refused {
-            let refused_thread = &refusal["params"]["threadId"];
-            let prior = calls[..*offset].iter().rev().find(|e| e["method"] == "turn/start").unwrap();
-            let next_thread = calls[*offset+1..].iter().find(|e| e["method"] == "thread/start").unwrap();
-            let params = &next_thread["params"];
-            assert!(params["config"].get("permissions").is_none() && params["config"].get("axiom_read_access").is_none(),
-                "fallback must use the base thread without permissions: {params}");
-            assert_eq!(params["developerInstructions"], "Answer from the text you are given. Do not run commands or read files.",
-                "fallback must restore the exact base instruction");
-            let next_turn = calls[*offset+1..].iter().find(|e| e["method"] == "turn/start").unwrap();
-            assert_ne!(next_turn["params"]["threadId"], *refused_thread, "fallback must start a fresh thread");
-            assert!(next_turn["params"].get("permissions").is_none(), "fallback turn must have no permissions selection");
-            assert_eq!(next_turn["params"]["input"], prior["params"]["input"], "fallback retries the same prompt once");
-        }
-        let turns: Vec<_> = calls.iter().filter(|e| e["method"] == "turn/start").collect();
-        assert_eq!(turns.len(), refused.len()*2, "each refusal must have exactly one base fallback");
-        let threads = calls.iter().filter(|e| e["method"] == "thread/start").count();
-        assert_eq!(threads, turns.len(), "every read attempt and fallback uses a fresh thread");
-        let astra: Vec<_> = saved["rounds"].as_array().unwrap().iter()
-            .flat_map(|r| r["turns"].as_array().unwrap())
-            .filter(|t| t["member"] == "astra" && t.to_string().contains("evidence access unavailable")).collect();
-        assert!(!astra.is_empty(), "council cross receipt retains fallback detail");
-        for turn in astra { assert_eq!(turn["status"], "ok", "fallback answer keeps second turn status"); }
-        for round in saved["rounds"].as_array().unwrap() {
-            for position in round["positions"].as_array().unwrap().iter().filter(|p| p["member"] == "astra") {
-                assert!(read_json(Path::new(position["path"].as_str().unwrap())).is_object(), "fallback council answer is kept");
-            }
-        }
+        let refused = calls.iter().filter(|e| e["method"] == "fake/read-refused").count();
+        assert!(refused > 0, "fixture must exercise an enforced permissions turn");
+        let turns = calls.iter().filter(|e| e["method"] == "turn/start").count();
+        assert_eq!(turns, refused, "sandbox refusal must not retry with weaker permissions");
+        assert_ne!(reply["complete"], true, "a refused Astra read must not complete the program");
+        let state = state::load(&f.store).unwrap().unwrap();
+        assert!(state.stages.iter().any(|s| s.detail.as_ref().is_some_and(|detail|
+            detail.contains("evidence access unavailable") && detail.contains(message))),
+            "Astra must record evidence access unavailable with the exact Codex refusal");
     }
 }
 
