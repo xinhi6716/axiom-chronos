@@ -1204,6 +1204,31 @@ fn planb_compile_time_table() {
 }
 
 #[test]
+fn lane_target_reports_config_home_fallback() {
+    if std::env::var_os("AXIOM_TEST_LANE_FALLBACK").is_some() {
+        assert_eq!(
+            axiom::orch::validation::lane_target(3),
+            axiom::base::axiom_home().join("build-lanes/3")
+        );
+        return;
+    }
+    let cli = Cli::new();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "lane_target_reports_config_home_fallback", "--nocapture"])
+        .env("AXIOM_TEST_LANE_FALLBACK", "1")
+        .env("AXIOM_HOME", cli.home.path())
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA")
+        .current_dir(cli.root.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", combined(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("AXIOM_DATA_HOME") && stderr.contains("using config home"),
+        "lane_target must report the config-home fallback: {stderr}");
+}
+
+#[test]
 fn unit_and_module_ids_are_distinct_types() {
     use axiom::{orch::hooks, seams::contracts::{ModuleId, TreeSha, UnitId}};
     use std::any::TypeId;

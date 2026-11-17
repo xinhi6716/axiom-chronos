@@ -19,12 +19,20 @@ pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo>
     crate::orch::report::review_pack(store, unit.as_str(), repo)
 }
 pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
+    #[cfg(test)]
+    if review_fixes::record_claim(a) {
+        return Err(Failure::new("claim_hook_failed", "injected on_claim error"));
+    }
     attempts::open(store, a)
 }
 pub fn on_settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
     attempts::settle(store, attempt, end, u)
 }
 pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
+    #[cfg(test)]
+    if let Some(rows) = review_fixes::review_rows(unit) {
+        return Ok(rows);
+    }
     let rows = brief_gate::pre_review_lint(store, unit, repo)?;
     proof::gate(store, unit)?;
     Ok(rows)
@@ -197,5 +205,131 @@ pub(crate) fn finish_end(finished: &super::Finished) -> AttemptEnd {
         AttemptEnd::Completed
     } else {
         AttemptEnd::Failed
+    }
+}
+
+#[cfg(test)]
+mod review_fixes {
+    use super::*;
+    use crate::orch::{self, Begin};
+    use std::{cell::{Cell, RefCell}, fs, path::PathBuf};
+
+    thread_local! {
+        static FAIL_OPEN: Cell<bool> = const { Cell::new(false) };
+        static OPENED: RefCell<Vec<AttemptOpen>> = const { RefCell::new(Vec::new()) };
+        static REVIEWED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record_claim(attempt: &AttemptOpen) -> bool {
+        OPENED.with_borrow_mut(|opened| opened.push(attempt.clone()));
+        FAIL_OPEN.replace(false)
+    }
+
+    pub(super) fn review_rows(unit: &str) -> Option<Vec<Value>> {
+        REVIEWED.with_borrow_mut(|reviewed| {
+            reviewed.as_mut().map(|visited| {
+                visited.push(unit.into());
+                if unit == "b" { vec![json!("unit b failed lint")] } else { vec![] }
+            })
+        })
+    }
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        store: PathBuf,
+        repo: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let store = root.path().join("orchestrate/review-fixes");
+            let repo = root.path().join("repo");
+            fs::create_dir_all(&store).unwrap();
+            fs::create_dir(&repo).unwrap();
+            let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+            for (unit, track) in [("a", "m"), ("other", "n"), ("b", "m")] {
+                let brief = store.join(format!("{unit}.brief"));
+                fs::write(&brief, format!("GOAL test\nSCOPE {unit}.txt\nVERIFY echo ok\n")).unwrap();
+                units.push_str(&format!("{unit}\t{track}\tpending\t\t\t\t{}\n", brief.display()));
+            }
+            fs::write(store.join("units.tsv"), units).unwrap();
+            Self { _root: root, store, repo }
+        }
+
+        fn begin(&self) -> String {
+            let Begin::Run { attempt_id, .. } =
+                orch::begin_unit(&self.store, "a", "sol", &self.repo, false).unwrap()
+            else {
+                panic!("expected a runnable claim");
+            };
+            attempt_id
+        }
+
+        fn checkpoint(&self) -> PathBuf {
+            self.store.join("checkpoints/a.json")
+        }
+    }
+
+    #[test]
+    fn release_and_abort_clear_unreadable_checkpoint() {
+        for abort in [false, true] {
+            let f = Fixture::new();
+            let id = f.begin();
+            fs::write(f.checkpoint(), b"{").unwrap();
+            let released = if abort {
+                orch::abort_unit(&f.store, "a", &id)
+            } else {
+                orch::release_claim(&f.store, "a", &id).is_ok()
+            };
+            assert!(released, "release/abort must clear a claim with an unreadable checkpoint (abort={abort})");
+            assert!(orch::read_claims(&f.store).unwrap().is_empty());
+            assert!(!f.checkpoint().exists());
+            let next = f.begin();
+            assert_ne!(next, id);
+            orch::release_claim(&f.store, "a", &next).unwrap();
+        }
+    }
+
+    #[test]
+    fn hard_on_claim_error_rolls_back() {
+        let f = Fixture::new();
+        FAIL_OPEN.set(true);
+        let outcome = orch::begin_unit(&f.store, "a", "sol", &f.repo, false);
+        assert_eq!(outcome.err().map(|e| e.kind), Some("claim_hook_failed".into()));
+        let opened = OPENED.take();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].unit.as_deref(), Some("a"));
+        assert_eq!(opened[0].role, "sol");
+        assert_eq!(opened[0].stage, "claimed");
+        assert!(opened[0].claimed_ms > 0);
+        assert!(orch::read_claims(&f.store).unwrap().is_empty(), "hard on_claim error must roll back the disk claim");
+        assert!(!f.checkpoint().exists());
+        let next = f.begin();
+        assert_ne!(next, opened[0].attempt_id);
+        orch::release_claim(&f.store, "a", &next).unwrap();
+    }
+
+    #[test]
+    fn dead_claim_is_not_opened_twice() {
+        let f = Fixture::new();
+        let id = f.begin();
+        lifecycle::suspend_claim(&f.store, "a", &id).unwrap();
+        assert_eq!(f.begin(), id);
+        orch::release_claim(&f.store, "a", &id).unwrap();
+        assert_eq!(OPENED.take().len(), 1, "re-begin must not re-open the same attempt");
+    }
+
+    #[test]
+    fn manual_accept_gates_each_module_unit() {
+        let f = Fixture::new();
+        fs::write(f.store.join("modules.md"), "## m\nPURPOSE test\nPATHS a.txt b.txt\nDEPENDS none\nCONTRACT test\nACCEPT test `echo ran-accept`\n").unwrap();
+        REVIEWED.set(Some(Vec::new()));
+        let args = ["accept", "m", "--repo", f.repo.to_str().unwrap()].map(str::to_owned);
+        let out = orch::run_extra(&f.store, &args, false).unwrap();
+        assert_eq!(REVIEWED.take().unwrap(), ["a", "b"], "manual ACCEPT must call before_review for each module unit");
+        assert_eq!(out.exit_code, 1);
+        assert!(out.stderr.contains("unit b failed lint"), "{}", out.stderr);
+        assert!(!orch::accept_output_path(&f.store, "m").exists(), "a failed pre-review check must prevent ACCEPT from running");
     }
 }
