@@ -255,6 +255,41 @@ fn unit_add_without_contract_refused() {
     );
 }
 
+fn complete_brief(contract: &str) -> String {
+    format!("{BASIC}SERVES A01\nCONTRACT {contract}\nTEST_MATRIX\n  primary | new | tests/smoke.rs::smoke | expected | cargo test --test smoke\nCONTEXT\n  GRAPH_PACKET unavailable\n  PATHS src/ tests/\n  FILE_MAP src/ tests/\n")
+}
+
+#[test]
+fn unit_add_warns_on_contract_file_outside_scope() {
+    let store = tempfile::tempdir().unwrap();
+    let p = store.path();
+    fs::write(p.join("modules.md"), MAP).unwrap();
+    let file = p.join("unit.brief");
+    fs::write(&file, complete_brief("`fn run()` in `src/lib.rs` and tests/smoke.rs")).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_axiom")).env("ORCH_STORE",p).env("AXIOM_HOME",p).args(["orch","unit","add","u","--track","component","--brief"]).arg(file).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.contains("src/lib.rs") && stderr.contains("outside SCOPE"), "unit-add must warn without refusing an out-of-scope contract path: {stderr}");
+}
+
+#[test]
+fn invariant_without_negative_control_refused() {
+    let store = tempfile::tempdir().unwrap();
+    fs::write(store.path().join("modules.md"), MAP).unwrap();
+    let text = complete_brief("fn run(): INVARIANT only legal inputs pass");
+    let check = |t: &str| brief_gate::check_brief(store.path(),"component",t);
+    assert!(check(&text).err().is_some_and(|e| e.message.contains("negative control")), "an invariant needs a separate negative control in its matrix");
+    let with_control = text.replace("CONTEXT\n", "  negative | failure | tests/smoke.rs::invalid | rejects invalid input | cargo test --test smoke\nCONTEXT\n");
+    assert!(check(&with_control).is_ok());
+}
+
+#[test]
+fn state_machine_brief_without_state_type_refused() {
+    let store = tempfile::tempdir().unwrap();
+    fs::write(store.path().join("modules.md"), MAP).unwrap();
+    let text = complete_brief("fn run()").replace("GOAL implement component\n", "GOAL implement component\nRISK state_machine\n");
+    assert!(brief_gate::check_brief(store.path(),"component", &text).err().is_some_and(|e| e.message.contains("transition")), "state-machine CONTRACT must name its state and transitions");
+}
+
 #[test]
 fn nine_kb_contract_kept_by_reference() {
     let store = tempfile::tempdir().unwrap();
