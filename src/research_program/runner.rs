@@ -47,22 +47,11 @@ impl CouncilStage for CouncilRunner<'_> {
         plan_path: &Path,
         schema_path: &Path,
         brief: &str,
-        cap_usd: f64,
+        _cap_usd: f64,
         stop: &AtomicBool,
     ) -> Res<Value> {
-        let setup = council::Setup {
-            argon_every_round: self.setup.argon_every_round,
-            fable: self.setup.fable.clone(),
-            argon: self.setup.argon.clone(),
-            fable_cap_usd: cap_usd,
-            astra_token_cap: self.setup.astra_token_cap,
-            argon_token_cap: self.setup.argon_token_cap,
-            rounds: self.setup.rounds,
-            round1_timeout: self.setup.round1_timeout,
-            round2_timeout: self.setup.round2_timeout,
-        };
         council::run_with_events(
-            &setup,
+            self.setup,
             &council::Request {
                 brief: brief.into(),
                 cwd: self.cwd.into(),
@@ -148,25 +137,6 @@ impl ResearchMember for Metered<'_> {
         self.member.name()
     }
     fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply {
-        let mut budget = self.budget.lock().unwrap();
-        if budget.remaining_usd() <= 0.0 || !budget.allows(0.0) {
-            if let Some(statuses) = self.statuses {
-                statuses
-                    .lock()
-                    .unwrap()
-                    .insert(self.name().into(), "BudgetCut".into());
-            }
-            return MemberReply {
-                status: Status::BudgetCut,
-                output: None,
-                raw: None,
-                model: None,
-                provider: self.name().into(),
-                usd: None,
-                tokens: 0,
-                detail: Some("research budget exhausted".into()),
-            };
-        }
         let mut reply = self.member.call(call, stop);
         if reply.status == Status::Ok {
             let valid = reply
@@ -189,8 +159,10 @@ impl ResearchMember for Metered<'_> {
                 .unwrap()
                 .insert(self.name().into(), format!("{:?}", reply.status));
         }
-        if let Err(e) = budget.charge(&reply.provider, reply.usd, reply.tokens) {
-            *self.failure.lock().unwrap() = Some(e);
+        if !self.member.meters_usage() {
+            if let Err(e) = self.budget.lock().unwrap().charge(&reply.provider, reply.usd, reply.tokens) {
+                *self.failure.lock().unwrap() = Some(e);
+            }
         }
         reply
     }
@@ -235,9 +207,7 @@ fn call_member(
     }
     if reply.status != Status::Ok {
         return Err(Failure::new(
-            if reply.status == Status::BudgetCut {
-                "budget_cut"
-            } else if reply.status == Status::Malformed {
+            if reply.status == Status::Malformed {
                 "malformed"
             } else {
                 "member_failed"
@@ -526,12 +496,7 @@ pub fn run(
                     if stop.load(Ordering::Relaxed) {
                         return Err(Failure::new("interrupted", "research interrupted"));
                     }
-                    let outcomes = match outcomes {
-                        Err(e) if member_status.values().any(|s| s == "BudgetCut") => {
-                            return Err(Failure::new("budget_cut", e.message))
-                        }
-                        other => other?,
-                    };
+                    let outcomes = outcomes?;
                     // A member that delivered nothing is on record with its reason, and one that
                     // delivered with something to report (refused reads, say) with that.
                     let notes: Vec<String> =
@@ -567,26 +532,13 @@ pub fn run(
                     let schema_path = path.join("claims.schema.json");
                     write_json(&plan_path, &json!({"claims":claims}))?;
                     write_json(&schema_path, &shape)?;
-                    let remaining = budget.lock().unwrap().remaining_usd();
-                    if remaining <= 0.0 {
-                        return Err(Failure::new("budget_cut", "research budget exhausted"));
-                    }
-                    let digest =
-                        council.debate(&plan_path, &schema_path, &cfg.question, remaining, stop)?;
-                    {
-                        let mut budget = budget.lock().unwrap();
-                        budget.charge(
-                            "council",
-                            digest.pointer("/cost/usd").and_then(Value::as_f64),
-                            0,
-                        )?;
-                        let unpriced = digest
-                            .pointer("/cost/unpriced_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        if unpriced > 0 {
-                            budget.charge("council", None, unpriced)?;
-                        }
+                    let digest = council.debate(&plan_path, &schema_path, &cfg.question, f64::INFINITY, stop)?;
+                    let saved = path.join("council.json");
+                    if saved.is_file() {
+                        super::budget::record_council(&cfg.store, &saved, "program")?;
+                        budget.lock().unwrap().refresh()?;
+                    } else {
+                        budget.lock().unwrap().charge("council", digest.pointer("/cost/usd").and_then(Value::as_f64), digest.pointer("/cost/unpriced_tokens").and_then(Value::as_u64).unwrap_or(0))?;
                     }
                     write_json(&path.join("digest.json"), &digest)?;
                 }
@@ -625,9 +577,6 @@ pub fn run(
                     write_json(&path, &value)?;
                 }
                 Stage::Adjudication => {
-                    if budget.lock().unwrap().remaining_usd() <= 0.0 {
-                        return Err(Failure::new("budget_cut", "research budget exhausted"));
-                    }
                     let synth = read_json(&dir.join(Stage::Synthesis.artifact()))?;
                     let red = read_json(&dir.join(Stage::RedTeam.artifact()))?;
                     let pre = read_json(&dir.join(Stage::PreMortem.artifact()))?;
@@ -687,6 +636,7 @@ pub fn run(
         validate_rulings(&a, &findings(&red, &pre))?;
         let completed = (|| {
             publish(&cfg.store, &synth["plan"], &red, &a)?;
+            budget.lock().unwrap().refresh()?;
             history::append(
                 &cfg.home,
                 &budget.lock().unwrap().summary(PROGRAM_TYPE, &models, true),
