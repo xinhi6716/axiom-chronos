@@ -6,13 +6,26 @@ use super::{
     worktrees::{self, Writer},
 };
 use crate::base::{proc::ShellRun, Failure, Res};
+pub use crate::seams::contracts::FixRoute;
 pub use crate::seams::contracts::{ModuleId, TreeSha, UnitId};
 use crate::orch::report::PackInfo;
 use serde_json::{json, Value};
 use std::path::Path;
 
 pub fn on_unit_add(store: &Path, module: &str, text: &str) -> Res<()> {
+    on_unit_add_for(store, module, &UnitId::new(""), text)
+}
+pub fn on_unit_add_for(store: &Path, module: &str, unit: &UnitId, text: &str) -> Res<()> {
+    let _ = unit;
     brief_gate::check_brief(store, module, text)
+}
+pub fn before_fix_route(
+    store: &Path,
+    unit: &UnitId,
+    fix_round: u32,
+    findings: &[Value],
+) -> Res<FixRoute> {
+    brief_gate::fix_route(store, unit, fix_round, findings)
 }
 pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo> {
     proof::gate(store, unit.as_str())?;
@@ -45,7 +58,15 @@ pub fn accept_once(
     k: &ValidationKey,
     run: &mut dyn FnMut() -> Res<Value>,
 ) -> Res<Value> {
-    validation::run_once(store, k, run)
+    accept_once_checked(store, k, &|_| Ok(true), run)
+}
+pub fn accept_once_checked(
+    store: &Path,
+    k: &ValidationKey,
+    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
+    run: &mut dyn FnMut() -> Res<Value>,
+) -> Res<Value> {
+    validation::run_once_checked(store, k, still_valid, run)
 }
 pub trait Neighbours: Send + Sync {
     fn ready_units(&self, store: &Path, free: usize) -> Res<Vec<String>>;
@@ -109,12 +130,17 @@ impl SupervisorCtl for RealSupervisor {
 pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
     let k = validation::key_for(store, module, repo)?;
     let mut ran = None;
-    let value = accept_once(store, &k, &mut || {
-        let result = super::record_accept(store, module, repo)?;
-        let value = json!({"exit_code": result.exit_code, "output": result.output, "timed_out": result.timed_out});
-        ran = Some(result);
-        Ok(value)
-    })?;
+    let value = accept_once_checked(
+        store,
+        &k,
+        &|k| Ok(validation::key_for(store, module, repo)? == *k),
+        &mut || {
+            let result = super::record_accept(store, module, repo)?;
+            let value = json!({"exit_code": result.exit_code, "output": result.output, "timed_out": result.timed_out});
+            ran = Some(result);
+            Ok(value)
+        },
+    )?;
     if let Some(result) = ran {
         return Ok(result);
     }
@@ -144,7 +170,7 @@ pub(crate) fn add_brief(store: &Path, row: &super::Unit) -> Res<()> {
     } else {
         std::fs::read_to_string(&row.brief).map_err(|e| Failure::new("io", e.to_string()))?
     };
-    on_unit_add(store, &row.track, &text)
+    on_unit_add_for(store, &row.track, &UnitId::new(&row.id), &text)
 }
 pub(crate) fn registry_change(args: &[String], kind: &str, mut change: Value) -> Res<()> {
     let repo = if let Some(i) = args.iter().position(|s| s == "--repo") {
