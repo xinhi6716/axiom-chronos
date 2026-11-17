@@ -20,10 +20,7 @@ impl PreparedTree {
         let bytes = std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
-        let dirty = need_dirty.then(|| {
-            let resumed = read_claims(store)?.iter().any(|c| c.unit == unit);
-            dirty_sample(repo, resumed)
-        });
+        let dirty = need_dirty.then(|| dirty_sample(repo, true));
         let tree = snapshot(repo, &brief.scope);
         Ok(Self { path, bytes, brief, tree, dirty })
     }
@@ -79,25 +76,31 @@ fn begin_inner(
     _cycle: bool,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
-    let prepared = PreparedTree::read(store, unit, repo, true);
-    let (result, opened) = with_lock(store, false, || {
+    let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
+    let prepared = PreparedTree::read(store, unit, repo, reservation.resume()).map(|mut p| {
+        if !reservation.resume() { p.dirty = Some(dirty(repo)); }
+        p
+    });
+    let (result, opened) = with_lock(store, false, || { let result = (|| {
         let units = read_units(store)?;
         let u = units
             .iter()
             .find(|u| u.id == unit)
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+        let mut disk = read_claims(store)?;
+        reservation.validate(store,u,&disk)?;
         u.refuse_superseded()?;
         let rows = evidence(store, unit)?;
-        let mut disk = read_claims(store)?;
+        let mut past_peers = Vec::new();
+        if !reservation.resume() {
+            let i = disk.iter().position(|c| c.unit == unit).unwrap();
+            past_peers = disk.remove(i).peers;
+        }
         if let Some(index) = disk.iter().position(|c| c.unit == unit) {
             let c = &disk[index];
-            let held = lock_claims()?.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt);
             let owner = claim_owner(store, c, &units);
             let text = owner_text(&owner);
             *refused_owner = Some(owner);
-            if held || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
-                return Err(Failure::new("already_running", format!("unit {unit} is already running: {text}")));
-            }
             let cp = read_checkpoint(store, unit).ok()
                 .filter(|cp| cp.unit == unit && cp.attempt_id == c.attempt && matches!(cp.stage.as_str(), "claimed" | "worker_done" | "verified" | "selfchecked" | "reviewed"))
                 .ok_or_else(|| Failure::new("outcome_unknown", format!("claim outcome unknown: {text}")))?;
@@ -214,12 +217,15 @@ fn begin_inner(
             ));
         }
         let attempt = count as u32 + 1;
-        let attempt_id = format!("{}-{}", attempt, base::unique());
+        let attempt_id = reservation.id().to_owned();
         let before = prepared.dirty.expect("begin requests dirty paths")?;
         let base = prepared.tree;
-        let peers = disk.iter().map(|c| c.attempt.clone()).collect();
+        past_peers.extend(disk.iter().map(|c| c.attempt.clone()));
+        past_peers.sort();
+        past_peers.dedup();
+        let peers = past_peers;
         for c in &mut disk {
-            c.peers.push(attempt_id.clone());
+            if !c.peers.contains(&attempt_id) { c.peers.push(attempt_id.clone()); }
         }
         disk.push(DiskClaim {
             unit: unit.into(),
@@ -244,6 +250,9 @@ fn begin_inner(
             },
         );
         Ok((Some(Begin::Run { brief, attempt, attempt_id }), Some(opened)))
+    })();
+        if !matches!(result, Ok((Some(_), _))) { reservation.undo(store)?; }
+        result
     })?;
     if let Some(opened) = opened {
         hooks::on_claim(store, &opened).map_err(|mut error| {

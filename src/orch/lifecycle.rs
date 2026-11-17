@@ -598,6 +598,8 @@ fn next_step(rows: &[Evidence], state: &str, needs_accept: bool) -> String {
 }
 #[path = "lifecycle/core/claims_impl.rs"]
 mod claims_impl;
+#[path = "lifecycle/core/reservation.rs"]
+mod reservation;
 pub use claims_impl::*;
 
 /// Project-relative paths of a worker report's `file_changes`.
