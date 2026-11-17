@@ -23,6 +23,30 @@ fn write(p: &Path, name: &str, text: &str) {
 }
 
 #[test]
+fn surface_and_architecture_requirements_name_each_gap() {
+    let map = section("lib", "src/lib.rs", "none", "SERVES A01", "cargo test") + &section("ui", "src/desktop/", "lib", "SERVES A02", "cargo test");
+    let plan = "### A01 storage\n### A02 Improve performance of panels\n";
+    let problems = lint_map(&map, Some(plan), None);
+    for kind in ["depends_reason", "contract_usage", "shared_api_doc", "verify_live", "verify_perf", "accept_path", "alternatives"] {
+        assert!(problems.iter().any(|p| p.kind == kind), "map lint must name the missing {kind} obligation: {problems:?}");
+    }
+}
+
+#[test]
+fn check_plan_markdown_port() {
+    let map = section("lib", "src/lib.rs", "none", "", "cargo test");
+    let issues = |extra: &str| lint_map(&map, Some(&format!("# Demo\n## Close the program\nClose.\n## Appendix Prototype evidence\nRecorded.\n{extra}")), None).into_iter().filter(|p| p.kind == "plan_prose").map(|p| p.message).collect::<Vec<_>>();
+    let heading = "\"## Example only\" after Close the program is not an appendix";
+    assert!(issues("## Example only\n").iter().any(|m| m.contains(heading)), "outside headings must be rejected by the Rust check-plan port");
+    for indent in ["", " ", "  ", "   "] { assert!(issues(&format!("{indent}```markdown\n## Example only\n{indent}```\n")).is_empty()); }
+    for (open, inside, close) in [("```markdown", "", "````"), ("````markdown", "```markdown", "````"), ("~~~markdown `info`", "", " ~~~"), ("````markdown", "~~~", "````"), ("````markdown", "```", "````"), ("````markdown", "``` info", "````")] { assert!(issues(&format!("{open}\n{inside}\n## Example only\n{close}\n")).is_empty()); }
+    for suffix in ["  ", "\t"] { assert!(issues(&format!("```markdown\n## Example only\n```{suffix}\n## Example only\n")).iter().any(|m| m.contains(heading))); }
+    for example in ["```markdown\nThis prose has a mid-sentence colon: inside code\n```\nThis prose has a mid-sentence colon: bad.", "Use ``echo `x`: y``. Bad: prose.", "Use ``unclosed: bad` here."] { assert!(issues(example).iter().any(|p| p.contains("mid-sentence colon"))); }
+    assert!(issues("```markdown `invalid`\n## Example only\n```\n").iter().any(|m| m.contains(heading)));
+    for count in [2,3,4] { let d = "`".repeat(count); assert!(issues(&format!("Use {d}echo `x`: “quoted” — example{d}.")).is_empty()); }
+}
+
+#[test]
 fn all_problems_in_one_refusal_without_writes() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();

@@ -25,6 +25,49 @@ fn setup() -> (tempfile::TempDir, String) {
     (dir, brief.to_str().unwrap().to_owned())
 }
 
+#[test]
+fn scope_rule_failure_keeps_parent_route() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let dir = tempfile::tempdir().unwrap();
+    let unit = UnitId::new("u");
+    for (kind, class) in [("scope", "scope_rule"), ("brief_incomplete", "missing_context"), ("architecture_rule", "architecture_rule"), ("flaky_environment", "flaky_environment")] {
+        let rows = [serde_json::json!({"kind":kind})];
+        assert!(matches!(hooks::before_fix_route(dir.path(), &unit, 0, &rows), Ok(FixRoute::Rebrief { reason }) if reason.contains(class)), "only real defects may take the escalation path: {kind}");
+    }
+    assert_eq!(hooks::before_fix_route(dir.path(), &unit, 0, &[serde_json::json!({"class":"real_defect"})]).unwrap(), FixRoute::Fix);
+}
+
+#[test]
+fn third_fix_requires_engine_run_premise_check() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let (dir, brief) = setup();
+    let p = dir.path();
+    assert_eq!(add(p, "u", &brief, None, false).exit_code, 0);
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/a"), "base\n").unwrap();
+    let scope = [String::from("src/a")];
+    let base = axiom::orch::snapshot(repo, &scope);
+    fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let tree = axiom::orch::snapshot(repo, &scope);
+    for (kind, commit) in [("run", &base), ("verify", &tree)] {
+        append_evidence(p, "u", &Evidence { kind:kind.into(), commit:commit.clone(), exit_code:0, command:"test".into(), ts:"fixture".into() }).unwrap();
+    }
+    hooks::before_review(p, "u", repo).unwrap();
+    let u = UnitId::new("u");
+    let findings = [serde_json::json!({"class":"real_defect", "message":"verbatim text"})];
+    let route = || hooks::before_fix_route(p, &u, 2, &findings);
+    fs::write(p.join("reports/u.premise.json"), "{\"engine_run\":true}").unwrap();
+    assert!(matches!(route(), Ok(FixRoute::PremiseCheck { tree:t }) if t.as_str()==tree), "a third fix needs an engine-run check on the failed tree");
+    let check = premise::record(p, "u", "The bad state is in src/a.", "git hash-object src/a").unwrap();
+    assert_eq!(check["tree"], tree);
+    assert_eq!(check["exit_code"], 0);
+    let packet = match route().unwrap() { FixRoute::Rebrief { reason } => reason, other => panic!("expected rebrief: {other:?}") };
+    assert!(packet.contains(&fs::read_to_string(brief).unwrap()) && packet.contains("+broken") && packet.contains("verbatim text") && packet.contains("git hash-object src/a"));
+}
+
 fn add(store: &Path, id: &str, brief: &str, old: Option<&str>, json: bool) -> Output {
     let mut args = vec!["unit", "add", id, "--track", "core", "--brief", brief];
     if let Some(old) = old {

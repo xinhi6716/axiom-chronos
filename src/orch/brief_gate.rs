@@ -28,6 +28,11 @@ pub fn routed_store(store: &Path) -> Res<bool> {
     }))
 }
 
+pub fn dispatch_evidence(store: &Path, unit: &str, text: &str) -> Res<()> {
+    let _ = (store, unit, text);
+    Err(Failure::new("not_implemented", "dispatch evidence"))
+}
+
 pub fn for_attempt(
     server: &crate::codex::AppServer,
     store: &Path,

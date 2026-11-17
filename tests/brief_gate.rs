@@ -36,6 +36,20 @@ fn restore_reads_rules_as_data() {
 }
 
 #[test]
+fn redispatch_brief_missing_new_evidence_refused() {
+    let store = lint_store("src/");
+    let p = store.path();
+    let _initial = brief_gate::dispatch_evidence(p, "u", BASIC);
+    let bytes = "{\"findings\":[{\"rule\":\"scope\"}]}\n";
+    fs::write(p.join("reports/u.verdict.json"), bytes).unwrap();
+    let path = "reports/u.verdict.json";
+    let stale = brief_gate::dispatch_evidence(p, "u", BASIC).err();
+    assert!(stale.is_some_and(|e| e.kind == "brief_stale_evidence" && e.message.contains(path)), "redispatch must name the missing evidence path and SHA");
+    let text = format!("{BASIC}CONTEXT\n  EVIDENCE {path} {}\n", axiom::seams::sha256_hex(bytes.as_bytes()));
+    assert!(brief_gate::dispatch_evidence(p, "u", &text).is_ok());
+}
+
+#[test]
 fn architecture_groups_run_on_candidate_before_review() {
     if std::env::var_os("P5_FIXTURE_CHILD").is_none() {
         let home = tempfile::tempdir().unwrap();
