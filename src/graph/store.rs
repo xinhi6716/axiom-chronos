@@ -515,8 +515,11 @@ impl crate::seams::GraphTx for GraphTxAdapter {
     ) -> Res<Value> {
         let typed = TypedWrite::deserialize(typed).map_err(invalid)?;
         let report = apply_typed(tx, project_dir, entry_id, &typed)?;
-        tx.execute("UPDATE g_meta SET revision=revision+1 WHERE singleton=1", [])
-            .map_err(err)?;
+        tx.execute(
+            "UPDATE g_meta SET revision=revision+1 WHERE singleton=1",
+            [],
+        )
+        .map_err(err)?;
         serde_json::to_value(report).map_err(err)
     }
 

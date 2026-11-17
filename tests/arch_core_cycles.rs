@@ -112,9 +112,13 @@ fn memory_uses_transaction_seam() {
 #[test]
 fn typed_write_data_is_reexported_by_graph() {
     let graph = source("src/graph/types.rs");
-    let item = graph.lines().find(|line| line.starts_with("pub use crate::base::"));
+    let item = graph
+        .lines()
+        .find(|line| line.starts_with("pub use crate::base::"));
     assert!(
-        item.is_some_and(|item| ["TypedWrite", "NodeSpec", "LinkSpec"].iter().all(|name| item.contains(name))),
+        item.is_some_and(|item| ["TypedWrite", "NodeSpec", "LinkSpec"]
+            .iter()
+            .all(|name| item.contains(name))),
         "graph must re-export the three typed-write data types from base"
     );
 }
@@ -155,10 +159,16 @@ fn plaza_memory_reads_without_migration() {
     let before = std::fs::read(&db_file).unwrap();
     let readonly = ReadOnly::new(None, home.path());
     for (tool, args, reply) in [
-        ("memory_search", json!({"query": "Fixture"}), "/entries/0/id"),
+        (
+            "memory_search",
+            json!({"query": "Fixture"}),
+            "/entries/0/id",
+        ),
         ("memory_get", json!({"id": 42}), "/entry/id"),
     ] {
-        let output = readonly.call(&ToolRequest { tool: tool.into(), args }).unwrap();
+        let output = readonly
+            .call(&ToolRequest { tool: tool.into(), args })
+            .unwrap();
         let output: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output.pointer(reply), Some(&json!(42)));
         assert!(

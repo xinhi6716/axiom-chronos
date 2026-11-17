@@ -1,3 +1,4 @@
+pub use crate::base::graph_write::{LinkSpec, NodeSpec, TypedWrite};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub const SCHEMA_VERSION: i64 = 1;
@@ -90,16 +91,6 @@ pub struct SourceSpec {
     pub version: String,
     pub state: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct NodeSpec {
-    pub key: String,
-    pub kind: String,
-    pub label: String,
-    pub summary: String,
-    pub attrs: Value,
-    pub entry_id: Option<i64>,
-    pub state: String,
-}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct NodeRef {
     pub scope: i64,
@@ -173,17 +164,6 @@ pub enum Direction {
     Out,
     In,
     Both,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct TypedWrite {
-    pub nodes: Vec<NodeSpec>,
-    pub links: Vec<LinkSpec>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LinkSpec {
-    pub from: Option<String>,
-    pub kind: String,
-    pub to: String,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TypedReport {

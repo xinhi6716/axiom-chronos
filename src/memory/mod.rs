@@ -1,5 +1,5 @@
 pub mod lint;
-use crate::base::{self, Failure, Res};
+use crate::base::{self, graph_write::TypedWrite, Failure, Res};
 use crate::orch::{covers, read_units, store_for, unit_brief};
 use regex::Regex;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags, Row};
@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -86,6 +86,8 @@ pub struct MemoryReader {
     db: Connection,
 }
 impl Memory {
+    /// Opens the product's rollback-journal database without creating or migrating it.
+    /// Reading a WAL database can write sidecars even with SQLite's read-only flag.
     pub fn open_read_only(home: &Path) -> Res<MemoryReader> {
         let path = home.join("memory/memory.db");
         let uninitialized = || {
@@ -94,11 +96,24 @@ impl Memory {
                 format!("memory is not initialized at {}", path.display()),
             )
         };
-        match std::fs::metadata(&path) {
+        let mut file = match std::fs::File::open(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(uninitialized()),
             Err(e) => return Err(err(e)),
-            Ok(_) => {}
+            Ok(file) => file,
+        };
+        let mut header = [0; 20];
+        match file.read_exact(&mut header) {
+            Ok(()) if header.starts_with(b"SQLite format 3\0") && header[18..20].contains(&2) => {
+                return Err(Failure::new(
+                    "memory_wal_unsupported",
+                    "reading WAL-mode memory may write SQLite sidecars; a read-only snapshot is required",
+                ));
+            }
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+            Err(e) => return Err(err(e)),
         }
+        drop(file);
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
         db.busy_timeout(std::time::Duration::from_secs(30))
             .map_err(err)?;
@@ -168,10 +183,10 @@ impl Memory {
     pub fn record(&self, args: &Record) -> Res<Value> {
         self.record_impl(args, None)
     }
-    pub fn record_typed(&self, args: &Record, typed: &crate::graph::TypedWrite) -> Res<Value> {
+    pub fn record_typed(&self, args: &Record, typed: &TypedWrite) -> Res<Value> {
         self.record_impl(args, Some(typed))
     }
-    fn record_impl(&self, args: &Record, typed: Option<&crate::graph::TypedWrite>) -> Res<Value> {
+    fn record_impl(&self, args: &Record, typed: Option<&TypedWrite>) -> Res<Value> {
         base::require_slug("project", &args.project)?;
         for (name, value) in [
             ("unit", &args.unit),
@@ -634,15 +649,23 @@ mod readonly_tests {
         let home = tempfile::tempdir().unwrap();
         let memory = Memory::open(home.path()).unwrap();
         let db = memory.connect().unwrap();
-        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mode, "wal");
         drop(db);
         let shm = memory.db_path.with_extension("db-shm");
         let wal = memory.db_path.with_extension("db-wal");
-        assert!(!shm.exists() && !wal.exists(), "fixture must start without WAL sidecars");
+        assert!(
+            !shm.exists() && !wal.exists(),
+            "fixture must start without WAL sidecars"
+        );
         let reader = Memory::open_read_only(home.path());
-        assert!(!shm.exists() && !wal.exists(), "read-only open must not create WAL sidecars");
-        assert!(reader.is_ok(), "quiescent WAL database must still be readable");
+        assert!(
+            !shm.exists() && !wal.exists(),
+            "read-only open must not create WAL sidecars"
+        );
+        assert_eq!(reader.err().unwrap().kind, "memory_wal_unsupported");
     }
 
     #[test]

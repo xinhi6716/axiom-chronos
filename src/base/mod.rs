@@ -7,6 +7,7 @@ use std::{
 };
 pub mod events;
 pub mod goal;
+pub mod graph_write;
 pub mod ipc;
 pub mod proc;
 pub mod schema;
