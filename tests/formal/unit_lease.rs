@@ -140,14 +140,14 @@ impl Model for UnitLease {
                 }
                 Phase::InEffect(token) => {
                     let mut t = s.clone();
-                    let current = s.holder == Some((w, token));
+                    let latest = token == s.issued;
                     t.runners[w] = Phase::Idle;
-                    if current {
+                    if latest || self.variant == Variant::NoFencing {
                         t.journal = Journal::Done;
-                        t.holder = None;
-                    } else if self.variant == Variant::NoFencing {
-                        t.journal = Journal::Done;
-                        t.stale_accepted = true;
+                        t.stale_accepted = !latest;
+                        if s.holder == Some((w, token)) {
+                            t.holder = None;
+                        }
                     }
                     out.push(("Finish", t));
                 }
@@ -245,21 +245,20 @@ fn label(vars: &Vars) -> String {
 }
 
 fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
+    let held = get(from, "holder") != "<<>>";
     let text = match action {
-        "Claim" => "a runner takes the lease",
-        "Begin" => "the runner starts the side effect",
+        "Claim" => "a runner takes the lease [while an attempt is left]",
+        "Begin" if held => "the runner starts the side effect [while it lives]",
+        "Begin" => "a runner starts the side effect [after its lease ran out]",
         "Expire" => "the lease runs out",
         "Crash" => "the runner dies",
-        "Reclaim" => "a new runner finds the step cut off",
-        "Finish" => {
-            if get(from, "journal") == get(to, "journal") {
-                "a late result is refused [after the lease ran out]"
-            } else if get(from, "holder") != "<<>>" && get(to, "holder") == "<<>>" {
-                "the runner records the result [while it holds the lease]"
-            } else {
-                "a late result is recorded [after the lease ran out]"
-            }
+        "Reclaim" => "a new runner finds the step cut off [while an attempt is left]",
+        "Finish" if get(from, "journal") == get(to, "journal") => "a late result is refused [after a new attempt started]",
+        "Finish" if get(to, "stale_accepted") == "TRUE" && get(from, "stale_accepted") == "FALSE" => {
+            "a late result is recorded [after a new attempt started]"
         }
+        "Finish" if held => "the runner records the result [while it holds the lease]",
+        "Finish" => "the runner records the result [after its lease ran out, before a new attempt]",
         _ => action,
     };
     Some(text.to_string())

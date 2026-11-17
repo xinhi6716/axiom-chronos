@@ -1,0 +1,95 @@
+---
+title: "Who holds which lock"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks NoWaitCycle in some cases
+    lg1: Path to the NoWaitCycle bug
+  }
+  class lg0 mayBreak
+  class lg1 bugPath
+  s0: No lock held
+  s1: claim has claims p1
+  s2: receipt has events
+  s3: release has claims p1
+  s4: claim has claims p1, claim has store
+  s5: claim has claims p1, receipt has events
+  s6: receipt has store, receipt has events
+  s7: release has claims p1, receipt has events
+  s8: release has claims p1, release has store
+  s9: claim has claims p1, claim has store, claim has events
+  s10: claim has claims p1, claim has store, receipt has events
+  s11: claim has claims p1, receipt has store, receipt has events
+  s12: receipt has store, receipt has events, receipt has runs
+  s13: release has claims p1, receipt has store, receipt has events
+  s14: release has claims p1, release has store, receipt has events
+  s15: claim has claims p1, receipt has store, receipt has events, receipt has runs
+  s16: receipt has store, receipt has events, receipt has runs, receipt has routing
+  s17: release has claims p1, receipt has store, receipt has events, receipt has runs
+  s18: claim has claims p1, receipt has store, receipt has events, receipt has runs, receipt has routing
+  s19: release has claims p1, receipt has store, receipt has events, receipt has runs, receipt has routing
+  [*] --> s0
+  s0 --> s1: claim takes claims p1
+  s0 --> s2: receipt takes events
+  s0 --> s3: release takes claims p1
+  s1 --> s4: claim takes store
+  s1 --> s5: receipt takes events
+  s2 --> s5: claim takes claims p1
+  s2 --> s6: receipt takes store
+  s2 --> s7: release takes claims p1
+  s3 --> s7: receipt takes events
+  s3 --> s8: release takes store
+  s4 --> s9: claim takes events
+  s4 --> s10: receipt takes events
+  s5 --> s10: claim takes store
+  s5 --> s11: receipt takes store
+  s6 --> s11: claim takes claims p1
+  s6 --> s12: receipt takes runs
+  s6 --> s13: release takes claims p1
+  s7 --> s13: receipt takes store
+  s7 --> s14: release takes store
+  s8 --> s3: release lets go of store
+  s8 --> s14: receipt takes events
+  s9 --> s4: claim lets go of events
+  s11 --> s15: receipt takes runs
+  s12 --> s15: claim takes claims p1
+  s12 --> s16: receipt takes routing
+  s12 --> s17: release takes claims p1
+  s3 --> s0: release lets go of claims p1
+  s13 --> s17: receipt takes runs
+  s14 --> s7: release lets go of store
+  s4 --> s1: claim lets go of store
+  s15 --> s18: receipt takes routing
+  s16 --> s18: claim takes claims p1
+  s16 --> s12: receipt lets go of routing
+  s16 --> s19: release takes claims p1
+  s7 --> s2: release lets go of claims p1
+  s17 --> s19: receipt takes routing
+  s10 --> s5: claim lets go of store
+  s1 --> s0: claim lets go of claims p1
+  s18 --> s15: receipt lets go of routing
+  s12 --> s6: receipt lets go of runs
+  s13 --> s6: release lets go of claims p1
+  s19 --> s17: receipt lets go of routing
+  s5 --> s2: claim lets go of claims p1
+  s15 --> s11: receipt lets go of runs
+  s6 --> s2: receipt lets go of store
+  s17 --> s13: receipt lets go of runs
+  s17 --> s12: release lets go of claims p1
+  s11 --> s5: receipt lets go of store
+  s11 --> s6: claim lets go of claims p1
+  s2 --> s0: receipt lets go of events
+  s13 --> s7: receipt lets go of store
+  s19 --> s16: release lets go of claims p1
+  s5 --> s1: receipt lets go of events
+  s15 --> s12: claim lets go of claims p1
+  s7 --> s3: receipt lets go of events
+  s10 --> s4: receipt lets go of events
+  s18 --> s16: claim lets go of claims p1
+  s14 --> s8: receipt lets go of events
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 bugPath
+  class s1 bugPath
+  class s4 bugPath
+  class s10 mayBreak
+  class s10 bugPath

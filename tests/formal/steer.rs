@@ -166,13 +166,14 @@ fn label(vars: &Vars) -> String {
 fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
     let text = match action {
         "Attach" if get(from, "attached") != "0" => "a second client takes over [while another steers]",
-        "Attach" => "a client attaches",
-        "Inject" => "the steering client sends a message",
-        "Release" if get(from, "attached") != get(to, "attached") => "the steering client lets go",
+        "Attach" => "a client attaches [while a live client is free]",
+        "Inject" => "the steering client sends a message [while it lives and has one to send]",
+        "Release" if get(from, "attached") != get(to, "attached") => "the steering client lets go [while it lives]",
         "Release" => "a pushed-out client lets go",
         "Die" => "a client dies",
-        "Deliver" => "the daemon delivers a message",
-        "Reclaim" => "the daemon frees a dead client's wish",
+        "Deliver" if get(to, "queued") == "0" => "the daemon delivers a message [the last one waiting]",
+        "Deliver" => "the daemon delivers a message [more still waiting]",
+        "Reclaim" => "the daemon frees a dead client's wish [after the steering client died]",
         _ => action,
     };
     Some(text.to_string())

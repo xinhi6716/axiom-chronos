@@ -36,10 +36,7 @@ fn records() -> Vec<Record> {
     let text = std::fs::read_to_string(root().join("tests/formal/sync.toml")).expect("tests/formal/sync.toml");
     match sync::parse(&text) {
         Ok(records) => records,
-        Err(e) => {
-            assert!(false, "tests/formal/sync.toml parses: {e}");
-            Vec::new()
-        }
+        Err(e) => panic!("tests/formal/sync.toml parses: {e}"),
     }
 }
 
@@ -280,7 +277,7 @@ fn fixture_resync_touching_product_code_refused() {
     record.rerun = vec![("Fenced".into(), "holds".into())];
     record.broken_rerun = vec![("Fenced".into(), "breaks".into())];
     match sync::validate(repo.path(), &record) {
-        Ok(()) => assert!(false, "a re-sync commit that edits src/lease.rs is refused"),
+        Ok(()) => panic!("a re-sync commit that edits src/lease.rs is refused"),
         Err(r) => {
             assert_eq!(r.code, "resync_touches_product", "the refusal names the edit-scope rule");
             assert!(r.message.contains("src/lease.rs"), "the refusal names the product file: {}", r.message);
@@ -300,10 +297,7 @@ fn compiled<M: Model>(model: &M, view: &statechart::View, leaves_out: &[&str]) -
     };
     match statechart::compile(&spec, &graph, view) {
         Ok(out) => out,
-        Err(e) => {
-            assert!(false, "{} draws a statechart: {e}", model.name());
-            statechart::Output { chart: None, report: String::new() }
-        }
+        Err(e) => panic!("{} draws a statechart: {e}", model.name()),
     }
 }
 
@@ -312,8 +306,8 @@ fn fixture_statechart_report_names_broken_rule_path() {
     let model = unit_lease::UnitLease { variant: unit_lease::Variant::NoFencing };
     let out = compiled(&model, &unit_lease::view(), unit_lease::LEAVES_OUT);
     let report = &out.report;
-    assert!(report.contains("## StaleFinishRefused breaks\nThe shortest path has 5 steps:\n0. Waiting for a runner\n1. a runner takes the lease: Claimed, work not started\n"), "the report gives the shortest path to the broken rule in the reader's words:\n{report}");
-    assert!(report.contains("5. a late result is recorded [after the lease ran out]: Done (a rule is broken)"), "the path ends at the late result:\n{report}");
+    assert!(report.contains("## StaleFinishRefused breaks\nThe shortest path has 5 steps:\n0. Waiting for a runner\n1. a runner takes the lease [while an attempt is left]: Claimed, work not started\n"), "the report gives the shortest path to the broken rule in the reader's words:\n{report}");
+    assert!(report.contains("5. a late result is recorded [after a new attempt started]: Done (a rule is broken)"), "the path ends at the late result:\n{report}");
     assert!(report.contains("## What the model leaves out\n- Time: a lease runs out at any moment"), "the report says what the model leaves out:\n{report}");
     assert!(report.contains("## Rerun\ncargo test --locked --offline --test formal_models UnitLeaseNoFencing"), "the report gives the rerun command:\n{report}");
     let chart = out.chart.unwrap_or_default();

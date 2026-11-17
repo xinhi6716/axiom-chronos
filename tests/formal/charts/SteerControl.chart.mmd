@@ -1,0 +1,16 @@
+---
+title: "Who steers the wish"
+---
+stateDiagram-v2
+  s0: Nobody steers
+  s1: One client steers
+  s2: One client steers, messages waiting
+  s3: Nobody steers, messages waiting
+  [*] --> s0
+  s0 --> s1: a client attaches [while a live client is free]
+  s1 --> s0: the steering client lets go [while it lives] or the daemon frees a dead client's wish [after the steering client died]
+  s1 --> s2: the steering client sends a message [while it lives and has one to send]
+  s2 --> s3: the steering client lets go [while it lives] or the daemon frees a dead client's wish [after the steering client died]
+  s2 --> s1: the daemon delivers a message [the last one waiting]
+  s3 --> s2: a client attaches [while a live client is free]
+  s3 --> s0: the daemon delivers a message [the last one waiting]

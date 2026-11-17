@@ -151,7 +151,7 @@ impl Model for LockOrder {
                     out.push(("Release", t));
                 }
                 Op::RunChild => {
-                    if s.owner.iter().any(|o| *o == Some(a)) {
+                    if s.owner.contains(&Some(a)) {
                         t.child_under_lock = true;
                     }
                     out.push(("RunChild", t));
