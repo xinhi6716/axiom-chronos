@@ -63,3 +63,28 @@ fn packet_threads_have_exactly_one_engine_tag() {
 fn run_is_split_at_1000_lines() {
     assert!(include_str!("../src/session/run.rs").lines().count() <= 1000, "session runner is split at 1,000 lines");
 }
+
+#[test]
+fn packet_names_pending_decision() {
+    let (_home, store) = fixture("Prepare the change");
+    fs::write(store.join("adjudication.pending"), "change-scope\n").unwrap();
+    let packet = orch::packet::packet(&store).unwrap_or_default();
+    assert!(packet.contains("PENDING DECISION: change-scope"), "pending adjudication is named from the durable store");
+    assert!(packet.contains("all verification complete"), "status is read from watch's status file");
+}
+
+#[test]
+fn packet_manifest_lists_inlined_principles() {
+    use sha2::{Digest, Sha256};
+    let (_home, store) = fixture("Recall the previous decision");
+    let text = "Read the real artifact first.";
+    let oversized = "x".repeat(5000);
+    let packet = orch::packet::packet_for_session(&store, "fresh-core", &[
+        ("principle-prove-it-works", text),
+        ("principle-oversize", &oversized),
+    ]);
+    assert!(packet.is_ok(), "building the decision packet writes a session manifest");
+    assert!(packet.unwrap().contains(text), "manifested leaf is in the packet");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(store.join("packets/fresh-core.json")).unwrap()).unwrap();
+    assert_eq!(manifest["leaves"], json!([{"id": "principle-prove-it-works", "sha256": format!("{:x}", Sha256::digest(text))}]), "manifest hashes only complete inlined leaves");
+}
