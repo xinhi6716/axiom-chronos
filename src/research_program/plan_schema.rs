@@ -82,7 +82,7 @@ fn validate_citations(plan: &Value, packet: Option<PacketContext<'_>>) -> Res<()
             return Err(invalid("principles: invalid principle id"));
         }
         let id = id.strip_prefix("principle-").unwrap_or(id);
-        let relative = format!("third_party/pstack/skills/principle-{id}/SKILL.md");
+        let relative = format!("skills/principle-{id}/SKILL.md");
         let path = in_tree_file(context.vendored_root, Path::new(&relative))
             .ok_or_else(|| invalid(format!("principles: unknown principle {id}")))?;
         let mut leaves = manifest.leaves.iter().filter(|leaf| leaf.path == relative);

@@ -101,8 +101,9 @@ fn principle_citation_without_decision_refused() {
 fn principle_cited_without_leaf_in_packet_refused() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let path = "third_party/pstack/skills/principle-boundary-discipline/SKILL.md";
-    let leaf = root.join(path);
+    let path = "skills/principle-boundary-discipline/SKILL.md";
+    let vendor = root.join("third_party/pstack");
+    let leaf = vendor.join(path);
     fs::create_dir_all(leaf.parent().unwrap()).unwrap();
     fs::write(&leaf, b"A vendored principle.").unwrap();
     fs::create_dir(root.join("packets")).unwrap();
@@ -110,7 +111,7 @@ fn principle_cited_without_leaf_in_packet_refused() {
     let mut manifest = PacketManifest { version: 1, session: "session-a".into(), leaves: vec![PacketLeaf { path: "principle-index.md".into(), sha256: sha256_hex(b"index") }] };
     let mut plan = plan();
     plan["changes"][0]["principles"] = json!([{"id":"boundary-discipline","decision_changed":"Validate before dispatch"}]);
-    let validate = |plan: &Value, root: &Path| validate_audit(plan, root, Some(PacketContext { store: root, session: "session-a", vendored_root: root }));
+    let validate = |plan: &Value, root: &Path| validate_audit(plan, root, Some(PacketContext { store: root, session: "session-a", vendored_root: &vendor }));
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert!(validate(&plan, root).is_err_and(|e| e.message.contains("not in session packet")), "the index alone must not satisfy a principle citation");
     manifest.leaves.push(PacketLeaf { path: path.into(), sha256: sha256_hex(b"wrong text") });

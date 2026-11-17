@@ -1,0 +1,89 @@
+[[entry]]
+id = "PM-08"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/bridge/tools.rs", "src/engine/dual_core.rs"]
+tests = [{ fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-06"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
+tests = [{ fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-14"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
+tests = [
+  { fn = "tests/plan_schema.rs::plan_without_done_predicate_rejected", first = "beta1-red" },
+  { fn = "tests/plan_schema.rs::change_without_baseline_rejected", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-30"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/research/audit.schema.json", "engine/research/review.schema.json"]
+tests = [
+  { fn = "tests/plan_schema.rs::plan_without_restated_goal_rejected", first = "beta1-red" },
+  { fn = "tests/plan_schema.rs::critic_goal_mismatch_check_accepted", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-095"
+module = "council"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
+tests = [{ fn = "tests/plan_schema.rs::perf_items_out_of_mantra_order_flagged", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-31"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
+tests = [
+  { fn = "tests/plan_schema.rs::change_without_outside_check_rejected", first = "beta1-red" },
+  { fn = "tests/plan_schema.rs::raw_material_path_must_exist", first = "beta1-red" },
+  { fn = "tests/plan_schema.rs::experiment_choice_without_prototype_and_recommendation_rejected", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-10"
+module = "council"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["engine/research/audit.schema.json", "engine/research/review.schema.json"]
+tests = [{ fn = "tests/plan_schema.rs::plan_without_restated_problem_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-19"
+module = "council"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/research_program/plan_schema.rs"]
+tests = [{ fn = "tests/plan_schema.rs::change_evidence_must_cite_commit_pr_memory_or_no_record", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-33"
+module = "council"
+today = "deviation"
+state = "deviation"
+adds_change = false
+deviation = { reason = "Critic findings on abstract plans are limited to intent, scope, and evidence checks. Bug and regression review is for built code.", evidence = ["tests/plan_schema.rs::critic_schema_excludes_bug_classes"], ruling = "R13" }
