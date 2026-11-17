@@ -31,6 +31,42 @@ fn require(path: &str, needles: &[&str]) {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+#[test]
+fn sa_06_cli_composes_and_routes_upper_commands_first() {
+    let cli = norm(&source("src/cli/mod.rs"));
+    assert!(
+        cli.contains("pubmodcompose;")
+            && cli.contains("pubfnmain(args:Vec<OsString>)->i32{compose::compose();")
+            && cli.contains("\"serve\"=>{compose::compose();")
+            && cli.find("orch_upper(&store,").zip(cli.find("orch::run(&store,")).is_some_and(|(upper, lower)| upper < lower)
+            && norm(&source("src/cli/compose.rs")).contains("pubfncompose()"),
+        "SA-6: CLI and serve compose first; upper routes precede orch dispatch"
+    );
+}
+
+#[test]
+fn sa_08_accept_has_a_checked_entry() {
+    let hooks = norm(&source("src/orch/hooks.rs"));
+    assert!(
+        hooks.contains("pubfnaccept_once_checked(")
+            && hooks.contains("validation::key_for(store,module,repo)?==*k")
+            && norm(&source("src/orch/validation.rs")).contains("pubfnrun_once_checked("),
+        "SA-8: checked ACCEPT routes through the validation key check"
+    );
+}
+
+#[test]
+fn sa_09_fix_preflight_and_registration_take_typed_unit_ids() {
+    let hooks = norm(&source("src/orch/hooks.rs"));
+    assert!(
+        hooks.contains("pubfnbefore_fix_route(store:&Path,unit:&UnitId,")
+            && hooks.contains("pubfnon_unit_add_for(store:&Path,module:&str,unit:&UnitId,")
+            && hooks.contains("&UnitId::new(&row.id)")
+            && norm(&source("src/orch/brief_gate.rs")).contains("pubfnfix_route("),
+        "SA-9: typed fix preflight and registration preserve the row ID"
+    );
+}
+
 struct Cli {
     root: tempfile::TempDir,
     home: tempfile::TempDir,

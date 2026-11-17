@@ -31,6 +31,82 @@ fn require(path: &str, needles: &[&str]) {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+#[test]
+fn sa_01_verdict_observer_is_installable() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubtraitVerdictObserver:")
+            && seams.contains("pubfninstall_verdict_observer(")
+            && seams.contains("pubfnobserve_verdict("),
+        "SA-1: verdict observer has an install and notification entry"
+    );
+}
+
+#[test]
+fn sa_02_conflict_oracle_is_optional() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubenumConflictVerdict{")
+            && seams.contains("pubfninstall_conflict_oracle(")
+            && seams.contains("pubfnconflict_oracle()->Option<&'staticdynConflictOracle>"),
+        "SA-2: conflict oracle exposes an optional lookup"
+    );
+}
+
+#[test]
+fn sa_03_claude_call_has_a_local_usage_contract() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubstructClaudeRequest{")
+            && seams.contains("pubstructCallUsage{")
+            && seams.contains("pubfninstall_claude_call(")
+            && seams.contains("pubfnclaude_call()->Res<&'staticdynClaudeCall>"),
+        "SA-3: Claude request and usage belong to the seam, not council"
+    );
+}
+
+#[test]
+fn sa_04_repo_ops_has_a_local_repo_contract() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubstructRepoCheck{")
+            && seams.contains("pubfninstall_repo_ops(")
+            && seams.contains("pubfnrepo_ops()->Res<&'staticdynRepoOps>"),
+        "SA-4: repo checks and operations are exposed through the seam"
+    );
+}
+
+#[test]
+fn sa_05_graph_tx_accepts_the_callers_transaction() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubtraitGraphTx:")
+            && seams.contains("fnapply_typed(&self,tx:&Transaction<'_>,")
+            && seams.contains("pubfninstall_graph_tx(")
+            && seams.contains("pubfngraph_tx()->Res<&'staticdynGraphTx>"),
+        "SA-5: graph seam applies typed writes inside the caller's transaction"
+    );
+}
+
+#[test]
+fn sa_07_service_exports_diagnostics() {
+    assert!(
+        norm(&source("src/service/mod.rs")).contains("pubmoddiagnostics;")
+            && Path::new(env!("CARGO_MANIFEST_DIR")).join("src/service/diagnostics.rs").is_file(),
+        "SA-7: service exposes the diagnostics module"
+    );
+}
+
+#[test]
+fn sa_10_manifest_leaves_are_keyed_by_path() {
+    let contracts = norm(&source("src/seams/contracts.rs"));
+    assert!(
+        contracts.contains("pubstructPacketLeaf{pubpath:String,pubsha256:String}")
+            && contracts.contains("pubstructPacketManifest{pubversion:u32,pubsession:String,publeaves:Vec<PacketLeaf>}"),
+        "SA-10: packet manifest has version, session and path-keyed SHA leaves"
+    );
+}
+
 struct Cli {
     root: tempfile::TempDir,
     home: tempfile::TempDir,
