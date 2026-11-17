@@ -39,6 +39,25 @@ impl MemberCommands {
         }
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvocationContext {
+    pub config_home: PathBuf,
+    pub cwd: PathBuf,
+    pub slots_root: PathBuf,
+    pub meter_root: PathBuf,
+}
+
+impl From<PathBuf> for InvocationContext {
+    fn from(home: PathBuf) -> Self {
+        Self {
+            cwd: home.clone(),
+            slots_root: home.clone(),
+            meter_root: home.clone(),
+            config_home: home,
+        }
+    }
+}
+
 pub struct ModelProvider {
     home: PathBuf,
     cmds: MemberCommands,
@@ -48,8 +67,12 @@ impl ModelProvider {
         let cmds = MemberCommands::from_env(&home);
         Self { home, cmds }
     }
-    pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
-        Self { home, cmds }
+    pub fn with_commands(context: impl Into<InvocationContext>, cmds: MemberCommands) -> Self {
+        Self { home: context.into().config_home, cmds }
+    }
+    #[cfg(test)]
+    fn invocation_context(&self) -> Res<InvocationContext> {
+        Err(Failure::new("not_implemented", "invocation context"))
     }
     fn invoke(
         &self,
@@ -395,9 +418,9 @@ impl ModelRouter {
             provider: ModelProvider::new(home),
         }
     }
-    pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
+    pub fn with_commands(context: impl Into<InvocationContext>, cmds: MemberCommands) -> Self {
         Self {
-            provider: ModelProvider::with_commands(home, cmds),
+            provider: ModelProvider::with_commands(context, cmds),
         }
     }
 }
@@ -414,5 +437,30 @@ impl Router for ModelRouter {
         )?;
         router::parse_routing(&value["value"])
             .map_err(|e| Failure::new("malformed_reply", e.message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_and_router_accept_independent_invocation_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let ctx = InvocationContext {
+            config_home: home.path().join("config"),
+            cwd: home.path().join("cwd"),
+            slots_root: home.path().join("slots"),
+            meter_root: home.path().join("meter"),
+        };
+        let commands = || MemberCommands {
+            claude: Ok(vec![]),
+            agy: Ok(vec![]),
+            codex: Ok(vec![]),
+        };
+        let provider = ModelProvider::with_commands(ctx.clone(), commands());
+        let router = ModelRouter::with_commands(ctx.clone(), commands());
+        assert_eq!(provider.invocation_context().ok(), Some(ctx.clone()), "A2a: provider retains distinct invocation paths");
+        assert_eq!(router.provider.invocation_context().ok(), Some(ctx), "A2a: router forwards distinct invocation paths");
     }
 }
