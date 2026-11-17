@@ -1,0 +1,485 @@
+use super::*;
+
+pub fn begin_unit(
+    store: &Path,
+    unit: &str,
+    role: &str,
+    repo: &Path,
+    astra_required: bool,
+) -> Res<Begin> {
+    Ok(begin_inner(store, unit, role, repo, astra_required, false, &mut None)?.unwrap_or(Begin::Reused))
+}
+
+/// Performs the normal begin gates atomically, returning None for a resumable build.
+pub fn begin_unit_cycle(
+    store: &Path,
+    unit: &str,
+    role: &str,
+    repo: &Path,
+    astra_required: bool,
+) -> Res<Option<Begin>> {
+    begin_inner(store, unit, role, repo, astra_required, true, &mut None)
+}
+
+pub(crate) fn begin_dispatch(
+    store: &Path,
+    unit: &str,
+    role: &str,
+    repo: &Path,
+    astra_required: bool,
+    cycle: bool,
+) -> (Res<Option<Begin>>, Option<Owner>) {
+    let mut owner = None;
+    let result = begin_inner(store, unit, role, repo, astra_required, cycle, &mut owner);
+    (result, owner)
+}
+
+fn begin_inner(
+    store: &Path,
+    unit: &str,
+    role: &str,
+    repo: &Path,
+    astra_required: bool,
+    _cycle: bool,
+    refused_owner: &mut Option<Owner>,
+) -> Res<Option<Begin>> {
+    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let (result, opened) = with_lock(store, false, || {
+        let units = read_units(store)?;
+        let u = units
+            .iter()
+            .find(|u| u.id == unit)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+        u.refuse_superseded()?;
+        let rows = evidence(store, unit)?;
+        let mut disk = read_claims(store)?;
+        if let Some(index) = disk.iter().position(|c| c.unit == unit) {
+            let c = &disk[index];
+            let held = active.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt);
+            let owner = claim_owner(store, c, &units);
+            let text = owner_text(&owner);
+            *refused_owner = Some(owner);
+            if held || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
+                return Err(Failure::new("already_running", format!("unit {unit} is already running: {text}")));
+            }
+            let cp = read_checkpoint(store, unit).ok()
+                .filter(|cp| cp.unit == unit && cp.attempt_id == c.attempt && matches!(cp.stage.as_str(), "claimed" | "worker_done" | "verified" | "selfchecked" | "reviewed"))
+                .ok_or_else(|| Failure::new("outcome_unknown", format!("claim outcome unknown: {text}")))?;
+            // Later checkpoints only finish the existing attempt; a claimed
+            // checkpoint would start a worker again for completed work.
+            if u.state == "verified" && cp.stage == "claimed" {
+                return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
+            }
+            let bytes = std::fs::read(&u.brief).map_err(|e| Failure::new("io", e.to_string()))?;
+            if crate::seams::sha256_hex(&bytes) != cp.brief_sha256 {
+                return Err(Failure::new("brief_changed", "brief changed since claim"));
+            }
+            let brief = unit_brief(store, unit)?;
+            let before = dirty(repo)?;
+            disk[index].pid = std::process::id().to_string();
+            let mut cp = cp;
+            cp.pid = std::process::id();
+            cp.updated = base::now_iso();
+            write_checkpoint(store, &cp)?;
+            save_claims(store, &disk)?;
+            active.insert(key(store, unit), Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() });
+            return Ok((Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }), None));
+        }
+        // A legacy store may have no run evidence; changed trees also do not
+        // make an explicitly completed unit eligible for a new execution
+        // (tests/resume_201.rs). units.tsv only caches the state, so evidence
+        // recorded after the unit's own evidence verified it, such as a new
+        // VERIFY that awaits ACCEPT, can leave it built. It may then finish
+        // on that VERIFY without a worker, never with one.
+        let completed = u.state == "verified";
+        if completed && !matches!(completed_reusable(store, unit, u, &rows, repo), Ok(true)) {
+            *refused_owner = Some(verified_owner(store, u, &rows));
+            return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
+        }
+        let brief = unit_brief(store, unit)?;
+        if let Some(c) = disk.iter().find(|c| overlaps(&brief.scope, &c.scope)) {
+            return Err(Failure::new(
+                "busy",
+                format!(
+                    "scope busy: {unit}; {}",
+                    owner_text(&claim_owner(store, c, &units))
+                ),
+            ));
+        }
+        if role != "sol" && !known_track(store, u)? {
+            return Err(Failure::new(
+                "unknown_track",
+                format!(
+                    "unit {unit} track {} is not a module in modules.md",
+                    u.track
+                ),
+            ));
+        }
+        let missing = dependencies(store, u, &units)?;
+        if !missing.is_empty() {
+            let ready = ready_units(store)?;
+            return Err(Failure::new(
+                "not_ready",
+                format!(
+                    "{unit} waits on {}; {}",
+                    missing.join(", "),
+                    if ready.is_empty() {
+                        "none ready".to_string()
+                    } else {
+                        format!("ready now: {}", ready.join(", "))
+                    }
+                ),
+            ));
+        }
+        if derive_state(&rows, needs_accept(store, unit)?) == "verified"
+            && rows
+                .iter()
+                .rev()
+                .find(|r| r.kind == "verify")
+                .is_some_and(|r| !r.commit.is_empty() && snapshot(repo, &brief.scope) == r.commit)
+        {
+            let owner = verified_owner(store, u, &rows);
+            let text = owner_text(&owner);
+            *refused_owner = Some(owner);
+            return Err(Failure::new(
+                "already_verified",
+                format!("unit {unit} is already verified: {text}; nothing to run"),
+            ));
+        }
+        // A completed unit passed the check above only because it was reusable;
+        // it is not checked again, so a later tree change cannot start a worker.
+        if completed || reusable(store, u, &brief.scope, &rows, repo, needs_accept(store, unit)?)? {
+            return Ok((None, None));
+        }
+        let count = rows.iter().filter(|r| r.kind == "run").count();
+        if astra_required {
+            astra_gate(store)?;
+        }
+        if count >= 2 {
+            return Err(Failure::new(
+                "fix_limit",
+                format!("unit {unit} has reached its fix limit"),
+            ));
+        }
+        let state = derive_state(&rows, needs_accept(store, unit)?);
+        if state != "built"
+            && state != "verified"
+            && brief.test_matrix.is_empty()
+            && crate::codex::routing::routed_store(store)?
+        {
+            return Err(Failure::new(
+                "contract_required",
+                "routed unit requires a TEST_MATRIX",
+            ));
+        }
+        let attempt = count as u32 + 1;
+        let attempt_id = format!("{}-{}", attempt, base::unique());
+        let before = dirty(repo)?;
+        let base = base_snapshot(repo, &brief.scope);
+        let peers = disk.iter().map(|c| c.attempt.clone()).collect();
+        for c in &mut disk {
+            c.peers.push(attempt_id.clone());
+        }
+        disk.push(DiskClaim {
+            unit: unit.into(),
+            attempt: attempt_id.clone(),
+            scope: brief.scope.clone(),
+            started: base::now_iso(),
+            module: u.track.clone(),
+            wish: wish_of_store(store),
+            pid: std::process::id().to_string(),
+            peers,
+        });
+        let bytes = std::fs::read(&u.brief).map_err(|e| Failure::new("io", e.to_string()))?;
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None };
+        let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
+        write_checkpoint(store, &cp)?;
+        save_claims(store, &disk)?;
+        active.insert(
+            key(store, unit),
+            Claim {
+                dirty: before,
+                attempt_id: attempt_id.clone(),
+                base,
+            },
+        );
+        Ok((Some(Begin::Run { brief, attempt, attempt_id }), Some(opened)))
+    })?;
+    drop(active);
+    if let Some(opened) = opened {
+        hooks::on_claim(store, &opened).map_err(|mut error| {
+            if let Err(rollback) = clear_claim(store, unit, &opened.attempt_id, None) {
+                error.message.push_str(&format!("; rollback of {} failed: {rollback}", opened.attempt_id));
+            }
+            error
+        })?;
+    }
+    Ok(result)
+}
+/// Resume only a built unit whose verified scope still matches and is unclaimed.
+pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
+    let active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    with_lock(store, false, || {
+        let units = read_units(store)?;
+        let u = units
+            .iter()
+            .find(|u| u.id == unit)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+        u.refuse_superseded()?;
+        let brief = unit_brief(store, unit)?;
+        if let Some(c) = read_claims(store)?
+            .iter()
+            .find(|c| c.unit == unit || overlaps(&brief.scope, &c.scope))
+        {
+            return Err(
+                if active
+                    .get(&key(store, &c.unit))
+                    .is_some_and(|a| a.attempt_id == c.attempt)
+                {
+                    Failure::new("busy", format!("scope busy: {unit}"))
+                } else {
+                    Failure::new(
+                        "outcome_unknown",
+                        format!("claim outcome unknown: {}", c.attempt),
+                    )
+                },
+            );
+        }
+        let rows = evidence(store, unit)?;
+        Ok(derive_state(&rows, needs_accept(store, unit)?) == "built"
+            && completed_brief_matches(store, unit, Path::new(&u.brief))?
+            && rows
+                .iter()
+                .rev()
+                .find(|r| r.kind == "verify")
+                .is_some_and(|r| {
+                    r.exit_code == 0
+                        && !r.commit.is_empty()
+                        && snapshot(repo, &brief.scope) == r.commit
+                }))
+    })
+}
+/// Relinquish ownership without finishing (or discarding) the attempt.
+pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
+    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    with_lock(store, false, || {
+        let mut disk = read_claims(store)?;
+        let claim = disk.iter_mut().find(|c| c.unit == unit && c.attempt == attempt_id)
+            .ok_or_else(|| Failure::new("claim_mismatch", "claim does not match"))?;
+        let mut cp = read_checkpoint(store, unit)?;
+        if cp.attempt_id != attempt_id { return Err(Failure::new("claim_mismatch", "checkpoint does not match")); }
+        cp.pid = 0;
+        cp.updated = base::now_iso();
+        write_checkpoint(store, &cp)?;
+        // Empty is deliberately not a live PID (including on Unix, where PID 0 is a group).
+        claim.pid.clear();
+        save_claims(store, &disk)?;
+        active.remove(&key(store, unit));
+        Ok(())
+    })
+}
+pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
+    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
+}
+fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
+    let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
+    let (end, checkpoint_cleanup) = with_lock(store, false, || {
+        let mut disk = read_claims(store)?;
+        let index = disk
+            .iter()
+            .position(|c| c.unit == unit && c.attempt == attempt_id)
+            .ok_or_else(|| Failure::new("claim_mismatch", "claim not found or attempt does not match"))?;
+        let end = settle_as.filter(|_| !read_checkpoint(store, unit).is_ok_and(|cp| {
+            cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
+        }));
+        let removed = disk.remove(index);
+        if settle_as.is_none() {
+            for peer in &mut disk {
+                peer.peers.retain(|id| id != attempt_id);
+            }
+        }
+        save_claims(store, &disk)?;
+        let checkpoint_cleanup = match std::fs::remove_file(checkpoint_path(store, unit)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new("io", e.to_string())),
+            _ => Ok(()),
+        };
+        if active
+            .get(&key(store, unit))
+            .is_some_and(|c| c.attempt_id == attempt_id)
+        {
+            active.remove(&key(store, unit));
+        }
+        if settle_as.is_some() && store.join("modules.md").is_file()
+            && !removed.module.is_empty()
+            && scheduler::module_verified(store, &removed.module)?
+        {
+            crate::orch::events::append_event(
+                store,
+                crate::orch::events::MODULE_VERIFIED,
+                Some(&removed.module),
+                None,
+                serde_json::json!({}),
+            )?;
+        }
+        Ok((end, checkpoint_cleanup))
+    })?;
+    drop(active);
+    if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
+    checkpoint_cleanup
+}
+pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
+    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)).is_ok()
+}
+pub fn running() -> Vec<String> {
+    let mut v: Vec<_> = claims()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .map(|k| k.rsplit('|').next().unwrap_or(k).to_owned())
+        .collect();
+    v.sort();
+    v
+}
+pub fn ready_units(store: &Path) -> Res<Vec<String>> {
+    Ok(Scan::new(store)?.ready()?.to_vec())
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Waiting {
+    pub unit: String,
+    pub state: String,
+    pub next: String,
+}
+
+pub fn waiting_units(store: &Path) -> Res<Vec<Waiting>> {
+    Ok(Scan::new(store)?.waiting()?.to_vec())
+}
+pub fn next_step_for(store: &Path, unit: &str) -> Res<String> {
+    Scan::new(store)?.next_step(unit)
+}
+#[derive(Debug, serde::Serialize)]
+pub enum AutoAccept {
+    Ran {
+        module: String,
+        exit_code: i32,
+        output: String,
+        output_file: PathBuf,
+        states: Vec<(String, String)>,
+    },
+    Skipped {
+        reason: String,
+        detail: String,
+    },
+}
+
+pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept> {
+    let skipped = |reason: &str, detail: String| AutoAccept::Skipped {
+        reason: reason.into(),
+        detail,
+    };
+    if !store.join("modules.md").exists() {
+        return Ok(skipped("not_module", String::new()));
+    }
+    let units = read_units(store)?;
+    let Some(trigger) = units.iter().find(|u| u.id == unit) else {
+        return Err(Failure::new("not_found", format!("unit {unit} not found")));
+    };
+    if !known_track(store, trigger)? {
+        return Ok(skipped("not_module", String::new()));
+    }
+    static LOCKS: OnceLock<Mutex<HashMap<(PathBuf, String), Arc<Mutex<()>>>>> = OnceLock::new();
+    let store_key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
+    let lock = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((store_key, trigger.track.clone()))
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone();
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let units = read_units(store)?;
+    let module_units: Vec<_> = units
+        .iter()
+        .filter(|u| u.track == trigger.track && u.superseded_by().is_none())
+        .collect();
+    let claimed = with_lock(store, false, || {
+        let claims = read_claims(store)?;
+        let mut claimed = Vec::new();
+        for other in &module_units {
+            let Some(claim) = claims.iter().find(|c| c.unit == other.id) else { continue; };
+            if claim.unit == unit && claim.pid == std::process::id().to_string() { continue; }
+            // Resume keeps ownership through ACCEPT/review. A peer that has finished
+            // self-check can no longer mutate its build and must not block ACCEPT.
+            let checkpoint = match std::fs::read(checkpoint_path(store, &other.id)) {
+                Ok(bytes) => Some(serde_json::from_slice::<Checkpoint>(&bytes)
+                    .map_err(|e| Failure::new("io", e.to_string()))?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(Failure::new("io", e.to_string())),
+            };
+            if !checkpoint.is_some_and(|cp| cp.attempt_id == claim.attempt
+                && matches!(cp.stage.as_str(), "selfchecked" | "reviewed")
+                && cp.finished.is_some_and(|f| f.verify_exit == Some(0)))
+            {
+                claimed.push(other.id.clone());
+            }
+        }
+        Ok(claimed)
+    })?;
+    if !claimed.is_empty() {
+        return Ok(skipped("claimed", claimed.join(", ")));
+    }
+    let rows = evidence(store, unit)?;
+    let built_verify = |rows: &[Evidence]| -> Option<usize> {
+        let run = rows.iter().rposition(|r| r.kind == "run")?;
+        if rows[run].exit_code != 0 {
+            return None;
+        }
+        let verify = rows.iter().rposition(|r| r.kind == "verify")?;
+        if verify <= run
+            || rows[verify].exit_code != 0
+            || rows[run + 1..]
+                .iter()
+                .any(|r| r.kind == "scope" && r.exit_code != 0)
+        {
+            return None;
+        }
+        Some(verify)
+    };
+    let Some(verify) = built_verify(&rows) else {
+        return Ok(skipped("not_built", String::new()));
+    };
+    if rows[verify + 1..].iter().any(|r| r.kind == "accept") {
+        return Ok(skipped("already_accepted", String::new()));
+    }
+    let mut pending = Vec::new();
+    for other in module_units.iter().filter(|u| u.id != unit) {
+        let rows = evidence(store, &other.id)?;
+        if built_verify(&rows).is_none() {
+            pending.push(format!("{}={}", other.id, derive_state(&rows, true)));
+        }
+    }
+    if !pending.is_empty() {
+        return Ok(skipped("units_pending", pending.join(", ")));
+    }
+    hooks::refuse_lint(hooks::before_review(store, unit, repo)?)?;
+    let result = hooks::accept_run(store, &trigger.track, repo)?;
+    let states = module_units
+        .iter()
+        .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
+        .collect::<Res<Vec<_>>>()?;
+    let output: String = result
+        .output
+        .chars()
+        .rev()
+        .take(2000)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    Ok(AutoAccept::Ran {
+        module: trigger.track.clone(),
+        exit_code: result.exit_code,
+        output,
+        output_file: crate::orch::evidence::accept_output_path(store, &trigger.track),
+        states,
+    })
+}

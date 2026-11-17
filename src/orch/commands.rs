@@ -91,8 +91,14 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 Ok((0, text.clone(), serde_json::json!(text)))
             }
             "decide" => {
-                let row = serde_json::from_str(args.get(1).ok_or_else(|| invalid("missing JSON"))?)
-                    .map_err(|e| invalid(&format!("invalid JSON: {e}")))?;
+                let row = match args {
+                    [_, phase, decision, why, evidence, result] if !phase.starts_with("--") =>
+                        serde_json::json!({"phase":phase, "decision":decision, "why":why, "evidence":evidence, "result":result}),
+                    [_, input] => serde_json::from_str(input).map_err(|e| invalid(&format!("invalid JSON: {e}")))?,
+                    [_, first, ..] if first.starts_with("--") =>
+                        serde_json::json!({"phase":option("--phase")?, "decision":option("--decision")?, "why":option("--reason")?, "evidence":option("--evidence")?, "result":option("--result")?}),
+                    _ => return Err(invalid("expected decide <phase> <decision> <why> <evidence> <result>, named flags, or a JSON row")),
+                };
                 super::decide::decide(store, &row)?;
                 Ok((0, String::new(), serde_json::Value::Null))
             }
