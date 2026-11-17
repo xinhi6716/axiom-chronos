@@ -92,14 +92,73 @@ pub fn deadlock_name(names: &[&str]) -> &'static str {
 }
 
 pub fn check<M: Model>(model: &M) -> Outcome<M::State> {
-    let _ = (model, HashMap::<u8, u8>::new());
-    Outcome {
+    let rules = model.rules();
+    let names: Vec<&str> = rules.iter().map(|r| r.name).collect();
+    let deadlock = model.check_deadlock().then(|| deadlock_name(&names).to_string());
+    let mut out = Outcome {
         states: Vec::new(),
         starts: Vec::new(),
         steps: Vec::new(),
-        rules: vec!["not_implemented".into()],
-        deadlock_rule: None,
+        rules: names.iter().map(|n| n.to_string()).chain(deadlock.clone()).collect(),
+        deadlock_rule: deadlock.clone(),
         breaks: Vec::new(),
         counterexamples: Vec::new(),
+    };
+    let mut index: HashMap<M::State, usize> = HashMap::new();
+    let mut parent: Vec<Option<(usize, String)>> = Vec::new();
+    for s in model.init() {
+        if !index.contains_key(&s) {
+            index.insert(s.clone(), out.states.len());
+            out.starts.push(out.states.len());
+            out.states.push(s);
+            parent.push(None);
+        }
     }
+    let mut at = 0;
+    while at < out.states.len() {
+        let state = out.states[at].clone();
+        let mut broken: Vec<String> = rules.iter().filter(|r| !(r.holds)(&state)).map(|r| r.name.to_string()).collect();
+        let next = model.next(&state);
+        let mut seen: Vec<(usize, &str)> = Vec::new();
+        for (action, to) in next {
+            let target = match index.get(&to) {
+                Some(&i) => i,
+                None => {
+                    let i = out.states.len();
+                    index.insert(to.clone(), i);
+                    out.states.push(to);
+                    parent.push(Some((at, action.to_string())));
+                    i
+                }
+            };
+            if !seen.contains(&(target, action)) {
+                seen.push((target, action));
+                out.steps.push(Step { from: at, to: target, action: action.to_string() });
+            }
+        }
+        if seen.is_empty() {
+            if let Some(name) = &deadlock {
+                broken.push(name.clone());
+            }
+        }
+        for rule in &broken {
+            if out.counterexample(rule).is_none() {
+                out.counterexamples.push(trace(rule, at, &parent));
+            }
+        }
+        out.breaks.push(broken);
+        at += 1;
+    }
+    out
+}
+
+fn trace(rule: &str, end: usize, parent: &[Option<(usize, String)>]) -> Trace {
+    let mut steps = Vec::new();
+    let mut at = end;
+    while let Some((from, action)) = &parent[at] {
+        steps.push((action.clone(), at));
+        at = *from;
+    }
+    steps.reverse();
+    Trace { rule: rule.to_string(), start: at, steps }
 }

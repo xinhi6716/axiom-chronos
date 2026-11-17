@@ -45,11 +45,13 @@ impl Model for DieHard {
     }
 }
 
+pub type CounterRule = (&'static str, fn(&u32) -> bool);
+
 /// x counts from 0 to `top` by one action; rules break on chosen values.
 pub struct Counter {
     pub top: u32,
     pub action: &'static str,
-    pub rules: Vec<(&'static str, fn(&u32) -> bool)>,
+    pub rules: Vec<CounterRule>,
     pub deadlock: bool,
 }
 
