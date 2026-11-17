@@ -1,5 +1,38 @@
 use super::*;
 
+pub(super) struct PreparedTree {
+    path: String,
+    bytes: Vec<u8>,
+    brief: Brief,
+    pub(super) tree: String,
+    dirty: Option<Res<BTreeSet<String>>>,
+}
+
+impl PreparedTree {
+    pub(super) fn read(store: &Path, unit: &str, repo: &Path, need_dirty: bool) -> Res<Self> {
+        let row = read_units(store)?.into_iter().find(|r| r.id == unit)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+        row.refuse_superseded()?;
+        let path = row.brief;
+        if path.is_empty() {
+            return Err(Failure::new("no_brief", format!("unit {unit} has no brief")));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
+        let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
+        let dirty = need_dirty.then(|| dirty(repo));
+        let tree = snapshot(repo, &brief.scope);
+        Ok(Self { path, bytes, brief, tree, dirty })
+    }
+
+    pub(super) fn check(&self, row: &Unit) -> Res<()> {
+        if row.brief != self.path || std::fs::read(&row.brief).ok().as_ref() != Some(&self.bytes) {
+            return Err(Failure::new("conflict", format!("unit {} brief changed while reading the repository", row.id)));
+        }
+        Ok(())
+    }
+}
+
 pub fn begin_unit(
     store: &Path,
     unit: &str,
@@ -43,6 +76,7 @@ fn begin_inner(
     _cycle: bool,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
+    let prepared = PreparedTree::read(store, unit, repo, true);
     let mut active = lock_claims()?;
     let (result, opened) = with_lock(store, false, || {
         let units = read_units(store)?;
@@ -70,12 +104,13 @@ fn begin_inner(
             if u.state == "verified" && cp.stage == "claimed" {
                 return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
             }
-            let bytes = std::fs::read(&u.brief).map_err(|e| Failure::new("io", e.to_string()))?;
-            if crate::seams::sha256_hex(&bytes) != cp.brief_sha256 {
+            let prepared = prepared?;
+            prepared.check(u)?;
+            if crate::seams::sha256_hex(&prepared.bytes) != cp.brief_sha256 {
                 return Err(Failure::new("brief_changed", "brief changed since claim"));
             }
-            let brief = unit_brief(store, unit)?;
-            let before = dirty(repo)?;
+            let brief = prepared.brief;
+            let before = prepared.dirty.expect("begin requests dirty paths")?;
             disk[index].pid = std::process::id().to_string();
             let mut cp = cp;
             cp.pid = std::process::id();
@@ -92,11 +127,15 @@ fn begin_inner(
         // VERIFY that awaits ACCEPT, can leave it built. It may then finish
         // on that VERIFY without a worker, never with one.
         let completed = u.state == "verified";
-        if completed && !matches!(completed_reusable(store, unit, u, &rows, repo), Ok(true)) {
+        if let Ok(prepared) = &prepared {
+            prepared.check(u)?;
+        }
+        if completed && !prepared.as_ref().is_ok_and(|p| matches!(completed_reusable(store, unit, u, &rows, &p.tree), Ok(true))) {
             *refused_owner = Some(verified_owner(store, u, &rows));
             return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
         }
-        let brief = unit_brief(store, unit)?;
+        let prepared = prepared?;
+        let brief = prepared.brief;
         if let Some(c) = disk.iter().find(|c| overlaps(&brief.scope, &c.scope)) {
             return Err(Failure::new(
                 "busy",
@@ -136,7 +175,7 @@ fn begin_inner(
                 .iter()
                 .rev()
                 .find(|r| r.kind == "verify")
-                .is_some_and(|r| !r.commit.is_empty() && snapshot(repo, &brief.scope) == r.commit)
+                .is_some_and(|r| !r.commit.is_empty() && prepared.tree == r.commit)
         {
             let owner = verified_owner(store, u, &rows);
             let text = owner_text(&owner);
@@ -148,7 +187,7 @@ fn begin_inner(
         }
         // A completed unit passed the check above only because it was reusable;
         // it is not checked again, so a later tree change cannot start a worker.
-        if completed || reusable(store, u, &brief.scope, &rows, repo, needs_accept(store, unit)?)? {
+        if completed || reusable(store, u, &rows, &prepared.tree, needs_accept(store, unit)?)? {
             return Ok((None, None));
         }
         let count = rows.iter().filter(|r| r.kind == "run").count();
@@ -174,8 +213,8 @@ fn begin_inner(
         }
         let attempt = count as u32 + 1;
         let attempt_id = format!("{}-{}", attempt, base::unique());
-        let before = dirty(repo)?;
-        let base = base_snapshot(repo, &brief.scope);
+        let before = prepared.dirty.expect("begin requests dirty paths")?;
+        let base = prepared.tree;
         let peers = disk.iter().map(|c| c.attempt.clone()).collect();
         for c in &mut disk {
             c.peers.push(attempt_id.clone());
@@ -190,8 +229,7 @@ fn begin_inner(
             pid: std::process::id().to_string(),
             peers,
         });
-        let bytes = std::fs::read(&u.brief).map_err(|e| Failure::new("io", e.to_string()))?;
-        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None };
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None };
         let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
         write_checkpoint(store, &cp)?;
         save_claims(store, &disk)?;
@@ -218,6 +256,7 @@ fn begin_inner(
 }
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
+    let prepared = PreparedTree::read(store, unit, repo, false);
     let active = lock_claims()?;
     with_lock(store, false, || {
         let units = read_units(store)?;
@@ -226,7 +265,9 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
             .find(|u| u.id == unit)
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         u.refuse_superseded()?;
-        let brief = unit_brief(store, unit)?;
+        let prepared = prepared?;
+        prepared.check(u)?;
+        let brief = prepared.brief;
         if let Some(c) = read_claims(store)?
             .iter()
             .find(|c| c.unit == unit || overlaps(&brief.scope, &c.scope))
@@ -255,7 +296,7 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
                 .is_some_and(|r| {
                     r.exit_code == 0
                         && !r.commit.is_empty()
-                        && snapshot(repo, &brief.scope) == r.commit
+                        && prepared.tree == r.commit
                 }))
     })
 }

@@ -82,6 +82,11 @@ pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report:
 }
 // Stage transitions and their durable result share the claim's store lock.
 pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &str, repo: &Path) -> Res<()> {
+    let prepared = if stage == "selfchecked" {
+        Some(claims_impl::PreparedTree::read(store, unit, repo, false)?)
+    } else {
+        None
+    };
     with_lock(store, false, || {
         let mut cp = read_checkpoint(store, unit)?;
         if cp.attempt_id != attempt { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
@@ -89,11 +94,12 @@ pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &
         if rank(stage) > rank(&cp.stage) { cp.stage = stage.into(); }
         // A self-check may repair the tree and verify it again. Cache that result,
         // not the pre-repair tree, so a crash after self-check does not verify twice.
-        if stage == "selfchecked" {
-            let brief = unit_brief(store, unit)?;
-            let tree = snapshot(repo, &brief.scope);
-            if let Some(check) = evidence(store, unit)?.iter().rev().find(|r| r.kind == "verify" && r.commit == tree) {
-                cp.finished_tree = tree;
+        if let Some(prepared) = &prepared {
+            let row = read_units(store)?.into_iter().find(|r| r.id == unit)
+                .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+            prepared.check(&row)?;
+            if let Some(check) = evidence(store, unit)?.iter().rev().find(|r| r.kind == "verify" && r.commit == prepared.tree) {
+                cp.finished_tree = prepared.tree.clone();
                 if let Some(finished) = &mut cp.finished { finished.verify_exit = Some(check.exit_code); }
             }
         }
@@ -116,23 +122,23 @@ fn write_checkpoint(store: &Path, cp: &Checkpoint) -> Res<()> {
 }
 /// Whether a unit can finish on its last VERIFY without a new worker run:
 /// built, with an unchanged brief and that VERIFY passing on its files now.
-fn reusable(store: &Path, u: &Unit, scope: &[String], rows: &[Evidence], repo: &Path, needs_accept: bool) -> Res<bool> {
+fn reusable(store: &Path, u: &Unit, rows: &[Evidence], tree: &str, needs_accept: bool) -> Res<bool> {
     // A matching scope tree alone cannot justify reusing a changed brief.
     Ok(derive_state(rows, needs_accept) == "built"
         && completed_brief_matches(store, &u.id, Path::new(&u.brief))?
         && rows.iter().rev().find(|r| r.kind == "verify").is_some_and(|r| {
-            r.exit_code == 0 && !r.commit.is_empty() && snapshot(repo, scope) == r.commit
+            r.exit_code == 0 && !r.commit.is_empty() && tree == r.commit
         }))
 }
 /// Whether a unit that units.tsv records as verified is reusable because
 /// evidence appended after its own evidence verified it reopened it. Without
 /// that, units.tsv is the record: legacy evidence may never derive verified.
-fn completed_reusable(store: &Path, unit: &str, u: &Unit, rows: &[Evidence], repo: &Path) -> Res<bool> {
+fn completed_reusable(store: &Path, unit: &str, u: &Unit, rows: &[Evidence], tree: &str) -> Res<bool> {
     let needs = needs_accept(store, unit)?;
     if !(1..rows.len()).any(|n| derive_state(&rows[..n], needs) == "verified") {
         return Ok(false);
     }
-    reusable(store, u, &unit_brief(store, unit)?.scope, rows, repo, needs)
+    reusable(store, u, rows, tree, needs)
 }
 fn verified_owner(store: &Path, u: &Unit, rows: &[Evidence]) -> Owner {
     Owner {
