@@ -130,7 +130,12 @@ pub fn probe(
         let run = |dir: &Path, text: &str| -> Res<base::proc::ShellRun> {
             validation::check_build_space()?;
             let home = dir.with_extension("home");
-            let (mut env, _) = validation::isolated_env(&home, dir)?;
+            let (mut env, _) = validation::scratch_environment(
+                &home,
+                dir,
+                &crate::orch::store::storage_context(store).0,
+                std::env::var_os("AXIOM_LAYA_ORT_LIB"),
+            )?;
             let target = dir.with_extension("target").to_string_lossy().into_owned();
             env.extend([
                 ("CARGO_TARGET_DIR".into(), target.clone()),
@@ -147,11 +152,14 @@ pub fn probe(
         let baseline = root.0.join("control");
         checkout(repo, full, &baseline)?;
         let cwd = baseline.join(&prefix);
-        for cmd in &commands {
+        for (row, cmd) in rows.iter().zip(&commands) {
             let r = run(&cwd, &cmd.text)?;
             if r.timed_out
                 || r.exit_code != 0
-                || r.output.contains("running 0 tests") && !r.output.contains("1 passed")
+                || !r
+                    .output
+                    .lines()
+                    .any(|line| line.contains(&row.case) && line.ends_with(" ... ok"))
             {
                 return Ok(vec![not_run(
                     "control",
@@ -191,6 +199,17 @@ pub fn probe(
             for (row, cmd) in rows.iter().zip(&commands) {
                 let r = run(&cwd, &cmd.text)?;
                 if r.exit_code == 0 && !r.timed_out {
+                    if !r
+                        .output
+                        .lines()
+                        .any(|line| line.contains(&row.case) && line.ends_with(" ... ok"))
+                    {
+                        unknown = true;
+                        results.push(not_run(
+                            v.kind,
+                            format!("case {} did not execute", row.case),
+                        ));
+                    }
                     continue;
                 }
                 let behavior = r.output.lines().any(|l| {

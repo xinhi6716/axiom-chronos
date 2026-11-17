@@ -67,36 +67,55 @@ pub fn run_once(
     run_once_checked(store, k, &|_| Ok(true), run)
 }
 
-struct Flight(PathBuf);
+struct Flight {
+    path: PathBuf,
+    owner: String,
+}
 
 impl Flight {
     fn reserve(path: PathBuf) -> Res<Self> {
         fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
         let start = Instant::now();
         loop {
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::AlreadyExists
-                        && start.elapsed() < Duration::from_secs(3660) =>
-                {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return Err(Failure::new(
-                        "lock_timeout",
-                        format!("waiting for validation reservation {}", path.display()),
-                    ))
-                }
+            let guard = acquire(&path.with_extension("lock"))?;
+            let holder = match fs::read_to_string(&path) {
+                Ok(s) => Some(s),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(io(e)),
+            };
+            if holder.as_deref().is_none_or(|s| {
+                s.split(':')
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .is_some_and(|pid| !base::proc::pid_alive(pid))
+            }) {
+                let owner = format!("{}:{}:{}", std::process::id(), now_ms(), base::unique());
+                base::atomic_write(&path, owner.as_bytes()).map_err(io)?;
+                return Ok(Self { path, owner });
             }
+            drop(guard);
+            if start.elapsed() >= Duration::from_secs(3660) {
+                return Err(Failure::new(
+                    "lock_timeout",
+                    format!(
+                        "{}: holder {holder:?}, waited {} ms",
+                        path.display(),
+                        start.elapsed().as_millis()
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 }
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        if let Ok(_guard) = acquire(&self.path.with_extension("lock")) {
+            if fs::read_to_string(&self.path).is_ok_and(|v| v == self.owner) {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -120,9 +139,13 @@ pub fn run_once_checked(
         .join("evidence/reservations")
         .join(digest(&serde_json::to_vec(k).map_err(invalid)?));
     let _flight = Flight::reserve(lock_path)?;
-    if let Some(result) = lookup(store, k)? {
-        validate()?;
-        return Ok(result);
+    let publish = store.join("evidence/accept.publish");
+    if lookup(store, k)?.is_some() {
+        let _commit = Flight::reserve(publish.clone())?;
+        if let Some(result) = lookup(store, k)? {
+            validate()?;
+            return Ok(result);
+        }
     }
     let mut previous = None;
     loop {
@@ -154,8 +177,9 @@ pub fn run_once_checked(
         if !log_path.is_file() {
             base::atomic_write(&log_path, log.as_bytes()).map_err(io)?;
         }
+        let _commit = Flight::reserve(publish.clone())?;
         validate()?;
-        append_row(
+        append_owned(
             &store.join("evidence/accept.jsonl"),
             &json!({
                 "v": 1, "key": k, "result": result, "exit": exit, "started_ms": started,
@@ -247,9 +271,9 @@ fn acquire(path: &Path) -> Res<File> {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::Error(error)) => return Err(io(error)),
-            Err(TryLockError::WouldBlock) if started.elapsed() >= Duration::from_secs(3660) => {
+            Err(TryLockError::WouldBlock) if started.elapsed() >= Duration::from_secs(30) => {
                 return Err(Failure::new(
-                    "validation_timeout",
+                    "lock_timeout",
                     format!("waiting for {}", path.display()),
                 ))
             }
@@ -272,6 +296,10 @@ fn load_rows(path: &Path) -> Res<Vec<Value>> {
 
 pub(crate) fn append_row(path: &Path, row: &Value) -> Res<()> {
     let _lock = acquire(&path.with_extension("lock"))?;
+    append_owned(path, row)
+}
+
+fn append_owned(path: &Path, row: &Value) -> Res<()> {
     let mut text = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -324,10 +352,24 @@ fn runtime_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {
 }
 
 pub(crate) fn isolated_env(dir: &Path, repo: &Path) -> Res<(Vec<(String, String)>, Value)> {
+    scratch_environment(
+        dir,
+        repo,
+        &base::axiom_home(),
+        std::env::var_os("AXIOM_LAYA_ORT_LIB"),
+    )
+}
+
+pub fn scratch_environment(
+    dir: &Path,
+    repo: &Path,
+    parent_home: &Path,
+    explicit: Option<OsString>,
+) -> Res<(Vec<(String, String)>, Value)> {
     let mut env = base::proc::scratch_env(dir).map_err(io)?;
     let dir = std::path::absolute(dir).map_err(io)?;
     env.push(("AXIOM_HOME".into(), dir.to_string_lossy().into_owned()));
-    let paths = runtime_paths(&base::axiom_home(), std::env::var_os("AXIOM_LAYA_ORT_LIB"));
+    let paths = runtime_paths(parent_home, explicit);
     let runtime = paths
         .iter()
         .map(|path| {

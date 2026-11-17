@@ -56,7 +56,12 @@ pub(super) fn run_scratch(
     let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
     let result = (|| {
         crate::orch::validation::check_build_space()?;
-        let (mut env, runtime) = crate::orch::validation::isolated_env(dir, repo)?;
+        let (mut env, runtime) = crate::orch::validation::scratch_environment(
+            dir,
+            repo,
+            &home,
+            std::env::var_os("AXIOM_LAYA_ORT_LIB"),
+        )?;
         crate::orch::validation::append_row(
             &store.join("evidence/environment.jsonl"),
             &serde_json::json!({"command": command,"scratch":dir,"runtime":runtime}),
@@ -97,6 +102,8 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
         .iter()
         .map(|u| unit_brief(store, &u.id).map(|b| b.scope))
         .collect::<Res<Vec<_>>>()?;
+    crate::orch::validation::parse_portable(&m.accept_command)?;
+    let candidate = snapshot(repo, &m.paths);
     let result = run_scratch(
         store,
         &m.accept_command,
@@ -104,6 +111,12 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
         &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
         Build::Lane(module),
     )?;
+    if snapshot(repo, &m.paths) != candidate {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "ACCEPT changed the candidate; discarded its unit results",
+        ));
+    }
     crate::storage::ensure_dir(
         &crate::orch::store::storage_context(store).0,
         &store.join("reports"),

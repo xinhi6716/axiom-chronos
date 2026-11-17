@@ -93,7 +93,13 @@ pub(super) fn attention(store: &Path) -> Res<String> {
         .as_str()
         .map(base::family_of)
         .unwrap_or(Family::Unknown);
-    if reviewer == Family::Unknown || core == Family::Unknown || reviewer == core {
+    if reviewer != Family::Unknown && core == reviewer {
+        return Err(Failure::new(
+            "invalid_close_audit",
+            "An independent close audit must be reviewed by a different model family",
+        ));
+    }
+    if reviewer == Family::Unknown || core == Family::Unknown {
         s.push_str("inconclusive: cross-family review not established\n");
     } else {
         s.push_str(&format!("reviewed by {model}\n"));
@@ -157,7 +163,35 @@ pub(super) fn receipts(
     }
     for r in rows(&store.join("evidence/mutations.jsonl"))? {
         if units.iter().any(|u| r["unit"] == u.id) {
-            s.push_str(&format!("mutation: {r}\n"));
+            let label = if r["status"] == "NOT_RUN" {
+                "E05 LIMITS"
+            } else {
+                "mutation"
+            };
+            s.push_str(&format!("{label}: {r}\n"));
+        }
+    }
+    if module.is_none() {
+        for env in rows(&store.join("evidence/environment.jsonl"))? {
+            if env["runtime"]["ort_runtime"] == "missing" {
+                s.push_str(&format!(
+                    "E05 LIMITS: {}: {}\n",
+                    env["command"], env["runtime"]
+                ));
+            }
+        }
+        if let Some(status) = json(&store.join("status.json"))? {
+            if !status["ci_watch"].is_null() {
+                s.push_str(&format!("CI observation: {}\n", status["ci_watch"]));
+            }
+            for (key, label) in [
+                ("waiting_on_owner", "waiting on owner"),
+                ("inconclusive_checks", "inconclusive"),
+            ] {
+                for r in status[key].as_array().into_iter().flatten() {
+                    s.push_str(&format!("{label}: {r}\n"));
+                }
+            }
         }
     }
     for r in rows(&store.join("merge-queue.jsonl"))? {
@@ -196,12 +230,15 @@ pub(super) fn reply(store: &Path, s: &mut String) -> Res<()> {
                 if fields.is_empty() {
                     s.push_str("inconclusive: no reply contract published\n");
                 }
+                let digest = s.clone();
                 for k in fields {
+                    let value = goal["reply"][k].as_str().filter(|text| {
+                        !text.trim().is_empty()
+                            && crate::prose::against_digest(text, &digest).is_empty()
+                    });
                     s.push_str(&format!(
                         "- {k}: {}\n",
-                        goal["reply"][k]
-                            .as_str()
-                            .unwrap_or("inconclusive: no reply record")
+                        value.unwrap_or("inconclusive: no grounded reply record")
                     ));
                 }
             } else {
