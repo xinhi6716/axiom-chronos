@@ -433,6 +433,14 @@ fn writer_impl(
     Ok(writer)
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition { Failed, Superseded, Paused }
+
+pub fn settle_writer(_store: &Path, _repo: &Path, _unit: &str, _attempt: &str, _end: Disposition) -> Res<Value> {
+    Err(Failure::new("not_implemented", "settle_writer"))
+}
+
 pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     base::require_slug("unit", unit)?;
     let ctx = Context::new(store, repo)?;

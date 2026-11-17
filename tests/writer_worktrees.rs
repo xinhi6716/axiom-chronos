@@ -308,3 +308,116 @@ fn writer_branch_bases_only_on_dag_inputs() {
     assert!(!b.path.join("not-verified").exists());
     wt::release_writer(&f.store, &f.repo, "b").unwrap();
 }
+
+fn claim(f: &Fixture, attempt: &str) {
+    fs::write(
+        f.store.join("claims.tsv"),
+        format!("unit\tattempt\tscope\tstarted\na\t{attempt}\tbase\t0\n"),
+    )
+    .unwrap();
+}
+
+fn journal(f: &Fixture) -> Vec<serde_json::Value> {
+    fs::read_to_string(f.store.join("writer-attempts/a.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn failed_and_superseded_writers_preserve_and_journal_unmerged_work() {
+    for (end, label) in [
+        (wt::Disposition::Failed, "failed"),
+        (wt::Disposition::Superseded, "superseded"),
+    ] {
+        let f = Fixture::new();
+        claim(&f, "attempt-1");
+        let writer = f.writer("a");
+        let tip = Fixture::commit(&writer.path, "mine", "unmerged commit");
+        fs::write(writer.path.join("private"), "untracked edit").unwrap();
+        fs::write(writer.path.join("base"), "staged edit").unwrap();
+        git(&writer.path, &["add", "--", "base"]);
+        let result = wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", end);
+        assert!(
+            result.is_ok(),
+            "terminal attempts must have a durable preserved disposition: {result:?}"
+        );
+        let row = result.unwrap();
+        assert_eq!(journal(&f).last(), Some(&row));
+        assert_eq!(row["attempt_id"], "attempt-1");
+        assert_eq!(row["outcome"], label);
+        let archive = Path::new(row["path"].as_str().unwrap());
+        assert_eq!(git(archive, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(git(archive, &["show", ":base"]), "staged edit");
+        assert_eq!(
+            fs::read_to_string(archive.join("private")).unwrap(),
+            "untracked edit"
+        );
+        claim(&f, "attempt-2");
+        let retry = f.writer("a");
+        assert_eq!(git(&retry.path, &["rev-parse", "HEAD"]), f.initial);
+        assert!(!retry.path.join("private").exists());
+        assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+        wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    }
+}
+
+#[test]
+fn pause_commits_wip_on_writer_branch() {
+    let f = Fixture::new();
+    claim(&f, "attempt-1");
+    let writer = f.writer("a");
+    fs::remove_file(writer.path.join("base")).unwrap();
+    fs::write(writer.path.join("resume-me"), "work in progress").unwrap();
+    let result = wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", wt::Disposition::Paused);
+    assert!(
+        result.is_ok(),
+        "pause must checkpoint the writer before surrendering its lease: {result:?}"
+    );
+    let row = result.unwrap();
+    let tip = git(&f.repo, &["rev-parse", &writer.branch]);
+    assert_eq!(row["head"], tip);
+    assert_eq!(row["outcome"], "paused");
+    assert_eq!(journal(&f).last(), Some(&row));
+    assert_eq!(git(&writer.path, &["rev-parse", "HEAD^"]), f.initial);
+    assert!(git(&writer.path, &["log", "-1", "--format=%s"]).starts_with("wip: attempt-1"));
+    assert_eq!(
+        git(&writer.path, &["ls-tree", "--name-only", "HEAD"]),
+        "resume-me"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    let resumed = f.writer("a");
+    assert_eq!(
+        git(&resumed.path, &["show", "HEAD:resume-me"]),
+        "work in progress"
+    );
+    let clean =
+        wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", wt::Disposition::Paused).unwrap();
+    assert_eq!(
+        clean["head"], tip,
+        "clean pauses must not fabricate a commit"
+    );
+}
+
+#[test]
+fn stale_disposition_cannot_checkpoint_another_writer() {
+    let f = Fixture::new();
+    claim(&f, "successor");
+    let writer = f.writer("a");
+    fs::write(writer.path.join("pending"), "still mine").unwrap();
+    let result = wt::settle_writer(
+        &f.store,
+        &f.repo,
+        "a",
+        "predecessor",
+        wt::Disposition::Paused,
+    );
+    assert!(
+        matches!(result, Err(e) if e.kind == "conflict"),
+        "a stale disposition must be fenced"
+    );
+    assert_eq!(git(&writer.path, &["rev-parse", "HEAD"]), f.initial);
+    assert!(Ledger::open(&f.home).unwrap().in_use(&writer.path).unwrap());
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+}

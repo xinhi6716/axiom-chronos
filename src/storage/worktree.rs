@@ -520,6 +520,25 @@ pub enum Removal {
         records: Vec<AuditRecord>,
     },
 }
+#[derive(Debug, Serialize)]
+pub struct SpaceChange {
+    pub volume: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub reclaimed_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CleanupReport {
+    pub space: Vec<SpaceChange>,
+    pub pruned: Vec<PathBuf>,
+    pub held_back: Vec<(PathBuf, String)>,
+}
+
+pub fn cleanup(_home: &Path, _confirmed: &[PathBuf], _now_ms: i64) -> Res<CleanupReport> {
+    Err(Failure::new("not_implemented", "cleanup"))
+}
+
 pub fn remove(home: &Path, path: &Path, confirmed: bool, now_ms: i64) -> Res<Removal> {
     let ledger = Ledger::open(home)?;
     let worktree = scan_inner(home, now_ms, false)?

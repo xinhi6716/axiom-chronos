@@ -514,3 +514,106 @@ fn worktree_storage_uses_only_lower_layer_imports() {
         "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events"
     );
 }
+
+#[test]
+fn finished_worktree_target_reclaimed_unless_kept() {
+    let f = Fixture::new();
+    let p = f.worktree("done");
+    f.register(&p);
+    let cache = worktree::writer_target(&f.home, &p, &f.owner)
+        .unwrap()
+        .unwrap();
+    let artifact = cache.join("artifact");
+    fs::write(&artifact, "compiled").unwrap();
+    f.merge(&p, "done");
+    let ledger = Ledger::open(&f.home).unwrap();
+    ledger
+        .set_meta(&cache, serde_json::json!({"keep":true}))
+        .unwrap();
+    worktree::scan(&f.home, now()).unwrap();
+    let plan = retention::plan(&f.home, &Policy::default(), Mode::Pressure, now()).unwrap();
+    assert!(
+        !plan.items.iter().any(|i| i.path == cache),
+        "PL-133: a kept writer target must not enter a pressure plan"
+    );
+    let result = worktree::cleanup(&f.home, &[p.clone()], now()).unwrap();
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled");
+    assert!(result
+        .held_back
+        .iter()
+        .any(|(path, why)| path == &cache && why.contains("keep")));
+    let q = f.worktree("next");
+    f.register(&q);
+    let other = worktree::writer_target(&f.home, &q, &f.owner)
+        .unwrap()
+        .unwrap();
+    fs::write(other.join("artifact"), "compiled").unwrap();
+    f.merge(&q, "next");
+    let result = worktree::cleanup(&f.home, &[q], now()).unwrap();
+    assert!(result.pruned.contains(&other) && !other.exists());
+}
+
+#[test]
+fn nested_keep_blocks_containing_worktree_removal() {
+    let f = Fixture::new();
+    let p = f.worktree("nested");
+    let cache = p.join("target");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("artifact"), "keep").unwrap();
+    f.register(&p);
+    f.merge(&p, "nested");
+    Ledger::open(&f.home)
+        .unwrap()
+        .set_meta(&cache, serde_json::json!({"keep":true}))
+        .unwrap();
+    let result = worktree::remove(&f.home, &p, true, now());
+    assert!(
+        result.is_err() && cache.join("artifact").exists(),
+        "keep wins even when git would recursively remove a nested target"
+    );
+}
+
+#[test]
+fn cleanup_report_shows_space_reclaimed_and_held_back_reasons() {
+    let f = Fixture::new();
+    let p = f.worktree("prune");
+    let q = f.worktree("dirty");
+    let r = f.worktree("unconfirmed");
+    for path in [&p, &q, &r] {
+        f.register(path);
+    }
+    f.merge(&p, "prune");
+    f.merge(&r, "unconfirmed");
+    fs::write(q.join("pending"), "keep").unwrap();
+    let result = worktree::cleanup(&f.home, &[p.clone(), q.clone()], now());
+    assert!(
+        result.is_ok(),
+        "PL-154: cleanup must produce a measured report for the confirmed set: {result:?}"
+    );
+    let report = result.unwrap();
+    assert!(!report.space.is_empty());
+    for s in report.space {
+        assert!(!s.volume.is_empty());
+        assert_eq!(
+            s.reclaimed_bytes,
+            s.after_bytes.saturating_sub(s.before_bytes)
+        );
+    }
+    assert_eq!(report.pruned, [normalize(&p)]);
+    assert!(!p.exists() && q.exists() && r.exists());
+    assert!(report
+        .held_back
+        .iter()
+        .any(|(path, why)| *path == normalize(&q) && why.contains("dirty")));
+    assert!(report
+        .held_back
+        .iter()
+        .any(|(path, why)| *path == normalize(&r) && why.contains("confirm")));
+    let log = fs::read_to_string(retention::audit_log(&f.home)).unwrap();
+    assert!(log
+        .lines()
+        .map(|l| serde_json::from_str::<retention::AuditRecord>(l).unwrap())
+        .any(|r| r.class == Class::Worktree
+            && r.outcome == "done"
+            && Path::new(&r.path) == normalize(&p)));
+}
