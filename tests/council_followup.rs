@@ -78,3 +78,35 @@ fn isolated_budget_records_do_not_write_live_ledgers() {
     let events = axiom::orch::events::read_events(isolated, 0).unwrap();
     assert_eq!(events.last().unwrap().data["reason"], "unknown_spend");
 }
+
+#[test]
+fn paper_fable_work_continues_after_legacy_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut budget = axiom::paper::budget::PaperBudget::open(root, "r1", 0.0).unwrap();
+    let model = "claude-fable-5-2";
+    assert!(budget.before_call(root, root, "fable", model).is_ok(), "a zero legacy Fable budget must not refuse paper work");
+    budget.charge(root, root, "fable", model, None, 42).unwrap();
+    assert!(budget.before_call(root, root, "fable", model).is_ok(), "unknown paper spend must not refuse the next pass");
+}
+
+#[test]
+fn paper_meters_total_without_inventing_a_token_split() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let model = "gemini-4-argon-high";
+    let mut budget = axiom::paper::budget::PaperBudget::open(root, "r1", 1.0).unwrap();
+    budget.charge(root, root, "argon", model, None, 20).unwrap();
+    budget.charge(root, root, "argon", model, None, 0).unwrap();
+    let events = axiom::orch::events::read_events(root, 0).unwrap();
+    for event in &events {
+        for key in ["input_tokens", "output_tokens"] {
+            assert_eq!(event.data.get(key), Some(&serde_json::Value::Null), "unknown paper token split must be explicit null: {key}");
+        }
+    }
+    assert_eq!(events[0].data["total_tokens"], 20);
+    assert_eq!(events[0].data["unpriced_tokens"], 20);
+    assert_eq!(events[1].data["total_tokens"], serde_json::Value::Null);
+    let totals = pools::status(root, 0).unwrap();
+    assert_eq!(totals.iter().find(|s| s.pool == pools::Pool::Argon).unwrap().used_tokens, None);
+}
