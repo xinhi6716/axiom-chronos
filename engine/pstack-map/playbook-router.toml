@@ -1,0 +1,252 @@
+[[entry]]
+id = "PM-33"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/intake.rs"]
+tests = [{ fn = "tests/playbook_router.rs::playbooks_toml_equals_vendored_dir", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PM-41"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::reply_table_matches_vendored_reply_lines", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-039"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/hillclimb.rs"]
+tests = [{ fn = "tests/hillclimb.rs::hillclimb_done_refused_before_min_attempts", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-043"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/hillclimb.rs"]
+tests = [{ fn = "tests/hillclimb.rs::hillclimb_below_target_needs_marginal_ruling", first = "beta1-red", platforms = ["windows", "linux"] }]
+deviation = { reason = "An idle session may stop without closing the goal; only a recorded adjudicated marginal ruling can close below the target.", evidence = ["tests/hillclimb.rs::hillclimb_below_target_needs_marginal_ruling"], ruling = "R13" }
+
+[[entry]]
+id = "PL-044"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-094"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::perf_goal_requires_baseline", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-107"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-108"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-109"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-122"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-123"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-138"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::bug_fix_reply_pastes_red_then_green_output_verbatim", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-155"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-156"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-157"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-158"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/hillclimb.rs"]
+tests = [{ fn = "tests/hillclimb.rs::hypothesis_without_grounded_mechanism_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-162"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "SK-43"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/intake.rs"]
+tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-01"
+module = "playbook-router"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/wish_intake.rs::stated_done_check_mapped_to_plan_verify", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-06"
+module = "playbook-router"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::unresolved_playbook_step_blocks_done", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-08"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/gates.rs"]
+tests = [
+  { fn = "tests/playbook_router.rs::bug_fix_unit_without_red_refused_in_unrouted_store", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/playbook_router.rs::refactoring_goal_requires_baseline_capture", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-09"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [
+  { fn = "tests/wish_intake.rs::stated_done_check_mapped_to_plan_verify", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/wish_intake.rs::zero_behavior_change_constraint_enables_parity_gate", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-32"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::novel_unit_without_arms_record_not_dispatched", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-34"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/records.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::bug_fix_unit_without_red_refused_in_unrouted_store", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-38"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/hillclimb.rs"]
+tests = [
+  { fn = "tests/hillclimb.rs::harness_change_mid_loop_aborts", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/hillclimb.rs::non_improving_unit_reverted", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-39"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-88"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/wish_intake.rs::unattended_wish_requires_done_predicate_and_decision_rows", first = "beta1-red", platforms = ["windows", "linux"] }]

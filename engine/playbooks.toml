@@ -1,0 +1,192 @@
+[[playbook]]
+id = "authoring-a-skill"
+source = "authoring-a-skill.md"
+reply_sha256 = "469d4b29cdcd9b400247c23bff2d89771bca1ac46edeb8c263b063fa0e8819a4"
+mode = "change"
+steps = ["author:journal", "validate:skills", "test:skills", "open-pr:journal"]
+reply = ["summary", "design_decisions", "validation_notes"]
+
+[[playbook]]
+id = "autonomous-run"
+source = "autonomous-run.md"
+reply_sha256 = "108eb418e0a2941318bfa1e33e839bc8a89635a6739318214389f0e7f562e16d"
+mode = "change"
+steps = ["exit-condition:predicate", "wake:journal", "iterate:journal", "discoveries:journal", "checkpoint:decisions", "stop:predicate"]
+reply = ["exit_condition", "iterations", "landed", "discarded", "predicate_state"]
+
+[[playbook]]
+id = "autopilot-full"
+source = "autopilot-full.md"
+reply_sha256 = "7c00f1a72c83f86e133a6d980f9f02aa1107151955a8c7551d1def1daeda6653"
+mode = "change"
+steps = ["operator-gates:journal", "pr-owners:journal", "parallel:journal", "swarm-verify:journal", "merge-verified:journal", "root-layer:journal", "stop:journal"]
+reply = ["pr_states_and_verdicts", "merged", "countersigns", "operator_gates", "parked_follow_ups", "links"]
+
+[[playbook]]
+id = "autopilot-stack"
+source = "autopilot-stack.md"
+reply_sha256 = "4502e148fec382509ea539b352be791499c4ccafe482f3433bc8efa13d9659df"
+mode = "change"
+steps = ["stop-verified:journal", "stack-dependencies:journal"]
+reply = ["pr_verdicts"]
+
+[[playbook]]
+id = "babysit"
+source = "babysit.md"
+mode = "change"
+steps = ["declare-mode:journal", "frontier:journal", "one-babysitter:journal", "preserve-topology:journal", "triage-order:journal", "forge-verdict:journal", "classify-ci:journal", "triage-bugbot:journal", "owner-boundary:journal"]
+reply = []
+
+[[playbook]]
+id = "bug-fix"
+source = "bug-fix.md"
+reply_sha256 = "0231e3230a0f00fe15b50eb61945ec53e3ee94d5d4c9260709619cd258357f88"
+mode = "change"
+steps = ["reproduce:red", "diagnose:why", "fix:grounding", "verify-repro:repro-verified", "order-commits:red", "open-pr:journal"]
+reply = ["symptom", "root_cause", "fix", "verification", "red_output", "green_output"]
+
+[[playbook]]
+id = "eval"
+source = "eval.md"
+reply_sha256 = "ed9d6a2c22124c821484952786b155864515bffabb2d897c2ab853aabd533496"
+mode = "review"
+steps = ["frame:journal", "environments:journal", "prompt:journal", "candidates:journal", "judge:journal", "chain:journal", "synthesize:journal"]
+reply = ["variant", "rubric", "candidate_notes", "judge_verdict", "synthesis", "recommendation"]
+
+[[playbook]]
+id = "feature"
+source = "feature.md"
+reply_sha256 = "b647f377bd8e6af7deb78f13be83ebd96d6d4250088157e58ca6f338cd1431cd"
+mode = "change"
+steps = ["trace:grounding", "explore:map-arena", "checkpoint:journal", "implement:grounding", "verify-surface:journal", "order-commits:journal", "interrogate:contested", "open-pr:journal"]
+reply = ["build", "decision", "throughput_checkpoint", "open_decisions", "design_alternatives"]
+
+[[playbook]]
+id = "hillclimb"
+source = "hillclimb.md"
+reply_sha256 = "7c752c0330cc79a6e8987fe380a41f0f9c9c690cea1135bc7c000036d5dca04e"
+mode = "change"
+steps = ["model:grounding", "freeze:harness", "decision-log:decisions", "hypothesis:harness", "iterate:harness", "plateau:journal", "stop:hillclimb-stop", "open-pr:journal"]
+reply = ["metric", "target", "baseline", "final", "percent_delta", "kept_vs_reverted", "accepted_fixes", "decision_log", "next_idea"]
+
+[[playbook]]
+id = "investigation"
+source = "investigation.md"
+reply_sha256 = "64bc65fc42c3d91621108d7eb9e2d8b0c649edc621d972d0b973dc32a4e2d144"
+mode = "answer"
+answer_schema = "investigation"
+steps = ["trace:grounding", "checkpoint:journal", "answer:answer", "unslop:reply"]
+reply = ["answer", "verdict", "reasons", "premise_check"]
+
+[[playbook]]
+id = "multi-phase-plan"
+source = "multi-phase-plan.md"
+reply_sha256 = "d7113b5da668f05268c15b6888b360e3ca6ce1676f7a17561e8f0ba824f178ad"
+mode = "review"
+steps = ["size:journal", "prototype:journal", "explore:journal", "plan:coverage", "write:journal", "lint:journal", "handoff:journal"]
+reply = ["plan_path", "modules_and_dependencies", "review_gated", "prototype_outcomes", "lint_output"]
+
+[[playbook]]
+id = "opening-a-pr"
+source = "opening-a-pr.md"
+mode = "change"
+steps = ["worktree:journal", "commits:journal", "pr:journal", "title:journal", "description:journal", "forge:journal", "pr-tool:journal", "stack:journal", "readiness:journal", "babysit:journal"]
+reply = []
+
+[[playbook]]
+id = "orchestrate"
+source = "orchestrate.md"
+reply_sha256 = "6eb7216db7d70a0e135e1646696f0d4f3405701b619e9db49ff8256bf5847923"
+mode = "change"
+steps = ["owner:journal", "kickoff:journal", "sub-coordinator:journal", "fork:journal", "verifier:journal", "pilot:journal", "evidence:journal", "read-artifact:journal", "scope:journal", "live-state:journal", "stalled-work:journal", "owner-decision:journal"]
+reply = ["landed", "live_pr_verdicts", "dropped_and_why", "waiting_decisions"]
+
+[[playbook]]
+id = "pause-safely"
+source = "pause-safely.md"
+reply_sha256 = "f268913e3abf88c166d8c01f3c5f707afee61db7b54954eb86ac7ba41d8b8607"
+mode = "change"
+steps = ["safe-boundary:journal", "reversible-only:journal", "durable-state:journal", "resume-note:journal"]
+reply = ["loop_position", "paths", "commits", "tree_state", "resume_action"]
+
+[[playbook]]
+id = "perf-issue"
+source = "perf-issue.md"
+reply_sha256 = "e1411382992047f81fb8583d18e99ce998244c072bd67ae7e6dd98d60237577f"
+mode = "change"
+steps = ["baseline:bench", "trace:grounding", "fix:bench", "compare:bench", "cite:reply", "open-pr:journal"]
+reply = ["baseline", "post_fix", "delta", "artifact_path"]
+
+[[playbook]]
+id = "prototype"
+source = "prototype.md"
+reply_sha256 = "4d60c86df47188d00bfaea9e0bae65c6065da6b3c7b266c28a00a99092813b0e"
+mode = "change"
+steps = ["decision:journal", "references:journal", "scratch:scratch", "variants:scratch", "observe:journal", "recommend:reply"]
+reply = ["variants", "evidence", "tradeoffs", "recommendation", "scratch_path", "throwaway"]
+
+[[playbook]]
+id = "refactoring"
+source = "refactoring.md"
+reply_sha256 = "1ef903dbe99f6151f7e3a0a0adf55dc5e923ef4dd2428cf49ab747cf5dfbd1ec"
+mode = "change"
+steps = ["pin:refactor-baseline", "name-structure:grounding", "target-shape:target-shape", "subtract:journal", "reshape:pin", "prove-parity:parity", "reader-load:reader-load", "order-commits:journal"]
+reply = ["structure", "pin", "equivalence", "reader_load_delta", "shipped", "reverted", "no_new_behavior"]
+
+[[playbook]]
+id = "runtime-forensics"
+source = "runtime-forensics.md"
+reply_sha256 = "2930fe1a64f1e640cbea4ccc63be786ec9a34bd33be2ce312e4bae83fc102107"
+mode = "answer"
+answer_schema = "forensics"
+steps = ["capture:journal", "reduce:journal", "prove:answer", "locate:answer", "checkpoint:journal"]
+reply = ["signal", "finding", "proof", "location", "artifact_paths", "follow_up"]
+
+[[playbook]]
+id = "session-pickup"
+source = "session-pickup.md"
+reply_sha256 = "72d0984a6190bfbe5c80da56c1c5cb5842e61130170bc35bd399688620e74208"
+mode = "change"
+steps = ["locate:journal", "reconstruct:journal", "diff:journal", "route:journal", "reverify:journal"]
+reply = ["prior_stop", "inherited", "redone_count", "resume_point", "outcome"]
+
+[[playbook]]
+id = "shipping"
+source = "shipping.md"
+reply_sha256 = "0ab8e0403a61981accb55985de303da48d97937caa5f90eeac99acb24c208ecb"
+mode = "change"
+steps = ["verify:journal", "contiguous-run:journal", "verdict-freshness:journal", "readback:journal", "hold-stack:journal", "ceiling:journal"]
+reply = ["verified_run", "ceiling", "verdicts_and_authors", "landed_and_confirmed", "next_gap"]
+
+[[playbook]]
+id = "trace-forensics"
+source = "trace-forensics.md"
+reply_sha256 = "f502db77bff99aa0d4bb1b2ace88b454b54e61682c8adecec1bf7e5418907a21"
+mode = "answer"
+answer_schema = "forensics"
+steps = ["format:journal", "parse:journal", "reduce:journal", "locate:answer", "confirm:answer", "handoff:answer"]
+reply = ["artifact_and_format", "finding", "location", "artifact_paths", "status"]
+
+[[playbook]]
+id = "visual-parity"
+source = "visual-parity.md"
+reply_sha256 = "e466d44c9befbfdddba6831999a1f38c7b03115761ae5d414262f5c3bcd3b1f2"
+mode = "change"
+steps = ["baseline:visual-baseline", "freeze:visual-baseline", "migrate:visual-baseline", "compare:visual-diff", "open-pr:journal"]
+reply = ["components", "component_diffs", "baseline_harness", "remaining"]
+
+[[playbook]]
+id = "worktree-cleanup"
+source = "worktree-cleanup.md"
+reply_sha256 = "5e909f33466f90537d6a80652bccd4cc7f72ee344d094327868c1fe14dc247dd"
+mode = "change"
+steps = ["audit:journal", "permission:journal", "verify-usage:journal", "pause-before-loss:journal", "prune:journal", "reclaim:journal"]
+reply = ["disk_before_after", "space_reclaimed", "pruned", "held_back"]
+
+[[playbook]]
+id = "figure-it-out"
+source = "figure-it-out/SKILL.md"
+reply_sha256 = "34e1e6587294effed93af5110368e9d6ef58cc16bc689821d59ae140fa0f6c13"
+mode = "change"
+steps = ["principles_read:principles", "phase_a_frame:coverage", "phase_b_design:journal", "phase_c_loop:journal", "phase_d_audit_trail:decisions", "phase_e_verify:reply"]
+reply = ["workflow", "rigor", "decision_trail", "verified_predicate", "remaining"]
