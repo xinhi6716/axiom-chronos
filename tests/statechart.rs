@@ -40,7 +40,9 @@ fn vars(pairs: &[(&str, &str)]) -> Vars {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
-fn graph_of(states: &[(&[(&str, &str)], bool, &[&str])], steps: &[(usize, usize, &str)]) -> Graph {
+type Row<'a> = (&'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+
+fn graph_of(states: &[Row], steps: &[(usize, usize, &str)]) -> Graph {
     Graph {
         states: states
             .iter()
@@ -131,7 +133,7 @@ fn each_corpus_bug_path_is_the_shortest_way_to_its_rule() {
 
 #[test]
 fn a_chart_of_only_the_bug_paths_words_each_one_with_the_view_asked_once() {
-    let mut states: Vec<(&[(&str, &str)], bool, &[&str])> = Vec::new();
+    let mut states: Vec<Row> = Vec::new();
     let names: Vec<String> = (0..1234).map(|i| i.to_string()).collect();
     let pairs: Vec<[(&str, &str); 1]> = names.iter().map(|s| [("x", s.as_str())]).collect();
     for (i, p) in pairs.iter().enumerate() {
@@ -181,7 +183,7 @@ fn a_chart_of_only_the_bug_paths_words_each_one_with_the_view_asked_once() {
 fn over_budget_with_no_bug_writes_no_chart() {
     let names: Vec<String> = (0..600).map(|i| i.to_string()).collect();
     let pairs: Vec<[(&str, &str); 1]> = names.iter().map(|s| [("x", s.as_str())]).collect();
-    let states: Vec<(&[(&str, &str)], bool, &[&str])> = pairs.iter().enumerate().map(|(i, p)| (&p[..], i == 0, &[] as &[&str])).collect();
+    let states: Vec<Row> = pairs.iter().enumerate().map(|(i, p)| (&p[..], i == 0, &[] as &[&str])).collect();
     let steps: Vec<(usize, usize, &str)> = (0..599).map(|i| (i, i + 1, "Next")).collect();
     let out = compile(&tlc_spec("Big", vec![Rule::invariant("Small")]), &graph_of(&states, &steps), &View::default()).unwrap_or_else(|e| Output { chart: Some(e), report: String::new() });
     assert_eq!(out.chart, None, "no chart.mmd when no rule breaks above the budget");
@@ -220,8 +222,10 @@ fn a_run_that_does_not_check_for_deadlock_never_names_check_deadlock() {
     assert!(report.ends_with("## Rules that hold\nSmall, NoDeadlock"), "{report}");
 }
 
+type CyclicRule = (&'static str, fn(&u8) -> bool);
+
 struct Cyclic {
-    rules: Vec<(&'static str, fn(&u8) -> bool)>,
+    rules: Vec<CyclicRule>,
     deadlock: bool,
 }
 
@@ -476,8 +480,8 @@ fn a_chart_state_with_mixed_groups_gets_no_color() {
 #[test]
 fn some_members_breaking_mark_a_state_may_break() {
     let graph = graph_of(&[(&[("n", "0")], true, &[]), (&[("n", "1")], false, &["Safe"])], &[(0, 1, "Go")]);
-    let c = chart(&draw(&graph, &state_view(|_| "Same".into())));
-    assert!(has_line(&c, "  class s0 breaks"), "a chart state whose every member breaking state breaks always is marked breaks:\n{c}");
+    let c = chart(&draw(&graph, &state_view(|v| format!("S{}", n(v)))));
+    assert!(has_line(&c, "  class s1 breaks"), "a chart state whose every member breaks the rule is marked breaks:\n{c}");
     let graph = graph_of(
         &[(&[("n", "0")], true, &[]), (&[("n", "1")], false, &["Safe"]), (&[("n", "2")], false, &[])],
         &[(0, 1, "Go"), (0, 2, "Go")],
