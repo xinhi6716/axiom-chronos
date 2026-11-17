@@ -263,12 +263,14 @@ fn complete_brief(contract: &str) -> String {
 fn unit_add_warns_on_contract_file_outside_scope() {
     let store = tempfile::tempdir().unwrap();
     let p = store.path();
+    assert_eq!(axiom::orch::run(p, &["init".into()], false, false).exit_code, 0);
     fs::write(p.join("modules.md"), MAP).unwrap();
     let file = p.join("unit.brief");
     fs::write(&file, complete_brief("`fn run()` in `src/lib.rs` and tests/smoke.rs")).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_axiom")).env("ORCH_STORE",p).env("AXIOM_HOME",p).args(["orch","unit","add","u","--track","component","--brief"]).arg(file).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success() && stderr.contains("src/lib.rs") && stderr.contains("outside SCOPE"), "unit-add must warn without refusing an out-of-scope contract path: {stderr}");
+    assert!(output.status.success(), "fixture registration: {stderr}");
+    assert!(stderr.contains("src/lib.rs") && stderr.contains("outside SCOPE"), "unit-add must warn without refusing an out-of-scope contract path: {stderr}");
 }
 
 #[test]
