@@ -296,7 +296,8 @@ fn answering_older_duplicate_preserves_newer_classified_amendment() {
 #[test]
 fn new_interjection_inherits_oldest_outstanding_prior_state() {
     let (home, _) = setup();
-    goal::set_status(home.path(), "s", "blocked", Some("original")).unwrap();
+    let original = "Reason: credential required\nTried: read units\nEvidence: units.tsv";
+    goal::set_status(home.path(), "s", "blocked", Some(original)).unwrap();
     for prompt in ["one", "two", "three"] {
         submit(home.path(), prompt);
     }
@@ -305,12 +306,12 @@ fn new_interjection_inherits_oldest_outstanding_prior_state() {
     let g = goal::load(home.path(), "s").unwrap().unwrap();
     let pending = g.interjection.unwrap();
     assert_eq!(pending.prior_status, "blocked");
-    assert_eq!(pending.prior_note.as_deref(), Some("original"));
+    assert_eq!(pending.prior_note.as_deref(), Some(original));
     let g = interjections::classify(home.path(), "s", "answer").unwrap();
-    assert_eq!(g.note.as_deref(), Some("original"));
+    assert_eq!(g.note.as_deref(), Some(original));
     let next = g.interjection.unwrap();
     assert_eq!(next.prompt, "two");
-    assert_eq!(next.prior_note.as_deref(), Some("original"));
+    assert_eq!(next.prior_note.as_deref(), Some(original));
 }
 
 #[test]

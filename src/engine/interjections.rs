@@ -82,13 +82,13 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
             None,
             json!({"id": id, "kind": kind}),
         )?;
-        if kind == "answer" || kind == "stop" {
+        if matches!(kind, "answer" | "stop" | "new_task") {
             events::append_event(
                 &store,
                 "interjection_applied",
                 None,
                 None,
-                json!({"id": id, "links": {"status": result.status}}),
+                json!({"id": id, "links": {"status": result.status, "wish": result.wish_id}}),
             )?;
         }
     }
@@ -114,13 +114,29 @@ pub fn apply(home: &Path, session: &str, id: &str, links: Links) -> Res<Event> {
     let store = store(home, session)?;
     let _store_lock = orch::lock_store(&store)?;
     let kind = classified_kind(&events::read_events(&store, 0)?, id)?;
-    if kind == "replan"
-        && links
+    if kind == "replan" {
+        let id = links
             .plan_revision
             .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-    {
-        return Err(invalid("replan requires a plan revision"));
+            .ok_or_else(|| invalid("replan requires a plan revision"))?;
+        crate::base::require_slug("revision", id)?;
+        let bytes = std::fs::read(store.join("revisions").join(format!("{id}.json")))
+            .map_err(|_| invalid("replan requires a stored revision with affected_references"))?;
+        let revision: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| invalid("malformed revision"))?;
+        if !revision["affected_references"]
+            .as_array()
+            .is_some_and(|refs| {
+                !refs.is_empty()
+                    && refs
+                        .iter()
+                        .all(|r| r.as_str().is_some_and(|s| !s.trim().is_empty()))
+            })
+        {
+            return Err(invalid(
+                "replan requires a revision listing affected references",
+            ));
+        }
     }
     events::append_event(
         &store,

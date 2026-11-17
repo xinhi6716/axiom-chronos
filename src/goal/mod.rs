@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod batch;
+mod close;
 pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
@@ -59,7 +60,19 @@ fn required(home: &Path, session: &str) -> Res<Goal> {
 }
 pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Goal> {
     let _lock = lock(home)?;
-    let goal = Goal {
+    let goal = fresh(home, wish, cwd);
+    save(home, session, &goal)?;
+    progress::clear(home, session)?;
+    Ok(goal)
+}
+
+fn route(wish: &str, mode: &str) -> Value {
+    use crate::playbook::{classify, id, Playbook};
+    id(classify(wish, mode).unwrap_or(Playbook::FigureItOut)).into()
+}
+
+fn fresh(home: &Path, wish: &str, cwd: Option<&str>) -> Goal {
+    Goal {
         wish: wish.into(),
         wish_id: Some(mint_wish_id(home)),
         turn_limit: None,
@@ -83,11 +96,8 @@ pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Go
         queued: vec![],
         interjection_counter: 0,
         provenance: vec![],
-        other: Map::new(),
-    };
-    save(home, session, &goal)?;
-    progress::clear(home, session)?;
-    Ok(goal)
+        other: Map::from_iter([("playbook".into(), route(wish, ""))]),
+    }
 }
 fn mint_wish_id(home: &Path) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -335,6 +345,43 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
         .take()
         .ok_or_else(|| Failure::new("invalid_argument", "no pending interjection"))?;
     match kind {
+        "new_task" => {
+            let prior = goal
+                .wish_id
+                .clone()
+                .ok_or_else(|| Failure::new("not_found", "wish has no id"))?;
+            if !base::is_wish_id(&prior) || prior == session || goal.project.is_none() {
+                return Err(Failure::new(
+                    "invalid_argument",
+                    "new_task needs a project wish and an independent session id",
+                ));
+            }
+            if !goal.queued.is_empty() || goal.batch.is_some() {
+                return Err(Failure::new(
+                    "held",
+                    "resolve outstanding interjections or the live batch before switching tasks",
+                ));
+            }
+            let mut next = fresh(home, &pending.prompt, goal.cwd.as_deref());
+            next.project.clone_from(&goal.project);
+            let store = crate::orch::store_for_goal(home, &next)?;
+            std::fs::create_dir_all(&store).map_err(io_error)?;
+            if let Some(index) = pending
+                .amendment_index
+                .filter(|&i| goal.amendments.get(i) == Some(&pending.prompt))
+            {
+                goal.amendments.remove(index);
+            }
+            goal.status = "waiting".into();
+            goal.note = Some(format!(
+                "Parked for {}. Resume from the pending decision in the original wish store.",
+                next.wish_id.as_deref().unwrap()
+            ));
+            save(home, &prior, &goal)?;
+            progress::clear(home, session)?;
+            save(home, session, &next)?;
+            return Ok(next);
+        }
         "amend" | "replan" | "pause_batch" => (),
         "answer" => {
             if pending.prior_status == "waiting" {
@@ -393,6 +440,8 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
     goal.mode = Some(mode.into());
+    goal.other
+        .insert("playbook".into(), route(&goal.wish, mode));
     goal.mode_locked = true;
     save(home, session, &goal)?;
     Ok(goal)
@@ -425,7 +474,7 @@ pub fn add_provenance(home: &Path, session: &str, block: Value) -> Res<()> {
     save(home, session, &goal)
 }
 pub fn set_status(home: &Path, session: &str, status: &str, note: Option<&str>) -> Res<Value> {
-    set_status_with_batch(home, session, status, note, None)
+    transition(home, session, status, note, None, false)
 }
 pub fn set_status_with_batch(
     home: &Path,
@@ -434,10 +483,21 @@ pub fn set_status_with_batch(
     note: Option<&str>,
     batch: Option<Batch>,
 ) -> Res<Value> {
-    if !["done", "blocked", "waiting"].contains(&status) {
+    transition(home, session, status, note, batch, true)
+}
+
+fn transition(
+    home: &Path,
+    session: &str,
+    status: &str,
+    note: Option<&str>,
+    batch: Option<Batch>,
+    tool: bool,
+) -> Res<Value> {
+    if !["done", "blocked", "waiting", "inconclusive"].contains(&status) {
         return Err(Failure::new(
             "invalid_argument",
-            "status must be done, blocked or waiting",
+            "status must be done, blocked, inconclusive or waiting",
         ));
     }
     if status == "waiting" && note.unwrap_or("").trim().is_empty() {
@@ -461,8 +521,31 @@ pub fn set_status_with_batch(
         }
         batch.validate()?;
     }
+    let validated = if status == "done" {
+        let goal = required(home, session)?;
+        if goal.project.is_some() {
+            let store = crate::orch::store_for_goal(home, &goal)?;
+            if let Some(repo) = goal.cwd.as_deref() {
+                crate::orch::validation::done_gate(&store, Path::new(repo))?;
+            } else if goal.mode.as_deref() == Some("change") || store.join("units.tsv").is_file() {
+                return Err(Failure::new(
+                    "not_done",
+                    "repository missing for goal validation",
+                ));
+            }
+        }
+        Some(serde_json::to_value(goal).map_err(io_error)?)
+    } else {
+        None
+    };
     let _lock = lock(home)?;
     let mut goal = required(home, session)?;
+    if validated.is_some_and(|g| serde_json::to_value(&goal).ok().as_ref() != Some(&g)) {
+        return Err(Failure::new(
+            "conflict",
+            "goal changed during repository validation",
+        ));
+    }
     if goal.status == "done" && status != "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -491,6 +574,7 @@ pub fn set_status_with_batch(
                     crate::orch::handoff_blocker(&store, h),
                 ));
             }
+            close::check_blocked(&store, &note)?;
             for h in pending {
                 note.push_str(&format!(
                     "\nPending handoff: {} (next: {})",
@@ -498,6 +582,11 @@ pub fn set_status_with_batch(
                     h.next
                 ));
             }
+        } else if tool {
+            return Err(Failure::new(
+                "invalid_argument",
+                "a blocked close needs a wish store for its evidence",
+            ));
         }
         leave_waiting(&mut goal, None);
     } else {
