@@ -415,6 +415,74 @@ fn assert_no_budget_cut(f: &Fixture) {
 }
 
 #[test]
+fn local_pool_limit_does_not_cut_argon() {
+    if isolated("local_pool_limit_does_not_cut_argon") {
+        return;
+    }
+    let f = Fixture::new(true, false);
+    fs::create_dir_all(f.home.join("settings")).unwrap();
+    fs::write(f.home.join("settings/pools.json"), r#"{"argon":{"token_limit":1}}"#).unwrap();
+    let saved = f.debate();
+    for n in [1, 2] {
+        let turn = saved["rounds"].as_array().unwrap().iter()
+            .find(|r| r["phase"] == "A" && r["n"] == n)
+            .and_then(|r| r["turns"].as_array())
+            .and_then(|turns| turns.iter().find(|t| t["member"] == "argon"));
+        assert_eq!(turn.map(|t| &t["status"]), Some(&json!("ok")),
+            "a local pool threshold must not cut Argon in planning round {n}: {turn:?}");
+    }
+    assert_no_budget_cut(&f);
+}
+
+#[test]
+fn argon_pool_receipts_keep_cost_and_unknown_tokens() {
+    if isolated("argon_pool_receipts_keep_cost_and_unknown_tokens") {
+        return;
+    }
+    let f = Fixture::new(true, false);
+    let fake = f.member_log.with_file_name("usage-member.py");
+    let source = fs::read_to_string(&fake).unwrap();
+    let source = source.replace("'usage': fixture_usage", "'usage': {} if round_n == 2 else fixture_usage");
+    fs::write(fake, source).unwrap();
+    f.debate();
+    let pool = json_lines(&f.home.join("usage/pools.jsonl"));
+    assert!(pool.iter().any(|entry| entry["tokens"] == 552_221
+        && entry["cost_usd"].as_f64().is_some_and(|cost| cost > 0.0)),
+        "Argon's known usage must have a priced pool receipt: {pool:?}");
+    assert!(pool.iter().any(|entry| entry["tokens"].is_null() && entry["cost_usd"].is_null()),
+        "Argon's unknown usage must not be recorded as zero in the pool: {pool:?}");
+}
+
+#[test]
+fn council_sinks_are_defined_in_base_and_reexported() {
+    if isolated("council_sinks_are_defined_in_base_and_reexported") {
+        return;
+    }
+    let base = include_str!("../src/base/mod.rs");
+    let budget = include_str!("../src/council/budgets.rs");
+    let council = include_str!("../src/council/mod.rs");
+    let mut missing = Vec::new();
+    for (owner, definition, reexport) in [
+        (budget, "pub struct BudgetError", "pub use crate::base::{env_value, BudgetError};"),
+        (budget, "impl From<BudgetError> for Failure", "pub use crate::base::{env_value, BudgetError};"),
+        (budget, "pub fn env_value(", "pub use crate::base::{env_value, BudgetError};"),
+        (council, "pub const FABLE_MODEL:", "pub use crate::base::FABLE_MODEL;"),
+    ] {
+        if !base.contains(definition) || owner.contains(definition) || !owner.contains(reexport) {
+            missing.push(definition);
+        }
+    }
+    assert!(missing.is_empty(), "R2-2 sinks must be defined only in base and retain their council re-exports: {missing:?}");
+    let error = council::Budgets::parse(|_| Some("NaN".into())).unwrap_err();
+    let error: council::budgets::BudgetError = error;
+    let failure = axiom::base::Failure::from(error);
+    assert_eq!(failure.kind, "invalid_argument");
+    assert_eq!(failure.message, "AXIOM_COUNCIL_ROUNDS got \"NaN\": Rounds must be positive whole numbers.");
+    assert_eq!(council::budgets::env_value("AXIOM_COUNCIL_ROUNDS").as_deref(), Some("2"));
+    assert_eq!(council::FABLE_MODEL, "claude-fable-5-2");
+}
+
+#[test]
 fn round_one_spend_never_cuts_a_member() {
     if isolated("round_one_spend_never_cuts_a_member") {
         return;
