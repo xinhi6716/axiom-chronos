@@ -320,11 +320,8 @@ fn remove_published(store: &Path) -> Res<()> {
     }
     Ok(())
 }
-fn publish(store: &Path, plan: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
-    let shape: Value =
-        serde_json::from_str(include_str!("../../engine/research/audit.schema.json"))
-            .map_err(io)?;
-    schema::validate(&shape, plan).map_err(|e| Failure::new("malformed", e))?;
+fn publish(store: &Path, project: &Path, plan: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
+    super::plan_schema::validate_audit(plan, project, None)?;
     let dir = store.join("astra");
     fs::create_dir_all(&dir).map_err(io)?;
     let mut ruling = String::new();
@@ -635,7 +632,7 @@ pub fn run(
                 .map_err(|e| Failure::new("malformed", e.to_string()))?;
         validate_rulings(&a, &findings(&red, &pre))?;
         let completed = (|| {
-            publish(&cfg.store, &synth["plan"], &red, &a)?;
+            publish(&cfg.store, &cfg.cwd, &synth["plan"], &red, &a)?;
             budget.lock().unwrap().refresh()?;
             history::append(
                 &cfg.home,
