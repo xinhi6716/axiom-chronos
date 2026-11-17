@@ -5,6 +5,64 @@ use super::super::{
 use super::{actions::can_waive, sessions::input_enabled};
 use std::prelude::v1::test;
 
+#[derive(Default)]
+struct QueuedApprovals {
+    calls: std::sync::Mutex<Vec<(crate::desktop::ux::seams::Decision, std::thread::ThreadId)>>,
+    refuse: bool,
+}
+
+impl ApprovalService for QueuedApprovals {
+    fn pending(&self) -> Vec<ApprovalCard> { Vec::new() }
+    fn decide(&self, decision: &crate::desktop::ux::seams::Decision) -> crate::base::Res<crate::desktop::ux::seams::ApprovalReceipt> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push((decision.clone(), std::thread::current().id()));
+        if self.refuse {
+            return Err(crate::base::Failure::new("stale", "approval changed"));
+        }
+        if calls.len() == 1 {
+            return Err(crate::base::Failure::new("offline", "temporarily unavailable"));
+        }
+        Ok(crate::desktop::ux::seams::ApprovalReceipt {
+            action_id: decision.action_id.clone(), key: decision.key.clone(),
+            outcome: crate::desktop::ux::seams::ApprovalOutcome::Executed { summary: "recorded once".into() },
+        })
+    }
+}
+
+fn queued_decision() -> crate::desktop::ux::seams::Decision {
+    crate::desktop::ux::seams::Decision {
+        action_id: "approval-a".into(), payload_version: 7, key: "approval-a:7:1".into(), verdict: Verdict::Approve,
+    }
+}
+
+#[test]
+fn approval_outbox_retries_with_stable_identity_and_original_receipt() {
+    let service = std::sync::Arc::new(QueuedApprovals::default());
+    let decision = queued_decision();
+    let result = super::approvals::decide_via_outbox(service.clone(), decision.clone());
+    assert!(result.is_ok(), "approval Outbox must retry transient failure and preserve its receipt: {result:?}");
+    let receipt = result.unwrap();
+    assert_eq!(receipt.key, decision.key);
+    assert_eq!(receipt.outcome, crate::desktop::ux::seams::ApprovalOutcome::Executed { summary: "recorded once".into() });
+    let calls = service.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2, "transient failure must retry one unchanged decision");
+    assert!(calls.iter().all(|(sent, thread)| sent == &decision && *thread != std::thread::current().id()), "Outbox must execute the same decision on its worker");
+}
+
+#[test]
+fn approval_outbox_preserves_permanent_refusal_without_retrying() {
+    let service = std::sync::Arc::new(QueuedApprovals { refuse: true, ..Default::default() });
+    let result = super::approvals::decide_via_outbox(service.clone(), queued_decision());
+    assert_eq!(result.unwrap_err().kind, "stale", "approval Outbox must preserve the refusal kind for refresh");
+    assert_eq!(service.calls.lock().unwrap().len(), 1, "permanent refusal must not be retried");
+}
+
+#[test]
+fn approval_outbox_is_used_by_the_actual_submit_path() {
+    let source = include_str!("approvals.rs");
+    assert!(source.contains("decide_via_outbox(service, decision)"), "approval submit must use its receipt-preserving Outbox");
+}
+
 fn card() -> ApprovalCard {
     ApprovalCard {
         action_id: "a".into(),
@@ -136,7 +194,7 @@ fn events_preserve_plain_messages_and_summarize_json() {
     let source = include_str!("events.rs");
     assert!(source.contains(".when_some(s.raw.clone()"));
     assert!(source.contains("event-raw-toggle"));
-    assert!(include_str!("../detail.rs").contains("summarize_text(&line.text)"));
+    assert!(include_str!("../wishes/detail/render.rs").contains("summarize_text(&line.text)"));
 }
 #[test]
 fn fake_unit_actions_deduplicate_and_reject_blank_waivers() {

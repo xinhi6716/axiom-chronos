@@ -152,3 +152,50 @@ fn glow_levels_keep_focus_immediate_and_reduce_motion_snaps() {
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../wishes.rs")));
 }
+
+#[test]
+fn contract_virtual_list_and_bounded_snapshot_state() {
+    let source = include_str!("../wishes.rs");
+    assert!(source.contains("VirtualList::"), "wishes must render snapshot rows through components::VirtualList");
+    assert!(source.contains("retain_read_marks"), "read marks must be bounded by loaded snapshot sessions");
+}
+
+#[test]
+fn contract_wishes_fault_panel_and_actions() {
+    let source = include_str!("../wishes.rs");
+    for needle in ["Panel::new(\"wishes.list\"", "action:wishes.make-wish", "action:wishes.mark-all-read", "faults::active(\"wishes.list\""] {
+        assert!(source.contains(needle), "wishes must register its panel, actions and fault handling: {needle}");
+    }
+}
+
+#[test]
+fn contract_session_view_stays_in_its_group() {
+    let detail = include_str!("../detail.rs");
+    assert!(detail.contains("pub(crate) mod sessions;"), "sessions must remain addressable through their own module");
+    assert!(!detail.contains("pub use sessions::SessionPage"), "detail must not re-export a different view group");
+    assert!(include_str!("../targets/sessions_settings.rs").contains("detail::sessions::SessionPage::new"), "session builder must use the sessions module path");
+}
+
+#[test]
+fn contract_control_exposes_overlay_openers() {
+    let source = include_str!("../control.rs");
+    for name in ["open_control_dialog", "open_interjection_dialog"] {
+        assert!(source.contains(&format!("pub(crate) fn {name}(")), "R5 overlay opener must exist: {name}");
+    }
+}
+
+#[test]
+fn contract_wishes_target_opens_supported_states() {
+    let source = include_str!("../targets/wishes.rs");
+    assert!(source.contains("set_view(Screen::Wishes"), "wishes target hook must open the actual wishes view");
+}
+
+#[test]
+fn contract_demo_literals_are_neutral() {
+    let source = include_str!("../wishes.rs");
+    for name in [concat!("ml_", "hfo2"), concat!("ML_", "HfO2"), concat!("OPEN_", "DESIGN"), concat!("chronos", "-r5")] {
+        assert!(!source.contains(name), "wishes demo literals must be neutral: {name}");
+    }
+    let drive = regex::Regex::new(r"(?i)\b[a-z]:[/\\]").unwrap();
+    assert!(!drive.is_match(source), "wishes source must contain no local drive paths");
+}
