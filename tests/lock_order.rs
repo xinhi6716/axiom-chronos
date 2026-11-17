@@ -19,6 +19,17 @@ const FIXES: usize = 50;
 /// A run that finishes takes about a minute on a debug build; a deadlock never finishes.
 const WATCHDOG: Duration = Duration::from_secs(300);
 
+#[test]
+fn fix_route_requires_readable_parent_findings() {
+    let t = tempfile::tempdir().unwrap();
+    let (store,_) = setup(t.path());
+    fs::write(verdict_path(&store,"origin0"),"unreadable").unwrap();
+    let brief = store.join("fix0.brief");
+    let out = call(&store,&["unit","add","fix0","--track","m","--brief",brief.to_str().unwrap(),"--fixes","origin0"]);
+    assert!(out.exit_code != 0 && out.stderr.contains("findings"), "routing cannot escalate without reading existing parent findings: {out:?}");
+    assert!(!read_units(&store).unwrap().iter().any(|u|u.id=="fix0"));
+}
+
 fn call(store: &Path, args: &[&str]) -> Output {
     run(
         store,

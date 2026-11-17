@@ -107,3 +107,19 @@ fn child_refusal_has_the_rank_error_kind() {
     let err = orch::with_lock(dir.path(),false,|| axiom::base::proc::run_shell("echo should-not-run", dir.path(), std::time::Duration::from_secs(1))).err();
     assert_eq!(err.map(|e| e.kind),Some("child_under_lock".into()));
 }
+
+#[test]
+fn production_review_packs_pass_through_proof_gate() {
+    for file in [include_str!("../src/orch/commands.rs"),include_str!("../src/orch/lifecycle.rs"),include_str!("../src/orch/lifecycle/core/matrix.rs")] {
+        assert!(!file.contains("review_pack("), "owned review-pack paths must use the gated reviewer_start hook");
+    }
+}
+
+#[test]
+fn default_fulltest_uses_platform_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["fulltest", "--repo", dir.path().to_str().unwrap()];
+    let explicit = call(dir.path(), &[args[0],args[1],args[2],"--platform",std::env::consts::OS]);
+    let implicit = call(dir.path(), &args);
+    assert_eq!((implicit.exit_code,implicit.stderr),(explicit.exit_code,explicit.stderr), "implicit platform must reach the same validation runner");
+}
