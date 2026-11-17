@@ -64,15 +64,69 @@ pub fn run_once(
     k: &ValidationKey,
     run: &mut dyn FnMut() -> Res<Value>,
 ) -> Res<Value> {
+    run_once_checked(store, k, &|_| Ok(true), run)
+}
+
+struct Flight(PathBuf);
+
+impl Flight {
+    fn reserve(path: PathBuf) -> Res<Self> {
+        fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
+        let start = Instant::now();
+        loop {
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && start.elapsed() < Duration::from_secs(3660) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(Failure::new(
+                        "lock_timeout",
+                        format!("waiting for validation reservation {}", path.display()),
+                    ))
+                }
+                Err(e) => return Err(io(e)),
+            }
+        }
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+pub fn run_once_checked(
+    store: &Path,
+    k: &ValidationKey,
+    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
+    run: &mut dyn FnMut() -> Res<Value>,
+) -> Res<Value> {
+    let validate = || {
+        if still_valid(k)? {
+            Ok(())
+        } else {
+            Err(Failure::new(
+                "validation_key_stale",
+                "The ACCEPT key changed; recompute it",
+            ))
+        }
+    };
     let lock_path = store
-        .join("evidence/flights")
+        .join("evidence/reservations")
         .join(digest(&serde_json::to_vec(k).map_err(invalid)?));
-    let _flight = acquire(&lock_path)?;
+    let _flight = Flight::reserve(lock_path)?;
     if let Some(result) = lookup(store, k)? {
+        validate()?;
         return Ok(result);
     }
     let mut previous = None;
     loop {
+        validate()?;
         let started = now_ms();
         let value = run()?;
         let exit = value["exit_code"]
@@ -100,6 +154,7 @@ pub fn run_once(
         if !log_path.is_file() {
             base::atomic_write(&log_path, log.as_bytes()).map_err(io)?;
         }
+        validate()?;
         append_row(
             &store.join("evidence/accept.jsonl"),
             &json!({
@@ -112,20 +167,6 @@ pub fn run_once(
         }
         previous = Some((exit, hash));
     }
-}
-pub fn run_once_checked(
-    store: &Path,
-    k: &ValidationKey,
-    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
-    run: &mut dyn FnMut() -> Res<Value>,
-) -> Res<Value> {
-    if !still_valid(k)? {
-        return Err(Failure::new(
-            "validation_key_stale",
-            "The ACCEPT validation key changed; recompute it before running ACCEPT",
-        ));
-    }
-    run_once(store, k, run)
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
     let m = module_spec(store, module)?;
@@ -229,7 +270,7 @@ fn load_rows(path: &Path) -> Res<Vec<Value>> {
     }
 }
 
-fn append_row(path: &Path, row: &Value) -> Res<()> {
+pub(crate) fn append_row(path: &Path, row: &Value) -> Res<()> {
     let _lock = acquire(&path.with_extension("lock"))?;
     let mut text = match fs::read_to_string(path) {
         Ok(s) => s,

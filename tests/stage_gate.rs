@@ -127,6 +127,41 @@ fn legacy_stage_rows_stay_readable() {
     for file in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
         fs::write(store.join("astra").join(file), "ok").unwrap();
     }
+    use axiom::{
+        base::{Failure, Res},
+        seams::domain::{self, DomainProgram},
+    };
+    use serde_json::Value;
+    struct Domain;
+    impl DomainProgram for Domain {
+        fn id(&self) -> &'static str {
+            "research_program"
+        }
+        fn tools(&self) -> Vec<String> {
+            vec![]
+        }
+        fn call(&self, _: &str, _: &Value, _: &Path) -> Res<Value> {
+            Err(Failure::new("unsupported", "fixture"))
+        }
+        fn gate(&self, store: &Path) -> Res<()> {
+            if store.join("incomplete").exists() {
+                Err(Failure::new("incomplete", "missing stage"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    assert_eq!(
+        orch::astra_gate(&store).unwrap_err().kind,
+        "seam_not_installed"
+    );
+    domain::install(std::sync::Arc::new(Domain));
+    fs::write(store.join("incomplete"), "").unwrap();
+    assert_eq!(
+        orch::astra_gate(&store).unwrap_err().message,
+        "missing stage"
+    );
+    fs::remove_file(store.join("incomplete")).unwrap();
     assert!(orch::astra_gate(&store).is_ok());
     assert!(orch::done_gate(&store, true).is_ok());
     assert!(fs::read(&path).unwrap().starts_with(legacy.as_bytes()));

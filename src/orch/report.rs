@@ -14,6 +14,10 @@ const FINDING_CHARS: usize = 240;
 const MAX_DECISIONS: usize = 16_000;
 const MAX_COVERAGE: usize = 6_000;
 
+#[path = "evidence/report_sections.rs"]
+mod sections;
+pub use sections::REVIEW_MATERIAL;
+
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -303,13 +307,17 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
         head.push_str(&format!("\n## Module contract\n\n{}\n", module.contract));
     }
     head.push_str(&format!("\n## Brief\n\n{}\n", brief.text.trim_end()));
+    sections::review_material(store, repo, &row, &brief, &mut head)?;
     if !brief.contract.is_empty() {
         head.push_str(&format!("\n## CONTRACT\n\n{}\n", brief.contract.join("\n")));
     }
     if !brief.test_matrix.is_empty() {
         head.push_str("\n## TEST_MATRIX\n\n");
         for row in &brief.test_matrix {
-            head.push_str(&format!("{} | {} | {}::{} | {} | {}\n", row.id, row.kind, row.file, row.case, row.assertion, row.command));
+            head.push_str(&format!(
+                "{} | {} | {}::{} | {} | {}\n",
+                row.id, row.kind, row.file, row.case, row.assertion, row.command
+            ));
         }
     }
     {
@@ -469,7 +477,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             format!("module {} has no units", module.unwrap_or("")),
         ));
     }
-    let mut out = String::new();
+    let mut out = sections::attention(store)?;
     let mut counts = BTreeMap::<&str, usize>::new();
     for u in &units {
         *counts.entry(label(&u.state)).or_default() += 1;
@@ -710,7 +718,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
                 }
             }
         }
-        if let Some(note) = crate::council::stage_note_at(&store.join("astra")) {
+        if let Some(note) = sections::stage_note(store)? {
             out.push_str(&format!("council: {note}\n"));
         }
     }
@@ -733,6 +741,10 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
                 ));
             }
         }
+    }
+    sections::receipts(store, &units, module, &mut out)?;
+    if module.is_none() {
+        sections::reply(store, &mut out)?;
     }
     Ok(out)
 }

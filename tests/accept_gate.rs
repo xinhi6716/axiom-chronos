@@ -234,43 +234,66 @@ fn portable_shell_rejects_nonportable_syntax_and_keeps_quoted_words() {
 fn stale_command_does_not_publish_a_pass() {
     let tmp = tempfile::tempdir().unwrap();
     let valid = std::cell::Cell::new(true);
-    let outcome = validation::run_once_checked(tmp.path(), &key(), &|_| Ok(valid.get()), &mut || {
-        valid.set(false);
-        Ok(result(0, false))
-    });
-    assert!(outcome.is_err_and(|e| e.kind == "validation_key_stale") && validation::lookup(tmp.path(), &key()).unwrap().is_none(), "a tree that changes during ACCEPT cannot commit a reusable pass");
+    let outcome =
+        validation::run_once_checked(tmp.path(), &key(), &|_| Ok(valid.get()), &mut || {
+            valid.set(false);
+            Ok(result(0, false))
+        });
+    assert!(
+        outcome.is_err_and(|e| e.kind == "validation_key_stale")
+            && validation::lookup(tmp.path(), &key()).unwrap().is_none(),
+        "a tree that changes during ACCEPT cannot commit a reusable pass"
+    );
 }
 
 fn evidence_source() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orch");
     let mut text = fs::read_to_string(root.join("evidence.rs")).unwrap();
     for file in fs::read_dir(root.join("evidence")).unwrap().flatten() {
-        if file.path().extension().is_some_and(|e| e == "rs") { text += &fs::read_to_string(file.path()).unwrap(); }
+        if file.path().extension().is_some_and(|e| e == "rs") {
+            text += &fs::read_to_string(file.path()).unwrap();
+        }
     }
     text
 }
 
 #[test]
 fn removes_council_edge() {
-    assert!(!include_str!("../src/orch/report.rs").contains("crate::council"), "report consumes council records without importing council");
+    assert!(
+        !include_str!("../src/orch/report.rs").contains("crate::council"),
+        "report consumes council records without importing council"
+    );
 }
 #[test]
 fn removes_goal_edge() {
-    assert!(!evidence_source().contains("crate::goal::"), "goal state is data at the evidence boundary");
+    assert!(
+        !evidence_source().contains("crate::goal::"),
+        "goal state is data at the evidence boundary"
+    );
 }
 #[test]
 fn removes_engine_edge() {
-    assert!(!evidence_source().contains("crate::engine::"), "evidence must not import engine policy or engine event kinds");
+    assert!(
+        !evidence_source().contains("crate::engine::"),
+        "evidence must not import engine policy or engine event kinds"
+    );
 }
 #[test]
 fn removes_research_edge() {
-    assert!(!evidence_source().contains("crate::research_program"), "domain gate goes through the installed seam");
+    assert!(
+        !evidence_source().contains("crate::research_program"),
+        "domain gate goes through the installed seam"
+    );
 }
 
 fn report_store(home: &Path) -> std::path::PathBuf {
     let store = orch::store_for(home, "project").unwrap();
     fs::create_dir_all(store.join("evidence")).unwrap();
-    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tverified\t\t\t\t\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tverified\t\t\t\t\n",
+    )
+    .unwrap();
     store
 }
 
@@ -280,7 +303,10 @@ fn close_report_has_attention_items_with_row_pointers() {
     let store = report_store(home.path());
     fs::write(store.join("attention.json"), json!({"reviewed_by":"gpt-6-astra","core_model":"claude-opus","flags":[{"row":"d-17","why":"manual waiver"}]}).to_string()).unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
-    assert!(text.starts_with("## Attention") && text.contains("d-17") && text.contains("manual waiver"), "Attention leads with the audit's real row pointers");
+    assert!(
+        text.starts_with("## Attention") && text.contains("d-17") && text.contains("manual waiver"),
+        "Attention leads with the audit's real row pointers"
+    );
 }
 
 #[test]
@@ -289,7 +315,10 @@ fn close_report_lists_rollback_points() {
     let store = report_store(home.path());
     fs::write(store.join("merge-queue.jsonl"), "{\"module\":\"m\",\"state\":\"merged\",\"pre_ref\":\"exact-parent\"}\n{\"module\":\"n\",\"state\":\"red\",\"pre_ref\":\"failed-parent\"}\n").unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
-    assert!(text.contains("exact-parent") && !text.contains("failed-parent"), "only landed modules contribute rollback points");
+    assert!(
+        text.contains("exact-parent") && !text.contains("failed-parent"),
+        "only landed modules contribute rollback points"
+    );
 }
 
 #[test]
@@ -297,38 +326,87 @@ fn report_preserves_receipt_limits_and_every_not_run() {
     let home = tempfile::tempdir().unwrap();
     let store = report_store(home.path());
     let r = json!({"v":1,"unit":"u","attempt_id":"1-a","tree":"tree:x","e01_revision":{"status":"PASS","commit":"rev"},"e02_repro":{"status":"NOT_RUN"},"e03_run":[{"status":"PASS","command":"verify","exit":0}],"e04_proof":{"status":"NOT_RUN","kind":"journey"},"e05_limits":{"status":"PASS","not_run":[{"check":"frame","reason":"not installed","missing_tool":"capture-x"},{"check":"heap","reason":"host unavailable","missing_tool":"heap-y"}]}});
-    fs::write(store.join("evidence/proof.jsonl"),r.to_string()).unwrap();
+    fs::write(store.join("evidence/proof.jsonl"), r.to_string()).unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
-    assert!(["E01", "E02", "E03", "E04", "E05", "capture-x", "heap-y", "NOT_RUN"].iter().all(|s| text.contains(s)), "digest keeps E01–E05 and both missing-tool explanations");
+    assert!(
+        [
+            "E01",
+            "E02",
+            "E03",
+            "E04",
+            "E05",
+            "capture-x",
+            "heap-y",
+            "NOT_RUN"
+        ]
+        .iter()
+        .all(|s| text.contains(s)),
+        "digest keeps E01–E05 and both missing-tool explanations"
+    );
 }
 
 fn mutant_fixture(test: &str, body: &str) -> Vec<Value> {
-    let work = tempfile::tempdir().unwrap(); let store = tempfile::tempdir().unwrap();
-    let repo_dir = work.path(); repo(repo_dir);
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let repo_dir = work.path();
+    repo(repo_dir);
     fs::create_dir(repo_dir.join("src")).unwrap();
-    fs::write(repo_dir.join("Cargo.toml"),"[package]\nname='mcheck'\nversion='0.1.0'\nedition='2021'\n").unwrap();
-    fs::write(repo_dir.join("Cargo.lock"),"version = 4\n[[package]]\nname = \"mcheck\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        repo_dir.join("Cargo.toml"),
+        "[package]\nname='mcheck'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"mcheck\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
     let path = repo_dir.join("src/lib.rs");
-    fs::write(&path,"fn helper()->i32 { 1 }\npub fn value()->i32 { helper() }\n").unwrap();
-    let before = orch::snapshot(repo_dir,&["src".into()]);
+    fs::write(
+        &path,
+        "fn helper()->i32 { 1 }\npub fn value()->i32 { helper() }\n",
+    )
+    .unwrap();
+    let before = orch::snapshot(repo_dir, &["src".into()]);
     let source = format!("fn helper()->i32 {{ {body} }}\npub fn value()->i32 {{ helper() }}\n#[cfg(test)] mod tests {{ use super::*; #[test] fn behavior() {{ {test} }} }}\n");
-    fs::write(&path,&source).unwrap();
-    let after = orch::snapshot(repo_dir,&["src".into()]);
-    let rows = [orch::MatrixRow {id:"B1".into(), kind:"new".into(), file:"src/lib.rs".into(), case:"behavior".into(), assertion:"assert_eq!".into(),command:"cargo test --locked --offline --lib behavior".into()}];
-    let outcomes = orch::evidence::mutation::probe(store.path(),"u",repo_dir,&before,&after,&rows).unwrap_or_default();
-    assert_eq!(fs::read_to_string(path).unwrap(), source, "mutants never modify the candidate");
+    fs::write(&path, &source).unwrap();
+    let after = orch::snapshot(repo_dir, &["src".into()]);
+    let rows = [orch::MatrixRow {
+        id: "B1".into(),
+        kind: "new".into(),
+        file: "src/lib.rs".into(),
+        case: "behavior".into(),
+        assertion: "assert_eq!".into(),
+        command: "cargo test --locked --offline --lib behavior".into(),
+    }];
+    let outcomes =
+        orch::evidence::mutation::probe(store.path(), "u", repo_dir, &before, &after, &rows)
+            .unwrap_or_default();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        source,
+        "mutants never modify the candidate"
+    );
     outcomes
 }
 
 #[test]
 fn mutation_probe_fails_when_no_row_catches_reverted_implementation() {
     let rows = mutant_fixture("assert!(value()>0);", "2");
-    assert!(rows.iter().any(|r| r["finding"] == "vacuous_check"), "green on reverted behavior is vacuous_check");
+    assert!(
+        rows.iter().any(|r| r["finding"] == "vacuous_check"),
+        "green on reverted behavior is vacuous_check"
+    );
 }
 #[test]
 fn inlined_helper_in_module_test_flagged_implementation_pinned() {
     let rows = mutant_fixture("assert_eq!(helper(),2);", "2");
     for leg in ["inline", "rename"] {
-        assert!(rows.iter().any(|r| r["rewrite"]==leg && r["finding"]=="implementation_pinned" && r["case"]=="behavior"), "{leg} preserves the library but identifies the pinned test");
+        assert!(
+            rows.iter().any(|r| r["rewrite"] == leg
+                && r["finding"] == "implementation_pinned"
+                && r["case"] == "behavior"),
+            "{leg} preserves the library but identifies the pinned test"
+        );
     }
 }

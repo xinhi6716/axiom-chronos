@@ -8,7 +8,7 @@ pub const FIXES_KIND: &str = "fixes";
 pub const CARRY_ENV: &str = "AXIOM_REVIEW_CARRY";
 pub const CARRIED_MARK: &str = " carried-by:";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub kind: String,
     pub command: String,
@@ -367,138 +367,9 @@ fn row(kind: &str, command: &str, exit_code: i32, commit: String) -> Evidence {
     }
 }
 
-// Fail closed on invalid or unavailable trees; -z preserves unusual path names.
-fn changed_paths(repo: &Path, from: &str, to: &str) -> Option<std::collections::BTreeSet<String>> {
-    let from = from.strip_prefix("tree:").filter(|s| !s.is_empty())?;
-    let to = to.strip_prefix("tree:").filter(|s| !s.is_empty())?;
-    let output = base::proc::cmd("git")
-        .current_dir(repo)
-        .args([
-            "diff-tree",
-            "-r",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            from,
-            to,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut paths = std::collections::BTreeSet::new();
-    for path in output.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
-        paths.insert(std::str::from_utf8(path).ok()?.to_owned());
-    }
-    Some(paths)
-}
-
-/// Append a check and, when its changes are covered by other units, carry the review.
-pub fn append_check(
-    store: &Path,
-    unit: &str,
-    repo: &Path,
-    check: &Evidence,
-) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, &[])
-}
-
-fn append_check_with_requirements(
-    store: &Path,
-    unit: &str,
-    repo: &Path,
-    check: &Evidence,
-    required: &[&str],
-) -> Res<Option<Vec<String>>> {
-    if !["accept", "verify"].contains(&check.kind.as_str()) {
-        return Err(invalid("expected an accept or verify row"));
-    }
-    with_lock(store, false, || {
-        let units = read_units(store)?;
-        let target = units
-            .iter()
-            .find(|u| u.id == unit)
-            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-        let rs = evidence(store, unit)?;
-        let mut carried = None;
-        if check.exit_code == 0
-            && std::env::var_os(CARRY_ENV).as_deref() != Some(std::ffi::OsStr::new("0"))
-        {
-            if let Some(i) = rs.iter().rposition(|r| r.kind == "review") {
-                let review = &rs[i];
-                if review_passes(&rs, i) && review.commit != check.commit {
-                    if let Some(mut remaining) =
-                        changed_paths(repo, &review.commit, &check.commit).filter(|d| !d.is_empty())
-                    {
-                        let mut ids = carried_by(review).unwrap_or_default();
-                        for other in units
-                            .iter()
-                            .filter(|u| u.id != unit && u.track == target.track)
-                        {
-                            let other_rows = evidence(store, &other.id)?;
-                            let Some(latest) = other_rows
-                                .iter()
-                                .rev()
-                                .find(|r| r.commit.starts_with("tree:"))
-                            else {
-                                continue;
-                            };
-                            let mut contributed = false;
-                            for run in other_rows
-                                .iter()
-                                .filter(|r| r.kind == "run" && r.exit_code == 0 && r.ts > review.ts)
-                            {
-                                if let Some(paths) =
-                                    changed_paths(repo, &run.commit, &latest.commit)
-                                {
-                                    for path in paths {
-                                        contributed |= remaining.remove(&path);
-                                    }
-                                }
-                            }
-                            if contributed && !ids.contains(&other.id) {
-                                ids.push(other.id.clone());
-                            }
-                            if remaining.is_empty() {
-                                break;
-                            }
-                        }
-                        if remaining.is_empty() {
-                            let command = review
-                                .command
-                                .split_once(CARRIED_MARK)
-                                .map_or(review.command.as_str(), |(command, _)| command);
-                            carried = Some((
-                                ids.clone(),
-                                row(
-                                    "review",
-                                    &format!("{command}{CARRIED_MARK}{}", ids.join(",")),
-                                    0,
-                                    check.commit.clone(),
-                                ),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        append_evidence_locked(store, unit, check)?;
-        for reviewer in required {
-            append_evidence_locked(
-                store,
-                unit,
-                &row("require", reviewer, 0, check.commit.clone()),
-            )?;
-        }
-        if let Some((_, review)) = &carried {
-            append_evidence_locked(store, unit, review)?;
-            review_event(store, unit, review, repo, None)?;
-        }
-        update_unit_state_locked(store, unit)?;
-        Ok(carried.map(|(ids, _)| ids))
-    })
-}
+mod carry;
+pub use carry::append_check;
+use carry::append_check_with_requirements;
 /// Derives and saves under one lock, so a state derived from older evidence cannot land last.
 pub(crate) fn update_unit_state(store: &Path, unit: &str) -> Res<String> {
     with_lock(store, false, || update_unit_state_locked(store, unit))
@@ -532,266 +403,13 @@ fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
     }
     Ok(state)
 }
-pub fn accept_output_path(store: &Path, module: &str) -> PathBuf {
-    store.join("reports").join(format!("{module}.accept.txt"))
-}
-
-pub fn scratch_dir(store: &Path, parts: &[&str]) -> PathBuf {
-    parts
-        .iter()
-        .fold(store.join("scratch"), |path, part| path.join(part))
-}
-
-/// The build lane of `module` (its own Cargo target), leased while the value lives; None
-/// when `repo` is not an eligible Cargo repository.
-pub fn module_lane(
-    store: &Path,
-    module: &str,
-    repo: &Path,
-) -> Res<Option<crate::storage::lane::Lane>> {
-    let (home, owner) = super::store::storage_context(store);
-    crate::storage::lane::acquire(&home, repo, &owner, module)
-}
-
-/// The module (track) of `unit`.
-fn unit_module(store: &Path, unit: &str) -> Res<String> {
-    read_units(store)?
-        .into_iter()
-        .find(|u| u.id == unit)
-        .map(|u| u.track)
-        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))
-}
-
-/// The build lane of the module of `unit`.
-pub fn unit_lane(store: &Path, unit: &str, repo: &Path) -> Res<Option<crate::storage::lane::Lane>> {
-    module_lane(store, &unit_module(store, unit)?, repo)
-}
-
-/// Where a command's Cargo builds land.
-#[derive(Clone, Copy)]
-enum Build<'a> {
-    /// The repository's shared warm target: FULL TEST.
-    Shared,
-    /// The lane of a module: its units' VERIFY, TEST_MATRIX and the module ACCEPT.
-    Lane(&'a str),
-}
-
-fn run_scratch(
-    store: &Path,
-    command: &str,
-    repo: &Path,
-    dir: &Path,
-    build: Build,
-) -> Res<ShellRun> {
-    let (home, owner) = super::store::storage_context(store);
-    crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
-    let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
-    let result = (|| {
-        let mut env = base::proc::scratch_env(dir).map_err(io)?;
-        let _lane = match build {
-            Build::Shared => {
-                env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
-                None
-            }
-            Build::Lane(module) => {
-                let lane = module_lane(store, module, repo)?;
-                env.extend(lane.iter().flat_map(|l| l.env()));
-                lane
-            }
-        };
-        base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &env)
-    })();
-    drop(lease);
-    let cleanup =
-        crate::storage::retention::remove_scratch(&home, dir, &owner, "unit_ended", false);
-    if cleanup.outcome != "done" {
-        return Err(Failure::new("storage", cleanup.outcome));
-    }
-    result
-}
-
-pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
-    let m = map(store)?
-        .modules
-        .into_iter()
-        .find(|m| m.id == module)
-        .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
-    let units: Vec<_> = read_units(store)?
-        .into_iter()
-        .filter(|u| u.track == module && u.superseded_by().is_none())
-        .collect();
-    let scopes = units
-        .iter()
-        .map(|u| unit_brief(store, &u.id).map(|b| b.scope))
-        .collect::<Res<Vec<_>>>()?;
-    let result = run_scratch(
-        store,
-        &m.accept_command,
-        repo,
-        &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
-        Build::Lane(module),
-    )?;
-    crate::storage::ensure_dir(
-        &super::store::storage_context(store).0,
-        &store.join("reports"),
-        crate::storage::Class::Evidence,
-        &super::store::storage_context(store).1,
-    )?;
-    base::atomic_write(&accept_output_path(store, module), result.output.as_bytes()).map_err(io)?;
-    for (u, scope) in units.into_iter().zip(scopes) {
-        append_check(
-            store,
-            &u.id,
-            repo,
-            &row(
-                "accept",
-                &m.accept_command,
-                result.exit_code,
-                snapshot(repo, &scope),
-            ),
-        )?;
-    }
-    Ok(result)
-}
-pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
-    use crate::storage::{preflight, Policy};
-
-    let (home, owner) = super::store::storage_context(store);
-    let mut session_goal = None;
-    let goals = match std::fs::read_dir(home.join("goals")) {
-        Ok(goals) => Some(goals),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io(e)),
-    };
-    for entry in goals.into_iter().flatten() {
-        let entry = entry.map_err(io)?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(session) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if session.is_empty()
-            || session.len() > 64
-            || !session
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            continue;
-        }
-        let Some(goal) = crate::goal::load(&home, session)? else {
-            continue;
-        };
-        if goal.project.as_deref() != Some(owner.project.as_str())
-            || !(goal.status == "active"
-                || goal.status == "blocked" && goal.reason.as_deref() == Some(preflight::REASON))
-            || !super::store::store_for_goal(&home, &goal).is_ok_and(|p| p == store)
-        {
-            continue;
-        }
-        let modified = entry.metadata().and_then(|m| m.modified()).map_err(io)?;
-        if session_goal
-            .as_ref()
-            .is_none_or(|(time, _, _)| modified > *time)
-        {
-            session_goal = Some((modified, session.to_owned(), goal));
-        }
-    }
-    let policy = Policy::load(&home)?;
-    let need = preflight::need(
-        &policy,
-        preflight::Kind::Wish,
-        session_goal
-            .as_ref()
-            .and_then(|(_, _, goal)| goal.need_bytes),
-        Some(repo),
-        None,
-    )?;
-    if let Some(check) = preflight::guard(
-        &home,
-        &*preflight::os_probe(),
-        &policy,
-        &[repo, &home],
-        preflight::Kind::Wish,
-        need,
-    )? {
-        let line = check.owner_line();
-        if let Some((_, session, _)) = &session_goal {
-            crate::goal::disk_pause(&home, session, &line)?;
-        }
-        preflight::notify_paused(
-            store,
-            preflight::EVENT_DISK_PAUSE,
-            &check,
-            serde_json::json!({"unit": unit, "stage": "verify"}),
-        )?;
-        return Err(Failure::new(preflight::REASON, line));
-    }
-    Ok(())
-}
-
-pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
-    if let Some(u) = read_units(store)?.iter().find(|u| u.id == unit) {
-        u.refuse_superseded()?;
-    }
-    let rows = evidence(store, unit)?;
-    if !rows
-        .iter()
-        .rev()
-        .find(|r| r.kind == "run")
-        .is_some_and(|r| r.exit_code == 0)
-    {
-        return Err(invalid(format!(
-            "unit {unit} has no completed worker run to verify; dispatch it with codex_run"
-        )));
-    }
-    let brief = unit_brief(store, unit)?;
-    guard_verify(store, unit, repo)?;
-    let module = unit_module(store, unit)?;
-    let result = run_scratch(
-        store,
-        &brief.verify,
-        repo,
-        &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
-        Build::Lane(&module),
-    )?;
-    let dir = store.join("reports");
-    crate::storage::ensure_dir(
-        &super::store::storage_context(store).0,
-        &dir,
-        crate::storage::Class::Evidence,
-        &super::store::storage_context(store).1,
-    )?;
-    base::atomic_write(
-        &dir.join(format!("{unit}.verify.txt")),
-        result.output.as_bytes(),
-    )
-    .map_err(io)?;
-    let policy = crate::engine::policy::load(store)?;
-    let tree = snapshot(repo, &brief.scope);
-    use crate::engine::policy::ReviewerMode;
-    let mut required = Vec::new();
-    if policy.reviewer != ReviewerMode::Claude || policy.pm_qa {
-        if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) {
-            required.push("chronos:reviewer");
-        }
-        if matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both) {
-            required.push("engine-astra:");
-        }
-        if policy.pm_qa {
-            required.push("chronos:pm-qa");
-        }
-    }
-    append_check_with_requirements(
-        store,
-        unit,
-        repo,
-        &row("verify", &brief.verify, result.exit_code, tree.clone()),
-        &required,
-    )?;
-    Ok(result)
-}
+mod runner;
+pub(crate) use runner::guard_verify;
+pub use runner::{
+    accept_output_path, module_lane, record_accept, record_verify, scratch_dir, unit_lane,
+    REQUIRED_REVIEWS,
+};
+use runner::{run_scratch, unit_module, Build};
 pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<ShellRun> {
     let command = match command {
         Some(c) if !c.trim().is_empty() => c.to_string(),
@@ -1035,7 +653,7 @@ fn review_event(
         .find(|receipt| receipt.unit == unit);
     super::events::append_event(
         store,
-        crate::engine::kinds::REVIEW_RECORDED,
+        "review_recorded",
         None,
         Some(unit),
         serde_json::json!({
@@ -1085,7 +703,21 @@ pub fn astra_gate(store: &Path) -> Res<()> {
             return Err(Failure::new("astra_gate", format!("empty {file}")));
         }
     }
-    crate::research_program::gate(store).map_err(|e| Failure::new("astra_gate", e.message))?;
+    let programs = crate::seams::domain::installed();
+    if programs.is_empty()
+        || (store.join("research/program").exists()
+            && !programs.iter().any(|p| p.id() == "research_program"))
+    {
+        return Err(Failure::new(
+            "seam_not_installed",
+            "Missing required research domain gate",
+        ));
+    }
+    for program in programs {
+        program
+            .gate(store)
+            .map_err(|e| Failure::new("astra_gate", e.message))?;
+    }
     Ok(())
 }
 pub fn done_gate(store: &Path, change_mode: bool) -> Res<()> {
