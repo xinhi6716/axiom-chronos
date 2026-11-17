@@ -25,6 +25,11 @@ pub struct RunRequest {
 }
 
 impl AppServer {
+    pub fn with_slots_root(self, root: PathBuf) -> Self {
+        let _ = root;
+        self
+    }
+
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
         self.run_capped(req, None)
     }

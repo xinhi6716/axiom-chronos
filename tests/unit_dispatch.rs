@@ -13,6 +13,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn oversized_turn_never_reaches_app_server() {
+    use axiom::seams::contracts::CODEX_INPUT_LIMIT;
+    let fixture = Fixture::new("GOAL fixture\nSCOPE src/mod.py\nVERIFY echo ok\n");
+    let result = call(&fixture.bridge, "codex_run", &json!({
+        "role":"astra", "cwd":fixture.repo, "sandbox":"read-only",
+        "brief":"short", "developer_instructions":"x".repeat(CODEX_INPUT_LIMIT),
+    }));
+    assert_eq!(result["structuredContent"]["error"]["kind"], "input_too_large", "preflight must refuse the accumulated turn before RPC");
+    assert!(result["structuredContent"]["error"]["message"].as_str().unwrap().contains("developer_instructions"));
+    assert_eq!(fixture.turns(), 0);
+}
+
+#[test]
+fn plaza_slot_records_are_isolated_from_config_home() {
+    use axiom::codex::{AppServer, RunRequest};
+    let temp = common::temp();
+    let home = temp.path().join("config");
+    let slots = temp.path().join("coordinator");
+    let server = AppServer::new(common::fake("fake_codex"))
+        .with_slots_home(home.clone())
+        .with_slots_root(slots.clone());
+    let response = server.run(&RunRequest {
+        brief: "fixture".into(), cwd: temp.path().to_string_lossy().into_owned(),
+        model: "gpt-6.2-sol".into(), sandbox: "read-only".into(), effort: None,
+        output_schema: None, developer_instructions: None, timeout_s: 30,
+        lean: false, keep_plugins: vec![], web_search: false,
+    }).unwrap();
+    assert_eq!(response["status"], "completed");
+    assert!(slots.join("codex-slots/0.json").is_file(), "slot model record must be under the configured coordinator");
+    assert!(!home.exists(), "isolated run must not write its config home");
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     repo: PathBuf,
