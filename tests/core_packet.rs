@@ -1,6 +1,11 @@
 use axiom::{goal, orch};
 use serde_json::json;
 use std::{fs, path::PathBuf};
+use axiom::base::Res;
+use axiom::orch::hooks::SupervisorCtl;
+use axiom::session::decision::{run_pending, CoreSession, Signal};
+use std::{cell::Cell, collections::VecDeque, path::Path};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn fixture(wish: &str) -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
@@ -87,4 +92,86 @@ fn packet_manifest_lists_inlined_principles() {
     assert!(packet.unwrap().contains(text), "manifested leaf is in the packet");
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(store.join("packets/fresh-core.json")).unwrap()).unwrap();
     assert_eq!(manifest["leaves"], json!([{"id": "principle-prove-it-works", "sha256": format!("{:x}", Sha256::digest(text))}]), "manifest hashes only complete inlined leaves");
+}
+
+#[derive(Default)]
+struct FakeSupervisor(AtomicUsize);
+
+impl SupervisorCtl for FakeSupervisor {
+    fn start(&self, _: &Path, _: &Path) -> Res<u32> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(123)
+    }
+
+    fn status(&self, _: &Path) -> Res<serde_json::Value> {
+        Ok(json!({"running": [{"unit": "u1"}]}))
+    }
+
+    fn stop(&self, _: &Path) -> Res<()> {
+        panic!("a core decision must not stop the supervisor")
+    }
+}
+
+struct FakeSession<'a> {
+    signals: VecDeque<Signal>,
+    completed: &'a Cell<bool>,
+    live: &'a Cell<bool>,
+}
+
+impl CoreSession for FakeSession<'_> {
+    fn next(&mut self) -> Res<Signal> {
+        let signal = self.signals.pop_front().unwrap_or(Signal::Exited);
+        if signal == Signal::Recorded {
+            self.completed.set(true);
+        }
+        Ok(signal)
+    }
+
+    fn close(self) -> Res<()> {
+        self.live.set(false);
+        Ok(())
+    }
+}
+
+#[test]
+fn no_session_is_open_while_no_decision_is_pending() {
+    let (_home, store) = fixture("Keep verified work");
+    let ctl = FakeSupervisor::default();
+    let result = run_pending::<FakeSession>(&ctl, &store, &store, || Ok(false), |_, _| {
+        panic!("no pending decision means there must be no model launch")
+    });
+    assert!(result.is_ok(), "idle work leaves only the supervisor running");
+    assert_eq!(ctl.0.load(Ordering::Relaxed), 1, "start the supervisor even without a core decision");
+}
+
+#[test]
+fn three_triggers_start_fresh_session_with_packet() {
+    use Signal::*;
+    for trigger in [vec![MalformedCall, ValidCall, MalformedCall, MalformedCall],
+                    vec![McpTimeout], vec![Context(150_000), Context(150_001)]] {
+        let (_home, store) = fixture("Keep verified work");
+        let ctl = FakeSupervisor::default();
+        let completed = Cell::new(false);
+        let live = Cell::new(false);
+        let mut launches = Vec::new();
+        let mut script = VecDeque::from([trigger, vec![Recorded]]);
+        let result = run_pending(&ctl, &store, &store, || Ok(!completed.get()), |id, packet| {
+            assert!(!live.replace(true), "close the old session before opening its replacement");
+            assert!(packet.starts_with("WISH, verbatim:\nKeep verified work"));
+            launches.push(id.to_owned());
+            Ok(FakeSession { signals: script.pop_front().unwrap().into(), completed: &completed, live: &live })
+        });
+        assert!(result.is_ok(), "the three recovery triggers are handled");
+        assert_eq!(launches.len(), 2, "each trigger launches exactly one replacement");
+        assert_ne!(launches[0], launches[1], "the replacement is a fresh session");
+        assert!(!live.get(), "recording the decision closes its session");
+        assert_eq!(ctl.0.load(Ordering::Relaxed), 1, "replacement does not restart the supervisor");
+    }
+}
+
+#[test]
+fn session_no_longer_uses_external_codegraph() {
+    for source in [include_str!("../src/session/run.rs"), include_str!("../src/session/render.rs")] {
+        assert!(!source.contains("codegraph::"), "session uses the native graph bridge instead of codegraph");
+    }
 }
