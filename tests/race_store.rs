@@ -68,7 +68,7 @@ mod p3 {
         }
     }
 
-    pub(super) fn slow_begin() {
+    pub(super) fn slow_begin(change_evidence: bool) {
         let t = tempfile::tempdir().unwrap();
         let (store, repo, attempts) = fixture(t.path());
         let slow = t.path().join("slow");
@@ -77,7 +77,8 @@ mod p3 {
             assert!(Command::new("git").args(args).current_dir(&slow).status().unwrap().success());
         }
         let hook = slow.join(".git/slow-monitor");
-        fs::write(&hook, "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then sleep 20; fi\nexit 1\n").unwrap();
+        let stall = if change_evidence { "while ! test -f .git/proceed; do sleep .05; done" } else { "sleep 20" };
+        fs::write(&hook, format!("#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then {stall}; fi\nexit 1\n")).unwrap();
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
@@ -87,6 +88,17 @@ mod p3 {
             let _ = tx.send(orch::begin_unit(&store, "u0", "sol", &slow, false).map(|_| ()));
         }});
         wait_for(&slow.join(".git/entered"));
+        if change_evidence {
+            let reserved = fs::read_to_string(store.join("claims.tsv")).unwrap().lines().any(|l| l.starts_with("u0\t"));
+            orch::append_evidence(&store, "u0", &row("note", "arrived during git")).unwrap();
+            fs::write(slow.join(".git/proceed"), "ok").unwrap();
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            assert!(reserved && matches!(result, Ok(Err(ref e)) if e.kind == "conflict"), "begin must reserve before git and reject a changed evidence fence: reserved={reserved} result={result:?}");
+            assert!(!fs::read_to_string(store.join("claims.tsv")).unwrap().lines().any(|l|l.starts_with("u0\t")));
+            assert!(!store.join("checkpoints/u0.json").exists());
+            assert_eq!(orch::evidence(&store,"u0").unwrap()[0].command,"arrived during git");
+            return;
+        }
         let held = store.join(".orch.lock").exists();
         let results = peers(&store, &repo, &attempts);
         let still_held = rx.try_recv().is_err();
@@ -132,7 +144,10 @@ mod p3 {
 }
 
 #[test]
-fn p3_slow_git_under_begin_does_not_block_peers() { p3::slow_begin() }
+fn p3_slow_git_under_begin_does_not_block_peers() { p3::slow_begin(false) }
+
+#[test]
+fn begin_conflicts_on_changed_evidence_after_reserving() { p3::slow_begin(true) }
 
 #[test]
 fn p3_foreign_events_lock_bounds_release_claim() { p3::events() }

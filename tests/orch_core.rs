@@ -100,3 +100,10 @@ fn recursive_store_rank_panics_before_waiting() {
     drop(first);
     assert!(orch::lock_store(dir.path()).is_ok());
 }
+
+#[test]
+fn child_refusal_has_the_rank_error_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = orch::with_lock(dir.path(),false,|| axiom::base::proc::run_shell("echo should-not-run", dir.path(), std::time::Duration::from_secs(1))).err();
+    assert_eq!(err.map(|e| e.kind),Some("child_under_lock".into()));
+}
