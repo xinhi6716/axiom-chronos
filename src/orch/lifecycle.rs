@@ -167,6 +167,7 @@ pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::cod
         write_checkpoint(store, &cp)
     })
 }
+#[derive(Clone)]
 struct Claim {
     dirty: BTreeSet<String>,
     attempt_id: String,
@@ -179,12 +180,20 @@ fn key(store: &Path, unit: &str) -> String {
 fn claims() -> &'static Mutex<HashMap<String, Claim>> {
     RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
 }
-fn lock_claims() -> Res<std::sync::MutexGuard<'static, HashMap<String, Claim>>> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+struct Claims(std::sync::MutexGuard<'static, HashMap<String, Claim>>, #[allow(dead_code)] base::locks::Held);
+impl std::ops::Deref for Claims {
+    type Target = HashMap<String, Claim>;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+impl std::ops::DerefMut for Claims { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
+fn lock_claims() -> Res<Claims> {
+    let rank = base::locks::Rank::Claims;
+    let deadline = rank.deadline();
+    let held = base::locks::Held::enter(rank, deadline)?;
     loop {
         match claims().try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Ok(guard) => return Ok(Claims(guard, held)),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(Claims(e.into_inner(), held)),
             Err(std::sync::TryLockError::WouldBlock) => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
@@ -194,6 +203,20 @@ fn lock_claims() -> Res<std::sync::MutexGuard<'static, HashMap<String, Claim>>> 
             }
         }
     }
+}
+fn discard_local(store: &Path, unit: &str, attempt: &str) -> Res<()> {
+    let k = key(store, unit);
+    let mut local = lock_claims()?;
+    if local.get(&k).is_some_and(|c| c.attempt_id == attempt) { local.remove(&k); }
+    Ok(())
+}
+fn check_owner(store: &Path, unit: &str, attempt: &str) -> Res<Vec<DiskClaim>> {
+    let disk = read_claims(store)?;
+    if !disk.iter().any(|c| c.unit == unit && c.attempt == attempt) {
+        discard_local(store, unit, attempt)?;
+        return Err(Failure::new("conflict", format!("disk claim for {unit} no longer matches {attempt}")));
+    }
+    Ok(disk)
 }
 fn claim_owner(store: &Path, c: &DiskClaim, units: &[Unit]) -> Owner {
     Owner {
@@ -243,6 +266,9 @@ pub fn unit_owner(store: &Path, unit: &str) -> Res<Option<Owner>> {
     })
 }
 fn dirty(repo: &Path) -> Res<BTreeSet<String>> {
+    dirty_sample(repo, false)
+}
+fn dirty_sample(repo: &Path, required: bool) -> Res<BTreeSet<String>> {
     let out = base::proc::cmd("git")
         .current_dir(repo)
         .args([
@@ -255,6 +281,7 @@ fn dirty(repo: &Path) -> Res<BTreeSet<String>> {
         .output()
         .map_err(|e| Failure::new("process", e.to_string()))?;
     if !out.status.success() {
+        if required { return Err(Failure::new("dirty_baseline", String::from_utf8_lossy(&out.stderr))); }
         return Ok(BTreeSet::new());
     }
     let prefix = super::report::project_prefix(repo)?;
@@ -639,24 +666,16 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
     }
 
     let brief = unit_brief(store, unit)?;
-    let (before, had_peers, base_tree) = {
-        let active = lock_claims()?;
-        let c = active
-            .get(&key(store, unit))
-            .filter(|c| c.attempt_id == attempt_id)
-            .ok_or_else(|| Failure::new("claim_mismatch", "unit attempt is not running"))?;
-        let had_peers = with_lock(store, false, || {
-            let disk = read_claims(store)?;
-            let own = disk
-                .iter()
-                .find(|d| d.unit == unit && d.attempt == attempt_id)
-                .ok_or_else(|| Failure::new("claim_mismatch", "disk claim does not match"))?;
-            Ok(!own.peers.is_empty() || disk.iter().any(|d| d.attempt != attempt_id))
-        })?;
-        (c.dirty.clone(), had_peers, c.base.clone())
-    };
+    let (before, had_peers, base_tree) = with_lock(store, false, || {
+        let disk = check_owner(store, unit, attempt_id)?;
+        let c = lock_claims()?.get(&key(store, unit)).filter(|c| c.attempt_id == attempt_id).cloned()
+            .ok_or_else(|| Failure::new("conflict", "attempt has no local baseline"))?;
+        let peers = disk.len() > 1 || disk.iter().any(|d| !d.peers.is_empty() && d.unit == unit);
+        Ok((c.dirty, peers, c.base))
+    })?;
     let _release = (!keep_claim).then(|| Release(store, unit, attempt_id));
     let mut cp: Checkpoint = with_lock(store, false, || {
+        check_owner(store, unit, attempt_id)?;
         serde_json::from_slice(&std::fs::read(checkpoint_path(store, unit))
             .map_err(|e| Failure::new("io", e.to_string()))?)
             .map_err(|e| Failure::new("io", e.to_string()))
@@ -666,6 +685,7 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
     }
     let append_once = |row: Evidence| -> Res<()> {
         with_lock(store, false, || {
+            check_owner(store, unit, attempt_id)?;
             if evidence(store, unit)?.iter().skip(cp.evidence_start).any(|r| r.kind == row.kind) { return Ok(()); }
             super::evidence::append_evidence_locked(store, unit, &row)
         })
@@ -912,8 +932,12 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
     cp.finished_tree = snapshot(repo, &brief.scope);
     cp.stage = if finished.verify_exit.is_some() { "verified" } else { "worker_done" }.into();
     cp.updated = base::now_iso();
-    with_lock(store, false, || write_checkpoint(store, &cp))?;
-    if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
+    with_lock(store, false, || {
+        check_owner(store, unit, attempt_id)?;
+        write_checkpoint(store, &cp)?;
+        if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
+        Ok(())
+    })?;
     Ok(finished)
 }
 

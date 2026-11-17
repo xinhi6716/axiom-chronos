@@ -20,7 +20,10 @@ impl PreparedTree {
         let bytes = std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
-        let dirty = need_dirty.then(|| dirty(repo));
+        let dirty = need_dirty.then(|| {
+            let resumed = read_claims(store)?.iter().any(|c| c.unit == unit);
+            dirty_sample(repo, resumed)
+        });
         let tree = snapshot(repo, &brief.scope);
         Ok(Self { path, bytes, brief, tree, dirty })
     }
@@ -77,7 +80,6 @@ fn begin_inner(
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     let prepared = PreparedTree::read(store, unit, repo, true);
-    let mut active = lock_claims()?;
     let (result, opened) = with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
@@ -89,7 +91,7 @@ fn begin_inner(
         let mut disk = read_claims(store)?;
         if let Some(index) = disk.iter().position(|c| c.unit == unit) {
             let c = &disk[index];
-            let held = active.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt);
+            let held = lock_claims()?.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt);
             let owner = claim_owner(store, c, &units);
             let text = owner_text(&owner);
             *refused_owner = Some(owner);
@@ -117,7 +119,7 @@ fn begin_inner(
             cp.updated = base::now_iso();
             write_checkpoint(store, &cp)?;
             save_claims(store, &disk)?;
-            active.insert(key(store, unit), Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() });
+            lock_claims()?.insert(key(store, unit), Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() });
             return Ok((Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }), None));
         }
         // A legacy store may have no run evidence; changed trees also do not
@@ -233,7 +235,7 @@ fn begin_inner(
         let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
         write_checkpoint(store, &cp)?;
         save_claims(store, &disk)?;
-        active.insert(
+        lock_claims()?.insert(
             key(store, unit),
             Claim {
                 dirty: before,
@@ -243,7 +245,6 @@ fn begin_inner(
         );
         Ok((Some(Begin::Run { brief, attempt, attempt_id }), Some(opened)))
     })?;
-    drop(active);
     if let Some(opened) = opened {
         hooks::on_claim(store, &opened).map_err(|mut error| {
             if let Err(rollback) = clear_claim(store, unit, &opened.attempt_id, None) {
@@ -257,7 +258,6 @@ fn begin_inner(
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
     let prepared = PreparedTree::read(store, unit, repo, false);
-    let active = lock_claims()?;
     with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
@@ -273,7 +273,7 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
             .find(|c| c.unit == unit || overlaps(&brief.scope, &c.scope))
         {
             return Err(
-                if active
+                if lock_claims()?
                     .get(&key(store, &c.unit))
                     .is_some_and(|a| a.attempt_id == c.attempt)
                 {
@@ -302,9 +302,8 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
 }
 /// Relinquish ownership without finishing (or discarding) the attempt.
 pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
-    let mut active = lock_claims()?;
     with_lock(store, false, || {
-        let mut disk = read_claims(store)?;
+        let mut disk = check_owner(store, unit, attempt_id)?;
         let claim = disk.iter_mut().find(|c| c.unit == unit && c.attempt == attempt_id)
             .ok_or_else(|| Failure::new("claim_mismatch", "claim does not match"))?;
         let mut cp = read_checkpoint(store, unit)?;
@@ -315,7 +314,7 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
         // Empty is deliberately not a live PID (including on Unix, where PID 0 is a group).
         claim.pid.clear();
         save_claims(store, &disk)?;
-        active.remove(&key(store, unit));
+        discard_local(store, unit, attempt_id)?;
         Ok(())
     })
 }
@@ -323,9 +322,9 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
     clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
 }
 fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
-    let mut active = lock_claims()?;
-    let (end, checkpoint_cleanup) = with_lock(store, false, || {
-        let mut disk = read_claims(store)?;
+    let deadline = base::locks::Rank::Events.deadline();
+    let (end, checkpoint_cleanup) = loop { let result = with_lock(store, false, || {
+        let mut disk = check_owner(store, unit, attempt_id)?;
         let index = disk
             .iter()
             .position(|c| c.unit == unit && c.attempt == attempt_id)
@@ -333,7 +332,14 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         let end = settle_as.filter(|_| !read_checkpoint(store, unit).is_ok_and(|cp| {
             cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
         }));
+        if read_checkpoint(store, unit).is_ok_and(|cp| cp.attempt_id != attempt_id) {
+            discard_local(store, unit, attempt_id)?;
+            return Err(Failure::new("conflict", "checkpoint belongs to another attempt"));
+        }
         let removed = disk.remove(index);
+        let verified_candidate = settle_as.is_some() && !removed.module.is_empty() && store.join("modules.md").is_file()
+            && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
+        let event_guard = verified_candidate.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
         if settle_as.is_none() {
             for peer in &mut disk {
                 peer.peers.retain(|id| id != attempt_id);
@@ -344,32 +350,23 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new("io", e.to_string())),
             _ => Ok(()),
         };
-        if active
-            .get(&key(store, unit))
-            .is_some_and(|c| c.attempt_id == attempt_id)
-        {
-            active.remove(&key(store, unit));
-        }
-        if settle_as.is_some() && store.join("modules.md").is_file()
-            && !removed.module.is_empty()
-            && scheduler::module_verified(store, &removed.module)?
-        {
-            crate::orch::events::append_event(
-                store,
-                crate::orch::events::MODULE_VERIFIED,
-                Some(&removed.module),
-                None,
-                serde_json::json!({}),
-            )?;
+        discard_local(store, unit, attempt_id)?;
+        if let Some(guard) = event_guard {
+            if scheduler::module_verified(store, &removed.module)? { guard.verified_once(&removed.module, attempt_id)?; }
         }
         Ok((end, checkpoint_cleanup))
-    })?;
-    drop(active);
+    }); match result {
+        Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+        other => break other?,
+    }};
     if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
     checkpoint_cleanup
 }
+fn verified_lock_busy(e: &Failure) -> bool { e.kind == "lock_timeout" && e.message.contains("operation=release_claim") }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
-    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)).is_ok()
+    match clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)) {
+        Ok(()) => true, Err(e) => { eprintln!("{e}"); false }
+    }
 }
 pub fn running() -> Vec<String> {
     let active = match lock_claims() {
@@ -452,7 +449,7 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         let mut claimed = Vec::new();
         for other in &module_units {
             let Some(claim) = claims.iter().find(|c| c.unit == other.id) else { continue; };
-            if claim.unit == unit && claim.pid == std::process::id().to_string() { continue; }
+            if claim.unit == unit && lock_claims()?.get(&key(store, unit)).is_some_and(|c| c.attempt_id == claim.attempt) { continue; }
             // Resume keeps ownership through ACCEPT/review. A peer that has finished
             // self-check can no longer mutate its build and must not block ACCEPT.
             let checkpoint = match std::fs::read(checkpoint_path(store, &other.id)) {

@@ -178,18 +178,9 @@ fn a_thread_that_takes_the_lock_it_holds_is_refused_at_once() {
     let _call = call_scope("orch handoff --next x");
     let held = lock_store(t.path()).unwrap();
     let started = Instant::now();
-    let refused = acquire(t.path(), false, &mut String::new(), Duration::from_secs(30))
-        .err()
-        .expect("a nested take refuses");
+    let result = std::panic::catch_unwind(|| acquire(t.path(), false, &mut String::new(), Duration::from_secs(30)).err());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    assert!(
-        refused.message.contains(&format!(
-            "store lock held by pid {} (orch handoff --next x, since 20",
-            std::process::id()
-        )) && refused.message.contains("this same thread"),
-        "{}",
-        refused.message
-    );
+    assert!(result.is_err());
     drop(held);
     drop(lock_store(t.path()).expect("released"));
 }

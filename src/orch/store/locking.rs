@@ -155,6 +155,7 @@ impl Drop for LockFile {
 pub struct StoreLock {
     _file: LockFile,
     _threads: GateGuard,
+    _held: base::locks::Held,
 }
 /// True when `holder` is a pid and no process runs under it.
 pub(super) fn dead(holder: &str) -> bool {
@@ -234,7 +235,9 @@ fn locked_out(message: String) -> Failure {
 /// One wait with one deadline: the other threads of this process first, then the lock file
 /// with what is left of the time.
 pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
-    let deadline = Instant::now() + wait;
+    let rank = base::locks::Rank::Store;
+    let deadline = rank.deadline().min(Instant::now() + wait);
+    let held = base::locks::Held::enter(rank, deadline)?;
     let key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
     let gate: &'static Gate = *LOCKS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -295,6 +298,7 @@ pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Durati
     Ok(StoreLock {
         _file: LockFile { path, record },
         _threads: threads,
+        _held: held,
     })
 }
 pub(super) fn locked<T>(store: &Path, force: bool, note: &mut String, f: impl FnOnce() -> Res<T>) -> Res<T> {

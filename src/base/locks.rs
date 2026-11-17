@@ -1,0 +1,116 @@
+use super::{Failure, Res};
+use std::{
+    cell::{Cell, RefCell},
+    fs::{self, File, OpenOptions, TryLockError},
+    marker::PhantomData,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank { Store, Events, Runs, Routing, Claims }
+
+thread_local! {
+    static HELD: RefCell<Vec<(Rank, Instant)>> = const { RefCell::new(Vec::new()) };
+    static TICK: Cell<Duration> = const { Cell::new(Duration::from_secs(1)) };
+}
+
+impl Rank {
+    pub fn cap(self) -> Duration {
+        TICK.get() * match self {
+            Self::Store => 30, Self::Events => 10, Self::Runs | Self::Routing => 5, Self::Claims => 1,
+        }
+    }
+    pub fn deadline(self) -> Instant {
+        let own = Instant::now() + self.cap();
+        HELD.with_borrow(|stack| stack.last().map_or(own, |(_, outer)| own.min(*outer)))
+    }
+}
+
+pub fn with_test_tick<T>(tick: Duration, run: impl FnOnce() -> T) -> T {
+    struct Restore(Duration);
+    impl Drop for Restore { fn drop(&mut self) { TICK.set(self.0); } }
+    let _restore = Restore(TICK.replace(tick.min(Duration::from_secs(1))));
+    run()
+}
+
+pub struct Held { rank: Rank, _local: PhantomData<Rc<()>> }
+impl Held {
+    pub fn enter(rank: Rank, deadline: Instant) -> Res<Self> {
+        HELD.with_borrow_mut(|stack| {
+            if let Some((prior, _)) = stack.iter().find(|(r,_)| *r >= rank) {
+                let error = Failure::new("lock_order", format!("cannot acquire {rank:?} under {prior:?}"));
+                if cfg!(any(test, debug_assertions)) { panic!("{error}"); }
+                return Err(error);
+            }
+            stack.push((rank, deadline));
+            Ok(Self { rank, _local: PhantomData })
+        })
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with_borrow_mut(|stack| stack.retain(|(r,_)| *r != self.rank));
+    }
+}
+pub fn child_allowed() -> Res<()> {
+    HELD.with_borrow(|stack| match stack.last() {
+        Some((r,_)) => Err(Failure::new("child_under_lock", format!("child requested while holding {r:?}"))),
+        None => Ok(()),
+    })
+}
+
+pub struct FileGuard {
+    holder: PathBuf,
+    _file: File,
+    _held: Held,
+}
+impl Drop for FileGuard {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.holder); }
+}
+
+pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<FileGuard> {
+    let started = Instant::now();
+    let deadline = rank.deadline().min(until);
+    let held = Held::enter(rank, deadline)?;
+    let io = |e: std::io::Error| Failure::new("io", format!("{}: {e}", path.display()));
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(io)?;
+    let holder = path.with_extension("holder");
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::Error(e)) => return Err(io(e)),
+            Err(TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    let record = fs::read_to_string(&holder).unwrap_or_default();
+                    let pid = record.lines().find_map(|l| l.strip_prefix("pid=").and_then(|s| s.parse().ok()));
+                    let known = pid.is_some_and(super::proc::pid_alive) && record.lines().any(|l| l.starts_with("process_start="));
+                    let label = if known { "holder" } else { "holder unknown" };
+                    return Err(Failure::new("lock_timeout", format!("lock={} operation={operation} waited_ms={} {label}: {}",path.display(),started.elapsed().as_millis(),record.trim())));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+            }
+        }
+    }
+    let record = format!("pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",std::process::id(), process_start(), std::thread::current().id(), super::now_iso());
+    super::atomic_write(&holder, record.as_bytes()).map_err(io)?;
+    Ok(FileGuard { holder, _file:file, _held:held })
+}
+
+fn process_start() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentProcess, GetProcessTimes}};
+        let mut times = [FILETIME { dwLowDateTime:0, dwHighDateTime:0 }; 4];
+        if GetProcessTimes(GetCurrentProcess(), &mut times[0], &mut times[1], &mut times[2], &mut times[3]) != 0 {
+            return (((times[0].dwHighDateTime as u64) << 32) | times[0].dwLowDateTime as u64).to_string();
+        }
+    }
+    #[cfg(target_os="linux")]
+    if let Ok(stat) = fs::read_to_string("/proc/self/stat") {
+        if let Some(start) = stat.rsplit_once(')').and_then(|(_,fields)| fields.split_whitespace().nth(19)) { return start.to_string(); }
+    }
+    "unknown".into()
+}

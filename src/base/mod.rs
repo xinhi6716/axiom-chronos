@@ -8,6 +8,7 @@ use std::{
 pub mod events;
 pub mod goal;
 pub mod ipc;
+pub mod locks;
 pub mod proc;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]

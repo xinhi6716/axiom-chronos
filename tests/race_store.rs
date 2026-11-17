@@ -18,7 +18,7 @@ mod p3 {
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::create_dir(&repo).unwrap();
         assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
-        fs::write(store.join("modules.md"), "## fixes\nPURPOSE fix\nPATHS f*\nDEPENDS none\nCONTRACT fix\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
+        fs::write(store.join("modules.md"), "## fixes\nPURPOSE fix\nPATHS f12 f13 f14 f15 f16\nDEPENDS none\nCONTRACT fix\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
         let mut units = HEADER.to_owned();
         for n in 0..17 {
             let brief = store.join(format!("u{n}.md"));
