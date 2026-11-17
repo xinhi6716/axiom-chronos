@@ -1,14 +1,13 @@
 use crate::{
     base::{Failure, Res},
-    goal,
-    graph::conflicts,
     orch::{self, events},
+    seams::{self, ConflictVerdict},
 };
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -72,34 +71,177 @@ fn store_home_project(store: &Path) -> Res<(&Path, &str)> {
         .ok_or_else(|| Failure::new("invalid_argument", "invalid store path"))?;
     Ok((home, project))
 }
-fn hold(store: &Path) -> Res<Option<String>> {
-    if let Some(id) = crate::engine::interjections::paused(store)? {
-        return Ok(Some(format!("interjection {id} paused")));
-    }
-    let (home, project) = store_home_project(store)?;
-    goal::accept_hold(home, project)
-}
-
 #[derive(Clone)]
 pub struct ScheduleInputs {
     pub interjection_paused: Res<Option<String>>,
     pub goal_hold: Res<Option<String>>,
     pub disk_pause: Res<Option<String>>,
-    pub repo: Option<std::path::PathBuf>,
+    pub repo: Option<PathBuf>,
 }
 
 impl Default for ScheduleInputs {
     fn default() -> Self {
-        Self { interjection_paused: Ok(None), goal_hold: Ok(None), disk_pause: Ok(None), repo: None }
+        Self {
+            interjection_paused: Ok(None),
+            goal_hold: Ok(None),
+            disk_pause: Ok(None),
+            repo: None,
+        }
     }
 }
 
-pub fn claim_with_inputs(_: &Path, _: &str, _: &ScheduleInputs) -> Res<()> {
-    Err(Failure::new("not_implemented", "claim_with_inputs"))
+impl ScheduleInputs {
+    fn hold(&self) -> Res<Option<String>> {
+        if let Some(id) = self.interjection_paused.clone()? {
+            return Ok(Some(format!("interjection {id} paused")));
+        }
+        if let Some(hold) = self.goal_hold.clone()? {
+            return Ok(Some(hold));
+        }
+        self.disk_pause.clone()
+    }
 }
 
-pub fn next_with_inputs(_: &Path, _: Option<u64>, _: Duration, _: impl FnMut() -> ScheduleInputs) -> Res<ScheduleReply> {
-    Err(Failure::new("not_implemented", "next_with_inputs"))
+fn legacy_holds(store: &Path) -> ScheduleInputs {
+    let mut inputs = ScheduleInputs {
+        interjection_paused: crate::engine::interjections::paused(store),
+        ..Default::default()
+    };
+    if matches!(inputs.interjection_paused, Ok(None)) {
+        inputs.goal_hold = store_home_project(store)
+            .and_then(|(home, project)| crate::goal::accept_hold(home, project));
+    }
+    inputs
+}
+
+fn legacy_inputs(store: &Path) -> ScheduleInputs {
+    let mut inputs = legacy_holds(store);
+    if matches!(inputs.hold(), Ok(None)) && seams::conflict_oracle().is_some() {
+        if let Ok((home, project)) = store_home_project(store) {
+            let wish = store
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| orch::is_wish_id(s));
+            inputs.repo = crate::goal::find_active(home, project)
+                .ok()
+                .flatten()
+                .filter(|(_, g)| wish.is_none() || g.wish_id.as_deref() == wish)
+                .and_then(|(_, g)| g.cwd.map(PathBuf::from));
+        }
+    }
+    inputs
+}
+
+#[derive(Default)]
+struct ConflictChecks {
+    owners: HashMap<String, (usize, Vec<String>)>,
+    cuts: Vec<ConflictVerdict>,
+    unavailable: Option<String>,
+    reported: HashSet<String>,
+}
+
+impl ConflictChecks {
+    fn prepare(store: &Path, inputs: &ScheduleInputs) -> Res<Self> {
+        let mut checks = Self::default();
+        let Some(oracle) = seams::conflict_oracle() else {
+            checks.unavailable = Some("conflict oracle not installed".into());
+            return Ok(checks);
+        };
+        let Some(repo) = inputs.repo.as_deref() else {
+            checks.unavailable = Some("repository unknown".into());
+            return Ok(checks);
+        };
+        if !matches!(inputs.hold(), Ok(None)) {
+            return Ok(checks);
+        }
+        let modules = map(store)?.modules;
+        for (i, m) in modules.iter().enumerate() {
+            checks.owners.insert(m.id.clone(), (i, m.paths.clone()));
+        }
+        let bits = usize::BITS - modules.len().saturating_sub(1).leading_zeros();
+        for bit in 0..bits {
+            let mut sides = [Vec::new(), Vec::new()];
+            for (i, m) in modules.iter().enumerate() {
+                sides[(i >> bit) & 1].extend_from_slice(&m.paths);
+            }
+            checks.cuts.push(oracle.check(repo, &sides[0], &sides[1]));
+        }
+        Ok(checks)
+    }
+
+    /// Any two distinct map indices differ in a bit. A disjoint verdict for that cut
+    /// proves the pair disjoint; a cut-wide overlap still needs a pair's own PATHS witness.
+    fn verdict(&self, a: &orch::Module, b: &orch::Module) -> Option<&ConflictVerdict> {
+        let (i, ax) = self.owners.get(&a.id)?;
+        let (j, bx) = self.owners.get(&b.id)?;
+        if ax != &a.paths || bx != &b.paths {
+            return None;
+        }
+        self.cuts.get((i ^ j).trailing_zeros() as usize)
+    }
+
+    fn blocking(
+        &mut self,
+        store: &Path,
+        m: &orch::Module,
+        active: &[orch::Module],
+    ) -> Res<Option<(String, String)>> {
+        for other in active.iter().filter(|peer| !exempt(m, peer)) {
+            let reason = match self.verdict(m, other) {
+                Some(ConflictVerdict::Disjoint) => continue,
+                Some(ConflictVerdict::Overlap { .. }) => None,
+                Some(ConflictVerdict::Unknown { reason }) => Some(reason.clone()),
+                None => Some(
+                    self.unavailable
+                        .clone()
+                        .unwrap_or_else(|| "ownership changed".into()),
+                ),
+            };
+            if let Some(reason) = reason {
+                if self.reported.insert(reason.clone()) {
+                    record_fallback(store, &m.id, &reason)?;
+                }
+            }
+            if let Some(x) = m.paths.iter().find(|x| {
+                other
+                    .paths
+                    .iter()
+                    .any(|y| orch::dag::owned_path_overlap(x, y))
+            }) {
+                return Ok(Some((other.id.clone(), format!("path {x}"))));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn exempt(a: &orch::Module, b: &orch::Module) -> bool {
+    a.id == b.id || a.shared_owner.as_ref() == Some(&b.id) || b.shared_owner.as_ref() == Some(&a.id)
+}
+
+fn record_fallback(store: &Path, module: &str, reason: &str) -> Res<()> {
+    let kind = "conflict_fallback";
+    match events::append_if(
+        store,
+        kind,
+        Some(module),
+        None,
+        json!({"policy":"PATHS", "reason":reason}),
+        |history| {
+            if history
+                .iter()
+                .any(|e| e.kind == kind && e.data["reason"] == reason)
+            {
+                Err(Failure::new("already_recorded", reason))
+            } else {
+                Ok(())
+            }
+        },
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == "already_recorded" => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 /// Each module's latest claim, release or verified event. A release made while the module was
 /// ready (its dispatcher stopped without `module_done`) stays `module_released`, listed in `stuck`
@@ -170,9 +312,18 @@ pub fn claimed_modules(store: &Path) -> Res<Vec<String>> {
     Ok(out)
 }
 pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
+    let checks = &mut ConflictChecks::prepare(store, &legacy_inputs(store))?;
+    claim_ready_using(store, checks, || legacy_holds(store).hold())
+}
+
+fn claim_ready_using(
+    store: &Path,
+    checks: &mut ConflictChecks,
+    hold: impl FnOnce() -> Res<Option<String>>,
+) -> Res<Vec<String>> {
     orch::with_lock(store, false, || {
         let map = map(store)?;
-        if hold(store)?.is_some() {
+        if hold()?.is_some() {
             return Ok(vec![]);
         }
         let state = states(store)?;
@@ -202,7 +353,7 @@ pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
                     break;
                 }
             }
-            if ready && conflicts::blocking(store, &m, &active)?.is_none() {
+            if ready && checks.blocking(store, &m, &active)?.is_none() {
                 events::append_event(
                     store,
                     events::MODULE_CLAIMED,
@@ -218,6 +369,22 @@ pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
     })
 }
 pub fn claim(store: &Path, module: &str) -> Res<()> {
+    claim_using(store, module, &legacy_inputs(store), || {
+        legacy_holds(store).hold()
+    })
+}
+
+pub fn claim_with_inputs(store: &Path, module: &str, inputs: &ScheduleInputs) -> Res<()> {
+    claim_using(store, module, inputs, || inputs.hold())
+}
+
+fn claim_using(
+    store: &Path,
+    module: &str,
+    inputs: &ScheduleInputs,
+    hold: impl FnOnce() -> Res<Option<String>>,
+) -> Res<()> {
+    let mut checks = ConflictChecks::prepare(store, inputs)?;
     orch::with_lock(store, false, || {
         let map = map(store)?;
         let m = map
@@ -225,7 +392,7 @@ pub fn claim(store: &Path, module: &str) -> Res<()> {
             .iter()
             .find(|m| m.id == module)
             .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
-        if let Some(reason) = hold(store)? {
+        if let Some(reason) = hold()? {
             return Err(Failure::new("held", reason));
         }
         if module_verified(store, module)? {
@@ -262,11 +429,8 @@ pub fn claim(store: &Path, module: &str) -> Res<()> {
             .filter(|m| claimed.contains(&m.id))
             .cloned()
             .collect();
-        if let Some(conflict) = conflicts::blocking(store, m, &active)? {
-            return Err(Failure::new(
-                "conflict",
-                format!("{}: {}", conflict.b, conflict.reason),
-            ));
+        if let Some((peer, reason)) = checks.blocking(store, m, &active)? {
+            return Err(Failure::new("conflict", format!("{peer}: {reason}")));
         }
         events::append_event(
             store,
@@ -304,16 +468,54 @@ pub fn release(store: &Path, module: &str, reason: &str) -> Res<()> {
     })
 }
 pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<ScheduleReply> {
+    let mut checks = ConflictChecks::prepare(store, &legacy_inputs(store))?;
+    next_using(
+        store,
+        cursor,
+        timeout,
+        &mut checks,
+        || legacy_holds(store),
+        |_| legacy_holds(store).hold(),
+    )
+}
+
+/// Refreshes upper-layer state outside the store lock on each round of a long poll.
+pub fn next_with_inputs(
+    store: &Path,
+    cursor: Option<u64>,
+    timeout: Duration,
+    mut inputs: impl FnMut() -> ScheduleInputs,
+) -> Res<ScheduleReply> {
+    let mut checks = ConflictChecks::prepare(store, &inputs())?;
+    next_using(
+        store,
+        cursor,
+        timeout,
+        &mut checks,
+        inputs,
+        ScheduleInputs::hold,
+    )
+}
+
+fn next_using(
+    store: &Path,
+    cursor: Option<u64>,
+    timeout: Duration,
+    checks: &mut ConflictChecks,
+    mut inputs: impl FnMut() -> ScheduleInputs,
+    claim_hold: impl Fn(&ScheduleInputs) -> Res<Option<String>>,
+) -> Res<ScheduleReply> {
     let after = cursor.unwrap_or(0);
     let start_time = Instant::now();
     let mut observed = after;
     loop {
-        claim_ready(store)?;
+        let current = inputs();
+        claim_ready_using(store, checks, || claim_hold(&current))?;
         let all = events::read_events(store, after)?;
         observed = observed.max(all.last().map_or(after, |e| e.seq));
         let m = map(store)?;
         let state = states(store)?;
-        let held = hold(store)?;
+        let held = inputs().hold()?;
         let mut running = vec![];
         let mut verified = vec![];
         let mut waiting = vec![];
@@ -358,7 +560,10 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
             {
                 orch::with_lock(store, false, || {
                     // A concurrent core claim must not be overwritten by this snapshot.
-                    if states(store)?.get(&module.id).is_some_and(|s| s == events::MODULE_RELEASED) {
+                    if states(store)?
+                        .get(&module.id)
+                        .is_some_and(|s| s == events::MODULE_RELEASED)
+                    {
                         orch::store::add_adjudication_locked(store, "stuck", &module.id)?;
                     }
                     Ok(())
@@ -368,11 +573,11 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
                     reason: "released".into(),
                     claim: format!("schedule claim {}", module.id),
                 });
-            } else if let Some(conflict) = conflicts::blocking(store, module, &active)? {
+            } else if let Some((peer, reason)) = checks.blocking(store, module, &active)? {
                 waiting.push(ModuleWait {
                     module: module.id.clone(),
-                    on: vec![conflict.b],
-                    conflict: Some(conflict.reason),
+                    on: vec![peer],
+                    conflict: Some(reason),
                 });
             }
         }
@@ -394,7 +599,11 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
             ]
             .contains(&e.kind.as_str())
         });
-        let timed_out = !signal && units_ready.is_empty() && held.is_none() && !done && start_time.elapsed() >= timeout;
+        let timed_out = !signal
+            && units_ready.is_empty()
+            && held.is_none()
+            && !done
+            && start_time.elapsed() >= timeout;
         if signal || !units_ready.is_empty() || held.is_some() || done || timed_out {
             let start = running
                 .iter()

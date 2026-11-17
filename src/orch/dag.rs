@@ -17,6 +17,28 @@ struct Node {
     phase: Phase,
 }
 
+pub(crate) fn owned_path_overlap(a: &str, b: &str) -> bool {
+    fn prefix(path: &str) -> (String, bool) {
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./");
+        let split = path.find(['*', '?']);
+        (
+            path[..split.unwrap_or(path.len())]
+                .trim_end_matches('/')
+                .into(),
+            split.is_some(),
+        )
+    }
+    let (a, a_glob) = prefix(a);
+    let (b, b_glob) = prefix(b);
+    a.is_empty()
+        || b.is_empty()
+        || a == b
+        || ((a_glob || b_glob) && (a.starts_with(&b) || b.starts_with(&a)))
+        || a.strip_prefix(&b).is_some_and(|tail| tail.starts_with('/'))
+        || b.strip_prefix(&a).is_some_and(|tail| tail.starts_with('/'))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
     Scaffold,
