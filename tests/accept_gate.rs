@@ -410,3 +410,37 @@ fn inlined_helper_in_module_test_flagged_implementation_pinned() {
         );
     }
 }
+
+#[test]
+fn publishing_waiter_rechecks_after_ledger_contention() {
+    use std::fs::OpenOptions;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let tmp=tempfile::tempdir().unwrap();let store=tmp.path();
+    let checked=Arc::new(AtomicBool::new(true));
+    fs::create_dir_all(store.join("evidence")).unwrap();
+    let lock=OpenOptions::new().read(true).write(true).create_new(true).open(store.join("evidence/accept.lock")).unwrap();lock.lock().unwrap();
+    let (tx,rx)=std::sync::mpsc::channel();
+    let (done,received)=std::sync::mpsc::channel();
+    std::thread::scope(|s|{
+        let valid=checked.clone();s.spawn(move ||{
+            let r=validation::run_once_checked(store,&key(),&|_| Ok(valid.load(Ordering::SeqCst)), &mut ||{tx.send(()).unwrap();Ok(result(0,false))});
+            done.send(r.is_err_and(|e| e.kind=="validation_key_stale")).unwrap();
+        });rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(received.recv_timeout(Duration::from_millis(250)).is_err(),"publisher waits for exclusive access");
+        checked.store(false,Ordering::SeqCst);drop(lock);
+        assert!(received.recv_timeout(Duration::from_secs(5)).unwrap(),"a key checked before a contended commit lock is insufficient");
+    });
+}
+
+#[test]
+fn owner_map_lists_all_29_obligations_and_deviations() {
+    let map=fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map/accept-gate.toml")).unwrap_or_default();
+    assert!(map.matches("[[entry]]").count()==29 && ["PL-017","PL-056","PL-064"].iter().all(|id|map.split("[[entry]]").any(|e|e.contains(id)&&e.contains("R13"))),"every owner row and all three R13 rulings are mapped");
+}
+
+#[test]
+fn report_rejects_a_same_family_close_audit() {
+    let home=tempfile::tempdir().unwrap();let store=report_store(home.path());
+    fs::write(store.join("attention.json"),json!({"reviewed_by":"gpt-6-astra","core_model":"gpt-6-sol","flags":[]}).to_string()).unwrap();
+    assert!(orch::digest(&store,home.path(),None).is_err_and(|e| e.kind=="invalid_close_audit"),"an audit by the core family cannot stand in for independent review");
+}
