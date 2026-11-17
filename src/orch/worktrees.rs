@@ -1,5 +1,6 @@
 use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Writer {
@@ -31,4 +32,32 @@ pub fn writer_for(store: &Path, repo: &Path, unit: &str) -> Res<Writer> {
 pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     let _ = (store, repo, unit);
     Ok(())
+}
+
+pub fn writer_for_with(
+    _store: &Path,
+    _repo: &Path,
+    _unit: &str,
+    _build: &dyn Fn(&Path, &str) -> Res<()>,
+) -> Res<Writer> {
+    Err(Failure::new("not_implemented", "writer_for_with"))
+}
+
+pub fn enqueue(
+    _store: &Path,
+    _repo: &Path,
+    _module: &str,
+    _branch: &str,
+    _provenance: &[String],
+) -> Res<Value> {
+    Err(Failure::new("not_implemented", "enqueue"))
+}
+
+pub fn merge_next_with(
+    _store: &Path,
+    _repo: &Path,
+    _build: &dyn Fn(&Path, &str) -> Res<()>,
+    _gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
+) -> Res<Option<Value>> {
+    Err(Failure::new("not_implemented", "merge_next_with"))
 }

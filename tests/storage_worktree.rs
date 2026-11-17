@@ -290,13 +290,14 @@ fn dirty_or_active_worktree_is_preserved() {
     assert!(p.exists());
 }
 #[test]
-fn workers_share_repository_target() {
+fn workers_have_distinct_warm_targets() {
     let f = Fixture::new();
     let p = f.worktree("one");
     let q = f.worktree("two");
     let a = worktree::worker_env(&f.home, &p, &f.owner).unwrap();
     let b = worktree::worker_env(&f.home, &q, &f.owner).unwrap();
-    assert_eq!(a, b);
+    assert_ne!(a, b, "L21: separate writers must not share a target directory");
+    assert_eq!(a, worktree::worker_env(&f.home, &p, &f.owner).unwrap());
     assert_eq!(a[0].0, "CARGO_TARGET_DIR");
     assert!(Path::new(&a[0].1).starts_with(normalize(&f.home.join("build-cache"))));
     let other = Fixture::new();
@@ -431,4 +432,40 @@ fn abandoned_gone_and_state_metadata() {
         worktree::remove(&f.home, &p, true, t + 3).unwrap(),
         Removal::Removed { .. }
     ));
+}
+
+#[test]
+fn goal_scope_takes_over_system_entry_only() {
+    let f = Fixture::new();
+    let p = f.worktree("takeover");
+    let ledger = Ledger::open(&f.home).unwrap();
+    let system = Owner { project: "_chronos".into(), wish: None };
+    let before = ledger.register(&p, Class::Worktree, &system, serde_json::json!({"keep": true})).unwrap();
+    let after = ledger.take_over(&p, Class::Worktree, &f.owner, serde_json::json!({"goal": true}));
+    assert!(after.is_ok(), "L14: the first goal registration must take over _chronos: {after:?}");
+    let after = after.unwrap();
+    assert_eq!(after.owner, f.owner);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.meta, serde_json::json!({"keep": true, "goal": true}));
+    let foreign = Owner { project: "other".into(), ..f.owner.clone() };
+    assert_eq!(ledger.take_over(&p, Class::Worktree, &foreign, serde_json::json!({})).unwrap_err().kind, "ownership_conflict");
+    let other = f.worktree("other");
+    ledger.register(&other, Class::Scratch, &system, serde_json::json!({})).unwrap();
+    assert_eq!(ledger.take_over(&other, Class::Worktree, &f.owner, serde_json::json!({})).unwrap_err().kind, "ownership_conflict");
+}
+
+#[test]
+fn worktree_not_created_by_engine_never_removed() {
+    let f = Fixture::new();
+    let p = f.worktree("manual");
+    f.merge(&p, "manual");
+    worktree::adopt(&f.home, &f.repo).unwrap();
+    let result = worktree::remove(&f.home, &p, true, now());
+    assert!(result.is_err() && p.exists(), "PL-129: a discovered manual worktree is audit-only");
+}
+
+#[test]
+fn worktree_storage_uses_only_lower_layer_imports() {
+    let src = include_str!("../src/storage/worktree.rs");
+    assert!(src.contains("base::{self, events, Failure, Goal, Res}") && !src.contains("orch::{events, store}") && !src.contains("goal::Goal"), "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events");
 }
