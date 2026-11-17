@@ -1,6 +1,8 @@
 use axiom::{
     base::{Failure, Res},
-    routines::{followup::*, store::Store, Event, EventKind, Routine},
+    routines::{
+        followup::*, runner, store::Store, Event, EventKind, LaunchRequest, Routine, WishLauncher,
+    },
     seams::{FakeApproval, FakeClock},
 };
 use std::{
@@ -17,6 +19,9 @@ struct FakeGh {
 }
 
 impl Gh for FakeGh {
+    fn check_repo(&self, _: &str) -> Res<()> {
+        Ok(())
+    }
     fn read(&self, _: &Issue) -> Res<Report> {
         Ok(self.report.lock().unwrap().clone())
     }
@@ -42,6 +47,22 @@ struct Work {
 }
 
 impl RoutineWork for Work {
+    fn check_benny_rehearsal(&self, _: &Path, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn check_fix_evidence(&self, _: &Source, proof: &FixProof<'_>) -> Res<()> {
+        if proof.red == "RED: assert_eq!(actual_width, 24)"
+            && proof.broken_image == "before.png"
+            && proof.after == "after.png"
+        {
+            Ok(())
+        } else {
+            Err(Failure::new(
+                "unverified_fix_evidence",
+                "not an attested fixture receipt",
+            ))
+        }
+    }
     fn check_verify_harness(&self, _: &Path) -> Res<()> {
         if self.harness_unavailable {
             return Err(Failure::new(
@@ -604,5 +625,85 @@ fn every_vendored_benny_config_key_mapped() {
     assert!(
         missing.is_empty(),
         "every Benny YAML key needs an explicit disposition: {missing:?}"
+    );
+}
+
+struct TypedLauncher<'a>(&'a Fixture);
+
+impl WishLauncher for TypedLauncher<'_> {
+    fn launch(&self, _: &LaunchRequest) -> Res<String> {
+        panic!("built-ins must not reach the generic wish launcher")
+    }
+    fn followup_services(&self) -> Option<Services<'_>> {
+        Some(Services {
+            gh: &self.0.gh,
+            work: &self.0.work,
+        })
+    }
+}
+
+#[test]
+fn scheduler_uses_only_typed_services_for_enabled_builtins() {
+    let f = Fixture::new();
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 100).unwrap();
+    assert!(runner::tick(
+        &f.store,
+        &f.clock,
+        &[event()],
+        &TypedLauncher(&f),
+        &f.approval
+    )
+    .unwrap()
+    .is_empty());
+    assert_eq!(
+        error(f.store.set_enabled("triage", true)),
+        "benny_enable_required"
+    );
+    f.run().enable_benny(&project, "octo/project").unwrap();
+    f.store.set_enabled("laya-distill", true).unwrap();
+    let records = runner::tick(
+        &f.store,
+        &f.clock,
+        &[event()],
+        &TypedLauncher(&f),
+        &f.approval,
+    )
+    .unwrap();
+    assert_eq!(records.len(), 3);
+    f.clock.set(110);
+    f.gh.report.lock().unwrap().comments.push(Comment {
+        issue: Issue {
+            repo: "octo/project".into(),
+            number: 19,
+        },
+        author: "triage-bot".into(),
+        body: "[chronos:bug]".into(),
+        at_ms: 105,
+    });
+    assert_eq!(
+        runner::tick(&f.store, &f.clock, &[], &TypedLauncher(&f), &f.approval)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        f.work
+            .wishes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(mode, _)| *mode)
+            .collect::<Vec<_>>(),
+        vec![Mode::Answer; 2]
+    );
+    assert_eq!(
+        *f.work.commands.lock().unwrap(),
+        vec![vec!["laya", "distill"]]
+    );
+    assert!(
+        runner::tick(&f.store, &f.clock, &[], &TypedLauncher(&f), &f.approval)
+            .unwrap()
+            .is_empty()
     );
 }

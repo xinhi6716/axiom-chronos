@@ -169,7 +169,7 @@ impl Run<'_> {
         Ok(source)
     }
 
-    fn issue_wish(&self, source: &Source, template: &str, skill: &str) -> Res<String> {
+    pub(super) fn issue_wish(&self, source: &Source, template: &str, skill: &str) -> Res<String> {
         let template = self.work.skill(&format!("benny/{template}"))?;
         let skill = self.work.skill(&format!("benny/{skill}"))?;
         if template.trim().is_empty() || skill.trim().is_empty() {
@@ -497,6 +497,7 @@ impl Run<'_> {
                 "trusted bug verdict and unclaimed issue are required",
             ));
         }
+        self.work.check_fix_evidence(source, proof)?;
         self.ensure_unowned(source, identity, bots)
     }
 

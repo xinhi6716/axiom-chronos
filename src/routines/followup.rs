@@ -157,6 +157,12 @@ pub struct Report {
 }
 
 pub trait Gh: Send + Sync {
+    fn check_repo(&self, _: &str) -> Res<()> {
+        Err(Failure::new(
+            "tracker_access_unverified",
+            "read access to the configured GitHub repository must be verified",
+        ))
+    }
     fn read(&self, issue: &Issue) -> Res<Report>;
     fn post(&self, issue: &Issue, body: &str) -> Res<()>;
     fn pr(&self, args: &[String]) -> Res<()>;
@@ -182,6 +188,18 @@ pub trait RoutineWork: Send + Sync {
         Err(Failure::new(
             "missing_feature_map",
             "feature map validation is not wired",
+        ))
+    }
+    fn check_benny_rehearsal(&self, _: &Path, _: &str) -> Res<()> {
+        Err(Failure::new(
+            "rehearsal_unverified",
+            "a harmless thread-safety rehearsal is required",
+        ))
+    }
+    fn check_fix_evidence(&self, _: &Source, _: &FixProof<'_>) -> Res<()> {
+        Err(Failure::new(
+            "unverified_fix_evidence",
+            "fix evidence must resolve to trusted harness and RED records",
         ))
     }
     fn maintenance_directory(&self, _: &Path) -> Res<PathBuf> {
@@ -293,8 +311,29 @@ pub(super) struct FollowupState {
 }
 
 impl Run<'_> {
-    pub fn enable_benny(&self, _: &Path, _: &str) -> Res<()> {
-        Err(Failure::new("not_implemented", "checked Benny enable"))
+    pub fn enable_benny(&self, project: &Path, repo: &str) -> Res<()> {
+        let source = Source {
+            issue: Issue {
+                repo: repo.into(),
+                number: 1,
+            },
+            event_id: String::new(),
+        };
+        super::benny_config::BennyConfig::load(project, &source.issue, self.work)?;
+        self.gh.check_repo(repo)?;
+        self.work.check_benny_rehearsal(project, repo)?;
+        self.issue_wish(&source, "triage-automation-prompt", "triage-issue-reports")?;
+        self.issue_wish(
+            &source,
+            "reproduce-automation-prompt",
+            "reproduce-and-fix-issues",
+        )?;
+        self.approve(
+            &format!("benny:{repo}"),
+            "enable_benny",
+            &format!("Enable triage and repro in {}", project.display()),
+        )?;
+        self.store.checked_enable_benny(project, repo)
     }
 
     fn approve(&self, subject: &str, action: &str, summary: &str) -> Res<()> {

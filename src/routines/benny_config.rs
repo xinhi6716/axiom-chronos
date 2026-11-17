@@ -7,8 +7,89 @@ pub const CONFIG: &str = ".axiom/routines/benny.json";
 pub const FEATURE_MAP: &str = ".axiom/routines/feature-map.md";
 pub const ROUTING_MAP: &str = ".axiom/routines/routing.toml";
 
-pub fn key_disposition(_: &str) -> Option<&'static str> {
-    None
+pub fn key_disposition(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "schema_version" => "schema_version",
+        "automations" | "automations.triage_name" | "automations.reproduce_name" => {
+            "reserved triage and repro routine ids"
+        }
+        "repository" | "repository.url" | "slack" | "slack.source_channel_id" => {
+            "repo and frozen GitHub issue coordinates"
+        }
+        "slack.triage_identity_user_id" => "triage_identity is a GitHub login",
+        "slack.read_action" | "slack.thread_post_action" | "slack.file_download_action" => {
+            "GitHub adapter reads the frozen issue and its evidence; writes are coordinator-only"
+        }
+        "slack.operations_channel_id" | "slack.operations_edit_action" => {
+            "persistent local run record instead of a Slack operations thread"
+        }
+        "slack.prefer_cursor_actions" | "slack.optional_bot_token_env" => {
+            "dropped: no Cursor actions or Slack credentials"
+        }
+        "slack.allow_source_root_posts" | "slack.allow_worker_slack_writes" => {
+            "dropped: workers cannot write and the coordinator is bound to the source issue"
+        }
+        "repository.default_branch" => "the GitHub repository owns the default branch",
+        "repository.pull_request_action"
+        | "repository.pull_request_url_format"
+        | "repository.draft_only" => "coordinator constructs the draft-only GitHub action",
+        "tracker"
+        | "tracker.type"
+        | "tracker.adapter_skill_name"
+        | "tracker.team"
+        | "tracker.project"
+        | "tracker.status"
+        | "tracker.require_compensation_action" => {
+            "dropped: no separate Linear workspace, status or compensation API"
+        }
+        "tracker.labels"
+        | "tracker.labels.bug"
+        | "tracker.labels.performance"
+        | "tracker.labels.intake"
+        | "tracker.labels.needs_repro" => "adapted to GitHub triage verdict and local watch status",
+        "tracker.source_link_title" => "source repo and issue identify the report",
+        "routing" | "routing.map_path" => ROUTING_MAP,
+        "routing.owner_pings_default"
+        | "routing.allow_feature_owner_ping"
+        | "routing.allow_confirmed_regression_author_ping" => "dropped: no automatic owner pings",
+        "control" | "control.skill_name" | "control.environment" => {
+            "validated project control adapter and rehearsal via verify-harness"
+        }
+        "control.feature_map_path" => FEATURE_MAP,
+        "control.artifact_directory" | "control.artifact_retention_hours" => {
+            "evidence lifecycle is owned by verify-harness, not the routine"
+        }
+        "verdict_markers"
+        | "verdict_markers.bug"
+        | "verdict_markers.performance"
+        | "verdict_markers.other" => "fixed chronos markers, not configurable free text",
+        "verdict_markers.tracker_attribute" => {
+            "GitHub issue links; no independent tracker namespace"
+        }
+        "status_emoji"
+        | "status_emoji.seen"
+        | "status_emoji.reproducing"
+        | "status_emoji.reproduced"
+        | "status_emoji.could_not_reproduce"
+        | "status_emoji.blocked"
+        | "status_emoji.fixing"
+        | "status_emoji.fix_failed"
+        | "status_emoji.pull_request_opened" => "local outcome records, not Slack reactions",
+        "budgets" => "watch deadlines only, never work caps",
+        "budgets.poll_seconds" => "daemon scheduler heartbeat",
+        "budgets.verdict_wait_minutes" => "verdict_wait_minutes",
+        "budgets.triage_follow_up_minutes" => "triage_follow_up_minutes",
+        "budgets.triage_total_minutes" | "budgets.repro_minutes" | "budgets.fix_minutes" => {
+            "dropped: no deadline may cut launched paid work"
+        }
+        "budgets.rejection_window_minutes" | "budgets.operations_follow_up_minutes" => {
+            "dropped: no Slack operations thread"
+        }
+        "models" | "models.triage" | "models.reproduce" | "models.code" | "models.media_review" => {
+            "dropped: normal router chooses model and effort"
+        }
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +122,22 @@ fn local_file(project: &Path, name: &str, kind: &str) -> Res<std::path::PathBuf>
 
 impl BennyConfig {
     pub fn load(project: &Path, issue: &Issue, work: &dyn RoutineWork) -> Res<Self> {
+        let root = project
+            .canonicalize()
+            .map_err(|err| Failure::new("invalid_project", err.to_string()))?;
+        let components = root
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        if components.windows(2).any(|p| p == ["engine", "pstack"])
+            || components.iter().any(|p| p == ".claude-plugin")
+            || root.join(".claude-plugin/plugin.json").is_file()
+        {
+            return Err(Failure::new(
+                "plugin_config_refused",
+                "Benny refuses to resolve project configuration from a plugin",
+            ));
+        }
         let path = local_file(project, CONFIG, "missing_benny_config")?;
         let invalid =
             |e: &dyn std::fmt::Display| Failure::new("invalid_benny_config", e.to_string());
@@ -62,7 +159,17 @@ impl BennyConfig {
         work.check_verify_harness(project)?;
         let map = local_file(project, FEATURE_MAP, "missing_feature_map")?;
         work.check_feature_map(&map)?;
-        for name in ["why", "tdd", "unslop", "principles"] {
+        for name in [
+            "why",
+            "tdd",
+            "unslop",
+            "principle-separate-before-serializing-shared-state",
+            "principle-minimize-reader-load",
+            "principle-guard-the-context-window",
+            "principle-sequence-verifiable-units",
+            "principle-fix-root-causes",
+            "principle-prove-it-works",
+        ] {
             if work.skill(name).map_or(true, |text| text.trim().is_empty()) {
                 return Err(Failure::new(
                     "missing_shared_skill",
