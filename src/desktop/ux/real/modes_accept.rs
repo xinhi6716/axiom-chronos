@@ -652,21 +652,43 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
         &r.engine.home,
         Some(project.path()),
         &[],
-        plaza::access::Budgets(Member::ALL.into_iter().map(|member| {
-            (member, plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) })
-        }).collect()),
-    ).unwrap();
-    legacy.post(
-        "legacy turn",
-        Some("main"),
-        &FakeRouter,
-        &*r.provider,
-        &ReadOnly::new(Some(project.path()), &r.engine.home),
-    ).unwrap();
+        plaza::access::Budgets(
+            Member::ALL
+                .into_iter()
+                .map(|member| {
+                    (
+                        member,
+                        plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) },
+                    )
+                })
+                .collect(),
+        ),
+    )
+    .unwrap();
+    legacy
+        .post(
+            "legacy turn",
+            Some("main"),
+            &FakeRouter,
+            &*r.provider,
+            &ReadOnly::new(Some(project.path()), &r.engine.home),
+        )
+        .unwrap();
     let aliases = r.engine.home.join("desktop/modes/aliases.json");
     std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
-    std::fs::write(aliases, serde_json::json!({"plaza:room": legacy.session.id}).to_string()).unwrap();
-    std::fs::remove_file(r.engine.home.join("modes/sessions").join(&legacy.session.id).join("transcript.lock")).unwrap();
+    std::fs::write(
+        aliases,
+        serde_json::json!({"plaza:room": legacy.session.id}).to_string(),
+    )
+    .unwrap();
+    std::fs::remove_file(
+        r.engine
+            .home
+            .join("modes/sessions")
+            .join(&legacy.session.id)
+            .join("transcript.lock"),
+    )
+    .unwrap();
     let home_before = tree(&r.engine.home);
     let provider = Arc::new(ToolProvider {
         project_file: project.path().join("file.txt"),
@@ -722,8 +744,14 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
     assert!(provider.saw_read.load(Ordering::SeqCst) > 0);
     assert!(provider.saw_refusal.load(Ordering::SeqCst) > 0);
     assert_eq!(project_before, tree(project.path()));
-    assert!(home_before == tree(&engine.home), "Plaza must leave legacy home unchanged");
-    assert!(provider.saw_memory.load(Ordering::SeqCst) > 0, "Plaza must execute the memory read tool");
+    assert!(
+        home_before == tree(&engine.home),
+        "Plaza must leave legacy home unchanged"
+    );
+    assert!(
+        provider.saw_memory.load(Ordering::SeqCst) > 0,
+        "Plaza must execute the memory read tool"
+    );
 }
 
 #[test]
