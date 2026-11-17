@@ -1,0 +1,82 @@
+[[entry]]
+id = "PM-06"
+module = "scheduler"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-061"
+module = "scheduler"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::unit_inputs", "src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::unit_ready_when_only_input_unit_verified", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-082"
+module = "scheduler"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::independent_modules_all_start_one_failing", first = "beta1-red" }]
+deviation = { reason = "D8 strikes global pilot serialization; independent units start together. Brief lint and the detached-batch pilot keep the upstream intent.", evidence = ["tests/unit_dag.rs::independent_modules_all_start_one_failing"], ruling = "R13" }
+
+[[entry]]
+id = "PR-23"
+module = "scheduler"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::unit_ready_when_own_inputs_verified", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-09"
+module = "scheduler"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-26"
+module = "scheduler"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-11"
+module = "scheduler"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::scaffold_and_removal_units_ordered_before_features", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-25"
+module = "scheduler"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::removal_units_run_before_build_units_on_same_paths", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-58"
+module = "scheduler"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing", first = "beta1-red" }]
+deviation = { reason = "D8 disallows a global pilot barrier; detached-batch pilot and verification-path gates remain separate from DAG admission.", evidence = ["tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing"], ruling = "R13" }

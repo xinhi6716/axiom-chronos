@@ -30,6 +30,7 @@ pub struct Stuck {
 pub struct ScheduleReply {
     pub cursor: u64,
     pub start: Vec<String>,
+    pub units_ready: Vec<String>,
     pub running: Vec<String>,
     pub verified: Vec<String>,
     pub waiting: Vec<ModuleWait>,
@@ -50,10 +51,7 @@ fn map(store: &Path) -> Res<orch::Map> {
     })?;
     orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))
 }
-fn hold(store: &Path) -> Res<Option<String>> {
-    if let Some(id) = crate::engine::interjections::paused(store)? {
-        return Ok(Some(format!("interjection {id} paused")));
-    }
+fn store_home_project(store: &Path) -> Res<(&Path, &str)> {
     let project_store = if store
         .file_name()
         .and_then(|s| s.to_str())
@@ -72,6 +70,13 @@ fn hold(store: &Path) -> Res<Option<String>> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| Failure::new("invalid_argument", "invalid store path"))?;
+    Ok((home, project))
+}
+fn hold(store: &Path) -> Res<Option<String>> {
+    if let Some(id) = crate::engine::interjections::paused(store)? {
+        return Ok(Some(format!("interjection {id} paused")));
+    }
+    let (home, project) = store_home_project(store)?;
     goal::accept_hold(home, project)
 }
 /// Each module's latest claim, release or verified event. A release made while the module was
@@ -350,6 +355,15 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
             }
         }
         let done = verified.len() == m.modules.len();
+        let units_ready = if held.is_none() && !done {
+            let (home, _) = store_home_project(store)?;
+            let cap = crate::codex::slots::cap(home)?;
+            let occupied = crate::codex::slots::in_use(home)?;
+            let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
+            orch::dag::ready_units(store, free)?
+        } else {
+            Vec::new()
+        };
         let signal = all.iter().any(|e| {
             [
                 events::MODULE_CLAIMED,
@@ -358,8 +372,8 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
             ]
             .contains(&e.kind.as_str())
         });
-        let timed_out = !signal && held.is_none() && !done && start_time.elapsed() >= timeout;
-        if signal || held.is_some() || done || timed_out {
+        let timed_out = !signal && units_ready.is_empty() && held.is_none() && !done && start_time.elapsed() >= timeout;
+        if signal || !units_ready.is_empty() || held.is_some() || done || timed_out {
             let start = running
                 .iter()
                 .filter(|m| {
@@ -390,6 +404,7 @@ pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<Schedul
                     observed
                 },
                 start,
+                units_ready,
                 running,
                 verified,
                 waiting,

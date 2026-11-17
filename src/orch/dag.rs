@@ -1,36 +1,317 @@
-use super::{lifecycle, parse_map, read_units};
+use super::{
+    derive_state, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
+    standing_unit, Brief, Map, Unit,
+};
 use crate::base::{Failure, Res};
-use std::path::Path;
-pub fn ready_units(store: &Path, free: usize) -> Res<Vec<String>> {
-    let mut units = lifecycle::ready_units(store)?;
-    units.truncate(free);
-    Ok(units)
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    path::Path,
+};
+
+struct Node {
+    unit: Unit,
+    brief: Option<Brief>,
+    module: Option<usize>,
+    phase: Phase,
 }
-pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {
-    let units = read_units(store)?;
-    let u = units
-        .iter()
-        .find(|u| u.id == unit)
-        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-    let path = store.join("modules.md");
-    if !path.exists() {
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    Scaffold,
+    Remove,
+    Build,
+    Cleanup,
+}
+
+impl Phase {
+    fn from_brief(brief: Option<&Brief>, track: &str) -> Self {
+        if track == "scaffold" {
+            return Self::Scaffold;
+        }
+        match brief.and_then(|b| {
+            b.text
+                .lines()
+                .skip_while(|line| !field(line, "GOAL"))
+                .take_while(|line| !field(line, "CONTEXT"))
+                .find_map(|line| line.strip_prefix("KIND ").map(str::trim))
+        }) {
+            Some("scaffold") => Self::Scaffold,
+            Some("remove") => Self::Remove,
+            Some("cleanup") => Self::Cleanup,
+            _ => Self::Build,
+        }
+    }
+}
+
+fn field(line: &str, name: &str) -> bool {
+    line.strip_prefix(name)
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+}
+
+struct Input {
+    id: String,
+    target: Option<usize>,
+    require_accept: bool,
+}
+
+#[derive(Default)]
+struct Prerequisites {
+    inputs: Vec<Input>,
+    empty_modules: Vec<usize>,
+}
+
+struct Dag {
+    map: Option<Map>,
+    nodes: Vec<Node>,
+    ids: HashMap<String, usize>,
+    tracks: HashMap<String, Vec<usize>>,
+    standing: Vec<Option<usize>>,
+}
+
+impl Dag {
+    fn load(store: &Path) -> Res<Self> {
+        let io = |err: std::io::Error| Failure::new("io", err.to_string());
+        let map = match fs::read_to_string(store.join("modules.md")) {
+            Ok(text) => Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io(e)),
+        };
+        let module_indices: HashMap<_, _> = map
+            .iter()
+            .flat_map(|m| &m.modules)
+            .enumerate()
+            .map(|(i, m)| (m.id.as_str(), i))
+            .collect();
+        let units = read_units(store)?;
+        let ids: HashMap<_, _> = units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.id.clone(), i))
+            .collect();
+        let standing = units
+            .iter()
+            .map(|u| standing_unit(&units, u).map(|u| ids[&u.id]))
+            .collect();
+        let mut tracks = HashMap::<String, Vec<usize>>::new();
+        let mut nodes = Vec::with_capacity(units.len());
+        for (i, unit) in units.into_iter().enumerate() {
+            tracks.entry(unit.track.clone()).or_default().push(i);
+            let module = module_indices.get(unit.track.as_str()).copied();
+            let brief = if unit.brief.is_empty() || unit.superseded_by().is_some() {
+                None
+            } else {
+                let text = fs::read_to_string(&unit.brief).map_err(io)?;
+                Some(parse_brief(&text).map_err(|e| {
+                    Failure::new("invalid_argument", format!("brief {} {e}", unit.brief))
+                })?)
+            };
+            let phase = Phase::from_brief(brief.as_ref(), &unit.track);
+            nodes.push(Node {
+                unit,
+                brief,
+                module,
+                phase,
+            });
+        }
+        Ok(Self {
+            map,
+            nodes,
+            ids,
+            tracks,
+            standing,
+        })
+    }
+
+    fn prerequisites(&self, index: usize) -> Prerequisites {
+        let node = &self.nodes[index];
+        let mut result = Prerequisites::default();
+        let mut seen = HashSet::new();
+        let mut covered = HashSet::new();
+        let mut add = |id: &str, legacy: bool| {
+            let target = self.ids.get(id).and_then(|&i| self.standing[i]);
+            let require_accept =
+                legacy || target.is_some_and(|i| self.nodes[i].phase == Phase::Scaffold);
+            let id = target.map_or(id, |i| self.nodes[i].unit.id.as_str());
+            if seen.insert(id.to_owned()) {
+                result.inputs.push(Input {
+                    id: id.into(),
+                    target,
+                    require_accept,
+                });
+            } else if require_accept {
+                if let Some(input) = result.inputs.iter_mut().find(|input| input.id == id) {
+                    input.require_accept = true;
+                }
+            }
+        };
+        if let Some(brief) = &node.brief {
+            for dep in &brief.depends {
+                if let Some(&i) = self.ids.get(dep) {
+                    covered.insert(self.nodes[i].unit.track.as_str());
+                }
+                add(dep, false);
+            }
+        }
+        if let (Some(map), Some(module)) = (&self.map, node.module) {
+            for dep in &map.modules[module].depends {
+                if covered.contains(dep.as_str()) {
+                    continue;
+                }
+                if let Some(indices) = self.tracks.get(dep) {
+                    for &i in indices {
+                        add(&self.nodes[i].unit.id, true);
+                    }
+                } else if let Some(i) = map.modules.iter().position(|m| &m.id == dep) {
+                    result.empty_modules.push(i);
+                }
+            }
+        }
+        if let Some(brief) = &node.brief {
+            for other in &self.nodes {
+                if other.phase >= node.phase
+                    || !matches!(
+                        (other.phase, node.phase),
+                        (Phase::Remove, Phase::Build | Phase::Cleanup)
+                            | (Phase::Build, Phase::Cleanup)
+                    )
+                {
+                    continue;
+                }
+                if other
+                    .brief
+                    .as_ref()
+                    .is_some_and(|b| overlaps(&b.scope, &brief.scope))
+                {
+                    add(&other.unit.id, false);
+                }
+            }
+        }
+        result
+    }
+}
+
+fn critical_paths(pending: &[bool], edges: &[Prerequisites]) -> Vec<usize> {
+    let mut outstanding = vec![0; edges.len()];
+    let mut upstream = vec![Vec::new(); edges.len()];
+    for (i, deps) in edges.iter().enumerate().filter(|(i, _)| pending[*i]) {
+        for target in deps
+            .inputs
+            .iter()
+            .filter_map(|d| d.target)
+            .filter(|i| pending[*i])
+        {
+            upstream[i].push(target);
+            outstanding[target] += 1;
+        }
+    }
+    let mut chain = vec![0; edges.len()];
+    let mut leaves: VecDeque<_> = (0..edges.len())
+        .filter(|&i| pending[i] && outstanding[i] == 0)
+        .collect();
+    while let Some(i) = leaves.pop_front() {
+        for &parent in &upstream[i] {
+            chain[parent] = chain[parent].max(chain[i] + 1);
+            outstanding[parent] -= 1;
+            if outstanding[parent] == 0 {
+                leaves.push_back(parent);
+            }
+        }
+    }
+    chain
+}
+
+fn risk(brief: Option<&Brief>) -> usize {
+    match brief.and_then(|b| b.risk.as_deref()) {
+        Some("novel") => 4,
+        Some("prior_failure") => 3,
+        Some("state_machine") => 2,
+        Some("concurrency") => 1,
+        _ => 0,
+    }
+}
+
+pub fn ready_units(store: &Path, free: usize) -> Res<Vec<String>> {
+    if free == 0 {
         return Ok(vec![]);
     }
-    let text = std::fs::read_to_string(path).map_err(|e| Failure::new("io", e.to_string()))?;
-    let map = parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?;
-    let deps = map
-        .modules
-        .iter()
-        .find(|m| m.id == u.track)
-        .map(|m| m.depends.as_slice())
-        .unwrap_or(&[]);
-    Ok(deps
-        .iter()
-        .flat_map(|dep| {
-            units
-                .iter()
-                .filter(move |u| &u.track == dep)
-                .map(|u| u.id.clone())
-        })
+    let dag = Dag::load(store)?;
+    let claims = read_claims(store)?;
+    let claimed: HashSet<_> = claims.iter().map(|c| c.unit.as_str()).collect();
+    let mut scope: Vec<_> = claims.iter().map(|c| c.scope.as_slice()).collect();
+    let mut verified = vec![false; dag.nodes.len()];
+    let mut accepted = vec![false; dag.nodes.len()];
+    let mut pending = vec![false; dag.nodes.len()];
+    let mut runnable = vec![false; dag.nodes.len()];
+    for (i, node) in dag.nodes.iter().enumerate() {
+        if node.brief.is_none() || (dag.map.is_some() && node.module.is_none()) {
+            continue;
+        }
+        let rows = evidence(store, &node.unit.id)?;
+        let state = derive_state(&rows, node.module.is_some());
+        let running = claimed.contains(node.unit.id.as_str());
+        accepted[i] = !running && state == "verified";
+        verified[i] = !running && derive_state(&rows, false) == "verified";
+        pending[i] = !verified[i];
+        runnable[i] = !running
+            && node.unit.state != "verified"
+            && matches!(state.as_str(), "pending" | "failed")
+            && rows.iter().filter(|r| r.kind == "run").take(2).count() < 2;
+    }
+    let edges: Vec<_> = (0..dag.nodes.len()).map(|i| dag.prerequisites(i)).collect();
+    let chains = critical_paths(&pending, &edges);
+    let mut order: Vec<_> = (0..dag.nodes.len()).filter(|&i| runnable[i]).collect();
+    order.sort_unstable_by_key(|&i| {
+        (
+            Reverse(chains[i]),
+            Reverse(risk(dag.nodes[i].brief.as_ref())),
+            dag.nodes[i].module.unwrap_or(usize::MAX),
+            i,
+        )
+    });
+    let mut out = Vec::new();
+    for i in order {
+        let deps = &edges[i];
+        let node = &dag.nodes[i];
+        if !deps.empty_modules.is_empty()
+            || !deps.inputs.iter().all(|input| {
+                input.target.is_some_and(|target| {
+                    if input.require_accept {
+                        accepted[target]
+                    } else {
+                        verified[target]
+                    }
+                })
+            })
+        {
+            continue;
+        }
+        let Some(brief) = &node.brief else {
+            continue;
+        };
+        if scope.iter().any(|s| overlaps(s, &brief.scope)) {
+            continue;
+        }
+        scope.push(&brief.scope);
+        out.push(node.unit.id.clone());
+        if out.len() == free {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {
+    let dag = Dag::load(store)?;
+    let i = *dag
+        .ids
+        .get(unit)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+    Ok(dag
+        .prerequisites(i)
+        .inputs
+        .into_iter()
+        .map(|input| input.id)
         .collect())
 }
