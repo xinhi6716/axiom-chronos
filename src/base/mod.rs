@@ -5,6 +5,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub mod events;
+pub mod goal;
 pub mod ipc;
 pub mod proc;
 pub mod schema;
@@ -285,3 +287,103 @@ pub fn family_of(model: &str) -> Family {
     }
 }
 pub mod progress;
+
+pub(crate) fn parse_timestamp(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 24
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'.'
+        || b[23] != b'Z'
+    {
+        return None;
+    }
+    let number = |start: usize, end: usize| -> Option<i64> {
+        b[start..end].iter().try_fold(0_i64, |n, c| {
+            if c.is_ascii_digit() {
+                Some(n * 10 + i64::from(c - b'0'))
+            } else {
+                None
+            }
+        })
+    };
+    let (y, m, d, h, min, sec, ms) = (
+        number(0, 4)?,
+        number(5, 7)?,
+        number(8, 10)?,
+        number(11, 13)?,
+        number(14, 16)?,
+        number(17, 19)?,
+        number(20, 23)?,
+    );
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mdays = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if d < 1 || d > mdays || h > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    Some(((days * 24 + h) * 60 * 60 + min * 60 + sec) * 1000 + ms)
+}
+
+pub fn is_wish_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 22
+        && &bytes[..2] == b"w-"
+        && bytes[2..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'-'
+        && bytes[16..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+pub fn wish_store(home: &Path, project: &str, wish_id: Option<&str>) -> Res<PathBuf> {
+    require_slug("project", project)?;
+    let store = home.join("orchestrate").join(project);
+    match wish_id {
+        Some(id) if is_wish_id(id) => Ok(store.join(id)),
+        Some(id) => Err(Failure::new(
+            "invalid_argument",
+            format!("invalid wish id: {id:?}"),
+        )),
+        None => Ok(store),
+    }
+}
+
+pub fn wish_of_store(store: &Path) -> String {
+    store
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) const MAX_READ_LINES: u64 = 500;
+
+pub fn laya_dir(home: &Path) -> PathBuf {
+    home.join("laya")
+}
+
+pub(crate) fn comma(n: u64) -> String {
+    let t = n.to_string();
+    let mut x = String::new();
+    for (i, c) in t.chars().enumerate() {
+        if i > 0 && (t.len() - i) % 3 == 0 {
+            x.push(',');
+        }
+        x.push(c);
+    }
+    x
+}
