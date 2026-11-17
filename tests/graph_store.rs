@@ -417,6 +417,38 @@ fn typed_record_is_atomic() {
         0
     );
 }
+
+#[test]
+fn composed_graph_transaction_keeps_write_report_and_rollback() {
+    axiom::cli::compose::compose();
+    let seam = axiom::seams::graph_tx();
+    assert!(seam.is_ok(), "CLI composition must install the graph transaction adapter");
+    let seam = seam.unwrap();
+    let (_t, h, p) = fixture();
+    old(&h, &p);
+    let mut db = Connection::open(h.join("memory/memory.db")).unwrap();
+    let input = json!({"nodes": [node("unit:w/u", "unit")], "links": [
+        {"kind": "records", "to": "unit:w/u"}
+    ]});
+    {
+        let tx = db.transaction().unwrap();
+        seam.migrate(&tx).unwrap();
+        let output = seam.apply_typed(&tx, &p, 42, &input).unwrap();
+        assert_eq!(output, json!({"nodes": 1, "links": 1}));
+        let revision: i64 = tx.query_row("SELECT revision FROM g_meta", [], |r| r.get(0)).unwrap();
+        assert_eq!(revision, 1, "adapter must update the revision in the caller transaction");
+    }
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE name='g_meta'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    {
+        let tx = db.transaction().unwrap();
+        seam.migrate(&tx).unwrap();
+        seam.apply_typed(&tx, &p, 42, &input).unwrap();
+        tx.commit().unwrap();
+    }
+    db.execute("UPDATE g_edges SET kind = 'calls'", []).unwrap();
+    let problems = seam.lint(&h, &p).unwrap();
+    assert!(problems.iter().any(|p| p["kind"] == "bad_kind_pair" && p["message"].is_string()));
+}
 #[test]
 fn state_change_atomic() {
     let (_t, h, p) = fixture();

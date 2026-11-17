@@ -82,7 +82,14 @@ pub struct Memory {
     root: PathBuf,
     db_path: PathBuf,
 }
+pub struct MemoryReader {
+    db: Connection,
+}
 impl Memory {
+    pub fn open_read_only(_home: &Path) -> Res<MemoryReader> {
+        Err(Failure::new("not_implemented", "memory reader"))
+    }
+
     pub fn open(home: &Path) -> Res<Self> {
         let root = home.join("memory");
         std::fs::create_dir_all(&root).map_err(err)?;
@@ -563,6 +570,25 @@ fn confirmed(row: &Row<'_>) -> Res<f64> {
         .get::<_, Option<f64>>("confirmed")
         .map_err(err)?
         .unwrap_or(row.get::<_, f64>("created").map_err(err)?))
+}
+
+#[cfg(test)]
+mod readonly_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_connection_cannot_write() {
+        let home = tempfile::tempdir().unwrap();
+        Memory::open(home.path()).unwrap();
+        let opened = Memory::open_read_only(home.path());
+        assert!(opened.is_ok(), "initialized memory must open read-only");
+        let failure = opened
+            .unwrap()
+            .db
+            .execute("DELETE FROM entries", [])
+            .expect_err("SQLite must refuse a write on the reader connection");
+        assert_eq!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly));
+    }
 }
 
 #[cfg(test)]
