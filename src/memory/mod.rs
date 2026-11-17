@@ -2,7 +2,7 @@ pub mod lint;
 use crate::base::{self, Failure, Res};
 use crate::orch::{covers, read_units, store_for, unit_brief};
 use regex::Regex;
-use rusqlite::{params, params_from_iter, Connection, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, Row};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -86,8 +86,33 @@ pub struct MemoryReader {
     db: Connection,
 }
 impl Memory {
-    pub fn open_read_only(_home: &Path) -> Res<MemoryReader> {
-        Err(Failure::new("not_implemented", "memory reader"))
+    pub fn open_read_only(home: &Path) -> Res<MemoryReader> {
+        let path = home.join("memory/memory.db");
+        let uninitialized = || {
+            Failure::new(
+                "memory_not_initialized",
+                format!("memory is not initialized at {}", path.display()),
+            )
+        };
+        match std::fs::metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(uninitialized()),
+            Err(e) => return Err(err(e)),
+            Ok(_) => {}
+        }
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        db.busy_timeout(std::time::Duration::from_secs(30))
+            .map_err(err)?;
+        let initialized = db
+            .query_row(
+                "SELECT count(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('entries', 'entries_fts')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(err)?;
+        if !initialized {
+            return Err(uninitialized());
+        }
+        Ok(MemoryReader { db })
     }
 
     pub fn open(home: &Path) -> Res<Self> {
@@ -292,49 +317,77 @@ impl Memory {
         Ok(reply)
     }
     pub fn search(&self, query: &str, project: Option<&str>, limit: i64) -> Res<Value> {
-        let terms = query_terms(query);
-        if terms.is_empty() {
-            return Err(Failure::new(
-                "invalid_argument",
-                "query has no searchable terms",
-            ));
-        }
-        let hit = "(f.title LIKE ? OR f.summary LIKE ? OR f.body LIKE ? OR f.symbols LIKE ? OR f.wish LIKE ?)";
-        let hits = vec![hit; terms.len()].join(" + ");
-        let filter = project.filter(|p| !p.is_empty());
-        let sql = format!("SELECT * FROM (SELECT e.*, {hits} AS matched FROM entries e JOIN entries_fts f ON f.rowid = e.id) WHERE matched > 0{} ORDER BY matched DESC, created DESC LIMIT ?", if filter.is_some() { " AND project = ?" } else { "" });
-        let mut values: Vec<rusqlite::types::Value> = terms
-            .iter()
-            .flat_map(|t| (0..5).map(move |_| format!("%{t}%").into()))
-            .collect();
-        if let Some(p) = filter {
-            values.push(p.to_string().into());
-        }
-        values.push(limit.into());
-        let db = self.connect()?;
-        let mut stmt = db.prepare(&sql).map_err(err)?;
-        let mut rows = stmt.query(params_from_iter(values)).map_err(err)?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            entries.push(json!({"id":row.get::<_, i64>("id").map_err(err)?, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "matched_terms":row.get::<_, i64>("matched").map_err(err)?, "stale":stale(row)?}));
-        }
-        Ok(json!({"status":"completed", "terms":terms, "entries":entries, "error":null}))
+        let terms = validated_terms(query)?;
+        search_entries(&self.connect()?, terms, project, limit)
     }
     pub fn get(&self, id: i64) -> Res<Value> {
-        let db = self.connect()?;
-        let mut stmt = db
-            .prepare("SELECT * FROM entries WHERE id = ?")
-            .map_err(err)?;
-        let mut rows = stmt.query([id]).map_err(err)?;
-        let row = rows
-            .next()
-            .map_err(err)?
-            .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
-        let files: String = row.get("files").map_err(err)?;
-        let symbols: String = row.get("symbols").map_err(err)?;
-        let entry = json!({"id":id, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "body":row.get::<_, String>("body").map_err(err)?, "symbols":symbols.split_whitespace().collect::<Vec<_>>(), "wish":row.get::<_, String>("wish").map_err(err)?, "files":serde_json::from_str::<Value>(&files).map_err(err)?, "project_dir":row.get::<_, String>("project_dir").map_err(err)?, "created":row.get::<_, f64>("created").map_err(err)?, "confirmed":confirmed(row)?, "corrected":row.get::<_, Option<f64>>("corrected").map_err(err)?, "stale":stale(row)?});
-        Ok(json!({"status":"completed", "entry":entry, "error":null}))
+        get_entry(&self.connect()?, id)
     }
+}
+
+impl MemoryReader {
+    pub fn search(&self, query: &str, project: Option<&str>, limit: i64) -> Res<Value> {
+        search_entries(&self.db, validated_terms(query)?, project, limit)
+    }
+    pub fn get(&self, id: i64) -> Res<Value> {
+        get_entry(&self.db, id)
+    }
+}
+
+fn validated_terms(query: &str) -> Res<Vec<String>> {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Err(Failure::new(
+            "invalid_argument",
+            "query has no searchable terms",
+        ));
+    }
+    Ok(terms)
+}
+
+fn search_entries(
+    db: &Connection,
+    terms: Vec<String>,
+    project: Option<&str>,
+    limit: i64,
+) -> Res<Value> {
+    let hit = "(f.title LIKE ? OR f.summary LIKE ? OR f.body LIKE ? OR f.symbols LIKE ? OR f.wish LIKE ?)";
+    let hits = vec![hit; terms.len()].join(" + ");
+    let filter = project.filter(|p| !p.is_empty());
+    let sql = format!("SELECT * FROM (SELECT e.*, {hits} AS matched FROM entries e JOIN entries_fts f ON f.rowid = e.id) WHERE matched > 0{} ORDER BY matched DESC, created DESC LIMIT ?", if filter.is_some() { " AND project = ?" } else { "" });
+    let mut values: Vec<rusqlite::types::Value> = terms
+        .iter()
+        .flat_map(|t| (0..5).map(move |_| format!("%{t}%").into()))
+        .collect();
+    if let Some(p) = filter {
+        values.push(p.to_string().into());
+    }
+    values.push(limit.into());
+    let mut stmt = db.prepare(&sql).map_err(err)?;
+    let mut rows = stmt.query(params_from_iter(values)).map_err(err)?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        entries.push(json!({"id":row.get::<_, i64>("id").map_err(err)?, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "matched_terms":row.get::<_, i64>("matched").map_err(err)?, "stale":stale(row)?}));
+    }
+    Ok(json!({"status":"completed", "terms":terms, "entries":entries, "error":null}))
+}
+
+fn get_entry(db: &Connection, id: i64) -> Res<Value> {
+    let mut stmt = db
+        .prepare("SELECT * FROM entries WHERE id = ?")
+        .map_err(err)?;
+    let mut rows = stmt.query([id]).map_err(err)?;
+    let row = rows
+        .next()
+        .map_err(err)?
+        .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
+    let files: String = row.get("files").map_err(err)?;
+    let symbols: String = row.get("symbols").map_err(err)?;
+    let entry = json!({"id":id, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "body":row.get::<_, String>("body").map_err(err)?, "symbols":symbols.split_whitespace().collect::<Vec<_>>(), "wish":row.get::<_, String>("wish").map_err(err)?, "files":serde_json::from_str::<Value>(&files).map_err(err)?, "project_dir":row.get::<_, String>("project_dir").map_err(err)?, "created":row.get::<_, f64>("created").map_err(err)?, "confirmed":confirmed(row)?, "corrected":row.get::<_, Option<f64>>("corrected").map_err(err)?, "stale":stale(row)?});
+    Ok(json!({"status":"completed", "entry":entry, "error":null}))
+}
+
+impl Memory {
     /// Entries newest first, in full, for browsing and managing what was learned.
     pub fn list(&self, project: Option<&str>, limit: i64) -> Res<Value> {
         let filter = project.filter(|p| !p.is_empty());

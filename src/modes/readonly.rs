@@ -81,7 +81,7 @@ impl ReadOnly {
                     .ok_or_else(|| invalid("query must be a string"))?;
                 let project = req.args.get("project").and_then(Value::as_str);
                 let limit = req.args.get("limit").and_then(Value::as_i64).unwrap_or(5);
-                Memory::open(&self.memory_home)?
+                Memory::open_read_only(&self.memory_home)?
                     .search(query, project, limit)?
                     .to_string()
             }
@@ -91,7 +91,7 @@ impl ReadOnly {
                     .get("id")
                     .and_then(Value::as_i64)
                     .ok_or_else(|| invalid("id must be an integer"))?;
-                Memory::open(&self.memory_home)?.get(id)?.to_string()
+                Memory::open_read_only(&self.memory_home)?.get(id)?.to_string()
             }
             _ => unreachable!(),
         };
