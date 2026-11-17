@@ -142,7 +142,7 @@ fn luna_entries_are_refused_before_thread_start() {
 
 #[test]
 fn routing_mismatch_names_every_disagreeing_field() {
-    let f = Fixture::new("TIER sol\nEFFORT xhigh\nRISK trivial");
+    let f = Fixture::new("TIER sol\nEFFORT xhigh\nRISK trivial\nCONTRACT exercise routing\nTEST_MATRIX\nroute | behaviour | src/mod.py::route | expected | echo ok");
     fs::write(f.store.join("modules.md"), "## m\nPURPOSE route work\nPATHS src/\nDEPENDS none\nCONTRACT route work\nACCEPT test `cargo test`\nROUTING\n  default terra/medium trivial default\n").unwrap();
     let r = f.run(json!({}));
     assert_eq!(r["error"]["kind"], "routing_mismatch", "{r}");
