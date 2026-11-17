@@ -1237,6 +1237,114 @@ fn planb_compile_time_table() {
     let _: (String, Vec<Vec<String>>) = (text, steps);
     let _: fn(&str) -> Res<PortableCommand> = validation::parse_portable;
     let _: fn(&PortableCommand, &Path, Duration, &[(String, String)]) -> Res<ShellRun> = validation::run_portable;
+
+    let _: fn() = axiom::cli::compose::compose;
+    use validation::ValidationKey;
+    type CheckedAccept = fn(
+        &Path,
+        &ValidationKey,
+        &dyn Fn(&ValidationKey) -> Res<bool>,
+        &mut dyn FnMut() -> Res<Value>,
+    ) -> Res<Value>;
+    let _: CheckedAccept = hooks::accept_once_checked;
+    let _: CheckedAccept = validation::run_once_checked;
+    let _: fn(&Path, &UnitId, u32, &[Value]) -> Res<FixRoute> = hooks::before_fix_route;
+    let _: fn(&Path, &UnitId, u32, &[Value]) -> Res<FixRoute> = brief_gate::fix_route;
+    let _: fn(&Path, &str, &UnitId, &str) -> Res<()> = hooks::on_unit_add_for;
+    let _ = [
+        FixRoute::Fix,
+        FixRoute::Rebrief { reason: String::new() },
+        FixRoute::PremiseCheck { tree: TreeSha::new("tree") },
+    ];
+}
+
+#[test]
+fn cli_upper_commands_keep_beta_reply_formats() {
+    use serde_json::Value;
+    let cli = Cli::new();
+    let store = cli.init_store();
+    let run = |args: &[&str]| {
+        let mut prefix = vec!["orch", "--store", &store];
+        prefix.extend_from_slice(args);
+        cli.run(&prefix)
+    };
+    let output = run(&["--json", "policy", "set", "reviewer", "both"]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert!(output.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["reviewer"], "both");
+    assert_eq!(output.stdout, format!("{result}\n").as_bytes());
+    let output = run(&["policy", "show"]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert_eq!(output.stdout, format!("{result:#}\n").as_bytes());
+    assert!(output.stderr.is_empty());
+    for args in [["status"].as_slice(), &["keep", "index"], &["cancel"], &["cancel", "index"]] {
+        let mut command = vec!["setup"];
+        command.extend_from_slice(args);
+        let output = run(&command);
+        assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+        assert_eq!(output.stdout, b"[]\n");
+        assert!(output.stderr.is_empty());
+    }
+    for (args, error) in [
+        (["setup", "start"], "missing --repo"),
+        (["setup", "keep"], "expected setup start, status, keep or cancel"),
+        (["policy", "unknown"], "expected policy show or policy set <key> <value>"),
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, format!("error: {error}\n").as_bytes());
+    }
+
+    let repo = cli.root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".axiom")).unwrap();
+    std::fs::write(
+        repo.join(".axiom/setup.json"),
+        r#"{"version":1,"steps":[{"id":"index","argv":["not-run"],"plan_independent":false}]}"#,
+    ).unwrap();
+    let output = run(&["--json", "setup", "start", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert!(output.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result[0]["id"], "index");
+    assert_eq!(result[0]["state"], "skipped");
+    assert_eq!(run(&["setup", "status"]).stdout, output.stdout);
+}
+
+#[test]
+fn checked_accept_refuses_stale_or_unverifiable_keys_without_running() {
+    use axiom::{base::Failure, orch::{hooks, validation}};
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path();
+    let key = validation::key_for(store, "module", store).unwrap();
+    let mut runs = 0;
+    let mut run = || {
+        runs += 1;
+        Ok(json!("ran"))
+    };
+    let result = hooks::accept_once_checked(store, &key, &|candidate| {
+        assert_eq!(candidate, &key);
+        Ok(false)
+    }, &mut run);
+    assert_eq!(result.unwrap_err().kind, "validation_key_stale");
+    let check_error = Failure::new("test_key_error", "cannot recheck key");
+    let result = hooks::accept_once_checked(store, &key, &|_| Err(check_error.clone()), &mut run);
+    assert_eq!(result.unwrap_err(), check_error);
+    assert_eq!(hooks::accept_once(store, &key, &mut run).unwrap(), json!("ran"));
+    assert_eq!(runs, 1, "only the legacy pass-through may run");
+}
+
+#[test]
+fn fix_preflight_defaults_to_fix_and_registration_stays_pass_through() {
+    use axiom::orch::hooks::{self, FixRoute, UnitId};
+    let root = tempfile::tempdir().unwrap();
+    let unit = UnitId::new("fixture");
+    let findings = [serde_json::json!({"severity": "blocker"})];
+    assert_eq!(hooks::before_fix_route(root.path(), &unit, 2, &findings), Ok(FixRoute::Fix));
+    assert_eq!(hooks::on_unit_add_for(root.path(), "m", &unit, "brief"), Ok(()));
+    assert_eq!(hooks::on_unit_add(root.path(), "m", "brief"), Ok(()));
 }
 
 #[test]
