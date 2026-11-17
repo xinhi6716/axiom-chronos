@@ -16,6 +16,107 @@ SCOPE tests/smoke.rs
 VERIFY cargo test --test smoke
 ";
 
+fn lint_store(scope: &str) -> tempfile::TempDir {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path();
+    let brief = path.join("unit.brief");
+    fs::write(
+        &brief,
+        format!("GOAL lint fixture\nSCOPE {scope}\nVERIFY echo ok\n"),
+    )
+    .unwrap();
+    fs::write(path.join("modules.md"), MAP).unwrap();
+    fs::write(
+        path.join("units.tsv"),
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tcomponent\tpending\t\t\t\t{}\n",
+            brief.display()
+        ),
+    )
+    .unwrap();
+    fs::create_dir(path.join("reports")).unwrap();
+    store
+}
+
+#[test]
+fn diff_outside_paths_yields_scope_finding() {
+    let store = lint_store("src/ fixed/");
+    let changed = store.path().join("reports/u.changed.json");
+    fs::write(
+        &changed,
+        r#"["src/ok.rs","fixed/outside.rs","tests/outside.rs"]"#,
+    )
+    .unwrap();
+    let rows = brief_gate::pre_review_lint(store.path(), "u", store.path()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["kind"] == "scope")
+            .map(|r| r["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["fixed/outside.rs", "tests/outside.rs"],
+        "scope lint must enforce both PATHS and SCOPE independently"
+    );
+    fs::write(&changed, r#"["src/ok.rs"]"#).unwrap();
+    assert!(
+        brief_gate::pre_review_lint(store.path(), "u", store.path())
+            .unwrap()
+            .is_empty(),
+        "changes inside both fences must pass"
+    );
+}
+
+#[test]
+fn new_md_file_not_named_in_scope_refused() {
+    let store = lint_store("src/");
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q"]);
+    fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/old.md"), "existing\n").unwrap();
+    git(&["add", "src/old.md"]);
+    let base = axiom::orch::base_snapshot(repo.path(), &["src/".into()]);
+    assert!(base.starts_with("tree:"));
+    fs::write(
+        store.path().join("reports/u.evidence.tsv"),
+        format!("kind\tcommand\texit_code\tcommit\tts\nrun\tfake\t0\t{base}\tfixture\n"),
+    )
+    .unwrap();
+    fs::write(repo.path().join("src/new.md"), "new\n").unwrap();
+    fs::write(
+        store.path().join("reports/u.changed.json"),
+        r#"["src/old.md","src/new.md"]"#,
+    )
+    .unwrap();
+    let rows = brief_gate::pre_review_lint(store.path(), "u", repo.path()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["kind"] == "scope")
+            .map(|r| r["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["src/new.md"],
+        "only new Markdown requires explicit SCOPE"
+    );
+    fs::write(
+        store.path().join("unit.brief"),
+        "GOAL lint fixture\nSCOPE src/ src/new.md\nVERIFY echo ok\n",
+    )
+    .unwrap();
+    assert!(
+        brief_gate::pre_review_lint(store.path(), "u", repo.path())
+            .unwrap()
+            .is_empty(),
+        "explicitly scoped Markdown must pass"
+    );
+}
+
 #[test]
 fn unit_add_without_contract_refused() {
     let store = tempfile::tempdir().unwrap();
