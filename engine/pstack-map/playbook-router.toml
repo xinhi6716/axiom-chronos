@@ -250,3 +250,238 @@ state = "mechanism"
 adds_change = true
 code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
 tests = [{ fn = "tests/wish_intake.rs::unattended_wish_requires_done_predicate_and_decision_rows", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-134"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-135"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-136"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-137"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-139"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-140"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-141"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/hillclimb.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-142"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-143"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-144"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-145"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-146"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-147"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-148"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-149"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-150"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-151"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-152"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-153"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-045"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-047"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+deviation = { reason = "Check the verdict, reasons and premise explicitly; do not try to enforce a tone of disagreement.", evidence = ["tests/playbook_router.rs::investigation_playbook_forces_answer_mode"], ruling = "R13" }
+
+[[entry]]
+id = "PL-102"
+module = "playbook-router"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs", "src/playbook/reply.rs"]
+tests = [{ fn = "tests/playbook_router.rs::refactoring_goal_requires_baseline_capture", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-163"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::refactoring_goal_requires_baseline_capture", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "PL-168"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs", "src/playbook/intake.rs"]
+tests = [{ fn = "tests/playbook_router.rs::refactoring_goal_requires_baseline_capture", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-04"
+module = "playbook-router"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/gates.rs"]
+tests = [{ fn = "tests/playbook_router.rs::novel_unit_without_arms_record_not_dispatched", first = "beta1-red", platforms = ["windows", "linux"] }]
+
+[[entry]]
+id = "GD-17"
+module = "playbook-router"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/playbook/answers.rs"]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]

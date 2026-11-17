@@ -83,6 +83,54 @@ fn investigation_playbook_forces_answer_mode() {
         playbook::classify("Reorganize the workspace over several weeks", "change"),
         Some(Playbook::FigureItOut)
     );
+    let s = store("investigation");
+    put(
+        s.path(),
+        "goal.json",
+        json!({"playbook":"investigation","mode":"change","wish":"Why does the counter start at one?"}),
+    );
+    let mut answer = json!({"sections":[{"heading":"Overview","text":"The base starts at one."}],"entries":[{"location":"src/a.rs:1","proof":"initial counter fixture"}],"hypotheses":[{"claim":"one-based indexing","confidence":"moderate"}]});
+    put(s.path(), "answer.json", answer.clone());
+    fs::create_dir(s.path().join("grounding")).unwrap();
+    fs::write(s.path().join("grounding/how.md"), "Counter initializer").unwrap();
+    denies(
+        playbook::done_gate(s.path()),
+        "why_required",
+        "motivation question requires a why trail",
+    );
+    fs::write(
+        s.path().join("grounding/why.md"),
+        "One-based labels date to the first version",
+    )
+    .unwrap();
+    denies(
+        playbook::done_gate(s.path()),
+        "answer_shape",
+        "how-shaped answer needs all ordered sections",
+    );
+    answer["sections"] = json!([
+        "Overview",
+        "Key Concepts",
+        "How It Works",
+        "Where Things Live",
+        "Gotchas"
+    ]
+    .map(|heading| json!({"heading":heading,"text":"No further detail"})));
+    put(s.path(), "answer.json", answer.clone());
+    denies(
+        playbook::done_gate(s.path()),
+        "verdict_required",
+        "a shaped answer still needs a verdict",
+    );
+    answer["verdict"] = json!("supported");
+    answer["reasons"] = json!("initializer returns one");
+    answer["premise_check"] = json!("the premise holds on the tested surface");
+    put(s.path(), "answer.json", answer);
+    denies(
+        playbook::done_gate(s.path()),
+        "unresolved_step",
+        "valid answer still needs the journal",
+    );
 }
 
 #[test]
@@ -172,12 +220,65 @@ requires!(
     "dispatch",
     "baseline_required"
 );
-requires!(
-    refactoring_goal_requires_baseline_capture,
-    "refactoring",
-    "GREEN",
-    "baseline_required"
-);
+#[test]
+fn refactoring_goal_requires_baseline_capture() {
+    let s = store("refactoring");
+    let p = s.path();
+    denies(
+        playbook::check_step(p, "GREEN"),
+        "baseline_required",
+        "refactoring_goal_requires_baseline_capture",
+    );
+    denies(
+        playbook::check_step(p, "plan"),
+        "target_shape_required",
+        "refactoring needs an explicit target shape",
+    );
+    put(
+        p,
+        "plan.json",
+        json!({"target_shape":{"module_layout":"one module","types":"Counter","call_graph":"increment -> Counter"}}),
+    );
+    put(
+        p,
+        "unit.json",
+        json!({"id":"counter","base":"old","surface":"cli"}),
+    );
+    fs::write(p.join("baseline.txt"), "counter: 1").unwrap();
+    put(
+        p,
+        "refactor-baseline.json",
+        json!({"base":"old","capture":"baseline.txt","pin":"counter fixture"}),
+    );
+    let pin = json!({"kind":"pin","command":"counter fixture","exit_code":0,"commit":"old","ts":"1","unit":"counter","surface":"cli"});
+    let mut parity = json!({"kind":"unchanged","command":"counter fixture","exit_code":1,"commit":"new","ts":"2","unit":"counter","surface":"cli"});
+    fs::write(p.join("evidence.jsonl"), format!("{pin}\n{parity}\n")).unwrap();
+    fs::create_dir(p.join("grounding")).unwrap();
+    fs::write(
+        p.join("grounding/how.md"),
+        "Counter initializer and increment",
+    )
+    .unwrap();
+    assert!(playbook::check_step(p, "GREEN").is_ok());
+    let failure = playbook::check_step(p, "ship").unwrap_err();
+    assert_eq!(failure.kind, "pin_broken");
+    assert!(failure
+        .message
+        .contains("split into a bug-fix or feature unit"));
+    parity["exit_code"] = json!(0);
+    fs::write(p.join("evidence.jsonl"), format!("{pin}\n{parity}\n")).unwrap();
+    denies(
+        playbook::check_step(p, "ship"),
+        "reader_load_required",
+        "refactor needs reader-load delta",
+    );
+    put(
+        p,
+        "reader-load.json",
+        json!({"branches":-2,"wrappers":0,"loc":-5}),
+    );
+    assert!(playbook::check_step(p, "ship").is_ok());
+}
 requires!(
     visual_parity_requires_baseline_capture,
     "visual-parity",
@@ -255,6 +356,29 @@ fn novel_unit_without_arms_record_not_dispatched() {
         "arms_required",
         "novel work needs an arms record",
     );
+    put(
+        s.path(),
+        "unit.json",
+        json!({"id":"counter","risk":["parser"]}),
+    );
+    denies(
+        playbook::check_step(s.path(), "dispatch"),
+        "formal_offer_required",
+        "parser work needs a formal check offer",
+    );
+    let offer = json!({"id":"counter","kind":"formal_offer","reason":"parse transitions"});
+    fs::write(
+        s.path().join("decisions.jsonl"),
+        format!("{offer}\n{offer}\n"),
+    )
+    .unwrap();
+    denies(
+        playbook::check_step(s.path(), "dispatch"),
+        "formal_offer_required",
+        "a formal check is offered only once",
+    );
+    fs::write(s.path().join("decisions.jsonl"), format!("{offer}\n")).unwrap();
+    assert!(playbook::check_step(s.path(), "dispatch").is_ok());
 }
 
 #[test]
