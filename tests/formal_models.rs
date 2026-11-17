@@ -28,6 +28,9 @@ use fixture_repo::Repo;
 use std::path::Path;
 use sync::Record;
 
+#[path = "formal/fix_models.rs"]
+mod fix_models;
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }

@@ -51,6 +51,8 @@ pub struct LockOrder {
     pub variant: Variant,
 }
 
+pub fn t11_controls() -> Vec<(Variant, &'static str)> { Vec::new() }
+
 const CLAIMS_P1: usize = 0;
 const STORE: usize = 2;
 const EVENTS: usize = 3;

@@ -189,6 +189,40 @@ struct Skill {
 
 const AREA: &str = "lease";
 
+#[test]
+fn fix_checker_distinguishes_both_deadlock_names() {
+    let model = Counter { top: 1, action: "Next", rules: vec![("NoDeadlock", |_| true), ("CHECK_DEADLOCK", |_| true)], deadlock: true };
+    let out = check(&model);
+    assert!(out.holds("NoDeadlock") && out.holds("CHECK_DEADLOCK") && out.broken().len() == 1, "both declared invariants hold at deadlock");
+}
+
+#[test]
+fn fix_bug_path_self_loop_needs_brackets() {
+    use statechart::{Graph, Rule, State, Step, View};
+    let graph = Graph { states: vec![State { vars: vec![], start: true, breaks: vec![] }, State { vars: vec![], start: false, breaks: vec![Rule::invariant("Safe")] }], steps: vec![Step { from:0, to:1, action:"advance".into() }] };
+    let view = View { state:Some(Box::new(|_| "Waiting".into())), ..View::default() };
+    let problems = statechart::check_labels(&graph,&view,&[]).unwrap();
+    assert!(problems.iter().any(|p| p.contains("conditional arrow")), "drawn conditional bug-path loops require brackets");
+}
+
+#[test]
+fn fix_gate_rejects_unrelated_failures() {
+    let mut check = PropertyCheck { property:"Fenced".into(), command:"verify lease".into(), ..Default::default() };
+    for text in ["error compiling assertion: Fenced breaks", "NotFenced breaks after 1 steps: Commit"] {
+        check.broken_runs = vec![Run { variant:"NoFence".into(), exit:1, output:text.into() }];
+        assert!(gate::gate(&check).is_err(), "unrelated diagnostic is not a property failure: {text}");
+    }
+}
+
+#[test]
+fn fix_skill_rejects_unrelated_failures() {
+    let skill = Skill::new();
+    for text in ["error[E0425]: missing StaleFinishRefused", "NotStaleFinishRefused breaks after 5 steps"] {
+        skill.edit("Output: StaleFinishRefused breaks after 5 steps", &format!("Output: {text}"));
+        assert!(!skill.problems().is_empty(), "generated skill cannot cite unrelated diagnostic: {text}");
+    }
+}
+
 fn skill_text(sync: &str) -> String {
     format!(
         "---
