@@ -68,7 +68,7 @@ fn principle_not_in_session_packet_refused() {
     row["repo"] = json!(dir.path());
     let digest = axiom::seams::sha256_hex(bytes);
     for entry in [json!({"path":"skills/poteto-mode/SKILL.md","sha256":digest}), json!({"path":leaf,"sha256":"stale"})] {
-        fs::write(&packet, json!({"leaves":[entry]}).to_string()).unwrap();
+        fs::write(&packet, json!({"version":1,"session":"session","leaves":[entry]}).to_string()).unwrap();
         let result = decide(dir.path(), &row);
         assert!(result.exit_code != 0 && result.stderr.contains("deciding session's packet"), "an index or stale digest must not count as reading the leaf: {result:?}");
     }

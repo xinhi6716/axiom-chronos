@@ -25,16 +25,6 @@ struct Citation<'a> {
     decision_changed: &'a str,
 }
 
-#[derive(Deserialize)]
-struct Packet {
-    leaves: Vec<Leaf>,
-}
-
-#[derive(Deserialize)]
-struct Leaf {
-    path: String,
-    sha256: String,
-}
 
 fn id(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -66,10 +56,10 @@ fn validate_citations(store: &Path, row: &Row<'_>) -> Res<()> {
         }
         let missing = || Failure::new("principle_not_in_session_packet", format!("principle {name} leaf and digest must appear in the deciding session's packet"));
         let session = row.session.filter(|s| id(s)).ok_or_else(missing)?;
-        let packet: Packet = serde_json::from_slice(&fs::read(store.join("packets").join(format!("{session}.json"))).map_err(|_| missing())?)
+        let packet: crate::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets").join(format!("{session}.json"))).map_err(|_| missing())?)
             .map_err(|_| missing())?;
         let digest = crate::seams::sha256_hex(&fs::read(path).map_err(io)?);
-        if !packet.leaves.iter().any(|entry| entry.path == leaf && entry.sha256 == digest) {
+        if packet.version != 1 || packet.session != session || !packet.leaves.iter().any(|entry| entry.path == leaf && entry.sha256 == digest) {
             return Err(missing());
         }
     }

@@ -40,7 +40,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     let cmd = args.first()?.as_str();
     if ![
         "supervise", "packet", "decide", "premise", "defect",
-        "policy",
         "ready",
         "verify",
         "accept",
@@ -55,7 +54,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         "waive",
         "schedule",
         "activity",
-        "setup",
         "selfcheck",
     ]
     .contains(&cmd)
@@ -116,15 +114,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             "selfcheck" => Err(invalid(
                 "selfcheck runs a Codex self-check: call it through the bridge orch tool, orch [\"selfcheck\", <unit>, \"--repo\", <dir>]",
             )),
-            "policy" => {
-                let policy = match args {
-                    [_, sub] if sub == "show" => crate::engine::policy::load(store)?,
-                    [_, sub, key, value] if sub == "set" => crate::engine::policy::set(store, key, value)?,
-                    _ => return Err(invalid("expected policy show or policy set <key> <value>")),
-                };
-                let value = serde_json::to_value(policy).expect("policy serializes");
-                Ok((0, serde_json::to_string_pretty(&value).unwrap(), value))
-            }
             "schedule" => {
                 use super::lifecycle::scheduler;
                 let sub = args.get(1).map(String::as_str).unwrap_or("");
@@ -210,22 +199,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .map(str::to_owned)
                     .unwrap_or_else(|| value.to_string());
                 Ok((0, text, value))
-            }
-            "setup" => {
-                let ids: Vec<String> = args.iter().skip(2).cloned().collect();
-                let statuses = match args.get(1).map(String::as_str) {
-                    Some("start") => crate::setup::start(store, Path::new(option("--repo")?))?,
-                    Some("status") => crate::setup::status(store)?,
-                    Some("keep") if !ids.is_empty() => crate::setup::keep(store, &ids)?,
-                    Some("cancel") => crate::setup::cancel(
-                        store,
-                        if ids.is_empty() { None } else { Some(&ids) },
-                        "cancelled by core",
-                    )?,
-                    _ => return Err(invalid("expected setup start, status, keep or cancel")),
-                };
-                let value = serde_json::to_value(statuses).unwrap();
-                Ok((0, value.to_string(), value))
             }
             "report" => {
                 let repo = Path::new(option("--repo")?);
@@ -474,7 +447,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     }
                 })?;
                 let v = parse_verdict(&data)?;
-                crate::laya::router::observe_verdict(store, &v); // laya-shadow
+                crate::seams::observe_verdict(store, &serde_json::from_str(&data).map_err(|e| invalid(&e.to_string()))?);
                 let reviewed_unit = &v.unit;
                 if *reviewed_unit != units[0] {
                     return Err(invalid(&format!(
