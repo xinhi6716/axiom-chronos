@@ -24,6 +24,13 @@ pub trait CoreSession {
     fn close(self) -> Res<()>;
 }
 
+pub fn prepare_packet(
+    _store: &Path, _repo: &Path, _id: &str,
+    _select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>, _skill: impl Fn(&str) -> Res<String>,
+) -> Res<String> {
+    Err(Failure::new("not_implemented", "decision packet skill composition"))
+}
+
 pub fn run_pending<S: CoreSession>(
     ctl: &dyn SupervisorCtl,
     store: &Path,

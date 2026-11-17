@@ -178,6 +178,21 @@ fn replan_apply_without_revision_refused() {
 }
 
 #[test]
+fn principle_name_interjection_requires_changed_decision() {
+    let (home, store) = setup();
+    let id = submit(home.path(), "apply prove it works");
+    events::append_event(&store, "interjection_classified", None, None, json!({"id":id,"kind":"amend","principles":["principle-prove-it-works"]})).unwrap();
+    assert!(interjections::apply(home.path(), "s", &id, links()).is_err(), "steering by principle requires a recorded decision that changed");
+    fs::create_dir_all(store.join("revisions")).unwrap();
+    fs::write(store.join("revisions/rev-1.json"), r#"{"decision_changed":"require the test artifact"}"#).unwrap();
+    let mut link = links();
+    link.plan_revision = Some("rev-1".into());
+    let result = interjections::apply(home.path(), "s", &id, link).unwrap();
+    assert_eq!(result.data["principles"], json!(["principle-prove-it-works"]));
+    assert_eq!(result.data["decision_changed"], "require the test artifact");
+}
+
+#[test]
 fn queued_promotes_in_submission_order_and_persists_counter() {
     let (home, store) = setup();
     for (n, prompt) in ["one", "two", "three"].iter().enumerate() {

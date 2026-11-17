@@ -133,6 +133,42 @@ fn decision_text(store: &Path, repo: &Path) -> String {
 }
 
 #[test]
+fn figure_it_out_packet_inlines_principles_before_phases() {
+    let (home, store) = fixture("unmatched task");
+    let packet = axiom::session::decision::prepare_packet(&store, &home.path().join("demo"), "design", |_| vec![], |id| Ok(match id {
+        "poteto-mode" => "# Ignore\n## Principles\nCheck reality.\n## Unrelated\nIndex is not a leaf.",
+        "figure-it-out" => "## Phase A: Frame\n## Phase B: Design\n## Phase C: Run\n## Phase D: Keep\n## Phase E: Verify\n", _ => ""
+    }.into()));
+    let text = packet.unwrap_or_default();
+    assert!(text.contains("## Principles\nCheck reality.") && text.find("Check reality.") < text.find("## Phase A"), "FigureItOut loads just Principles ahead of the phase list");
+    assert!(text.contains("## Phase E") && !text.contains("Unrelated"));
+    let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/design.json")).unwrap()).unwrap();
+    assert!(m.leaves.is_empty(), "partial sections never attest to reading a leaf");
+}
+
+#[test]
+fn applied_principle_loads_leaf_in_decision_packet() {
+    let (home, store) = fixture("fix the failing test");
+    orch::events::append_event(&store, "interjection_applied", None, None, json!({"id":"ij-1", "principles":["principle-prove-it-works"],"decision_changed":"require proof"})).unwrap();
+    let packet = axiom::session::decision::prepare_packet(&store, &home.path().join("demo"), "steered", |_| vec![], |id| {
+        if id == "principle-prove-it-works" { Ok("Inspect a real artifact.".into()) } else { Err(axiom::base::Failure::new("unknown_skill", id)) }
+    });
+    assert!(packet.unwrap_or_default().contains("Inspect a real artifact."), "an applied steering event loads its named leaf for the next decision");
+    let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/steered.json")).unwrap()).unwrap();
+    assert_eq!(m.leaves[0].path, "skills/principle-prove-it-works/SKILL.md");
+}
+
+#[test]
+fn problems_include_superseded_and_reverted() {
+    let (_home, store) = fixture("fix earlier failure");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(store.join("reports/_full.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nfull\trun-all\t1\ttree:a\t4\n").unwrap();
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tsuperseded:b\t\t\t\t\nb\tapi\treverted\t\t\t\t\n").unwrap();
+    let text = orch::packet::packet(&store).unwrap();
+    assert!(text.contains("problem full test") && text.contains("superseded:b") && text.contains("reverted"), "red full tests, superseded units and reverted fixes survive recall");
+}
+
+#[test]
 fn packet_includes_project_digest() {
     let (home, store) = fixture("investigate demo");
     let project = store.parent().unwrap().file_name().unwrap().to_str().unwrap();
