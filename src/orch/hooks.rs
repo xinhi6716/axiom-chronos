@@ -159,46 +159,25 @@ pub(crate) fn registry_change(args: &[String], kind: &str, mut change: Value) ->
     on_registry_change(&repo, &change)
 }
 pub(crate) fn attempt_open(
-    store: &Path,
     unit: &str,
     role: &str,
     attempt_id: &str,
+    stage: &str,
+    updated: &str,
 ) -> Res<AttemptOpen> {
-    let cp = checkpoint(store, unit)?
-        .ok_or_else(|| Failure::new("not_found", "claim checkpoint not found"))?;
-    let known = |v: &Value| {
-        v.as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("unknown")
-            .to_string()
-    };
-    let claimed_ms = cp["updated"]
-        .as_str()
-        .and_then(super::receipts::parse_timestamp)
+    let claimed_ms = super::receipts::parse_timestamp(updated)
         .and_then(|n| u64::try_from(n).ok())
         .ok_or_else(|| Failure::new("invalid_timestamp", "invalid claim timestamp"))?;
     Ok(AttemptOpen {
         unit: Some(unit.into()),
         attempt_id: attempt_id.into(),
-        stage: known(&cp["stage"]),
+        stage: stage.into(),
         role: if role.is_empty() { "unknown" } else { role }.into(),
-        model: known(&cp["routing"]["model"]),
-        effort: known(&cp["routing"]["effort"]),
-        reason: known(&cp["routing"]["reason"]),
+        model: "unknown".into(),
+        effort: "unknown".into(),
+        reason: "unknown".into(),
         claimed_ms,
     })
-}
-fn checkpoint(store: &Path, unit: &str) -> Res<Option<Value>> {
-    match std::fs::read(store.join("checkpoints").join(format!("{unit}.json"))) {
-        Ok(data) => serde_json::from_slice(&data)
-            .map(Some)
-            .map_err(|e| Failure::new("io", e.to_string())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Failure::new("io", e.to_string())),
-    }
-}
-pub(crate) fn finished_attempt(store: &Path, unit: &str) -> Res<bool> {
-    Ok(checkpoint(store, unit)?.is_some_and(|cp| !cp["finished"].is_null()))
 }
 pub(crate) fn finish_end(finished: &super::Finished) -> AttemptEnd {
     if matches!(finished.state.as_str(), "built" | "verified") {

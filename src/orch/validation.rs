@@ -23,7 +23,10 @@ pub fn lanes() -> usize {
 }
 pub fn lane_target(lane: usize) -> PathBuf {
     crate::base::data_home()
-        .unwrap_or_else(|_| crate::base::axiom_home())
+        .unwrap_or_else(|error| {
+            eprintln!("build lane {lane}: {error}; using config home for build-lanes");
+            crate::base::axiom_home()
+        })
         .join("build-lanes")
         .join(lane.to_string())
 }

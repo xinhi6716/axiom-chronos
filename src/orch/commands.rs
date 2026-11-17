@@ -365,6 +365,12 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                         .get(1)
                         .filter(|s| !s.starts_with("--"))
                         .ok_or_else(|| invalid("missing module"))?;
+                    for unit in read_units(store)?
+                        .iter()
+                        .filter(|u| u.track == *name && u.superseded_by().is_none())
+                    {
+                        hooks::refuse_lint(hooks::before_review(store, &unit.id, repo)?)?;
+                    }
                     (name.as_str(), hooks::accept_run(store, name, repo)?)
                 } else if has("--external") {
                     if has("--command") {
