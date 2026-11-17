@@ -4,6 +4,7 @@
 //! or edit-scope rules of maintain-formal-verification-skill.
 
 use std::path::Path;
+use std::process::Command;
 
 pub const OUTCOMES: [&str; 4] = ["in_sync", "updated", "bug", "blocked"];
 pub const VERIFICATION_DIRS: [&str; 2] = ["tests/formal/", "tools/formal/"];
@@ -67,28 +68,274 @@ impl Table {
 /// The `[[name]]` entries of a TOML file, in the subset the formal records use: string,
 /// boolean and string-array values on one line, `[[name]]` and `[name.sub]` headers, comments.
 pub fn parse_tables(text: &str, name: &str) -> Result<Vec<Table>, String> {
-    let _ = (text, name);
-    Err("not_implemented: parse_tables".into())
+    let mut tables: Vec<Table> = Vec::new();
+    let mut section: Option<String> = None;
+    let mut inside = false;
+    for (n, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        let at = |e: String| format!("line {}: {e}", n + 1);
+        if let Some(header) = line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+            inside = header.trim() == name;
+            section = None;
+            if inside {
+                tables.push(Table::default());
+            }
+        } else if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let sub = header.trim().strip_prefix(name).and_then(|s| s.strip_prefix('.'));
+            match (inside, sub) {
+                (true, Some(sub)) => {
+                    let table = tables.last_mut().ok_or_else(|| at("a subtable before its table".into()))?;
+                    table.subtables.push((sub.to_string(), Vec::new()));
+                    section = Some(sub.to_string());
+                }
+                _ => {
+                    inside = false;
+                    section = None;
+                }
+            }
+        } else {
+            let (key, value) = line.split_once('=').ok_or_else(|| at(format!("expected key = value, found {line:?}")))?;
+            let key = key.trim().trim_matches('"').to_string();
+            let value = parse_value(value.trim()).map_err(at)?;
+            if !inside {
+                continue;
+            }
+            let table = tables.last_mut().ok_or_else(|| at("a key before its table".into()))?;
+            match (&section, table.subtables.last_mut()) {
+                (Some(_), Some((_, fields))) => fields.push((key, value)),
+                _ => table.fields.push((key, value)),
+            }
+        }
+    }
+    Ok(tables)
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '\\' if quoted && !escaped => {
+                escaped = true;
+                continue;
+            }
+            '"' if !escaped => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+        escaped = false;
+    }
+    line
+}
+
+fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<String, String> {
+    if chars.next() != Some('"') {
+        return Err("expected a string".into());
+    }
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Ok(out),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                other => return Err(format!("unsupported escape \\{}", other.map(String::from).unwrap_or_default())),
+            },
+            c => out.push(c),
+        }
+    }
+    Err("unterminated string".into())
+}
+
+fn parse_value(text: &str) -> Result<Value, String> {
+    match text {
+        "true" => return Ok(Value::Bool(true)),
+        "false" => return Ok(Value::Bool(false)),
+        _ => {}
+    }
+    let mut chars = text.chars().peekable();
+    if text.starts_with('"') {
+        let s = parse_string(&mut chars)?;
+        return match chars.collect::<String>().trim() {
+            "" => Ok(Value::Str(s)),
+            rest => Err(format!("unexpected {rest:?} after a string")),
+        };
+    }
+    if chars.next() != Some('[') {
+        return Err(format!("unsupported value {text:?}"));
+    }
+    let mut items = Vec::new();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
+            chars.next();
+        }
+        match chars.peek() {
+            Some(']') => break,
+            Some('"') => items.push(parse_string(&mut chars)?),
+            _ => return Err(format!("unsupported array {text:?}")),
+        }
+    }
+    Ok(Value::List(items))
+}
+
+fn pairs(fields: &[(String, Value)]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Value::Str(s) => Some((k.clone(), s.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn parse(text: &str) -> Result<Vec<Record>, String> {
-    let _ = text;
-    Err("not_implemented: parse".into())
+    parse_tables(text, "model")?
+        .into_iter()
+        .map(|t| {
+            let need = |key: &str| t.str(key).map(str::to_string).ok_or_else(|| format!("a model record without {key}"));
+            let name = need("name")?;
+            let sub = |key: &str| t.subtables.iter().find(|(k, _)| k == key).map(|(_, f)| pairs(f)).unwrap_or_default();
+            Ok(Record {
+                covered: t.list("covered").map(<[String]>::to_vec).ok_or_else(|| format!("{name} has no covered list"))?,
+                sync_commit: need("sync_commit")?,
+                previous_sync: t.str("previous_sync").map(str::to_string),
+                resync_commit: t.str("resync_commit").map(str::to_string),
+                outcomes: t.list("outcomes").map(<[String]>::to_vec).unwrap_or_default(),
+                commits_read: t.list("commits_read").map(<[String]>::to_vec).unwrap_or_default(),
+                as_is: sub("as_is"),
+                rerun: sub("rerun"),
+                broken_rerun: sub("broken_rerun"),
+                note: t.str("note").map(str::to_string),
+                name,
+            })
+        })
+        .collect()
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git {args:?}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn changed(repo: &Path, from: &str, to: &str, covered: &[String]) -> Result<Vec<String>, String> {
+    let range = format!("{from}..{to}");
+    let mut args = vec!["diff", "--name-only", range.as_str(), "--"];
+    args.extend(covered.iter().map(String::as_str));
+    Ok(git(repo, &args)?.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
 }
 
 /// Covered files changed between the record's sync commit and HEAD.
 pub fn stale(repo: &Path, record: &Record) -> Result<Vec<String>, String> {
-    let _ = (repo, record);
-    Err("not_implemented: stale".into())
+    changed(repo, &record.sync_commit, "HEAD", &record.covered)
 }
 
 /// Err names every model whose covered files changed after its sync commit.
 pub fn check_sync(repo: &Path, records: &[Record]) -> Result<(), String> {
-    let _ = (repo, records);
-    Err("not_implemented: check_sync".into())
+    let mut problems = Vec::new();
+    for record in records {
+        match stale(repo, record) {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => problems.push(format!(
+                "{}: covered files changed after sync commit {}: {}; re-sync {} from the code (maintain-formal-verification-skill)",
+                record.name,
+                record.sync_commit,
+                files.join(", "),
+                record.name
+            )),
+            Err(e) => problems.push(format!("{}: {e}", record.name)),
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
+fn refuse(code: &'static str, message: String) -> Result<(), Refusal> {
+    Err(Refusal { code, message })
+}
+
+fn result_of<'r>(results: &'r [(String, String)], property: &str) -> Option<&'r str> {
+    results.iter().find(|(p, _)| p == property).map(|(_, r)| r.as_str())
+}
+
+/// SK-36 and SK-49: the outcome set, the edit scope of the re-sync commit, a sync move only
+/// with a recorded rerun, updated only with a failing broken-variant rerun, and never a
+/// failing property made to pass while no covered product file changed.
 pub fn validate(repo: &Path, record: &Record) -> Result<(), Refusal> {
-    let _ = (repo, record);
-    Err(Refusal { code: "not_implemented", message: "not_implemented: validate".into() })
+    let name = &record.name;
+    if let Some(bad) = record.outcomes.iter().find(|o| !OUTCOMES.contains(&o.as_str())) {
+        return refuse("outcome_outside_enum", format!("{name}: outcome {bad:?} is not one of {OUTCOMES:?}"));
+    }
+    let has = |o: &str| record.outcomes.iter().any(|x| x == o);
+    if record.outcomes.is_empty() || ((has("in_sync") || has("blocked")) && record.outcomes.len() > 1) {
+        return refuse(
+            "outcome_set_invalid",
+            format!("{name}: outcomes {:?}; in_sync and blocked stand alone, updated and bug may appear together", record.outcomes),
+        );
+    }
+    if git(repo, &["cat-file", "-e", &format!("{}^{{commit}}", record.sync_commit)]).is_err() {
+        return refuse("sync_commit_unknown", format!("{name}: sync commit {} is not in the repository", record.sync_commit));
+    }
+    if let Some(resync) = &record.resync_commit {
+        let files = git(repo, &["show", "--name-only", "--format=", resync]).map_err(|e| Refusal { code: "resync_commit_unknown", message: e })?;
+        let outside: Vec<&str> = files
+            .lines()
+            .filter(|f| !f.is_empty() && !VERIFICATION_DIRS.iter().any(|d| f.starts_with(d)))
+            .collect();
+        if !outside.is_empty() {
+            return refuse(
+                "resync_touches_product",
+                format!("{name}: re-sync commit {resync} edits {} outside {VERIFICATION_DIRS:?}; a re-sync edits only the verification", outside.join(", ")),
+            );
+        }
+    }
+    let broken_fails = record.broken_rerun.iter().any(|(_, r)| r == "breaks");
+    if record.previous_sync.as_ref().is_some_and(|p| *p != record.sync_commit) && (record.rerun.is_empty() || !broken_fails) {
+        return refuse(
+            "sync_move_without_rerun",
+            format!("{name}: the sync commit moved to {} without a recorded rerun and a failing broken-variant rerun", record.sync_commit),
+        );
+    }
+    if has("updated") && !has("bug") && !broken_fails {
+        return refuse(
+            "updated_without_broken_rerun",
+            format!("{name}: an updated check must be shown failing on its broken variant again"),
+        );
+    }
+    let weakened: Vec<&str> = record
+        .as_is
+        .iter()
+        .filter(|(p, r)| r == "breaks" && result_of(&record.rerun, p) == Some("holds"))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if !weakened.is_empty() {
+        let base = record.previous_sync.as_deref().unwrap_or(&record.sync_commit);
+        let head = record.resync_commit.as_deref().unwrap_or("HEAD");
+        let product = changed(repo, base, head, &record.covered).map_err(|e| Refusal { code: "sync_commit_unknown", message: e })?;
+        if product.is_empty() {
+            return refuse(
+                "property_weakened",
+                format!(
+                    "{name}: {} failed as it was and passes after the re-sync while no covered product file changed; report the failure, never weaken the check",
+                    weakened.join(", ")
+                ),
+            );
+        }
+    }
+    Ok(())
 }
