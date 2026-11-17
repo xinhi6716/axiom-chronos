@@ -11,6 +11,51 @@ struct Fixture {
     store: PathBuf,
     repo: PathBuf,
 }
+
+#[test]
+fn pid_equality_is_not_accept_membership() {
+    let f = Fixture::new();
+    fs::write(f.store.join("modules.md"), "## m\nPURPOSE test\nPATHS a.txt\nDEPENDS none\nCONTRACT test\nACCEPT test `echo ok`\n").unwrap();
+    fs::write(f.store.join("claims.tsv"), format!("unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\na\tother-attempt\ta.txt\tthen\tm\tdemo\t{}\t\n",std::process::id())).unwrap();
+    let result = orch::accept_if_ready(&f.store, "a", &f.repo).unwrap();
+    assert!(matches!(result, orch::AutoAccept::Skipped { ref reason,.. } if reason == "claimed"), "a same-PID claim without matching local attempt must block ACCEPT: {result:?}");
+}
+
+#[test]
+fn stale_local_finish_fences_disk_successor() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let claims = f.store.join("claims.tsv");
+    let replacement = fs::read_to_string(&claims).unwrap().replace(&id, "successor");
+    fs::write(&claims, &replacement).unwrap();
+    let err = orch::finish_unit(&f.store, "a", &id, &f.repo, "worker", "fake", &json!({"status":"failed"})).err().unwrap();
+    assert_eq!(err.kind, "conflict", "stale finish must return retryable conflict");
+    assert_eq!(fs::read_to_string(claims).unwrap(),replacement);
+    fs::write(f.store.join("claims.tsv"), replacement.replace("successor", &id)).unwrap();
+    assert_eq!(orch::waiting_units(&f.store).unwrap()[0].next,format!("unknown {id}"), "stale local entry must have been discarded");
+}
+
+#[test]
+fn resumed_attempt_cannot_adopt_missing_dirty_baseline() {
+    let f = Fixture::new();
+    let id = f.begin();
+    assert!(f.cli(&["release", "a", "--attempt", &id]).status.success());
+    let child = Command::new(std::env::current_exe().unwrap()).args(["--exact", "dead_baseline_owner"]).env("BASELINE_STORE", &f.store).env("BASELINE_REPO", &f.repo).status().unwrap();
+    assert!(child.success());
+    let before = fs::read(f.store.join("claims.tsv")).unwrap();
+    let cp = fs::read(f.store.join("checkpoints/a.json")).unwrap();
+    let result = orch::begin_unit(&f.store, "a", "worker", &f.repo, false);
+    assert!(result.is_err(), "resume must not interpret failed git status as an empty dirty baseline");
+    assert_eq!(fs::read(f.store.join("checkpoints/a.json")).unwrap(), cp);
+    assert_eq!(fs::read(f.store.join("claims.tsv")).unwrap(), before);
+}
+
+#[test]
+fn dead_baseline_owner() {
+    if let (Some(store), Some(repo)) = (std::env::var_os("BASELINE_STORE"),std::env::var_os("BASELINE_REPO")) {
+        assert!(matches!(orch::begin_unit(Path::new(&store),"a","worker",Path::new(&repo),false),Ok(Begin::Run {..})));
+    }
+}
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(

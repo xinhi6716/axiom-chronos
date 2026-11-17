@@ -6,6 +6,135 @@ use axiom::{
     orch::{self, Begin, Evidence},
 };
 use race::{child, children, LiveProcess};
+
+mod p3 {
+    use super::*;
+    use std::{path::PathBuf, sync::mpsc, thread};
+
+    fn fixture(root: &Path) -> (PathBuf, PathBuf, Vec<String>) {
+        let store = root.join("home/orchestrate/p3");
+        let repo = root.join("repo");
+        fs::create_dir_all(store.join("reports")).unwrap();
+        fs::create_dir_all(store.join("inbox")).unwrap();
+        fs::create_dir(&repo).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        fs::write(store.join("modules.md"), "## fixes\nPURPOSE fix\nPATHS f*\nDEPENDS none\nCONTRACT fix\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
+        let mut units = HEADER.to_owned();
+        for n in 0..17 {
+            let brief = store.join(format!("u{n}.md"));
+            fs::write(&brief, format!("GOAL test\nRISK trivial\nSCOPE f{n}\nCONTRACT c\nTEST_MATRIX\nx | behaviour | f{n}::c | ok | cargo test\nVERIFY echo ok\n")).unwrap();
+            let track = if n >= 12 { "fixes".into() } else { format!("m{n}") };
+            let state = if (6..11).contains(&n) { "failed" } else { "pending" };
+            units.push_str(&format!("u{n}\t{track}\t{state}\t\t\t\t{}\n", brief.display()));
+        }
+        fs::write(store.join("units.tsv"), units).unwrap();
+        let attempts = (6..12).map(|n| match orch::begin_unit(&store, &format!("u{n}"), "sol", &repo, false).unwrap() {
+            Begin::Run { attempt_id, .. } => attempt_id,
+            Begin::Reused => panic!("fixture reused"),
+        }).collect();
+        fs::write(store.join("reports/u11.evidence.tsv"), format!("{EVIDENCE}run\tworker\t0\t\t1\nverify\techo ok\t0\ttree:p3\t2\nreview\tclaude-review\t0\ttree:p3\t3\n")).unwrap();
+        (store, repo, attempts)
+    }
+
+    fn peers(store: &Path, repo: &Path, attempts: &[String]) -> Vec<(usize, Result<(), String>)> {
+        let (tx, rx) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for i in 1..16 {
+            let (tx, store, repo, attempts) = (tx.clone(), store.to_owned(), repo.to_owned(), attempts.to_vec());
+            thread::spawn(move || {
+                let unit = format!("u{i}");
+                let r = match i {
+                    1..=5 => orch::begin_unit(&store, &unit, "sol", &repo, false).map(|_| ()).map_err(|e| e.to_string()),
+                    6..=10 => orch::finish_unit(&store, &unit, &attempts[i-6], &repo, "sol", "fake", &serde_json::json!({"status":"failed"})).map(|_| ()).map_err(|e| e.to_string()),
+                    _ => {
+                        let old = format!("u{}", i + 1);
+                        let brief = store.join(format!("{old}.md"));
+                        let args = ["unit", "add", &format!("fix{i}"), "--track", "fixes", "--brief", brief.to_str().unwrap(), "--fixes", &old].map(str::to_owned);
+                        let r = orch::run(&store, &args, true, false);
+                        if r.exit_code == 0 { Ok(()) } else { Err(r.stderr) }
+                    }
+                };
+                let _ = tx.send((i, r));
+            });
+        }
+        (0..15).map_while(|_| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()).collect()
+    }
+
+    fn wait_for(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "fixture fault not reached: {}", path.display());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub(super) fn slow_begin() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, repo, attempts) = fixture(t.path());
+        let slow = t.path().join("slow");
+        fs::create_dir(&slow).unwrap();
+        for args in [vec!["init", "-q"], vec!["config", "core.fsmonitor", ".git/slow-monitor"]] {
+            assert!(Command::new("git").args(args).current_dir(&slow).status().unwrap().success());
+        }
+        let hook = slow.join(".git/slow-monitor");
+        fs::write(&hook, "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then sleep 20; fi\nexit 1\n").unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (tx, rx) = mpsc::channel();
+        thread::spawn({ let store = store.clone(); let slow = slow.clone(); move || {
+            let _ = tx.send(orch::begin_unit(&store, "u0", "sol", &slow, false).map(|_| ()));
+        }});
+        wait_for(&slow.join(".git/entered"));
+        let held = store.join(".orch.lock").exists();
+        let results = peers(&store, &repo, &attempts);
+        let still_held = rx.try_recv().is_err();
+        let ended = rx.recv_timeout(Duration::from_secs(25));
+        assert!(!held && still_held && results.len() == 15 && results.iter().all(|(_, r)| r.is_ok()), "slow git in begin must leave store free and all 15 peers finished before watchdog: held={held}, {results:?}");
+        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+    }
+
+    pub(super) fn events() {
+        const HOLDER: &str = "P3_TEST_EVENTS_DIR";
+        if let Some(root) = std::env::var_os(HOLDER) {
+            let root = PathBuf::from(root);
+            let f = fs::OpenOptions::new().create(true).read(true).write(true).open(root.join("events.lock")).unwrap();
+            f.lock().unwrap();
+            fs::write(root.join("events.holder"), format!("pid={}\ncall=p3-foreign\n", std::process::id())).unwrap();
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let (store, repo, attempts) = fixture(t.path());
+        let cp = store.join("checkpoints/u11.json");
+        let before = fs::read(&cp).unwrap();
+        let mut holder = Command::new(std::env::current_exe().unwrap()).args(["--exact", "p3_foreign_events_lock_bounds_release_claim"]).env(HOLDER, &store).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        wait_for(&store.join("events.holder"));
+        let (tx, rx) = mpsc::channel();
+        let start = Instant::now();
+        thread::spawn({ let store = store.clone(); let attempt = attempts[5].clone(); move || {
+            let _ = tx.send(orch::release_claim(&store, "u11", &attempt));
+        }});
+        thread::sleep(Duration::from_millis(50));
+        let results = peers(&store, &repo, &attempts);
+        let result = rx.recv_timeout(Duration::from_secs(11).saturating_sub(start.elapsed()));
+        let intact = fs::read(&cp).ok() == Some(before) && orch::read_claims(&store).unwrap().iter().any(|c| c.unit == "u11" && c.attempt == attempts[5]);
+        let pid = holder.id();
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(matches!(result, Ok(Err(ref e)) if e.kind == "lock_timeout" && e.message.contains(&pid.to_string()) && e.message.contains("p3-foreign")) && intact, "release must time out naming the holder and preserve its claim/checkpoint before the fault lifts: {result:?}, intact={intact}");
+        assert!(results.len() == 15 && results.iter().all(|(_,r)|r.is_ok()), "all 15 peers finish during foreign events lock: {results:?}");
+        orch::release_claim(&store, "u11", &attempts[5]).unwrap();
+        assert_eq!(orch::events::read_events(&store,0).unwrap().iter().filter(|e| e.kind == orch::events::MODULE_VERIFIED && e.data["attempt"] == attempts[5]).count(), 1, "retry must publish exactly one verified event for the attempt");
+    }
+}
+
+#[test]
+fn p3_slow_git_under_begin_does_not_block_peers() { p3::slow_begin() }
+
+#[test]
+fn p3_foreign_events_lock_bounds_release_claim() { p3::events() }
 use std::{
     collections::HashSet,
     fs,
