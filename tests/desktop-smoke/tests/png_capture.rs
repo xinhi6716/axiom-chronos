@@ -229,8 +229,8 @@ fn capture_has_no_fixed_sleep_after_first_frame() {
     if !include_str!("png_support/mod.rs").contains("\"content_ready\"") {
         errors.push("readiness helper must require content_ready".to_owned());
     }
-    if !capture.contains("wait_ready(") {
-        errors.push("capture must call png_support's wait_ready".to_owned());
+    if !capture.contains("capture_when_ready(") {
+        errors.push("capture must use png_support's snapshot readiness gate".to_owned());
     }
     if compact.contains("from_millis(500)") {
         errors.push("the fixed 500 ms sleep must be removed".to_owned());

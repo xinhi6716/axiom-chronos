@@ -1,6 +1,6 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
-use super::{wait_ready, Png};
+use super::{capture_when_ready, Png};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -168,13 +168,10 @@ pub fn dpi(app: &App) -> u32 {
         .unwrap_or(0)
 }
 pub fn capture(app: &App) -> Result<Png, String> {
-    (|| {
-        let _dpi_context = DpiContext::enter()?;
-        check(app)?;
-        wait_ready(
-            app.log.to_str().ok_or("capture log path is not UTF-8")?,
-            Instant::now() + Duration::from_secs(30),
-        )?;
+    let _dpi_context = DpiContext::enter()?;
+    check(app)?;
+    let log_path = app.log.to_str().ok_or("capture log path is not UTF-8")?;
+    capture_when_ready(log_path, Instant::now() + Duration::from_secs(30), || {
         check(app)?;
         let hwnd = window(app)?;
         {
@@ -251,5 +248,5 @@ pub fn capture(app: &App) -> Result<Png, String> {
             return Err("splash-only capture".into());
         }
         Ok(result)
-    })()
+    })
 }
