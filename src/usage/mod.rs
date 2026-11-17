@@ -4,8 +4,8 @@
 //! headless stream-json log: the log holds every assistant event at stream start, so its
 //! `output_tokens` are far below what was billed.
 
-pub mod laya;
 pub mod gemini;
+pub mod laya;
 pub mod price;
 // r9-p5b begin
 pub mod extensions;
@@ -16,7 +16,6 @@ pub mod review_stats;
 mod report;
 mod scan;
 
-pub use report::render;
 pub(crate) use scan::call_usage;
 
 use crate::base::{self, Failure, Res};
@@ -372,7 +371,7 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
 fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
     let mut runs = BTreeMap::<String, Run>::new();
     for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
-        let Some((session, cwd)) = scan::log_identity(&log) else {
+        let Some((session, cwd)) = scan::log_identity(&log).or_else(|| gemini::identity(&log)) else {
             continue;
         };
         let run = runs.entry(session).or_default();
@@ -554,6 +553,11 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
     let mut codex_missing_models = Vec::new();
     let (mut copied_calls, mut compactions, mut skipped_lines) = (0, 0, 0);
     let mut claude_code_usd = None;
+    let gemini_samples: Vec<_> = run
+        .logs
+        .iter()
+        .flat_map(|path| gemini::read(path).unwrap_or_default())
+        .collect();
 
     for source in &sources {
         let scanned = match scan::scan(&source.path) {
@@ -758,6 +762,21 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
     ));
     warnings.sort_by_key(|w| std::cmp::Reverse(w.severity()));
 
+    for sample in &gemini_samples {
+        history_last_ms = history_last_ms.max(sample.ms);
+        if sample.ms.is_none() {
+            undated_calls += 1;
+        }
+        if let Some(ms) = sample.ms.filter(|&ms| in_window(Some(ms), window)) {
+            first_ms = Some(first_ms.map_or(ms, |first| first.min(ms)));
+            last_ms = last_ms.max(Some(ms));
+        }
+    }
+    if !gemini_samples.is_empty() {
+        history.calls += gemini_samples.len() as u64;
+        history.unpriced_calls += gemini_samples.len() as u64;
+        history.usd = None;
+    }
     Ok(Built {
         history,
         history_last_ms,
@@ -778,7 +797,7 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
             by_agent,
             instances,
             codex: codex.into_values().collect(),
-            gemini: Vec::new(),
+            gemini: gemini::totals(&gemini_samples, window),
             codex_missing_models,
             codex_runs_without_usage,
             warnings,
@@ -812,6 +831,27 @@ pub fn ledger(locations: &Locations, session: Option<&str>) -> Res<Ledger> {
         }
     }
     Ok(build(session, run, None)?.ledger)
+}
+
+pub fn render(ledger: &Ledger) -> String {
+    use std::fmt::Write;
+    let mut out = report::render(ledger);
+    if !ledger.gemini.is_empty() {
+        let _ = writeln!(out, "\nGemini tokens by model:");
+        let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        for row in &ledger.gemini {
+            let _ = writeln!(
+                out,
+                "  {}: input {}, cached {}, output {}, reasoning {}, USD unknown",
+                row.model,
+                count(row.input),
+                count(row.cached_input),
+                count(row.output),
+                count(row.reasoning)
+            );
+        }
+    }
+    out
 }
 
 fn log_skill(run: &Run) -> Option<String> {
@@ -900,7 +940,7 @@ fn period_impl(locations: &Locations, now_ms: i64, since_days: u32, scoped: bool
             priced_usd: built.history.priced_usd,
             unpriced_calls: built.history.unpriced_calls,
         });
-        if built.ledger.totals.calls > 0 {
+        if built.ledger.totals.calls > 0 || !built.ledger.gemini.is_empty() {
             result.runs.push(PeriodRun {
                 session,
                 cwd: built.ledger.cwd.clone(),
