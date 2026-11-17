@@ -554,8 +554,7 @@ pub fn page_title(t: &Tokens, text: impl Into<SharedString>) -> Div {
 }
 
 pub fn section_label(t: &Tokens, text: &str) -> Div {
-    let size = px(LABEL_SIZE);
-    div().flex().flex_col().text_color(t.gold).text_size(size).child(label_text(text)).child(divider(t, 0.0))
+    crate::desktop::components::section_heading(t, text).child(divider(t, 0.0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
