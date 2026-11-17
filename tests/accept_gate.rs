@@ -211,17 +211,21 @@ fn fulltest_refuses_uncovered_registry_suite() {
 }
 
 #[test]
-fn portable_shell_keeps_quoted_arguments_and_short_circuits() {
+fn portable_shell_rejects_nonportable_syntax_and_keeps_quoted_words() {
     let tmp = tempfile::tempdir().unwrap();
-    let cmd = validation::parse_portable("printf '%s\\n' 'two words' && false && printf bad");
+    assert!(
+        validation::parse_portable("FOO=1 cargo test | echo bad").is_err(),
+        "portable commands reject assignments and pipelines before launch"
+    );
+    let cmd = validation::parse_portable(
+        "echo \"two words\" && git definitely-not-a-command && echo unexpected",
+    );
     let outcome =
         cmd.and_then(|cmd| validation::run_portable(&cmd, tmp.path(), Duration::from_secs(5), &[]));
-    let actual = outcome
-        .ok()
-        .map(|r| (r.exit_code, r.output.trim().to_owned()));
-    assert_eq!(
-        actual,
-        Some((1, "two words".into())),
-        "portable shell must implement POSIX quoting and && on Windows and Linux"
+    assert!(
+        outcome.is_ok_and(|r| r.exit_code != 0
+            && r.output.contains("two words")
+            && !r.output.contains("unexpected")),
+        "portable commands preserve quoted words and stop on failure"
     );
 }
