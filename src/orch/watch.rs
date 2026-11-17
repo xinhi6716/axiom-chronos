@@ -725,6 +725,15 @@ pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -
     run_tick(store, now_ms, |pid, _| alive(pid), false)
 }
 
+#[doc(hidden)]
+pub fn poll_ci_with(
+    _store: &Path,
+    _now: u64,
+    _gh: impl FnMut(&[&str]) -> Res<String>,
+) -> Res<()> {
+    Err(Failure::new("not_implemented", "GitHub watch"))
+}
+
 fn watch_lock(store: &Path) -> Res<fs::File> {
     if !store.is_dir() {
         return Err(Failure::new(

@@ -535,3 +535,143 @@ fn test_hot_path_query_recorded_with_result_rows() {
         "the hot path walks from the leaf to its caller"
     );
 }
+
+#[test]
+fn since_lists_only_the_published_items_after_the_cursor() {
+    let s = Store::new();
+    s.event("unit_state", START, json!({"state":"old state"}));
+    s.event("unit_state", START + 1, json!({"state":"verified"}));
+    s.event("person_request", START + 2, json!({"id":"ship", "what_changes":"Ship the candidate"}));
+    s.tick(START + 2, true);
+    s.event("unit_state", START + 3, json!({"state":"not published"}));
+    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .args(["status", "--plain", "--since", "1", "--store"])
+        .arg(s.path())
+        .env("AXIOM_HOME", s.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("#2 m/01: Unit state: verified")
+        && stdout.contains("#3 m/01: Owner decision: Ship the candidate")
+        && !stdout.contains("old state") && !stdout.contains("not published"),
+        "status --since must itemize the published event window, got {stdout:?}");
+}
+
+#[test]
+fn failed_workers_get_cause_specific_fenced_recommendations() {
+    for (cause, pick) in [("context_limit", "smaller_scope"), ("transport", "same_brief"), ("tool_error", "change_route")] {
+        let s = Store::new();
+        s.start("codex");
+        s.event("worker_failure", START + 1, json!({"id":"wait-1", "attempt":"stale", "cause":"tool_error"}));
+        s.event("worker_failure", START + 2, json!({"id":"wait-1", "attempt":"a1", "cause":cause}));
+        let rows = s.tick(START + 2, true);
+        assert!(rows.iter().any(|r| r["attempt"] == "a1" && r["why"] == cause && r["redispatch"] == pick),
+            "watch must recommend {pick} for fenced {cause}: {rows:?}");
+        assert!(s.tick(START + 3, true).is_empty(), "do not redispatch the same incident twice");
+    }
+}
+
+#[test]
+fn two_distinct_failed_fixes_rebrief_across_attempts() {
+    let s = Store::new();
+    for (i, id) in ["fix-1", "fix-1", "fix-2"].into_iter().enumerate() {
+        s.event("worker_fix_result", START - 3 + i as u64, json!({"fix_id":id,"outcome":"failed"}));
+    }
+    s.start("codex");
+    s.event("worker_failure", START + 1, json!({"id":"wait-1", "attempt":"a1", "cause":"transport"}));
+    let rows = s.tick(START + 1, true);
+    assert!(rows.iter().any(|r| r["attempt"] == "a1" && r["redispatch"] == "rebrief" && r["failed_fixes"] == 2),
+        "the third blind fix must be replaced by a fenced rebrief: {rows:?}");
+}
+
+#[test]
+fn heap_query_finds_a_strong_shortest_retainer_chain() {
+    let s = Store::new();
+    let path = s.path().join("heap.heapsnapshot");
+    let bytes = json!({"snapshot":{"meta":{"node_fields":["type","name","id","self_size","edge_count"],
+        "edge_fields":["type","name_or_index","to_node"],"edge_types":[["property","weak"],"string_or_number","node"]}},
+        "nodes":[0,0,1,0,2, 0,1,2,100,0, 0,2,3,1,1], "edges":[1,3,5, 0,4,10, 0,5,5],
+        "strings":["GC roots","leak","owner","weakShortcut","global","cache"]}).to_string();
+    fs::write(&path, &bytes).unwrap();
+    let result = axiom::orch::forensics::query::inspect(&path).unwrap();
+    assert_eq!(result["retainer_chain"]["rows"], json!([
+        {"id":1,"name":"GC roots","via":null}, {"id":3,"name":"owner","via":"global"}, {"id":2,"name":"leak","via":"cache"}
+    ]), "heap query must ignore the shorter weak edge and prove the strong root path");
+    assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+}
+
+#[test]
+fn minidump_reduces_threads_without_claiming_symbolized_frames() {
+    let s = Store::new();
+    let path = s.path().join("stack.dmp");
+    let mut dump = vec![0; 96];
+    dump[..4].copy_from_slice(b"MDMP");
+    for (at, n) in [(4, 0xA793_u32), (8, 1), (12, 32), (32, 3), (36, 52), (40, 44), (44, 1), (48, 42), (72, 0x2000), (80, 0), (84, 96)] {
+        dump[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    }
+    fs::write(&path, &dump).unwrap();
+    let result = axiom::orch::forensics::query::inspect(&path).unwrap();
+    assert_eq!(result["rows"][0], json!({"thread_id":42,"stack_start":"0x2000","stack_bytes":0,"context_bytes":0}),
+        "minidump reduction must report captured thread stack metadata");
+    assert_eq!(result["symbolization"]["tool"], "WinDbg (cdb.exe)");
+    assert_eq!(fs::read(path).unwrap(), dump);
+}
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn ci_start(s: &Store) {
+    s.event("ci_watch_started", START, json!({"repo":"owner/project","pr":9,"tree":HEAD,"allow_retrigger":true}));
+}
+
+#[test]
+fn fake_gh_classifies_before_one_fresh_retrigger_and_records_logs() {
+    let s = Store::new();
+    ci_start(&s);
+    let mut retriggers = 0;
+    for (i, conclusion) in ["startup_failure", "startup_failure", "failure"].into_iter().enumerate() {
+        let gh = |argv: &[&str]| match argv {
+            ["api", "graphql", ..] => Ok(json!({"data":{"repository":{"pullRequest":{
+                "headRefOid":HEAD,"state":"OPEN","isDraft":false,"mergeStateStatus":"BLOCKED","reviewDecision":null,
+                "reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+                "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}
+            }}}}).to_string()),
+            ["api", endpoint] if endpoint.contains("/actions/runs?") => Ok(json!({"workflow_runs":[{
+                "id":317,"head_sha":HEAD,"run_attempt":i + 1,"status":"completed","conclusion":conclusion
+            }]}).to_string()),
+            ["run", "view", "317", "--repo", "owner/project", "--attempt", _, "--log-failed"] => Ok(format!("actual log from attempt {}", i + 1)),
+            ["run", "rerun", "317", "--repo", "owner/project"] => {
+                let journal = fs::read_to_string(s.path().join("ci-evidence.jsonl")).unwrap_or_default();
+                assert!(journal.contains("infrastructure") && journal.contains("actual log from attempt 1"), "classification and log must be durable before rerun");
+                retriggers += 1;
+                Ok(String::new())
+            }
+            _ => panic!("unexpected fake gh call: {argv:?}"),
+        };
+        let result = watch::poll_ci_with(s.path(), START + i as u64 * watch::FALLBACK_MS, gh);
+        assert!(result.is_ok(), "watch-pr must consume forge evidence through fake gh: {result:?}");
+    }
+    assert_eq!(retriggers, 1, "only one whole-run retrigger for the immutable head");
+    let logs = fs::read_to_string(s.path().join("ci-evidence.jsonl")).unwrap_or_default();
+    assert!(logs.contains("actual log from attempt 3") && logs.contains("test_or_unknown_failure"));
+}
+
+#[test]
+fn fake_gh_never_retries_forbidden_and_respects_deadline() {
+    let s = Store::new();
+    ci_start(&s);
+    let mut calls = 0;
+    for at in [START, START + watch::FALLBACK_MS, START + 3_600_000] {
+        let _ = watch::poll_ci_with(s.path(), at, |_| {
+            calls += 1;
+            Err(axiom::base::Failure::new("security_403", "fixture forbidden"))
+        });
+    }
+    assert_eq!(calls, 1, "403 must latch and never query or rerun the frozen target again");
+    let evidence = fs::read_to_string(s.path().join("ci-watch.jsonl")).unwrap_or_default();
+    assert!(evidence.contains("security_403"), "403 must be durable owner-visible evidence");
+    let late = Store::new();
+    ci_start(&late);
+    let _ = watch::poll_ci_with(late.path(), START + 3_600_000, |_| panic!("expired watch queried gh"));
+    let evidence = fs::read_to_string(late.path().join("ci-watch.jsonl")).unwrap_or_default();
+    assert!(evidence.contains("deadline_elapsed"), "expired watch must never masquerade as green");
+}
