@@ -17,13 +17,13 @@ deviation = "Status does not own narrator, orch report, or video."
 rows = ["PL-105", "PL-106", "PL-121", "PL-160", "PL-161", "PO-67"]
 implementation = "src/orch/forensics.rs"
 tests = "tests/no_silent_waits.rs"
-deviation = "No Windows debugger approval; minidump header detection does not resolve symbols; Linux kernel stack reads require permission."
+deviation = "Heap retainer chains and offline minidump thread/exception metadata are covered. Symbolized unwind and live Windows capture are NOT_RUN without approved WinDbg (cdb.exe) and matching symbols. Linux kernel stack reads require permission."
 
 [[mechanism]]
 rows = ["PM-37", "PM-42", "PL-119"]
 implementation = "src/orch/watch.rs"
 tests = "tests/no_silent_waits.rs"
-deviation = "Rust fixture coverage for the engine CI evidence/classify-before-retrigger policy only. Not a complete watch-pr CLI/GitHub/policy port."
+deviation = "Rust engine adaptation for a frozen GitHub PR/head, with fake gh coverage, paginated review threads, fail-closed forge verdict and one authorized whole-run retry for confirmed infrastructure. Not a complete standalone watch-pr CLI or stack-policy port."
 
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
@@ -33,10 +33,11 @@ port = "not_ported"
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
 sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
-port = "not_ported"
+port = "partial"
+rust_test = "tests/no_silent_waits.rs::fake_gh_reads_later_review_threads_before_declaring_clean"
 
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
 sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
 port = "partial"
-rust_test = "tests/no_silent_waits.rs::infra_failure_classified_before_retrigger"
+rust_test = "tests/no_silent_waits.rs::fake_gh_classifies_before_one_fresh_retrigger_and_records_logs"

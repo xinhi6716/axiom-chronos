@@ -1,3 +1,4 @@
+use super::forensics::{append, ci_class, json_lines, record_ci};
 use crate::base::{
     self,
     events::{self, Event, ProgressKind},
@@ -7,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -49,111 +50,21 @@ const fn site(
     }
 }
 
+#[rustfmt::skip]
 pub const WAIT_SITES: &[WaitSite] = &[
-    site(
-        "supervisor",
-        120 * SECOND,
-        90 * SECOND,
-        "owner pid or lease",
-        "journal transition",
-        "alert",
-    ),
-    site(
-        "core",
-        120 * SECOND,
-        90 * SECOND,
-        "session pid or lease",
-        "decision receipt",
-        "restart_fresh",
-    ),
-    site(
-        "dispatcher",
-        120 * SECOND,
-        90 * SECOND,
-        "child pid or lease",
-        "dispatch receipt",
-        "restart_fresh",
-    ),
-    site(
-        "codex",
-        60 * MINUTE,
-        90 * SECOND,
-        "child pid or claim lease",
-        "attempt receipt, patch-id or typed progress",
-        "reclaim",
-    ),
-    site(
-        "build_test",
-        60 * MINUTE,
-        PATCH_STALL_MS,
-        "child pid or command lease",
-        "check or matrix receipt",
-        "mark_interrupted",
-    ),
-    site(
-        "bridge",
-        90 * SECOND,
-        90 * SECOND,
-        "host pid or request lease",
-        "call result",
-        "alert",
-    ),
-    site(
-        "mcp",
-        90 * SECOND,
-        90 * SECOND,
-        "transport heartbeat or request lease",
-        "call result",
-        "restart_fresh",
-    ),
-    site(
-        "orch",
-        90 * SECOND,
-        90 * SECOND,
-        "host pid or operation lease",
-        "journal result",
-        "mark_interrupted",
-    ),
-    site(
-        "hook",
-        90 * SECOND,
-        90 * SECOND,
-        "hook pid or invocation lease",
-        "hook result",
-        "alert",
-    ),
-    site(
-        "council",
-        90 * SECOND,
-        90 * SECOND,
-        "member pid or decision lease",
-        "decision receipt",
-        "alert",
-    ),
-    site(
-        "background_agent",
-        120 * SECOND,
-        90 * SECOND,
-        "child pid or agent lease",
-        "worker result",
-        "alert",
-    ),
-    site(
-        "merge_queue",
-        90 * SECOND,
-        90 * SECOND,
-        "queue lease or heartbeat",
-        "candidate state event",
-        "alert",
-    ),
-    site(
-        "ci",
-        60 * MINUTE,
-        30 * MINUTE,
-        "forge run state",
-        "check transition or job log",
-        "alert",
-    ),
+    site("supervisor", 120 * SECOND, 90 * SECOND, "owner pid or lease", "journal transition", "alert"),
+    site("core", 120 * SECOND, 90 * SECOND, "session pid or lease", "decision receipt", "restart_fresh"),
+    site("dispatcher", 120 * SECOND, 90 * SECOND, "child pid or lease", "dispatch receipt", "restart_fresh"),
+    site("codex", 60 * MINUTE, 90 * SECOND, "child pid or claim lease", "attempt receipt, patch-id or typed progress", "reclaim"),
+    site("build_test", 60 * MINUTE, PATCH_STALL_MS, "child pid or command lease", "check or matrix receipt", "mark_interrupted"),
+    site("bridge", 90 * SECOND, 90 * SECOND, "host pid or request lease", "call result", "alert"),
+    site("mcp", 90 * SECOND, 90 * SECOND, "transport heartbeat or request lease", "call result", "restart_fresh"),
+    site("orch", 90 * SECOND, 90 * SECOND, "host pid or operation lease", "journal result", "mark_interrupted"),
+    site("hook", 90 * SECOND, 90 * SECOND, "hook pid or invocation lease", "hook result", "alert"),
+    site("council", 90 * SECOND, 90 * SECOND, "member pid or decision lease", "decision receipt", "alert"),
+    site("background_agent", 120 * SECOND, 90 * SECOND, "child pid or agent lease", "worker result", "alert"),
+    site("merge_queue", 90 * SECOND, 90 * SECOND, "queue lease or heartbeat", "candidate state event", "alert"),
+    site("ci", 60 * MINUTE, 30 * MINUTE, "forge run state", "check transition or job log", "alert"),
 ];
 
 fn site_for(name: &str) -> Option<&'static WaitSite> {
@@ -170,10 +81,7 @@ fn stage_site(stage: &str) -> Option<&'static WaitSite> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
 fn io_error(error: io::Error) -> Failure {
@@ -182,51 +90,6 @@ fn io_error(error: io::Error) -> Failure {
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|v| !v.is_empty())
-}
-
-pub(crate) fn json_lines(path: &Path) -> Res<Vec<Value>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(err) => return Err(io_error(err)),
-    };
-    bytes
-        .split_inclusive(|b| *b == b'\n')
-        .filter(|line| line.ends_with(b"\n") && !line.iter().all(u8::is_ascii_whitespace))
-        .map(|line| {
-            serde_json::from_slice(line)
-                .map_err(|err| Failure::new("invalid_data", format!("{}: {err}", path.display())))
-        })
-        .collect()
-}
-
-fn append(path: &Path, row: &Value) -> Res<()> {
-    let mut bytes =
-        serde_json::to_vec(row).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
-    bytes.push(b'\n');
-    let mut f = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-        .map_err(io_error)?;
-    use std::io::{Read, Seek, SeekFrom};
-    let mut end = f.seek(SeekFrom::End(0)).map_err(io_error)?;
-    while end > 0 {
-        let mut byte = [0u8; 1];
-        f.seek(SeekFrom::Start(end - 1)).map_err(io_error)?;
-        f.read_exact(&mut byte).map_err(io_error)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        end -= 1;
-    }
-    if f.metadata().map_err(io_error)?.len() != end {
-        f.set_len(end).map_err(io_error)?;
-    }
-    f.seek(SeekFrom::Start(end)).map_err(io_error)?;
-    f.write_all(&bytes).map_err(io_error)
 }
 
 fn event_time(event: &Event) -> u64 {
@@ -248,6 +111,7 @@ struct Wait {
     exit: Option<u64>,
     forbidden: Option<u64>,
     limited: Option<(u64, u64)>,
+    failure: Option<(u64, &'static str, &'static str)>,
     last_progress: u64,
     patches: BTreeSet<String>,
     patch_at: Option<u64>,
@@ -279,6 +143,7 @@ impl Wait {
             exit: None,
             forbidden: None,
             limited: None,
+            failure: None,
             last_progress: start,
             patches: BTreeSet::new(),
             patch_at: None,
@@ -310,17 +175,20 @@ impl Wait {
                     Some(429) => {
                         self.limited = Some((
                             at,
-                            at.saturating_add(
-                                data["retry_after_ms"]
-                                    .as_u64()
-                                    .unwrap_or(FALLBACK_MS)
-                                    .max(SECOND),
-                            ),
+                            at.saturating_add(data["retry_after_ms"].as_u64().unwrap_or(FALLBACK_MS).max(SECOND)),
                         ))
                     }
                     _ => self.limited = None,
                 },
                 "wait_progress" => self.last_progress = self.last_progress.max(at),
+                "worker_failure" if self.site.name == "codex" => {
+                    self.failure = match text(data, "cause") {
+                        Some("context_limit") => Some((at, "context_limit", "smaller_scope")),
+                        Some("transport") => Some((at, "transport", "same_brief")),
+                        Some("tool_error") => Some((at, "tool_error", "change_route")),
+                        _ => self.failure,
+                    };
+                }
                 _ => {}
             }
         }
@@ -336,38 +204,35 @@ impl Wait {
         if let Some(kind) = ProgressKind::parse(&event.kind) {
             self.last_progress = self.last_progress.max(at);
             let detail = &data["detail"];
-            if kind == ProgressKind::WorkerStarted
-                && self.site.name == "codex"
-                && self.pid.is_none()
-            {
-                self.pid = detail["pid"]
-                    .as_u64()
-                    .and_then(|pid| u32::try_from(pid).ok());
+            if kind == ProgressKind::WorkerStarted && self.site.name == "codex" && self.pid.is_none() {
+                self.pid = detail["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
                 self.pid_start = detail["pid_start"].as_u64();
             }
             if kind == ProgressKind::VerifyEnd {
                 let check_id = &detail["check_id"];
                 if check_id.is_null() || self.verify_ids.insert(check_id.to_string()) {
                     let slop = &detail["slop"];
-                    self.slop =
-                        text(slop, "rule_id")
-                            .zip(text(slop, "location"))
-                            .map(|(rule, loc)| {
-                                let (count, since) = self
-                                    .slop
-                                    .as_ref()
-                                    .filter(|(r, l, _, _)| r == rule && l == loc)
-                                    .map_or((1, at), |(_, _, count, since)| (count + 1, *since));
-                                (rule.into(), loc.into(), count, since)
-                            });
+                    self.slop = text(slop, "rule_id").zip(text(slop, "location")).map(|(rule, loc)| {
+                        let (count, since) = self
+                            .slop
+                            .as_ref()
+                            .filter(|(r, l, _, _)| r == rule && l == loc)
+                            .map_or((1, at), |(_, _, count, since)| (count + 1, *since));
+                        (rule.into(), loc.into(), count, since)
+                    });
                 }
             }
         }
     }
 
-    fn decision(&self, now: u64, settled: Option<&Value>, alive: Option<bool>) -> Option<Value> {
+    fn decision(&self, now: u64, settled: Option<&Value>, alive: Option<bool>, failed_fixes: usize) -> Option<Value> {
         let (why, action, since) = if let Some(at) = self.forbidden {
             ("security_403", "alert", at)
+        } else if let Some((at, _)) = self.limited.filter(|(_, retry)| *retry > now) {
+            ("rate_limited_429", "back_off", at)
+        } else if let Some((at, cause, _)) = self.failure.filter(|_| settled.is_none_or(|r| r["end"] != "completed"))
+        {
+            (cause, if failed_fixes >= 2 { "alert" } else { "restart_fresh" }, at)
         } else if self.notified {
             return None;
         } else if let Some(row) = settled {
@@ -389,51 +254,30 @@ impl Wait {
             ("missing_result", "mark_interrupted", at)
         } else if alive == Some(false) {
             ("process_gone", self.site.recovery, now)
-        } else if let Some((_, _, _, since)) =
-            self.slop.as_ref().filter(|(_, _, count, _)| *count >= 3)
-        {
+        } else if let Some((_, _, _, since)) = self.slop.as_ref().filter(|(_, _, count, _)| *count >= 3) {
             ("repeated_slop", "pause", *since)
         } else if self.site.name == "codex"
             && self.unit.is_some()
             && now.saturating_sub(self.patch_at.unwrap_or(self.start)) >= PATCH_STALL_MS
         {
-            (
-                "no_new_patch",
-                "pause",
-                self.patch_at.unwrap_or(self.start) + PATCH_STALL_MS,
-            )
+            ("no_new_patch", "pause", self.patch_at.unwrap_or(self.start) + PATCH_STALL_MS)
         } else if self.lease.is_some_and(|until| until <= now) {
             ("lease_expired", self.site.recovery, self.lease?)
         } else if now.saturating_sub(self.start) >= self.site.deadline_ms {
-            (
-                "deadline_elapsed",
-                self.site.recovery,
-                self.start + self.site.deadline_ms,
-            )
-        } else if self.site.name == "codex"
-            && now.saturating_sub(self.last_progress) >= self.site.stall_ms
-        {
-            (
-                "no_progress",
-                self.site.recovery,
-                self.last_progress + self.site.stall_ms,
-            )
+            ("deadline_elapsed", self.site.recovery, self.start + self.site.deadline_ms)
+        } else if self.site.name == "codex" && now.saturating_sub(self.last_progress) >= self.site.stall_ms {
+            ("no_progress", self.site.recovery, self.last_progress + self.site.stall_ms)
         } else {
             return None;
         };
-        let key = json!([
-            self.id,
-            self.attempt,
-            why,
-            if why == "rate_limited_429" {
-                since
-            } else {
-                self.start
-            }
-        ]);
+        let key = json!([self.id, self.attempt, why, if why == "rate_limited_429" { since } else { self.start }]);
         let mut row = json!({"key":key,"id":self.id,"attempt":self.attempt,"unit":self.unit,"module":self.module,"what":self.site.name,"why":why,"since_ms":since,"action":action});
         if why == "rate_limited_429" {
             row["retry_at_ms"] = json!(self.limited?.1);
+        }
+        if let Some((_, _, pick)) = self.failure.filter(|(_, cause, _)| *cause == why) {
+            row["redispatch"] = json!(if failed_fixes >= 2 { "rebrief" } else { pick });
+            row["failed_fixes"] = json!(failed_fixes);
         }
         Some(row)
     }
@@ -451,16 +295,9 @@ struct Snapshot {
 
 impl Snapshot {
     fn load(store: &Path, now: u64) -> Res<Self> {
-        let events: Vec<_> = events::read_events(store, 0)?
-            .into_iter()
-            .filter(|e| event_time(e) <= now)
-            .collect();
+        let events: Vec<_> = events::read_events(store, 0)?.into_iter().filter(|e| event_time(e) <= now).collect();
         let receipts = json_lines(&store.join("receipts/attempts.jsonl"))?;
-        let units = if store.join("units.tsv").exists() {
-            super::store::read_units(store)?
-        } else {
-            vec![]
-        };
+        let units = if store.join("units.tsv").exists() { super::store::read_units(store)? } else { vec![] };
         let claims = super::store::read_claims(store)?;
         let mut current = BTreeMap::<String, (u64, String)>::new();
         let mut settled = BTreeMap::new();
@@ -477,10 +314,9 @@ impl Snapshot {
                     settled.insert(id.to_owned(), row.clone());
                 }
                 Some("open") => {
-                    let (Some(at), Some(site)) = (
-                        row["claimed_ms"].as_u64(),
-                        text(row, "stage").and_then(stage_site),
-                    ) else {
+                    let (Some(at), Some(site)) =
+                        (row["claimed_ms"].as_u64(), text(row, "stage").and_then(stage_site))
+                    else {
                         continue;
                     };
                     if at > now {
@@ -506,25 +342,13 @@ impl Snapshot {
             if e.kind != "wait_started" {
                 continue;
             }
-            let (Some(id), Some(attempt), Some(site)) = (
-                text(&e.data, "id"),
-                text(&e.data, "attempt"),
-                text(&e.data, "site").and_then(site_for),
-            ) else {
+            let (Some(id), Some(attempt), Some(site)) =
+                (text(&e.data, "id"), text(&e.data, "attempt"), text(&e.data, "site").and_then(site_for))
+            else {
                 continue;
             };
-            let mut wait = Wait::new(
-                id,
-                attempt,
-                e.unit.clone(),
-                e.module.clone(),
-                site,
-                event_time(e),
-            );
-            wait.pid = e.data["pid"]
-                .as_u64()
-                .and_then(|pid| u32::try_from(pid).ok())
-                .filter(|pid| *pid != 0);
+            let mut wait = Wait::new(id, attempt, e.unit.clone(), e.module.clone(), site, event_time(e));
+            wait.pid = e.data["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0);
             wait.pid_start = e.data["pid_start"].as_u64();
             wait.lease = e.data["lease_until_ms"].as_u64();
             note_current(&mut current, &wait);
@@ -550,10 +374,7 @@ impl Snapshot {
             .into_values()
             .filter(|w| {
                 !(w.from_receipt && explicit.contains(&w.attempt))
-                    && w.unit
-                        .as_ref()
-                        .and_then(|u| current.get(u))
-                        .is_none_or(|(_, id)| id == &w.attempt)
+                    && w.unit.as_ref().and_then(|u| current.get(u)).is_none_or(|(_, id)| id == &w.attempt)
             })
             .map(|mut wait| {
                 for e in &events {
@@ -562,36 +383,20 @@ impl Snapshot {
                 wait
             })
             .collect();
-        let remaining: Vec<_> = units
-            .iter()
-            .filter(|u| u.superseded_by().is_none() && u.state != "verified")
-            .collect();
-        let remaining_modules = remaining
-            .iter()
-            .map(|u| &u.track)
-            .collect::<BTreeSet<_>>()
-            .len();
+        let remaining: Vec<_> =
+            units.iter().filter(|u| u.superseded_by().is_none() && u.state != "verified").collect();
+        let remaining_modules = remaining.iter().map(|u| &u.track).collect::<BTreeSet<_>>().len();
         let done_gate = match super::evidence::done_gate(store, true) {
             Ok(()) => json!({"passed":true}),
             Err(err) => json!({"passed":false,"kind":err.kind,"reason":err.message}),
         };
-        Ok(Self {
-            events,
-            receipts,
-            waits,
-            settled,
-            remaining_units: remaining.len(),
-            remaining_modules,
-            done_gate,
-        })
+        Ok(Self { events, receipts, waits, settled, remaining_units: remaining.len(), remaining_modules, done_gate })
     }
 }
 
 fn note_current(current: &mut BTreeMap<String, (u64, String)>, wait: &Wait) {
     if let Some(unit) = &wait.unit {
-        let old = current
-            .entry(unit.clone())
-            .or_insert_with(|| (wait.start, wait.attempt.clone()));
+        let old = current.entry(unit.clone()).or_insert_with(|| (wait.start, wait.attempt.clone()));
         if old.0 <= wait.start {
             *old = (wait.start, wait.attempt.clone());
         }
@@ -623,9 +428,7 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
     let mut checks = BTreeMap::new();
     for e in &snapshot.events {
         let data = &e.data;
-        let id = text(data, "id")
-            .map(str::to_owned)
-            .unwrap_or_else(|| e.seq.to_string());
+        let id = text(data, "id").map(str::to_owned).unwrap_or_else(|| e.seq.to_string());
         let kind = match e.kind.as_str() {
             "approval_requested" => "approval",
             "person_request" => "person_request",
@@ -655,22 +458,10 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
         };
         pending.insert((kind, id.clone()), json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":data.get("evidence"),"risk":data.get("risk"),"pick":data.get("pick")}));
     }
-    (
-        pending.into_values().collect(),
-        checks
-            .into_values()
-            .filter(|c| c["status"] == "inconclusive")
-            .collect(),
-    )
+    (pending.into_values().collect(), checks.into_values().filter(|c| c["status"] == "inconclusive").collect())
 }
 
-fn status(
-    store: &Path,
-    now: u64,
-    snapshot: &Snapshot,
-    stuck: &[Value],
-    history: &[Value],
-) -> Res<PathBuf> {
+fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history: &[Value]) -> Res<PathBuf> {
     let running: Vec<Value> = snapshot
         .waits
         .iter()
@@ -684,7 +475,20 @@ fn status(
     } else {
         format!("You have {} pending decision(s).", pending.len())
     };
-    let summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
+    let mut summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
+    let ci = if let Some(seq) = armed_ci(&snapshot.events, now).map(|e| e.seq) {
+        let latest = json_lines(&store.join("ci-watch.jsonl"))?.into_iter().rev().find(|r| r["source_seq"] == seq);
+        if let Some(row) = latest {
+            if let Some(label) = text(&row, "status") {
+                summary.push_str(&format!(" GitHub PR watch: {}.", label.replace('_', " ")));
+            }
+            json!({"target":row["key"],"status":row["status"]})
+        } else {
+            json!({"status":"awaiting_observation"})
+        }
+    } else {
+        Value::Null
+    };
     let latest_receipt = snapshot
         .receipts
         .iter()
@@ -696,28 +500,32 @@ fn status(
         })
         .filter(|at| *at <= now)
         .max();
-    let value = json!({"version":1,"wish":base::wish_of_store(store),"generated_ms":now,"seq":snapshot.events.last().map_or(0, |e| e.seq),"running":running,"stuck":stuck,"remaining":{"units":snapshot.remaining_units,"modules":snapshot.remaining_modules},"eta":null,"alerts":alerts,"summary":summary,"latest_activity_at":latest_progress(snapshot),"latest_receipt_ms":latest_receipt,"waiting_on_owner":pending,"inconclusive_checks":checks,"done_gate":snapshot.done_gate});
+    let value = json!({"version":1,"wish":base::wish_of_store(store),"generated_ms":now,"seq":snapshot.events.last().map_or(0, |e| e.seq),"running":running,"stuck":stuck,"remaining":{"units":snapshot.remaining_units,"modules":snapshot.remaining_modules},"eta":null,"alerts":alerts,"summary":summary,"latest_activity_at":latest_progress(snapshot),"latest_receipt_ms":latest_receipt,"waiting_on_owner":pending,"inconclusive_checks":checks,"done_gate":snapshot.done_gate,"ci_watch":ci});
     let path = store.join("status.json");
-    let bytes =
-        serde_json::to_vec(&value).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
+    let bytes = serde_json::to_vec(&value).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
     base::atomic_write(&path, &bytes).map_err(io_error)?;
     Ok(path)
 }
 
 pub fn tick(store: &Path) -> Res<Vec<Value>> {
-    run_tick(
+    let now = now_ms();
+    let actions = run_tick(
         store,
-        now_ms(),
+        now,
         |pid, start| {
             if !base::proc::pid_alive(pid) {
                 return Some(false);
             }
-            start
-                .zip(super::forensics::process_start(pid))
-                .map(|(expected, actual)| expected == actual)
+            start.zip(super::forensics::process_start(pid)).map(|(expected, actual)| expected == actual)
         },
         true,
-    )
+    )?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    match poll_ci_with(store, now, |argv| github(argv, deadline)) {
+        Err(e) if e.kind == "ci_busy" => (),
+        other => other?,
+    }
+    Ok(actions)
 }
 
 #[doc(hidden)]
@@ -726,30 +534,259 @@ pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -
 }
 
 #[doc(hidden)]
-pub fn poll_ci_with(
-    _store: &Path,
-    _now: u64,
-    _gh: impl FnMut(&[&str]) -> Res<String>,
+pub fn poll_ci_with(store: &Path, now: u64, mut gh: impl FnMut(&[&str]) -> Res<String>) -> Res<()> {
+    let events = events::read_events(store, 0)?;
+    let Some(armed) = armed_ci(&events, now) else {
+        return Ok(());
+    };
+    let (Some(repo), Some(pr), Some(tree)) =
+        (text(&armed.data, "repo"), armed.data["pr"].as_u64(), text(&armed.data, "tree"))
+    else {
+        return Err(ci_error("watch requires repo, PR and head SHA"));
+    };
+    let (owner, project) = repo.split_once('/').ok_or_else(|| ci_error("expected owner/repository"))?;
+    if [owner, project].iter().any(|part| {
+        part.is_empty()
+            || part.starts_with(['.', '-'])
+            || !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    }) || pr == 0
+        || pr > i32::MAX as u64
+        || tree.len() != 40
+        || !tree.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(ci_error("invalid CI watch coordinates"));
+    }
+    let _lock = try_lock(store, "ci-watch.lock", "ci_busy")?;
+    let journal = store.join("ci-watch.jsonl");
+    let history = json_lines(&journal)?;
+    let key = json!([repo.to_ascii_lowercase(), pr, tree.to_ascii_lowercase()]);
+    if let Some(denied) = history.iter().rev().find(|r| r["key"][0] == key[0] && r["status"] == "security_403") {
+        if denied["source_seq"] != armed.seq {
+            append(
+                &journal,
+                &json!({"key":key,"source_seq":armed.seq,"at_ms":now,"status":"security_403","terminal":true}),
+            )?;
+        }
+        return Ok(());
+    }
+    if let Some(last) = history.iter().rev().find(|r| r["key"] == key && r["source_seq"] == armed.seq) {
+        if last["terminal"] == true || last["next_ms"].as_u64().is_some_and(|at| at > now) {
+            return Ok(());
+        }
+    }
+    let (status, terminal, delay) = if now.saturating_sub(event_time(armed)) >= 60 * MINUTE {
+        ("deadline_elapsed".to_owned(), true, 0)
+    } else {
+        match query_pr(&mut gh, owner, project, pr, tree).and_then(|status| {
+            if !matches!(status, "merged" | "closed" | "head_changed") {
+                observe_runs(store, &mut gh, repo, tree, armed.data["allow_retrigger"] == true)?;
+            }
+            Ok(status)
+        }) {
+            Ok(status) => {
+                (status.to_owned(), matches!(status, "ready" | "merged" | "closed" | "head_changed"), FALLBACK_MS)
+            }
+            Err(e) if e.kind == "security_403" => (e.kind, true, 0),
+            Err(e) if e.kind == "rate_limited_429" => {
+                (e.kind, false, e.message.parse().unwrap_or(MINUTE).max(SECOND))
+            }
+            Err(_) => ("status_unavailable".into(), false, MINUTE),
+        }
+    };
+    append(
+        &journal,
+        &json!({"key":key,"source_seq":armed.seq,"at_ms":now,"next_ms":now.saturating_add(delay),"status":status,"terminal":terminal}),
+    )
+}
+
+fn armed_ci(events: &[Event], now: u64) -> Option<&Event> {
+    events
+        .iter()
+        .rev()
+        .find(|e| matches!(e.kind.as_str(), "ci_watch_started" | "ci_watch_stopped") && event_time(e) <= now)
+        .filter(|e| e.kind == "ci_watch_started")
+}
+
+fn ci_error(message: impl Into<String>) -> Failure {
+    Failure::new("ci_watch", message)
+}
+
+fn github(argv: &[&str], deadline: std::time::Instant) -> Res<String> {
+    use std::process::Stdio;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(ci_error("GitHub query deadline elapsed"));
+    }
+    let mut cmd = base::proc::cmd("gh");
+    cmd.args(argv)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_HOST", "github.com")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = base::proc::capture(base::proc::spawn_group(&mut cmd).map_err(io_error)?, remaining)?;
+    if result.exit_code == 0 && !result.holders_ended {
+        return String::from_utf8(result.stdout).map_err(|e| ci_error(e.to_string()));
+    }
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if stderr.contains("HTTP 403") {
+        return Err(Failure::new("security_403", "GitHub refused access"));
+    }
+    if stderr.contains("HTTP 429") {
+        let ms = stderr
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+            .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+            .unwrap_or(60)
+            .saturating_mul(SECOND);
+        return Err(Failure::new("rate_limited_429", ms.to_string()));
+    }
+    Err(ci_error("gh command failed or exceeded deadline"))
+}
+
+fn query_pr(
+    gh: &mut impl FnMut(&[&str]) -> Res<String>,
+    owner: &str,
+    project: &str,
+    pr: u64,
+    tree: &str,
+) -> Res<&'static str> {
+    const QUERY: &str = "query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){headRefOid state isDraft mergeable mergeStateStatus reviewDecision commits(last:1){nodes{commit{oid statusCheckRollup{state}}}} reviewThreads(first:100,after:$cursor){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}";
+    let (owner, repo, pr) = (format!("owner={owner}"), format!("repo={project}"), format!("pr={pr}"));
+    let query = format!("query={QUERY}");
+    let mut cursor = None::<String>;
+    let mut cursors = BTreeSet::new();
+    loop {
+        let mut args = vec!["api", "graphql", "-f", &query, "-F", &owner, "-F", &repo, "-F", &pr];
+        let extra = cursor.as_ref().map(|s| format!("cursor={s}"));
+        if let Some(extra) = &extra {
+            args.extend(["-f", extra]);
+        }
+        let page: Value = serde_json::from_str(&gh(&args)?).map_err(|e| ci_error(e.to_string()))?;
+        let p = &page["data"]["repository"]["pullRequest"];
+        if page.get("errors").is_some() || p["headRefOid"].as_str().is_none() {
+            return Err(ci_error("missing PR facts"));
+        }
+        if !text(p, "headRefOid").is_some_and(|head| head.eq_ignore_ascii_case(tree)) {
+            return Ok("head_changed");
+        }
+        match p["state"].as_str() {
+            Some("MERGED") => return Ok("merged"),
+            Some("CLOSED") => return Ok("closed"),
+            Some("OPEN") => (),
+            _ => return Err(ci_error("unknown PR state")),
+        }
+        if p["mergeable"] == "CONFLICTING" || matches!(p["mergeStateStatus"].as_str(), Some("DIRTY" | "CONFLICTING"))
+        {
+            return Ok("merge_conflicts");
+        }
+        let threads = &p["reviewThreads"];
+        let nodes = threads["nodes"].as_array().ok_or_else(|| ci_error("missing review threads"))?;
+        if nodes.iter().any(|n| n["isResolved"] == false) {
+            return Ok("review_threads");
+        }
+        if nodes.iter().any(|n| !n["isResolved"].is_boolean()) {
+            return Err(ci_error("invalid review thread"));
+        }
+        if threads["pageInfo"]["hasNextPage"] == false {
+            let commit = &p["commits"]["nodes"][0]["commit"];
+            if !text(commit, "oid").is_some_and(|oid| oid.eq_ignore_ascii_case(tree)) {
+                return Ok("checks_unavailable");
+            }
+            return Ok(match commit["statusCheckRollup"]["state"].as_str() {
+                Some("FAILURE" | "ERROR") => "failing_checks",
+                Some("PENDING" | "EXPECTED") => "pending_checks",
+                Some("SUCCESS") if p["isDraft"] == true || p["reviewDecision"] == "CHANGES_REQUESTED" => "merge_gate",
+                Some("SUCCESS")
+                    if p["mergeStateStatus"] == "CLEAN"
+                        && p["isDraft"] == false
+                        && p["mergeable"] == "MERGEABLE"
+                        && (p["reviewDecision"].is_null() || p["reviewDecision"] == "APPROVED") =>
+                {
+                    "ready"
+                }
+                Some("SUCCESS") => "merge_gate",
+                _ => "checks_unavailable",
+            });
+        }
+        cursor = text(&threads["pageInfo"], "endCursor")
+            .filter(|c| threads["pageInfo"]["hasNextPage"] == true && cursors.insert(c.to_string()))
+            .map(str::to_owned);
+        if cursor.is_none() {
+            return Err(ci_error("invalid review-thread pagination"));
+        }
+    }
+}
+
+fn observe_runs(
+    store: &Path,
+    gh: &mut impl FnMut(&[&str]) -> Res<String>,
+    repo: &str,
+    tree: &str,
+    allow: bool,
 ) -> Res<()> {
-    Err(Failure::new("not_implemented", "GitHub watch"))
+    let path = store.join("ci-evidence.jsonl");
+    let mut records = json_lines(&path)?;
+    let endpoint = format!("repos/{repo}/actions/runs?head_sha={tree}&per_page=100");
+    let data: Value = serde_json::from_str(&gh(&["api", &endpoint])?).map_err(|e| ci_error(e.to_string()))?;
+    let runs = data["workflow_runs"].as_array().ok_or_else(|| ci_error("missing workflow runs"))?;
+    if data["total_count"].as_u64().is_some_and(|n| n > runs.len() as u64) {
+        return Err(ci_error("workflow run listing incomplete"));
+    }
+    for run in runs.iter().filter(|r| r["head_sha"] == tree && r["status"] == "completed") {
+        let (Some(id), Some(attempt), Some(conclusion)) =
+            (run["id"].as_u64(), run["run_attempt"].as_u64(), text(run, "conclusion"))
+        else {
+            continue;
+        };
+        if id == 0
+            || attempt == 0
+            || records.iter().any(|r| same_repo(r, repo) && r["run_id"] == id && r["run_attempt"] == attempt)
+        {
+            continue;
+        }
+        let class = ci_class(conclusion);
+        let retry = allow
+            && class == "infrastructure"
+            && attempt == 1
+            && !records.iter().any(|r| same_repo(r, repo) && r["tree"] == tree && r["retrigger"] == true);
+        let run_id = id.to_string();
+        let log = if class == "passed" {
+            None
+        } else {
+            Some(gh(&["run", "view", &run_id, "--repo", repo, "--attempt", &attempt.to_string(), "--log-failed"])?)
+        };
+        let row = json!({"repo":repo,"run_id":id,"tree":tree,"run_attempt":attempt,"conclusion":conclusion,"job_log":log,"command":"fulltest --external","provenance":"ci","class":class,"retrigger":retry});
+        append(&path, &row)?;
+        records.push(row);
+        if retry {
+            gh(&["run", "rerun", &run_id, "--repo", repo])?;
+        }
+    }
+    Ok(())
+}
+
+fn same_repo(row: &Value, repo: &str) -> bool {
+    text(row, "repo").is_some_and(|old| old.eq_ignore_ascii_case(repo))
 }
 
 fn watch_lock(store: &Path) -> Res<fs::File> {
     if !store.is_dir() {
-        return Err(Failure::new(
-            "not_found",
-            format!("store not found: {}", store.display()),
-        ));
+        return Err(Failure::new("not_found", format!("store not found: {}", store.display())));
     }
+    try_lock(store, "watch.lock", "watch_busy")
+}
+
+fn try_lock(store: &Path, name: &str, busy: &str) -> Res<fs::File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(store.join("watch.lock"))
+        .open(store.join(name))
         .map_err(io_error)?;
-    file.try_lock()
-        .map_err(|err| Failure::new("watch_busy", err.to_string()))?;
+    file.try_lock().map_err(|err| Failure::new(busy, err.to_string()))?;
     Ok(file)
 }
 
@@ -765,10 +802,23 @@ fn run_tick(
     let mut history = json_lines(&history_path)?;
     let mut actions = Vec::new();
     let mut stuck = Vec::new();
+    let mut fixes = BTreeMap::<_, BTreeSet<_>>::new();
+    for e in snapshot.events.iter().filter(|e| e.kind == "worker_fix_result") {
+        if let (Some(unit), Some(id)) = (e.unit.as_deref(), text(&e.data, "fix_id")) {
+            let failed = fixes.entry(unit).or_default();
+            match text(&e.data, "outcome") {
+                Some("failed") => {
+                    failed.insert(id);
+                }
+                Some("passed" | "rebriefed") => failed.clear(),
+                _ => {}
+            }
+        }
+    }
     for wait in &snapshot.waits {
         let liveness = wait.pid.and_then(|pid| alive(pid, wait.pid_start));
-        let Some(mut row) = wait.decision(now, snapshot.settled.get(&wait.attempt), liveness)
-        else {
+        let count = wait.unit.as_deref().and_then(|unit| fixes.get(unit)).map_or(0, BTreeSet::len);
+        let Some(mut row) = wait.decision(now, snapshot.settled.get(&wait.attempt), liveness, count) else {
             continue;
         };
         if let Some(old) = history.iter().find(|old| old["key"] == row["key"]) {
@@ -777,21 +827,10 @@ fn run_tick(
             }
             continue;
         }
-        row["kind"] = json!(if row["action"] == "alert" || row["action"] == "back_off" {
-            "alert"
-        } else {
-            "stall"
-        });
+        row["kind"] = json!(if row["action"] == "alert" || row["action"] == "back_off" { "alert" } else { "stall" });
         row["at_ms"] = json!(now);
-        if !matches!(
-            row["why"].as_str(),
-            Some("completion_recovered" | "security_403" | "rate_limited_429")
-        ) {
-            let target = if capture_live && liveness == Some(true) {
-                wait.pid.zip(wait.pid_start)
-            } else {
-                None
-            };
+        if !matches!(row["why"].as_str(), Some("completion_recovered" | "security_403" | "rate_limited_429")) {
+            let target = if capture_live && liveness == Some(true) { wait.pid.zip(wait.pid_start) } else { None };
             match super::forensics::capture_wait(store, &row, target) {
                 Ok(path) => row["forensics"] = json!(path),
                 Err(err) => row["forensics_error"] = json!(err.message),
@@ -809,7 +848,13 @@ fn run_tick(
         }
         actions.push(row);
     }
-    record_ci(store, &snapshot.events)?;
+    if snapshot.events.iter().any(|e| e.kind == "ci_result") {
+        match try_lock(store, "ci-watch.lock", "ci_busy") {
+            Ok(_lock) => record_ci(store, &snapshot.events)?,
+            Err(e) if e.kind == "ci_busy" => (),
+            Err(e) => return Err(e),
+        }
+    }
     let trail = store.join("trail.jsonl");
     let previous = json_lines(&trail)?.pop();
     let seq = snapshot.events.last().map_or(0, |e| e.seq);
@@ -818,17 +863,10 @@ fn run_tick(
     if previous.as_ref().and_then(|row| row["seq"].as_u64()) != Some(seq) {
         changes.push("events");
     }
-    if previous
-        .as_ref()
-        .and_then(|row| row["latest_activity_at"].as_str())
-        != activity.as_deref()
-    {
+    if previous.as_ref().and_then(|row| row["latest_activity_at"].as_str()) != activity.as_deref() {
         changes.push("activity");
     }
-    if previous
-        .as_ref()
-        .is_none_or(|row| row["done_gate"] != snapshot.done_gate)
-    {
+    if previous.as_ref().is_none_or(|row| row["done_gate"] != snapshot.done_gate) {
         changes.push("done_gate");
     }
     if !actions.is_empty() {
@@ -848,52 +886,7 @@ pub fn write_status(store: &Path) -> Res<PathBuf> {
     let snapshot = Snapshot::load(store, now)?;
     let history = json_lines(&store.join("watch-events.jsonl"))?;
     let path = store.join("status.json");
-    let previous: Option<Value> = fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let stuck = previous
-        .as_ref()
-        .and_then(|v| v["stuck"].as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let previous: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let stuck = previous.as_ref().and_then(|v| v["stuck"].as_array()).map(Vec::as_slice).unwrap_or_default();
     status(store, now, &snapshot, stuck, &history)
-}
-
-fn record_ci(store: &Path, events: &[Event]) -> Res<()> {
-    let path = store.join("ci-evidence.jsonl");
-    let mut records = json_lines(&path)?;
-    for e in events.iter().filter(|e| e.kind == "ci_result") {
-        let data = &e.data;
-        let (Some(id), Some(tree), Some(conclusion)) = (
-            data["run_id"].as_u64(),
-            text(data, "tree"),
-            text(data, "conclusion"),
-        ) else {
-            continue;
-        };
-        let attempt = data["run_attempt"].as_u64().unwrap_or(1);
-        if id == 0
-            || attempt == 0
-            || records
-                .iter()
-                .any(|r| r["run_id"] == id && r["tree"] == tree && r["run_attempt"] == attempt)
-        {
-            continue;
-        }
-        let class = match conclusion {
-            "startup_failure" | "runner_failure" => "infrastructure",
-            "failure" | "timed_out" => "test_or_unknown_failure",
-            "success" => "passed",
-            _ => "inconclusive",
-        };
-        let retrigger = class == "infrastructure"
-            && attempt == 1
-            && !records
-                .iter()
-                .any(|r| r["tree"] == tree && r["retrigger"] == true);
-        let row = json!({"run_id":id,"tree":tree,"run_attempt":attempt,"conclusion":conclusion,"job_log":data.get("job_log"),"command":"fulltest --external","provenance":"ci","class":class,"retrigger":retrigger});
-        append(&path, &row)?;
-        records.push(row);
-    }
-    Ok(())
 }

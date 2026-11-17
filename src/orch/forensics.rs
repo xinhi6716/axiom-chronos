@@ -2,7 +2,8 @@ use crate::base::{Failure, Res};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs::{self, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -19,11 +20,102 @@ const SNAPSHOT_FILES: &[&str] = &[
     "receipts/attempts.jsonl",
     "status.json",
     "trail.jsonl",
+    "ci-watch.jsonl",
+    "ci-evidence.jsonl",
 ];
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn io_error(err: io::Error) -> Failure {
     Failure::new("io", err.to_string())
+}
+
+pub(super) fn json_lines(path: &Path) -> Res<Vec<Value>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(err) => return Err(io_error(err)),
+    };
+    bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|line| line.ends_with(b"\n") && !line.iter().all(u8::is_ascii_whitespace))
+        .map(|line| {
+            serde_json::from_slice(line)
+                .map_err(|err| Failure::new("invalid_data", format!("{}: {err}", path.display())))
+        })
+        .collect()
+}
+
+pub(super) fn append(path: &Path, row: &Value) -> Res<()> {
+    let mut bytes =
+        serde_json::to_vec(row).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
+    bytes.push(b'\n');
+    let mut f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io_error)?;
+    let mut end = f.seek(SeekFrom::End(0)).map_err(io_error)?;
+    while end > 0 {
+        let mut byte = [0u8; 1];
+        f.seek(SeekFrom::Start(end - 1)).map_err(io_error)?;
+        f.read_exact(&mut byte).map_err(io_error)?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        end -= 1;
+    }
+    if f.metadata().map_err(io_error)?.len() != end {
+        f.set_len(end).map_err(io_error)?;
+    }
+    f.seek(SeekFrom::Start(end)).map_err(io_error)?;
+    f.write_all(&bytes).map_err(io_error)
+}
+
+pub(super) fn ci_class(conclusion: &str) -> &'static str {
+    match conclusion {
+        "startup_failure" | "runner_failure" => "infrastructure",
+        "failure" | "timed_out" => "test_or_unknown_failure",
+        "success" => "passed",
+        _ => "inconclusive",
+    }
+}
+
+pub(super) fn record_ci(store: &Path, events: &[crate::base::events::Event]) -> Res<()> {
+    let path = store.join("ci-evidence.jsonl");
+    let mut records = json_lines(&path)?;
+    for e in events.iter().filter(|e| e.kind == "ci_result") {
+        let data = &e.data;
+        let (Some(id), Some(tree), Some(conclusion)) = (
+            data["run_id"].as_u64(),
+            data["tree"].as_str(),
+            data["conclusion"].as_str(),
+        ) else {
+            continue;
+        };
+        let attempt = data["run_attempt"].as_u64().unwrap_or(1);
+        if id == 0
+            || attempt == 0
+            || tree.is_empty()
+            || conclusion.is_empty()
+            || records
+                .iter()
+                .any(|r| r["run_id"] == id && r["tree"] == tree && r["run_attempt"] == attempt)
+        {
+            continue;
+        }
+        let class = ci_class(conclusion);
+        let retrigger = class == "infrastructure"
+            && attempt == 1
+            && !records
+                .iter()
+                .any(|r| r["tree"] == tree && r["retrigger"] == true);
+        let row = json!({"run_id":id,"tree":tree,"run_attempt":attempt,"conclusion":conclusion,"job_log":data.get("job_log"),"command":"fulltest --external","provenance":"ci","class":class,"retrigger":retrigger});
+        append(&path, &row)?;
+        records.push(row);
+    }
+    Ok(())
 }
 
 pub fn capture(store: &Path) -> Res<PathBuf> {
@@ -179,5 +271,5 @@ fn stacks(dir: &Path, pid: u32, token: u64) -> Value {
 
 #[cfg(not(target_os = "linux"))]
 fn stacks(_: &Path, _: u32, _: u64) -> Value {
-    json!({"status":"not_run","reason":"no approved platform debugger"})
+    json!({"status":"not_run","tool":if cfg!(windows) { "WinDbg (cdb.exe)" } else { "platform debugger" },"reason":"no approved platform debugger"})
 }

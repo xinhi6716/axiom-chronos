@@ -2,8 +2,9 @@ use crate::base::{Failure, Res};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -15,9 +16,7 @@ pub fn inspect(path: &Path) -> Res<Value> {
     let mut source = BufReader::new(File::open(path).map_err(invalid)?);
     let prefix = source.fill_buf().map_err(invalid)?;
     if prefix.starts_with(b"MDMP") {
-        return Ok(
-            json!({"format":"minidump","query":"header","rows":[{"length":source.get_ref().metadata().map_err(invalid)?.len()}],"symbols":"not_run"}),
-        );
+        return minidump(source.into_inner());
     }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let mut db = Connection::open_in_memory().map_err(invalid)?;
@@ -59,6 +58,68 @@ pub fn inspect(path: &Path) -> Res<Value> {
     } else {
         Err(invalid("unrecognized artifact format"))
     }
+}
+
+fn minidump(mut file: File) -> Res<Value> {
+    fn read<const N: usize>(file: &mut File, offset: u64) -> Res<[u8; N]> {
+        let mut bytes = [0; N];
+        file.seek(SeekFrom::Start(offset)).map_err(invalid)?;
+        file.read_exact(&mut bytes).map_err(invalid)?;
+        Ok(bytes)
+    }
+    fn u32_at(bytes: &[u8], at: usize) -> u64 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("fixed layout")) as u64
+    }
+    let length = file.metadata().map_err(invalid)?.len();
+    let header = read::<32>(&mut file, 0)?;
+    let count = u32_at(&header, 8);
+    let dir = u32_at(&header, 12);
+    if u32_at(&header, 4) & 0xffff != 0xa793 || dir + count * 12 > length {
+        return Err(invalid("invalid minidump stream directory"));
+    }
+    let mut result = json!({"format":"minidump","query":"thread_stacks","length":length,"rows":[],
+        "symbolization":{"status":"not_run","tool":"WinDbg (cdb.exe)","reason":"offline metadata only; debugger and matching symbols not available"}});
+    for index in 0..count {
+        let stream = read::<12>(&mut file, dir + index * 12)?;
+        let size = u32_at(&stream, 4);
+        let rva = u32_at(&stream, 8);
+        if rva + size > length {
+            return Err(invalid("minidump stream outside file"));
+        }
+        match u32_at(&stream, 0) {
+            kind @ (3 | 8) if size >= 4 => {
+                let stride = if kind == 3 { 48 } else { 64 };
+                let threads = u32_at(&read::<4>(&mut file, rva)?, 0);
+                if 4 + threads * stride > size {
+                    return Err(invalid("truncated minidump thread list"));
+                }
+                let mut rows = Vec::new();
+                for i in 0..threads.min(32) {
+                    let row = read::<48>(&mut file, rva + 4 + i * stride)?;
+                    for at in [32, 40] {
+                        if u32_at(&row, at) + u32_at(&row, at + 4) > length {
+                            return Err(invalid("minidump stack or context outside file"));
+                        }
+                    }
+                    let start = u32_at(&row, 24) | (u32_at(&row, 28) << 32);
+                    rows.push(
+                        json!({"thread_id":u32_at(&row,0),"stack_start":format!("0x{start:x}"),
+                        "stack_bytes":u32_at(&row,32),"context_bytes":u32_at(&row,40)}),
+                    );
+                }
+                result["rows"] = json!(rows);
+                result["thread_count"] = json!(threads);
+            }
+            6 if size >= 32 => {
+                let row = read::<32>(&mut file, rva)?;
+                let addr = u32_at(&row, 24) | (u32_at(&row, 28) << 32);
+                result["exception"] = json!({"thread_id":u32_at(&row,0),"code":format!("0x{:x}",u32_at(&row,8)),"address":format!("0x{addr:x}")});
+            }
+            3 | 6 | 8 => return Err(invalid("truncated minidump stream")),
+            _ => {}
+        }
+    }
+    Ok(result)
 }
 
 fn rows(db: &mut Connection, input: impl BufRead) -> Res<Value> {
@@ -221,10 +282,158 @@ fn heap(db: &mut Connection, value: &Value) -> Res<Value> {
             .map_err(invalid)?;
     }
     tx.commit().map_err(invalid)?;
-    grouped(
+    let mut result = grouped(
         db,
         "heap_snapshot",
         "top_shallow_bytes",
         "SELECT name,SUM(bytes) FROM heap GROUP BY name ORDER BY SUM(bytes) DESC,name LIMIT 10",
+    )?;
+    result["retainer_chain"] = retainer_chain(value, nodes, fields, strings, name_at, size_at)?;
+    Ok(result)
+}
+
+fn retainer_chain(
+    value: &Value,
+    nodes: &[Value],
+    fields: &[Value],
+    strings: &[Value],
+    name: usize,
+    size: usize,
+) -> Res<Value> {
+    fn field(fields: &[Value], key: &str) -> Res<usize> {
+        fields
+            .iter()
+            .position(|f| f == key)
+            .ok_or_else(|| invalid(format!("missing heap field {key}")))
+    }
+    fn index(v: &Value) -> Res<usize> {
+        v.as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| invalid("invalid heap index"))
+    }
+    let meta = &value["snapshot"]["meta"];
+    let layout = meta["edge_fields"]
+        .as_array()
+        .ok_or_else(|| invalid("missing heap edge fields"))?;
+    let (ty, label, destination) = (
+        field(layout, "type")?,
+        field(layout, "name_or_index")?,
+        field(layout, "to_node")?,
+    );
+    let (id, count) = (field(fields, "id")?, field(fields, "edge_count")?);
+    let types = meta["edge_types"][ty]
+        .as_array()
+        .ok_or_else(|| invalid("missing heap edge types"))?;
+    let nodes: Vec<_> = nodes.chunks_exact(fields.len()).collect();
+    let packed = value["edges"]
+        .as_array()
+        .ok_or_else(|| invalid("missing heap edges"))?;
+    let chunks = packed.chunks_exact(layout.len());
+    if !chunks.remainder().is_empty() {
+        return Err(invalid("partial heap edge"));
+    }
+    let mut edges = chunks;
+    let mut graph = vec![Vec::new(); nodes.len()];
+    for (source, node) in nodes.iter().enumerate() {
+        for _ in 0..index(&node[count])? {
+            let edge = edges
+                .next()
+                .ok_or_else(|| invalid("truncated heap edges"))?;
+            let target = index(&edge[destination])?;
+            if target % fields.len() != 0 || target / fields.len() >= nodes.len() {
+                return Err(invalid("invalid heap edge target"));
+            }
+            let kind = types
+                .get(index(&edge[ty])?)
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("invalid heap edge type"))?;
+            if kind != "weak" {
+                let n = index(&edge[label])?;
+                let label = if matches!(kind, "element" | "hidden") {
+                    n.to_string()
+                } else {
+                    bounded(
+                        strings
+                            .get(n)
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalid("invalid heap edge label"))?,
+                    )
+                };
+                graph[source].push((target / fields.len(), label));
+            }
+        }
+    }
+    if edges.next().is_some() {
+        return Err(invalid("unclaimed heap edges"));
+    }
+    if nodes.is_empty() {
+        return Ok(
+            json!({"query":"shortest_strong_retainer_chain","status":"no_target","rows":[]}),
+        );
+    }
+    let root = index(
+        &value["snapshot"]
+            .get("root_index")
+            .cloned()
+            .unwrap_or(json!(0)),
+    )?;
+    if root % fields.len() != 0 || root / fields.len() >= nodes.len() {
+        return Err(invalid("invalid heap root"));
+    }
+    let root = root / fields.len();
+    let Some(target) = (0..nodes.len())
+        .filter(|i| *i != root)
+        .max_by_key(|&i| (nodes[i][size].as_u64(), std::cmp::Reverse(i)))
+    else {
+        return Ok(
+            json!({"query":"shortest_strong_retainer_chain","status":"no_target","rows":[]}),
+        );
+    };
+    let mut parent = vec![None; nodes.len()];
+    parent[root] = Some((root, None));
+    let mut queue = VecDeque::from([root]);
+    while parent[target].is_none() {
+        let Some(from) = queue.pop_front() else {
+            return Ok(
+                json!({"query":"shortest_strong_retainer_chain","status":"unreachable","target_id":nodes[target][id],"rows":[]}),
+            );
+        };
+        for (to, label) in &graph[from] {
+            if parent[*to].is_none() {
+                parent[*to] = Some((from, Some(label)));
+                queue.push_back(*to);
+            }
+        }
+    }
+    let mut path = vec![target];
+    while let Some((from, _)) = parent[*path.last().expect("non-empty path")] {
+        if from == *path.last().expect("non-empty path") {
+            break;
+        }
+        path.push(from);
+    }
+    path.reverse();
+    let row = |i: usize| -> Res<Value> {
+        let label = strings
+            .get(index(&nodes[i][name])?)
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("invalid heap name"))?;
+        Ok(
+            json!({"id":nodes[i][id],"name":bounded(label),"via":parent[i].and_then(|(_, via)| via)}),
+        )
+    };
+    let omitted = path.len().saturating_sub(32);
+    let rows = if omitted == 0 {
+        path.iter().copied().map(row).collect::<Res<Vec<_>>>()?
+    } else {
+        path[..16]
+            .iter()
+            .chain(&path[path.len() - 16..])
+            .copied()
+            .map(row)
+            .collect::<Res<Vec<_>>>()?
+    };
+    Ok(
+        json!({"query":"shortest_strong_retainer_chain","status":"found","omitted_middle_rows":omitted,"rows":rows}),
     )
 }
