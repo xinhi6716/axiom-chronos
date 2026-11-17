@@ -494,9 +494,13 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
         });
     }
     let contract = contract_block(&text, module).unwrap_or_default();
+    let refer = || contract_reference(module, &map_path, &text, &contract);
     let mut full = c.clone();
     full.units = units.clone();
-    full.contract = contract.clone();
+    full.contract = if contract.len() > CONTRACT_BUDGET { refer() } else { contract.clone() };
+    if contract.len() > CONTRACT_BUDGET {
+        full.incomplete.push(ContextIncomplete { section: "contract".into(), source: map_path.display().to_string() });
+    }
     full.plan = plans.clone();
     full.decisions = decisions.clone();
     if context_fits(&full) {
@@ -505,7 +509,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     let unit_count = units.len();
     let sources = [
         ("units", store.join("units.tsv")),
-        ("contract", map_path),
+        ("contract", map_path.clone()),
         ("plan", plan_path),
         ("decisions", decisions_path),
     ];
@@ -521,6 +525,16 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             "module context header exceeds byte limit",
         ));
     }
+    c.contract = full.contract;
+    if !context_fits(&c) && contract.len() <= CONTRACT_BUDGET {
+        c.contract = refer();
+    }
+    if !context_fits(&c) {
+        return Err(Failure::new("invalid_argument", "module context cannot fit the complete contract reference"));
+    }
+    if c.contract == contract {
+        c.incomplete.retain(|i| i.section != "contract");
+    }
     for u in units {
         c.units.push(u);
         if !context_fits(&c) {
@@ -531,26 +545,6 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     let units_full = c.units.len() == unit_count;
     if units_full {
         c.incomplete.retain(|i| i.section != "units");
-    }
-    let mut lo = 0;
-    let mut hi = contract.chars().count();
-    let boundaries: Vec<_> = contract
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(contract.len()))
-        .collect();
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2;
-        c.contract = contract[..boundaries[mid]].into();
-        if context_fits(&c) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    c.contract = contract[..boundaries[lo]].into();
-    if lo == boundaries.len() - 1 {
-        c.incomplete.retain(|i| i.section != "contract");
     }
     let plan_count = plans.len();
     for p in plans {

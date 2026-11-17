@@ -132,18 +132,18 @@ pub fn for_attempt(
         if explicit_model.is_some() {
             return Err(invalid("explicit model conflicts with routing".into()));
         }
-        if brief
-            .tier
-            .as_deref()
-            .is_some_and(|v| parse_tier(v).ok() != tier)
-            || brief
-                .effort
-                .as_deref()
-                .is_some_and(|v| parse_effort(v).ok() != effort)
-        {
+        let mismatches: Vec<_> = [
+            ("TIER", brief_tier.is_some() && brief_tier != tier),
+            ("EFFORT", brief_effort.is_some() && brief_effort != effort),
+            ("RISK", brief_risk.zip(risk).is_some_and(|(given, routed)| given != routed)),
+        ]
+        .into_iter()
+        .filter_map(|(field, differs)| differs.then_some(field))
+        .collect();
+        if !mismatches.is_empty() {
             return Err(Failure::new(
                 "routing_mismatch",
-                "brief conflicts with routing",
+                format!("brief conflicts with routing: {}", mismatches.join(", ")),
             ));
         }
     }
