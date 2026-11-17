@@ -2,7 +2,7 @@ use super::{stage, command_with_model, user_message, Config, Renderer};
 use crate::engine::budgets::{self, Role};
 use crate::{
     base::{self, Failure, Res},
-    codegraph, council, engine, goal, hook, orch, provenance, setup,
+    council, engine, goal, hook, orch, provenance, setup,
     storage::{self, preflight, retention, Class, Owner, Policy},
 };
 use serde_json::{json, Value};
@@ -660,7 +660,7 @@ fn spawn_internal(
         None => stage::model_for(&config.home, resume.unwrap_or(""),
             resume.map_or(stage::Stage::Planning, |id| stage::current(&config.home, id)))?,
     };
-    let mut argv = command_with_model(config, &plugin, max_turns, codegraph::enabled(project), &live_model)?;
+    let mut argv = command_with_model(config, &plugin, max_turns, false, &live_model)?;
     if advanced_research {
         if let Some(tools) = argv
             .iter()

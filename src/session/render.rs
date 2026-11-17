@@ -1,8 +1,5 @@
 use super::Clock;
-use crate::{
-    base::{self, Failure, Res},
-    codegraph,
-};
+use crate::base::{self, Failure, Res};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -55,7 +52,7 @@ pub fn command(
     command_with_model(config, plugin_dir, max_turns, graph, "opus")
 }
 
-pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<u32>, graph: bool, model: &str) -> Res<Vec<String>> {
+pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<u32>, _graph: bool, model: &str) -> Res<Vec<String>> {
     let mut cmd = config.claude.clone().map_err(|e| {
         if e.kind == "not_installed" {
             Failure::new(
@@ -66,10 +63,6 @@ pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<
             e
         }
     })?;
-    let mut tools = TOOLS.join(",");
-    if graph {
-        tools = format!("{tools},{}", codegraph::TOOL);
-    }
     cmd.extend([
         "-p".into(),
         "--input-format".into(),
@@ -84,15 +77,12 @@ pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<
         "--add-dir".into(),
         config.home.to_string_lossy().into_owned(),
         "--allowedTools".into(),
-        tools,
+        TOOLS.join(","),
         "--disallowedTools".into(),
         "PowerShell,ScheduleWakeup,CronCreate".into(),
         "--model".into(),
         model.into(),
     ]);
-    if graph {
-        cmd.extend(["--mcp-config".into(), codegraph::claude_config()]);
-    }
     if let Some(n) = max_turns {
         cmd.extend(["--max-turns".into(), n.to_string()]);
     }

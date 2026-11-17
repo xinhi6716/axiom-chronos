@@ -1,4 +1,9 @@
-use crate::{base::{Failure, Res}, orch::hooks::SupervisorCtl};
+use crate::{
+    base::{self, Failure, Res},
+    engine::pstack::{self, UnitAttrs},
+    hook::context::DEFAULT_HANDOFF_TOKENS,
+    orch::{hooks::SupervisorCtl, packet::packet_for_session},
+};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,9 +25,44 @@ pub fn run_pending<S: CoreSession>(
     ctl: &dyn SupervisorCtl,
     store: &Path,
     repo: &Path,
-    pending: impl FnMut() -> Res<bool>,
-    open: impl FnMut(&str, &str) -> Res<S>,
+    mut pending: impl FnMut() -> Res<bool>,
+    mut open: impl FnMut(&str, &str) -> Res<S>,
 ) -> Res<()> {
-    let _ = (ctl, store, repo, pending, open);
-    Err(Failure::new("not_implemented", "not_implemented: decision driver"))
+    ctl.start(store, repo)?;
+    while pending()? {
+        let id = base::unique();
+        let selected = pstack::select(&UnitAttrs {
+            risk: Vec::new(),
+            area: None,
+            scope: Vec::new(),
+            mode: "decision".into(),
+            role: "core".into(),
+            unattended: true,
+        });
+        let leaves: Vec<_> = selected.iter().map(|s| (s.skill.as_str(), s.text.as_str())).collect();
+        let packet = packet_for_session(store, &id, &leaves)?;
+        let mut session = open(&id, &packet)?;
+        let mut malformed = false;
+        let outcome = loop {
+            match session.next() {
+                Ok(Signal::Recorded) => break Ok(true),
+                Ok(Signal::McpTimeout) => break Ok(false),
+                Ok(Signal::Context(tokens)) if tokens > DEFAULT_HANDOFF_TOKENS => break Ok(false),
+                Ok(Signal::MalformedCall) if malformed => break Ok(false),
+                Ok(Signal::MalformedCall) => malformed = true,
+                Ok(Signal::ValidCall) => malformed = false,
+                Ok(Signal::Context(_)) => (),
+                Ok(Signal::Exited) => break Err(Failure::new(
+                    "decision_interrupted", "core exited before recording its decision",
+                )),
+                Err(error) => break Err(error),
+            }
+        };
+        let closed = session.close();
+        if outcome? {
+            return closed;
+        }
+        closed?;
+    }
+    Ok(())
 }
