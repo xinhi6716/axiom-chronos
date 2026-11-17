@@ -1418,10 +1418,6 @@ fn refuse_read_turns(f: &Fixture, message: &str) {
     fs::write(path, replace_once(source, anchor, &replacement)).unwrap();
 }
 
-fn council_artifact(f: &Fixture) -> Value {
-    read_json(&research_program::program_dir(&f.store).join(Stage::Council.artifact()).join("council.json"))
-}
-
 #[test]
 fn astra_does_not_fall_back_when_the_sandbox_cannot_enforce_reads() {
     if isolated("astra_does_not_fall_back_when_the_sandbox_cannot_enforce_reads") { return; }

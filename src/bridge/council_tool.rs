@@ -57,7 +57,7 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         Ok(model) => model,
         Err(e) => return failed(e),
     };
-    let mut run = RunRequest {
+    let run = RunRequest {
         brief: request.prompt.clone(),
         cwd: cwd.into(),
         model: model.clone(),
@@ -92,17 +92,8 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         report["status"] != "completed" && message.contains("cannot enforce") && message.contains("read restrictions")
     }).map(str::to_owned);
     if let Some(message) = refusal {
-        let mut receipt = crate::research_program::budget::UsageReceipt::from_raw(Some(&report.to_string()), &model, 0);
-        receipt.detail = Some(format!("evidence access unavailable: {message}"));
-        if let Err(e) = crate::research_program::budget::record_turn(store, "astra", &receipt, "evidence-refused") {
-            return failed(e);
-        }
-        run.developer_instructions = Some("Answer from the text you are given. Do not run commands or read files.".into());
-        report = match server.run_cancellable(&run, None, Some(b.council_flags().1)) {
-            Ok(report) => report,
-            Err(e) => return failed(Failure::new(&e.kind, format!("evidence access unavailable: {message}; {}", e.message))),
-        };
         report["evidence_access_unavailable"] = json!(format!("evidence access unavailable: {message}"));
+        report["final_message"] = Value::Null;
     }
     let kind = report["error"]["kind"]
         .as_str()
