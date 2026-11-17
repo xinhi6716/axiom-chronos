@@ -1,25 +1,143 @@
+[[entry]]
+id = "PL-007"
 module = "registry"
-version = "0.15.42"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::check_change_at"]
+tests = [{ fn = "tests/gate_registry.rs::change_cannot_loosen_own_gate", first = "beta1-red" }]
 
-[rows]
-PL-007 = "tests/gate_registry.rs::change_cannot_loosen_own_gate"
-PL-008 = "tests/gate_registry.rs::gated_action_refused_until_resolved"
-PL-013 = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling"
-PL-026 = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry"
-PL-103 = "tests/gate_registry.rs::live_legacy_entry_blocks_release"
-PL-125 = "tests/gate_registry.rs::png_threshold_change_refused_without_ruling"
-PM-10 = "engine/registry/gates.json"
-PM-18 = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry"
-PM-21 = "tests/gate_registry.rs::ruling_citing_missing_principle_refused"
-PM-40 = "tests/gate_registry.rs::every_ask_by_default_class_never_auto_dismissed"
-PM-43 = "tests/gate_registry.rs::vendored_bugbot_patterns_seeded_with_vendored_confidence"
-PR-04 = "tests/gate_registry.rs::every_rule_names_enforcer_and_test"
-PR-13 = "tests/gate_registry.rs::duplicate_quantity_detected"
-SK-24 = "tests/gate_registry.rs::repeated_correction_opens_candidate"
-GD-61 = "tests/gate_registry.rs::change_loosening_its_own_gate_refused"
-GD-76 = "tests/gate_registry.rs::new_check_fails_on_recorded_past_mistake"
-GD-79 = "tests/gate_registry.rs::engine_prompt_change_without_eval_record_refused"
-GD-81 = "tests/gate_registry.rs::module_mixing_engine_prompts_and_product_paths_refused"
+[[entry]]
+id = "PL-008"
+module = "registry"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
+tests = [{ fn = "tests/gate_registry.rs::gated_action_refused_until_resolved", first = "beta1-red" }]
 
-[handoff]
-GD-51 = "Coordinate an actionable Failure inventory with orch-core; dynamic call sites need a stable listing contract."
+[[entry]]
+id = "PL-013"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::check_diff"]
+tests = [{ fn = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-026"
+module = "registry"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates"]
+tests = [{ fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-103"
+module = "registry"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
+tests = [{ fn = "tests/gate_registry.rs::live_legacy_entry_blocks_release", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-125"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::check_diff"]
+tests = [{ fn = "tests/gate_registry.rs::png_threshold_change_refused_without_ruling", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-18"
+module = "registry"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates"]
+tests = [{ fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-21"
+module = "registry"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::validate_source"]
+tests = [{ fn = "tests/gate_registry.rs::ruling_citing_missing_principle_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-43"
+module = "registry"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["engine/registry/bugbot-patterns.toml", "src/orch/registry.rs::triage_pattern"]
+tests = [
+  { fn = "tests/gate_registry.rs::vendored_bugbot_patterns_seeded_with_vendored_confidence", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::candidate_pattern_never_auto_dismisses", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::verify_first_pattern_requires_test_run", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PR-04"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["engine/registry/gates.json", "src/orch/registry.rs"]
+tests = [{ fn = "tests/gate_registry.rs::every_rule_names_enforcer_and_test", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-24"
+module = "registry"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates", "src/orch/registry.rs"]
+tests = [
+  { fn = "tests/gate_registry.rs::rule_without_enforcer_refused", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::rule_without_past_failure_refused", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::repeated_correction_opens_candidate", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-61"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::check_change_at"]
+tests = [{ fn = "tests/gate_registry.rs::change_loosening_its_own_gate_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-76"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["engine/registry/gates.json", "src/orch/registry.rs"]
+tests = [
+  { fn = "tests/gate_registry.rs::doc_level_rule_with_two_occurrences_fails", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::new_check_fails_on_recorded_past_mistake", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-81"
+module = "registry"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/registry.rs::check_module_paths"]
+tests = [{ fn = "tests/gate_registry.rs::module_mixing_engine_prompts_and_product_paths_refused", first = "beta1-red" }]
+
+# Co-module evidence (the owner fragment registers the row ID).
+# PM-10: prose-lint; shared registry word rules still open.
+# PM-40: pstack-gates; engine/registry/ask-by-default.toml; every_ask_by_default_class_never_auto_dismissed.
+# PR-13: briefs; src/orch/registry.rs; duplicate_quantity_detected.
+# GD-51: orch-core; actionable Failure inventory contract still open.
+# GD-79: evolve-loop; src/orch/registry.rs; engine_prompt_change_without_eval_record_refused.
