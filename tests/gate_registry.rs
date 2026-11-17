@@ -1,8 +1,14 @@
 use axiom::base::Res;
 use axiom::orch::registry::{check_change, correction_candidates, triage_pattern};
-use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
-use tempfile::{tempdir, TempDir};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
+use syn::visit::{self, Visit};
+use tempfile::{TempDir, tempdir};
 
 const REGISTRY: &str = "engine/registry/gates.json";
 
@@ -625,6 +631,215 @@ fn moving_desktop_skip_to_another_group_is_not_a_net_zero_change() {
 
 fn entries(manifest: &Value) -> &[Value] {
     manifest["entries"].as_array().unwrap()
+}
+
+#[derive(Default)]
+struct FailureCalls {
+    literal: BTreeSet<String>,
+    dynamic: BTreeMap<String, usize>,
+}
+
+impl<'ast> Visit<'ast> for FailureCalls {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = call.func.as_ref() {
+            let mut names = path.path.segments.iter().rev().map(|s| &s.ident);
+            if names.next().is_some_and(|s| s == "new")
+                && names.next().is_some_and(|s| s == "Failure")
+            {
+                if let Some(syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(kind),
+                    ..
+                })) = call.args.first()
+                {
+                    self.literal.insert(kind.value());
+                } else {
+                    let expression = match call.args.first() {
+                        Some(syn::Expr::Path(path)) => path
+                            .path
+                            .segments
+                            .iter()
+                            .map(|s| s.ident.to_string())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        _ => panic!("register the expression for non-path Failure::new kind"),
+                    };
+                    *self.dynamic.entry(expression).or_default() += 1;
+                }
+            }
+        }
+        visit::visit_expr_call(self, call);
+    }
+}
+
+#[test]
+fn every_failure_kind_has_actionable_message() {
+    let inventory_path = root().join("engine/registry/failure-actions.json");
+    assert!(
+        inventory_path.is_file(),
+        "register Failure recovery actions and nonliteral sources"
+    );
+    let inventory: Value =
+        serde_json::from_str(&fs::read_to_string(inventory_path).unwrap()).unwrap();
+    let mut literals = BTreeSet::new();
+    let mut dynamics = BTreeMap::new();
+    for file in git(root(), &["ls-files", "--", "src"])
+        .lines()
+        .filter(|p| p.ends_with(".rs"))
+    {
+        let source = fs::read_to_string(root().join(file)).unwrap();
+        if !source.contains("Failure") {
+            continue;
+        }
+        let mut calls = FailureCalls::default();
+        calls.visit_file(
+            &syn::parse_file(&source).unwrap_or_else(|err| panic!("parse {file}: {err}")),
+        );
+        literals.extend(calls.literal);
+        dynamics.extend(
+            calls
+                .dynamic
+                .into_iter()
+                .map(|(expr, n)| (format!("{file}::{expr}"), n)),
+        );
+    }
+    assert!(
+        !literals.is_empty(),
+        "scan must find real Failure constructors"
+    );
+    let dynamic = inventory["dynamic"].as_object().unwrap();
+    let registered: BTreeMap<_, _> = dynamic
+        .iter()
+        .map(|(site, row)| (site.clone(), row["calls"].as_u64().unwrap() as usize))
+        .collect();
+    assert_eq!(
+        registered, dynamics,
+        "enumerate the kinds at every nonliteral Failure source"
+    );
+    for (site, row) in dynamic {
+        let kinds = row["kinds"].as_array().unwrap();
+        assert!(!kinds.is_empty(), "list possible kinds for {site}");
+        for kind in kinds {
+            literals.insert(kind.as_str().unwrap().to_owned());
+        }
+    }
+    let messages = inventory["actions"].as_object().unwrap();
+    let registered: BTreeSet<_> = messages.keys().cloned().collect();
+    let missing: Vec<_> = literals.difference(&registered).collect();
+    let stale: Vec<_> = registered.difference(&literals).collect();
+    assert!(
+        missing.is_empty() && stale.is_empty(),
+        "Failure actions missing {missing:?}; stale {stale:?}"
+    );
+    for (kind, message) in messages {
+        assert!(
+            message
+                .as_str()
+                .is_some_and(|s| s.split_whitespace().count() >= 4),
+            "give {kind} a concrete next step"
+        );
+    }
+}
+
+#[test]
+fn active_rulings_match_core_roster() {
+    let data = manifest();
+    let rulings: Vec<_> = entries(&data)
+        .iter()
+        .filter(|row| row["kind"] == "ruling")
+        .collect();
+    assert!(
+        rulings
+            .iter()
+            .all(|row| matches!(row["status"].as_str(), Some("active" | "planned"))),
+        "each ruling must explicitly be active or planned"
+    );
+    let active: BTreeSet<_> = rulings
+        .iter()
+        .filter(|row| row["status"] == "active")
+        .map(|row| {
+            row["id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("ruling.")
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let expected: BTreeSet<_> = (2..=16)
+        .map(|n| format!("D{n}"))
+        .chain((1..=6).map(|n| format!("R2-{n}")))
+        .chain([3, 4, 8, 9, 10, 11, 12, 13, 14, 18, 21, 22, 23, 24].map(|n| format!("PB-{n}")))
+        .collect();
+    assert_eq!(
+        active, expected,
+        "active rulings must match the core-authorized roster"
+    );
+}
+
+#[test]
+fn planned_ruling_cannot_resolve_conflict() {
+    let base = require("seam-ban", "src/desktop/**", "seam_open", false);
+    let candidate = require("seam-open", "src/desktop/mod.rs", "seam_open", true);
+    let mut ruling = entry(
+        "planned-ruling",
+        "ruling",
+        "src/desktop/mod.rs",
+        json!("Allow the root seam."),
+        Value::Null,
+    );
+    ruling["resolves"] = json!([["seam-ban", "seam-open"]]);
+    ruling["status"] = json!("planned");
+    let repo = fixture(&[base, ruling]);
+    outcome(
+        check_change(repo.path(), &json!({"op":"add", "entry":candidate})),
+        "registry_conflict",
+        "planned ruling is not authority",
+        &["seam-ban", "seam-open"],
+    );
+}
+
+#[test]
+fn prompt_and_core_packet_budgets_are_registered() {
+    let data = manifest();
+    for (path, cap) in [
+        ("engine/DISPATCH.md", 2824),
+        ("engine/agents/architect.md", 3623),
+        ("engine/agents/astra.md", 1900),
+        ("engine/agents/critic.md", 521),
+        ("engine/agents/dispatcher.md", 9862),
+        ("engine/agents/memory-keeper.md", 3006),
+        ("engine/agents/narrator.md", 643),
+        ("engine/agents/pm-qa.md", 1442),
+        ("engine/agents/reviewer.md", 3041),
+        ("engine/roles/adjudicator.md", 228),
+        ("engine/roles/arbiter.md", 209),
+        ("engine/roles/astra-reviewer.md", 832),
+        ("engine/roles/co-core.md", 216),
+        ("engine/roles/self-check.md", 995),
+        ("engine/roles/verifier.md", 216),
+        ("engine/skills/research/SKILL.md", 3566),
+        ("engine/skills/wish/SKILL.md", 8072),
+    ] {
+        let caps: Vec<_> = entries(&data)
+            .iter()
+            .filter(|row| row["kind"] == "prompt_cap" && row["scope"] == json!([path]))
+            .collect();
+        assert!(
+            caps.len() == 1
+                && caps[0]["value"] == cap
+                && caps[0]["asserts"] == json!({"quantity":"prompt_bytes","bound":"max"}),
+            "register the prompts handoff cap for {path}"
+        );
+    }
+    assert!(
+        entries(&data)
+            .iter()
+            .any(|row| row["id"] == "budget.core-packet"
+                && row["scope"] == json!(["module:core-session"])
+                && row["value"] == 4000
+                && row["asserts"] == json!({"quantity":"estimated_context_tokens","bound":"max"})),
+        "register the core packet's 4000 estimated-token context budget"
+    );
 }
 
 #[test]
