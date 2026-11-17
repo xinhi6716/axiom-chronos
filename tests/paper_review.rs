@@ -304,7 +304,7 @@ impl Case {
         let budget: BudgetState =
             serde_json::from_slice(&fs::read(paper_dir(self.store()).join("budget.json")).unwrap())
                 .unwrap();
-        assert_eq!(budget.spent["reviewer"].priced_tokens, 10);
+        assert_eq!(budget.spent["reviewer"].totals.priced_tokens, 10);
     }
     fn no_review(&self) {
         assert!(!paper_dir(self.store()).join("review/review.json").exists());
