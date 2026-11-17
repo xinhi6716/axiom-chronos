@@ -5,6 +5,7 @@
 //! `output_tokens` are far below what was billed.
 
 pub mod laya;
+pub mod gemini;
 pub mod price;
 // r9-p5b begin
 pub mod extensions;
@@ -220,6 +221,8 @@ pub struct Ledger {
     pub by_agent: Vec<AgentRow>,
     pub instances: Vec<Instance>,
     pub codex: Vec<CodexRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gemini: Vec<gemini::ModelUsage>,
     #[serde(skip)]
     pub codex_missing_models: Vec<String>,
     pub codex_runs_without_usage: u64,
@@ -775,6 +778,7 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
             by_agent,
             instances,
             codex: codex.into_values().collect(),
+            gemini: Vec::new(),
             codex_missing_models,
             codex_runs_without_usage,
             warnings,
