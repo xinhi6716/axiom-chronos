@@ -185,7 +185,12 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 // before the lock, on a plan that is then made again under the lock from the units
                 // as they are by then. A plan that fails here is left to the lock to refuse.
                 let mut scanned = false;
+                let mut route_inputs = None;
                 if let Some(old) = &fixes {
+                    base::require_slug("unit id", old)?;
+                    let inputs = changes::RouteInputs::read(store,old,&read_units(store)?)?;
+                    inputs.check_route(store,old)?;
+                    route_inputs = Some(inputs);
                     let planned = validate_add_brief(store, &row)
                         .and_then(|_| read_units(store))
                         .and_then(|rows| plan_fix(store, rows, &row, old, explicit, reason_arg));
@@ -210,7 +215,12 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                             return Ok(Some(None));
                         };
                         let (rows, record, brief_text, updated) =
-                            match plan_fix(store, rows, &row, old, explicit, reason_arg)? {
+                            match {
+                                if Some(&changes::RouteInputs::read(store,old,&rows)?) != route_inputs.as_ref() {
+                                    return Err(Failure::new("conflict", "parent findings or fix round changed during routing"));
+                                }
+                                plan_fix(store, rows, &row, old, explicit, reason_arg)?
+                            } {
                                 FixPlan::Rounds(error) => {
                                     add_adjudication_locked(store, "fix_rounds", old)?;
                                     return Err(error);

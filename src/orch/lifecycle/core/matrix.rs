@@ -111,7 +111,7 @@ pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res
         if failed.is_none() { if let Some(kind)=kind { failed=Some(Failure::new(kind,format!("matrix row {} did not pass tests",entry.id))); } }
     }
     validate_red(store,unit,attempt,repo)?;
-    crate::orch::report::review_pack(store,unit,repo)?;
+    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
     if let Some(error) = failed { return Err(error); }
     Ok(())
 }

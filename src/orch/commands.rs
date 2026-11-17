@@ -295,7 +295,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 }
                 let result = record_verify(store, unit, repo)?;
                 let (pack, pack_error) = if result.exit_code == 0 {
-                    match review_pack(store, unit, repo) {
+                    match hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo) {
                         Ok(info) => (Some(info.path), None),
                         Err(err) => (None, Some(err.message)),
                     }
@@ -333,10 +333,10 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             }
             "accept" | "fulltest" => {
                 let repo = Path::new(option("--repo")?);
-                if cmd == "fulltest" && has("--platform") {
-                    let platform = option("--platform")?;
-                    if !["windows", "linux"].contains(&platform) { return Err(invalid("--platform must be windows or linux")); }
-                    let value = super::validation::fulltest(store, repo, Some(platform))?;
+                if cmd == "fulltest" && (has("--platform") || !["--command","--external","--exit","--log"].iter().any(|s| has(s))) {
+                    let platform = has("--platform").then(|| option("--platform")).transpose()?;
+                    if platform.is_some_and(|p| !["windows", "linux"].contains(&p)) { return Err(invalid("--platform must be windows or linux")); }
+                    let value = super::validation::fulltest(store, repo, platform)?;
                     return Ok((0, value.to_string(), value));
                 }
                 let (name, result) = if cmd == "accept" {

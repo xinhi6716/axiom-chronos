@@ -828,7 +828,7 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
             verify_output = Some(output_path);
             if check.exit_code == 0 {
-                match super::report::review_pack(store, unit, repo) {
+                match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
                     Ok(info) => pack = Some(info.path),
                     Err(e) => pack_error = Some(e.message),
                 }
@@ -881,7 +881,7 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
                     ),
                 )?;
                 if result.exit_code == 0 {
-                    match super::report::review_pack(store, unit, repo) {
+                    match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
                         Ok(info) => pack = Some(info.path),
                         Err(e) => pack_error = Some(e.message),
                     }

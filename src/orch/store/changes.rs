@@ -123,6 +123,37 @@ pub(super) enum FixPlan {
 }
 /// Every check of `unit add <row> --fixes <old>` on `rows` except the readiness scan, in the
 /// order the command makes them. It writes nothing.
+#[derive(PartialEq)]
+pub(super) struct RouteInputs {
+    round: u32,
+    findings: Vec<serde_json::Value>,
+}
+impl RouteInputs {
+    pub(super) fn read(store: &Path, old: &str, rows: &[Unit]) -> Res<Self> {
+        let mut round = 0;
+        for u in rows.iter().filter(|u| standing_unit(rows,u).is_some_and(|end| end.id == old)) {
+            if fixed_unit(store,&u.id)?.is_some() { round += 1; }
+        }
+        let findings = match std::fs::read(crate::orch::verdict_path(store,old)) {
+            Ok(bytes) => {
+                let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Failure::new("invalid_findings",format!("cannot read parent findings: {e}")))?;
+                v["findings"].as_array().cloned().ok_or_else(|| Failure::new("invalid_findings","expected parent findings array"))?
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(io(e)),
+        };
+        Ok(Self { round, findings })
+    }
+    pub(super) fn check_route(&self,store:&Path,old:&str) -> Res<()> {
+        use crate::orch::hooks::{self,FixRoute,UnitId};
+        match hooks::before_fix_route(store,&UnitId::new(old),self.round,&self.findings)? {
+            FixRoute::Fix => Ok(()),
+            FixRoute::Rebrief {reason} => Err(Failure::new("rebrief",reason)),
+            FixRoute::PremiseCheck {tree} => Err(Failure::new("premise_check",format!("check the premise for {old} at {tree}"))),
+        }
+    }
+}
+
 pub(super) fn plan_fix(
     store: &Path,
     mut rows: Vec<Unit>,

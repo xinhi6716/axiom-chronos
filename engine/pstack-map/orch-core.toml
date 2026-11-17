@@ -1,0 +1,80 @@
+[[entry]]
+id = "SK-15"
+module = "orch-core"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/orch/lifecycle/core/matrix.rs::record_red", "src/orch/lifecycle/core/matrix.rs::validate_red", "src/orch/lifecycle/core/matrix.rs::final_matrix"]
+tests = [{ fn = "tests/test_first.rs::red_then_implement_order", first = "pre-existing" }, { fn = "tests/test_first.rs::red_tampered", first = "pre-existing" }]
+
+[[entry]]
+id = "GD-62"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/decide.rs::decide"]
+tests = [{ fn = "tests/decision_log.rs::decision_row_without_evidence_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-22"
+module = "orch-core"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/decide.rs::decide"]
+tests = [{ fn = "tests/decision_log.rs::cells_sanitized_and_formula_quoted", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-031"
+module = "orch-core"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::validate_red"]
+tests = [{ fn = "tests/test_first.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-101"
+module = "orch-core"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
+tests = [{ fn = "tests/test_first.rs::pin_row_passing_on_base_accepted", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-16"
+module = "orch-core"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::validate_red"]
+tests = [{ fn = "tests/test_first.rs::check_row_records_base_output", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-104"
+module = "orch-core"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::final_matrix"]
+tests = [{ fn = "tests/test_first.rs::pin_rows_rerun_each_verify", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-40"
+module = "orch-core"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
+tests = [{ fn = "tests/test_first.rs::command_row_red_recorded_and_required", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-51"
+module = "orch-core"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/store/cli.rs::preview"]
+tests = [{ fn = "tests/cli.rs::dry_run_writes_nothing", first = "beta1-red" }, { fn = "tests/cli.rs::dry_run_makes_no_network_call", first = "beta1-red" }]
