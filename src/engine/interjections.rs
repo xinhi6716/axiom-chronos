@@ -73,6 +73,10 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
     let store = store(home, session)?;
     let _store_lock = orch::lock_store(&store)?;
     let pending = goal::load(home, session)?.and_then(|g| g.interjection);
+    let principles = pending
+        .as_ref()
+        .map(|p| super::pstack::resolve_principles(&p.prompt))
+        .unwrap_or_default();
     let result = goal::classify(home, session, kind)?;
     if let Some(id) = pending.and_then(|i| i.id) {
         events::append_event(
@@ -80,7 +84,7 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
             "interjection_classified",
             None,
             None,
-            json!({"id": id, "kind": kind}),
+            json!({"id": id, "kind": kind, "principles": principles}),
         )?;
         if matches!(kind, "answer" | "stop" | "new_task") {
             events::append_event(
@@ -113,25 +117,47 @@ pub fn apply(home: &Path, session: &str, id: &str, links: Links) -> Res<Event> {
     let _lock = lock(home)?;
     let store = store(home, session)?;
     let _store_lock = orch::lock_store(&store)?;
-    let kind = classified_kind(&events::read_events(&store, 0)?, id)?;
-    if kind == "replan" {
+    let history = events::read_events(&store, 0)?;
+    let kind = classified_kind(&history, id)?;
+    let principles = history
+        .iter()
+        .rfind(|e| e.kind == "interjection_classified" && e.data["id"] == id)
+        .and_then(|e| e.data["principles"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut changed = None;
+    if kind == "replan" || !principles.is_empty() {
         let id = links
             .plan_revision
             .as_deref()
-            .ok_or_else(|| invalid("replan requires a plan revision"))?;
+            .ok_or_else(|| invalid("replan or principle steering requires a plan revision"))?;
         crate::base::require_slug("revision", id)?;
         let bytes = std::fs::read(store.join("revisions").join(format!("{id}.json")))
             .map_err(|_| invalid("replan requires a stored revision with affected_references"))?;
         let revision: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| invalid("malformed revision"))?;
-        if !revision["affected_references"]
-            .as_array()
-            .is_some_and(|refs| {
-                !refs.is_empty()
-                    && refs
-                        .iter()
-                        .all(|r| r.as_str().is_some_and(|s| !s.trim().is_empty()))
-            })
+        if !principles.is_empty() {
+            changed = Some(
+                revision["decision_changed"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        invalid(
+                            "principle steering requires decision_changed in the linked revision",
+                        )
+                    })?
+                    .to_owned(),
+            );
+        }
+        if kind == "replan"
+            && !revision["affected_references"]
+                .as_array()
+                .is_some_and(|refs| {
+                    !refs.is_empty()
+                        && refs
+                            .iter()
+                            .all(|r| r.as_str().is_some_and(|s| !s.trim().is_empty()))
+                })
         {
             return Err(invalid(
                 "replan requires a revision listing affected references",
@@ -143,7 +169,7 @@ pub fn apply(home: &Path, session: &str, id: &str, links: Links) -> Res<Event> {
         "interjection_applied",
         None,
         None,
-        json!({"id": id, "links": links}),
+        json!({"id": id, "links": links, "principles": principles, "decision_changed": changed}),
     )
 }
 

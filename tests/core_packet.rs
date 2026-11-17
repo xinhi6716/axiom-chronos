@@ -1,11 +1,11 @@
-use axiom::{goal, orch};
-use serde_json::json;
-use std::{fs, path::PathBuf};
 use axiom::base::Res;
 use axiom::orch::hooks::SupervisorCtl;
 use axiom::session::decision::{run_pending, CoreSession, Signal};
-use std::{cell::Cell, collections::VecDeque, path::Path};
+use axiom::{goal, orch};
+use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{cell::Cell, collections::VecDeque, path::Path};
+use std::{fs, path::PathBuf};
 
 fn fixture(wish: &str) -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
@@ -30,7 +30,10 @@ fn packet_opens_with_wish_verbatim() {
     let wish = "  Deliver the smallest verified change.\nKeep this exact.  ";
     let (_home, store) = fixture(wish);
     let packet = orch::packet::packet(&store).unwrap_or_default();
-    assert!(packet.starts_with(&format!("WISH, verbatim:\n{wish}")), "packet opens with the exact wish");
+    assert!(
+        packet.starts_with(&format!("WISH, verbatim:\n{wish}")),
+        "packet opens with the exact wish"
+    );
 }
 
 #[test]
@@ -42,9 +45,18 @@ fn packet_at_most_4000_tokens_on_150_unit_store() {
     }
     fs::write(store.join("units.tsv"), units).unwrap();
     let packet = orch::packet::packet(&store).unwrap_or_default();
-    assert!(packet.starts_with("WISH, file reference:"), "an oversize wish is referenced, not clipped");
-    assert!(packet.len() <= 4000, "packet stays below the conservative byte budget");
-    assert!(packet.contains("m149"), "150-unit fixture retains the entire thread list");
+    assert!(
+        packet.starts_with("WISH, file reference:"),
+        "an oversize wish is referenced, not clipped"
+    );
+    assert!(
+        packet.len() <= 4000,
+        "packet stays below the conservative byte budget"
+    );
+    assert!(
+        packet.contains("m149"),
+        "150-unit fixture retains the entire thread list"
+    );
 }
 
 #[test]
@@ -52,7 +64,11 @@ fn packet_deterministic_for_store_state() {
     let (_home, store) = fixture("Track persisted progress");
     let first = orch::packet::packet(&store);
     assert!(first.is_ok(), "a valid store yields a packet");
-    assert_eq!(first.unwrap(), orch::packet::packet(&store).unwrap(), "unchanged store yields identical bytes");
+    assert_eq!(
+        first.unwrap(),
+        orch::packet::packet(&store).unwrap(),
+        "unchanged store yields identical bytes"
+    );
 }
 
 #[test]
@@ -60,13 +76,23 @@ fn packet_threads_have_exactly_one_engine_tag() {
     let (_home, store) = fixture("Recall progress");
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tpending\t\t\t\t\nu2\tm1\tpending\t\t\t\t\n").unwrap();
     let packet = orch::packet::packet(&store).unwrap_or_default();
-    let threads: Vec<_> = packet.lines().filter(|line| line.starts_with("- m1 [")).collect();
-    assert_eq!(threads, ["- m1 [planned]"], "one engine-derived tag for each module");
+    let threads: Vec<_> = packet
+        .lines()
+        .filter(|line| line.starts_with("- m1 ["))
+        .collect();
+    assert_eq!(
+        threads,
+        ["- m1 [planned]"],
+        "one engine-derived tag for each module"
+    );
 }
 
 #[test]
 fn run_is_split_at_1000_lines() {
-    assert!(include_str!("../src/session/run.rs").lines().count() <= 1000, "session runner is split at 1,000 lines");
+    assert!(
+        include_str!("../src/session/run.rs").lines().count() <= 1000,
+        "session runner is split at 1,000 lines"
+    );
 }
 
 #[test]
@@ -74,8 +100,14 @@ fn packet_names_pending_decision() {
     let (_home, store) = fixture("Prepare the change");
     fs::write(store.join("adjudication.pending"), "change-scope\n").unwrap();
     let packet = orch::packet::packet(&store).unwrap_or_default();
-    assert!(packet.contains("PENDING DECISION: change-scope"), "pending adjudication is named from the durable store");
-    assert!(packet.contains("all verification complete"), "status is read from watch's status file");
+    assert!(
+        packet.contains("PENDING DECISION: change-scope"),
+        "pending adjudication is named from the durable store"
+    );
+    assert!(
+        packet.contains("all verification complete"),
+        "status is read from watch's status file"
+    );
 }
 
 #[test]
@@ -84,14 +116,29 @@ fn packet_manifest_lists_inlined_principles() {
     let (_home, store) = fixture("Recall the previous decision");
     let text = "Read the real artifact first.";
     let oversized = "x".repeat(5000);
-    let packet = orch::packet::packet_for_session(&store, "fresh-core", &[
-        ("principle-prove-it-works", text),
-        ("principle-oversize", &oversized),
-    ]);
-    assert!(packet.is_ok(), "building the decision packet writes a session manifest");
-    assert!(packet.unwrap().contains(text), "manifested leaf is in the packet");
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(store.join("packets/fresh-core.json")).unwrap()).unwrap();
-    assert_eq!(manifest["leaves"], json!([{"path": "skills/principle-prove-it-works/SKILL.md", "sha256": format!("{:x}", Sha256::digest(text))}]), "SA-10 hashes only complete inlined leaf paths");
+    let packet = orch::packet::packet_for_session(
+        &store,
+        "fresh-core",
+        &[
+            ("principle-prove-it-works", text),
+            ("principle-oversize", &oversized),
+        ],
+    );
+    assert!(
+        packet.is_ok(),
+        "building the decision packet writes a session manifest"
+    );
+    assert!(
+        packet.unwrap().contains(text),
+        "manifested leaf is in the packet"
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.join("packets/fresh-core.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["leaves"],
+        json!([{"path": "skills/principle-prove-it-works/SKILL.md", "sha256": format!("{:x}", Sha256::digest(text))}]),
+        "SA-10 hashes only complete inlined leaf paths"
+    );
 }
 
 #[test]
@@ -99,7 +146,10 @@ fn resume_records_verdict() {
     let (home, store) = fixture("resume work");
     goal::set_other(home.path(), "core", "playbook", json!("bug-fix")).unwrap();
     let packet = orch::packet::packet(&store).unwrap();
-    assert!(packet.contains("PLAYBOOK: bug-fix\nVERDICT: continue"), "resume records the routed playbook and verdict");
+    assert!(
+        packet.contains("PLAYBOOK: bug-fix\nVERDICT: continue"),
+        "resume records the routed playbook and verdict"
+    );
 }
 
 #[test]
@@ -107,54 +157,113 @@ fn waiting_tags_follow_live_dependencies_and_claims() {
     let (_home, store) = fixture("finish client");
     fs::write(store.join("modules.md"), "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `ok`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `ok`\n").unwrap();
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tpending\t\t\t\t\nc\tclient\tpending\t\t\t\t\n").unwrap();
-    fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\na\t1\tapi/\t1\n").unwrap();
+    fs::write(
+        store.join("claims.tsv"),
+        "unit\tattempt\tscope\tstarted\na\t1\tapi/\t1\n",
+    )
+    .unwrap();
     let packet = orch::packet::packet(&store).unwrap();
-    assert!(packet.contains("- client [waiting api]") && packet.contains("- api [running a]"), "read dependency and running tags from the map and claims");
+    assert!(
+        packet.contains("- client [waiting api]") && packet.contains("- api [running a]"),
+        "read dependency and running tags from the map and claims"
+    );
 }
 
 #[test]
 fn packet_cross_checks_latest_evidence() {
     let (_home, store) = fixture("check module");
-    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tverified\t\t\t\t\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tverified\t\t\t\t\n",
+    )
+    .unwrap();
     fs::create_dir(store.join("reports")).unwrap();
     fs::write(store.join("reports/a.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nrun\tworker\t0\ttree:a\t1\nverify\tcheck\t0\ttree:a\t2\naccept\tcheck\t1\ttree:a\t3\n").unwrap();
-    assert!(orch::packet::packet(&store).unwrap().contains("- api [accept-failed]"), "red evidence supersedes a stale verified label");
+    assert!(
+        orch::packet::packet(&store)
+            .unwrap()
+            .contains("- api [accept-failed]"),
+        "red evidence supersedes a stale verified label"
+    );
 }
 
 fn decision_text(store: &Path, repo: &Path) -> String {
     let done = Cell::new(false);
     let live = Cell::new(false);
     let mut text = String::new();
-    run_pending(&FakeSupervisor::default(), store, repo, || Ok(!done.get()), |_, p| {
-        text = p.into();
-        Ok(FakeSession { signals: [Signal::Recorded].into(), completed: &done, live: &live })
-    }).unwrap();
+    run_pending(
+        &FakeSupervisor::default(),
+        store,
+        repo,
+        || Ok(!done.get()),
+        |_, p| {
+            text = p.into();
+            Ok(FakeSession {
+                signals: [Signal::Recorded].into(),
+                completed: &done,
+                live: &live,
+            })
+        },
+    )
+    .unwrap();
     text
 }
 
 #[test]
 fn figure_it_out_packet_inlines_principles_before_phases() {
     let (home, store) = fixture("unmatched task");
-    let packet = axiom::session::decision::prepare_packet(&store, &home.path().join("demo"), "design", |_| vec![], |id| Ok(match id {
+    let packet = axiom::session::decision::prepare_packet(
+        &store,
+        &home.path().join("demo"),
+        "design",
+        |_| vec![],
+        |id| {
+            Ok(match id {
         "poteto-mode" => "# Ignore\n## Principles\nCheck reality.\n## Unrelated\nIndex is not a leaf.",
         "figure-it-out" => "## Phase A: Frame\n## Phase B: Design\n## Phase C: Run\n## Phase D: Keep\n## Phase E: Verify\n", _ => ""
-    }.into()));
+    }.into())
+        },
+    );
     let text = packet.unwrap_or_default();
-    assert!(text.contains("## Principles\nCheck reality.") && text.find("Check reality.") < text.find("## Phase A"), "FigureItOut loads just Principles ahead of the phase list");
+    assert!(
+        text.contains("## Principles\nCheck reality.")
+            && text.find("Check reality.") < text.find("## Phase A"),
+        "FigureItOut loads just Principles ahead of the phase list"
+    );
     assert!(text.contains("## Phase E") && !text.contains("Unrelated"));
-    let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/design.json")).unwrap()).unwrap();
-    assert!(m.leaves.is_empty(), "partial sections never attest to reading a leaf");
+    let m: axiom::seams::contracts::PacketManifest =
+        serde_json::from_slice(&fs::read(store.join("packets/design.json")).unwrap()).unwrap();
+    assert!(
+        m.leaves.is_empty(),
+        "partial sections never attest to reading a leaf"
+    );
 }
 
 #[test]
 fn applied_principle_loads_leaf_in_decision_packet() {
     let (home, store) = fixture("fix the failing test");
     orch::events::append_event(&store, "interjection_applied", None, None, json!({"id":"ij-1", "principles":["principle-prove-it-works"],"decision_changed":"require proof"})).unwrap();
-    let packet = axiom::session::decision::prepare_packet(&store, &home.path().join("demo"), "steered", |_| vec![], |id| {
-        if id == "principle-prove-it-works" { Ok("Inspect a real artifact.".into()) } else { Err(axiom::base::Failure::new("unknown_skill", id)) }
-    });
-    assert!(packet.unwrap_or_default().contains("Inspect a real artifact."), "an applied steering event loads its named leaf for the next decision");
-    let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/steered.json")).unwrap()).unwrap();
+    let packet = axiom::session::decision::prepare_packet(
+        &store,
+        &home.path().join("demo"),
+        "steered",
+        |_| vec![],
+        |id| {
+            if id == "principle-prove-it-works" {
+                Ok("Inspect a real artifact.".into())
+            } else {
+                Err(axiom::base::Failure::new("unknown_skill", id))
+            }
+        },
+    );
+    assert!(
+        packet
+            .unwrap_or_default()
+            .contains("Inspect a real artifact."),
+        "an applied steering event loads its named leaf for the next decision"
+    );
+    let m: axiom::seams::contracts::PacketManifest =
+        serde_json::from_slice(&fs::read(store.join("packets/steered.json")).unwrap()).unwrap();
     assert_eq!(m.leaves[0].path, "skills/principle-prove-it-works/SKILL.md");
 }
 
@@ -162,38 +271,88 @@ fn applied_principle_loads_leaf_in_decision_packet() {
 fn problems_include_superseded_and_reverted() {
     let (_home, store) = fixture("fix earlier failure");
     fs::create_dir_all(store.join("reports")).unwrap();
-    fs::write(store.join("reports/_full.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nfull\trun-all\t1\ttree:a\t4\n").unwrap();
+    fs::write(
+        store.join("reports/_full.evidence.tsv"),
+        "kind\tcommand\texit_code\tcommit\tts\nfull\trun-all\t1\ttree:a\t4\n",
+    )
+    .unwrap();
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tsuperseded:b\t\t\t\t\nb\tapi\treverted\t\t\t\t\n").unwrap();
     let text = orch::packet::packet(&store).unwrap();
-    assert!(text.contains("problem full test") && text.contains("superseded:b") && text.contains("reverted"), "red full tests, superseded units and reverted fixes survive recall");
+    assert!(
+        text.contains("problem full test")
+            && text.contains("superseded:b")
+            && text.contains("reverted"),
+        "red full tests, superseded units and reverted fixes survive recall"
+    );
 }
 
 #[test]
 fn packet_includes_project_digest() {
     let (home, store) = fixture("investigate demo");
-    let project = store.parent().unwrap().file_name().unwrap().to_str().unwrap();
-    axiom::memory::Memory::open(home.path()).unwrap().digest(project, Some("Use the verified local fixture")).unwrap();
-    assert!(decision_text(&store, &home.path().join("demo")).contains("Use the verified local fixture"), "session packet includes its own project digest");
+    let project = store
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    axiom::memory::Memory::open(home.path())
+        .unwrap()
+        .digest(project, Some("Use the verified local fixture"))
+        .unwrap();
+    assert!(
+        decision_text(&store, &home.path().join("demo")).contains("Use the verified local fixture"),
+        "session packet includes its own project digest"
+    );
 }
 
 #[test]
 fn named_target_packet_runs_source_sweep_and_lists_skips() {
     let (home, store) = fixture("investigate src/missing.rs");
     let repo = home.path().join("demo");
-    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+    };
     assert!(git(&["init", "-q"]).status.success());
-    assert!(git(&["-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "baseline"]).status.success());
+    assert!(git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "baseline"
+    ])
+    .status
+    .success());
     let head = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout).unwrap();
     let text = decision_text(&store, &repo);
-    assert!(text.contains(head.trim()) && text.contains("git: null result") && text.contains("sentry: skipped (no connector)"), "read live git, retaining empty results and unavailable sources");
+    assert!(
+        text.contains(head.trim())
+            && text.contains("git: null result")
+            && text.contains("sentry: skipped (no connector)"),
+        "read live git, retaining empty results and unavailable sources"
+    );
 }
 
 #[test]
 fn core_session_map_has_owned_rows() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map/core-session.toml");
     let map = fs::read_to_string(path).unwrap_or_default();
-    for id in ["PM-30", "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112", "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-21", "GD-82"] {
-        assert!(map.contains(&format!("id = \"{id}\"")), "record the adoption state of {id}");
+    for id in [
+        "PM-30", "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112",
+        "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-21", "GD-82",
+    ] {
+        assert!(
+            map.contains(&format!("id = \"{id}\"")),
+            "record the adoption state of {id}"
+        );
     }
 }
 
@@ -240,41 +399,85 @@ impl CoreSession for FakeSession<'_> {
 fn no_session_is_open_while_no_decision_is_pending() {
     let (_home, store) = fixture("Keep verified work");
     let ctl = FakeSupervisor::default();
-    let result = run_pending::<FakeSession>(&ctl, &store, &store, || Ok(false), |_, _| {
-        panic!("no pending decision means there must be no model launch")
-    });
-    assert!(result.is_ok(), "idle work leaves only the supervisor running");
-    assert_eq!(ctl.0.load(Ordering::Relaxed), 1, "start the supervisor even without a core decision");
+    let result = run_pending::<FakeSession>(
+        &ctl,
+        &store,
+        &store,
+        || Ok(false),
+        |_, _| panic!("no pending decision means there must be no model launch"),
+    );
+    assert!(
+        result.is_ok(),
+        "idle work leaves only the supervisor running"
+    );
+    assert_eq!(
+        ctl.0.load(Ordering::Relaxed),
+        1,
+        "start the supervisor even without a core decision"
+    );
 }
 
 #[test]
 fn three_triggers_start_fresh_session_with_packet() {
     use Signal::*;
-    for trigger in [vec![MalformedCall, ValidCall, MalformedCall, MalformedCall],
-                    vec![McpTimeout], vec![Context(150_000), Context(150_001)]] {
+    for trigger in [
+        vec![MalformedCall, ValidCall, MalformedCall, MalformedCall],
+        vec![McpTimeout],
+        vec![Context(150_000), Context(150_001)],
+    ] {
         let (_home, store) = fixture("Keep verified work");
         let ctl = FakeSupervisor::default();
         let completed = Cell::new(false);
         let live = Cell::new(false);
         let mut launches = Vec::new();
         let mut script = VecDeque::from([trigger, vec![Recorded]]);
-        let result = run_pending(&ctl, &store, &store, || Ok(!completed.get()), |id, packet| {
-            assert!(!live.replace(true), "close the old session before opening its replacement");
-            assert!(packet.starts_with("WISH, verbatim:\nKeep verified work"));
-            launches.push(id.to_owned());
-            Ok(FakeSession { signals: script.pop_front().unwrap().into(), completed: &completed, live: &live })
-        });
+        let result = run_pending(
+            &ctl,
+            &store,
+            &store,
+            || Ok(!completed.get()),
+            |id, packet| {
+                assert!(
+                    !live.replace(true),
+                    "close the old session before opening its replacement"
+                );
+                assert!(packet.starts_with("WISH, verbatim:\nKeep verified work"));
+                launches.push(id.to_owned());
+                Ok(FakeSession {
+                    signals: script.pop_front().unwrap().into(),
+                    completed: &completed,
+                    live: &live,
+                })
+            },
+        );
         assert!(result.is_ok(), "the three recovery triggers are handled");
-        assert_eq!(launches.len(), 2, "each trigger launches exactly one replacement");
-        assert_ne!(launches[0], launches[1], "the replacement is a fresh session");
+        assert_eq!(
+            launches.len(),
+            2,
+            "each trigger launches exactly one replacement"
+        );
+        assert_ne!(
+            launches[0], launches[1],
+            "the replacement is a fresh session"
+        );
         assert!(!live.get(), "recording the decision closes its session");
-        assert_eq!(ctl.0.load(Ordering::Relaxed), 1, "replacement does not restart the supervisor");
+        assert_eq!(
+            ctl.0.load(Ordering::Relaxed),
+            1,
+            "replacement does not restart the supervisor"
+        );
     }
 }
 
 #[test]
 fn session_no_longer_uses_external_codegraph() {
-    for source in [include_str!("../src/session/run.rs"), include_str!("../src/session/render.rs")] {
-        assert!(!source.contains("codegraph::"), "session uses the native graph bridge instead of codegraph");
+    for source in [
+        include_str!("../src/session/run.rs"),
+        include_str!("../src/session/render.rs"),
+    ] {
+        assert!(
+            !source.contains("codegraph::"),
+            "session uses the native graph bridge instead of codegraph"
+        );
     }
 }

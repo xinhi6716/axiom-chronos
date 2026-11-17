@@ -1,0 +1,162 @@
+[[entry]]
+id = "PM-30"
+module = "core-session"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/session/decision.rs::run_pending"]
+tests = [{ fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-093"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/packet.rs::packet"]
+tests = [{ fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-110"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/packet.rs::wish_record"]
+tests = [{ fn = "tests/core_packet.rs::packet_deterministic_for_store_state", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-12"
+module = "core-session"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/session/decision.rs::run_pending", "src/orch/packet.rs::build"]
+tests = [{ fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-26"
+module = "core-session"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/session/recall.rs::sweep", "src/orch/packet.rs::module_tag"]
+tests = [{ fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and_lists_skips", first = "beta1-red" }, { fn = "tests/core_packet.rs::waiting_tags_follow_live_dependencies_and_claims", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-22"
+module = "core-session"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/session/decision.rs::run_pending", "src/goal/mod.rs::set_status"]
+tests = [{ fn = "tests/core_packet.rs::packet_names_pending_decision", first = "beta1-red" }, { fn = "tests/goal.rs::done_routes_to_repository_validation", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-050"
+module = "core-session"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/orch/packet.rs::build"]
+tests = [{ fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-089"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/engine/interjections.rs::paused"]
+tests = [{ fn = "tests/interjection_receipts.rs::pause_blocks_dispatch_until_applied_or_declined", first = "pre-existing" }]
+
+[[entry]]
+id = "PL-112"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/packet.rs::build"]
+tests = [{ fn = "tests/core_packet.rs::packet_names_pending_decision", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-114"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/orch/packet.rs::module_tag", "src/session/recall.rs::collect"]
+tests = [{ fn = "tests/core_packet.rs::packet_cross_checks_latest_evidence", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-18"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/goal/close.rs::check_blocked"]
+tests = [{ fn = "tests/goal.rs::blocked_close_without_reserved_reason_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-13"
+module = "core-session"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/interjections.rs::classify", "src/goal/mod.rs::classify"]
+tests = [{ fn = "tests/interjection_receipts.rs::new_task_opens_separate_goal_and_store", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-59"
+module = "core-session"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/goal/close.rs::check_blocked"]
+tests = [{ fn = "tests/goal.rs::blocked_close_without_write_up_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-73"
+module = "core-session"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/interjections.rs::apply", "src/session/decision.rs::prepare_packet"]
+tests = [{ fn = "tests/interjection_receipts.rs::principle_name_interjection_requires_changed_decision", first = "beta1-red" }, { fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-24"
+module = "core-session"
+today = "partial"
+state = "deviation"
+adds_change = false
+code = ["src/engine/interjections.rs::decline"]
+tests = [{ fn = "tests/interjection_receipts.rs::decline_and_replan_requirements", first = "pre-existing" }]
+deviation = { reason = "The decline reason is checked; candor and tone have no mechanical predicate.", evidence = ["src/engine/interjections.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-113"
+module = "core-session"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/goal/mod.rs::route", "src/orch/packet.rs::build"]
+tests = [{ fn = "tests/core_packet.rs::resume_records_verdict", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-21"
+module = "core-session"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/session/recall.rs::collect"]
+tests = [{ fn = "tests/core_packet.rs::packet_includes_project_digest", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-82"
+module = "core-session"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/engine/interjections.rs::classify", "src/session/decision.rs::prepare_packet"]
+tests = [{ fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" }]

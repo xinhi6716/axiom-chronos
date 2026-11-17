@@ -245,7 +245,9 @@ fn build(
         }
     }
     if let Some(design) = &extras.design {
-        append(&mut text, design);
+        if !append(&mut text, design) {
+            append(&mut text, "DESIGN references: skills/poteto-mode/SKILL.md#principles; skills/figure-it-out/SKILL.md\n");
+        }
     }
     if let Some(head) = &extras.git_head {
         append(&mut text, &format!("GIT HEAD: {}\n", label(head)));
@@ -282,10 +284,24 @@ fn build(
     for unit in &units {
         modules.entry(&unit.track).or_default().push(unit);
     }
+    let red_full = super::full_evidence(store)?
+        .into_iter()
+        .rfind(|r| r.kind == "full")
+        .filter(|r| r.exit_code != 0);
+    if let Some(row) = &red_full {
+        append(
+            &mut text,
+            &format!(
+                "- problem full test: {} (exit {})\n",
+                label(&row.command),
+                row.exit_code
+            ),
+        );
+    }
     for unit in units
         .iter()
         .filter(|unit| unit.state == "reverted" || unit.superseded_by().is_some())
-        .take(5)
+        .take(5 - usize::from(red_full.is_some()))
     {
         append(
             &mut text,

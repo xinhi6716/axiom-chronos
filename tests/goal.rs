@@ -5,8 +5,15 @@ use std::fs;
 fn goal_persists_classified_playbook() {
     let home = tempfile::tempdir().unwrap();
     let g = goal::open(home.path(), "s", "unmatched work", None).unwrap();
-    assert_eq!(g.other.get("playbook").and_then(|v| v.as_str()), Some("figure-it-out"), "persist the router fallback on goal creation");
-    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().other["playbook"], "figure-it-out");
+    assert_eq!(
+        g.other.get("playbook").and_then(|v| v.as_str()),
+        Some("figure-it-out"),
+        "persist the router fallback on goal creation"
+    );
+    assert_eq!(
+        goal::load(home.path(), "s").unwrap().unwrap().other["playbook"],
+        "figure-it-out"
+    );
 }
 
 fn close_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -14,14 +21,21 @@ fn close_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let g = goal::open(home.path(), "s", "test closure", home.path().to_str()).unwrap();
     let store = orch::store_for_goal(home.path(), &g).unwrap();
     fs::create_dir_all(store.join("reports")).unwrap();
-    fs::write(store.join("reports/attempt.txt"), "local verification failed").unwrap();
+    fs::write(
+        store.join("reports/attempt.txt"),
+        "local verification failed",
+    )
+    .unwrap();
     (home, store)
 }
 
 #[test]
 fn done_routes_to_repository_validation() {
     let source = include_str!("../src/goal/mod.rs");
-    assert!(source.contains("validation::done_gate("), "project close calls repo-aware validation in addition to legacy evidence");
+    assert!(
+        source.contains("validation::done_gate("),
+        "project close calls repo-aware validation in addition to legacy evidence"
+    );
 }
 
 #[test]
@@ -29,8 +43,18 @@ fn blocked_close_without_reserved_reason_refused() {
     let (home, store) = close_fixture();
     let close = |note| goal::set_status(home.path(), "s", "blocked", Some(note));
     let note = "Reason: person_request:1\nTried: local verification\nEvidence: reports/attempt.txt";
-    assert!(close(note).is_err(), "a claimed person_request needs a matching event in this wish");
-    let e = orch::events::append_event(&store, "person_request", None, None, serde_json::json!({"reason":"requires owner"})).unwrap();
+    assert!(
+        close(note).is_err(),
+        "a claimed person_request needs a matching event in this wish"
+    );
+    let e = orch::events::append_event(
+        &store,
+        "person_request",
+        None,
+        None,
+        serde_json::json!({"reason":"requires owner"}),
+    )
+    .unwrap();
     assert_eq!(e.seq, 1);
     assert!(close(note).is_ok());
 }
@@ -39,17 +63,35 @@ fn blocked_close_without_reserved_reason_refused() {
 fn blocked_close_without_write_up_refused() {
     let (home, _) = close_fixture();
     let close = |note| goal::set_status(home.path(), "s", "blocked", Some(note));
-    assert!(close("Reason: credential required").is_err(), "reserved authority alone is not an evidence-backed write-up");
-    assert!(close("Reason: credential required\nTried: checked\nEvidence: reports/absent.txt").is_err());
-    assert!(close("Reason: credential required\nTried: checked\nEvidence: reports/attempt.txt").is_ok());
+    assert!(
+        close("Reason: credential required").is_err(),
+        "reserved authority alone is not an evidence-backed write-up"
+    );
+    assert!(
+        close("Reason: credential required\nTried: checked\nEvidence: reports/absent.txt").is_err()
+    );
+    assert!(
+        close("Reason: credential required\nTried: checked\nEvidence: reports/attempt.txt").is_ok()
+    );
 }
 
 #[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();
-    let result = goal::set_status(home.path(), "s", "inconclusive", Some("insufficient evidence"));
-    assert!(result.is_ok(), "an inconclusive goal can close without claiming success");
-    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "inconclusive");
+    let result = goal::set_status(
+        home.path(),
+        "s",
+        "inconclusive",
+        Some("insufficient evidence"),
+    );
+    assert!(
+        result.is_ok(),
+        "an inconclusive goal can close without claiming success"
+    );
+    assert_eq!(
+        goal::load(home.path(), "s").unwrap().unwrap().status,
+        "inconclusive"
+    );
 }
 
 #[test]
