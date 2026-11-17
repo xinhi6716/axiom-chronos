@@ -163,8 +163,9 @@ fn errors_missing_reply_and_budget_are_inconclusive() {
     policy::set(&f.store, "budget.verifier", "0").unwrap();
     assert!(f.gate().is_ok());
     let c = fv::checks(&f.store, "u1").unwrap();
-    assert!(c[0].failed && c[0].reason.contains("budget_exceeded"));
-    assert_eq!(f.turns().len(), 1);
+    assert!(c[0].failed);
+    assert_eq!(c[0].status, Status::Inconclusive);
+    assert_eq!(f.turns().len(), 2, "a zero budget must still send the verification retry");
     assert_eq!(fv::rejection_rate(&f.store).unwrap(), (0, 0));
 }
 

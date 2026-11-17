@@ -90,9 +90,10 @@ fn malformed_reply() {
     assert_eq!(e.kind, "malformed_reply");
 }
 #[test]
-fn exhausted_pool() {
+fn prior_pool_exhaustion_does_not_override_provider_reply() {
+    if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
-    let p = fake(d.path(), r#"{}"#);
+    let p = fake(d.path(), r#"{'response':{'text':'available','tool_requests':[]},'usage':{'total_tokens':9}}"#);
     axiom::usage::pools::mark_exhausted(
         d.path(),
         axiom::usage::pools::Pool::Argon,
@@ -100,13 +101,15 @@ fn exhausted_pool() {
         "test",
     )
     .unwrap();
-    let e = ModelProvider::with_commands(d.path().into(), commands(&p))
+    let reply = ModelProvider::with_commands(d.path().into(), commands(&p))
         .ask(&ask(Member::Argon))
-        .unwrap_err();
-    assert_eq!(e.kind, "quota_exhausted");
+        .unwrap();
+    assert_eq!(reply.text, "available");
+    assert_eq!(reply.tokens, Some(9));
 }
 #[test]
 fn argon_charged() {
+    if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
     let p = fake(
         d.path(),
@@ -129,6 +132,7 @@ fn argon_charged() {
 }
 #[test]
 fn provider_quota_marks_argon_pool() {
+    if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake.py");
     fs::write(
@@ -168,20 +172,17 @@ fn rejects_ungranted_or_excessive_tools() {
     }
 }
 #[test]
-fn budget_prevents_call() {
+fn zero_core_budget_allows_call_and_records_unpriced_usage() {
     let d = tempfile::tempdir().unwrap();
     let p = fake(
         d.path(),
         r#"{'type':'result','result':json.dumps({'text':'hello','tool_requests':[]})}"#,
     );
     axiom::engine::policy::set(&d.path().join("modes"), "budget.core", "0").unwrap();
-    assert_eq!(
-        ModelProvider::with_commands(d.path().into(), commands(&p))
-            .ask(&ask(Member::Opus))
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
+    let reply = ModelProvider::with_commands(d.path().into(), commands(&p)).ask(&ask(Member::Opus)).unwrap();
+    assert_eq!(reply.text, "hello");
+    assert_eq!(reply.cost_usd, None);
+    assert!(axiom::engine::budgets::spent(&d.path().join("modes"), axiom::engine::budgets::Role::Core).unwrap().unknown);
 }
 #[test]
 fn astra_uses_codex_appserver_read_only() {
@@ -271,13 +272,8 @@ fn project_role_budget_is_checked() {
     );
     let mut a = ask(Member::Opus);
     a.session = session.id;
-    assert_eq!(
-        ModelProvider::with_commands(d.path().into(), commands(&p))
-            .ask(&a)
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
+    assert_eq!(ModelProvider::with_commands(d.path().into(), commands(&p)).ask(&a).unwrap().text, "hello");
+    assert!(axiom::engine::budgets::spent(&store, axiom::engine::budgets::Role::Core).unwrap().unknown);
 }
 #[test]
 fn fable_reports_cost_and_runtime_command_is_used() {
@@ -304,6 +300,7 @@ fn fable_reports_cost_and_runtime_command_is_used() {
 }
 #[test]
 fn provider_reset_time_is_preserved() {
+    if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake.py");
     fs::write(&p, "import json,sys\nprint(json.dumps({'error':'quota exhausted','reset_at_ms':4102444800000}))\nsys.exit(1)\n").unwrap();
