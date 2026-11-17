@@ -41,6 +41,17 @@ impl<'ast> Visit<'ast> for ModuleNames<'_> {
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         self.check_use(&item.tree);
     }
+
+    fn visit_macro(&mut self, item: &'ast syn::Macro) {
+        if let Ok(args) = item.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) {
+            for arg in &args {
+                self.visit_expr(arg);
+            }
+        }
+        visit::visit_macro(self, item);
+    }
 }
 
 fn no_module(relative: &str, name: &str, message: &str) {
