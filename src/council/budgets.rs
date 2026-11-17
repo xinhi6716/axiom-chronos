@@ -1,5 +1,6 @@
 //! Shared budget validation for the engine, CLI and desktop.
-use crate::base::{Failure, Res};
+pub use crate::base::{env_value, BudgetError};
+use crate::base::Res;
 /// Legacy name retained for desktop source compatibility; never read by council.
 pub const FABLE_CAP: &str = "AXIOM_FABLE_CAP_USD";
 /// Legacy name retained for desktop source compatibility; never read by council.
@@ -8,22 +9,6 @@ pub const ASTRA_CAP: &str = "AXIOM_ASTRA_TOKEN_CAP";
 pub const ARGON_CAP: &str = "AXIOM_ARGON_TOKEN_CAP";
 pub const ROUNDS: &str = "AXIOM_COUNCIL_ROUNDS";
 pub const POSITIVE_INTEGER: &str = "Rounds must be positive whole numbers.";
-#[derive(Clone, Debug, PartialEq)]
-pub struct BudgetError {
-    pub variable: &'static str,
-    pub value: String,
-    pub reason: &'static str,
-}
-impl std::fmt::Display for BudgetError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} got {:?}: {}", self.variable, self.value, self.reason)
-    }
-}
-impl From<BudgetError> for Failure {
-    fn from(e: BudgetError) -> Self {
-        Failure::new("invalid_argument", e.to_string())
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Budgets {
     /// legacy, display-only, never enforced.
@@ -86,9 +71,6 @@ impl Budgets {
             self.rounds
         )
     }
-}
-pub fn env_value(key: &str) -> Option<String> {
-    std::env::var_os(key).map(|v| v.to_string_lossy().into_owned())
 }
 pub fn tokens(n: u64) -> String {
     if n % 1000 == 0 {

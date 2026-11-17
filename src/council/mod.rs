@@ -9,6 +9,7 @@ mod member;
 mod evidence;
 pub(crate) use evidence::plain_path;
 pub(crate) mod commands;
+pub use crate::base::FABLE_MODEL;
 pub use member::{claude_call, MemberUsage};
 pub mod running;
 pub use converge::{digest, stage_note, DIGEST_MAX_CHARS};
@@ -26,7 +27,6 @@ use std::{
 };
 
 pub const ENV: &str = "AXIOM_ADVANCED_RESEARCH";
-pub const FABLE_MODEL: &str = "claude-fable-5-2";
 pub const ARGON_MODEL: &str = "gemini-4-argon-high";
 pub const DEFAULT_FABLE_CAP_USD: f64 = 5.0;
 pub const TOOL: &str = "mcp__plugin_chronos_bridge__council";
@@ -738,30 +738,34 @@ pub fn run_with_events(
     let argon_meter = std::sync::Mutex::new(Meter::open(&dir.join("council-argon-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?);
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
-        if let Err(e) = crate::usage::pools::check(&home, ARGON_MODEL) {
-            return Answer {
-                status: Status::Failed,
-                output: None,
-                raw: None,
-                tokens: 0,
-                detail: Some(e.message),
-            };
-        }
         let mut answer = ask_argon(&setup.argon, ask, &schema2_path);
-        argon_meter.lock().unwrap_or_else(|e| e.into_inner()).charge_answer(&mut answer, ARGON_MODEL);
-        let charged = if real_store.is_some() {
-            crate::engine::budgets::record_receipt(
-                store,
-                crate::engine::budgets::Role::CouncilMember,
-                &json!(argon_meter.lock().unwrap_or_else(|e| e.into_inner()).run_receipt()),
+        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
+            answer.raw.as_deref(),
+            ARGON_MODEL,
+            answer.tokens,
+        );
+        argon_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .charge_answer(&mut answer, ARGON_MODEL);
+        let charged = (|| -> Res<()> {
+            crate::usage::pools::charge(
+                &home,
+                ARGON_MODEL,
+                (!receipt.usage_unknown).then_some(answer.tokens),
+                receipt.usd,
                 "council",
-            )
-            .and_then(|_| crate::usage::pools::charge(&home, ARGON_MODEL, Some(answer.tokens), None, "council"))
-            .map(|_| ())
-        } else {
-            crate::usage::pools::charge(&home, ARGON_MODEL, Some(answer.tokens), None, "council")
-                .map(|_| ())
-        };
+            )?;
+            if real_store.is_some() {
+                crate::engine::budgets::record_receipt(
+                    store,
+                    crate::engine::budgets::Role::CouncilMember,
+                    &receipt.into(),
+                    "council",
+                )?;
+            }
+            Ok(())
+        })();
         if let Err(e) = charged {
             return Answer {
                 status: Status::Failed,
