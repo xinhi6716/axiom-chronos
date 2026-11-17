@@ -1,11 +1,123 @@
+pub use super::RoutineStatus;
 use super::{
     store::{LaunchRecord, Outcome, Store},
     Cause, Event, LaunchRequest, Routine, WishLauncher,
 };
 use crate::{
     base::{Failure, Res},
-    seams::{sha256_hex, ApprovalRequest, Clock, Decision, PersonApproval},
+    seams::{sha256_hex, ApprovalRequest, Clock, Decision, DenyAll, PersonApproval},
 };
+
+pub fn status(store: &Store, clock: &dyn Clock) -> Res<Vec<RoutineStatus>> {
+    let now = clock.now_ms();
+    let state = store.state()?;
+    Ok(store
+        .routines()?
+        .into_iter()
+        .map(|routine| {
+            let last = state.log.iter().rev().find(|r| r.routine == routine.id);
+            let (last_outcome, last_error) = match last.map(|r| &r.outcome) {
+                Some(Outcome::Launched { .. }) => (Some("launched".into()), None),
+                Some(Outcome::Denied) => (
+                    Some("denied".into()),
+                    Some("Routine launch was denied".into()),
+                ),
+                Some(Outcome::Failed { message }) => (Some("failed".into()), Some(message.clone())),
+                None => (None, None),
+            };
+            RoutineStatus {
+                next_run_ms: next_run(&routine, now),
+                last_run_ms: last.map(|r| r.at_ms),
+                last_outcome,
+                last_error,
+                routine: routine.id,
+            }
+        })
+        .collect())
+}
+
+fn next_run(routine: &Routine, now: i64) -> Option<i64> {
+    if !routine.enabled {
+        return None;
+    }
+    let schedule = routine.schedule.as_ref()?;
+    if schedule.every_minutes == 0 {
+        return None;
+    }
+    if now < schedule.start_ms {
+        return Some(schedule.start_ms);
+    }
+    let start = i128::from(schedule.start_ms);
+    let interval = i128::from(schedule.every_minutes) * 60_000;
+    let next = start + ((i128::from(now) - start) / interval + 1) * interval;
+    i64::try_from(next).ok()
+}
+
+pub fn retry(
+    store: &Store,
+    clock: &dyn Clock,
+    routine_id: &str,
+    launcher: &dyn WishLauncher,
+    approval: &dyn PersonApproval,
+) -> Res<LaunchRecord> {
+    let routine = store
+        .routines()?
+        .into_iter()
+        .find(|r| r.id == routine_id)
+        .ok_or_else(|| Failure::new("not_found", "routine not found"))?;
+    let request = store.update_state(|state| {
+        let (index, record) = state
+            .log
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, r)| r.routine == routine_id)
+            .ok_or_else(|| Failure::new("nothing_to_retry", "routine has no launch records"))?;
+        let key = format!("{routine_id}/{index}");
+        if state.retried.contains(&key) {
+            return Err(Failure::new(
+                "already_retried",
+                "launch record already retried",
+            ));
+        }
+        if matches!(record.outcome, Outcome::Launched { .. }) {
+            let retried_slot = state.log[..index].iter().enumerate().any(|(i, r)| {
+                r.routine == routine_id
+                    && r.cause == record.cause
+                    && state.retried.contains(&format!("{routine_id}/{i}"))
+            });
+            return Err(if retried_slot {
+                Failure::new("already_retried", "slot already retried successfully")
+            } else {
+                Failure::new("nothing_to_retry", "newest launch record succeeded")
+            });
+        }
+        let request = match state.launch_requests.get(&index) {
+            Some(request) => request.clone(),
+            None if matches!(record.cause, Cause::Schedule { .. }) => LaunchRequest {
+                routine: routine.id.clone(),
+                project_dir: routine.project_dir.clone(),
+                wish: routine.wish.clone(),
+                cause: record.cause.clone(),
+            },
+            None => {
+                return Err(Failure::new(
+                    "missing_launch_context",
+                    "Original event launch request is unavailable",
+                ))
+            }
+        };
+        state.retried.insert(key);
+        Ok(request)
+    })??;
+    run(
+        store,
+        clock.now_ms(),
+        request,
+        launcher,
+        if routine.enabled { approval } else { &DenyAll },
+    )
+}
 
 pub fn due(routine: &Routine, last_due_ms: Option<i64>, now_ms: i64) -> Option<i64> {
     let schedule = routine.schedule.as_ref()?;
@@ -32,7 +144,6 @@ pub fn tick(
     tick_while(store, clock, events, launcher, approval, || true)
 }
 
-// A claimed slot must complete; cancellation is checked before claiming each routine.
 pub(crate) fn tick_while(
     store: &Store,
     clock: &dyn Clock,
@@ -110,11 +221,14 @@ fn run(
         },
     };
     let record = LaunchRecord {
-        routine: request.routine,
-        cause: request.cause,
+        routine: request.routine.clone(),
+        cause: request.cause.clone(),
         outcome,
         at_ms: now,
     };
-    store.update_state(|state| state.log.push(record.clone()))?;
+    store.update_state(|state| {
+        state.launch_requests.insert(state.log.len(), request);
+        state.log.push(record.clone());
+    })?;
     Ok(record)
 }

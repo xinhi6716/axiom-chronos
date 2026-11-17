@@ -119,6 +119,108 @@ fn chat_replies_are_persisted_and_handed_off() {
 }
 
 #[test]
+fn chat_recent_returns_the_newest_turns_and_flags_older() {
+    fn files(
+        root: &std::path::Path,
+    ) -> std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        fn visit(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut std::collections::BTreeMap<
+                std::path::PathBuf,
+                (Vec<u8>, std::time::SystemTime),
+            >,
+        ) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    visit(root, &path, out);
+                } else {
+                    out.insert(
+                        path.strip_prefix(root).unwrap().to_owned(),
+                        (
+                            std::fs::read(&path).unwrap(),
+                            entry.metadata().unwrap().modified().unwrap(),
+                        ),
+                    );
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        visit(root, root, &mut out);
+        out
+    }
+
+    let r = rig();
+    for i in 0..4 {
+        r.engine.chat_send("eight", &format!("turn-{i}")).unwrap();
+    }
+    r.engine.chat_send("two", "short thread").unwrap();
+    let all = r.engine.chat("eight").messages;
+    let short = r.engine.chat("two").messages;
+    assert_eq!(all.len(), 8, "fixture must contain eight distinct turns");
+    assert_eq!(short.len(), 2);
+    for path in files(r._home.path()).keys() {
+        if matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("transcript.lock" | "aliases.lock")
+        ) {
+            std::fs::remove_file(r._home.path().join(path)).unwrap();
+        }
+    }
+    let before = files(r._home.path());
+    let calls = r.provider.0.load(Ordering::SeqCst);
+
+    let engine: &dyn ModeEngine = &r.engine;
+    let two = engine.chat_recent("two", 3);
+    let three = engine.chat_recent("eight", 3);
+    let full = engine.chat_recent("eight", 8);
+    let zero = engine.chat_recent("eight", 0);
+    let missing = engine.chat_recent("missing", 3);
+
+    assert_eq!(
+        crate::desktop::ux::seams::modes::TRANSCRIPT_CAP,
+        200,
+        "all mode pages share the contracted transcript cap"
+    );
+    assert_eq!(
+        files(r._home.path()),
+        before,
+        "reading must not write files"
+    );
+    assert_eq!(r.provider.0.load(Ordering::SeqCst), calls);
+    assert_eq!(two.id, "two", "recent reads must preserve thread identity");
+    assert_eq!(two.messages, short);
+    assert!(!two.older, "a two-turn thread has no earlier turns");
+    assert_eq!(three.id, "eight");
+    assert_eq!(three.messages.len(), 3);
+    assert_eq!(
+        three.messages,
+        all[5..],
+        "return only the newest three, in order"
+    );
+    assert!(three.older, "five earlier turns remain available");
+    assert_eq!(
+        full.messages, all,
+        "an exact-size read must keep every turn"
+    );
+    assert!(!full.older, "an exact-size read has no omitted turns");
+    assert!(zero.messages.is_empty() && zero.older);
+    assert_eq!(missing.id, "missing");
+    assert!(missing.messages.is_empty() && !missing.older);
+    assert_eq!(
+        three
+            .messages
+            .iter()
+            .map(|turn| turn.text.as_str())
+            .collect::<Vec<_>>(),
+        ["opus says hi", "turn-3", "opus says hi"],
+        "recent must keep the tail, not the oldest turns or a reversed tail"
+    );
+}
+
+#[test]
 fn damaged_alias_storage_is_not_overwritten() {
     let r = rig();
     r.engine.chat_send("old", "hello").unwrap();
@@ -387,4 +489,314 @@ fn lazy_quick_uses_engine_home_even_when_environment_home_differs() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn visit(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            let ty = entry.file_type().unwrap();
+            if ty.is_dir() {
+                out.insert(relative, None);
+                visit(root, &path, out);
+            } else {
+                assert!(ty.is_file());
+                out.insert(relative, Some(std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    visit(root, root, &mut out);
+    out
+}
+
+#[test]
+fn reading_modes_writes_nothing() {
+    let r = rig();
+    let before = tree(&r.engine.home);
+    assert!(r.engine.chat("unknown-chat").messages.is_empty());
+    assert!(r.engine.chat_recent("unknown-chat", 3).messages.is_empty());
+    assert!(r.engine.plaza("unknown-room").messages.is_empty());
+    assert!(r.engine.plaza_recent("unknown-room", 3).messages.is_empty());
+    assert_eq!(before, tree(&r.engine.home));
+
+    r.engine.chat_send("known-chat", "hello").unwrap();
+    r.engine
+        .plaza_send(
+            "known-room",
+            &PlazaAsk::Say {
+                text: "hello".into(),
+                mentions: vec![],
+            },
+        )
+        .unwrap();
+    let aliases: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+        &std::fs::read(r.engine.home.join("desktop/modes/aliases.json")).unwrap(),
+    )
+    .unwrap();
+    for session in aliases.values() {
+        std::fs::remove_file(
+            r.engine
+                .home
+                .join("modes/sessions")
+                .join(session)
+                .join("transcript.lock"),
+        )
+        .unwrap();
+    }
+    let before = tree(&r.engine.home);
+    assert!(!r
+        .engine
+        .handoff(&ModeRef::Chat("known-chat".into()))
+        .unwrap()
+        .is_empty());
+    assert!(!r
+        .engine
+        .handoff(&ModeRef::Plaza("known-room".into()))
+        .unwrap()
+        .is_empty());
+    assert!(!r.engine.chat("known-chat").messages.is_empty());
+    assert!(!r.engine.plaza("known-room").messages.is_empty());
+    assert!(!r.engine.chat_recent("known-chat", 3).messages.is_empty());
+    assert!(!r.engine.plaza_recent("known-room", 3).messages.is_empty());
+    assert_eq!(before, tree(&r.engine.home));
+}
+
+#[test]
+fn plaza_leaves_home_unchanged() {
+    let r = rig();
+    let before = tree(&r.engine.home);
+    r.engine
+        .plaza_send(
+            "read-only",
+            &PlazaAsk::Say {
+                text: "What do you think?".into(),
+                mentions: vec![],
+            },
+        )
+        .unwrap();
+    let room = r.engine.plaza("read-only");
+    assert_eq!(room.messages.len(), 2, "Plaza must still deliver a reply");
+    r.engine.pin("read-only", room.messages[1].id).unwrap();
+
+    let after = tree(&r.engine.home);
+    let changed: std::collections::BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .collect();
+    assert!(changed.is_empty(), "Plaza must not write under home: {changed:?}");
+}
+
+struct ToolProvider {
+    project_file: std::path::PathBuf,
+    saw_read: AtomicUsize,
+    saw_refusal: AtomicUsize,
+    saw_memory: AtomicUsize,
+}
+impl Provider for ToolProvider {
+    fn ask(&self, ask: &Ask) -> Res<Reply> {
+        let followup = ask.context.contains("Tool write_file:");
+        if ask
+            .context
+            .contains("Tool read_file: original project content")
+        {
+            self.saw_read.fetch_add(1, Ordering::SeqCst);
+        }
+        if followup && ask.context.contains("refused tool write_file") {
+            self.saw_refusal.fetch_add(1, Ordering::SeqCst);
+        }
+        if followup && ask.context.contains("Tool memory_search: {") {
+            self.saw_memory.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(Reply {
+            text: "yes".into(),
+            tool_requests: if followup {
+                vec![]
+            } else {
+                vec![
+                    crate::modes::readonly::ToolRequest {
+                        tool: "write_file".into(),
+                        args: serde_json::json!({"path": self.project_file, "content": "changed"}),
+                    },
+                    crate::modes::readonly::ToolRequest {
+                        tool: "read_file".into(),
+                        args: serde_json::json!({"path": "file.txt"}),
+                    },
+                    crate::modes::readonly::ToolRequest {
+                        tool: "memory_search".into(),
+                        args: serde_json::json!({"query": "hello"}),
+                    },
+                ]
+            },
+            cost_usd: Some(0.01),
+            tokens: None,
+        })
+    }
+}
+
+#[test]
+fn plaza_leaves_legacy_home_and_project_unchanged() {
+    use crate::modes::{plaza, readonly::ReadOnly};
+    let r = rig();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("file.txt"), b"original project content").unwrap();
+    let project_before = tree(project.path());
+    let legacy = plaza::open(
+        &r.engine.home,
+        Some(project.path()),
+        &[],
+        plaza::access::Budgets(
+            Member::ALL
+                .into_iter()
+                .map(|member| {
+                    (
+                        member,
+                        plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) },
+                    )
+                })
+                .collect(),
+        ),
+    )
+    .unwrap();
+    legacy
+        .post(
+            "legacy turn",
+            Some("main"),
+            &FakeRouter,
+            &*r.provider,
+            &ReadOnly::new(Some(project.path()), &r.engine.home),
+        )
+        .unwrap();
+    let aliases = r.engine.home.join("desktop/modes/aliases.json");
+    std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
+    std::fs::write(
+        aliases,
+        serde_json::json!({"plaza:room": legacy.session.id}).to_string(),
+    )
+    .unwrap();
+    std::fs::remove_file(
+        r.engine
+            .home
+            .join("modes/sessions")
+            .join(&legacy.session.id)
+            .join("transcript.lock"),
+    )
+    .unwrap();
+    let home_before = tree(&r.engine.home);
+    let provider = Arc::new(ToolProvider {
+        project_file: project.path().join("file.txt"),
+        saw_read: AtomicUsize::new(0),
+        saw_refusal: AtomicUsize::new(0),
+        saw_memory: AtomicUsize::new(0),
+    });
+    let engine = ModesEngine::new(
+        &r.engine.home,
+        provider.clone(),
+        Arc::new(FakeRouter),
+        r.engine.wish.clone(),
+        r.quick.clone(),
+    );
+
+    let previous = engine.plaza("room");
+    assert_eq!(previous.messages.len(), 2);
+    engine
+        .plaza_send(
+            "room",
+            &PlazaAsk::Round {
+                text: "round".into(),
+            },
+        )
+        .unwrap();
+    engine
+        .plaza_send(
+            "room",
+            &PlazaAsk::Debate {
+                text: "debate".into(),
+                a: Speaker::Core,
+                b: Speaker::Astra,
+                judge: Speaker::Fable,
+            },
+        )
+        .unwrap();
+    engine
+        .plaza_send(
+            "room",
+            &PlazaAsk::Vote {
+                question: "vote?".into(),
+            },
+        )
+        .unwrap();
+    let room = engine.plaza("room");
+    assert_eq!(&room.messages[..2], &previous.messages);
+    let message = room.messages[0].id;
+    engine.pin("room", message).unwrap();
+    assert_eq!(engine.plaza("room").pins[0].sources, vec![message]);
+    let handoff = engine.handoff(&ModeRef::Plaza("room".into())).unwrap();
+    assert!(handoff.contains("legacy turn") && handoff.contains("vote?"));
+
+    assert!(provider.saw_read.load(Ordering::SeqCst) > 0);
+    assert!(provider.saw_refusal.load(Ordering::SeqCst) > 0);
+    assert_eq!(project_before, tree(project.path()));
+    assert!(
+        home_before == tree(&engine.home),
+        "Plaza must leave legacy home unchanged"
+    );
+    assert!(
+        provider.saw_memory.load(Ordering::SeqCst) > 0,
+        "Plaza must execute the memory read tool"
+    );
+}
+
+#[test]
+fn plaza_recent_preserves_metadata_and_handles_zero_and_full_limits() {
+    let r = rig();
+    for i in 0..4 {
+        r.engine
+            .plaza_send(
+                "recent",
+                &PlazaAsk::Say {
+                    text: format!("turn-{i}"),
+                    mentions: vec![],
+                },
+            )
+            .unwrap();
+    }
+    let engine: &dyn ModeEngine = &r.engine;
+    let all = engine.plaza("recent");
+    assert_eq!(all.messages.len(), 8);
+    let recent = engine.plaza_recent("recent", 3);
+    assert_eq!(recent.messages, all.messages[5..]);
+    assert!(recent.older);
+    assert_eq!(recent.last_route, all.last_route);
+    assert_eq!(recent.seats, all.seats);
+    let full = engine.plaza_recent("recent", 8);
+    assert_eq!(full.messages, all.messages);
+    assert!(!full.older);
+    let zero = engine.plaza_recent("recent", 0);
+    assert!(zero.messages.is_empty() && zero.older);
+    let zero = engine.chat_recent("unknown", 0);
+    assert!(zero.messages.is_empty() && !zero.older);
+}
+
+#[test]
+fn plaza_unknown_spend_is_not_reported_as_zero() {
+    struct Unpriced;
+    impl Provider for Unpriced {
+        fn ask(&self, _: &Ask) -> Res<Reply> {
+            Ok(Reply { text: "unpriced reply".into(), tool_requests: vec![], cost_usd: None, tokens: None })
+        }
+    }
+    let rig = rig();
+    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone());
+    engine.plaza_send("unknown-price", &PlazaAsk::Say { text: "hello".into(), mentions: vec![Speaker::Core] }).unwrap();
+    let room = engine.plaza("unknown-price");
+    let seat = room.seats.iter().find(|seat| seat.member == Speaker::Core).unwrap();
+    assert_eq!(seat.spent_usd, None, "unpriced model usage must remain unknown");
 }

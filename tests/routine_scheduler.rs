@@ -3,6 +3,7 @@ use axiom::{
     base::{Failure, Res},
     routines::{
         self,
+        runner::status,
         store::{Outcome, Store},
         LaunchRequest, Routine, Schedule, WishLauncher,
     },
@@ -11,7 +12,7 @@ use axiom::{
         self,
         client::Client,
         login,
-        scheduler::{EnabledRoutineApproval, SchedulerConfig},
+        scheduler::{retry_routine, EnabledRoutineApproval, SchedulerConfig},
         server::{Server, ServerOptions},
         tray, StartRequest,
     },
@@ -182,6 +183,223 @@ fn failed_launch_is_logged() {
         matches!(&store.state().unwrap().log[0].outcome, Outcome::Failed { message } if message.contains("launch failed"))
     );
 }
+
+#[test]
+fn retry_launches_a_failed_slot_exactly_once() {
+    struct ClaimCheckingApproval {
+        store: Store,
+        approval: Arc<FakeApproval>,
+    }
+    impl PersonApproval for ClaimCheckingApproval {
+        fn decide(&self, request: &ApprovalRequest) -> Decision {
+            let state = self.store.state().unwrap();
+            assert_eq!(
+                serde_json::to_value(&state).unwrap()["retried"],
+                serde_json::json!(["test/0"]),
+                "retry must persist its claim before approval and launch"
+            );
+            assert_eq!(state.log.len(), 1, "the retry has not launched yet");
+            self.approval.decide(request)
+        }
+    }
+
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let approval = Arc::new(FakeApproval::approving());
+    let failed = routines::runner::tick(&store, &*clock, &[], &Fail, &*approval).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        matches!(&failed[0].outcome, Outcome::Failed { message } if message.contains("launch failed"))
+    );
+    let due_before_retry = store.state().unwrap().last_due_ms;
+    drop(store);
+
+    clock.set(2_000);
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    let retry_approval = Arc::new(FakeApproval::approving());
+    let cfg = config(
+        clock.clone(),
+        launcher.clone(),
+        Arc::new(ClaimCheckingApproval {
+            store: Store::open(temp.path()).unwrap(),
+            approval: retry_approval.clone(),
+        }),
+    );
+    let result = retry_routine(temp.path(), &cfg, &r.id);
+    assert!(
+        result.is_ok(),
+        "a failed slot must be retryable: {result:?}"
+    );
+    let record = result.unwrap();
+    assert_eq!(record.routine, r.id);
+    assert_eq!(record.cause, failed[0].cause);
+    assert_eq!(record.at_ms, 2_000);
+    assert_eq!(
+        record.outcome,
+        Outcome::Launched {
+            id: "fake-1".into()
+        }
+    );
+    let requests = launcher.launched();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].routine, r.id);
+    assert_eq!(requests[0].project_dir, r.project_dir);
+    assert_eq!(requests[0].wish, r.wish);
+    assert_eq!(requests[0].cause, failed[0].cause);
+    let asked = retry_approval.asked();
+    assert_eq!(
+        asked.len(),
+        1,
+        "retry must use the configured approval path"
+    );
+    assert_eq!(asked[0].subject, "routine:test");
+    assert_eq!(asked[0].action, "launch_wish");
+    assert_eq!(asked[0].summary, requests[0].wish);
+    assert_eq!(
+        asked[0].digest,
+        axiom::seams::sha256_hex(&serde_json::to_vec(&requests[0]).unwrap())
+    );
+
+    let reopened = Store::open(temp.path()).unwrap();
+    let state = reopened.state().unwrap();
+    assert_eq!(state.log, vec![failed[0].clone(), record]);
+    assert_eq!(
+        state.last_due_ms, due_before_retry,
+        "a manual retry must not consume a different schedule slot"
+    );
+    let persisted = serde_json::to_value(&state).unwrap();
+    assert_eq!(persisted["retried"], serde_json::json!(["test/0"]));
+    drop(reopened);
+
+    let second = retry_routine(temp.path(), &cfg, &r.id);
+    assert_eq!(second.unwrap_err().kind, "already_retried");
+    let reopened = Store::open(temp.path()).unwrap();
+    assert_eq!(reopened.state().unwrap(), state);
+    assert!(
+        routines::runner::tick(&reopened, &*clock, &[], &*launcher, &*retry_approval,)
+            .unwrap()
+            .is_empty(),
+        "the original due slot must remain claimed after reopening"
+    );
+    assert_eq!(launcher.launched().len(), 1);
+    assert_eq!(retry_approval.asked().len(), 1);
+}
+
+#[test]
+fn retry_refuses_when_nothing_failed() {
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let approval = FakeApproval::approving();
+    let failed = routines::runner::tick(&store, &*clock, &[], &Fail, &approval).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(failed[0].outcome, Outcome::Failed { .. }));
+    clock.set(61_000);
+    let launched = routines::runner::tick(
+        &store,
+        &*clock,
+        &[],
+        &routines::FakeLauncher::new(),
+        &approval,
+    )
+    .unwrap();
+    assert_eq!(launched.len(), 1);
+    assert!(matches!(launched[0].outcome, Outcome::Launched { .. }));
+    let mut no_history = routine(true);
+    no_history.id = "no-history".into();
+    store.put(&no_history).unwrap();
+    let before = store.state().unwrap();
+
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    let retry_approval = Arc::new(FakeApproval::approving());
+    let cfg = config(clock, launcher.clone(), retry_approval.clone());
+    for (id, expected_kind) in [
+        (r.id.as_str(), "nothing_to_retry"),
+        ("unknown", "not_found"),
+        (no_history.id.as_str(), "nothing_to_retry"),
+    ] {
+        let result = retry_routine(temp.path(), &cfg, id);
+        assert!(result.is_err(), "retry must refuse {id}: {result:?}");
+        assert_eq!(result.unwrap_err().kind, expected_kind, "routine: {id}");
+        assert!(launcher.launched().is_empty(), "routine: {id}");
+        assert!(retry_approval.asked().is_empty(), "routine: {id}");
+        assert_eq!(
+            Store::open(temp.path()).unwrap().state().unwrap(),
+            before,
+            "a refused retry must leave state unchanged: {id}"
+        );
+    }
+}
+
+#[test]
+fn retry_of_a_disabled_routine_is_denied_and_recorded() {
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let mut r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let failed =
+        routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(failed[0].outcome, Outcome::Failed { .. }));
+    r.enabled = false;
+    store.put(&r).unwrap();
+    let before_retry = store.state().unwrap();
+    clock.set(2_000);
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    let cfg = config(
+        clock.clone(),
+        launcher.clone(),
+        Arc::new(FakeApproval::approving()),
+    );
+    let result = retry_routine(temp.path(), &cfg, &r.id);
+    assert!(
+        result.is_ok(),
+        "a disabled retry must record a denial: {result:?}"
+    );
+    let record = result.unwrap();
+    assert_eq!(record.routine, r.id);
+    assert_eq!(record.cause, failed[0].cause);
+    assert_eq!(record.at_ms, 2_000);
+    assert_eq!(record.outcome, Outcome::Denied);
+    assert!(launcher.launched().is_empty());
+    let reopened = Store::open(temp.path()).unwrap();
+    let state = reopened.state().unwrap();
+    assert_eq!(state.log, vec![failed[0].clone(), record.clone()]);
+    assert_eq!(state.last_due_ms, before_retry.last_due_ms);
+    assert_eq!(state.seen, before_retry.seen);
+    assert_eq!(
+        serde_json::to_value(&state).unwrap()["retried"],
+        serde_json::json!(["test/0"])
+    );
+
+    let statuses = status(&reopened, &*clock).unwrap();
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].routine, r.id);
+    assert_eq!(statuses[0].next_run_ms, None);
+    assert_eq!(statuses[0].last_run_ms, Some(record.at_ms));
+    assert_eq!(statuses[0].last_outcome.as_deref(), Some("denied"));
+    assert!(statuses[0]
+        .last_error
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty()));
+    assert!(routines::runner::tick(
+        &reopened,
+        &*clock,
+        &[],
+        &*launcher,
+        &FakeApproval::approving(),
+    )
+    .unwrap()
+    .is_empty());
+    assert_eq!(reopened.state().unwrap(), state);
+    assert!(launcher.launched().is_empty());
+}
 struct Block {
     entered: mpsc::Sender<()>,
     release: Mutex<mpsc::Receiver<()>>,
@@ -195,6 +413,52 @@ impl WishLauncher for Block {
         Ok("ok".into())
     }
 }
+#[test]
+fn retry_claim_is_persisted_before_launch_and_blocks_concurrent_retry() {
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let mut other = routine(true);
+    other.id = "other".into();
+    store.put(&other).unwrap();
+    let r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let approval = Arc::new(FakeApproval::approving());
+    let failed = routines::runner::tick(&store, &*clock, &[], &Fail, &*approval).unwrap();
+    assert_eq!(failed.len(), 2);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let launcher = Arc::new(Block {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        calls: AtomicUsize::new(0),
+    });
+    let cfg = config(clock.clone(), launcher.clone(), approval.clone());
+    let competing_launcher = Arc::new(routines::FakeLauncher::new());
+    let competing_cfg = config(clock, competing_launcher.clone(), approval.clone());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| retry_routine(temp.path(), &cfg, &r.id));
+        let entered = entered_rx.recv_timeout(Duration::from_secs(5));
+        assert!(entered.is_ok(), "retry must reach the configured launcher: {entered:?}");
+        let during_launch = Store::open(temp.path()).and_then(|store| store.state());
+        let second = retry_routine(temp.path(), &competing_cfg, &r.id);
+        release_tx.send(()).unwrap();
+        let record = first.join().unwrap().unwrap();
+        let during_launch = during_launch.unwrap();
+        assert_eq!(during_launch.log, failed);
+        assert_eq!(
+            during_launch.retried.into_iter().collect::<Vec<_>>(),
+            vec!["test/1"]
+        );
+        assert_eq!(second.unwrap_err().kind, "already_retried");
+        assert!(matches!(record.outcome, Outcome::Launched { .. }));
+    });
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert!(competing_launcher.launched().is_empty());
+    assert_eq!(approval.asked().len(), 3);
+    assert_eq!(store.state().unwrap().log.len(), 3);
+}
+
 #[test]
 fn ipc_remains_responsive_during_launch_and_shutdown_joins() {
     let temp = common::temp();
@@ -422,6 +686,44 @@ fn default_launcher_starts_through_own_service() {
         1
     );
     finish(s);
+}
+
+#[test]
+fn retry_without_override_uses_the_scheduler_service_launcher() {
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let mut r = routine(true);
+    r.project_dir = temp.path().into();
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
+    let cfg = SchedulerConfig {
+        clock,
+        launcher: None,
+        approval: Arc::new(EnabledRoutineApproval::new(temp.path())),
+        interval: Duration::from_secs(60),
+    };
+    let s = Server::start_with_scheduler(
+        fake_host_options(temp.path()),
+        SchedulerConfig {
+            clock: cfg.clock.clone(),
+            launcher: None,
+            approval: cfg.approval.clone(),
+            interval: cfg.interval,
+        },
+    )
+    .unwrap();
+    let result = retry_routine(temp.path(), &cfg, &r.id);
+    let snapshot = Client::connect(temp.path()).and_then(|client| client.snapshot());
+    finish(s);
+    assert!(result.is_ok(), "retry must use the service launcher: {result:?}");
+    let record = result.unwrap();
+    assert!(
+        matches!(record.outcome, Outcome::Launched { .. }),
+        "{record:?}"
+    );
+    assert_eq!(snapshot.unwrap().wishes.len(), 1);
+    assert_eq!(store.state().unwrap().log.len(), 2);
 }
 
 #[test]

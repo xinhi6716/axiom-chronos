@@ -26,7 +26,9 @@ use crate::{
     service::launcher::ServiceLauncher,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -86,11 +88,102 @@ struct QuickMeta {
     run: String,
 }
 #[derive(Default)]
-// Kept: the seam has no task-discovery API; UI task state lasts for this engine's lifetime,
-// while actual Quick runs and receipts are stored by QuickLauncher.
 struct Tasks {
     tasks: HashMap<String, QuickTask>,
     meta: HashMap<String, QuickMeta>,
+}
+
+struct PlazaScratch {
+    root: PathBuf,
+    rooms: HashMap<String, String>,
+}
+
+fn plaza_io(error: std::io::Error) -> Failure {
+    Failure::new("io", error.to_string())
+}
+
+impl PlazaScratch {
+    fn session(&self, id: &str, legacy: Option<&str>) -> Option<&str> {
+        self.rooms
+            .get(id)
+            .or_else(|| self.rooms.values().find(|sid| Some(sid.as_str()) == legacy))
+            .map(String::as_str)
+    }
+
+    fn new(home: &Path, project: Option<&Path>) -> Res<Self> {
+        let temp = std::env::temp_dir().canonicalize().map_err(plaza_io)?;
+        let home = match home.canonicalize() {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::path::absolute(home).map_err(plaza_io)?
+            }
+            Err(e) => return Err(plaza_io(e)),
+        };
+        let project = project.and_then(|path| path.canonicalize().ok());
+        if temp.starts_with(home) || project.as_ref().is_some_and(|p| temp.starts_with(p)) {
+            return Err(Failure::new(
+                "io",
+                "Plaza scratch must be outside home and project",
+            ));
+        }
+        let root = temp.join(format!("axiom-plaza-{}", base::unique()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .map_err(plaza_io)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&root).map_err(plaza_io)?;
+        Ok(Self {
+            root,
+            rooms: HashMap::new(),
+        })
+    }
+
+    fn copy_room(&self, room: plaza::Room) -> Res<plaza::Room> {
+        if room
+            .session
+            .project
+            .as_ref()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|project| self.root.starts_with(project))
+        {
+            return Err(Failure::new("io", "Plaza scratch must be outside the project"));
+        }
+        let session_dir = Path::new("modes/sessions").join(&room.session.id);
+        fs::create_dir_all(self.root.join(&session_dir)).map_err(plaza_io)?;
+        for name in [
+            "session.json",
+            "budgets.json",
+            "spend.json",
+            "transcript.jsonl",
+            "pins.jsonl",
+        ] {
+            let relative = session_dir.join(name);
+            match fs::copy(room.home.join(&relative), self.root.join(&relative)) {
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && !matches!(name, "session.json" | "budgets.json") => {}
+                Err(e) => return Err(plaza_io(e)),
+            }
+        }
+        base::require_slug("run", &room.run.id)?;
+        let runs = self.root.join("modes/runs");
+        fs::create_dir_all(&runs).map_err(plaza_io)?;
+        let file = format!("{}.json", room.run.id);
+        fs::copy(room.home.join("modes/runs").join(&file), runs.join(file)).map_err(plaza_io)?;
+        plaza::resume(&self.root, &room.session.id)
+    }
+}
+
+impl Drop for PlazaScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
 }
 
 pub struct ModesEngine {
@@ -101,6 +194,7 @@ pub struct ModesEngine {
     pub quick: Arc<dyn Launcher + Send + Sync>,
     state: Arc<Mutex<Tasks>>,
     alias_lock: Mutex<()>,
+    plaza_scratch: Mutex<Option<PlazaScratch>>,
 }
 
 /// Kept: the seam has only a text field, so `SCOPE` and `VERIFY` lines carry the required brief.
@@ -147,10 +241,10 @@ impl ModesEngine {
             quick,
             state: Arc::default(),
             alias_lock: Mutex::new(()),
+            plaza_scratch: Mutex::default(),
         }
     }
     fn aliases_path(&self) -> PathBuf {
-        // Kept: the seam's arbitrary UI IDs need a persistent mapping to modes session IDs.
         self.home.join("desktop").join("modes").join("aliases.json")
     }
     fn read_aliases(&self) -> Res<BTreeMap<String, String>> {
@@ -210,9 +304,41 @@ impl ModesEngine {
                 .id)
         })
     }
+    fn plaza_record(&self, id: &str) -> Option<(PathBuf, String)> {
+        let legacy = self.lookup(&format!("plaza:{id}"), id);
+        let scratch = self
+            .plaza_scratch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(scratch) = scratch.as_ref() {
+            if let Some(sid) = scratch.session(id, legacy.as_deref()) {
+                return Some((scratch.root.clone(), sid.to_owned()));
+            }
+        }
+        legacy.map(|sid| (self.home.clone(), sid))
+    }
     fn plaza_room(&self, id: &str) -> Res<plaza::Room> {
-        let sid = self.session_for("plaza", id, || {
-            // Kept: bounded per-seat defaults required by plaza; the seam has no budget inputs.
+        let legacy = self.lookup(&format!("plaza:{id}"), id);
+        let mut scratch = self
+            .plaza_scratch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(scratch) = scratch.as_ref() {
+            if let Some(sid) = scratch.session(id, legacy.as_deref()) {
+                return plaza::resume(&scratch.root, sid);
+            }
+        }
+        let legacy = legacy.map(|sid| plaza::resume(&self.home, &sid)).transpose()?;
+        let scratch = match &mut *scratch {
+            Some(scratch) => scratch,
+            slot @ None => slot.insert(PlazaScratch::new(
+                &self.home,
+                legacy.as_ref().and_then(|room| room.session.project.as_deref()),
+            )?),
+        };
+        let room = if let Some(legacy) = legacy {
+            scratch.copy_room(legacy)?
+        } else {
             let budgets = access::Budgets(
                 Member::ALL
                     .into_iter()
@@ -227,9 +353,10 @@ impl ModesEngine {
                     })
                     .collect(),
             );
-            Ok(plaza::open(&self.home, None, &[], budgets)?.session.id)
-        })?;
-        plaza::resume(&self.home, &sid)
+            plaza::open(&scratch.root, None, &[], budgets)?
+        };
+        scratch.rooms.insert(id.to_owned(), room.session.id.clone());
+        Ok(room)
     }
     fn tools(&self, session: &str) -> ReadOnly {
         let project = runs::load_session(&self.home, session)
@@ -237,49 +364,87 @@ impl ModesEngine {
             .and_then(|s| s.project);
         ReadOnly::new(project.as_deref(), &self.home)
     }
-    fn texts(&self, session: &str, kinds: &[&str]) -> Vec<Message> {
-        let Ok(t) = Transcript::open(&self.home, session) else {
-            return vec![];
+    fn recent_texts(
+        home: &Path,
+        session: &str,
+        kinds: &[&str],
+        limit: usize,
+    ) -> (Vec<Message>, bool, Option<modes::Message>) {
+        if runs::load_session(home, session).is_err() {
+            return (vec![], false, None);
+        }
+        let path = home
+            .join("modes")
+            .join("sessions")
+            .join(session)
+            .join("transcript.jsonl");
+        let Ok(file) = std::fs::File::open(path) else {
+            return (vec![], false, None);
         };
-        t.read(0, 100_000)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| kinds.contains(&m.kind.as_str()))
-            .filter_map(|m| {
-                Some(Message {
+        let mut messages = VecDeque::new();
+        let mut older = false;
+        let mut route = None;
+        for line in BufReader::new(file).split(b'\n') {
+            let Ok(line) = line else { break };
+            let Ok(m) = serde_json::from_slice::<modes::Message>(&line) else {
+                continue;
+            };
+            if m.kind == "router" {
+                route = Some(m);
+                continue;
+            }
+            if !kinds.contains(&m.kind.as_str()) {
+                continue;
+            }
+            let Some(from) = author(&m.author) else {
+                continue;
+            };
+            if messages.len() == limit {
+                older = true;
+                messages.pop_front();
+            }
+            if limit > 0 {
+                messages.push_back(Message {
                     id: m.seq,
-                    from: author(&m.author)?,
+                    from,
                     text: m.text,
                     at_ms: 0,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        (messages.into_iter().collect(), older, route)
     }
-    fn snapshot_text(&self, session: &str) -> Res<String> {
-        let snap = Transcript::open(&self.home, session)?.snapshot(None)?;
-        let msgs: Vec<_> = snap
-            .messages
-            .into_iter()
+    fn snapshot_text(home: &Path, session: &str) -> Res<String> {
+        runs::load_session(home, session)?;
+        let file = std::fs::File::open(
+            home
+                .join("modes/sessions")
+                .join(session)
+                .join("transcript.jsonl"),
+        )
+        .map_err(|e| Failure::new("io", e.to_string()))?;
+        let msgs: Vec<modes::Message> = BufReader::new(file)
+            .split(b'\n')
+            .filter_map(|line| serde_json::from_slice::<modes::Message>(&line.ok()?).ok())
             .filter(|m| matches!(m.kind.as_str(), "message" | "reply" | "text" | "vote"))
             .collect();
         Ok(context::bounded(&msgs, context::DEFAULT_CONTEXT_BYTES))
     }
     /// Promote a mode to a wish through the 2a service; returns the service handle.
     pub fn promote_wish(&self, from: &ModeRef, goal: &str) -> Res<String> {
-        let (session, run) = match from {
+        let (home, session, run) = match from {
             ModeRef::Chat(id) => {
                 let sid = self
                     .lookup(&format!("chat:{id}"), id)
                     .ok_or_else(|| Failure::new("not_found", "Mode not found"))?;
                 let run = Chat::resume(&self.home, &sid, ChatOptions::default())?.run;
-                (sid, run)
+                (self.home.clone(), sid, run)
             }
             ModeRef::Plaza(id) => {
-                let sid = self
-                    .lookup(&format!("plaza:{id}"), id)
+                self.plaza_record(id)
                     .ok_or_else(|| Failure::new("not_found", "Mode not found"))?;
-                let room = plaza::resume(&self.home, &sid)?;
-                (room.session.id.clone(), room.run)
+                let room = self.plaza_room(id)?;
+                (room.home, room.session.id, room.run)
             }
             ModeRef::Quick(id) => {
                 let meta = self
@@ -290,20 +455,28 @@ impl ModesEngine {
                     .get(id)
                     .cloned()
                     .ok_or_else(|| Failure::new("not_found", "Mode not found"))?;
-                (meta.session.clone(), runs::load_run(&self.home, &meta.run)?)
+                (self.home.clone(), meta.session, runs::load_run(&self.home, &meta.run)?)
             }
         };
-        let session = runs::load_session(&self.home, &session)?;
-        let snapshot: Snapshot = Transcript::open(&self.home, &session.id)?.snapshot(None)?;
+        let session = runs::load_session(&home, &session)?;
+        let snapshot: Snapshot = Transcript::open(&home, &session.id)?.snapshot(None)?;
+        let launcher = ServiceLauncher {
+            home: home.clone(),
+            start: self.wish.start.clone(),
+        };
         let p = promotion::promote(
-            &self.home,
+            &home,
             &session,
             &run,
             LaunchKind::Wish,
             goal,
             None,
             snapshot,
-            &*self.wish,
+            if matches!(from, ModeRef::Plaza(_)) {
+                &launcher
+            } else {
+                &*self.wish
+            },
         )?;
         Ok(p.child.detail["handle"].as_str().unwrap_or_default().into())
     }
@@ -316,6 +489,65 @@ impl ModesEngine {
                 .collect::<Vec<_>>()
                 .join("; "),
         )
+    }
+}
+
+impl ModesEngine {
+    fn plaza_view(&self, room: &str, limit: Option<usize>) -> PlazaRoom {
+        let Some((home, sid)) = self.plaza_record(room) else {
+            return PlazaRoom {
+                id: room.into(),
+                ..Default::default()
+            };
+        };
+        let budgets = access::load(&home, &sid).ok();
+        let spend = access::spend(&home, &sid).ok();
+        let seats = Member::ALL
+            .into_iter()
+            .map(|m| PlazaSeat {
+                member: speaker(m),
+                budget_usd: budgets
+                    .as_ref()
+                    .and_then(|b| b.0.get(&m))
+                    .and_then(|b| b.max_usd),
+                spent_usd: spend.as_ref().and_then(|spend| match spend.get(&m) {
+                    Some(s) if s.unpriced_calls > 0 => None,
+                    Some(s) => Some(s.usd),
+                    None => Some(0.0),
+                }),
+            })
+            .collect();
+        let (messages, older, route) =
+            Self::recent_texts(&home, &sid, &["text", "vote"], limit.unwrap_or(usize::MAX));
+        let last_route = route
+            .and_then(|m| {
+                serde_json::from_value::<Vec<Pick>>(m.data["picks"].clone())
+                    .ok()
+                    .map(|p| (p, m.text))
+            })
+            .map(|(picks, note)| {
+                let (picked, why) = Self::picks(&picks);
+                RouteDecision {
+                    picked,
+                    reason: if note.is_empty() { why } else { note },
+                }
+            });
+        PlazaRoom {
+            id: room.into(),
+            seats,
+            messages,
+            speaker: None,
+            last_route,
+            pins: pins::pins(&home, &sid)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| Pin {
+                    text: p.text,
+                    sources: p.sources.iter().map(|s| s.seq).collect(),
+                })
+                .collect(),
+            older,
+        }
     }
 }
 
@@ -338,14 +570,18 @@ impl ModeEngine for ModesEngine {
             .map(|_| ())
     }
     fn chat(&self, thread: &str) -> ChatThread {
-        let messages = self
+        self.chat_recent(thread, usize::MAX)
+    }
+    fn chat_recent(&self, thread: &str, limit: usize) -> ChatThread {
+        let (messages, older, _) = self
             .lookup(&format!("chat:{thread}"), thread)
-            .map(|sid| self.texts(&sid, &["message", "reply"]))
+            .map(|sid| Self::recent_texts(&self.home, &sid, &["message", "reply"], limit))
             .unwrap_or_default();
         ChatThread {
             id: thread.into(),
             messages,
             busy: false,
+            older,
         }
     }
     fn quick_start(&self, r: &QuickRequest) -> Res<String> {
@@ -443,10 +679,10 @@ impl ModeEngine for ModesEngine {
     }
     fn plaza_send(&self, room: &str, ask: &PlazaAsk) -> Res<RouteDecision> {
         let r = self.plaza_room(room)?;
-        let tools = self.tools(&r.session.id);
+        let tools = ReadOnly::new(r.session.project.as_deref(), &r.home);
         let (provider, router) = (&*self.provider, &*self.router);
         let person = |text: &str| -> Res<()> {
-            Transcript::open(&self.home, &r.session.id)?.append(
+            Transcript::open(&r.home, &r.session.id)?.append(
                 "person",
                 "text",
                 text,
@@ -510,7 +746,6 @@ impl ModeEngine for ModesEngine {
                 ))
             }
             PlazaAsk::Vote { question } => {
-                // Kept: the seam supplies only a question, so its vote is a yes/no decision.
                 let result = r.vote(
                     MAIN_THREAD,
                     question,
@@ -527,63 +762,15 @@ impl ModeEngine for ModesEngine {
         }
     }
     fn plaza(&self, room: &str) -> PlazaRoom {
-        let Some(sid) = self.lookup(&format!("plaza:{room}"), room) else {
-            return PlazaRoom {
-                id: room.into(),
-                ..Default::default()
-            };
-        };
-        let budgets = access::load(&self.home, &sid).ok();
-        let spend = access::spend(&self.home, &sid).unwrap_or_default();
-        let seats = Member::ALL
-            .into_iter()
-            .map(|m| PlazaSeat {
-                member: speaker(m),
-                budget_usd: budgets
-                    .as_ref()
-                    .and_then(|b| b.0.get(&m))
-                    .and_then(|b| b.max_usd),
-                spent_usd: Some(spend.get(&m).map_or(0.0, |s| s.usd)),
-            })
-            .collect();
-        let last_route = Transcript::open(&self.home, &sid)
-            .and_then(|t| t.read(0, 100_000))
-            .unwrap_or_default()
-            .into_iter()
-            .rev()
-            .find(|m| m.kind == "router")
-            .and_then(|m| {
-                serde_json::from_value::<Vec<Pick>>(m.data["picks"].clone())
-                    .ok()
-                    .map(|p| (p, m.text))
-            })
-            .map(|(picks, note)| {
-                let (picked, why) = Self::picks(&picks);
-                RouteDecision {
-                    picked,
-                    reason: if note.is_empty() { why } else { note },
-                }
-            });
-        PlazaRoom {
-            id: room.into(),
-            seats,
-            messages: self.texts(&sid, &["text", "vote"]),
-            speaker: None,
-            last_route,
-            pins: pins::pins(&self.home, &sid)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| Pin {
-                    text: p.text,
-                    sources: p.sources.iter().map(|s| s.seq).collect(),
-                })
-                .collect(),
-        }
+        self.plaza_view(room, None)
+    }
+    fn plaza_recent(&self, room: &str, limit: usize) -> PlazaRoom {
+        self.plaza_view(room, Some(limit))
     }
     fn pin(&self, room: &str, message: u64) -> Res<()> {
         let r = self.plaza_room(room)?;
         pins::pin(
-            &self.home,
+            &r.home,
             &r.session.id,
             message,
             PinKind::Decision,
@@ -595,16 +782,16 @@ impl ModeEngine for ModesEngine {
     fn handoff(&self, from: &ModeRef) -> Res<String> {
         let not_found = || Failure::new("not_found", "Mode not found");
         match from {
-            ModeRef::Chat(id) => self.snapshot_text(
+            ModeRef::Chat(id) => Self::snapshot_text(
+                &self.home,
                 &self
                     .lookup(&format!("chat:{id}"), id)
                     .ok_or_else(not_found)?,
             ),
-            ModeRef::Plaza(id) => self.snapshot_text(
-                &self
-                    .lookup(&format!("plaza:{id}"), id)
-                    .ok_or_else(not_found)?,
-            ),
+            ModeRef::Plaza(id) => {
+                let (home, sid) = self.plaza_record(id).ok_or_else(not_found)?;
+                Self::snapshot_text(&home, &sid)
+            }
             ModeRef::Quick(id) => self
                 .state
                 .lock()
