@@ -48,14 +48,7 @@ pub struct Module {
     #[serde(default)]
     pub shared_owner: Option<String>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RouteLine {
-    pub key: String,
-    pub tier: String,
-    pub effort: String,
-    pub risk: String,
-    pub reason: String,
-}
+pub use crate::codex::routing::RouteLine;
 
 /// A plan item the map records as not built: `OUT OF SCOPE <id> <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -727,15 +727,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 attempt_id = id;
                 guard.0 = Some((root.to_path_buf(), u.to_owned(), attempt_id.clone()));
                 let server = b.codex()?;
-                let snapshot = codex::routing::for_attempt(
-                    &server,
-                    b.home().ok(),
-                    root,
-                    u,
-                    &attempt_id,
-                    r,
-                    &value,
-                    explicit,
+                let snapshot = orch::brief_gate::for_attempt(
+                    &server, root, u, &attempt_id, r, &value, explicit,
+                    || policy::effective_models(b.home().ok(), root).map(|settings| settings.version),
                 )?;
                 orch::lifecycle::checkpoint_routing(root, u, &snapshot)?;
                 effort = snapshot

@@ -20,22 +20,59 @@ VERIFY cargo test --test smoke
 fn routing_callers_supply_settings_and_brief_data() {
     let bridge = include_str!("../src/bridge/codex_tool.rs");
     let policy = include_str!("../src/engine/policy.rs");
-    assert!(bridge.contains("brief_gate::for_attempt(") && !policy.contains("codex::routing::routed_store"), "routing callers must use the orch entry and supply settings");
+    assert!(
+        bridge.contains("brief_gate::for_attempt(")
+            && !policy.contains("codex::routing::routed_store"),
+        "routing callers must use the orch entry and supply settings"
+    );
 }
 
 #[test]
 fn restore_reads_rules_as_data() {
-    assert!(!include_str!("../src/orch/restore.rs").contains("crate::engine::FILES"), "restore must take dispatcher rules as data");
+    assert!(
+        !include_str!("../src/orch/restore.rs").contains("crate::engine::FILES"),
+        "restore must take dispatcher rules as data"
+    );
 }
 
 #[test]
 fn architecture_groups_run_on_candidate_before_review() {
+    if std::env::var_os("P5_FIXTURE_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "architecture_groups_run_on_candidate_before_review",
+                "--nocapture",
+            ])
+            .env("P5_FIXTURE_CHILD", "1")
+            .env("AXIOM_HOME", home.path())
+            .env("CARGO_BUILD_BUILD_DIR", home.path().join("intermediates"))
+            .env("CARGO_TARGET_DIR", home.path().join("target"))
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        return;
+    }
     let store = lint_store("src/");
     let repo = tempfile::tempdir().unwrap();
     let p = repo.path();
     fs::create_dir(p.join("tests")).unwrap();
-    fs::write(p.join("Cargo.toml"), "[package]\nname='p5_fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
-    fs::write(p.join("Cargo.lock"), "version = 4\n[[package]]\nname = 'p5_fixture'\nversion = '0.1.0'\n").unwrap();
+    fs::write(
+        p.join("Cargo.toml"),
+        "[package]\nname='p5_fixture'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = 'p5_fixture'\nversion = '0.1.0'\n",
+    )
+    .unwrap();
     fs::write(p.join("tests/desktop_architecture.rs"), "mod deps { #[test] #[ignore] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:7: view dependency\"); } } }\nmod tokens { #[test] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:9: token literal\"); } } }\n#[test] fn unrelated() { panic!(); }\n").unwrap();
     fs::write(p.join("bad"), "").unwrap();
     fs::write(store.path().join("modules.md"), MAP.replace("cargo test --test smoke", "cargo test --locked --offline --test desktop_architecture -- deps::panels tokens::panels --include-ignored && never-run-this")).unwrap();
@@ -44,7 +81,9 @@ fn architecture_groups_run_on_candidate_before_review() {
         assert!(rows.iter().any(|r| r["rule"] == rule && r["line"] == line && r["path"] == "src/desktop/usage.rs" && r["cause"] == "engine" && r["message"].as_str().is_some_and(|m| m.contains("Use "))), "pre-review must run the selected normal and ignored groups with actionable diagnostics: {rows:?}");
     }
     fs::remove_file(p.join("bad")).unwrap();
-    assert!(axiom::orch::hooks::before_review(store.path(), "u", p).unwrap().is_empty());
+    assert!(axiom::orch::hooks::before_review(store.path(), "u", p)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -52,18 +91,42 @@ fn new_allow_of_correctness_lint_refused_with_reason() {
     let store = lint_store("src/");
     let repo = tempfile::tempdir().unwrap();
     let p = repo.path();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(p).status().unwrap().success());
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(p)
+        .status()
+        .unwrap()
+        .success());
     fs::create_dir(p.join("src")).unwrap();
     let file = p.join("src/lib.rs");
     let old = "#[allow(unused_must_use)]\nfn old() {}\n";
     fs::write(&file, old).unwrap();
     let tree = axiom::orch::snapshot(p, &["src/".into()]);
-    fs::write(store.path().join("reports/u.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tfake\t0\t{tree}\tfixture\n")).unwrap();
+    fs::write(
+        store.path().join("reports/u.evidence.tsv"),
+        format!("kind\tcommand\texit_code\tcommit\tts\nrun\tfake\t0\t{tree}\tfixture\n"),
+    )
+    .unwrap();
     fs::write(&file, format!("{old}#[allow(\n unused_must_use, reason = \"noise\")]\nfn bad() {{}}\n#[allow(dead_code)]\nfn unexplained() {{}}\n#[allow(dead_code, reason = \"fixture\")]\nfn fine() {{}}\n")).unwrap();
-    fs::write(store.path().join("reports/u.changed.json"), "[\"src/lib.rs\"]").unwrap();
+    fs::write(
+        store.path().join("reports/u.changed.json"),
+        "[\"src/lib.rs\"]",
+    )
+    .unwrap();
     let rows = brief_gate::pre_review_lint(store.path(), "u", p).unwrap();
-    assert!(rows.iter().any(|r| r["line"] == 3 && r["severity"] == "major" && r["message"].as_str().unwrap_or("").contains("unused_must_use")), "a reason cannot waive a new correctness suppression: {rows:?}");
-    assert_eq!(rows.iter().filter(|r| r["kind"] == "suppression").count(), 2);
+    assert!(
+        rows.iter().any(|r| r["line"] == 3
+            && r["severity"] == "major"
+            && r["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unused_must_use")),
+        "a reason cannot waive a new correctness suppression: {rows:?}"
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r["kind"] == "suppression").count(),
+        2
+    );
 }
 
 fn lint_store(scope: &str) -> tempfile::TempDir {

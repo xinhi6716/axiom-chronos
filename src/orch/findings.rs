@@ -8,6 +8,102 @@ use std::{
 
 pub const CHECKED_KIND: &str = "checked";
 
+const DENIED_LINTS: &str = "ambiguous_associated_items ambiguous_glob_imports arithmetic_overflow binary_asm_labels bindings_with_variant_name conflicting_repr_hints dangerous_implicit_autorefs default_overrides_default_fields dependency_on_unit_never_type_fallback deref_nullptr duplicate_features elided_lifetimes_in_associated_constant enum_intrinsics_non_enums explicit_builtin_cfgs_in_flags ill_formed_attribute_input incomplete_include ineffective_unstable_trait_impl invalid_atomic_ordering invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_null_arguments invalid_reference_casting invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers let_underscore_lock long_running_const_eval macro_expanded_macro_exports_accessed_by_absolute_paths mutable_transmutes named_asm_labels never_type_fallback_flowing_into_unsafe no_mangle_const_items out_of_scope_macro_calls overflowing_literals patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros test_unstable_lint text_direction_codepoint_in_comment text_direction_codepoint_in_literal unconditional_panic undropped_manually_drops uninhabited_static unknown_crate_types useless_deprecated varargs_without_pattern unused_must_use unsafe_op_in_unsafe_fn clippy::correctness";
+
+struct Suppressions<'a> {
+    added: Vec<std::ops::Range<usize>>,
+    path: &'a str,
+    findings: &'a mut Vec<Value>,
+}
+
+impl<'a> syn::visit::Visit<'a> for Suppressions<'_> {
+    fn visit_attribute(&mut self, attr: &'a syn::Attribute) {
+        use syn::{punctuated::Punctuated, spanned::Spanned, Expr, Lit, Meta, Token};
+        let span = attr.span();
+        if !attr.path().is_ident("allow")
+            || !self
+                .added
+                .iter()
+                .any(|r| r.start <= span.end().line && span.start().line < r.end)
+        {
+            return;
+        }
+        let Ok(items) = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        else {
+            return;
+        };
+        let reason = items.iter().any(|meta| matches!(meta, Meta::NameValue(n) if n.path.is_ident("reason") && matches!(&n.value, Expr::Lit(e) if matches!(&e.lit, Lit::Str(s) if !s.value().trim().is_empty()))));
+        for item in items {
+            let Meta::Path(p) = item else { continue };
+            let lint = p
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::");
+            let correctness = DENIED_LINTS.split_whitespace().any(|s| s == lint);
+            if correctness || !reason {
+                self.findings.push(serde_json::json!({"kind":"suppression", "severity": if correctness { "major" } else { "minor" }, "path":self.path, "line":span.start().line, "message": if correctness { format!("Correctness lint {lint} may not be suppressed. Fix the diagnosed condition.") } else { format!("Suppression of {lint} needs a reason.") }}));
+            }
+        }
+    }
+}
+
+pub(super) fn lint_suppressions(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    paths: &BTreeSet<String>,
+    findings: &mut Vec<Value>,
+) -> Res<()> {
+    use syn::visit::Visit;
+    for path in paths.iter().filter(|p| p.ends_with(".rs")) {
+        let diff = super::report::git(
+            repo,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--unified=0",
+                base,
+                head,
+                "--",
+                path,
+            ],
+        )?;
+        let added: Vec<_> = String::from_utf8_lossy(&diff)
+            .lines()
+            .filter_map(|l| {
+                let range = l
+                    .strip_prefix("@@ -")?
+                    .split_whitespace()
+                    .nth(1)?
+                    .strip_prefix('+')?;
+                let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+                let start = start.parse::<usize>().ok()?;
+                let count = count.parse::<usize>().ok()?;
+                (count != 0).then_some(start..start + count)
+            })
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        let source = super::report::git(repo, &["show", &format!("{head}:{path}")])?;
+        let source = std::str::from_utf8(&source)
+            .map_err(|e| Failure::new("lint_source", format!("{path}: {e}")))?;
+        let ast = syn::parse_file(source)
+            .map_err(|e| Failure::new("lint_source", format!("{path}: {e}")))?;
+        Suppressions {
+            added,
+            path,
+            findings,
+        }
+        .visit_file(&ast);
+    }
+    Ok(())
+}
+
 pub fn review_verdict_path(store: &Path, unit: &str, reviewer: &str) -> PathBuf {
     let suffix = if reviewer == "chronos:pm-qa" {
         ".pm-qa.verdict.json"

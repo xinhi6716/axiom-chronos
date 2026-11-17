@@ -1,8 +1,89 @@
 use crate::base::{Failure, Res};
 use crate::orch::parse::{covers, parse_brief, parse_map, Brief, MatrixRow};
-use crate::seams::contracts::{FixRoute, RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
+use crate::seams::contracts::{
+    FixRoute, RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+pub fn routed_store(store: &Path) -> Res<bool> {
+    let text = match std::fs::read_to_string(store.join("modules.md")) {
+        Ok(text) => text,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Ok(false)
+        }
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    Ok(parse_map(&text).is_ok_and(|map| {
+        !map.modules.is_empty()
+            && map
+                .modules
+                .iter()
+                .all(|m| m.routing.iter().any(|r| r.key == "default"))
+    }))
+}
+
+pub fn for_attempt(
+    server: &crate::codex::AppServer,
+    store: &Path,
+    unit: &str,
+    attempt: &str,
+    role: &str,
+    brief: &Brief,
+    explicit: Option<&str>,
+    settings: impl FnOnce() -> Res<String>,
+) -> Res<crate::codex::routing::RoutingSnapshot> {
+    use crate::codex::routing;
+    if let Some(s) = routing::read_snapshot(store, unit)?.filter(|s| s.attempt_id == attempt) {
+        routing::check_floor(s.tier, &s.model)?;
+        return Ok(s);
+    }
+    let fix = routing::read_fix(store, unit)?;
+    let line = if fix.is_some() {
+        None
+    } else {
+        let track = super::read_units(store)?
+            .into_iter()
+            .find(|u| u.id == unit)
+            .map(|u| u.track);
+        let map = std::fs::read_to_string(store.join("modules.md")).unwrap_or_default();
+        parse_map(&map)
+            .ok()
+            .and_then(|m| {
+                m.modules
+                    .into_iter()
+                    .find(|m| Some(&m.id) == track.as_ref())
+            })
+            .and_then(|m| {
+                m.routing
+                    .iter()
+                    .find(|r| r.key == unit)
+                    .or_else(|| m.routing.iter().find(|r| r.key == "default"))
+                    .cloned()
+            })
+    };
+    routing::resolve_attempt(
+        server,
+        store,
+        unit,
+        attempt,
+        role,
+        routing::RouteFields {
+            tier: brief.tier.as_deref(),
+            effort: brief.effort.as_deref(),
+            risk: brief.risk.as_deref(),
+        },
+        fix,
+        line,
+        explicit,
+        settings,
+    )
+}
 
 pub(super) fn parse_matrix(
     raw_rows: Vec<String>,
@@ -280,7 +361,7 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
                 format!("{}: {e}", changed_path.display()),
             )
         })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
             return Err(Failure::new(
                 "io",
@@ -288,10 +369,9 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
             ))
         }
     };
-    if changed.is_empty() {
+    if changed.is_empty() && !store.join("modules.md").exists() {
         return Ok(Vec::new());
     }
-    let brief = super::unit_brief(store, unit)?;
     let track = super::read_units(store)?
         .into_iter()
         .find(|row| row.id == unit)
@@ -306,11 +386,18 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(Failure::new("io", e.to_string())),
     };
-    let mut base_tree = None;
     let mut findings = Vec::new();
+    if let Some(module) = &module {
+        architecture_lint(repo, &module.accept_command, &mut findings)?;
+    }
+    if changed.is_empty() {
+        return Ok(findings);
+    }
+    let brief = super::unit_brief(store, unit)?;
+    let mut base_tree = None;
     let paths: std::collections::BTreeSet<_> =
         changed.iter().map(|path| normalized_path(path)).collect();
-    for path in paths {
+    for path in &paths {
         let outside_scope = !covers(&brief.scope, &path);
         let outside_paths = module
             .as_ref()
@@ -333,7 +420,7 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
             && !brief
                 .scope
                 .iter()
-                .any(|entry| normalized_path(entry) == path)
+                .any(|entry| &normalized_path(entry) == path)
             && repo.join(&path).is_file()
         {
             if base_tree.is_none() {
@@ -373,7 +460,128 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
         };
         findings.push(serde_json::json!({"kind": "scope", "path": path, "message": message}));
     }
+    if paths
+        .iter()
+        .any(|p| p.ends_with(".rs") && covers(&brief.scope, p) && repo.join(p).is_file())
+    {
+        let tree = super::evidence(store, unit)?
+            .into_iter()
+            .rev()
+            .find(|r| r.kind == "run")
+            .ok_or_else(|| {
+                Failure::new("missing_lint_base", format!("no run tree for unit {unit}"))
+            })?;
+        let sha = |s: &str| {
+            s.strip_prefix("tree:")
+                .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    Failure::new("missing_lint_base", format!("invalid tree for unit {unit}"))
+                })
+        };
+        let base = sha(&tree.commit)?;
+        let head = sha(&super::snapshot(repo, &brief.scope))?;
+        super::findings::lint_suppressions(repo, &base, &head, &paths, &mut findings)?;
+    }
     Ok(findings)
+}
+
+fn architecture_lint(repo: &Path, accept: &str, findings: &mut Vec<Value>) -> Res<()> {
+    if !accept.contains("desktop_architecture") {
+        return Ok(());
+    }
+    for step in portable_steps(accept)? {
+        let sep = step.iter().position(|s| s == "--").unwrap_or(step.len());
+        let (cargo, args) = step.split_at(sep);
+        if !cargo.starts_with(&["cargo".into(), "test".into()])
+            || !cargo
+                .windows(2)
+                .any(|w| w == ["--test", "desktop_architecture"])
+        {
+            continue;
+        }
+        let args = args.get(1..).unwrap_or(&[]);
+        let mut filters: Vec<String> = args
+            .iter()
+            .filter(|s| s.starts_with("deps::") || s.starts_with("tokens::"))
+            .cloned()
+            .collect();
+        if filters.is_empty() {
+            if args.iter().any(|s| !s.starts_with('-')) {
+                continue;
+            }
+            filters.extend(["deps::".into(), "tokens::".into()]);
+        }
+        let mut words = Vec::<String>::new();
+        let mut i = 0;
+        while i < cargo.len() {
+            if cargo[i] == "--test"
+                && cargo
+                    .get(i + 1)
+                    .is_some_and(|s| s != "desktop_architecture")
+            {
+                i += 2;
+                continue;
+            }
+            words.push(cargo[i].clone());
+            i += 1;
+        }
+        words.push("--".into());
+        words.extend(filters);
+        words.extend(
+            args.iter()
+                .filter(|s| matches!(s.as_str(), "--ignored" | "--include-ignored" | "--exact"))
+                .cloned(),
+        );
+        if words.iter().any(|w| {
+            w.is_empty()
+                || !w
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.=/:,".contains(&b))
+        }) {
+            return Err(Failure::new(
+                "accept_shell",
+                "unsupported argument in desktop_architecture ACCEPT",
+            ));
+        }
+        let cmd = super::validation::PortableCommand {
+            text: words.join(" "),
+            steps: vec![words],
+        };
+        let run =
+            super::validation::run_portable(&cmd, repo, std::time::Duration::from_secs(1800), &[])?;
+        if run.exit_code == 0 && !run.timed_out {
+            continue;
+        }
+        let before = findings.len();
+        for diagnostic in run.output.lines() {
+            let Some((location, rule)) = diagnostic.trim().rsplit_once(": ") else {
+                continue;
+            };
+            let Some((path, line)) = location.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(line) = line.parse::<usize>() else {
+                continue;
+            };
+            let remedy = match rule {
+                "view widget" => "Views cannot construct kit widgets directly. Use the shared desktop component.",
+                "token literal" => "Raw visual values bypass the design system. Use the matching theme token.",
+                "view dependency" | "view imports view" => "Views must not couple to another view or its backend. Use the view model or a UX seam.",
+                "seam dependency" => "Seams must stay independent of implementations. Use a base type or a sibling seam.",
+                "foundation dependency" => "Foundation components cannot depend on feature implementations. Use a foundation primitive.",
+                _ => continue,
+            };
+            findings.push(serde_json::json!({"kind":"architecture_rule", "cause":"engine", "rule":rule, "path":path, "line":line, "message":format!("{path}:{line}: {rule}. {remedy}")}));
+        }
+        if findings.len() == before || run.timed_out {
+            return Err(Failure::new(
+                "architecture_check_failed",
+                format!("{}: {}", cmd.text, run.output),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn normalized_path(path: &str) -> String {

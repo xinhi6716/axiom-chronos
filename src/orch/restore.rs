@@ -22,12 +22,11 @@ fn contract_reference(module: &str, path: &Path, map: &str, block: &str) -> Stri
 }
 
 pub fn dispatcher_rules() -> String {
-    let contents = crate::engine::FILES
-        .iter()
-        .find(|(path, _)| *path == RULES_PATH)
-        .expect("embedded dispatcher rules")
-        .1
-        .replace("\r\n", "\n");
+    dispatcher_body(include_str!("../../engine/agents/dispatcher.md"))
+}
+
+fn dispatcher_body(raw: &str) -> String {
+    let contents = raw.replace("\r\n", "\n");
     let mut delimiters = 0;
     let mut start = 0;
     for line in contents.split_inclusive('\n') {
