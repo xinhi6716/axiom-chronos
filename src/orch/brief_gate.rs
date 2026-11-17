@@ -271,8 +271,114 @@ pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {
     Ok(steps)
 }
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
-    let _ = (store, unit, repo);
-    Ok(vec![])
+    crate::base::require_slug("unit id", unit)?;
+    let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
+    let changed = match crate::storage::archive::read_to_string(&changed_path) {
+        Ok(text) => serde_json::from_str::<Vec<String>>(&text).map_err(|e| {
+            Failure::new(
+                "invalid_evidence",
+                format!("{}: {e}", changed_path.display()),
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(Failure::new(
+                "io",
+                format!("{}: {e}", changed_path.display()),
+            ))
+        }
+    };
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let brief = super::unit_brief(store, unit)?;
+    let track = super::read_units(store)?
+        .into_iter()
+        .find(|row| row.id == unit)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?
+        .track;
+    let module = match std::fs::read_to_string(store.join("modules.md")) {
+        Ok(text) => parse_map(&text)
+            .map_err(|e| Failure::new("invalid_argument", e))?
+            .modules
+            .into_iter()
+            .find(|entry| entry.id == track),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    let mut base_tree = None;
+    let mut findings = Vec::new();
+    let paths: std::collections::BTreeSet<_> =
+        changed.iter().map(|path| normalized_path(path)).collect();
+    for path in paths {
+        let outside_scope = !covers(&brief.scope, &path);
+        let outside_paths = module
+            .as_ref()
+            .is_some_and(|entry| !covers(&entry.paths, &path));
+        let invalid_path = path.is_empty()
+            || path.starts_with('/')
+            || path.contains(':')
+            || path.split('/').any(|part| matches!(part, "." | ".." | ""));
+        let message = if invalid_path {
+            "path is not a project-relative file"
+        } else if outside_scope && outside_paths {
+            "path is outside unit SCOPE and module PATHS"
+        } else if outside_scope {
+            "path is outside unit SCOPE"
+        } else if outside_paths {
+            "path is outside module PATHS"
+        } else if Path::new(&path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && !brief
+                .scope
+                .iter()
+                .any(|entry| normalized_path(entry) == path)
+            && repo.join(&path).is_file()
+        {
+            if base_tree.is_none() {
+                let tree = super::evidence(store, unit)?
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.kind == "run")
+                    .and_then(|row| row.commit.strip_prefix("tree:").map(str::to_owned))
+                    .filter(|tree| {
+                        matches!(tree.len(), 40 | 64) && tree.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| {
+                        Failure::new(
+                            "missing_lint_base",
+                            format!("unit {unit} needs its recorded base tree to classify {path}"),
+                        )
+                    })?;
+                base_tree = Some(tree);
+            }
+            let existing = super::report::git(
+                repo,
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    base_tree.as_deref().unwrap(),
+                    "--",
+                    &path,
+                ],
+            )?;
+            if !existing.is_empty() {
+                continue;
+            }
+            "new Markdown file must be named explicitly in unit SCOPE"
+        } else {
+            continue;
+        };
+        findings.push(serde_json::json!({"kind": "scope", "path": path, "message": message}));
+    }
+    Ok(findings)
+}
+
+fn normalized_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    path.trim_start_matches("./").to_owned()
 }
 
 pub fn matrix_rows(brief: &Brief) -> Vec<TestRow> {
