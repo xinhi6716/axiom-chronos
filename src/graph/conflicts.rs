@@ -92,6 +92,14 @@ fn path_overlap(a: &str, b: &str) -> bool {
         || a.starts_with(&(b.to_owned() + "/"))
         || b.starts_with(&(a.to_owned() + "/"))
 }
+
+pub struct GraphConflictOracle(pub PathBuf);
+
+impl crate::seams::ConflictOracle for GraphConflictOracle {
+    fn check(&self, _: &Path, _: &[String], _: &[String]) -> crate::seams::ConflictVerdict {
+        crate::seams::ConflictVerdict::Unknown { reason: "not_implemented".into() }
+    }
+}
 fn hotspot(path: &str, repo: &Path) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let root = !path.contains('/');

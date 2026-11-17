@@ -9,6 +9,69 @@ struct Fixture {
     store: PathBuf,
 }
 
+#[test]
+fn amendment_oracle_classifies_owned_writes_and_reports_index_state() {
+    use axiom::{graph::{code::index, conflicts::GraphConflictOracle, GraphStore}, seams::{ConflictOracle, ConflictVerdict::*}};
+    let home = common::temp();
+    let repo = home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("one.rs"), "pub fn alpha() {}\n").unwrap();
+    fs::write(repo.join("two.rs"), "fn beta() { crate::alpha(); }\n").unwrap();
+    let oracle = GraphConflictOracle(home.path().into());
+    let one = ["one.rs".into()];
+    let two = ["two.rs".into()];
+    assert_eq!(oracle.check(&repo, &one, &two), Unknown { reason: "graph missing".into() }, "missing index is explicit");
+    let db = GraphStore::open(home.path()).unwrap();
+    index::sync(&db, &repo, None, &Default::default()).unwrap();
+    assert_eq!(oracle.check(&repo, &one, &two), Disjoint, "code references do not share writes");
+    assert_eq!(oracle.check(&repo, &one, &one), Overlap { paths: one.to_vec() }, "only owned writes overlap");
+    fs::write(repo.join("two.rs"), "fn changed() {}\n").unwrap();
+    assert_eq!(oracle.check(&repo, &one, &two), Unknown { reason: "graph stale".into() }, "modified source invalidates the index verdict");
+}
+
+#[test]
+fn amendment_composition_installs_and_scheduler_uses_oracle() {
+    axiom::cli::compose::compose();
+    axiom::cli::compose::compose();
+    assert!(axiom::seams::conflict_oracle().is_some(), "composition installs the conflict oracle once");
+    let source = include_str!("../src/orch/lifecycle/scheduler.rs");
+    assert!(!source.contains("graph::") && source.contains("conflict_oracle()"), "scheduler consults the lower seam");
+}
+
+#[test]
+fn amendment_unknown_uses_paths_and_records_reason() {
+    let f = Fixture::new(&[("a", "src/*", "none"), ("b", "src/file", "none"), ("c", "lib/file", "none")]);
+    let next = scheduler::next(&f.store, None, Duration::ZERO).unwrap();
+    assert_eq!(next.start, ["a", "c"], "fallback admits every disjoint writer");
+    let wait = next.waiting.iter().find(|w| w.module == "b");
+    assert!(wait.is_some_and(|w| w.on == ["a"]), "fallback preserves wildcard ownership");
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| e.kind == "conflict_fallback" && e.data["reason"].as_str().is_some_and(|r| !r.is_empty())), "PATHS-only fallback has a recorded reason");
+}
+
+#[test]
+fn amendment_passed_inputs_govern_claims_and_replies() {
+    use axiom::base::Failure;
+    use scheduler::ScheduleInputs;
+    let f = Fixture::new(&[("a", "src/", "none")]);
+    let late_error = Err(Failure::new("io", "unreadable goal"));
+    let mut inputs = ScheduleInputs { interjection_paused: Ok(Some("ij-7".into())), goal_hold: late_error.clone(), ..Default::default() };
+    for reason in ["interjection ij-7 paused", "stopped", "disk_space"] {
+        let err = scheduler::claim_with_inputs(&f.store, "a", &inputs).err();
+        assert!(err.is_some_and(|e| e.kind == "held" && e.message == reason), "explicit claim honors passed hold precedence: {reason}");
+        let next = scheduler::next_with_inputs(&f.store, None, Duration::ZERO, || inputs.clone()).unwrap();
+        assert_eq!(next.held.as_deref(), Some(reason));
+        assert!(next.start.is_empty() && next.running.is_empty() && next.units_ready.is_empty());
+        inputs.interjection_paused = Ok(None);
+        inputs.goal_hold = Ok((reason.contains("ij-7")).then(|| "stopped".into()));
+        inputs.disk_pause = Ok(Some("disk_space".into()));
+    }
+    inputs.disk_pause = late_error;
+    assert_eq!(scheduler::claim_with_inputs(&f.store, "absent", &inputs).unwrap_err().kind, "not_found");
+    assert_eq!(scheduler::claim_with_inputs(&f.store, "a", &inputs).unwrap_err().kind, "io");
+    let next = scheduler::next_with_inputs(&f.store, None, Duration::ZERO, ScheduleInputs::default).unwrap();
+    assert_eq!(next.start, ["a"], "clearing the hold admits the writer");
+}
+
 impl Fixture {
     fn new(modules: &[(&str, &str, &str)]) -> Self {
         let home = common::temp();

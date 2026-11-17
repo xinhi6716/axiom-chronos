@@ -79,6 +79,28 @@ fn hold(store: &Path) -> Res<Option<String>> {
     let (home, project) = store_home_project(store)?;
     goal::accept_hold(home, project)
 }
+
+#[derive(Clone)]
+pub struct ScheduleInputs {
+    pub interjection_paused: Res<Option<String>>,
+    pub goal_hold: Res<Option<String>>,
+    pub disk_pause: Res<Option<String>>,
+    pub repo: Option<std::path::PathBuf>,
+}
+
+impl Default for ScheduleInputs {
+    fn default() -> Self {
+        Self { interjection_paused: Ok(None), goal_hold: Ok(None), disk_pause: Ok(None), repo: None }
+    }
+}
+
+pub fn claim_with_inputs(_: &Path, _: &str, _: &ScheduleInputs) -> Res<()> {
+    Err(Failure::new("not_implemented", "claim_with_inputs"))
+}
+
+pub fn next_with_inputs(_: &Path, _: Option<u64>, _: Duration, _: impl FnMut() -> ScheduleInputs) -> Res<ScheduleReply> {
+    Err(Failure::new("not_implemented", "next_with_inputs"))
+}
 /// Each module's latest claim, release or verified event. A release made while the module was
 /// ready (its dispatcher stopped without `module_done`) stays `module_released`, listed in `stuck`
 /// until the core claims it, so a failing dispatcher is not restarted in a loop. Any other release
