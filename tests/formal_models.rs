@@ -31,6 +31,10 @@ use sync::Record;
 #[path = "formal/fix_models.rs"]
 mod fix_models;
 
+#[cfg(feature = "app")]
+#[path = "formal/list_properties.rs"]
+mod list_properties;
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -78,8 +82,8 @@ fn fixture_unit_lease_holds_and_broken_variants_fail() {
     let stale = assert_breaks(&UnitLease { variant: Variant::NoFencing }, "StaleFinishRefused");
     assert_eq!(
         stale,
-        ["Claim", "Begin", "Expire", "Reclaim", "Finish"],
-        "the shortest stale finish: the lease runs out mid side effect, a new attempt starts, the old runner finishes late"
+        ["Claim", "Begin", "Expire", "Finish"],
+        "the shortest stale finish loses ownership mid side effect"
     );
     let rerun = assert_breaks(&UnitLease { variant: Variant::NoJournal }, "DoneStepNeverReruns");
     assert_eq!(rerun.last().map(String::as_str), Some("Begin"), "without the journal a finished step starts again");
@@ -89,22 +93,17 @@ fn fixture_unit_lease_holds_and_broken_variants_fail() {
 
 #[test]
 fn fixture_lock_order_follows_d1_and_broken_variants_fail() {
-    use lock_order::{LockOrder, Variant, D1_ORDER};
+    use lock_order::{LockOrder, Variant};
     let model = LockOrder { variant: Variant::Correct };
-    for actor in 0..3 {
-        let order: Vec<&str> = model
-            .acquire_order(actor)
-            .into_iter()
-            .map(|l| if l.starts_with("claims") { "claims" } else { l })
-            .collect();
-        let ranks: Vec<usize> = order.iter().map(|l| D1_ORDER.iter().position(|d| d == l).unwrap_or(usize::MAX)).collect();
-        assert!(ranks.windows(2).all(|w| w[0] < w[1]), "run {actor} takes its locks in D1's order: {order:?}");
-    }
+    assert_eq!(model.acquire_order(0), ["store","events","runs","routing","claims"], "program follows final D1 order");
     assert_holds(&model);
-    let cycle = assert_breaks(&LockOrder { variant: Variant::ReversedAcquire }, "NoWaitCycle");
-    assert!(!cycle.is_empty(), "a reversed acquire reaches a wait cycle");
-    let child = assert_breaks(&LockOrder { variant: Variant::ChildUnderLock }, "NoChildUnderLock");
-    assert_eq!(child, ["Acquire", "Acquire", "RunChild"], "the shortest child under a lock: claims, store, then git");
+    for (variant,rule,path) in [
+        (Variant::ClaimsSpansStore,"IncreasingRank",vec!["TakeClaims","LockOrderError"]),
+        (Variant::ReversedAcquire,"IncreasingRank",vec!["TakeEvents","LockOrderError"]),
+        (Variant::NoEventsDeadline,"BoundedWait",vec!["TakeStore","TakeEvents","Wait"]),
+        (Variant::ChildUnderLock,"NoChildUnderLock",vec!["TakeStore","RunChild"]),
+        (Variant::MissingFence,"FenceUnchanged",vec!["Reserve","SampleDirty","ForeignRelease","CommitResume"]),
+    ] { assert_eq!(assert_breaks(&LockOrder {variant},rule),path,"shortest path for {variant:?}"); }
 }
 
 #[test]
@@ -113,13 +112,20 @@ fn steer_handover_broken_variant_counterexample() {
     assert_holds(&SteerControl { variant: Variant::Correct });
     let two = assert_breaks(&SteerControl { variant: Variant::NoAttachedElsewhereCheck }, "OneSteeringClient");
     assert_eq!(two, ["Attach", "Attach"], "without attached_elsewhere a second client takes over a steered wish");
-    let lost = assert_breaks(&SteerControl { variant: Variant::NoAttachedElsewhereCheck }, "NoInterjectionLost");
-    assert_eq!(lost, ["Attach", "Inject", "Attach"], "a take-over drops the first client's waiting message");
+    let lost = assert_breaks(&SteerControl { variant: Variant::DuplicateFirstOnDelivery }, "NoInterjectionLost");
+    assert_eq!(lost, ["Attach", "Inject", "Inject", "Deliver", "Deliver"], "the second delivery duplicates the first identity");
 }
 
 #[test]
 fn broken_variant_gives_counterexample() {
     let mut broken = Vec::new();
+    for variant in [unit_lease::Variant::NoBeginFence,unit_lease::Variant::BudgetedRecovery] {
+        broken.extend(check(&unit_lease::UnitLease {variant}).broken().into_iter().map(str::to_owned));
+    }
+    for (variant,_) in lock_order::t11_controls() {
+        broken.extend(check(&lock_order::LockOrder {variant}).broken().into_iter().map(str::to_owned));
+    }
+    broken.extend(check(&steer::SteerControl {variant:steer::Variant::DuplicateFirstOnDelivery}).broken().into_iter().map(str::to_owned));
     broken.extend(check(&unit_lease::UnitLease { variant: unit_lease::Variant::NoFencing }).broken().iter().map(|s| s.to_string()));
     broken.extend(check(&unit_lease::UnitLease { variant: unit_lease::Variant::NoJournal }).broken().iter().map(|s| s.to_string()));
     broken.extend(check(&lock_order::LockOrder { variant: lock_order::Variant::ReversedAcquire }).broken().iter().map(|s| s.to_string()));
@@ -172,6 +178,8 @@ fn fixture_with_model() -> (Repo, Record) {
         as_is: vec![("Fenced".into(), "holds".into())],
         ..Record::default()
     };
+    repo.write("tests/formal/sync.toml", &format!("[[model]]\nname = \"Lease\"\ncovered = [\"src/lease.rs\"]\nsync_commit = \"{}\"\n",record.sync_commit));
+    repo.commit("initial ledger");
     (repo, record)
 }
 
@@ -189,7 +197,7 @@ fn fixture_covered_file_changed_after_sync_fails() {
 }
 
 fn refusal_code(repo: &Repo, record: &Record) -> &'static str {
-    match sync::validate(repo.path(), record) {
+    match sync::validate(repo.path(), record, &["Fenced"]) {
         Ok(()) => "accepted",
         Err(r) => r.code,
     }
@@ -279,7 +287,7 @@ fn fixture_resync_touching_product_code_refused() {
     record.resync_commit = Some(resync);
     record.rerun = vec![("Fenced".into(), "holds".into())];
     record.broken_rerun = vec![("Fenced".into(), "breaks".into())];
-    match sync::validate(repo.path(), &record) {
+    match sync::validate(repo.path(), &record, &["Fenced"]) {
         Ok(()) => panic!("a re-sync commit that edits src/lease.rs is refused"),
         Err(r) => {
             assert_eq!(r.code, "resync_touches_product", "the refusal names the edit-scope rule");
@@ -296,7 +304,7 @@ fn compiled<M: Model>(model: &M, view: &statechart::View, leaves_out: &[&str]) -
         tool: "The checker".into(),
         rules,
         leaves_out: leaves_out.iter().map(|s| s.to_string()).collect(),
-        rerun: Some(format!("cargo test --locked --offline --test formal_models {}", model.name())),
+        rerun: Some("cargo test --locked --offline --test formal_models fixture_unit_lease".into()),
     };
     match statechart::compile(&spec, &graph, view) {
         Ok(out) => out,
@@ -309,10 +317,10 @@ fn fixture_statechart_report_names_broken_rule_path() {
     let model = unit_lease::UnitLease { variant: unit_lease::Variant::NoFencing };
     let out = compiled(&model, &unit_lease::view(), unit_lease::LEAVES_OUT);
     let report = &out.report;
-    assert!(report.contains("## StaleFinishRefused breaks\nThe shortest path has 5 steps:\n0. Waiting for a runner\n1. a runner takes the lease [while an attempt is left]: Claimed, work not started\n"), "the report gives the shortest path to the broken rule in the reader's words:\n{report}");
-    assert!(report.contains("5. a late result is recorded [after a new attempt started]: Done (a rule is broken)"), "the path ends at the late result:\n{report}");
+    assert!(report.contains("## StaleFinishRefused breaks\nThe shortest path has 4 steps:\n0. Waiting for a runner\n1. a runner takes the lease [while an attempt is left]: Claimed, work not started\n"), "the report gives the shortest path to the broken rule in the reader's words:\n{report}");
+    assert!(report.contains("4. a late result is recorded [after ownership is lost]: Done (a rule is broken)"), "the path ends at the late result:\n{report}");
     assert!(report.contains("## What the model leaves out\n- Time: a lease runs out at any moment"), "the report says what the model leaves out:\n{report}");
-    assert!(report.contains("## Rerun\ncargo test --locked --offline --test formal_models UnitLeaseNoFencing"), "the report gives the rerun command:\n{report}");
+    assert!(report.contains("## Rerun\ncargo test --locked --offline --test formal_models fixture_unit_lease"), "the report gives the rerun command:\n{report}");
     let chart = out.chart.unwrap_or_default();
     assert!(chart.contains("classDef breaks"), "the chart marks the state that breaks the rule:\n{chart}");
 }
@@ -336,12 +344,29 @@ fn labels_of<M: Model>(model: &M, view: &statechart::View, identifiers: &[&str])
 }
 
 #[test]
-#[ignore = "release_formal: the sync check on the release tree (registered in engine/arch/ignored.toml by arch-ignores; AMENDMENT A3)"]
+fn committed_records_match_history_and_named_rules() {
+    check_committed_records();
+}
+
+#[test]
+#[ignore = "release_formal: release tree readiness after product merges; registry + CI handoff A3"]
 fn release_formal_sync_commit_current_on_release_tree() {
+    check_committed_records();
+    let blocked:Vec<_> = records().into_iter().filter(|r| r.outcomes.iter().any(|o| o == "blocked" || o == "bug")).map(|r| (r.name,r.note)).collect();
+    assert!(blocked.is_empty(),"models are not release-ready: {blocked:?}");
+}
+
+fn check_committed_records() {
     let records = records();
     assert_eq!(records.len(), 3, "one record per model");
     for record in &records {
-        assert_eq!(sync::validate(root(), record), Ok(()), "{}'s sync record is valid", record.name);
+        let rules = match record.name.as_str() {
+            "UnitLease" => unit_lease::UnitLease {variant:unit_lease::Variant::Correct}.rules().into_iter().map(|r| r.name).collect::<Vec<_>>(),
+            "LockOrder" => lock_order::LockOrder {variant:lock_order::Variant::Correct}.rules().into_iter().map(|r| r.name).collect(),
+            "SteerControl" => steer::SteerControl {variant:steer::Variant::Correct}.rules().into_iter().map(|r| r.name).collect(),
+            name => panic!("unknown model {name}")
+        };
+        assert_eq!(sync::validate(root(), record, &rules), Ok(()), "{}'s sync record is valid", record.name);
     }
     assert_eq!(sync::check_sync(root(), &records), Ok(()), "every model is in sync with its covered files");
 }

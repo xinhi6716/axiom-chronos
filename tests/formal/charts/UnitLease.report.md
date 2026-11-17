@@ -1,10 +1,10 @@
 # UnitLease
 
-The checker reached 80 states and 152 steps. The chart draws 6 states and 8 arrows.
-The chart does not draw 74 steps that stay in one chart state.
+The checker reached 73 states and 126 steps. The chart draws 6 states and 6 arrows.
+The chart does not draw 68 steps that stay in one chart state.
 
 ## Rules that hold
-StaleFinishRefused, DoneStepNeverReruns, InterruptedNeverRetried
+StaleFinishRefused, StaleBeginRefused, InterruptionRecoverable, DoneStepNeverReruns, InterruptedNeverRetried
 
 ## What the model leaves out
 - Time: a lease runs out at any moment, so renewal every 10 s and the 30 s expiry are not modelled.

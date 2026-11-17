@@ -15,6 +15,7 @@ pub struct Run {
 #[derive(Clone, Debug, Default)]
 pub struct PropertyCheck {
     pub property: String,
+    pub broken_variant: String,
     pub command: String,
     pub covered: Vec<String>,
     pub commit: String,
@@ -22,11 +23,11 @@ pub struct PropertyCheck {
 }
 
 /// The run record of a checked model: exit 1 naming each broken rule with its path, or 0.
-pub fn run_of<M: Model>(model: &M, outcome: &Outcome<M::State>) -> Run {
+pub fn run_of<M: Model>(model: &M, outcome: &Outcome<M::State>, command: &str) -> Run {
     let mut lines = Vec::new();
     for trace in &outcome.counterexamples {
         let actions: Vec<&str> = trace.steps.iter().map(|(a, _)| a.as_str()).collect();
-        lines.push(format!("{} breaks after {} steps: {}", trace.rule, actions.len(), actions.join(", ")));
+        lines.push(serde_json::json!({"kind":"property_failed","command":command,"variant":model.name(),"property":trace.rule,"path":actions}).to_string());
     }
     if lines.is_empty() {
         lines.push(format!("{}: every rule holds in {} states", model.name(), outcome.states.len()));
@@ -38,6 +39,19 @@ pub fn run_of<M: Model>(model: &M, outcome: &Outcome<M::State>) -> Run {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    kind: String, command: String, variant: String, property: String, path: Vec<String>,
+}
+
+pub fn proves(output: &str, kind: &str, command: &str, variant: &str, property: &str) -> bool {
+    if [command,variant,property].iter().any(|s| s.trim().is_empty()) { return false; }
+    let Ok(rows) = output.lines().map(serde_json::from_str::<Evidence>).collect::<Result<Vec<_>,_>>() else { return false; };
+    rows.iter().all(|r| r.kind == kind && r.command == command && r.variant == variant)
+        && rows.iter().any(|r| r.property == property)
+}
+
 pub fn gate(check: &PropertyCheck) -> Result<(), Refusal> {
     if check.broken_runs.is_empty() {
         return Err(Refusal {
@@ -45,8 +59,7 @@ pub fn gate(check: &PropertyCheck) -> Result<(), Refusal> {
             message: format!("{}: no broken-variant run is recorded; show the property failing before it gates", check.property),
         });
     }
-    let named = format!("{} breaks", check.property);
-    if check.broken_runs.iter().any(|r| r.exit != 0 && r.output.contains(&named)) {
+    if check.broken_runs.iter().any(|r| r.exit == 1 && r.variant == check.broken_variant && proves(&r.output,"property_failed",&check.command,&check.broken_variant,&check.property)) {
         return Ok(());
     }
     Err(Refusal {

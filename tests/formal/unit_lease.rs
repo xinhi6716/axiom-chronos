@@ -26,6 +26,8 @@ pub enum Variant {
     Correct,
     NoFencing,
     NoJournal,
+    NoBeginFence,
+    BudgetedRecovery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,6 +53,7 @@ pub struct State {
     pub runners: [Phase; 2],
     pub journal: Journal,
     pub stale_accepted: bool,
+    pub stale_begin: bool,
     pub reran_done: bool,
     pub retried_interrupted: bool,
 }
@@ -69,6 +72,8 @@ impl Model for UnitLease {
             Variant::Correct => "UnitLease",
             Variant::NoFencing => "UnitLeaseNoFencing",
             Variant::NoJournal => "UnitLeaseNoJournal",
+            Variant::NoBeginFence => "UnitLeaseNoBeginFence",
+            Variant::BudgetedRecovery => "UnitLeaseBudgetedRecovery",
         }
     }
 
@@ -79,6 +84,7 @@ impl Model for UnitLease {
             runners: [Phase::Idle; 2],
             journal: Journal::Pending,
             stale_accepted: false,
+            stale_begin: false,
             reran_done: false,
             retried_interrupted: false,
         }]
@@ -109,15 +115,13 @@ impl Model for UnitLease {
                         Journal::Started(_) => {
                             let mut t = s.clone();
                             t.issued = token;
-                            if journal_kept {
-                                t.journal = Journal::Interrupted;
-                            } else {
+                            if !journal_kept {
                                 t.holder = Some((w, token));
                                 t.runners[w] = Phase::InEffect(token);
                                 t.journal = Journal::Started(token);
                                 t.retried_interrupted = true;
+                                out.push(("Reclaim", t));
                             }
-                            out.push(("Reclaim", t));
                         }
                         _ => {}
                     }
@@ -128,8 +132,10 @@ impl Model for UnitLease {
                         Journal::Done => !journal_kept,
                         _ => false,
                     };
-                    if ready {
+                    let owns = s.holder == Some((w, token)) && s.issued == token;
+                    if ready && (owns || self.variant == Variant::NoBeginFence) {
                         let mut t = s.clone();
+                        t.stale_begin |= !owns;
                         if t.journal == Journal::Done {
                             t.reran_done = true;
                         }
@@ -140,7 +146,7 @@ impl Model for UnitLease {
                 }
                 Phase::InEffect(token) => {
                     let mut t = s.clone();
-                    let latest = token == s.issued;
+                    let latest = s.holder == Some((w, token)) && token == s.issued;
                     t.runners[w] = Phase::Idle;
                     if latest || self.variant == Variant::NoFencing {
                         t.journal = Journal::Done;
@@ -164,6 +170,12 @@ impl Model for UnitLease {
             t.holder = None;
             out.push(("Expire", t));
         }
+        if journal_kept && matches!(s.journal, Journal::Started(_)) && s.holder.is_none()
+            && (self.variant != Variant::BudgetedRecovery || s.issued < ATTEMPTS) {
+            let mut t = s.clone();
+            t.journal = Journal::Interrupted;
+            out.push(("RecordInterruption", t));
+        }
         out
     }
 
@@ -173,6 +185,16 @@ impl Model for UnitLease {
                 name: "StaleFinishRefused",
                 reader: "A runner whose lease ran out can never record its result.",
                 holds: Box::new(|s| !s.stale_accepted),
+            },
+            Rule {
+                name: "StaleBeginRefused",
+                reader: "Only the owner of the current lease can start the side effect.",
+                holds: Box::new(|s| !s.stale_begin),
+            },
+            Rule {
+                name: "InterruptionRecoverable",
+                reader: "A stranded journal entry can be marked interrupted, even on the last attempt.",
+                holds: { let variant = self.variant; Box::new(move |s| s.holder.is_some() || !matches!(s.journal, Journal::Started(_)) || UnitLease { variant }.next(s).iter().any(|(_,t)| t.journal == Journal::Interrupted)) },
             },
             Rule {
                 name: "DoneStepNeverReruns",
@@ -214,6 +236,7 @@ impl Model for UnitLease {
             ("runner1".into(), phase(s.runners[0])),
             ("runner2".into(), phase(s.runners[1])),
             ("stale_accepted".into(), flag(s.stale_accepted)),
+            ("stale_begin".into(), flag(s.stale_begin)),
         ]
     }
 }
@@ -248,17 +271,18 @@ fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
     let held = get(from, "holder") != "<<>>";
     let text = match action {
         "Claim" => "a runner takes the lease [while an attempt is left]",
-        "Begin" if held => "the runner starts the side effect [while it lives]",
+        "Begin" if held => "the runner starts the side effect [while it owns the current lease]",
         "Begin" => "a runner starts the side effect [after its lease ran out]",
-        "Expire" => "the lease runs out",
-        "Crash" => "the runner dies",
+        "Expire" => "the lease runs out [while ownership is live]",
+        "Crash" => "the runner dies [before returning its result]",
+        "RecordInterruption" => "mark the step interrupted [after ownership is lost]",
         "Reclaim" => "a new runner finds the step cut off [while an attempt is left]",
-        "Finish" if get(from, "journal") == get(to, "journal") => "a late result is refused [after a new attempt started]",
+        "Finish" if get(from, "journal") == get(to, "journal") => "a late result is refused [after ownership is lost]",
         "Finish" if get(to, "stale_accepted") == "TRUE" && get(from, "stale_accepted") == "FALSE" => {
-            "a late result is recorded [after a new attempt started]"
+            "a late result is recorded [after ownership is lost]"
         }
         "Finish" if held => "the runner records the result [while it holds the lease]",
-        "Finish" => "the runner records the result [after its lease ran out, before a new attempt]",
+        "Finish" => "a late result is recorded [after ownership is lost]",
         _ => action,
     };
     Some(text.to_string())

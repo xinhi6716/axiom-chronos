@@ -1,24 +1,27 @@
 # LockOrderReversedAcquire
 
-The checker reached 199 states and 370 steps. The chart draws 20 states and 58 arrows.
-The chart does not draw 70 steps that stay in one chart state.
+The checker reached 1010 states and 1179 steps. The chart draws 10 states and 14 arrows.
+The chart does not draw 683 steps that stay in one chart state.
+
+## IncreasingRank breaks
+The shortest path has 2 steps:
+0. Outside the locks
+1. take the event log [when free]: Inside a critical section
+2. refuse the request [rank would decrease]: Out-of-order request refused
 
 ## NoWaitCycle breaks
-The shortest path has 3 steps:
-0. No lock held
-1. claim takes claims p1: claim has claims p1
-2. claim takes store: claim has claims p1, claim has store
-3. receipt takes events: claim has claims p1, claim has store, receipt has events
+The shortest path has 2 steps:
+0. Outside the locks
+1. take the event log [when free]: Inside a critical section
+2. enter the store [when free]: Inside a critical section
 
 ## Rules that hold
-NoChildUnderLock
+BoundedWait, NoChildUnderLock, FenceUnchanged
 
 ## What the model leaves out
-- Lock deadlines: D1's lock_timeout fallback is left out, so a wait cycle shows as a run that never ends.
-- Which data each lock guards and what the runs write under it.
-- More than three runs, and runs that repeat.
-- The claims mutex inside one process is checked with loom, not here (cfg(loom)).
-- D1's final form: round 3 may shrink or remove the claims mutex; the model is re-synced then.
+- Two processes, one store and unit, and one successor. Each reservation transaction is atomic under store; the claims leaf only copies or changes one entry.
+- The store gate and file lock are one rank. Time is discrete; only waiting consumes time. The peer can retain events across the deadline.
+- Holder-file I/O, OS scheduling, crash/event replay and ACCEPT single-flight are not simulated. In-process thread schedules need the real claims-leaf loom check after orch-core.
 
 ## Rerun
 cargo test --locked --offline --test formal_models fixture_lock_order

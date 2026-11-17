@@ -2,14 +2,176 @@ use super::*;
 
 #[test]
 fn fix_final_order_uses_an_external_oracle() {
-    assert_eq!(lock_order::D1_ORDER, ["store", "events", "runs", "routing", "claims"], "D1 final ranks claims last");
+    assert_eq!(
+        lock_order::D1_ORDER,
+        ["store", "events", "runs", "routing", "claims"],
+        "D1 final ranks claims last"
+    );
+}
+
+#[test]
+fn timeout_respects_outer_and_per_lock_deadlines_and_unwinds() {
+    use lock_order::{State::Locks, Wait::Until};
+    let out = check(&lock_order::LockOrder {
+        variant: lock_order::Variant::Correct,
+    });
+    let mut observed = std::collections::BTreeSet::new();
+    let mut nested_timeout = false;
+    for e in out.steps {
+        let (Locks(a), Locks(b)) = (&out.states[e.from], &out.states[e.to]) else {
+            continue;
+        };
+        for i in 0..2 {
+            let (before, after) = (a.calls[i], b.calls[i]);
+            if let (None, Some(Until(n))) = (before.wait, after.wait) {
+                let peer_held = a.calls[1 - i].held;
+                let lock = if i == 0 {
+                    before.pc
+                } else if a.peer_lock == 4 {
+                    before.pc
+                } else {
+                    a.peer_lock as usize
+                };
+                assert_ne!(peer_held & (1 << lock), 0, "only another owner causes contention");
+                assert_eq!(
+                    n,
+                    before.outer.min([30, 10, 5, 5, 1][lock]),
+                    "propagate min(outer, per-lock cap)"
+                );
+                if lock == 1 {
+                    observed.insert(n);
+                }
+            }
+            if after.timeout && !before.timeout {
+                assert_eq!(
+                    (after.held, after.wait),
+                    (0, None),
+                    "no guard or waiter survives timeout"
+                );
+                nested_timeout |= before.held != 0 && matches!(before.wait, Some(Until(1)));
+            }
+        }
+    }
+    assert!(
+        nested_timeout && observed.contains(&2) && observed.contains(&10),
+        "exercise both outer and event deadlines, including timeout while holding store"
+    );
+}
+
+#[test]
+fn local_membership_requires_all_three_key_fields() {
+    use lock_order::reservation::{locally_live, Claim, Entry, Key};
+    let key = Key {
+        store: 1,
+        unit: 1,
+        attempt: 1,
+    };
+    let row = Some(Claim { key, pid: 7 });
+    assert!(
+        !locally_live(None, row),
+        "a matching process ID cannot supply a missing local entry"
+    );
+    for (candidate, expected) in [
+        (key, true),
+        (Key { store: 2, ..key }, false),
+        (Key { unit: 2, ..key }, false),
+        (Key { attempt: 2, ..key }, false),
+    ] {
+        assert_eq!(
+            locally_live(
+                Some(Entry {
+                    key: candidate,
+                    baseline: None
+                }),
+                row
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn resume_and_stale_settlement_preserve_the_successor() {
+    use lock_order::State::Transaction;
+    let out = check(&lock_order::LockOrder {
+        variant: lock_order::Variant::Correct,
+    });
+    let mut stale = std::collections::BTreeSet::new();
+    let mut adopted = std::collections::BTreeSet::new();
+    let mut mismatches = std::collections::HashSet::new();
+    let mut missing = false;
+    for e in &out.steps {
+        let (Transaction(a), Transaction(b)) = (&out.states[e.from], &out.states[e.to]) else {
+            continue;
+        };
+        if b.phase == lock_order::reservation::Phase::Sampled {
+            assert_eq!(
+                b.local[0].and_then(|l| l.baseline),
+                None,
+                "sampling alone cannot adopt a baseline"
+            );
+        }
+        match e.action.as_str() {
+            "CommitResume" => {
+                assert_eq!(a.disk, a.saved, "all fence inputs re-read before launch");
+                assert_eq!(b.local[0].unwrap().baseline, a.sample, "adopt the new sample");
+                adopted.insert(a.sample.unwrap());
+            }
+            "Conflict" => {
+                mismatches.insert(a.disk);
+                assert_ne!(a.disk, a.saved);
+                assert!(b.launched_against.is_none() && b.local[0].is_none());
+                if a.local[1].is_some() {
+                    assert_eq!((a.disk, a.local[1]), (b.disk, b.local[1]));
+                }
+            }
+            "RefuseMissingBaseline" => {
+                missing = true;
+                assert!(a.sample.is_none() && b.launched_against.is_none());
+            }
+            "DropStale" | "CleanupDropsStale" | "SettleDropsStale" if a.local[1].is_some() => {
+                stale.insert(e.action.as_str());
+                assert_eq!(
+                    (a.disk, a.local[1]),
+                    (b.disk, b.local[1]),
+                    "no stale result or release can change successor data"
+                );
+                assert!(b.local[0].is_none(), "stale local entry discarded");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        stale.len(),
+        3,
+        "finish, cleanup and settle each exercised after replacement"
+    );
+    assert!(
+        missing && adopted.len() == 2 && mismatches.len() >= 6,
+        "clean, dirty, unavailable and changes to the reservation inputs are reachable"
+    );
 }
 
 #[test]
 fn fix_d1_contention_and_reservation_paths_are_reachable() {
-    let out = check(&lock_order::LockOrder { variant: lock_order::Variant::Correct });
-    for action in ["LockTimeout", "Reserve", "SampleDirty", "SampleUnavailable", "CommitResume", "Conflict", "ForeignRelease", "DropStale", "RefuseMissingBaseline"] {
-        assert!(out.steps.iter().any(|s| s.action == action), "D1 must exercise {action}");
+    let out = check(&lock_order::LockOrder {
+        variant: lock_order::Variant::Correct,
+    });
+    for action in [
+        "LockTimeout",
+        "Reserve",
+        "SampleDirty",
+        "SampleUnavailable",
+        "CommitResume",
+        "Conflict",
+        "ForeignRelease",
+        "DropStale",
+        "RefuseMissingBaseline",
+    ] {
+        assert!(
+            out.steps.iter().any(|s| s.action == action),
+            "D1 must exercise {action}"
+        );
     }
 }
 
@@ -18,25 +180,48 @@ fn fix_all_t11_mutants_produce_witnesses() {
     for (variant, rule) in lock_order::t11_controls() {
         assert_breaks(&lock_order::LockOrder { variant }, rule);
     }
-    assert_eq!(lock_order::t11_controls().len(), 5, "each of the five T11 mutations needs a witness");
+    assert_eq!(
+        lock_order::t11_controls().len(),
+        5,
+        "each of the five T11 mutations needs a witness"
+    );
 }
 
 #[test]
 fn fix_begin_requires_owner_and_token() {
     use unit_lease::{Phase, UnitLease, Variant};
-    let model = UnitLease { variant: Variant::Correct };
+    let model = UnitLease {
+        variant: Variant::Correct,
+    };
     let out = check(&model);
-    let state = out.states.iter().find(|s| s.holder == Some((1,2)) && s.runners[0] == Phase::Claimed(1)).expect("expired A and successor B");
-    assert!(!model.next(state).iter().any(|(a,s)| *a == "Begin" && s.runners[0] == Phase::InEffect(1)), "a replaced owner cannot begin the side effect");
+    let state = out
+        .states
+        .iter()
+        .find(|s| s.holder == Some((1, 2)) && s.runners[0] == Phase::Claimed(1))
+        .expect("expired A and successor B");
+    assert!(
+        !model
+            .next(state)
+            .iter()
+            .any(|(a, s)| *a == "Begin" && s.runners[0] == Phase::InEffect(1)),
+        "a replaced owner cannot begin the side effect"
+    );
 }
 
 #[test]
 fn fix_finish_requires_owner_and_token() {
-    let model = unit_lease::UnitLease { variant: unit_lease::Variant::Correct };
+    let model = unit_lease::UnitLease {
+        variant: unit_lease::Variant::Correct,
+    };
     for s in check(&model).states {
-        for (a,t) in model.next(&s) {
+        for (a, t) in model.next(&s) {
             if a == "Finish" && t.journal != s.journal {
-                assert!(s.holder.is_some_and(|(w,token)| s.runners[w] == unit_lease::Phase::InEffect(token) && token == s.issued), "finish cannot commit after ownership expires");
+                assert!(
+                    s.holder.is_some_and(
+                        |(w, token)| s.runners[w] == unit_lease::Phase::InEffect(token) && token == s.issued
+                    ),
+                    "finish cannot commit after ownership expires"
+                );
             }
         }
     }
@@ -45,31 +230,57 @@ fn fix_finish_requires_owner_and_token() {
 #[test]
 fn fix_final_attempt_crash_records_interruption() {
     use unit_lease::{Journal, Phase, UnitLease, Variant};
-    let model = UnitLease { variant: Variant::Correct };
+    let model = UnitLease {
+        variant: Variant::Correct,
+    };
     let out = check(&model);
-    let before = out.states.iter().find(|s| s.runners[1] == Phase::InEffect(2)).expect("last budgeted side effect");
-    let (_, after) = model.next(before).into_iter().find(|(a,s)| *a == "Crash" && s.runners[1] == Phase::Gone).expect("last runner dies");
+    let before = out
+        .states
+        .iter()
+        .find(|s| s.runners[1] == Phase::InEffect(2))
+        .expect("last budgeted side effect");
+    let (_, after) = model
+        .next(before)
+        .into_iter()
+        .find(|(a, s)| *a == "Crash" && s.runners[1] == Phase::Gone)
+        .expect("last runner dies");
     let mut pending = vec![after];
     let mut seen = std::collections::HashSet::new();
     while let Some(s) = pending.pop() {
-        if !seen.insert(s.clone()) { continue; }
-        if s.issued == 2 && s.journal == Journal::Interrupted { return; }
-        pending.extend(model.next(&s).into_iter().map(|(_,t)| t));
+        if !seen.insert(s.clone()) {
+            continue;
+        }
+        if s.issued == 2 && s.journal == Journal::Interrupted {
+            return;
+        }
+        pending.extend(model.next(&s).into_iter().map(|(_, t)| t));
     }
     panic!("the crash is recorded even when both attempts have been issued");
 }
 
 #[test]
 fn fix_attach_guard_does_not_mutate_messages() {
-    let model = steer::SteerControl { variant: steer::Variant::NoAttachedElsewhereCheck };
-    assert!(check(&model).holds("NoInterjectionLost"), "removing the attach guard alone preserves every message");
+    let model = steer::SteerControl {
+        variant: steer::Variant::NoAttachedElsewhereCheck,
+    };
+    assert!(
+        check(&model).holds("NoInterjectionLost"),
+        "removing the attach guard alone preserves every message"
+    );
 }
 
 #[test]
 fn fix_committed_lock_charts_check_conditions() {
     for variant in [lock_order::Variant::Correct, lock_order::Variant::ReversedAcquire] {
-        let problems = labels_of(&lock_order::LockOrder { variant }, &lock_order::view(), lock_order::IDENTIFIERS);
-        assert!(problems.is_empty(), "LockOrder conditional arrows require brackets: {problems:?}");
+        let problems = labels_of(
+            &lock_order::LockOrder { variant },
+            &lock_order::view(),
+            lock_order::IDENTIFIERS,
+        );
+        assert!(
+            problems.is_empty(),
+            "LockOrder conditional arrows require brackets: {problems:?}"
+        );
     }
 }
 
@@ -84,23 +295,56 @@ fn moved_fixture() -> (Repo, Record) {
 
 #[test]
 fn fix_sync_advance_cannot_omit_previous_sync() {
-    let (repo,r) = moved_fixture();
-    assert_ne!(refusal_code(&repo,&r), "accepted", "derive the previous sync point even when previous_sync is omitted");
+    let (repo, r) = moved_fixture();
+    assert_ne!(
+        refusal_code(&repo, &r),
+        "accepted",
+        "derive the previous sync point even when previous_sync is omitted"
+    );
 }
 
 #[test]
 fn fix_sync_requires_all_covered_commits() {
-    let (repo,mut r) = moved_fixture();
+    let (repo, mut r) = moved_fixture();
     r.rerun = r.as_is.clone();
     r.broken_rerun = vec![("Fenced".into(), "breaks".into())];
-    assert_ne!(refusal_code(&repo,&r), "accepted", "commits_read must include every covered commit");
+    assert_ne!(
+        refusal_code(&repo, &r),
+        "accepted",
+        "commits_read must include every covered commit"
+    );
 }
 
 #[test]
 fn fix_sync_requires_named_rules() {
-    let (repo,mut r) = moved_fixture();
+    let (repo, mut r) = moved_fixture();
     r.commits_read = vec![r.sync_commit.clone()];
-    r.rerun = vec![("Other".into(),"holds".into())];
-    r.broken_rerun = vec![("Other".into(),"breaks".into())];
-    assert_ne!(refusal_code(&repo,&r), "accepted", "unrelated rule results do not establish a rerun");
+    r.rerun = vec![("Other".into(), "holds".into())];
+    r.broken_rerun = vec![("Other".into(), "breaks".into())];
+    assert_ne!(
+        refusal_code(&repo, &r),
+        "accepted",
+        "unrelated rule results do not establish a rerun"
+    );
+}
+
+#[test]
+fn committed_advance_cannot_hide_behind_a_later_ledger_edit() {
+    let (repo, r) = moved_fixture();
+    let text = format!(
+        "[[model]]\nname = \"Lease\"\ncovered = [\"src/lease.rs\"]\nsync_commit = \"{}\"\n",
+        r.sync_commit
+    );
+    repo.write("tests/formal/sync.toml", &text);
+    repo.commit("advance with no evidence");
+    repo.write("tests/formal/sync.toml", &format!("{text}# unrelated edit\n"));
+    repo.commit("change ledger again");
+    assert_eq!(refusal_code(&repo, &r), "sync_move_without_rerun");
+}
+
+#[test]
+fn sync_cannot_point_off_the_current_history() {
+    let (repo, mut r) = moved_fixture();
+    r.sync_commit = repo.git(&["commit-tree", "HEAD^{tree}", "-m", "orphan with same files"]);
+    assert_eq!(refusal_code(&repo, &r), "sync_commit_unknown");
 }

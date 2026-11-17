@@ -13,28 +13,21 @@ stateDiagram-v2
   s2: Side effect running under a live lease
   s3: Done
   s4: Side effect running, lease lapsed
-  s5: Interrupted, waiting for a decision
-  s6: Done, lease still held (a rule is broken)
-  s7: Done (a rule is broken)
+  s5: Done (a rule is broken)
+  s6: Interrupted, waiting for a decision
   [*] --> s0
   s0 --> s1: a runner takes the lease [while an attempt is left]
-  s1 --> s2: the runner starts the side effect [while it lives]
-  s1 --> s0: the lease runs out
+  s1 --> s2: the runner starts the side effect [while it owns the current lease]
+  s1 --> s0: the lease runs out [while ownership is live]
   s2 --> s3: the runner records the result [while it holds the lease]
-  s2 --> s4: the lease runs out
-  s0 --> s4: a runner starts the side effect [after its lease ran out]
-  s4 --> s3: the runner records the result [after its lease ran out, before a new attempt]
-  s4 --> s5: a new runner finds the step cut off [while an attempt is left]
-  s2 --> s6: a late result is recorded [after a new attempt started]
-  s5 --> s7: a late result is recorded [after a new attempt started]
-  s6 --> s7: the lease runs out
-  s4 --> s7: a late result is recorded [after a new attempt started]
+  s2 --> s4: the lease runs out [while ownership is live]
+  s4 --> s5: a late result is recorded [after ownership is lost]
+  s4 --> s6: mark the step interrupted [after ownership is lost]
+  s6 --> s5: a late result is recorded [after ownership is lost]
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s0 bugPath
   class s1 bugPath
   class s2 bugPath
   class s4 bugPath
+  class s5 breaks
   class s5 bugPath
-  class s6 breaks
-  class s7 breaks
-  class s7 bugPath

@@ -273,10 +273,38 @@ fn result_of<'r>(results: &'r [(String, String)], property: &str) -> Option<&'r 
     results.iter().find(|(p, _)| p == property).map(|(_, r)| r.as_str())
 }
 
+const LEDGER: &str = "tests/formal/sync.toml";
+
+fn history_error(message: String) -> Refusal { Refusal { code:"sync_history",message } }
+
+/// Walk the first-parent versions of the ledger, not a base chosen by the new record.
+/// Skip later edits which merely retain this model's new SHA.
+fn previous(repo: &Path, record: &Record) -> Result<Option<(String,Option<String>)>,Refusal> {
+    let revisions = git(repo,&["log","--first-parent","--full-history","--format=%H","--",LEDGER]).map_err(history_error)?;
+    let mut advance = None;
+    for rev in revisions.lines() {
+        let blob = format!("{rev}:{LEDGER}");
+        let text = git(repo,&["show",&blob]).map_err(history_error)?;
+        if let Some(old) = parse(&text).map_err(history_error)?.into_iter().find(|r| r.name == record.name) {
+            if old.sync_commit != record.sync_commit { return Ok(Some((old.sync_commit,advance))); }
+            advance = Some(rev.to_owned());
+        }
+    }
+    Ok(None)
+}
+
+fn ancestor(repo: &Path, a: &str, b: &str) -> bool {
+    a.len() == 40 && a.bytes().all(|c| c.is_ascii_hexdigit()) && git(repo,&["merge-base","--is-ancestor",a,b]).is_ok()
+}
+
+fn complete(results: &[(String,String)], names: &[&str]) -> bool {
+    results.len() == names.len() && names.iter().all(|p| matches!(result_of(results,p),Some("holds"|"breaks")))
+}
+
 /// SK-36 and SK-49: the outcome set, the edit scope of the re-sync commit, a sync move only
 /// with a recorded rerun, updated only with a failing broken-variant rerun, and never a
 /// failing property made to pass while no covered product file changed.
-pub fn validate(repo: &Path, record: &Record) -> Result<(), Refusal> {
+pub fn validate(repo: &Path, record: &Record, rules: &[&str]) -> Result<(), Refusal> {
     let name = &record.name;
     if let Some(bad) = record.outcomes.iter().find(|o| !OUTCOMES.contains(&o.as_str())) {
         return refuse("outcome_outside_enum", format!("{name}: outcome {bad:?} is not one of {OUTCOMES:?}"));
@@ -288,11 +316,18 @@ pub fn validate(repo: &Path, record: &Record) -> Result<(), Refusal> {
             format!("{name}: outcomes {:?}; in_sync and blocked stand alone, updated and bug may appear together", record.outcomes),
         );
     }
-    if git(repo, &["cat-file", "-e", &format!("{}^{{commit}}", record.sync_commit)]).is_err() {
+    if !ancestor(repo, &record.sync_commit,"HEAD") {
         return refuse("sync_commit_unknown", format!("{name}: sync commit {} is not in the repository", record.sync_commit));
     }
-    if let Some(resync) = &record.resync_commit {
-        let files = git(repo, &["show", "--name-only", "--format=", resync]).map_err(|e| Refusal { code: "resync_commit_unknown", message: e })?;
+    let prior = previous(repo,record)?;
+    let base = prior.as_ref().map(|(s,_)| s.as_str());
+    if record.previous_sync.as_deref().is_some_and(|p| Some(p) != base) {
+        return refuse("previous_sync_mismatch", format!("{name}: previous_sync disagrees with git history"));
+    }
+    let advance = prior.as_ref().and_then(|(_,c)| c.as_deref());
+    for resync in advance.into_iter().chain(record.resync_commit.as_deref()) {
+        if !ancestor(repo,resync,"HEAD") { return refuse("resync_commit_unknown",format!("{name}: re-sync not in history")); }
+        let files = git(repo, &["diff", "--name-only", &format!("{resync}^1"), resync]).map_err(|e| Refusal { code: "resync_commit_unknown", message: e })?;
         let outside: Vec<&str> = files
             .lines()
             .filter(|f| !f.is_empty() && !VERIFICATION_DIRS.iter().any(|d| f.starts_with(d)))
@@ -304,13 +339,27 @@ pub fn validate(repo: &Path, record: &Record) -> Result<(), Refusal> {
             );
         }
     }
-    let broken_fails = record.broken_rerun.iter().any(|(_, r)| r == "breaks");
-    if record.previous_sync.as_ref().is_some_and(|p| *p != record.sync_commit) && (record.rerun.is_empty() || !broken_fails) {
+    let broken_fails = complete(&record.broken_rerun,rules) && record.broken_rerun.iter().all(|(_,r)| r == "breaks");
+    if !complete(&record.as_is,rules) { return refuse("invalid_as_is", format!("{name}: expected results for {rules:?}")); }
+    if base.is_some() && (!complete(&record.rerun,rules) || !broken_fails) {
         return refuse(
             "sync_move_without_rerun",
             format!("{name}: the sync commit moved to {} without a recorded rerun and a failing broken-variant rerun", record.sync_commit),
         );
     }
+    if !record.rerun.is_empty() && !complete(&record.rerun,rules) { return refuse("invalid_rerun", format!("{name}: expected results for {rules:?}")); }
+    if let Some(base) = base {
+        if !ancestor(repo,base,&record.sync_commit) { return refuse("sync_not_descendant",format!("{name}: sync point must advance from {base}")); }
+        if has("blocked") { return refuse("blocked_sync_move",format!("{name}: blocked checks cannot advance")); }
+        let range = format!("{base}..{}",record.sync_commit);
+        let mut args = vec!["rev-list","--full-history",&range,"--"];
+        args.extend(record.covered.iter().map(String::as_str));
+        let log = git(repo,&args).map_err(history_error)?;
+        let mut required: Vec<_> = log.lines().collect();
+        let mut supplied: Vec<_> = record.commits_read.iter().map(String::as_str).collect();
+        required.sort(); supplied.sort();
+        if supplied != required { return refuse("commits_read_mismatch",format!("{name}: covered commits {required:?}, recorded {supplied:?}")); }
+    } else if !record.commits_read.is_empty() { return refuse("commits_read_mismatch",format!("{name}: no sync advance in history")); }
     if has("updated") && !has("bug") && !broken_fails {
         return refuse(
             "updated_without_broken_rerun",
@@ -324,7 +373,7 @@ pub fn validate(repo: &Path, record: &Record) -> Result<(), Refusal> {
         .map(|(p, _)| p.as_str())
         .collect();
     if !weakened.is_empty() {
-        let base = record.previous_sync.as_deref().unwrap_or(&record.sync_commit);
+        let base = base.unwrap_or(&record.sync_commit);
         let head = record.resync_commit.as_deref().unwrap_or("HEAD");
         let product = changed(repo, base, head, &record.covered).map_err(|e| Refusal { code: "sync_commit_unknown", message: e })?;
         if product.is_empty() {

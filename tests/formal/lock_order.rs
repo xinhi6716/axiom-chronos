@@ -1,233 +1,363 @@
-//! LockOrder: the cross-process lock order of ruling D1 (provisional until round 3):
-//! claims (in-process) -> store -> events -> runs -> routing, with no git, VERIFY, ACCEPT or
-//! other child process while any of them is held. Three runs share the locks: claiming a unit
-//! and releasing a claim in one process (they share that process's claims mutex), and
-//! recording a run receipt in another process. Each run takes its locks, lets them go in
-//! reverse, then may start a child process.
-
+//! D1 final, T11. Two finite projections: lock contention across processes, and
+//! serializable store transactions interleaved with unlocked baseline sampling.
+#[path = "reservation.rs"]
+pub mod reservation;
 use crate::checker::{Model, Rule};
-use crate::statechart::{Vars, View};
+use crate::statechart::View;
+use reservation::{Phase, Tx};
 
-pub const COVERED: &[&str] = &["src/orch/lifecycle.rs", "src/orch/store.rs", "src/base/events.rs", "src/orch/receipts.rs"];
-
+pub const COVERED: &[&str] = &[
+    "src/orch/lifecycle.rs",
+    "src/orch/store.rs",
+    "src/base/events.rs",
+    "src/orch/receipts.rs",
+];
 pub const LEAVES_OUT: &[&str] = &[
-    "Lock deadlines: D1's lock_timeout fallback is left out, so a wait cycle shows as a run that never ends.",
-    "Which data each lock guards and what the runs write under it.",
-    "More than three runs, and runs that repeat.",
-    "The claims mutex inside one process is checked with loom, not here (cfg(loom)).",
-    "D1's final form: round 3 may shrink or remove the claims mutex; the model is re-synced then.",
+    "Two processes, one store and unit, and one successor. Each reservation transaction is atomic under store; the claims leaf only copies or changes one entry.",
+    "The store gate and file lock are one rank. Time is discrete; only waiting consumes time. The peer can retain events across the deadline.",
+    "Holder-file I/O, OS scheduling, crash/event replay and ACCEPT single-flight are not simulated. In-process thread schedules need the real claims-leaf loom check after orch-core.",
 ];
-
 pub const IDENTIFIERS: &[&str] = &[
-    "pc_claim", "pc_release", "pc_receipt", "owner_claims_p1", "owner_claims_p2", "owner_store",
-    "owner_events", "owner_runs", "owner_routing", "child_under_lock", "Acquire", "Release", "RunChild",
+    "pc",
+    "held",
+    "LockTimeout",
+    "RunChild",
+    "CommitResume",
+    "Reserve",
+    "SampleDirty",
+    "DropStale",
 ];
 
-pub const LOCKS: [&str; 6] = ["claims_p1", "claims_p2", "store", "events", "runs", "routing"];
-const ACTORS: [&str; 3] = ["claim", "release", "receipt"];
+pub const D1_ORDER: [&str; 5] = ["store", "events", "runs", "routing", "claims"];
+pub const CAPS: [u8; 5] = [30, 10, 5, 5, 1];
+const STORE: u8 = 0;
+const EVENTS: u8 = 1;
+const RUNS: u8 = 2;
+const ROUTING: u8 = 3;
+const CLAIMS: u8 = 4;
+const DONE: usize = usize::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     Correct,
+    ClaimsSpansStore,
     ReversedAcquire,
+    NoEventsDeadline,
     ChildUnderLock,
+    MissingFence,
+}
+
+pub fn t11_controls() -> Vec<(Variant, &'static str)> {
+    use Variant::*;
+    vec![
+        (ClaimsSpansStore, "IncreasingRank"),
+        (ReversedAcquire, "IncreasingRank"),
+        (NoEventsDeadline, "BoundedWait"),
+        (ChildUnderLock, "NoChildUnderLock"),
+        (MissingFence, "FenceUnchanged"),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
-    Acquire(usize),
-    Release(usize),
-    RunChild,
+enum Op {
+    Take(u8),
+    Unwind,
+    Child,
+}
+use Op::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wait {
+    Until(u8),
+    Forever,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct State {
-    pub pc: [usize; 3],
-    pub owner: [Option<usize>; 6],
-    pub child_under_lock: bool,
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct Call {
+    pub pc: usize,
+    pub held: u8,
+    pub outer: u8,
+    pub wait: Option<Wait>,
+    pub timeout: bool,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct Locks {
+    pub calls: [Call; 2],
+    pub peer_lock: u8,
+    pub inverted: bool,
+    pub child: bool,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum State {
+    Locks(Locks),
+    Transaction(Tx),
 }
 
 pub struct LockOrder {
     pub variant: Variant,
 }
 
-pub fn t11_controls() -> Vec<(Variant, &'static str)> { Vec::new() }
-
-const CLAIMS_P1: usize = 0;
-const STORE: usize = 2;
-const EVENTS: usize = 3;
-const RUNS: usize = 4;
-const ROUTING: usize = 5;
-
 impl LockOrder {
-    pub fn program(&self, actor: usize) -> Vec<Op> {
-        use Op::*;
-        match (actor, self.variant) {
-            (0, Variant::ChildUnderLock) => vec![
-                Acquire(CLAIMS_P1), Acquire(STORE), RunChild, Acquire(EVENTS),
-                Release(EVENTS), Release(STORE), Release(CLAIMS_P1),
-            ],
-            (0, _) => vec![
-                Acquire(CLAIMS_P1), Acquire(STORE), Acquire(EVENTS),
-                Release(EVENTS), Release(STORE), Release(CLAIMS_P1), RunChild,
-            ],
-            (1, _) => vec![Acquire(CLAIMS_P1), Acquire(STORE), Release(STORE), Release(CLAIMS_P1)],
-            (_, Variant::ReversedAcquire) => vec![
-                Acquire(EVENTS), Acquire(STORE), Acquire(RUNS), Acquire(ROUTING),
-                Release(ROUTING), Release(RUNS), Release(STORE), Release(EVENTS), RunChild,
-            ],
-            _ => vec![
-                Acquire(STORE), Acquire(EVENTS), Acquire(RUNS), Acquire(ROUTING),
-                Release(ROUTING), Release(RUNS), Release(EVENTS), Release(STORE), RunChild,
-            ],
+    fn program(&self, actor: usize, peer_lock: u8) -> Vec<Op> {
+        if actor == 1 {
+            return if peer_lock == CLAIMS {
+                vec![Take(STORE), Take(EVENTS), Unwind]
+            } else {
+                vec![Take(peer_lock), Unwind]
+            };
         }
+        let mut ops = vec![
+            Take(STORE),
+            Take(EVENTS),
+            Take(RUNS),
+            Take(ROUTING),
+            Take(CLAIMS),
+            Unwind,
+            Child,
+        ];
+        match self.variant {
+            Variant::ClaimsSpansStore => {
+                ops.remove(4);
+                ops.insert(0, Take(CLAIMS));
+            }
+            Variant::ReversedAcquire => ops.swap(0, 1),
+            Variant::ChildUnderLock => {
+                ops.pop();
+                ops.insert(1, Child);
+            }
+            _ => {}
+        }
+        ops
     }
 
-    /// The order each program takes its locks in, for the order check against D1.
     pub fn acquire_order(&self, actor: usize) -> Vec<&'static str> {
-        self.program(actor)
+        self.program(actor, EVENTS)
             .into_iter()
             .filter_map(|op| match op {
-                Op::Acquire(l) => Some(LOCKS[l]),
+                Take(l) => Some(D1_ORDER[l as usize]),
                 _ => None,
             })
             .collect()
     }
-}
 
-/// The order of ruling D1, with the in-process claims mutex first.
-pub const D1_ORDER: [&str; 5] = ["claims", "store", "events", "runs", "routing"];
-
-pub fn waits_in_cycle(s: &State, programs: &[Vec<Op>; 3]) -> bool {
-    let waits_on = |a: usize| -> Option<usize> {
-        match programs[a].get(s.pc[a]) {
-            Some(Op::Acquire(l)) => s.owner[*l].filter(|o| *o != a),
-            _ => None,
+    fn lock_steps(&self, locks: Locks) -> Vec<(&'static str, State)> {
+        let mut out = Vec::new();
+        for actor in 0..2 {
+            let mut t = locks;
+            let call = &mut t.calls[actor];
+            let prog = self.program(actor, t.peer_lock);
+            let Some(&op) = prog.get(call.pc) else {
+                continue;
+            };
+            let action = match op {
+                Take(_) if call.outer == 0 => {
+                    call.held = 0;
+                    call.wait = None;
+                    call.timeout = true;
+                    call.pc = DONE;
+                    "LockTimeout"
+                }
+                Take(l) if call.held >> l != 0 => {
+                    t.inverted = true;
+                    call.pc = DONE;
+                    call.held = 0;
+                    "LockOrderError"
+                }
+                Take(l) if l != CLAIMS && locks.calls[1 - actor].held & (1 << l) != 0 => {
+                    if call.wait.is_some() {
+                        continue;
+                    }
+                    call.wait = Some(if l == EVENTS && self.variant == Variant::NoEventsDeadline {
+                        Wait::Forever
+                    } else {
+                        Wait::Until(call.outer.min(CAPS[l as usize]))
+                    });
+                    "Wait"
+                }
+                Take(l) => {
+                    call.wait = None;
+                    call.held |= 1 << l;
+                    call.pc += 1;
+                    ["TakeStore", "TakeEvents", "TakeRuns", "TakeRouting", "TakeClaims"][l as usize]
+                }
+                Unwind => {
+                    call.held = 0;
+                    call.pc += 1;
+                    "Unlock"
+                }
+                Child => {
+                    t.child |= call.held != 0;
+                    call.pc += 1;
+                    "RunChild"
+                }
+            };
+            out.push((action, State::Locks(t)));
         }
-    };
-    for start in 0..3 {
-        let mut at = start;
-        for _ in 0..3 {
-            match waits_on(at) {
-                Some(next) if next == start => return true,
-                Some(next) => at = next,
-                None => break,
+        if locks.calls.iter().any(|c| c.wait.is_some()) {
+            let mut t = locks;
+            let mut timeout = false;
+            for (actor, call) in t.calls.iter_mut().enumerate() {
+                if call.pc >= self.program(actor, locks.peer_lock).len() {
+                    continue;
+                }
+                call.outer = call.outer.saturating_sub(1);
+                if let Some(Wait::Until(n)) = call.wait {
+                    if n <= 1 || call.outer == 0 {
+                        call.pc = DONE;
+                        call.held = 0;
+                        call.wait = None;
+                        call.timeout = true;
+                        timeout = true;
+                    } else {
+                        call.wait = Some(Wait::Until(n - 1));
+                    }
+                }
             }
+            out.push((if timeout { "LockTimeout" } else { "Clock" }, State::Locks(t)));
         }
+        out
     }
-    false
 }
 
 impl Model for LockOrder {
     type State = State;
-
     fn name(&self) -> &'static str {
+        use Variant::*;
         match self.variant {
-            Variant::Correct => "LockOrder",
-            Variant::ReversedAcquire => "LockOrderReversedAcquire",
-            Variant::ChildUnderLock => "LockOrderChildUnderLock",
+            Correct => "LockOrder",
+            ReversedAcquire => "LockOrderReversedAcquire",
+            ClaimsSpansStore => "ClaimsSpansStore",
+            NoEventsDeadline => "NoEventsDeadline",
+            ChildUnderLock => "ChildUnderLock",
+            MissingFence => "MissingFence",
         }
     }
-
     fn init(&self) -> Vec<State> {
-        vec![State { pc: [0; 3], owner: [None; 6], child_under_lock: false }]
-    }
-
-    fn next(&self, s: &State) -> Vec<(&'static str, State)> {
-        let mut out = Vec::new();
-        for a in 0..3 {
-            let program = self.program(a);
-            let Some(op) = program.get(s.pc[a]) else { continue };
-            let mut t = s.clone();
-            t.pc[a] += 1;
-            match *op {
-                Op::Acquire(l) => {
-                    if s.owner[l].is_some() {
-                        continue;
-                    }
-                    t.owner[l] = Some(a);
-                    out.push(("Acquire", t));
-                }
-                Op::Release(l) => {
-                    t.owner[l] = None;
-                    out.push(("Release", t));
-                }
-                Op::RunChild => {
-                    if s.owner.contains(&Some(a)) {
-                        t.child_under_lock = true;
-                    }
-                    out.push(("RunChild", t));
-                }
+        let mut out = vec![State::Transaction(Tx::default())];
+        for peer_lock in STORE..=CLAIMS {
+            for outer in [2, 12] {
+                let call = Call {
+                    pc: 0,
+                    held: 0,
+                    outer,
+                    wait: None,
+                    timeout: false,
+                };
+                out.push(State::Locks(Locks {
+                    calls: [call; 2],
+                    peer_lock,
+                    inverted: false,
+                    child: false,
+                }));
             }
         }
         out
     }
-
+    fn next(&self, s: &State) -> Vec<(&'static str, State)> {
+        match *s {
+            State::Locks(l) => self.lock_steps(l),
+            State::Transaction(t) => t
+                .next(self.variant == Variant::MissingFence)
+                .into_iter()
+                .map(|(a, t)| (a, State::Transaction(t)))
+                .collect(),
+        }
+    }
     fn rules(&self) -> Vec<Rule<State>> {
-        let programs = [self.program(0), self.program(1), self.program(2)];
+        let variant = self.variant;
         vec![
             Rule {
                 name: "NoWaitCycle",
-                reader: "No two runs ever wait for each other's locks.",
-                holds: Box::new(move |s| !waits_in_cycle(s, &programs)),
+                reader: "The next requests cannot each need a lock held by the other process.",
+                holds: Box::new(move |s| {
+                    match s {
+                State::Locks(l) => !(0..2).all(|a| matches!( (LockOrder { variant }).program(a,l.peer_lock).get(l.calls[a].pc), Some(Take(rank)) if *rank != CLAIMS && l.calls[1-a].held & (1 << rank) != 0)),
+                _ => true,
+            }
+                }),
+            },
+            Rule {
+                name: "IncreasingRank",
+                reader: "A caller never requests a lower or equal rank.",
+                holds: Box::new(|s| !matches!(s, State::Locks(l) if l.inverted)),
+            },
+            Rule {
+                name: "BoundedWait",
+                reader: "Every contended call has a deadline within its remaining time.",
+                holds: Box::new(
+                    |s| !matches!(s, State::Locks(l) if l.calls.iter().any(|c| match c.wait { Some(Wait::Until(n)) => n > c.outer, Some(Wait::Forever) => true, None => false })),
+                ),
             },
             Rule {
                 name: "NoChildUnderLock",
-                reader: "No git, VERIFY, ACCEPT or worker process starts while a lock is held.",
-                holds: Box::new(|s| !s.child_under_lock),
+                reader: "A caller starts git only after releasing its locks.",
+                holds: Box::new(|s| !matches!(s, State::Locks(l) if l.child)),
+            },
+            Rule {
+                name: "FenceUnchanged",
+                reader: "A worker starts only with the reservation and inputs it sampled.",
+                holds: Box::new(
+                    |s| !matches!(s, State::Transaction(t) if t.launched_against.is_some_and(|f| f != t.saved)),
+                ),
             },
         ]
     }
-
     fn vars(&self, s: &State) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        out.push(("child_under_lock".into(), if s.child_under_lock { "TRUE" } else { "FALSE" }.into()));
-        for (l, name) in LOCKS.iter().enumerate() {
-            let who = s.owner[l].map(|a| format!("\"{}\"", ACTORS[a])).unwrap_or_else(|| "\"none\"".into());
-            out.push((format!("owner_{name}"), who));
-        }
-        for (a, name) in ACTORS.iter().enumerate() {
-            out.push((format!("pc_{name}"), s.pc[a].to_string()));
-        }
-        out
+        let label = match s {
+            State::Locks(l) if l.inverted => "Out-of-order request refused",
+            State::Locks(l) if l.calls.iter().any(|c| c.timeout) => "Caller timed out",
+            State::Locks(l) if l.calls.iter().any(|c| c.wait.is_some()) => "Waiting for a peer",
+            State::Locks(l) if l.calls.iter().any(|c| c.held != 0) => "Inside a critical section",
+            State::Locks(_) => "Outside the locks",
+            State::Transaction(t) => match t.phase {
+                Phase::Ready => "Ready to resume",
+                Phase::Reserved => "Reservation written",
+                Phase::Sampled => "Sampling finished",
+                Phase::Working => "Runner launched",
+                Phase::Closed => "Call ended",
+            },
+        };
+        vec![("stage".into(), label.into())]
     }
-}
-
-fn owner_of(vars: &Vars, lock: &str) -> String {
-    vars.iter()
-        .find(|(k, _)| k == &format!("owner_{lock}"))
-        .map(|(_, v)| v.trim_matches('"').to_string())
-        .unwrap_or_default()
-}
-
-fn label(vars: &Vars) -> String {
-    let held: Vec<String> = LOCKS
-        .iter()
-        .filter(|l| owner_of(vars, l) != "none")
-        .map(|l| format!("{} has {}", owner_of(vars, l), l.replace('_', " ")))
-        .collect();
-    if held.is_empty() {
-        "No lock held".into()
-    } else {
-        held.join(", ")
-    }
-}
-
-fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
-    let changed = LOCKS.iter().find(|l| owner_of(from, l) != owner_of(to, l));
-    Some(match (action, changed) {
-        ("Acquire", Some(l)) => format!("{} takes {}", owner_of(to, l), l.replace('_', " ")),
-        ("Release", Some(l)) => format!("{} lets go of {}", owner_of(from, l), l.replace('_', " ")),
-        _ => "a run starts a child process".into(),
-    })
 }
 
 pub fn view() -> View<'static> {
     View {
-        state: Some(Box::new(label)),
-        step: Some(Box::new(step_label)),
-        group: None,
-        colors: Vec::new(),
-        title: Some("Who holds which lock".into()),
+        state: Some(Box::new(|v| v[0].1.clone())),
+        step: Some(Box::new(|a, _, _| {
+            Some(
+                match a {
+                    "SampleClean" => "find no dirty files [outside the locks]",
+                    "CleanupDropsStale" | "SettleDropsStale" => "forget the old entry [disk ownership changed]",
+                    "TakeStore" => "enter the store [when free]",
+                    "TakeEvents" => "take the event log [when free]",
+                    "TakeRuns" => "take the run log [when free]",
+                    "TakeRouting" => "take the routing log [when free]",
+                    "TakeClaims" => "enter the local map [for one entry]",
+                    "Unlock" => "leave the critical section [when finished]",
+                    "RunChild" => "start git [at the sampling step]",
+                    "LockOrderError" => "refuse the request [rank would decrease]",
+                    "Wait" => "wait for a lock [another process owns it]",
+                    "Clock" => "time passes [a caller waits]",
+                    "LockTimeout" => "unwind the call [deadline reached]",
+                    "Reserve" => "save a reservation [unit is free]",
+                    "SampleDirty" => "read the dirty files [outside the locks]",
+                    "SampleUnavailable" => "sampling failed [outside the locks]",
+                    "CommitResume" => "start the worker [baseline available]",
+                    "Conflict" => "refuse the commit [inputs changed]",
+                    "RefuseMissingBaseline" => "stop the resume [baseline unavailable]",
+                    "DropStale" => "forget the old entry [disk ownership changed]",
+                    "ForeignRelease" => "another process clears the reservation [unit claimed]",
+                    "ForeignReserve" => "another attempt takes the unit [unit released]",
+                    "ForeignEdit" => "another writer changes inputs [resume in progress]",
+                    _ => "close the attempt [ownership confirmed]",
+                }
+                .into(),
+            )
+        })),
+        title: Some("Who may resume work and when callers wait".into()),
+        ..Default::default()
     }
 }

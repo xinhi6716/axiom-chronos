@@ -83,18 +83,18 @@ impl<S> Outcome<S> {
 }
 
 /// The name the deadlock rule takes: NoDeadlock, or CHECK_DEADLOCK when a rule already has that name.
-pub fn deadlock_name(names: &[&str]) -> &'static str {
-    if names.contains(&NO_DEADLOCK) {
-        CHECK_DEADLOCK
-    } else {
-        NO_DEADLOCK
-    }
+pub fn deadlock_name(names: &[&str]) -> String {
+    if !names.contains(&NO_DEADLOCK) { return NO_DEADLOCK.into(); }
+    let mut name = CHECK_DEADLOCK.to_owned();
+    while names.contains(&name.as_str()) { name.push('_'); }
+    name
 }
 
 pub fn check<M: Model>(model: &M) -> Outcome<M::State> {
     let rules = model.rules();
     let names: Vec<&str> = rules.iter().map(|r| r.name).collect();
-    let deadlock = model.check_deadlock().then(|| deadlock_name(&names).to_string());
+    assert!(names.iter().collect::<std::collections::HashSet<_>>().len() == names.len(), "duplicate invariant name");
+    let deadlock = model.check_deadlock().then(|| deadlock_name(&names));
     let mut out = Outcome {
         states: Vec::new(),
         starts: Vec::new(),

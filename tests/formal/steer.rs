@@ -24,6 +24,7 @@ pub const IDENTIFIERS: &[&str] = &[
 pub enum Variant {
     Correct,
     NoAttachedElsewhereCheck,
+    DuplicateFirstOnDelivery,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,9 +32,9 @@ pub struct State {
     pub attached: Option<usize>,
     pub believes: [bool; 2],
     pub alive: [bool; 2],
-    pub queued: u8,
+    pub queued: Vec<u8>,
     pub injected: u8,
-    pub delivered: u8,
+    pub delivered: Vec<u8>,
 }
 
 pub struct SteerControl {
@@ -49,11 +50,12 @@ impl Model for SteerControl {
         match self.variant {
             Variant::Correct => "SteerControl",
             Variant::NoAttachedElsewhereCheck => "SteerControlNoAttachedElsewhere",
+            Variant::DuplicateFirstOnDelivery => "SteerControlDuplicateFirst",
         }
     }
 
     fn init(&self) -> Vec<State> {
-        vec![State { attached: None, believes: [false; 2], alive: [true; 2], queued: 0, injected: 0, delivered: 0 }]
+        vec![State { attached: None, believes: [false; 2], alive: [true; 2], queued: vec![], injected: 0, delivered: vec![] }]
     }
 
     fn next(&self, s: &State) -> Vec<(&'static str, State)> {
@@ -66,9 +68,6 @@ impl Model for SteerControl {
                 let free = s.attached.is_none();
                 if free || self.variant == Variant::NoAttachedElsewhereCheck {
                     let mut t = s.clone();
-                    if !free {
-                        t.queued = 0;
-                    }
                     t.attached = Some(c);
                     t.believes[c] = true;
                     out.push(("Attach", t));
@@ -77,7 +76,7 @@ impl Model for SteerControl {
                 if s.attached == Some(c) && s.injected < INTERJECTIONS {
                     let mut t = s.clone();
                     t.injected += 1;
-                    t.queued += 1;
+                    t.queued.push(t.injected);
                     out.push(("Inject", t));
                 }
                 let mut t = s.clone();
@@ -91,10 +90,10 @@ impl Model for SteerControl {
             t.alive[c] = false;
             out.push(("Die", t));
         }
-        if s.queued > 0 {
+        if !s.queued.is_empty() {
             let mut t = s.clone();
-            t.queued -= 1;
-            t.delivered += 1;
+            let id = t.queued.remove(0);
+            t.delivered.push(if self.variant == Variant::DuplicateFirstOnDelivery { 1 } else { id });
             out.push(("Deliver", t));
         }
         if let Some(c) = s.attached {
@@ -117,7 +116,7 @@ impl Model for SteerControl {
             Rule {
                 name: "NoInterjectionLost",
                 reader: "Every interjection a client sends is delivered or still waiting.",
-                holds: Box::new(|s| s.injected == s.delivered + s.queued),
+                holds: Box::new(preserved),
             },
         ]
     }
@@ -130,11 +129,15 @@ impl Model for SteerControl {
             ("attached".into(), s.attached.map(|c| (c + 1).to_string()).unwrap_or_else(|| "0".into())),
             ("believes1".into(), flag(s.believes[0])),
             ("believes2".into(), flag(s.believes[1])),
-            ("delivered".into(), s.delivered.to_string()),
+            ("preserved".into(), flag(preserved(s))),
             ("injected".into(), s.injected.to_string()),
-            ("queued".into(), s.queued.to_string()),
+            ("queued".into(), s.queued.len().to_string()),
         ]
     }
+}
+
+fn preserved(s: &State) -> bool {
+    s.delivered.iter().chain(&s.queued).copied().eq(1..=s.injected)
 }
 
 fn get<'v>(vars: &'v Vars, name: &str) -> &'v str {
@@ -146,8 +149,7 @@ fn label(vars: &Vars) -> String {
         .filter(|c| get(vars, &format!("alive{c}")) == "TRUE" && get(vars, &format!("believes{c}")) == "TRUE")
         .count();
     let waiting = get(vars, "queued") != "0";
-    let lost = get(vars, "injected").parse::<u8>().unwrap_or(0)
-        != get(vars, "delivered").parse::<u8>().unwrap_or(0) + get(vars, "queued").parse::<u8>().unwrap_or(0);
+    let lost = get(vars, "preserved") == "FALSE";
     let who = match (get(vars, "attached"), steering) {
         (_, 2) => "Two clients steer",
         ("0", _) => "Nobody steers",

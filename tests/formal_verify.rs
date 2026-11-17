@@ -94,14 +94,17 @@ fn checker_random_graphs_match_reference() {
     }
 }
 
+const LEASE_CMD: &str = "cargo test --locked --offline --test formal_models fixture_unit_lease";
+
 fn broken_run<M: Model>(model: &M) -> Run {
-    gate::run_of(model, &check(model))
+    gate::run_of(model, &check(model), LEASE_CMD)
 }
 
 #[test]
 fn property_check_must_fail_on_broken_variant_before_gating() {
     let mut lease = PropertyCheck {
         property: "StaleFinishRefused".into(),
+        broken_variant: "UnitLeaseNoFencing".into(),
         command: "cargo test --locked --offline --test formal_models fixture_unit_lease".into(),
         covered: unit_lease::COVERED.iter().map(|s| s.to_string()).collect(),
         commit: "eefb92a5bb0779407a31fa3790f054c1e08c1a8d".into(),
@@ -117,7 +120,9 @@ fn property_check_must_fail_on_broken_variant_before_gating() {
     assert_eq!(gate::gate(&lease).map_err(|r| r.code), Err("broken_variant_passed"), "a failure of another property does not count");
     let failing = broken_run(&unit_lease::UnitLease { variant: unit_lease::Variant::NoFencing });
     assert_eq!(failing.exit, 1, "the no-fencing variant fails");
-    assert!(failing.output.contains("StaleFinishRefused breaks"), "the failing run names the property: {}", failing.output);
+    assert!(gate::proves(&failing.output,"property_failed",LEASE_CMD,"UnitLeaseNoFencing","StaleFinishRefused"), "the failing run names the property: {}", failing.output);
+    assert!(!gate::proves(&failing.output,"property_failed","unrelated command","UnitLeaseNoFencing","StaleFinishRefused"));
+    assert!(!gate::proves(&failing.output,"property_failed",LEASE_CMD,"different mutation","StaleFinishRefused"));
     lease.broken_runs.push(failing);
     assert_eq!(gate::gate(&lease).map_err(|r| r.code), Ok(()), "a recorded failing broken-variant run lets the check gate");
 }
@@ -126,6 +131,7 @@ fn property_check_must_fail_on_broken_variant_before_gating() {
 fn stale_coverage_forces_rerun() {
     let check = PropertyCheck {
         property: "NoWaitCycle".into(),
+        broken_variant: "LockOrderReversedAcquire".into(),
         command: "cargo test --locked --offline --test formal_models fixture_lock_order".into(),
         covered: lock_order::COVERED.iter().map(|s| s.to_string()).collect(),
         commit: "eefb92a5bb0779407a31fa3790f054c1e08c1a8d".into(),
@@ -153,7 +159,7 @@ fn regenerate<M: Model>(model: &M, view: &statechart::View, leaves_out: &[&str],
         leaves_out: leaves_out.iter().map(|s| s.to_string()).collect(),
         rerun: Some(format!("cargo test --locked --offline --test formal_models {filter}")),
     };
-    statechart::compile(&spec, &graph, view).unwrap_or_else(|e| statechart::Output { chart: None, report: format!("error: {e}") })
+    statechart::compile_with_budget(&spec, &graph, view, graph.states.len()).unwrap_or_else(|e| statechart::Output { chart: None, report: format!("error: {e}") })
 }
 
 /// Set AXIOM_FORMAL_BLESS=1 to write the charts after an intended model change.
@@ -207,7 +213,7 @@ fn fix_bug_path_self_loop_needs_brackets() {
 
 #[test]
 fn fix_gate_rejects_unrelated_failures() {
-    let mut check = PropertyCheck { property:"Fenced".into(), command:"verify lease".into(), ..Default::default() };
+    let mut check = PropertyCheck { property:"Fenced".into(), broken_variant:"NoFence".into(), command:"verify lease".into(), ..Default::default() };
     for text in ["error compiling assertion: Fenced breaks", "NotFenced breaks after 1 steps: Commit"] {
         check.broken_runs = vec![Run { variant:"NoFence".into(), exit:1, output:text.into() }];
         assert!(gate::gate(&check).is_err(), "unrelated diagnostic is not a property failure: {text}");
@@ -218,12 +224,47 @@ fn fix_gate_rejects_unrelated_failures() {
 fn fix_skill_rejects_unrelated_failures() {
     let skill = Skill::new();
     for text in ["error[E0425]: missing StaleFinishRefused", "NotStaleFinishRefused breaks after 5 steps"] {
-        skill.edit("Output: StaleFinishRefused breaks after 5 steps", &format!("Output: {text}"));
+        skill.edit(&skill_evidence(false), text);
         assert!(!skill.problems().is_empty(), "generated skill cannot cite unrelated diagnostic: {text}");
+    }
+    for (from,to) in [("StaleFinishRefused","AnotherStaleFinishRefused"),("--test lease_model","--test other_model"),("drop the token comparison","drop a different comparison")] {
+        let run = skill_evidence(false);
+        skill.edit(&run,&run.replace(from,to));
+        assert!(skill.problems().iter().any(|p| p == "broken_run_property_unnamed"),"evidence must match the property, command and exact change");
     }
 }
 
+/// Generated-unit ACCEPT entry point. The unit's caller supplies its project and area.
+#[test]
+#[ignore = "manual generated-unit ACCEPT; requires AXIOM_FORMAL_PROJECT and AXIOM_FORMAL_AREA"]
+fn generated_unit_skill_accept() {
+    let project = std::env::var_os("AXIOM_FORMAL_PROJECT").expect("generated-unit project required");
+    let area = std::env::var("AXIOM_FORMAL_AREA").expect("generated-unit area required");
+    assert!(!area.is_empty() && area.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "invalid skill area");
+    let problems = skill_check::check_skill(Path::new(&project), &area);
+    assert!(problems.is_empty(), "generated skill refused: {problems:?}");
+}
+
+#[test]
+fn generated_unit_accept_propagates_validator_failure() {
+    let skill = Skill::new();
+    let run = || std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored","--exact","generated_unit_skill_accept"])
+        .env("AXIOM_FORMAL_PROJECT",skill.repo.path()).env("AXIOM_FORMAL_AREA",AREA).output().unwrap();
+    let valid = run();
+    assert!(valid.status.success() && String::from_utf8_lossy(&valid.stdout).contains("1 passed"));
+    skill.edit(&skill_evidence(false),"compiler error");
+    let invalid = run();
+    assert!(!invalid.status.success() && String::from_utf8_lossy(&invalid.stdout).contains("broken_run_property_unnamed"));
+}
+
+fn skill_evidence(clean: bool) -> String {
+    serde_json::json!({"kind":if clean {"property_passed"} else {"property_failed"},"command":"cargo test --locked --offline --test lease_model","variant":if clean {"clean"} else {"drop the token comparison in src/lease.rs finish()."},"property":"StaleFinishRefused","path":if clean {vec![]} else {vec!["Claim","Begin","Expire","Finish"]}}).to_string()
+}
+
 fn skill_text(sync: &str) -> String {
+    let broken = skill_evidence(false);
+    let clean = skill_evidence(true);
     format!(
         "---
 name: verify-formal-lease
@@ -259,11 +300,12 @@ Two runners, one unit, two attempts.
 
 Change: drop the token comparison in src/lease.rs finish().
 Exit: 101
-Output: StaleFinishRefused breaks after 5 steps
+Output: {broken}
 
 ## Clean run
 
 Exit: 0
+Output: {clean}
 
 ## Hand-off
 
@@ -323,11 +365,11 @@ fn skill_without_frontmatter_refused() {
 #[test]
 fn skill_missing_broken_change_run_refused() {
     let skill = Skill::new();
-    skill.edit("## Broken-change run\n\nChange: drop the token comparison in src/lease.rs finish().\nExit: 101\nOutput: StaleFinishRefused breaks after 5 steps\n\n", "");
+    skill.edit(&format!("## Broken-change run\n\nChange: drop the token comparison in src/lease.rs finish().\nExit: 101\nOutput: {}\n\n",skill_evidence(false)), "");
     assert!(skill.problems().contains(&"broken_run_missing".to_string()), "a skill never run on a breaking change is refused: {:?}", skill.problems());
     skill.edit("Exit: 101", "Exit: 0");
     assert!(skill.problems().contains(&"broken_run_not_failing".to_string()), "a broken-change run that passed is refused: {:?}", skill.problems());
-    skill.edit("Output: StaleFinishRefused breaks after 5 steps", "Output: something failed");
+    skill.edit(&skill_evidence(false), "something failed");
     assert!(skill.problems().contains(&"broken_run_property_unnamed".to_string()), "a broken-change run must name the property: {:?}", skill.problems());
     skill.edit("## Clean run\n\nExit: 0\n", "## Clean run\n\nExit: 1\n");
     assert!(skill.problems().contains(&"clean_run_not_passing".to_string()), "the clean run after dropping the change must pass: {:?}", skill.problems());

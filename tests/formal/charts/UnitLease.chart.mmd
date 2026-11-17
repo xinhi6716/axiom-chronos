@@ -10,10 +10,8 @@ stateDiagram-v2
   s5: Interrupted, waiting for a decision
   [*] --> s0
   s0 --> s1: a runner takes the lease [while an attempt is left]
-  s1 --> s2: the runner starts the side effect [while it lives]
-  s1 --> s0: the lease runs out
+  s1 --> s2: the runner starts the side effect [while it owns the current lease]
+  s1 --> s0: the lease runs out [while ownership is live]
   s2 --> s3: the runner records the result [while it holds the lease]
-  s2 --> s4: the lease runs out
-  s0 --> s4: a runner starts the side effect [after its lease ran out]
-  s4 --> s3: the runner records the result [after its lease ran out, before a new attempt]
-  s4 --> s5: a new runner finds the step cut off [while an attempt is left]
+  s2 --> s4: the lease runs out [while ownership is live]
+  s4 --> s5: mark the step interrupted [after ownership is lost]

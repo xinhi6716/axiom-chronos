@@ -1,73 +1,25 @@
 ---
-title: "Who holds which lock"
+title: "Who may resume work and when callers wait"
 ---
 stateDiagram-v2
-  s0: No lock held
-  s1: claim has claims p1
-  s2: receipt has store
-  s3: release has claims p1
-  s4: claim has claims p1, claim has store
-  s5: claim has claims p1, receipt has store
-  s6: receipt has store, receipt has events
-  s7: release has claims p1, receipt has store
-  s8: release has claims p1, release has store
-  s9: claim has claims p1, claim has store, claim has events
-  s10: claim has claims p1, receipt has store, receipt has events
-  s11: receipt has store, receipt has events, receipt has runs
-  s12: release has claims p1, receipt has store, receipt has events
-  s13: claim has claims p1, receipt has store, receipt has events, receipt has runs
-  s14: receipt has store, receipt has events, receipt has runs, receipt has routing
-  s15: release has claims p1, receipt has store, receipt has events, receipt has runs
-  s16: claim has claims p1, receipt has store, receipt has events, receipt has runs, receipt has routing
-  s17: release has claims p1, receipt has store, receipt has events, receipt has runs, receipt has routing
+  s0: Outside the locks
+  s1: Ready to resume
+  s2: Inside a critical section
+  s3: Reservation written
+  s4: Sampling finished
+  s5: Waiting for a peer
+  s6: Call ended
+  s7: Runner launched
+  s8: Caller timed out
   [*] --> s0
-  s0 --> s1: claim takes claims p1
-  s0 --> s2: receipt takes store
-  s0 --> s3: release takes claims p1
-  s1 --> s4: claim takes store
-  s1 --> s5: receipt takes store
-  s2 --> s5: claim takes claims p1
-  s2 --> s6: receipt takes events
-  s2 --> s7: release takes claims p1
-  s3 --> s7: receipt takes store
-  s3 --> s8: release takes store
-  s4 --> s9: claim takes events
-  s5 --> s10: receipt takes events
-  s6 --> s10: claim takes claims p1
-  s6 --> s11: receipt takes runs
-  s6 --> s12: release takes claims p1
-  s7 --> s12: receipt takes events
-  s8 --> s3: release lets go of store
-  s9 --> s4: claim lets go of events
-  s10 --> s13: receipt takes runs
-  s11 --> s13: claim takes claims p1
-  s11 --> s14: receipt takes routing
-  s11 --> s15: release takes claims p1
-  s3 --> s0: release lets go of claims p1
-  s12 --> s15: receipt takes runs
-  s4 --> s1: claim lets go of store
-  s13 --> s16: receipt takes routing
-  s14 --> s16: claim takes claims p1
-  s14 --> s11: receipt lets go of routing
-  s14 --> s17: release takes claims p1
-  s7 --> s2: release lets go of claims p1
-  s15 --> s17: receipt takes routing
-  s1 --> s0: claim lets go of claims p1
-  s16 --> s13: receipt lets go of routing
-  s11 --> s6: receipt lets go of runs
-  s12 --> s6: release lets go of claims p1
-  s17 --> s15: receipt lets go of routing
-  s5 --> s2: claim lets go of claims p1
-  s13 --> s10: receipt lets go of runs
-  s6 --> s2: receipt lets go of events
-  s15 --> s12: receipt lets go of runs
-  s15 --> s11: release lets go of claims p1
-  s10 --> s5: receipt lets go of events
-  s10 --> s6: claim lets go of claims p1
-  s2 --> s0: receipt lets go of store
-  s12 --> s7: receipt lets go of events
-  s17 --> s14: release lets go of claims p1
-  s5 --> s1: receipt lets go of store
-  s13 --> s11: claim lets go of claims p1
-  s7 --> s3: receipt lets go of store
-  s16 --> s14: claim lets go of claims p1
+  [*] --> s1
+  s0 --> s2: enter the store [when free] or take the event log [when free] or take the run log [when free] or take the routing log [when free]
+  s1 --> s3: save a reservation [unit is free]
+  s2 --> s5: wait for a lock [another process owns it]
+  s2 --> s0: leave the critical section [when finished]
+  s3 --> s4: sampling failed [outside the locks] or read the dirty files [outside the locks] or find no dirty files [outside the locks]
+  s4 --> s6: stop the resume [baseline unavailable] or refuse the commit [inputs changed]
+  s4 --> s7: start the worker [baseline available]
+  s7 --> s6: close the attempt [ownership confirmed] or forget the old entry [disk ownership changed]
+  s5 --> s8: unwind the call [deadline reached]
+  s5 --> s2: enter the store [when free] or take the event log [when free] or take the run log [when free] or take the routing log [when free]

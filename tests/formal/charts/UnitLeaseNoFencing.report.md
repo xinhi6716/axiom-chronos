@@ -1,19 +1,18 @@
 # UnitLeaseNoFencing
 
-The checker reached 80 states and 152 steps. The chart draws 8 states and 12 arrows.
-The chart does not draw 64 steps that stay in one chart state.
+The checker reached 68 states and 119 steps. The chart draws 7 states and 8 arrows.
+The chart does not draw 54 steps that stay in one chart state.
 
 ## StaleFinishRefused breaks
-The shortest path has 5 steps:
+The shortest path has 4 steps:
 0. Waiting for a runner
 1. a runner takes the lease [while an attempt is left]: Claimed, work not started
-2. the runner starts the side effect [while it lives]: Side effect running under a live lease
-3. the lease runs out: Side effect running, lease lapsed
-4. a new runner finds the step cut off [while an attempt is left]: Interrupted, waiting for a decision
-5. a late result is recorded [after a new attempt started]: Done (a rule is broken)
+2. the runner starts the side effect [while it owns the current lease]: Side effect running under a live lease
+3. the lease runs out [while ownership is live]: Side effect running, lease lapsed
+4. a late result is recorded [after ownership is lost]: Done (a rule is broken)
 
 ## Rules that hold
-DoneStepNeverReruns, InterruptedNeverRetried
+StaleBeginRefused, InterruptionRecoverable, DoneStepNeverReruns, InterruptedNeverRetried
 
 ## What the model leaves out
 - Time: a lease runs out at any moment, so renewal every 10 s and the 30 s expiry are not modelled.

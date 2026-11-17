@@ -1,17 +1,15 @@
 # LockOrder
 
-The checker reached 187 states and 338 steps. The chart draws 18 states and 50 arrows.
-The chart does not draw 68 steps that stay in one chart state.
+The checker reached 3445 states and 4014 steps. The chart draws 9 states and 10 arrows.
+The chart does not draw 2516 steps that stay in one chart state.
 
 ## Rules that hold
-NoWaitCycle, NoChildUnderLock
+NoWaitCycle, IncreasingRank, BoundedWait, NoChildUnderLock, FenceUnchanged
 
 ## What the model leaves out
-- Lock deadlines: D1's lock_timeout fallback is left out, so a wait cycle shows as a run that never ends.
-- Which data each lock guards and what the runs write under it.
-- More than three runs, and runs that repeat.
-- The claims mutex inside one process is checked with loom, not here (cfg(loom)).
-- D1's final form: round 3 may shrink or remove the claims mutex; the model is re-synced then.
+- Two processes, one store and unit, and one successor. Each reservation transaction is atomic under store; the claims leaf only copies or changes one entry.
+- The store gate and file lock are one rank. Time is discrete; only waiting consumes time. The peer can retain events across the deadline.
+- Holder-file I/O, OS scheduling, crash/event replay and ACCEPT single-flight are not simulated. In-process thread schedules need the real claims-leaf loom check after orch-core.
 
 ## Rerun
 cargo test --locked --offline --test formal_models fixture_lock_order

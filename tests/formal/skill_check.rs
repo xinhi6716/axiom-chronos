@@ -4,9 +4,11 @@
 //!
 //! The skill's sections: frontmatter (name, description), ## Property (Name: <rule>),
 //! ## Run (one command in a fenced block), ## Bounds, ## Covered files (- <path>),
-//! ## Sync commit, ## Broken-change run (Exit:, Output:), ## Clean run (Exit:), and
+//! ## Sync commit, ## Broken-change run (Change:, Exit:, Output:), ## Clean run (Exit:, Output:), and
 //! ## Hand-off (- Tool:, - Reason:, - Bounds:, - Finding:, - Not covered:, and
 //! - Generated-input test: when no verifier runs on the language).
+//! Output is a verifier JSON result (kind, command, variant, property, path), not
+//! compiler text. The broken variant identifies the scratch change; clean uses `clean`.
 
 use std::path::Path;
 use std::process::Command;
@@ -84,6 +86,7 @@ pub fn check_skill(project: &Path, area: &str) -> Vec<String> {
         })
         .unwrap_or_default();
     need(&mut problems, commands.len() == 1, "rerun_command_count");
+    let command = commands.first().map(|s| s.trim()).unwrap_or_default();
     need(&mut problems, section("Bounds").is_some_and(|l| l.iter().any(|x| !x.trim().is_empty())), "bounds_missing");
     let covered: Vec<&str> = section("Covered files")
         .map(|l| l.iter().filter_map(|x| x.trim().strip_prefix("- ")).map(str::trim).collect())
@@ -115,7 +118,8 @@ pub fn check_skill(project: &Path, area: &str) -> Vec<String> {
                 problems.push("broken_run_not_failing".into());
             }
             let output = field(lines, "Output").unwrap_or_default();
-            if !property.as_deref().is_some_and(|p| output.contains(p)) {
+            let change = field(lines,"Change").unwrap_or_default();
+            if change == "clean" || !crate::gate::proves(output,"property_failed",command,change,property.as_deref().unwrap_or_default()) {
                 problems.push("broken_run_property_unnamed".into());
             }
         }
@@ -123,7 +127,7 @@ pub fn check_skill(project: &Path, area: &str) -> Vec<String> {
     match section("Clean run") {
         None => problems.push("clean_run_missing".into()),
         Some(lines) => {
-            if exit_of(lines) != Some(0) {
+            if exit_of(lines) != Some(0) || !crate::gate::proves(field(lines,"Output").unwrap_or_default(),"property_passed",command,"clean",property.as_deref().unwrap_or_default()) {
                 problems.push("clean_run_not_passing".into());
             }
         }

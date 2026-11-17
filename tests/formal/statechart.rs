@@ -5,7 +5,7 @@
 //! passes/regions.ts, passes/lift.ts, backends/mermaid.ts, backends/report.ts).
 
 use crate::checker::{Model, Outcome};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub type Vars = Vec<(String, String)>;
@@ -149,33 +149,29 @@ pub fn check_labels(graph: &Graph, view: &View, identifiers: &[&str]) -> Result<
     for key in &labels.key_of {
         problems.extend(words("state", key));
     }
-    let mut arrows: Vec<(usize, usize, String)> = Vec::new();
+    let mut populations = vec![0; labels.key_of.len()];
+    for &kind in &labels.kinds { populations[kind] += 1; }
+    let mut sources = BTreeMap::new();
+    let mut arrows = BTreeSet::new();
     for &j in &labels.sorted {
         let (f, t) = (labels.kinds[graph.steps[j].from], labels.kinds[graph.steps[j].to]);
         let text = labels.drawn[j].clone().unwrap_or_default();
-        if f != t && !arrows.contains(&(f, t, text.clone())) {
-            arrows.push((f, t, text));
+        let key = (f,t,text);
+        sources.entry(key.clone()).or_insert_with(HashSet::new).insert(graph.steps[j].from);
+        if f != t || labels.path_steps.contains(&j) {
+            arrows.insert(key);
         }
     }
     for (f, t, text) in arrows {
         problems.extend(words("arrow", &text));
-        let behind: Vec<usize> = (0..graph.states.len()).filter(|&i| labels.kinds[i] == f).collect();
-        let taking = behind
-            .iter()
-            .filter(|&&i| {
-                labels.sorted.iter().any(|&j| {
-                    let step = &graph.steps[j];
-                    step.from == i && labels.kinds[step.to] == t && labels.drawn[j].as_deref() == Some(text.as_str())
-                })
-            })
-            .count();
+        let taking = sources[&(f,t,text.clone())].len();
         let bracketed = text.ends_with(']') && text.contains(" [");
-        if taking < behind.len() && !bracketed {
+        if taking < populations[f] && !bracketed {
             problems.push(format!(
                 "conditional arrow {:?} --> {:?}: {text:?} is taken from {taking} of the {} model states behind its source, so it needs a bracketed condition",
                 labels.key_of[f],
                 labels.key_of[t],
-                behind.len()
+                populations[f]
             ));
         }
     }

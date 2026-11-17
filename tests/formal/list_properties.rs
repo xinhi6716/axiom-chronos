@@ -1,0 +1,109 @@
+//! PO-74 oracles over the public handle. Coverage scans rows rather than reproducing
+//! the implementation's binary searches. Bounds and empty use an end one too far;
+//! coverage and scroll use an end one too early.
+use axiom::desktop::components::controls::VirtualListHandle;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Property {
+    Bounds,
+    Coverage,
+    Scroll,
+    Empty,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum End {
+    Actual,
+    TooFar,
+    TooEarly,
+}
+pub const CONTROLS: [(Property, End); 4] = [
+    (Property::Bounds, End::TooFar),
+    (Property::Coverage, End::TooEarly),
+    (Property::Scroll, End::TooEarly),
+    (Property::Empty, End::TooFar),
+];
+
+#[derive(Clone, Debug)]
+pub struct Case {
+    pub heights: Vec<f32>,
+    pub offset: f32,
+    pub viewport: f32,
+    pub overscan: usize,
+    pub index: usize,
+}
+
+impl Case {
+    pub fn check(&self, property: Property, end: End) -> bool {
+        let mut handle = VirtualListHandle::variable(self.heights.clone());
+        let n = self.heights.len();
+        let i = if n == 0 { 0 } else { self.index % n };
+        let (offset, overscan) = if matches!(property, Property::Scroll) {
+            handle.scroll_to(i, self.viewport);
+            (handle.offset(), 0)
+        } else {
+            (self.offset, self.overscan)
+        };
+        let mut range = handle.visible_range(offset, self.viewport, overscan);
+        range.end = match end {
+            End::Actual => range.end,
+            End::TooFar => range.end + 1,
+            End::TooEarly => range.end.saturating_sub(1),
+        };
+        match property {
+            Property::Bounds => range.start <= range.end && range.end <= n,
+            Property::Empty => n == 0 && range == (0..0),
+            Property::Scroll => {
+                n == 0
+                    || !self.viewport.is_finite()
+                    || !(self.heights[i] > 0. && self.heights[i] <= self.viewport)
+                    || range.contains(&i)
+            }
+            Property::Coverage => {
+                if !self.viewport.is_finite() || self.viewport <= 0. {
+                    return true;
+                }
+                let start = if offset.is_finite() { offset.max(0.) } else { 0. };
+                let mut top = 0.;
+                self.heights.iter().enumerate().all(|(i, &h)| {
+                    let bottom = top + if h.is_finite() { h.max(0.) } else { 0. };
+                    let intersects = top < bottom && bottom > start && top < start + self.viewport;
+                    top = bottom;
+                    !intersects || range.contains(&i)
+                })
+            }
+        }
+    }
+}
+
+#[test]
+fn four_controls_fail_on_the_real_handle_response() {
+    for (prop, mutation) in CONTROLS {
+        let mut case = Case {
+            heights: vec![8., 0., f32::NAN, 16.],
+            offset: 8.,
+            viewport: 16.,
+            overscan: 0,
+            index: 3,
+        };
+        if matches!(prop, Property::Empty) {
+            case.heights.clear();
+        }
+        assert!(case.check(prop, End::Actual), "real handle: {prop:?}");
+        assert!(!case.check(prop, mutation), "off-by-one must falsify {prop:?}");
+    }
+}
+
+#[test]
+fn scroll_to_a_small_positive_last_row() {
+    let case = Case {
+        heights: vec![1., f32::EPSILON / 4.],
+        offset: 0.,
+        viewport: 1.,
+        overscan: 0,
+        index: 1,
+    };
+    assert!(
+        case.check(Property::Scroll, End::Actual),
+        "scroll_to(1) must show a positive fitting last row after cumulative f32 rounding"
+    );
+}
