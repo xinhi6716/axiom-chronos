@@ -110,6 +110,16 @@ fn memory_uses_transaction_seam() {
 }
 
 #[test]
+fn typed_write_data_is_reexported_by_graph() {
+    let graph = source("src/graph/types.rs");
+    let item = graph.lines().find(|line| line.starts_with("pub use crate::base::"));
+    assert!(
+        item.is_some_and(|item| ["TypedWrite", "NodeSpec", "LinkSpec"].iter().all(|name| item.contains(name))),
+        "graph must re-export the three typed-write data types from base"
+    );
+}
+
+#[test]
 fn plaza_memory_reports_uninitialized_without_creating_home() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("not-created");

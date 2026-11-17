@@ -630,6 +630,22 @@ mod readonly_tests {
     use super::*;
 
     #[test]
+    fn read_only_connection_does_not_create_wal_sidecars() {
+        let home = tempfile::tempdir().unwrap();
+        let memory = Memory::open(home.path()).unwrap();
+        let db = memory.connect().unwrap();
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        drop(db);
+        let shm = memory.db_path.with_extension("db-shm");
+        let wal = memory.db_path.with_extension("db-wal");
+        assert!(!shm.exists() && !wal.exists(), "fixture must start without WAL sidecars");
+        let reader = Memory::open_read_only(home.path());
+        assert!(!shm.exists() && !wal.exists(), "read-only open must not create WAL sidecars");
+        assert!(reader.is_ok(), "quiescent WAL database must still be readable");
+    }
+
+    #[test]
     fn read_only_connection_cannot_write() {
         let home = tempfile::tempdir().unwrap();
         Memory::open(home.path()).unwrap();
