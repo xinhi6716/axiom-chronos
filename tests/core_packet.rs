@@ -91,7 +91,74 @@ fn packet_manifest_lists_inlined_principles() {
     assert!(packet.is_ok(), "building the decision packet writes a session manifest");
     assert!(packet.unwrap().contains(text), "manifested leaf is in the packet");
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(store.join("packets/fresh-core.json")).unwrap()).unwrap();
-    assert_eq!(manifest["leaves"], json!([{"id": "principle-prove-it-works", "sha256": format!("{:x}", Sha256::digest(text))}]), "manifest hashes only complete inlined leaves");
+    assert_eq!(manifest["leaves"], json!([{"path": "skills/principle-prove-it-works/SKILL.md", "sha256": format!("{:x}", Sha256::digest(text))}]), "SA-10 hashes only complete inlined leaf paths");
+}
+
+#[test]
+fn resume_records_verdict() {
+    let (home, store) = fixture("resume work");
+    goal::set_other(home.path(), "core", "playbook", json!("bug-fix")).unwrap();
+    let packet = orch::packet::packet(&store).unwrap();
+    assert!(packet.contains("PLAYBOOK: bug-fix\nVERDICT: continue"), "resume records the routed playbook and verdict");
+}
+
+#[test]
+fn waiting_tags_follow_live_dependencies_and_claims() {
+    let (_home, store) = fixture("finish client");
+    fs::write(store.join("modules.md"), "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `ok`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `ok`\n").unwrap();
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tpending\t\t\t\t\nc\tclient\tpending\t\t\t\t\n").unwrap();
+    fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\na\t1\tapi/\t1\n").unwrap();
+    let packet = orch::packet::packet(&store).unwrap();
+    assert!(packet.contains("- client [waiting api]") && packet.contains("- api [running a]"), "read dependency and running tags from the map and claims");
+}
+
+#[test]
+fn packet_cross_checks_latest_evidence() {
+    let (_home, store) = fixture("check module");
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tverified\t\t\t\t\n").unwrap();
+    fs::create_dir(store.join("reports")).unwrap();
+    fs::write(store.join("reports/a.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nrun\tworker\t0\ttree:a\t1\nverify\tcheck\t0\ttree:a\t2\naccept\tcheck\t1\ttree:a\t3\n").unwrap();
+    assert!(orch::packet::packet(&store).unwrap().contains("- api [accept-failed]"), "red evidence supersedes a stale verified label");
+}
+
+fn decision_text(store: &Path, repo: &Path) -> String {
+    let done = Cell::new(false);
+    let live = Cell::new(false);
+    let mut text = String::new();
+    run_pending(&FakeSupervisor::default(), store, repo, || Ok(!done.get()), |_, p| {
+        text = p.into();
+        Ok(FakeSession { signals: [Signal::Recorded].into(), completed: &done, live: &live })
+    }).unwrap();
+    text
+}
+
+#[test]
+fn packet_includes_project_digest() {
+    let (home, store) = fixture("investigate demo");
+    let project = store.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    axiom::memory::Memory::open(home.path()).unwrap().digest(project, Some("Use the verified local fixture")).unwrap();
+    assert!(decision_text(&store, &home.path().join("demo")).contains("Use the verified local fixture"), "session packet includes its own project digest");
+}
+
+#[test]
+fn named_target_packet_runs_source_sweep_and_lists_skips() {
+    let (home, store) = fixture("investigate src/missing.rs");
+    let repo = home.path().join("demo");
+    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+    assert!(git(&["init", "-q"]).status.success());
+    assert!(git(&["-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "baseline"]).status.success());
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout).unwrap();
+    let text = decision_text(&store, &repo);
+    assert!(text.contains(head.trim()) && text.contains("git: null result") && text.contains("sentry: skipped (no connector)"), "read live git, retaining empty results and unavailable sources");
+}
+
+#[test]
+fn core_session_map_has_owned_rows() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map/core-session.toml");
+    let map = fs::read_to_string(path).unwrap_or_default();
+    for id in ["PM-30", "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112", "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-21", "GD-82"] {
+        assert!(map.contains(&format!("id = \"{id}\"")), "record the adoption state of {id}");
+    }
 }
 
 #[derive(Default)]

@@ -35,6 +35,26 @@ fn links() -> Links {
         scope: vec!["src/x".into()],
     }
 }
+
+#[test]
+fn new_task_opens_separate_goal_and_store() {
+    let (home, old_store) = setup();
+    let old = goal::load(home.path(), "s").unwrap().unwrap();
+    submit(home.path(), "investigate a different problem");
+    let fresh = interjections::classify(home.path(), "s", "new_task");
+    assert!(fresh.is_ok(), "new_task parks the original wish and opens a separate goal");
+    let fresh = fresh.unwrap();
+    let next = orch::store_for_goal(home.path(), &fresh).unwrap();
+    assert_ne!(next, old_store);
+    assert!(next.is_dir() && !next.join("units.tsv").exists());
+    assert_eq!(fresh.wish, "investigate a different problem");
+    assert!(fresh.other.get("playbook").is_some());
+    let parked = goal::load(home.path(), old.wish_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!(parked.wish_id, old.wish_id);
+    assert_eq!(parked.status, "waiting");
+    assert!(parked.note.unwrap().contains(fresh.wish_id.as_deref().unwrap()));
+    assert_eq!(interjections::receipts(&old_store).unwrap()[0].states.last().unwrap().0, "interjection_applied");
+}
 fn submit(home: &Path, text: &str) -> String {
     interjections::submit(home, "s", text).unwrap().unwrap().0
 }
@@ -139,7 +159,22 @@ fn decline_and_replan_requirements() {
     interjections::classify(home.path(), "s", "replan").unwrap();
     let mut revision = links();
     revision.plan_revision = Some("rev-2".into());
+    fs::create_dir_all(store.join("revisions")).unwrap();
+    fs::write(store.join("revisions/rev-2.json"), r#"{"affected_references":["src/x"]}"#).unwrap();
     interjections::apply(home.path(), "s", &next, revision).unwrap();
+}
+
+#[test]
+fn replan_apply_without_revision_refused() {
+    let (home, store) = setup();
+    let id = submit(home.path(), "replan");
+    interjections::classify(home.path(), "s", "replan").unwrap();
+    let mut revision = links();
+    revision.plan_revision = Some("missing".into());
+    assert!(interjections::apply(home.path(), "s", &id, revision.clone()).is_err(), "a revision name without affected-reference evidence is insufficient");
+    fs::create_dir_all(store.join("revisions")).unwrap();
+    fs::write(store.join("revisions/missing.json"), r#"{"affected_references":[]}"#).unwrap();
+    assert!(interjections::apply(home.path(), "s", &id, revision).is_err());
 }
 
 #[test]
