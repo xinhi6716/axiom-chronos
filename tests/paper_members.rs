@@ -124,7 +124,7 @@ fn gemini_short_and_long_transport() {
     assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
     assert_eq!(reply.model.as_deref(), Some(HYDROGEN_XHIGH));
     assert_eq!(reply.provider, "gemini");
-    assert_eq!(reply.usd, None);
+    assert_eq!(reply.usd, Some(0.00225));
     assert!(reply.tokens > 0 && reply.raw.is_some());
     let first = logs(dir.path());
     let args = first[0]["argv"].as_array().unwrap();
@@ -136,7 +136,7 @@ fn gemini_short_and_long_transport() {
     assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
     assert_eq!(reply.output.unwrap()["echo_len"], prompt.chars().count());
     assert_eq!(reply.model.as_deref(), Some(HYDROGEN_XHIGH));
-    assert_eq!(reply.usd, None);
+    assert_eq!(reply.usd, Some(0.00225));
     assert!(reply.tokens > 0);
     let all = logs(dir.path());
     assert_eq!(
