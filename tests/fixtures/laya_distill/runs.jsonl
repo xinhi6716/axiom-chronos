@@ -1,0 +1,4 @@
+{"unit":"legacy","attempt":"old-low","started_ms":1,"ended_ms":3,"status":"rejected"}
+{"unit":"legacy","attempt":"old-high","started_ms":4,"ended_ms":5,"status":"verified"}
+{"unit":"process-only","attempt":"process-low","started_ms":1,"ended_ms":3,"status":"rejected"}
+{"unit":"process-only","attempt":"process-high","started_ms":4,"ended_ms":5,"status":"completed"}

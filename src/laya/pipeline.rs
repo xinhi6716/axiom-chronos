@@ -333,6 +333,7 @@ pub fn dry_run_json(home: &Path) -> Res<String> {
 
 fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
     match sub {
+        "distill" => crate::laya::distill::cli()?,
         "status" => {
             flags(args, &[])?;
             print!("{}", status_text(home)?);
@@ -400,7 +401,7 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
 pub fn cli(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("");
     if ![
-        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run",
+        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run", "distill",
     ]
     .contains(&sub)
     {
