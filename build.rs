@@ -57,9 +57,7 @@ fn paper_tectonic_present() -> bool {
             None
         })
         .is_some_and(|cmd| Path::new(&cmd).is_file() || on_path(&cmd));
-    configured
-        || on_path("tectonic")
-        || Path::new("E:/codex/.toolchains/tectonic-0.17.0/tectonic.exe").is_file()
+    configured || on_path("tectonic")
 }
 // p8: end
 
