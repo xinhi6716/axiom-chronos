@@ -50,9 +50,10 @@ work and checks that snapshot again afterwards. The change tree's limits are
 never consulted. Existing metrics use frozen ratios; new metrics need frozen
 absolute budgets and matching units/scenarios. A declared or observed speedup
 above `1 / (serial_fraction + (1-serial_fraction)/workers)` is inconclusive.
-An equal pair passes the regression check with `no measurable difference`;
-`compare(..., require_faster=True)` also requires improvement beyond both the
-run-to-run range and the decision/noise floors. Inconclusive always exits 1.
+An equal pair passes the regression check with `no measurable difference`.
+`compare(..., require_faster=True)` requires non-overlapping sample ranges and
+an improvement beyond the run-to-run spread and the decision/noise floors.
+Inconclusive always exits 1.
 
 Performance units can call the same numbers gate:
 

@@ -179,7 +179,10 @@ def compare(base, change, limits, require_faster=False):
                     before * max(base["method"]["noise_floor"], change["method"]["noise_floor"]))
         improvement = after - before if higher else before - after
         threshold = before * max(base["method"]["decision_threshold"], change["method"]["decision_threshold"])
-        faster |= abs(improvement) > noise and improvement > threshold
+        base_range = [min(previous["samples"]), max(previous["samples"])]
+        change_range = [min(current["samples"]), max(current["samples"])]
+        separated = change_range[0] > base_range[1] if higher else change_range[1] < base_range[0]
+        faster |= separated and improvement > max(noise, threshold)
         limit = rule.get("min_ratio") if higher else rule.get("max_ratio")
         if not number(limit) or limit <= 0:
             reasons.append(f"{name}: invalid frozen ratio limit")
@@ -188,8 +191,7 @@ def compare(base, change, limits, require_faster=False):
         if number(rule.get("absolute")) and (current["p95"] < rule["absolute"] if higher else current["p95"] > rule["absolute"]):
             slower = True
         details[name] = {"base": before, "change": after, "ratio": ratio, "noise": noise,
-                         "base_range": [min(previous["samples"]), max(previous["samples"])],
-                         "change_range": [min(current["samples"]), max(current["samples"])]}
+                         "base_range": base_range, "change_range": change_range}
     if reasons:
         return inconclusive(reasons)
     verdict = "slower" if slower else "faster" if faster else "no measurable difference"
