@@ -147,20 +147,9 @@ fn status(store: &Path, goal: &Goal) -> Res<Value> {
     Ok(value)
 }
 
-fn module_tag(units: &[&super::Unit], state: &Value, claims: &[super::DiskClaim]) -> String {
-    if let Some(unit) = claims
-        .iter()
-        .map(|c| c.unit.as_str())
-        .chain(
-            state["running"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["unit"].as_str()),
-        )
-        .find(|id| units.iter().any(|unit| unit.id == *id))
-    {
-        return format!("running {}", label(unit));
+fn module_tag(units: &[&super::Unit], running: &BTreeSet<String>) -> String {
+    if let Some(unit) = units.iter().find(|u| running.contains(&u.id)) {
+        return format!("running {}", label(&unit.id));
     }
     let standing: Vec<_> = units
         .iter()
@@ -327,7 +316,19 @@ fn build(
         .map(|s| super::parse_map(&s))
         .transpose()
         .map_err(|e| Failure::new("invalid_map", e))?;
-    let claims = super::read_claims(store)?;
+    let running = if store.join("claims.tsv").is_file() {
+        super::read_claims(store)?
+            .into_iter()
+            .map(|claim| claim.unit)
+            .collect()
+    } else {
+        state["running"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["unit"].as_str().map(str::to_owned))
+            .collect()
+    };
     let mut tags = BTreeMap::new();
     if let Some(map) = &map {
         for m in &map.modules {
@@ -335,7 +336,7 @@ fn build(
         }
     }
     for (module, units) in modules {
-        tags.insert(module, module_tag(&units, &state, &claims));
+        tags.insert(module, module_tag(&units, &running));
     }
     for (&module, tag) in &tags {
         let mut tag = tag.clone();
