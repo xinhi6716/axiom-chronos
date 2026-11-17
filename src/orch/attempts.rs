@@ -1,4 +1,4 @@
-use crate::base::Res;
+use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,4 +40,14 @@ pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()
 pub fn reconcile(store: &Path) -> Res<Vec<String>> {
     let _ = store;
     Ok(vec![])
+}
+
+pub fn record_experiment(
+    store: &Path,
+    attempt: &str,
+    repo: &Path,
+    evidence: &serde_json::Value,
+) -> Res<()> {
+    let _ = (store, attempt, repo, evidence);
+    Err(Failure::new("not_implemented", "attempt experiment"))
 }
