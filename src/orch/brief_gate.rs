@@ -398,6 +398,15 @@ pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {
     Ok(steps)
 }
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
+    pre_review_lint_with(store, unit, repo, crate::slop::lint_diff)
+}
+
+pub fn pre_review_lint_with(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+    lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<crate::slop::Violation>>,
+) -> Res<Vec<Value>> {
     crate::base::require_slug("unit id", unit)?;
     let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
     let changed = match crate::storage::archive::read_to_string(&changed_path) {
@@ -507,10 +516,9 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
         };
         findings.push(serde_json::json!({"kind": "scope", "path": path, "message": message}));
     }
-    if paths
-        .iter()
-        .any(|p| p.ends_with(".rs") && covers(&brief.scope, p) && repo.join(p).is_file())
-    {
+    if paths.iter().any(|p| {
+        covers(&brief.scope, p) && super::parse::repo_path_exists(repo, p) && repo.join(p).is_file()
+    }) {
         let tree = super::evidence(store, unit)?
             .into_iter()
             .rev()
@@ -529,13 +537,24 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
         let base = sha(&tree.commit)?;
         let head = sha(&super::snapshot(repo, &brief.scope))?;
         super::findings::lint_suppressions(repo, &base, &head, &paths, &mut findings)?;
+        let record = match std::fs::read(repo.join("docs/investigation/council/record.json")) {
+            Ok(bytes) => Some(
+                serde_json::from_slice::<Value>(&bytes)
+                    .map_err(|e| Failure::new("invalid_council_record", e.to_string()))?,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Failure::new("io", e.to_string())),
+        };
+        for v in lint(
+            repo,
+            &base,
+            &head,
+            record.as_ref().and_then(|r| r.pointer("/structure/layers")),
+        )? {
+            findings.push(serde_json::json!({"kind":"slop", "path":v.file, "line":v.line, "rule":v.rule_id, "why":v.why, "how":v.how,"message":v.for_worker()}));
+        }
     }
     Ok(findings)
-}
-
-pub fn pre_review_lint_with(store: &Path, unit: &str, repo: &Path, lint: impl FnOnce(&Path,&str,&str,Option<&Value>)->Res<Vec<crate::slop::Violation>>) -> Res<Vec<Value>> {
-    let _ = (store,unit,repo,lint);
-    Err(Failure::new("not_implemented","slop findings"))
 }
 
 fn architecture_lint(repo: &Path, accept: &str, findings: &mut Vec<Value>) -> Res<()> {

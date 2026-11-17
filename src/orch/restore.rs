@@ -242,6 +242,8 @@ pub struct ModuleContext {
     pub purpose: String,
     pub paths: Vec<ContextPath>,
     pub depends: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<String>,
     pub contract: String,
     pub accept_file: String,
     pub accept_command: String,
@@ -275,6 +277,10 @@ pub fn render_module_context(c: &ModuleContext) -> String {
     ));
     for u in &c.units {
         s.push_str(&format!("UNIT: {} {} {}\n", u.unit, u.state, u.next));
+    }
+    for handoff in &c.handoffs {
+        s.push_str(handoff);
+        s.push('\n');
     }
     if !c.contract.is_empty() {
         s.push_str(&c.contract);
@@ -424,6 +430,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             })
             .collect(),
         depends: m.depends.clone(),
+        handoffs: vec![],
         contract: String::new(),
         accept_file: m.accept_file.clone(),
         accept_command: m.accept_command.clone(),
@@ -436,6 +443,15 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
         missing: vec![],
         incomplete: vec![],
     };
+    for dep in &m.depends {
+        crate::base::require_slug("dependency", dep)?;
+        let path = super::handoff_path(store, Some(dep));
+        match std::fs::read(&path) {
+            Ok(bytes) => c.handoffs.push(format!("HANDOFF {dep}: {} sha256 {}", path.display(), crate::seams::sha256_hex(&bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(Failure::new("io", format!("{}: {e}",path.display()))),
+        }
+    }
     let plan_path = store.join("astra").join("plan-final.md");
     let decisions_path = store.join("decisions.md");
     let mut read_optional = |path: &Path| -> crate::base::Res<Option<String>> {
