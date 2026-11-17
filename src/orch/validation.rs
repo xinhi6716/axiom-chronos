@@ -1,11 +1,19 @@
-use crate::base::{proc::ShellRun, Failure, Res};
+use crate::base::{self, proc::ShellRun, Failure, Res};
 use crate::seams::contracts::{Requirement, UnitId};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsString,
+    fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[path = "evidence/full.rs"]
+mod full;
+pub use full::{done_gate, fulltest, integration_gate};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationKey {
     pub tree: String,
@@ -15,8 +23,29 @@ pub struct ValidationKey {
     pub platform: String,
 }
 pub fn lookup(store: &Path, k: &ValidationKey) -> Res<Option<Value>> {
-    let _ = (store, k);
-    Ok(None)
+    let key = serde_json::to_value(k).map_err(invalid)?;
+    let Some(row) = load_rows(&store.join("evidence/accept.jsonl"))?
+        .into_iter()
+        .rfind(|row| row["v"] == 1 && row["key"] == key)
+    else {
+        return Ok(None);
+    };
+    if row["result"] != "pass" || row["exit"] != 0 {
+        return Ok(None);
+    }
+    let Some(hash) = row["log_sha256"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return Err(invalid("ACCEPT pass has no valid log digest"));
+    };
+    let log = fs::read_to_string(store.join("evidence/accept-logs").join(hash)).map_err(io)?;
+    if digest(log.as_bytes()) != hash {
+        return Err(invalid("ACCEPT log digest changed"));
+    }
+    Ok(Some(
+        json!({"exit_code": 0, "output": log, "timed_out": false}),
+    ))
 }
 pub fn lanes() -> usize {
     2
@@ -30,35 +59,242 @@ pub fn lane_target(lane: usize) -> PathBuf {
         .join("build-lanes")
         .join(lane.to_string())
 }
-pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
-    let _ = (store, repo, tree);
-    Ok(())
-}
 pub fn run_once(
     store: &Path,
     k: &ValidationKey,
     run: &mut dyn FnMut() -> Res<Value>,
 ) -> Res<Value> {
-    let _ = (store, k);
-    run()
-}
-pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
-    let _ = (store, repo, platform);
-    Err(Failure::new("not_implemented", "not_implemented: fulltest"))
-}
-pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
-    let _ = (store, repo);
-    Ok(())
+    let lock_path = store
+        .join("evidence/flights")
+        .join(digest(&serde_json::to_vec(k).map_err(invalid)?));
+    let _flight = acquire(&lock_path)?;
+    if let Some(result) = lookup(store, k)? {
+        return Ok(result);
+    }
+    let mut previous = None;
+    loop {
+        let started = now_ms();
+        let value = run()?;
+        let exit = value["exit_code"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| invalid("ACCEPT result is missing an exit code"))?;
+        let log = value["output"]
+            .as_str()
+            .ok_or_else(|| invalid("ACCEPT result is missing output"))?;
+        let timeout = value["timed_out"]
+            .as_bool()
+            .ok_or_else(|| invalid("ACCEPT result is missing timeout status"))?;
+        let hash = digest(log.as_bytes());
+        let infra = timeout || value["class"] == "infra";
+        let result = if infra && previous.as_ref() != Some(&(exit, hash.clone())) {
+            "infra"
+        } else if exit == 0 && !infra {
+            "pass"
+        } else {
+            "fail"
+        };
+        let log_dir = store.join("evidence/accept-logs");
+        fs::create_dir_all(&log_dir).map_err(io)?;
+        let log_path = log_dir.join(&hash);
+        if !log_path.is_file() {
+            base::atomic_write(&log_path, log.as_bytes()).map_err(io)?;
+        }
+        append_row(
+            &store.join("evidence/accept.jsonl"),
+            &json!({
+                "v": 1, "key": k, "result": result, "exit": exit, "started_ms": started,
+                "ended_ms": now_ms(), "lane": value["lane"], "log_sha256": hash
+            }),
+        )?;
+        if !infra || previous.is_some() {
+            return Ok(value);
+        }
+        previous = Some((exit, hash));
+    }
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
-    let _ = (store, module, repo);
+    let m = module_spec(store, module)?;
     Ok(ValidationKey {
-        tree: String::new(),
-        command: String::new(),
-        toolchain: String::new(),
-        contract_rev: String::new(),
+        tree: tree_for(repo, &m.paths)?,
+        command: m.accept_command,
+        toolchain: toolchain(repo)?,
+        contract_rev: digest(m.contract.as_bytes()),
         platform: std::env::consts::OS.to_string(),
     })
+}
+
+pub(crate) fn module_spec(store: &Path, module: &str) -> Res<super::Module> {
+    let map = fs::read_to_string(store.join("modules.md")).map_err(io)?;
+    super::parse_map(&map)
+        .map_err(invalid)?
+        .modules
+        .into_iter()
+        .find(|m| m.id == module)
+        .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))
+}
+
+pub(crate) fn tree_for(repo: &Path, paths: &[String]) -> Res<String> {
+    let tree = super::snapshot(repo, paths);
+    if tree.is_empty() {
+        Err(invalid("could not snapshot candidate tree"))
+    } else {
+        Ok(tree)
+    }
+}
+
+fn toolchain(repo: &Path) -> Res<String> {
+    let version = |program| -> Res<String> {
+        let output = base::proc::cmd(program)
+            .current_dir(repo)
+            .arg("-V")
+            .output()
+            .map_err(io)?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return Err(invalid(format!("could not identify {program} toolchain")));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    Ok(format!("{}; {}", version("rustc")?, version("cargo")?))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn io(error: std::io::Error) -> Failure {
+    Failure::new("io", error.to_string())
+}
+fn invalid(error: impl std::fmt::Display) -> Failure {
+    Failure::new("invalid_validation", error.to_string())
+}
+
+fn acquire(path: &Path) -> Res<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io)?;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io)?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(error)) => return Err(io(error)),
+            Err(TryLockError::WouldBlock) if started.elapsed() >= Duration::from_secs(3660) => {
+                return Err(Failure::new(
+                    "validation_timeout",
+                    format!("waiting for {}", path.display()),
+                ))
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
+fn load_rows(path: &Path) -> Res<Vec<Value>> {
+    match fs::read_to_string(path) {
+        Ok(text) => text
+            .lines()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| serde_json::from_str(s).map_err(invalid))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io(e)),
+    }
+}
+
+fn append_row(path: &Path, row: &Value) -> Res<()> {
+    let _lock = acquire(&path.with_extension("lock"))?;
+    let mut text = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io(e)),
+    };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&row.to_string());
+    text.push('\n');
+    base::atomic_write(path, text.as_bytes()).map_err(io)
+}
+
+pub(crate) fn check_build_space() -> Res<()> {
+    #[cfg(windows)]
+    if crate::storage::preflight::os_probe().free_bytes(Path::new("E:/"))?
+        < 100 * 1024 * 1024 * 1024
+    {
+        return Err(Failure::new(
+            "disk_space",
+            "E: has less than 100 GiB available",
+        ));
+    }
+    Ok(())
+}
+
+fn runtime_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {
+    let dir = base::laya_dir(home);
+    let router = fs::read(dir.join("router.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| {
+            value["runtime_lib"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
+    let name = match std::env::consts::OS {
+        "windows" => "onnxruntime.dll",
+        "macos" => "libonnxruntime.dylib",
+        _ => "libonnxruntime.so",
+    };
+    explicit
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(router)
+        .chain(std::iter::once(dir.join("runtime").join(name)))
+        .collect()
+}
+
+pub(crate) fn isolated_env(dir: &Path, repo: &Path) -> Res<(Vec<(String, String)>, Value)> {
+    let mut env = base::proc::scratch_env(dir).map_err(io)?;
+    let dir = std::path::absolute(dir).map_err(io)?;
+    env.push(("AXIOM_HOME".into(), dir.to_string_lossy().into_owned()));
+    let paths = runtime_paths(&base::axiom_home(), std::env::var_os("AXIOM_LAYA_ORT_LIB"));
+    let runtime = paths
+        .iter()
+        .map(|path| {
+            if path.is_absolute() {
+                path.clone()
+            } else {
+                repo.join(path)
+            }
+        })
+        .find(|path| path.is_file());
+    env.push((
+        "AXIOM_LAYA_ORT_LIB".into(),
+        runtime
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    ));
+    let receipt = match runtime {
+        Some(path) => json!({"ort_runtime": "resolved", "path": path}),
+        None => json!({"ort_runtime": "missing", "paths_tried": paths}),
+    };
+    Ok((env, receipt))
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortableCommand {
@@ -66,9 +302,60 @@ pub struct PortableCommand {
     pub steps: Vec<Vec<String>>,
 }
 pub fn parse_portable(text: &str) -> Res<PortableCommand> {
+    let syntax = || invalid("expected words and double-quoted words joined by &&");
+    let mut chars = text.chars().peekable();
+    let mut steps = vec![Vec::new()];
+    let mut quoted = false;
+    let mut word = String::new();
+    let mut started = false;
+    let finish_word = |step: &mut Vec<String>, word: &mut String, started: &mut bool| {
+        if *started {
+            step.push(std::mem::take(word));
+            *started = false;
+        }
+    };
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            ' ' | '\t' if !quoted => {
+                finish_word(steps.last_mut().unwrap(), &mut word, &mut started)
+            }
+            '&' if !quoted && chars.next_if_eq(&'&').is_some() => {
+                let step = steps.last_mut().unwrap();
+                finish_word(step, &mut word, &mut started);
+                if step.is_empty() {
+                    return Err(syntax());
+                }
+                steps.push(Vec::new());
+            }
+            '$' | '%' | '!' | '`' | '\'' | '\\' | '|' | '<' | '>' | ';' | '&' | '^' | '(' | ')'
+            | '*' | '?' | '[' | ']' | '~' | '#'
+                if !quoted || matches!(ch, '$' | '%' | '!' | '`' | '\\') =>
+            {
+                return Err(syntax())
+            }
+            c if c.is_control() => return Err(syntax()),
+            _ => {
+                word.push(ch);
+                started = true;
+            }
+        }
+    }
+    finish_word(steps.last_mut().unwrap(), &mut word, &mut started);
+    if quoted
+        || steps.iter().any(|step| {
+            step.first()
+                .is_none_or(|p| p.is_empty() || p.contains('=') || p.eq_ignore_ascii_case("cd"))
+        })
+    {
+        return Err(syntax());
+    }
     Ok(PortableCommand {
         text: text.to_string(),
-        steps: Vec::new(),
+        steps,
     })
 }
 pub fn run_portable(
@@ -77,6 +364,7 @@ pub fn run_portable(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Res<ShellRun> {
+    parse_portable(&cmd.text)?;
     crate::base::proc::run_shell_env(&cmd.text, cwd, timeout, env)
 }
 
