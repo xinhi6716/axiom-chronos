@@ -290,6 +290,14 @@ fn complete_brief(contract: &str) -> String {
 
 #[test]
 fn unit_add_warns_on_contract_file_outside_scope() {
+    if let Some(root) = std::env::var_os("BRIEF_WARNING_STORE") {
+        let p = std::path::Path::new(&root);
+        let file = p.join("unit.brief");
+        let args = ["unit","add","u","--track","component","--brief",file.to_str().unwrap()].map(str::to_owned);
+        let out = axiom::orch::run(p,&args,false,false);
+        assert_eq!(out.exit_code,0,"{}",out.stderr);
+        return;
+    }
     let store = tempfile::tempdir().unwrap();
     let p = store.path();
     assert_eq!(
@@ -303,19 +311,10 @@ fn unit_add_warns_on_contract_file_outside_scope() {
         complete_brief("`fn run()` in `src/lib.rs` and tests/smoke.rs"),
     )
     .unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_axiom"))
-        .env("ORCH_STORE", p)
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("BRIEF_WARNING_STORE", p)
         .env("AXIOM_HOME", p)
-        .args([
-            "orch",
-            "unit",
-            "add",
-            "u",
-            "--track",
-            "component",
-            "--brief",
-        ])
-        .arg(file)
+        .args(["--exact", "unit_add_warns_on_contract_file_outside_scope", "--nocapture"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);

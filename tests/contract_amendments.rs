@@ -99,6 +99,7 @@ fn module_context_carries_amendments_and_marks_a_cut() {
 fn upstream_handoff_by_reference_in_module_context() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
+    assert_eq!(axiom::orch::run(p, &["init".into()], false, false).exit_code, 0);
     std::fs::create_dir_all(p.join("handoffs/module")).unwrap();
     let file = p.join("handoffs/module/up.json");
     let data = serde_json::json!({"report":"x".repeat(9000)}).to_string();
