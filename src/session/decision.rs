@@ -2,7 +2,10 @@ use crate::{
     base::{self, Failure, Res},
     engine::pstack::{self, UnitAttrs},
     hook::context::DEFAULT_HANDOFF_TOKENS,
-    orch::{hooks::SupervisorCtl, packet::packet_for_session},
+    orch::{
+        hooks::SupervisorCtl,
+        packet::{packet_for_session_with, wish_record},
+    },
 };
 use std::path::Path;
 
@@ -31,16 +34,21 @@ pub fn run_pending<S: CoreSession>(
     ctl.start(store, repo)?;
     while pending()? {
         let id = base::unique();
+        let (_, goal) = wish_record(store)?;
+        let extras = super::recall::collect(store, repo, &goal.wish)?;
         let selected = pstack::select(&UnitAttrs {
             risk: Vec::new(),
             area: None,
             scope: Vec::new(),
-            mode: "decision".into(),
+            mode: goal.mode.unwrap_or_else(|| "decision".into()),
             role: "core".into(),
             unattended: true,
         });
-        let leaves: Vec<_> = selected.iter().map(|s| (s.skill.as_str(), s.text.as_str())).collect();
-        let packet = packet_for_session(store, &id, &leaves)?;
+        let leaves: Vec<_> = selected
+            .iter()
+            .map(|s| (s.skill.as_str(), s.text.as_str()))
+            .collect();
+        let packet = packet_for_session_with(store, &id, &extras, &leaves)?;
         let mut session = open(&id, &packet)?;
         let mut malformed = false;
         let outcome = loop {
@@ -52,9 +60,12 @@ pub fn run_pending<S: CoreSession>(
                 Ok(Signal::MalformedCall) => malformed = true,
                 Ok(Signal::ValidCall) => malformed = false,
                 Ok(Signal::Context(_)) => (),
-                Ok(Signal::Exited) => break Err(Failure::new(
-                    "decision_interrupted", "core exited before recording its decision",
-                )),
+                Ok(Signal::Exited) => {
+                    break Err(Failure::new(
+                        "decision_interrupted",
+                        "core exited before recording its decision",
+                    ))
+                }
                 Err(error) => break Err(error),
             }
         };
