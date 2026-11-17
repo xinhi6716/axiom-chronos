@@ -1,0 +1,77 @@
+# formal-verify: upstream Pstack 0.15.42 files and their Rust ports (PB-8, SK-37, SK-52).
+# sha256 is over the upstream file with LF line ends. A golden copy under tests/formal/golden
+# has the same sha256; when upstream changes a mapped file, the port is updated and re-mapped.
+
+pstack_version = "0.15.42"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/chart.test.ts"
+sha256 = "e5c4bb0dcb9bcb570066d427ee768b2eb01aea87aa3bd9136c8e92459f513ae4"
+rust = "tests/statechart.rs"
+decision = "adapt"
+ported = ["each corpus bug path is the shortest way to its rule", "a chart of only the bug paths words each one with the view, asked once for each state and step", "a bug-path step that stays in one state is a loop in a flat chart only", "a label codes only the characters that Mermaid reads as syntax, so TLA+ values stay as TLC prints them", "a label with %% stays text and cannot open a Mermaid directive", "each line break in a label or a colors key is a space, so it cannot start a chart line", "a label of only white space or with a lone surrogate still has text in the chart", "NUL and C1 controls in a label are left out, since a browser draws their character references as other characters", "a label puts a word joiner inside ﬂ° and ¶ß, since Mermaid decodes a label's text a second time", "a label puts a word joiner inside marker-end=\", since Mermaid rewrites marker-end=\"url(…# in the drawn SVG", "a parent or region name with [[fork]], [[join]], or [[choice]] stays text", "a label with C4Container, C4Component, C4Dynamic, or C4Deployment keeps the chart a state diagram", "a title with < cannot open an HTML tag that rewrites the chart's quotes", "the title writes each character outside the allow list in the form Mermaid decodes in a title", "labels write the space between direction and LR, RL, TB, or BT as #32;", "a view that cannot give a chart says what to change", "a chart state with mixed groups gets no color, even when colors names undefined", "a graph of 10,000 states draws in seconds with no view"]
+not_ported = "TLA+ value parsing and TLC marks (values, dot, marks, trace, verdict frontends), regions and parent-state charts (Chronos views are flat), lone surrogates (Rust strings cannot hold them), checkView's JavaScript object rules"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/pipeline.test.ts"
+sha256 = "0f091c3e6e104fd545e113ad437df8d4856618a775073a37d41050ebf663e479"
+rust = "tests/statechart.rs"
+decision = "adapt"
+ported = ["the pipeline turns a hand-built graph into the out folder's files with no TLC", "a rule named NoDeadlock leaves the deadlock rule a name of its own", "a run that does not check for deadlock never names CHECK_DEADLOCK"]
+not_ported = "import-graph checks of the TypeScript files, PROPERTY verdicts and tlc*.out files (TLC-specific)"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/DieHard/chart.mmd"
+sha256 = "89057b576e59f437dd8c96a25edfd6891512d9b5788c5883e7d1affb6b5a9681"
+rust = "tests/formal/golden/statechart/DieHard.chart.mmd"
+decision = "adopt"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/DieHard/report.md"
+sha256 = "044c2a2b41ffe7f522af78b33f1c0fa09f822b42ae0913560db355e88b9cdb4d"
+rust = "tests/formal/golden/statechart/DieHard.report.md"
+decision = "adopt"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/FirstRule/chart.mmd"
+sha256 = "60b3c9d31e74b633d5d97a2847aab3bd3fb4f63813e8e0d8a3a493ff5dde1bc3"
+rust = "tests/formal/golden/statechart/FirstRule.chart.mmd"
+decision = "adopt"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/FirstRule/report.md"
+sha256 = "2323122a1509c6c554a18da72a549922e364d2e89f0e5d274f1fa4b89f14c6e1"
+rust = "tests/formal/golden/statechart/FirstRule.report.md"
+decision = "adopt"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/Counter/chart.mmd"
+sha256 = "bcdc46dccfa6172fa9e36c3236fb1cb9221d0648534499d5fe0c51ebd13d22b0"
+rust = "tests/formal/golden/statechart/Counter.chart.mmd"
+decision = "adopt"
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/Counter/report.md"
+sha256 = "e52a2affff3ca2d85c6ee87a4543ca99024fa0db8a3d48070a6752520121a413"
+rust = "tests/formal/golden/statechart/Counter.report.md"
+decision = "adapt"
+not_ported = "the PROPERTY lines (TLA+ temporal properties); the count line is compared"
+
+[[port]]
+upstream = "skills/statechart/SKILL.md"
+sha256 = "010b7b4532406739b1c3a426d1a45f02bb618a42561fc96b3976e064a7f8384d"
+rust = "tests/formal/statechart.rs"
+decision = "adapt"
+not_ported = "Run (TLC, mise, Java) and Show the chart's Pele rendering (PB-8, R13)"
+
+[[port]]
+upstream = "skills/create-formal-verification-skill/SKILL.md"
+sha256 = "30ef0ac27612ecd16fdc081112113221d673053cef3f8603db11932193861211"
+rust = "tests/formal/skill_check.rs"
+decision = "adapt"
+
+[[port]]
+upstream = "skills/maintain-formal-verification-skill/SKILL.md"
+sha256 = "0c96f54293542d3818b68754562b338073958781a9684454611dca37592e2d2c"
+rust = "tests/formal/sync.rs"
+decision = "adopt"

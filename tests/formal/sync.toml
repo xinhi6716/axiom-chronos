@@ -1,0 +1,53 @@
+# One record per model (SK-36, SK-49). covered: the product files the model follows.
+# sync_commit: the commit at which the model was last confirmed to describe them.
+# Move sync_commit only with a recorded rerun, including the broken variant.
+
+[[model]]
+name = "UnitLease"
+covered = ["src/orch/supervise/mod.rs", "src/orch/lifecycle.rs", "src/orch/store.rs"]
+sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["in_sync"]
+commits_read = []
+note = "Drafted against modules.md ## supervise; supervise is a stub at the sync commit, so the first re-sync follows its landed code."
+
+[model.as_is]
+StaleFinishRefused = "holds"
+DoneStepNeverReruns = "holds"
+InterruptedNeverRetried = "holds"
+
+[model.broken_rerun]
+StaleFinishRefused = "breaks"
+DoneStepNeverReruns = "breaks"
+InterruptedNeverRetried = "breaks"
+
+[[model]]
+name = "LockOrder"
+covered = ["src/orch/lifecycle.rs", "src/orch/store.rs", "src/base/events.rs", "src/orch/receipts.rs"]
+sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["in_sync"]
+commits_read = []
+note = "Follows ruling D1's provisional order; re-synced after round 3 rules D1's final form and orch-core's lock unit lands."
+
+[model.as_is]
+NoWaitCycle = "holds"
+NoChildUnderLock = "holds"
+
+[model.broken_rerun]
+NoWaitCycle = "breaks"
+NoChildUnderLock = "breaks"
+
+[[model]]
+name = "SteerControl"
+covered = ["src/service/steer.rs", "src/service/protocol.rs"]
+sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["in_sync"]
+commits_read = []
+note = "Drafted against serve-steer's CONTRACT; steer.rs is a stub at the sync commit, so the first re-sync follows its landed code."
+
+[model.as_is]
+OneSteeringClient = "holds"
+NoInterjectionLost = "holds"
+
+[model.broken_rerun]
+OneSteeringClient = "breaks"
+NoInterjectionLost = "breaks"
