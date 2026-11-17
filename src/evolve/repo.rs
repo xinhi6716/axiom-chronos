@@ -1,4 +1,7 @@
-use crate::{base::{self, Failure, Res}, seams::{RepoCheck, RepoOps}};
+use crate::{
+    base::{self, Failure, Res},
+    seams::{RepoCheck, RepoOps},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -139,7 +142,12 @@ pub(crate) struct LayaRepoOps;
 impl RepoOps for LayaRepoOps {
     fn check(&self, dir: &Path, date: &str) -> Res<RepoCheck> {
         let RepoInfo { root, base_commit, branch, original_branch } = check(dir, date)?;
-        Ok(RepoCheck { root, base_commit, branch, original_branch })
+        Ok(RepoCheck {
+            root,
+            base_commit,
+            branch,
+            original_branch,
+        })
     }
 
     fn create_branch(&self, info: &RepoCheck) -> Res<()> {

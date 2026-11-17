@@ -59,20 +59,22 @@ impl From<PathBuf> for InvocationContext {
 }
 
 pub struct ModelProvider {
-    home: PathBuf,
+    context: InvocationContext,
     cmds: MemberCommands,
 }
 impl ModelProvider {
     pub fn new(home: PathBuf) -> Self {
-        let cmds = MemberCommands::from_env(&home);
-        Self { home, cmds }
+        Self::with_context(home.into())
     }
-    pub fn with_commands(context: impl Into<InvocationContext>, cmds: MemberCommands) -> Self {
-        Self { home: context.into().config_home, cmds }
+    pub fn with_context(context: InvocationContext) -> Self {
+        let cmds = MemberCommands::from_env(&context.config_home);
+        Self::with_context_and_commands(context, cmds)
     }
-    #[cfg(test)]
-    fn invocation_context(&self) -> Res<InvocationContext> {
-        Err(Failure::new("not_implemented", "invocation context"))
+    pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
+        Self::with_context_and_commands(home.into(), cmds)
+    }
+    pub fn with_context_and_commands(context: InvocationContext, cmds: MemberCommands) -> Self {
+        Self { context, cmds }
     }
     fn invoke(
         &self,
@@ -82,6 +84,12 @@ impl ModelProvider {
         role: Role,
         store: &Path,
     ) -> Res<Value> {
+        if self.context.meter_root != self.context.config_home {
+            return Err(Failure::new(
+                "seam_not_installed",
+                "split invocation metering requires the ledger-root budget interface",
+            ));
+        }
         let command = match member {
             Member::Opus | Member::Fable => &self.cmds.claude,
             Member::Argon => &self.cmds.agy,
@@ -101,7 +109,7 @@ impl ModelProvider {
             let path = if executable.is_absolute() {
                 executable.to_path_buf()
             } else {
-                self.home.join(executable)
+                self.context.cwd.join(executable)
             };
             path.is_file()
         } else {
@@ -119,7 +127,8 @@ impl ModelProvider {
             Member::Argon => council::ARGON_MODEL,
             Member::Astra => crate::paper::models::DEFAULT_ASTRA_MODEL,
         };
-        budgets::check_model(store, &self.home, role, "modes", model).map_err(map_error)?;
+        budgets::check_model(store, &self.context.meter_root, role, "modes", model)
+            .map_err(map_error)?;
         let timeout = Duration::from_secs(180);
         let (result, usd, input, output, tokens) = match member {
             Member::Opus | Member::Fable => {
@@ -127,7 +136,7 @@ impl ModelProvider {
                     &Ok(command.clone()),
                     model,
                     prompt,
-                    &self.home,
+                    &self.context.cwd,
                     &json!({"type":"object"}),
                     timeout,
                 )
@@ -149,7 +158,7 @@ impl ModelProvider {
                 let reply = council::ask_agy(
                     &Ok(command.clone()),
                     &prompt,
-                    &self.home,
+                    &self.context.cwd,
                     &schema,
                     &path,
                     timeout,
@@ -175,7 +184,7 @@ impl ModelProvider {
                             .and_then(reset_time)
                             .unwrap_or_else(|| now.saturating_add(3_600_000));
                         pools::mark_exhausted(
-                            &self.home,
+                            &self.context.meter_root,
                             pools::Pool::Argon,
                             until,
                             reply.detail.as_deref().unwrap_or("quota"),
@@ -197,11 +206,12 @@ impl ModelProvider {
                 )
             }
             Member::Astra => {
-                let server = AppServer::new(command.clone()).with_slots_home(self.home.clone());
+                let server = AppServer::new(command.clone())
+                    .with_slots_home(self.context.slots_root.clone());
                 let report = server
                     .run(&RunRequest {
                         brief: prompt,
-                        cwd: self.home.to_string_lossy().into_owned(),
+                        cwd: self.context.cwd.to_string_lossy().into_owned(),
                         model: model.into(),
                         sandbox: "read-only".into(),
                         effort: None,
@@ -259,10 +269,12 @@ impl ModelProvider {
         tokens: Option<u64>,
     ) -> Res<()> {
         if tokens.is_some() {
-            budgets::record_model(store, &self.home, role, model, usd, input, output, "modes")?;
+            budgets::record_model(
+                store, &self.context.meter_root, role, model, usd, input, output, "modes",
+            )?;
         } else {
             budgets::record(store, role, model, usd, input, output, "modes")?;
-            pools::charge(&self.home, model, None, usd, "modes")?;
+            pools::charge(&self.context.meter_root, model, None, usd, "modes")?;
         }
         Ok(())
     }
@@ -376,12 +388,13 @@ impl Provider for ModelProvider {
             .cloned()
             .collect();
         let prompt = format!("Reply as {}. Return JSON with text and tool_requests. Request only these read-only tools: {}. Never execute tools yourself.\nContext:\n{}\nUser:\n{}", ask.member.name(), allowed.join(", "), truncate_utf8(&ask.context, DEFAULT_CONTEXT_BYTES), ask.prompt);
-        let store = match crate::modes::runs::load_session(&self.home, &ask.session) {
+        let config_home = &self.context.config_home;
+        let store = match crate::modes::runs::load_session(config_home, &ask.session) {
             Ok(session) => match session.project {
-                Some(project) => crate::orch::store_for(&self.home, &base::slug_for_dir(&project))?,
-                None => self.home.join("modes"),
+                Some(project) => crate::orch::store_for(config_home, &base::slug_for_dir(&project))?,
+                None => config_home.join("modes"),
             },
-            Err(e) if e.kind == "not_found" => self.home.join("modes"),
+            Err(e) if e.kind == "not_found" => config_home.join("modes"),
             Err(e) => return Err(e),
         };
         let role = if ask.member == Member::Opus {
@@ -414,13 +427,19 @@ pub struct ModelRouter {
 }
 impl ModelRouter {
     pub fn new(home: PathBuf) -> Self {
+        Self::with_context(home.into())
+    }
+    pub fn with_context(context: InvocationContext) -> Self {
         Self {
-            provider: ModelProvider::new(home),
+            provider: ModelProvider::with_context(context),
         }
     }
-    pub fn with_commands(context: impl Into<InvocationContext>, cmds: MemberCommands) -> Self {
+    pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
+        Self::with_context_and_commands(home.into(), cmds)
+    }
+    pub fn with_context_and_commands(context: InvocationContext, cmds: MemberCommands) -> Self {
         Self {
-            provider: ModelProvider::with_commands(context, cmds),
+            provider: ModelProvider::with_context_and_commands(context, cmds),
         }
     }
 }
@@ -433,7 +452,7 @@ impl Router for ModelRouter {
             prompt,
             schema,
             Role::Dispatcher,
-            &self.provider.home.join("modes"),
+            &self.provider.context.config_home.join("modes"),
         )?;
         router::parse_routing(&value["value"])
             .map_err(|e| Failure::new("malformed_reply", e.message))
@@ -458,9 +477,17 @@ mod tests {
             agy: Ok(vec![]),
             codex: Ok(vec![]),
         };
-        let provider = ModelProvider::with_commands(ctx.clone(), commands());
-        let router = ModelRouter::with_commands(ctx.clone(), commands());
-        assert_eq!(provider.invocation_context().ok(), Some(ctx.clone()), "A2a: provider retains distinct invocation paths");
-        assert_eq!(router.provider.invocation_context().ok(), Some(ctx), "A2a: router forwards distinct invocation paths");
+        let provider = ModelProvider::with_context_and_commands(ctx.clone(), commands());
+        let router = ModelRouter::with_context_and_commands(ctx.clone(), commands());
+        assert_eq!(
+            provider.context, ctx, "A2a: provider retains distinct invocation paths"
+        );
+        assert_eq!(
+            router.provider.context, ctx, "A2a: router forwards distinct invocation paths"
+        );
+        assert_eq!(
+            ModelProvider::new(home.path().to_owned()).context,
+            InvocationContext::from(home.path().to_owned())
+        );
     }
 }

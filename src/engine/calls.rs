@@ -99,7 +99,10 @@ pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
             return Err(Failure::new("invalid_argument", "invalid spend"));
         }
         base::events::append_event(
-            store, super::kinds::ROLE_SPEND, None, None,
+            store,
+            super::kinds::ROLE_SPEND,
+            None,
+            None,
             serde_json::json!({
                 "role": c.role.name(), "model": usage.model, "usd": usage.usd,
                 "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
@@ -112,7 +115,11 @@ pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::events, engine::{kinds, policy}, seams::{CallUsage, ClaudeCall}};
+    use crate::{
+        base::events,
+        engine::{kinds, policy},
+        seams::{CallUsage, ClaudeCall},
+    };
     use serde_json::json;
     fn python() -> String {
         std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
@@ -220,10 +227,15 @@ mod tests {
         impl ClaudeCall for Fake {
             fn call(&self, request: &ClaudeRequest) -> Res<(Value, CallUsage)> {
                 self.0.lock().unwrap().push(request.clone());
-                Ok((json!({"answer":"ok"}), CallUsage {
-                    model: request.model.clone(), usd: None,
-                    input_tokens: Some(7000), output_tokens: None,
-                }))
+                Ok((
+                    json!({"answer":"ok"}),
+                    CallUsage {
+                        model: request.model.clone(),
+                        usd: None,
+                        input_tokens: Some(7000),
+                        output_tokens: None,
+                    },
+                ))
             }
         }
         let requests = Arc::new(Mutex::new(Vec::new()));
