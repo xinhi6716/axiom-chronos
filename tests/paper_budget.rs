@@ -137,10 +137,10 @@ fn fresh_budget_allows_call_without_policy() {
 }
 
 #[test]
-fn zero_fable_cap_refuses_before_call() {
+fn zero_fable_budget_still_allows_the_call() {
     let dir = tempdir().unwrap();
     let budget = PaperBudget::open(dir.path(), "r", 0.0).unwrap();
-    assert_exceeded(&budget, dir.path(), "fable");
+    assert!(budget.before_call(dir.path(), dir.path(), "fable", "fable").is_ok(), "zero Fable budget must not refuse work");
 }
 
 #[test]
@@ -169,7 +169,8 @@ fn fable_spend_accumulates_across_passes_without_blocking_other_members() {
     budget
         .charge(store, store, "fable", "fable", Some(0.3), 30)
         .unwrap();
-    assert_exceeded(&budget, store, "fable");
+    assert!(budget.before_call(store, store, "fable", "fable").is_ok(), "metered Fable spend must not refuse the next pass");
+    assert!((budget.fable_spent() - 1.1).abs() < 1e-9);
     assert!(budget.before_call(store, store, "argon", "argon").is_ok());
 }
 
@@ -191,14 +192,15 @@ fn unknown_council_spend_blocks_and_records_reason() {
 }
 
 #[test]
-fn unknown_fable_spend_blocks_fable() {
+fn unknown_fable_spend_is_reported_without_blocking_fable() {
     let dir = tempdir().unwrap();
     let store = dir.path();
     let mut budget = PaperBudget::open(store, "r", 10.0).unwrap();
     budget
         .charge(store, store, "fable", "fable", None, 10)
         .unwrap();
-    assert_exceeded(&budget, store, "fable");
+    assert!(budget.before_call(store, store, "fable", "fable").is_ok(), "unpriced Fable spend must not refuse work");
+    assert!(budgets::spent(store, Role::CouncilMember).unwrap().unknown);
 }
 
 #[test]
