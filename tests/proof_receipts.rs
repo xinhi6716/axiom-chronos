@@ -15,7 +15,7 @@ impl Fixture {
         let store = root.path().join("orchestrate/demo");
         fs::create_dir_all(store.join("reports")).unwrap();
         let brief = store.join("one.brief");
-        fs::write(&brief, format!("GOAL test\nSCOPE {scope}\nVERIFY cargo test\nCONTRACT behavior\n")).unwrap();
+        fs::write(&brief, format!("GOAL test\nSCOPE {scope}\nVERIFY cargo test\n")).unwrap();
         fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tm\tbuilt\t\t\t\t{}\n", brief.display())).unwrap();
         Self { root, store }
     }
@@ -161,13 +161,14 @@ fn self_check_uses_attempt_base_and_read_only_scoped_diff() {
     fs::write(f.store.join("checkpoints/one.json"), json!({"attempt_id":"a1","base_tree":tree}).to_string()).unwrap();
     fs::write(repo.join("in.txt"), "new marker\n").unwrap();
     fs::write(repo.join("out.txt"), "peer marker\n").unwrap();
-    fs::write(f.store.join("one.brief"), "GOAL test\nSCOPE in.txt\nVERIFY echo ok\nCONTRACT behavior\nCONTEXT\nFAKE_SELFCHECK {\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}\n").unwrap();
+    fs::write(f.store.join("one.brief"), "GOAL test\nSCOPE in.txt\nVERIFY echo ok\nCONTEXT\nFAKE_SELFCHECK {\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}\n").unwrap();
     let log = f.root.path().join("fake.log");
     let flag = format!("--fake-log={}", log.display());
     let codex = AppServer::new(common::fake_codex(&[&flag])).with_slots_home(f.root.path().join("slots"));
     let result = self_check::run(&codex, Some(f.root.path()), &f.store, "one", "a1", &repo);
     let log = fs::read_to_string(log).unwrap_or_default();
-    assert!(result.is_ok() && log.contains("-attempt base marker") && log.contains("+new marker") && !log.contains("HEAD marker") && !log.contains("peer marker"), "self-check must see only the scoped delta from the recorded attempt base: {result:?}");
+    assert!(result.is_ok(), "self-check fixture must complete: {result:?}");
+    assert!(log.contains("-attempt base marker") && log.contains("+new marker") && !log.contains("HEAD marker") && !log.contains("peer marker"), "self-check must see only the scoped delta from the recorded attempt base");
     assert!(log.contains("read-only") && !log.contains("workspace-write"), "the judge must run read-only");
 }
 
