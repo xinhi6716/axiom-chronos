@@ -4,19 +4,33 @@ use std::{fs, process::Command};
 const UNSLOP: &str = include_str!("fixtures/prose/unslop.tsv");
 
 fn expect(hits: Vec<Hit>, rule: &str) {
-    assert!(hits.iter().any(|hit| hit.rule == rule), "expected {rule}; got {:?}",
-        hits.iter().map(|hit| (&hit.rule, hit.line, &hit.excerpt)).collect::<Vec<_>>());
+    assert!(
+        hits.iter().any(|hit| hit.rule == rule),
+        "expected {rule}; got {:?}",
+        hits.iter()
+            .map(|hit| (&hit.rule, hit.line, &hit.excerpt))
+            .collect::<Vec<_>>()
+    );
 }
 
 fn clean(hits: Vec<Hit>) {
-    assert!(hits.is_empty(), "expected clean prose; got {:?}",
-        hits.iter().map(|hit| (&hit.rule, hit.line, &hit.excerpt)).collect::<Vec<_>>());
+    assert!(
+        hits.is_empty(),
+        "expected clean prose; got {:?}",
+        hits.iter()
+            .map(|hit| (&hit.rule, hit.line, &hit.excerpt))
+            .collect::<Vec<_>>()
+    );
 }
 
 fn fixtures() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     UNSLOP.lines().map(|line| {
         let mut fields = line.split('\t');
-        (fields.next().unwrap(), fields.next().unwrap(), fields.next().unwrap())
+        (
+            fields.next().unwrap(),
+            fields.next().unwrap(),
+            fields.next().unwrap(),
+        )
     })
 }
 
@@ -40,26 +54,39 @@ fn remaining_rule_detectors_fire_on_fixtures() {
 #[test]
 fn every_vendored_unslop_rule_id_detected_or_judgment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let judgment = fs::read_to_string(root.join("src/prose/unslop_judgment.toml")).unwrap_or_default();
+    let judgment =
+        fs::read_to_string(root.join("src/prose/unslop_judgment.toml")).unwrap_or_default();
     let upstream = fs::read_to_string(root.join("third_party/pstack/skills/unslop/SKILL.md"))
         .unwrap_or_else(|err| {
             assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
             include_str!("fixtures/prose/unslop-0.15.42-headings.md").to_owned()
         });
-    let rules = upstream.lines().filter_map(|line| {
-        let (id, title) = line.split_once(". ")?;
-        (id.parse::<usize>().is_ok() && title.starts_with("**")).then_some(id)
-    }).collect::<std::collections::BTreeSet<_>>();
+    let rules = upstream
+        .lines()
+        .filter_map(|line| {
+            let (id, title) = line.split_once(". ")?;
+            (id.parse::<usize>().is_ok() && title.starts_with("**")).then_some(id)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let mut accounted = std::collections::BTreeSet::new();
     for (id, _, _) in fixtures() {
         assert!(accounted.insert(id), "duplicate detector fixture {id}");
     }
     for line in judgment.lines().filter(|line| line.starts_with('"')) {
         let (id, reason) = line.split_once(" = ").unwrap();
-        assert!(reason.trim_matches('"').len() > 10, "missing judgment reason {id}");
-        assert!(accounted.insert(id.trim_matches('"')), "detector/judgment overlap {id}");
+        assert!(
+            reason.trim_matches('"').len() > 10,
+            "missing judgment reason {id}"
+        );
+        assert!(
+            accounted.insert(id.trim_matches('"')),
+            "detector/judgment overlap {id}"
+        );
     }
-    assert_eq!(rules, accounted, "every upstream rule must have a fixture or a judgment reason");
+    assert_eq!(
+        rules, accounted,
+        "every upstream rule must have a fixture or a judgment reason"
+    );
 }
 
 #[test]
@@ -70,21 +97,38 @@ fn narrator_text_with_long_dash_rejected() {
 #[test]
 fn narrator_text_with_mid_sentence_colon_rejected() {
     expect(lint("It loads: the check passed.", Profile::En), "14");
-    clean(lint("Pick a file:\n- The first file\n- The next file", Profile::En));
+    clean(lint(
+        "Pick a file:\n- The first file\n- The next file",
+        Profile::En,
+    ));
 }
 
 #[test]
 fn plan_prose_fixture_flags_long_dash() {
-    let hits = lint("## Run the check\n\n~~~sh\necho '—'\n~~~\n\nRun it — then read the log.", Profile::En);
-    let lines = hits.iter().filter(|hit| hit.rule == "13").map(|hit| hit.line).collect::<Vec<_>>();
-    assert_eq!(lines, [7], "only the plan's prose dash is flagged at line 7");
+    let hits = lint(
+        "## Run the check\n\n~~~sh\necho '—'\n~~~\n\nRun it — then read the log.",
+        Profile::En,
+    );
+    let lines = hits
+        .iter()
+        .filter(|hit| hit.rule == "13")
+        .map(|hit| hit.line)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [7],
+        "only the plan's prose dash is flagged at line 7"
+    );
 }
 
 #[test]
 fn flags_semicolon_and_slash() {
     expect(lint("Use one; then the other.", Profile::En), "semicolon");
     expect(lint("Choose local/remote.", Profile::En), "slash");
-    clean(lint("Open `src/lib.rs` or [the guide](docs/guide.md).", Profile::En));
+    clean(lint(
+        "Open `src/lib.rs` or [the guide](docs/guide.md).",
+        Profile::En,
+    ));
 }
 
 #[test]
@@ -117,53 +161,126 @@ fn owner_summary_without_raw_hashes_or_tags() {
     ] {
         expect(lint(text, Profile::Owner), rule);
     }
-    clean(lint("The import check (U-012) passed. Open `src/lib.rs` to approve the change.", Profile::Owner));
+    clean(lint(
+        "The import check (U-012) passed. Open `src/lib.rs` to approve the change.",
+        Profile::Owner,
+    ));
 }
 
 fn cli(repo: &std::path::Path, text: &str, profile: &str) -> std::process::Output {
     let input = repo.join("note.md");
     fs::write(&input, text).unwrap();
     Command::new(env!("CARGO_BIN_EXE_axiom"))
-        .args(["lint", "--prose"]).arg(input).args(["--profile", profile])
-        .current_dir(repo).env("AXIOM_HOME", repo.join("home")).output().unwrap()
+        .args(["lint", "--prose"])
+        .arg(input)
+        .args(["--profile", profile])
+        .current_dir(repo)
+        .env("AXIOM_HOME", repo.join("home"))
+        .output()
+        .unwrap()
 }
 
 fn fixture_repo() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
-    for args in [["init", "--quiet", ".", ""], ["remote", "add", "origin", "git@github.com:owner/project.git"]] {
-        let output = Command::new("git").args(args.into_iter().filter(|s| !s.is_empty()))
-            .current_dir(repo.path()).output().unwrap();
-        assert!(output.status.success(), "fixture git setup failed: {:?}", output);
+    for args in [
+        ["init", "--quiet", ".", ""],
+        [
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:owner/project.git",
+        ],
+    ] {
+        let output = Command::new("git")
+            .args(args.into_iter().filter(|s| !s.is_empty()))
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fixture git setup failed: {:?}",
+            output
+        );
     }
     repo
 }
 
 fn diagnostic(output: &std::process::Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 #[test]
 fn code_name_must_exist_in_repo() {
     let repo = fixture_repo();
     fs::write(repo.path().join("code.rs"), "pub fn check_input() {}\n").unwrap();
-    let bad = cli(repo.path(), "mode: reference\n\nThe file exports `imaginary_check`.", "docs");
-    assert_eq!(bad.status.code(), Some(1), "missing code name fails lint, not usage: {}", diagnostic(&bad));
-    assert!(diagnostic(&bad).contains("3: code-name"), "code-name hit has the source line: {}", diagnostic(&bad));
-    let good = cli(repo.path(), "mode: reference\n\nThe file exports `check_input`.", "docs");
-    assert!(good.status.success(), "existing code name passes: {}", diagnostic(&good));
-    let wrong = cli(repo.path(), "mode: reference\n\nThe file exports `check`.", "docs");
-    assert_eq!(wrong.status.code(), Some(1), "substrings are not real code names");
+    let bad = cli(
+        repo.path(),
+        "mode: reference\n\nThe file exports `imaginary_check`.",
+        "docs",
+    );
+    assert_eq!(
+        bad.status.code(),
+        Some(1),
+        "missing code name fails lint, not usage: {}",
+        diagnostic(&bad)
+    );
+    assert!(
+        diagnostic(&bad).contains("3: code-name"),
+        "code-name hit has the source line: {}",
+        diagnostic(&bad)
+    );
+    let good = cli(
+        repo.path(),
+        "mode: reference\n\nThe file exports `check_input`.",
+        "docs",
+    );
+    assert!(
+        good.status.success(),
+        "existing code name passes: {}",
+        diagnostic(&good)
+    );
+    let wrong = cli(
+        repo.path(),
+        "mode: reference\n\nThe file exports `check`.",
+        "docs",
+    );
+    assert_eq!(
+        wrong.status.code(),
+        Some(1),
+        "substrings are not real code names"
+    );
 }
 
 #[test]
 fn pr_reference_without_full_url_flagged() {
     expect(lint("See PR #17.", Profile::PrBody), "pr-link");
     let repo = fixture_repo();
-    let good = cli(repo.path(), "See [PR #17](https://github.com/owner/project/pull/17).", "pr-body");
-    assert!(good.status.success(), "same-repo full link passes: {}", diagnostic(&good));
-    for url in ["https://github.com/owner/foreign/pull/17", "http://github.com/owner/project/pull/17", "https://github.com/owner/project/issues/17"] {
+    let good = cli(
+        repo.path(),
+        "See [PR #17](https://github.com/owner/project/pull/17).",
+        "pr-body",
+    );
+    assert!(
+        good.status.success(),
+        "same-repo full link passes: {}",
+        diagnostic(&good)
+    );
+    for url in [
+        "https://github.com/owner/foreign/pull/17",
+        "http://github.com/owner/project/pull/17",
+        "https://github.com/owner/project/issues/17",
+    ] {
         let bad = cli(repo.path(), &format!("See [PR #17]({url})."), "pr-body");
-        assert_eq!(bad.status.code(), Some(1), "wrong repository, scheme or kind fails: {}", diagnostic(&bad));
+        assert_eq!(
+            bad.status.code(),
+            Some(1),
+            "wrong repository, scheme or kind fails: {}",
+            diagnostic(&bad)
+        );
     }
 }
 
@@ -171,46 +288,105 @@ fn pr_reference_without_full_url_flagged() {
 fn bare_issue_reference_flagged() {
     expect(lint("See issue #17.", Profile::PrBody), "pr-link");
     let repo = fixture_repo();
-    let good = cli(repo.path(), "See [issue #17](https://github.com/owner/project/issues/17).", "pr-body");
-    assert!(good.status.success(), "same-repo full issue link passes: {}", diagnostic(&good));
+    let good = cli(
+        repo.path(),
+        "See [issue #17](https://github.com/owner/project/issues/17).",
+        "pr-body",
+    );
+    assert!(
+        good.status.success(),
+        "same-repo full issue link passes: {}",
+        diagnostic(&good)
+    );
 }
 
 #[test]
 fn cli_uses_scaffold_route_and_returns_diagnostics() {
     let repo = tempfile::tempdir().unwrap();
     let bad = cli(repo.path(), "The check passed.\nIt works — now.", "en");
-    assert_eq!(bad.status.code(), Some(1), "CLI exits 1 for a violation: {}", diagnostic(&bad));
-    assert!(diagnostic(&bad).contains("2: 13"), "CLI reports the line and rule: {}", diagnostic(&bad));
+    assert_eq!(
+        bad.status.code(),
+        Some(1),
+        "CLI exits 1 for a violation: {}",
+        diagnostic(&bad)
+    );
+    assert!(
+        diagnostic(&bad).contains("2: 13"),
+        "CLI reports the line and rule: {}",
+        diagnostic(&bad)
+    );
     let good = cli(repo.path(), "The check passed.", "en");
-    assert!(good.status.success(), "CLI exits 0 for clean prose: {}", diagnostic(&good));
-    assert_eq!(cli(repo.path(), "The check passed.", "typo").status.code(), Some(2), "CLI exits 2 for bad usage");
+    assert!(
+        good.status.success(),
+        "CLI exits 0 for clean prose: {}",
+        diagnostic(&good)
+    );
+    assert_eq!(
+        cli(repo.path(), "The check passed.", "typo").status.code(),
+        Some(2),
+        "CLI exits 2 for bad usage"
+    );
 }
 
 #[test]
 fn worked_example_before_fails_after_passes() {
-    let (before, after) = include_str!("fixtures/prose/technical-writing.md").split_once("\n\n").unwrap();
+    let example = include_str!("fixtures/prose/technical-writing.md").replace("\r\n", "\n");
+    let (before, after) = example.split_once("\n\n").unwrap();
     expect(lint(before, Profile::En), "26");
     clean(lint(after, Profile::En));
 }
 
 #[test]
 fn reference_doc_with_procedure_steps_flagged() {
-    expect(lint("---\nmode: reference\n---\n\n1. Open the file.", Profile::Docs), "docs-procedure");
-    expect(lint("# Missing mode\n\nThe file has data.", Profile::Docs), "docs-mode");
-    expect(lint("---\nmode: tutorial\nmode: reference\n---", Profile::Docs), "docs-mode");
+    expect(
+        lint(
+            "---\nmode: reference\n---\n\n1. Open the file.",
+            Profile::Docs,
+        ),
+        "docs-procedure",
+    );
+    expect(
+        lint("# Missing mode\n\nThe file has data.", Profile::Docs),
+        "docs-mode",
+    );
+    expect(
+        lint("---\nmode: tutorial\nmode: reference\n---", Profile::Docs),
+        "docs-mode",
+    );
     clean(lint("mode: how-to\n\n1. Open the file.", Profile::Docs));
 }
 
 #[test]
 fn pr_body_with_sha_list_flagged() {
-    expect(lint("Commits: 8f913d2 cfd921b 4c7fcd30", Profile::PrBody), "pr-sha-list");
-    expect(lint(&format!("{}\n\n## Changes", "word ".repeat(201)), Profile::PrBody), "pr-length");
-    expect(lint(&format!("| Check |\n| --- |\n{}", "| Pass |\n".repeat(11)), Profile::PrBody), "pr-table");
+    expect(
+        lint("Commits: 8f913d2 cfd921b 4c7fcd30", Profile::PrBody),
+        "pr-sha-list",
+    );
+    expect(
+        lint(
+            &format!("{}\n\n## Changes", "word ".repeat(201)),
+            Profile::PrBody,
+        ),
+        "pr-length",
+    );
+    expect(
+        lint(
+            &format!("| Check |\n| --- |\n{}", "| Pass |\n".repeat(11)),
+            Profile::PrBody,
+        ),
+        "pr-table",
+    );
 }
 
 #[test]
 fn monotone_paragraph_flagged() {
-    expect(lint("mode: explanation\n\nThe files load. The tasks run. The jobs finish. The tests pass.", Profile::Docs), "docs-monotone");
+    expect(
+        lint(
+            "mode: explanation\n\nThe files load. The tasks run. The jobs finish. The tests pass.",
+            Profile::Docs,
+        ),
+        "docs-monotone",
+    );
 }
 
 #[test]
@@ -228,26 +404,76 @@ fn docs_sentence_style() {
 #[test]
 fn count_claim_without_command_flagged() {
     let mode = "mode: reference\n\n";
-    expect(lint(&format!("{mode}The suite has 9 tests."), Profile::Docs), "docs-count-proof");
-    expect(lint(&format!("{mode}The suite has 9 tests in `suite.rs`."), Profile::Docs), "docs-count-proof");
-    clean(lint(&format!("{mode}Run `cargo test -- --list`.\n\nThe suite has 9 tests."), Profile::Docs));
-    expect(lint(&format!("{mode}```text\nroot\n└── file\n```"), Profile::Docs), "docs-tree-proof");
-    clean(lint(&format!("{mode}Run `tree src`.\n\n```text\nroot\n└── file\n```"), Profile::Docs));
+    expect(
+        lint(&format!("{mode}The suite has 9 tests."), Profile::Docs),
+        "docs-count-proof",
+    );
+    expect(
+        lint(
+            &format!("{mode}The suite has 9 tests in `suite.rs`."),
+            Profile::Docs,
+        ),
+        "docs-count-proof",
+    );
+    clean(lint(
+        &format!("{mode}Run `cargo test -- --list`.\n\nThe suite has 9 tests."),
+        Profile::Docs,
+    ));
+    expect(
+        lint(
+            &format!("{mode}```text\nroot\n└── file\n```"),
+            Profile::Docs,
+        ),
+        "docs-tree-proof",
+    );
+    clean(lint(
+        &format!("{mode}Run `tree src`.\n\n```text\nroot\n└── file\n```"),
+        Profile::Docs,
+    ));
 }
 
 #[test]
 fn space_indented_snippet_flagged_except_yaml() {
     let mode = "mode: reference\n\n";
-    expect(lint(&format!("{mode}```rust\nfn main() {{\n    run();\n}}\n```"), Profile::Docs), "docs-snippet-indent");
-    clean(lint(&format!("{mode}```rust\nfn main() {{\n\trun();\n}}\n```\n\n```yaml\nmap:\n  key: value\n```"), Profile::Docs));
+    expect(
+        lint(
+            &format!("{mode}```rust\nfn main() {{\n    run();\n}}\n```"),
+            Profile::Docs,
+        ),
+        "docs-snippet-indent",
+    );
+    clean(lint(
+        &format!(
+            "{mode}```rust\nfn main() {{\n\trun();\n}}\n```\n\n```yaml\nmap:\n  key: value\n```"
+        ),
+        Profile::Docs,
+    ));
 }
 
 #[test]
 fn confidence_word_without_citation_flagged() {
-    expect(lint("The check passed because the file changed.", Profile::Epistemics), "epistemics-citation");
-    expect(lint("See [the log](notes/check.md). The check passed because the file changed.", Profile::Epistemics), "epistemics-citation");
-    clean(lint("Inferred from the log, the check passed because the file changed.", Profile::Epistemics));
-    clean(lint("The check passed because the file changed, per [the log](notes/check.md).", Profile::Epistemics));
+    expect(
+        lint(
+            "The check passed because the file changed.",
+            Profile::Epistemics,
+        ),
+        "epistemics-citation",
+    );
+    expect(
+        lint(
+            "See [the log](notes/check.md). The check passed because the file changed.",
+            Profile::Epistemics,
+        ),
+        "epistemics-citation",
+    );
+    clean(lint(
+        "Inferred from the log, the check passed because the file changed.",
+        Profile::Epistemics,
+    ));
+    clean(lint(
+        "The check passed because the file changed, per [the log](notes/check.md).",
+        Profile::Epistemics,
+    ));
 }
 
 const DIGEST: &str = r#"{"units":[{"id":"U-012","state":"verified","confidence":"direct"},{"id":"U-008","state":"blocked","confidence":"inferred"}],"paths":["src/lib.rs"],"url":"https://github.com/owner/project/pull/10","tests":19}"#;
@@ -260,70 +486,169 @@ fn narrator_unit_not_in_digest_fails() {
 
 #[test]
 fn narrator_link_not_in_digest_fails() {
-    expect(against_digest("See https://github.com/owner/project/pull/1.", DIGEST), "digest-url");
+    expect(
+        against_digest("See https://github.com/owner/project/pull/1.", DIGEST),
+        "digest-url",
+    );
     expect(against_digest("Read `src/lib.r`.", DIGEST), "digest-path");
-    clean(against_digest("Read `src/lib.rs` and [the change](https://github.com/owner/project/pull/10).", DIGEST));
+    clean(against_digest(
+        "Read `src/lib.rs` and [the change](https://github.com/owner/project/pull/10).",
+        DIGEST,
+    ));
 }
 
 #[test]
 fn number_not_in_digest_fails() {
-    expect(against_digest("The suite ran 9 tests.", DIGEST), "digest-number");
-    expect(against_digest("Measured in the log. The suite ran 9 tests.", DIGEST), "digest-number");
-    clean(against_digest("The suite ran 19 tests. Inferred from the logs, it skipped 9 tests.", DIGEST));
+    expect(
+        against_digest("The suite ran 9 tests.", DIGEST),
+        "digest-number",
+    );
+    expect(
+        against_digest("Measured in the log. The suite ran 9 tests.", DIGEST),
+        "digest-number",
+    );
+    clean(against_digest(
+        "The suite ran 19 tests. Inferred from the logs, it skipped 9 tests.",
+        DIGEST,
+    ));
 }
 
 #[test]
 fn narrator_preserves_confidence_tier() {
-    expect(against_digest("U-012 has inferred confidence.", DIGEST), "digest-confidence");
-    clean(against_digest("U-012 has direct confidence. U-008 has inferred confidence.", DIGEST));
+    expect(
+        against_digest("U-012 has inferred confidence.", DIGEST),
+        "digest-confidence",
+    );
+    clean(against_digest(
+        "U-012 has direct confidence. U-008 has inferred confidence.",
+        DIGEST,
+    ));
 }
 
 #[test]
 fn narrator_states_match_digest() {
     expect(against_digest("U-012 is blocked.", DIGEST), "digest-state");
-    expect(against_digest("U-012 is not verified.", DIGEST), "digest-state");
-    clean(against_digest("U-012 is verified. U-008 is blocked.", DIGEST));
-    expect(against_digest("U-012 is verified.", "not verified:\n  U-012  blocked\n"), "digest-state");
+    expect(
+        against_digest("U-012 is not verified.", DIGEST),
+        "digest-state",
+    );
+    clean(against_digest(
+        "U-012 is verified. U-008 is blocked.",
+        DIGEST,
+    ));
+    expect(
+        against_digest("U-012 is verified.", "not verified:\n  U-012  blocked\n"),
+        "digest-state",
+    );
 }
 
 #[test]
 fn narrator_omits_waiting_item_fails() {
     let digest = r#"{"waiting_on_owner":[{"kind":"approval","id":"approval-12"},{"kind":"person_request","id":"request-15"}]}"#;
-    expect(against_digest("Approval approval-12 waits on you.", digest), "digest-wait-item");
-    expect(against_digest("The run ended. Approval approval-12 and request-15 wait on you.", digest), "digest-wait-lead");
-    clean(against_digest("Approval approval-12 and request-15 wait on you.", digest));
-    expect(against_digest("The run ended.", r#"{"waiting_on_owner":[]}"#), "digest-wait-lead");
-    clean(against_digest("Nothing waits on you.", r#"{"waiting_on_owner":[]}"#));
+    expect(
+        against_digest("Approval approval-12 waits on you.", digest),
+        "digest-wait-item",
+    );
+    expect(
+        against_digest(
+            "The run ended. Approval approval-12 and request-15 wait on you.",
+            digest,
+        ),
+        "digest-wait-lead",
+    );
+    clean(against_digest(
+        "Approval approval-12 and request-15 wait on you.",
+        digest,
+    ));
+    expect(
+        against_digest("The run ended.", r#"{"waiting_on_owner":[]}"#),
+        "digest-wait-lead",
+    );
+    clean(against_digest(
+        "Nothing waits on you.",
+        r#"{"waiting_on_owner":[]}"#,
+    ));
 }
 
 #[test]
 fn mermaid_over_six_nodes_or_long_label_flagged() {
-    expect(lint("```mermaid\nflowchart LR\nA-->B-->C-->D-->E-->F-->G\n```", Profile::En), "visual-node-count");
-    expect(lint("```mermaid\nflowchart LR\nA[One two three four five six seven eight nine]-->B\n```", Profile::ZhTw), "visual-label-length");
-    expect(lint("```mermaid\nflowchart LR\nA[Tests: pass]-->B\n```", Profile::Owner), "visual-tag");
+    expect(
+        lint(
+            "```mermaid\nflowchart LR\nA-->B-->C-->D-->E-->F-->G\n```",
+            Profile::En,
+        ),
+        "visual-node-count",
+    );
+    expect(
+        lint(
+            "```mermaid\nflowchart LR\nA[One two three four five six seven eight nine]-->B\n```",
+            Profile::ZhTw,
+        ),
+        "visual-label-length",
+    );
+    expect(
+        lint(
+            "```mermaid\nflowchart LR\nA[Tests: pass]-->B\n```",
+            Profile::Owner,
+        ),
+        "visual-tag",
+    );
 }
 
 #[test]
 fn mermaid_without_edges_flagged() {
-    expect(lint("```mermaid\nflowchart LR\nA[Open]\nB[Close]\n```", Profile::En), "visual-no-edges");
-    expect(lint("```mermaid\nflowchart LR\nA[Open]-->B[Close]\nC[Check]\n```", Profile::En), "visual-disconnected");
+    expect(
+        lint(
+            "```mermaid\nflowchart LR\nA[Open]\nB[Close]\n```",
+            Profile::En,
+        ),
+        "visual-no-edges",
+    );
+    expect(
+        lint(
+            "```mermaid\nflowchart LR\nA[Open]-->B[Close]\nC[Check]\n```",
+            Profile::En,
+        ),
+        "visual-disconnected",
+    );
     clean(lint("| State |\n| --- |\n| Done |", Profile::En));
 }
 
 #[test]
 fn diagram_label_repeating_text_flagged() {
     let diagram = "```mermaid\nflowchart LR\nA[The task starts]-->B[The task ends]\n```";
-    expect(lint(&format!("The task starts.\n\n{diagram}"), Profile::En), "visual-repeat");
-    expect(lint(&format!("{diagram}\n\n{diagram}"), Profile::En), "visual-repeat");
+    expect(
+        lint(&format!("The task starts.\n\n{diagram}"), Profile::En),
+        "visual-repeat",
+    );
+    expect(
+        lint(&format!("{diagram}\n\n{diagram}"), Profile::En),
+        "visual-repeat",
+    );
     clean(lint(diagram, Profile::En));
-    expect(against_digest("```mermaid\nflowchart LR\nA[Measured 8 tests]-->B\n```", DIGEST), "digest-number");
+    expect(
+        against_digest(
+            "```mermaid\nflowchart LR\nA[Measured 8 tests]-->B\n```",
+            DIGEST,
+        ),
+        "digest-number",
+    );
 }
 
 #[test]
 fn visible_unit_without_capture_needs_no_screenshot_yet() {
     let digest = r#"{"units":[{"id":"U-012","visible_surface":true,"captures":[]},{"id":"U-008","visible_surface":true,"captures":["artifacts/status.png"]}]}"#;
-    expect(against_digest("U-012 adds a button. U-008 changes the menu.", digest), "digest-screenshot");
-    expect(against_digest("U-012. No screenshot yet.", digest), "digest-visible-change");
-    expect(against_digest("![menu](artifacts/other.png)", digest), "digest-image");
+    expect(
+        against_digest("U-012 adds a button. U-008 changes the menu.", digest),
+        "digest-screenshot",
+    );
+    expect(
+        against_digest("U-012. No screenshot yet.", digest),
+        "digest-visible-change",
+    );
+    expect(
+        against_digest("![menu](artifacts/other.png)", digest),
+        "digest-image",
+    );
     clean(against_digest("U-012 adds a button. No screenshot yet.\n\nU-008 changes the menu. ![menu](artifacts/status.png)", digest));
 }

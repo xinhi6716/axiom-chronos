@@ -1,0 +1,109 @@
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use super::{text::*, Hit};
+
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+pub(super) fn root(project: &Path) -> PathBuf {
+    git(project, &["rev-parse", "--show-toplevel"])
+        .map(PathBuf::from)
+        .unwrap_or_else(|| project.into())
+}
+
+pub(super) fn origin(root: &Path) -> Option<String> {
+    let url = git(root, &["remote", "get-url", "origin"])?;
+    let found = rx!(r"(?i)^(?:(?:https?://|ssh://(?:git@)?|git://)github\.com(?::22)?/|git@github\.com:)([a-z0-9_.-]+/[a-z0-9_.-]+)/?$").captures(&url)?;
+    let repo = found.get(1)?.as_str();
+    Some(repo.strip_suffix(".git").unwrap_or(repo).to_owned())
+}
+
+fn name_exists(name: &str, root: &Path, source: Option<&Path>) -> Result<bool, String> {
+    let candidate = root.join(name);
+    if candidate
+        .canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .is_some_and(|(path, root)| path.starts_with(root))
+    {
+        return Ok(true);
+    }
+    if name.contains(['/', '\\']) {
+        return Ok(false);
+    }
+    let mut rg = Command::new("rg");
+    rg.args([
+        "--no-config",
+        "--color",
+        "never",
+        "--quiet",
+        "--fixed-strings",
+        "--word-regexp",
+        "--hidden",
+        "-g",
+        "!.git/**",
+        "-g",
+        "!*.md",
+        "-g",
+        "!*.tsv",
+    ]);
+    if let Some(relative) = source.and_then(|path| path.strip_prefix(root).ok()) {
+        rg.arg("-g").arg(format!(
+            "!/{}",
+            relative.to_string_lossy().replace('\\', "/")
+        ));
+    }
+    let output = rg
+        .args(["-e", name, "--", "."])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("cannot run rg: {err}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "rg failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+pub(super) fn check_code_names(
+    doc: &Markdown<'_>,
+    root: &Path,
+    source: Option<&Path>,
+    out: &mut Vec<Hit>,
+) {
+    let mut seen = BTreeMap::new();
+    for &(line, raw) in &doc.prose {
+        for (_, code) in inline_code(raw) {
+            let code = code.trim_end_matches("()");
+            if !rx!(r"^\.?[A-Za-z_./-][\w.:/\\-]*$").is_match(code) {
+                continue;
+            }
+            match seen
+                .entry(code)
+                .or_insert_with(|| name_exists(code, root, source))
+            {
+                Ok(true) => {}
+                Ok(false) => hit(out, "code-name", line, code),
+                Err(e) => hit(out, "code-name-search", line, e),
+            }
+        }
+    }
+}
