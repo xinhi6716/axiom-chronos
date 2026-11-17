@@ -141,6 +141,17 @@ fn luna_entries_are_refused_before_thread_start() {
 }
 
 #[test]
+fn routing_mismatch_names_every_disagreeing_field() {
+    let f = Fixture::new("TIER sol\nEFFORT xhigh\nRISK trivial");
+    fs::write(f.store.join("modules.md"), "## m\nPURPOSE route work\nPATHS src/\nDEPENDS none\nCONTRACT route work\nACCEPT test `cargo test`\nROUTING\n  default terra/medium trivial default\n").unwrap();
+    let r = f.run(json!({}));
+    assert_eq!(r["error"]["kind"], "routing_mismatch", "{r}");
+    let message = r["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("TIER") && message.contains("EFFORT"), "routing mismatch must name both disagreeing fields: {r}");
+    assert!(f.requests("thread/start").is_empty());
+}
+
+#[test]
 fn luna_text_does_not_hide_other_brief_errors() {
     for brief in [
         "GOAL build\nTIER luna\nVERIFY echo ok\n",

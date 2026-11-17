@@ -85,11 +85,13 @@ fn module_context_carries_amendments_and_marks_a_cut() {
     let map = format!(
         "## m1\nPURPOSE one\nPATHS src/m1/\nDEPENDS none\nCONTRACT   rule\nACCEPT     tests/m1.rs `cargo test`\nAMENDMENT  BIG\n{long}"
     );
-    std::fs::write(store.join("modules.md"), map).unwrap();
+    std::fs::write(store.join("modules.md"), &map).unwrap();
     let c = module_context(store, "m1", store).unwrap();
     assert!(c.contract.contains("AMENDMENT  BIG"), "{}", c.contract);
     assert!(
-        c.incomplete.iter().any(|i| i.section == "contract"),
-        "a cut amendment must mark the contract incomplete"
+        c.contract.contains("CONTRACT_BUDGET")
+            && c.contract.contains(&axiom::seams::sha256_hex(map.as_bytes()))
+            && !c.contract.contains("xxxxxxxxxx"),
+        "oversized module context must reference the whole contract instead of clipping it"
     );
 }
