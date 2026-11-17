@@ -606,6 +606,58 @@ fn check_module_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Res<()> {
     Ok(())
 }
 
+fn ignores(source: &str, path: &str) -> Res<BTreeSet<String>> {
+    use syn::{punctuated::Punctuated, visit::Visit, ItemFn, ItemMod, Meta, Token};
+    fn disables(meta: &Meta) -> bool {
+        if meta.path().is_ident("ignore") {
+            return true;
+        }
+        matches!(meta, Meta::List(list) if list.path.is_ident("cfg_attr") && list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|args| args.iter().skip(1).any(disables)))
+    }
+    #[derive(Default)]
+    struct Scan {
+        modules: Vec<String>,
+        tests: BTreeSet<String>,
+    }
+    impl<'ast> Visit<'ast> for Scan {
+        fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+            self.modules.push(module.ident.to_string());
+            syn::visit::visit_item_mod(self, module);
+            self.modules.pop();
+        }
+        fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+            if function.attrs.iter().any(|attr| disables(&attr.meta)) {
+                self.tests.insert(format!(
+                    "{}::{}",
+                    self.modules.join("::"),
+                    function.sig.ident
+                ));
+            }
+        }
+    }
+    let file = syn::parse_file(source).map_err(|err| invalid(format!("Parse {path}: {err}")))?;
+    let mut scan = Scan::default();
+    scan.visit_file(&file);
+    Ok(scan.tests)
+}
+
+fn desktop_skips(source: &str) -> BTreeSet<(usize, String)> {
+    let skip =
+        regex::Regex::new(r#"([A-Za-z_][A-Za-z_0-9]*)\s*:\s*\""#).expect("desktop skip pattern");
+    let groups =
+        regex::Regex::new(r"(?s)\bgroup_tests!\s*\((.*?)\)\s*;").expect("desktop groups pattern");
+    groups
+        .captures_iter(source)
+        .enumerate()
+        .flat_map(|(family, body)| {
+            skip.captures_iter(body.get(1).unwrap().as_str())
+                .map(move |m| (family, m[1].to_string()))
+        })
+        .collect()
+}
+
 fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res<()> {
     let tracked = git(
         repo,
@@ -617,18 +669,6 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res
         .chain(untracked.split('\0'))
         .filter(|p| !p.is_empty())
         .collect();
-    let ignore = regex::Regex::new(r"#\s*!?\[\s*(?:ignore\b|cfg_attr\([^\n]*,\s*ignore\b)")
-        .expect("ignore pattern");
-    let skip =
-        regex::Regex::new(r#"[A-Za-z_][A-Za-z_0-9]*\s*:\s*\""#).expect("desktop skip pattern");
-    let groups =
-        regex::Regex::new(r"(?s)\bgroup_tests!\s*\((.*?)\)\s*;").expect("desktop groups pattern");
-    let skips = |src: &str| {
-        groups
-            .captures_iter(src)
-            .map(|body| skip.find_iter(body.get(1).unwrap().as_str()).count())
-            .sum::<usize>()
-    };
     for path in paths {
         if !plain_path(path) {
             return Err(invalid(format!("Invalid changed path: {path}")));
@@ -696,8 +736,9 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res
             } else {
                 git(repo, &["show", &format!("{base}:{path}")])?
             };
-            if ignore.find_iter(&new).count() > ignore.find_iter(&old).count()
-                || (path == "tests/desktop_architecture.rs" && skips(&new) > skips(&old))
+            if !ignores(&new, path)?.is_subset(&ignores(&old, path)?)
+                || (path == "tests/desktop_architecture.rs"
+                    && !desktop_skips(&new).is_subset(&desktop_skips(&old)))
             {
                 if path == "tests/arch_gates.rs" {
                     return Err(conflict(format!("arch_gates is unskippable: {path}")));

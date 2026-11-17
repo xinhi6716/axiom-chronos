@@ -205,8 +205,8 @@ fn historical_guard_reuse_conflict() {
 #[test]
 fn historical_lock_order_conflict() {
     conflict(
-        order("store-first", "lock_order", "store", "events"),
-        order("events-first", "lock_order", "events", "store"),
+        order("contract-store-first", "lock_order", "store", "claims"),
+        order("observed-claims-first", "lock_order", "claims", "store"),
         "historical lock order conflict",
     );
 }
@@ -710,19 +710,63 @@ fn scans_desktop_architecture_and_prompt_caps() {
 fn ci_suites_equal_workflow_steps() {
     let data = manifest();
     let ci = include_str!("../.github/workflows/ci.yml");
-    let actual: BTreeSet<_> = ci
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("- run: "))
-        .filter(|run| !run.starts_with("python tools/laya/fetch.py"))
-        .collect();
+    let ci = ci.replace("\r\n", "\n");
+    let jobs = regex::Regex::new(r"(?m)^  [\w-]+:\s*$").unwrap();
+    let steps = regex::Regex::new(r"(?m)^      - ").unwrap();
+    let mut actual = BTreeSet::new();
+    for job in jobs.split(&ci).skip(1) {
+        let (header, body) = job.split_once("\n    steps:").expect("CI job has steps");
+        let runners = header
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("runs-on: "))
+            .unwrap();
+        let matrix = header
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("os: "))
+            .unwrap_or_default();
+        for step in steps.split(body).skip(1) {
+            let Some(run) = step
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("run: "))
+            else {
+                continue;
+            };
+            if run.starts_with("python tools/laya/fetch.py") || run.starts_with("echo '") {
+                continue;
+            }
+            let dir = step
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("working-directory: "))
+                .unwrap_or(".");
+            for (platform, runner) in [("windows", "windows-latest"), ("linux", "ubuntu-latest")] {
+                if runners == runner || (runners == "${{ matrix.os }}" && matrix.contains(runner)) {
+                    actual.insert((platform, dir, run));
+                }
+            }
+        }
+    }
     let suites = data["ci_suites"].as_array().unwrap();
     let current: BTreeSet<_> = suites
         .iter()
-        .filter_map(|row| row["workflow_run"].as_str())
+        .filter_map(|row| {
+            Some((
+                row["workflow_run"].as_str()?,
+                row["workflow_directory"].as_str().unwrap_or("."),
+                row["workflow_platforms"]
+                    .as_array()
+                    .or_else(|| row["platforms"].as_array())
+                    .unwrap(),
+            ))
+        })
+        .flat_map(|(run, dir, platforms)| {
+            platforms
+                .iter()
+                .map(move |p| (p.as_str().unwrap(), dir, run))
+        })
         .collect();
     assert_eq!(
         current, actual,
-        "registry and CI must agree on test commands"
+        "registry and CI must agree on scheduled platform, working directory and command"
     );
     for platform in ["windows", "linux"] {
         assert!(
