@@ -47,12 +47,31 @@ fn amend_map(store: &Path, repo: Option<&Path>, module: &str, amendment: &str) -
     write(store, "modules.md", &draft)
 }
 
+fn preview(store: &Path, args: &[String], json: bool) -> Res<String> {
+    let argv: Vec<_> = args.iter().map(String::as_str).filter(|s| *s != "--dry-run").collect();
+    let effects: &[&str] = match argv.as_slice() {
+        ["unit", "set", _, ..] => &["change the unit state in units.tsv"],
+        ["unit", "supersede", _, ..] => &["replace the standing unit in units.tsv", "record cross-track supersession if applicable"],
+        ["unit", "add", _, ..] if argv.contains(&"--fixes") => &["register the fix and supersede its parent", "write routing and fix evidence"],
+        ["inbox", "drain", ..] => &["read and remove the pending inbox pointers"],
+        ["release", _, ..] => &["release the matching attempt in claims.tsv", "retire its checkpoint and settle the attempt"],
+        ["gate", "resolve", _, ..] => &["record the answer and resolve the parked gate"],
+        ["waive", _, _, ..] => &["record the waiver and recompute unit review state"],
+        ["map", "amend", _, ..] => &["lint and append an AMENDMENT to the named module in modules.md"],
+        ["schedule", "release", _, ..] => &["release the module for rescheduling"],
+        _ => return Err(Failure::new("invalid_argument", "no dry-run plan for this command")),
+    };
+    let text = format!("Plan for {} at {}:\n{}", argv.join(" "), store.display(), effects.join("\n"));
+    Ok(emit(serde_json::json!({"dry_run":true,"store":store,"argv":argv,"effects":effects}),text,json))
+}
+
 pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
     let _call = call_scope(&format!("orch {}", args.join(" ")));
     let mut note = String::new();
     let mut ledger_missing = false;
     let mut extra_output = None;
     let result: Res<String> = (|| {
+        if args.iter().any(|s| s == "--dry-run") { return preview(store,args,json); }
         let cmd = arg(args, 0)?;
         let sub = args.get(1).map(String::as_str).unwrap_or("");
         match (cmd, sub) {

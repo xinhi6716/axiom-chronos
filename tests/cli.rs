@@ -9,6 +9,7 @@ const DESTRUCTIVE_ORCH: &[&[&str]] = &[
     &["inbox", "drain"], &["release", "a", "--attempt", "one"], &["gate", "resolve", "g", "--answer", "yes"],
     &["waive", "a", "1", "--reason", "fixture"], &["map", "amend", "m", "--text", "amendment"],
     &["schedule", "release", "m", "--reason", "fixture"],
+    &["unit", "add", "b", "--track", "m", "--fixes", "a", "--brief", "brief"],
 ];
 
 fn preview_cases() -> (bool, bool) {
