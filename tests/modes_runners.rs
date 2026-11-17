@@ -182,6 +182,11 @@ fn zero_core_budget_allows_call_and_records_unpriced_usage() {
     let reply = ModelProvider::with_commands(d.path().into(), commands(&p)).ask(&ask(Member::Opus)).unwrap();
     assert_eq!(reply.text, "hello");
     assert_eq!(reply.cost_usd, None);
+    let rows = axiom::orch::events::read_events(&d.path().join("modes"), 0).unwrap();
+    let receipt = &rows.iter().find(|e| e.kind == "role_spend").unwrap().data;
+    for field in ["input_tokens", "output_tokens", "unpriced_tokens"] {
+        assert_eq!(receipt.get(field), Some(&serde_json::Value::Null), "missing provider usage must be recorded as null for {field}");
+    }
     assert!(axiom::engine::budgets::spent(&d.path().join("modes"), axiom::engine::budgets::Role::Core).unwrap().unknown);
 }
 #[test]
