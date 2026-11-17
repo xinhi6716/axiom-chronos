@@ -1,12 +1,148 @@
+use crate::base::{Failure, Res};
+use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 pub mod domain;
 pub mod contracts;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn install<T: ?Sized>(slot: &OnceLock<Box<T>>, name: &str, adapter: Box<T>) -> Res<()> {
+    slot.set(adapter).map_err(|_| {
+        Failure::new(
+            "seam_already_installed",
+            format!("The {name} seam already has an adapter"),
+        )
+    })
+}
+
+fn required<'a, T: ?Sized>(slot: &'a OnceLock<Box<T>>, name: &str) -> Res<&'a T> {
+    slot.get().map(Box::as_ref).ok_or_else(|| {
+        Failure::new(
+            "seam_not_installed",
+            format!("Install the {name} adapter during composition before using it"),
+        )
+    })
+}
+
+pub trait VerdictObserver: Send + Sync {
+    fn observe(&self, store: &Path, verdict: &Value);
+}
+
+static VERDICT_OBSERVER: OnceLock<Box<dyn VerdictObserver>> = OnceLock::new();
+
+pub fn install_verdict_observer(o: Box<dyn VerdictObserver>) -> Res<()> {
+    install(&VERDICT_OBSERVER, "verdict_observer", o)
+}
+
+pub fn observe_verdict(store: &Path, verdict: &Value) {
+    if let Some(observer) = VERDICT_OBSERVER.get() {
+        observer.observe(store, verdict);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictVerdict {
+    Disjoint,
+    Overlap { paths: Vec<String> },
+    Unknown { reason: String },
+}
+
+pub trait ConflictOracle: Send + Sync {
+    fn check(&self, repo: &Path, a: &[String], b: &[String]) -> ConflictVerdict;
+}
+
+static CONFLICT_ORACLE: OnceLock<Box<dyn ConflictOracle>> = OnceLock::new();
+
+pub fn install_conflict_oracle(o: Box<dyn ConflictOracle>) -> Res<()> {
+    install(&CONFLICT_ORACLE, "conflict_oracle", o)
+}
+
+pub fn conflict_oracle() -> Option<&'static dyn ConflictOracle> {
+    CONFLICT_ORACLE.get().map(Box::as_ref)
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeRequest {
+    pub command: Vec<String>,
+    pub model: String,
+    pub prompt: String,
+    pub cwd: PathBuf,
+    pub schema: Value,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallUsage {
+    pub model: String,
+    pub usd: Option<f64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+pub trait ClaudeCall: Send + Sync {
+    fn call(&self, r: &ClaudeRequest) -> Res<(Value, CallUsage)>;
+}
+
+static CLAUDE_CALL: OnceLock<Box<dyn ClaudeCall>> = OnceLock::new();
+
+pub fn install_claude_call(c: Box<dyn ClaudeCall>) -> Res<()> {
+    install(&CLAUDE_CALL, "claude_call", c)
+}
+
+pub fn claude_call() -> Res<&'static dyn ClaudeCall> {
+    required(&CLAUDE_CALL, "claude_call")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoCheck {
+    pub root: PathBuf,
+    pub base_commit: String,
+    pub branch: String,
+    pub original_branch: String,
+}
+
+pub trait RepoOps: Send + Sync {
+    fn check(&self, dir: &Path, date: &str) -> Res<RepoCheck>;
+    fn create_branch(&self, c: &RepoCheck) -> Res<()>;
+}
+
+static REPO_OPS: OnceLock<Box<dyn RepoOps>> = OnceLock::new();
+
+pub fn install_repo_ops(r: Box<dyn RepoOps>) -> Res<()> {
+    install(&REPO_OPS, "repo_ops", r)
+}
+
+pub fn repo_ops() -> Res<&'static dyn RepoOps> {
+    required(&REPO_OPS, "repo_ops")
+}
+
+pub trait GraphTx: Send + Sync {
+    fn migrate(&self, tx: &Transaction<'_>) -> Res<()>;
+    fn apply_typed(
+        &self,
+        tx: &Transaction<'_>,
+        project_dir: &Path,
+        entry_id: i64,
+        typed: &Value,
+    ) -> Res<Value>;
+    fn lint(&self, home: &Path, project_dir: &Path) -> Res<Vec<Value>>;
+}
+
+static GRAPH_TX: OnceLock<Box<dyn GraphTx>> = OnceLock::new();
+
+pub fn install_graph_tx(g: Box<dyn GraphTx>) -> Res<()> {
+    install(&GRAPH_TX, "graph_tx", g)
+}
+
+pub fn graph_tx() -> Res<&'static dyn GraphTx> {
+    required(&GRAPH_TX, "graph_tx")
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ApprovalRequest {

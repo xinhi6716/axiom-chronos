@@ -1,6 +1,6 @@
 use crate::base::{Failure, Res};
 use crate::orch::parse::{covers, parse_brief, parse_map, Brief, MatrixRow};
-use crate::seams::contracts::{RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
+use crate::seams::contracts::{FixRoute, RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -379,6 +379,15 @@ pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>>
 fn normalized_path(path: &str) -> String {
     let path = path.replace('\\', "/");
     path.trim_start_matches("./").to_owned()
+}
+
+pub fn fix_route(
+    _store: &Path,
+    _unit: &UnitId,
+    _fix_round: u32,
+    _findings: &[Value],
+) -> Res<FixRoute> {
+    Ok(FixRoute::Fix)
 }
 
 pub fn matrix_rows(brief: &Brief) -> Vec<TestRow> {
