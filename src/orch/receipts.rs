@@ -1,5 +1,6 @@
 use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -140,6 +141,10 @@ pub struct Receipts {
     pub units: Vec<UnitClock>,
     pub concurrency: Concurrency,
     pub runs: usize,
+    #[serde(default)]
+    pub attempts: Value,
+    #[serde(default)]
+    pub attempt_usage: Value,
 }
 
 // Parse the UTC millisecond timestamps emitted by base::now_iso.
@@ -197,6 +202,33 @@ pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
         (start, end)
     };
     let total = end.saturating_sub(start);
+    let attempts = super::attempts::read_latest(store)?;
+    let mut verified_modules = std::collections::HashSet::new();
+    if !attempts.is_empty() {
+        let candidates: std::collections::HashSet<_> = verified
+            .iter()
+            .map(|(unit, _)| unit.track.as_str())
+            .collect();
+        for module in candidates {
+            if super::lifecycle::scheduler::module_verified(store, module)? {
+                verified_modules.insert(module);
+            }
+        }
+    }
+    let attempt_usage = crate::usage::Ledger::attempt_summary(attempts.iter().map(|row| {
+        let usage = row.usage.as_ref();
+        (
+            row.claim.attempt_id.as_str(),
+            row.claim.model.as_str(),
+            row.module
+                .as_deref()
+                .filter(|m| verified_modules.contains(m)),
+            usage.and_then(|u| u.input_cached),
+            usage.and_then(|u| u.input_uncached),
+            usage.and_then(|u| u.output),
+            usage.and_then(|u| u.usd),
+        )
+    }));
     Ok(Receipts {
         window_start_ms: start,
         window_end_ms: end,
@@ -206,6 +238,8 @@ pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
         units,
         concurrency: concurrency(&runs, (start, end), cap),
         runs: runs.len(),
+        attempts: serde_json::to_value(attempts).map_err(|e| invalid(e.to_string()))?,
+        attempt_usage,
     })
 }
 pub fn write_receipts(store: &Path, cap: u64) -> Res<PathBuf> {

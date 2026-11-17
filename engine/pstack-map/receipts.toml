@@ -1,0 +1,46 @@
+[[entry]]
+id = "PL-086"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::open", "src/orch/attempts.rs::settle", "src/orch/receipts.rs::compute"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::killed_attempt_settles_crashed_after_reconcile", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::timeout_failed_and_interrupted_settle_once", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-05"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::price_usage", "src/usage/report.rs::attempt_summary"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::unpriced_model_reported_unknown_not_zero", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::provider_totals_match_fixture_without_allocating_non_unit_attempts", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "The owner forbids cutting work for budget; the receipt path meters usage without enforcing spend caps.", evidence = ["src/orch/attempts.rs", "tests/attempt_receipts.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-041"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::hillclimb_attempt_records_delta", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-096"
+module = "receipts"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::perf_attempt_records_before_after", first = "beta1-red", platforms = ["windows", "linux"] },
+]

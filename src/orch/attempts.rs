@@ -1,6 +1,14 @@
-use crate::base::{Failure, Res};
+use crate::base::{self, Failure, Res};
+use crate::usage::price;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptOpen {
     pub unit: Option<String>,
@@ -29,25 +37,467 @@ pub struct Usage {
     pub usd: Option<f64>,
     pub price_version: Option<String>,
 }
-pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
-    let _ = (store, a);
-    Ok(())
-}
-pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
-    let _ = (store, attempt, end, u);
-    Ok(())
-}
-pub fn reconcile(store: &Path) -> Res<Vec<String>> {
-    let _ = store;
-    Ok(vec![])
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Open,
+    Settle,
 }
 
-pub fn record_experiment(
-    store: &Path,
-    attempt: &str,
-    repo: &Path,
-    evidence: &serde_json::Value,
-) -> Res<()> {
-    let _ = (store, attempt, repo, evidence);
-    Err(Failure::new("not_implemented", "attempt experiment"))
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Receipt {
+    v: u8,
+    kind: Kind,
+    #[serde(flatten)]
+    pub(crate) claim: AttemptOpen,
+    pub(crate) module: Option<String>,
+    pid: u32,
+    ended_ms: Option<u64>,
+    end: Option<AttemptEnd>,
+    pub(crate) usage: Option<Usage>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    experiment: Option<Experiment>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct Experiment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hypothesis: Option<Hypothesis>,
+    metric: String,
+    before: f64,
+    after: f64,
+    #[serde(default)]
+    delta: f64,
+    verdict: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct Hypothesis {
+    text: String,
+    mechanism: String,
+}
+
+fn io(e: std::io::Error) -> Failure {
+    Failure::new("io", e.to_string())
+}
+
+fn invalid(message: impl Into<String>) -> Failure {
+    Failure::new("invalid_attempt_receipt", message)
+}
+
+fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io(e)),
+    }
+}
+
+fn lock(dir: &Path) -> Res<File> {
+    fs::create_dir_all(dir).map_err(io)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("attempts.lock"))
+        .map_err(io)?;
+    file.lock().map_err(io)?;
+    Ok(file)
+}
+
+struct Journal {
+    path: PathBuf,
+    committed: usize,
+    newline: bool,
+    rows: Vec<Receipt>,
+    index: HashMap<String, usize>,
+}
+
+impl Journal {
+    fn read(dir: &Path) -> Res<Self> {
+        let path = dir.join("attempts.jsonl");
+        let bytes = read_optional(&path)?.unwrap_or_default();
+        let mut journal = Self {
+            path,
+            committed: 0,
+            newline: true,
+            rows: Vec::new(),
+            index: HashMap::new(),
+        };
+        for (i, line) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
+            let newline = line.ends_with(b"\n");
+            let row: Receipt = match serde_json::from_slice(line) {
+                Ok(row) => row,
+                Err(_) if !newline => break,
+                Err(e) => return Err(invalid(format!("attempts.jsonl:{}: {e}", i + 1))),
+            };
+            if row.v != 1 {
+                return Err(invalid(format!("unsupported receipt version {}", row.v)));
+            }
+            let id = &row.claim.attempt_id;
+            match (row.kind, journal.index.get(id).copied()) {
+                (Kind::Open, None) if row.end.is_none() && row.ended_ms.is_none() => {
+                    journal.index.insert(id.clone(), journal.rows.len());
+                    journal.rows.push(row);
+                }
+                (Kind::Settle, Some(at))
+                    if journal.rows[at].kind == Kind::Open
+                        && row.end.is_some()
+                        && row.ended_ms.is_some() =>
+                {
+                    journal.rows[at] = row
+                }
+                _ => return Err(invalid(format!("invalid event sequence for {id}"))),
+            }
+            journal.committed += line.len();
+            journal.newline = newline;
+        }
+        Ok(journal)
+    }
+
+    fn get(&self, id: &str) -> Option<&Receipt> {
+        self.index.get(id).map(|&at| &self.rows[at])
+    }
+
+    fn append(&self, rows: &[Receipt]) -> Res<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        if !self.newline {
+            bytes.push(b'\n');
+        }
+        for row in rows {
+            serde_json::to_writer(&mut bytes, row).map_err(|e| invalid(e.to_string()))?;
+            bytes.push(b'\n');
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.path)
+            .map_err(io)?;
+        if file.metadata().map_err(io)?.len() != self.committed as u64 {
+            file.set_len(self.committed as u64).map_err(io)?;
+        }
+        file.seek(SeekFrom::End(0)).map_err(io)?;
+        file.write_all(&bytes).map_err(io)?;
+        file.sync_data().map_err(io)
+    }
+}
+
+pub(crate) fn read_latest(store: &Path) -> Res<Vec<Receipt>> {
+    let dir = store.join("receipts");
+    match fs::metadata(&dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(e)),
+        Ok(_) => (),
+    }
+    let _lock = lock(&dir)?;
+    Ok(Journal::read(&dir)?.rows)
+}
+
+pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
+    let mut claim = a.clone();
+    if claim.stage == "claimed" {
+        claim.stage = "codex".into();
+    }
+    if claim.attempt_id.trim().is_empty()
+        || !matches!(
+            claim.stage.as_str(),
+            "dispatch" | "codex" | "verify" | "accept" | "review" | "decide" | "council" | "core"
+        )
+    {
+        return Err(invalid(
+            "attempt requires a nonempty id and a recognized stage",
+        ));
+    }
+    if matches!(claim.stage.as_str(), "core" | "council" | "decide") {
+        claim.unit = None;
+    }
+    let dir = store.join("receipts");
+    let _lock = lock(&dir)?;
+    let journal = Journal::read(&dir)?;
+    if let Some(existing) = journal.get(&claim.attempt_id) {
+        if existing.claim.unit != claim.unit || existing.claim.stage != claim.stage {
+            return Err(invalid(
+                "attempt id already belongs to a different unit or stage",
+            ));
+        }
+        return Ok(());
+    }
+    let mut module = None;
+    if let Some(unit) = &claim.unit {
+        module = super::store::read_claims(store)?
+            .into_iter()
+            .find(|c| c.unit == *unit && c.attempt == claim.attempt_id && !c.module.is_empty())
+            .map(|c| c.module);
+        if module.is_none() && store.join("units.tsv").is_file() {
+            module = super::read_units(store)?
+                .into_iter()
+                .find(|u| u.id == *unit)
+                .map(|u| u.track)
+                .filter(|m| !m.is_empty());
+        }
+    }
+    journal.append(&[Receipt {
+        v: 1,
+        kind: Kind::Open,
+        claim,
+        module,
+        pid: std::process::id(),
+        ended_ms: None,
+        end: None,
+        usage: None,
+        experiment: None,
+    }])
+}
+
+fn checkpoint(store: &Path, row: &Receipt) -> Res<Value> {
+    let Some(unit) = &row.claim.unit else {
+        return Ok(Value::Null);
+    };
+    let mut parts = Path::new(unit).components();
+    if !matches!(parts.next(), Some(Component::Normal(part)) if part == unit.as_str())
+        || parts.next().is_some()
+        || unit.contains(['/', '\\', ':'])
+    {
+        return Ok(Value::Null);
+    }
+    let value = read_optional(&store.join("checkpoints").join(format!("{unit}.json")))?
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    Ok(value
+        .filter(|cp| cp["attempt_id"] == row.claim.attempt_id && cp["unit"] == *unit)
+        .unwrap_or_default())
+}
+
+fn price_usage(model: &str, mut u: Usage) -> Usage {
+    let incoming = u.usd.zip(u.price_version.take());
+    u.usd = None;
+    if let (Some(cached), Some(uncached), Some(output)) =
+        (u.input_cached, u.input_uncached, u.output)
+    {
+        if let Some(total) = cached.checked_add(uncached) {
+            let (usd, version) = if model.starts_with("claude-") {
+                (
+                    price::usd(
+                        model,
+                        &price::CallUsage {
+                            input: uncached,
+                            cache_read: cached,
+                            output,
+                            ..Default::default()
+                        },
+                    ),
+                    price::PRICES_AS_OF,
+                )
+            } else {
+                (
+                    price::codex_usd(
+                        model,
+                        &price::CodexUsage {
+                            input: total,
+                            cached_input: cached,
+                            output,
+                        },
+                    ),
+                    price::CODEX_PRICES_AS_OF,
+                )
+            };
+            if let Some(usd) = usd {
+                let (cost, version) = incoming
+                    .filter(|(cost, version)| {
+                        cost.is_finite() && *cost >= 0.0 && !version.trim().is_empty()
+                    })
+                    .unwrap_or_else(|| (usd, version.to_owned()));
+                u.usd = Some(cost);
+                u.price_version = Some(version);
+            }
+        }
+    }
+    u
+}
+
+fn experiment_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join("experiments")
+        .join(format!("{}.json", crate::seams::sha256_hex(id.as_bytes())))
+}
+
+fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Res<Receipt> {
+    let mut row = row.clone();
+    let report = &cp["worker_result"];
+    for (dest, src) in [
+        (&mut row.claim.model, &report["resolved_model"]),
+        (&mut row.claim.effort, &report["resolved_effort"]),
+        (&mut row.claim.reason, &cp["routing"]["reason"]),
+    ] {
+        if let Some(text) = src.as_str().filter(|s| !s.is_empty()) {
+            *dest = text.to_string();
+        }
+    }
+    let mut u = u.clone();
+    let tokens = &report["usage"];
+    u.input_cached = u
+        .input_cached
+        .or_else(|| tokens["cachedInputTokens"].as_u64());
+    u.input_uncached = u.input_uncached.or_else(|| {
+        tokens["inputTokens"]
+            .as_u64()?
+            .checked_sub(tokens["cachedInputTokens"].as_u64()?)
+    });
+    u.output = u.output.or_else(|| tokens["outputTokens"].as_u64());
+    let usage = price_usage(&row.claim.model, u);
+    row.usage = (usage != Usage::default()).then_some(usage);
+    row.kind = Kind::Settle;
+    row.end = Some(end);
+    row.ended_ms = Some(
+        (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64)
+            .max(row.claim.claimed_ms),
+    );
+    row.experiment = read_optional(&experiment_path(dir, &row.claim.attempt_id))?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string())))
+        .transpose()?;
+    Ok(row)
+}
+
+pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
+    let dir = store.join("receipts");
+    let _lock = lock(&dir)?;
+    let journal = Journal::read(&dir)?;
+    let Some(row) = journal.get(attempt).filter(|row| row.kind == Kind::Open) else {
+        return Ok(());
+    };
+    let cp = checkpoint(store, row)?;
+    let end = match cp["worker_result"]["status"].as_str() {
+        Some("timeout") if end == AttemptEnd::Failed => AttemptEnd::Timeout,
+        Some("interrupted") if end == AttemptEnd::Failed => AttemptEnd::Interrupted,
+        _ => end,
+    };
+    journal.append(&[terminal(&dir, row, end, u, &cp)?])
+}
+
+pub fn reconcile(store: &Path) -> Res<Vec<String>> {
+    let dir = store.join("receipts");
+    if !dir.join("attempts.jsonl").try_exists().map_err(io)? {
+        return Ok(Vec::new());
+    }
+    super::with_lock(store, false, || {
+        let _lock = lock(&dir)?;
+        let journal = Journal::read(&dir)?;
+        let claims = super::store::read_claims(store)?;
+        let owners: HashMap<_, _> = claims
+            .iter()
+            .map(|c| ((c.unit.as_str(), c.attempt.as_str()), c.pid.as_str()))
+            .collect();
+        let mut settled = Vec::new();
+        for row in journal.rows.iter().filter(|row| row.kind == Kind::Open) {
+            let pid = row
+                .claim
+                .unit
+                .as_deref()
+                .and_then(|unit| owners.get(&(unit, row.claim.attempt_id.as_str())))
+                .map_or(Some(row.pid), |pid| {
+                    pid.parse::<u32>().ok().filter(|&pid| pid > 0)
+                });
+            if pid.is_none_or(base::proc::pid_alive) {
+                continue;
+            }
+            let cp = checkpoint(store, row)?;
+            let end = if cp["side_effect_in_flight"] == true
+                || cp["worker_result"]["status"] == "interrupted"
+            {
+                AttemptEnd::Interrupted
+            } else {
+                AttemptEnd::Crashed
+            };
+            settled.push(terminal(&dir, row, end, &Usage::default(), &cp)?);
+        }
+        journal.append(&settled)?;
+        Ok(settled
+            .into_iter()
+            .map(|row| row.claim.attempt_id)
+            .collect())
+    })
+}
+
+fn grounded(repo: &Path, hypothesis: &Hypothesis) -> bool {
+    if hypothesis.text.trim().is_empty() {
+        return false;
+    }
+    let Some((path, line)) = hypothesis.mechanism.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(line @ 1..) = line.parse::<usize>() else {
+        return false;
+    };
+    let path = Path::new(path);
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return false;
+    }
+    let Ok(repo) = repo.canonicalize() else {
+        return false;
+    };
+    let Ok(path) = repo.join(path).canonicalize() else {
+        return false;
+    };
+    path.starts_with(repo)
+        && path.is_file()
+        && fs::read_to_string(path).is_ok_and(|text| text.lines().nth(line - 1).is_some())
+}
+
+pub fn record_experiment(store: &Path, attempt: &str, repo: &Path, evidence: &Value) -> Res<()> {
+    let mut experiment: Experiment =
+        serde_json::from_value(evidence.clone()).map_err(|e| invalid(e.to_string()))?;
+    if experiment
+        .hypothesis
+        .as_ref()
+        .is_some_and(|h| !grounded(repo, h))
+    {
+        return Err(Failure::new(
+            "ungrounded_mechanism",
+            "hypothesis must cite an existing repository file and line",
+        ));
+    }
+    experiment.delta = experiment.after - experiment.before;
+    if experiment.metric.trim().is_empty()
+        || experiment.verdict.trim().is_empty()
+        || !experiment.delta.is_finite()
+    {
+        return Err(invalid(
+            "experiment requires a named metric, finite before/after delta, and verdict",
+        ));
+    }
+    let dir = store.join("receipts");
+    let _lock = lock(&dir)?;
+    let journal = Journal::read(&dir)?;
+    let row = journal
+        .get(attempt)
+        .ok_or_else(|| invalid("experiment requires an open attempt"))?;
+    if row.kind == Kind::Settle {
+        return if row.experiment.as_ref() == Some(&experiment) {
+            Ok(())
+        } else {
+            Err(invalid("attempt is already settled"))
+        };
+    }
+    let path = experiment_path(&dir, attempt);
+    let bytes = serde_json::to_vec(&experiment).map_err(|e| invalid(e.to_string()))?;
+    if let Some(saved) = read_optional(&path)? {
+        return if saved == bytes {
+            Ok(())
+        } else {
+            Err(invalid("attempt already has different experiment evidence"))
+        };
+    }
+    fs::create_dir_all(dir.join("experiments")).map_err(io)?;
+    base::atomic_write(&path, &bytes).map_err(io)
 }
