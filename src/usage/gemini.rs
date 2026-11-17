@@ -66,7 +66,8 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
             return Some((doc["sessionId"].as_str()?.to_owned(), None));
         }
     }
-    lines(&bytes).find_map(|line| {
+    let mut records = lines(&bytes);
+    records.find_map(|line| {
         if line["type"] != "init" || model(&line["model"]).is_none() {
             return None;
         }
