@@ -36,15 +36,33 @@ fn nine_kb_contract_kept_by_reference() {
         "α".repeat(4608)
     );
     fs::write(store.path().join("modules.md"), &map).unwrap();
-    let anchor = anchor_text(store.path(), &Anchor {
-        rules: false, wish: None, wish_file: None, module: Some("component"),
-    });
-    assert!(anchor.contains("CONTRACT_BUDGET"), "oversized CONTRACT needs a reference marker");
-    assert!(anchor.contains(&axiom::seams::sha256_hex(map.as_bytes())), "reference must digest the file bytes");
+    let anchor = anchor_text(
+        store.path(),
+        &Anchor {
+            rules: false,
+            wish: None,
+            wish_file: None,
+            module: Some("component"),
+        },
+    );
+    assert!(
+        anchor.contains("CONTRACT_BUDGET"),
+        "oversized CONTRACT needs a reference marker"
+    );
+    assert!(
+        anchor.contains(&axiom::seams::sha256_hex(map.as_bytes())),
+        "reference must digest the file bytes"
+    );
     for heading in ["AMENDMENT First", "AMENDMENT Second", "AMENDMENT Third"] {
-        assert!(anchor.contains(heading), "missing amendment heading: {heading}");
+        assert!(
+            anchor.contains(heading),
+            "missing amendment heading: {heading}"
+        );
     }
-    assert!(!anchor.contains("αα"), "a reference replaces rather than truncates a section");
+    assert!(
+        !anchor.contains("αα"),
+        "a reference replaces rather than truncates a section"
+    );
 }
 
 #[test]
@@ -54,24 +72,53 @@ fn test_matrix_preserves_scaffold_row_kinds() {
             format!("  {} | {} | tests/smoke.rs::smoke | expected | cargo test --test smoke\n", kind.as_str(), kind.as_str())
         }).collect::<String>());
     let parsed = parse::parse_brief(&text);
-    assert!(parsed.is_ok(), "brief parser must accept all six scaffold row kinds: {parsed:?}");
+    assert!(
+        parsed.is_ok(),
+        "brief parser must accept all six scaffold row kinds: {parsed:?}"
+    );
     let rows = brief_gate::matrix_rows(&parsed.unwrap());
     assert_eq!(rows[0].class, "behaviour");
     assert_eq!(rows[0].kind, RowKind::New);
-    assert_eq!(rows.iter().skip(1).map(|row| row.kind).collect::<Vec<_>>(), RowKind::ALL);
+    assert_eq!(
+        rows.iter().skip(1).map(|row| row.kind).collect::<Vec<_>>(),
+        RowKind::ALL
+    );
 }
 
 #[test]
 fn accept_and_full_test_require_portable_commands() {
     for windows in [false, true] {
-        for cmd in ["CARGO_HOME=x cargo test --test smoke", "cargo test | tee log", "cd tests && cargo test", "cargo test $NAME", "cargo test %NAME%", "export NAME=x", "set NAME=x", "cargo test > log", "cargo test; echo ok", "cargo test &"] {
+        for cmd in [
+            "CARGO_HOME=x cargo test --test smoke",
+            "cargo test | tee log",
+            "cd tests && cargo test",
+            "cargo test $NAME",
+            "cargo test %NAME%",
+            "export NAME=x",
+            "set NAME=x",
+            "cargo test > log",
+            "cargo test; echo ok",
+            "cargo test &",
+        ] {
             let map = MAP.replace("cargo test --test smoke", cmd) + &format!("FULL TEST `{cmd}`\n");
             for module in [Some("component"), None] {
-                assert!(parse::lint_map_for_os(&map, None, None, windows).iter().any(|problem| problem.kind == "accept_shell" && problem.module.as_deref() == module), "nonportable command must be refused on either platform: {cmd}, {module:?}");
+                assert!(
+                    parse::lint_map_for_os(&map, None, None, windows)
+                        .iter()
+                        .any(|problem| problem.kind == "accept_shell"
+                            && problem.module.as_deref() == module),
+                    "nonportable command must be refused on either platform: {cmd}, {module:?}"
+                );
             }
         }
-        let cmd = "cargo test --test smoke && python -m unittest discover -s tools/ab -p \"test_*.py\"";
+        let cmd =
+            "cargo test --test smoke && python -m unittest discover -s tools/ab -p \"test_*.py\"";
         let map = MAP.replace("cargo test --test smoke", cmd) + &format!("FULL TEST `{cmd}`\n");
-        assert!(!parse::lint_map_for_os(&map, None, None, windows).iter().any(|problem| problem.kind == "accept_shell"), "portable command chain must pass");
+        assert!(
+            !parse::lint_map_for_os(&map, None, None, windows)
+                .iter()
+                .any(|problem| problem.kind == "accept_shell"),
+            "portable command chain must pass"
+        );
     }
 }

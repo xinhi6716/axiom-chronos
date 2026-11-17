@@ -410,14 +410,7 @@ fn context_units_and_entry_boundaries() {
     );
     write(p, "astra/plan-final.md", "### X Unrelated\nsrc/ab/file\n### Y Related\nsrc/a/file\n## Coverage\n### Z Hidden\nsrc/a/file\n");
     write(p, "decisions.md", "- general choice\n  - src/ab/file secret continuation\n- src/a/file selected\n1. ab secret\nplain global\n");
-    assert_eq!(
-        call(p, &["unit", "add", "u-a", "--track", "a"], false).exit_code,
-        0
-    );
-    assert_eq!(
-        call(p, &["unit", "add", "u-ab", "--track", "ab"], false).exit_code,
-        0
-    );
+    write(p, "units.tsv", "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu-a\ta\tpending\t\t\t\t\nu-ab\tab\tpending\t\t\t\t\n");
     let c = module_context(p, "a", p).unwrap();
     assert_eq!(c.units.len(), 1);
     assert_eq!(c.units[0].unit, "u-a");
@@ -579,22 +572,17 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
         posix_env_prefix(r#"RUSTFLAGS="-D warnings" cargo test"#).as_deref(),
         Some(r#"RUSTFLAGS="-D warnings""#)
     );
-    // sh runs the prefix as an environment assignment, as intended.
-    assert!(problems(&map(prefixed, prefixed), false).is_empty());
+    let posix = problems(&map(prefixed, prefixed), false);
+    assert_eq!(posix.iter().filter(|(k, _)| k == "accept_shell").count(), 2);
     assert_eq!(posix_env_prefix(prefixed).as_deref(), Some("CARGO_HOME=x"));
     assert_eq!(posix_env_prefix(plain), None);
-    // orch map applies the rule of the host it runs on.
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
     init(p);
     write(p, "modules.md", &map(prefixed, plain));
     let o = call(p, &["map"], false);
-    if cfg!(windows) {
-        assert_eq!(o.exit_code, 1, "{}", o.stdout);
-        assert!(o.stderr.contains("accept_env:") && o.stderr.contains("wish environment"), "{}", o.stderr);
-    } else {
-        assert_eq!(o.exit_code, 0, "{}", o.stderr);
-    }
+    assert_eq!(o.exit_code, 1, "{}", o.stdout);
+    assert!(o.stderr.contains("accept_shell:") && o.stderr.contains("wish environment"), "{}", o.stderr);
     write(p, "modules.md", &map(plain, plain));
     assert_eq!(call(p, &["map"], false).exit_code, 0);
 }

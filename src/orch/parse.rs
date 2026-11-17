@@ -143,7 +143,7 @@ fn is_valid_setting(line: &str) -> bool {
         || valid("TIER", &["luna"])
         || valid("RISK", &RISKS)
 }
-const SECTION_FIELDS: [&str; 9] = [
+const SECTION_FIELDS: [&str; 16] = [
     "GOAL",
     "SCOPE",
     "VERIFY",
@@ -153,6 +153,13 @@ const SECTION_FIELDS: [&str; 9] = [
     "RISK",
     "CONTRACT",
     "TEST_MATRIX",
+    "SERVES",
+    "PLAYBOOK",
+    "UNCHANGED",
+    "LEVER",
+    "ROOT_CAUSE",
+    "PROTOTYPE",
+    "DECISION",
 ];
 /// The complete SCOPE section: its own line and every following line up to the next brief field,
 /// bullets and blank lines allowed. Line numbers in errors are 1-based in the whole brief.
@@ -251,45 +258,7 @@ fn brief_sections(body: &str, scope: &[String]) -> Result<(Vec<String>, Vec<Matr
     if matrix_seen && !contract_seen {
         return Err("has TEST_MATRIX without CONTRACT".into());
     }
-    let mut rows: Vec<MatrixRow> = Vec::new();
-    for raw in raw_rows {
-        let parts: Vec<_> = raw.splitn(5, '|').map(str::trim).collect();
-        let target = parts.get(2).and_then(|s| s.split_once("::"));
-        if parts.len() != 5
-            || parts.iter().any(|s| s.is_empty())
-            || target.is_none_or(|(f, c)| f.trim().is_empty() || c.trim().is_empty())
-        {
-            return Err(format!("has an incomplete TEST_MATRIX row: {raw}"));
-        }
-        let id = parts[0];
-        let mut chars = id.chars();
-        if !chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Err(format!("has an invalid TEST_MATRIX id {id}"));
-        }
-        if rows.iter().any(|r| r.id == id) {
-            return Err(format!("has a duplicate TEST_MATRIX id {id}"));
-        }
-        let kind = parts[1];
-        if !["behaviour", "edge", "failure"].contains(&kind) {
-            return Err(format!("has an unknown TEST_MATRIX kind {kind}"));
-        }
-        let (file, case) = target.unwrap();
-        let (file, case) = (file.trim(), case.trim());
-        if !covers(scope, file) {
-            return Err(format!("has a TEST_MATRIX test outside SCOPE: {file}"));
-        }
-        rows.push(MatrixRow {
-            id: id.into(),
-            kind: kind.into(),
-            file: file.into(),
-            case: case.into(),
-            assertion: parts[3].into(),
-            command: parts[4].into(),
-        });
-    }
-    Ok((contract, rows))
+    Ok((contract, super::brief_gate::parse_matrix(raw_rows, scope)?))
 }
 pub fn parse_brief(text: &str) -> Result<Brief, String> {
     let start = text.lines().position(|line| is_field(line, "GOAL"));
@@ -309,7 +278,7 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
         } else { body_lines.push(line); }
     }
     let body = body_lines.join("\n");
-    let f = fields(&body, &["GOAL", "SCOPE", "VERIFY", "CONTEXT"]);
+    let f = fields(&body, &SECTION_FIELDS);
     if f.get("GOAL").is_none_or(|s| s.trim().is_empty()) {
         return Err("is missing GOAL".into());
     }
@@ -871,6 +840,11 @@ pub fn lint_map_for_os(
             for message in env_problems("ACCEPT", &command) {
                 add("accept_env", message);
             }
+            if !command.is_empty() {
+                if let Err(e) = super::brief_gate::portable_steps(&command) {
+                    add("accept_shell", format!("ACCEPT: {}", e.message));
+                }
+            }
         }
         let serves = words(f.get("SERVES").map_or("", String::as_str));
         if f.contains_key("SERVES") && serves.is_empty() {
@@ -951,6 +925,15 @@ pub fn lint_map_for_os(
             kind: "full_test_env".into(),
             message,
         });
+    }
+    if let Some(command) = &full_test {
+        if let Err(e) = super::brief_gate::portable_steps(command) {
+            problems.push(MapProblem {
+                module: None,
+                kind: "accept_shell".into(),
+                message: format!("FULL TEST: {}", e.message),
+            });
+        }
     }
     if let Some(plan) = plan {
         let items = parse_plan(plan);

@@ -5,6 +5,22 @@ pub const CONTRACT_BUDGET: usize = 4096;
 pub const WISH_BUDGET: usize = 4096;
 pub const RESTORE_CAP: usize = 24576;
 
+fn contract_reference(module: &str, path: &Path, map: &str, block: &str) -> String {
+    let digest = crate::seams::sha256_hex(map.as_bytes());
+    let mut reference = format!(
+        "CONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs for module {module} in {} (sha256 {digest}).\n",
+        path.display(),
+    );
+    if reference.len() > CONTRACT_BUDGET {
+        reference = format!("CONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs in {} (sha256 {digest}).\n", path.display());
+    }
+    for heading in block.lines().filter(|line| is_field(line, "AMENDMENT")) {
+        reference.push_str(heading);
+        reference.push('\n');
+    }
+    reference
+}
+
 pub fn dispatcher_rules() -> String {
     let contents = crate::engine::FILES
         .iter()
@@ -129,15 +145,13 @@ pub fn anchor_text(store: &Path, anchor: &Anchor<'_>) -> String {
     if let Some(module) = anchor.module {
         let block = std::fs::read_to_string(&map)
             .ok()
-            .and_then(|text| contract_block(&text, module));
-        if let Some(block) = block {
-            rest.push_str(&section(
-                &format!("CONTRACT of module {module}, verbatim from {map_path}:\n"),
-                &block,
-                CONTRACT_BUDGET,
-                "contract",
-                &map_path,
-            ));
+            .and_then(|text| contract_block(&text, module).map(|block| (text, block)));
+        if let Some((text, block)) = block {
+            if block.len() > CONTRACT_BUDGET {
+                rest.push_str(&contract_reference(module, &map, &text, &block));
+            } else {
+                rest.push_str(&format!("CONTRACT of module {module}, verbatim from {map_path}:\n{block}\n"));
+            }
         } else {
             rest.push_str(&format!(
                 "CONTRACT of module {module}: not found in {map_path}.\n"
@@ -176,7 +190,7 @@ pub fn anchor_text(store: &Path, anchor: &Anchor<'_>) -> String {
     let mut offset = 0;
     let mut markers = String::new();
     for line in result.split_inclusive('\n') {
-        if line.starts_with("INCOMPLETE:") {
+        if line.starts_with("INCOMPLETE:") || line.starts_with("CONTRACT_BUDGET:") {
             before_markers = before_markers.min(offset);
             // A caller-supplied line or path can itself exceed the entire cap.
             if line.len() <= RESTORE_CAP - markers.len() {
