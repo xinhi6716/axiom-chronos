@@ -1,4 +1,4 @@
-use crate::base::Res;
+use crate::base::{Failure, Res};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,4 +112,45 @@ pub fn check_reply(store: &Path) -> Res<()> {
 pub fn done_gate(store: &Path) -> Res<()> {
     let _ = store;
     Ok(())
+}
+
+#[derive(Debug)]
+pub struct Step {
+    pub id: &'static str,
+    pub gate: &'static str,
+    pub text: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub playbook: Playbook,
+    pub source: &'static str,
+    pub mode: &'static str,
+    pub steps: Vec<Step>,
+    pub answer_schema: Option<&'static str>,
+    pub reply: Option<&'static str>,
+}
+
+pub fn catalog() -> Res<&'static [Entry]> {
+    Err(Failure::new("not_implemented", "playbook catalog"))
+}
+
+pub fn effective_mode(p: Playbook, mode: &str, wish: &str) -> &'static str {
+    let _ = (p, mode, wish);
+    "change"
+}
+
+pub fn design_checkpoint(wish: &str) -> bool {
+    let _ = wish;
+    false
+}
+
+pub fn forensics_follow_up(store: &Path) -> Res<Option<Playbook>> {
+    let _ = store;
+    Err(Failure::new("not_implemented", "forensics follow-up"))
+}
+
+pub fn resolved_reply(store: &Path) -> Res<Vec<(&'static str, String)>> {
+    let _ = store;
+    Err(Failure::new("not_implemented", "reply resolution"))
 }
