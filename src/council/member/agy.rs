@@ -373,7 +373,7 @@ fn ask_agy_stdin_direct(
 
 /// The last `result` event of an agy stream, unwrapped to the envelope `--output-format json`
 /// prints. Events are tagged `event` by agy; `type` is accepted for older stand-ins.
-fn stream_result(stdout: &str) -> Option<Value> {
+pub(super) fn stream_result(stdout: &str) -> Option<Value> {
     let line = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())

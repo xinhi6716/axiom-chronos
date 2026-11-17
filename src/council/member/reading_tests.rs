@@ -1,4 +1,4 @@
-use super::agy::agy_answer;
+use super::agy::{agy_answer, stream_result};
 use super::claude_call_tests::fake;
 use super::*;
 
