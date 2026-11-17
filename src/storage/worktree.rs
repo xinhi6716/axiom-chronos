@@ -3,11 +3,7 @@ use super::{
     retention::{self, AuditRecord},
     Class, Entry, EntryState, Ledger, Owner, Policy,
 };
-use crate::{
-    base::{self, Failure, Res},
-    goal::Goal,
-    orch::{events, store},
-};
+use crate::base::{self, events, goal::Goal, Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -147,6 +143,7 @@ fn register_inner(
     path: &Path,
     owner: &Owner,
     record_head: bool,
+    engine_created: bool,
 ) -> Res<Option<Entry>> {
     if !is_linked_worktree(path)? || !same(path, &root(path)?) {
         return Ok(None);
@@ -156,13 +153,19 @@ fn register_inner(
     let ledger = Ledger::open(home)?;
     let existing = ledger.get(path)?;
     let mut meta = json!({"repo": path_string(&repo), "branch": branch, "head": head});
-    if existing.is_none() {
+    if existing
+        .as_ref()
+        .is_none_or(|e| e.state == EntryState::Deleted)
+    {
         meta["worktree_state"] = json!("active");
         if record_head {
             meta["registered_head"] = json!(head);
         }
     }
-    let entry = ledger.register(path, Class::Worktree, owner, meta)?;
+    if engine_created {
+        meta["engine_created"] = json!(true);
+    }
+    let entry = ledger.take_over(path, Class::Worktree, owner, meta)?;
     register_caches(&ledger, path, owner, true)?;
     Ok(Some(entry))
 }
@@ -182,7 +185,7 @@ fn register_caches(ledger: &Ledger, path: &Path, owner: &Owner, touch: bool) -> 
                         .is_some_and(|p| same(Path::new(p), path))
             })
         {
-            ledger.register(
+            ledger.take_over(
                 &target,
                 Class::BuildCache,
                 owner,
@@ -193,7 +196,10 @@ fn register_caches(ledger: &Ledger, path: &Path, owner: &Owner, touch: bool) -> 
     Ok(())
 }
 pub fn register(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
-    register_inner(home, path, owner, true)
+    register_inner(home, path, owner, true, false)
+}
+pub fn register_engine(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
+    register_inner(home, path, owner, true, true)
 }
 fn main_dir(common: &Path, repo: &Path) -> Res<PathBuf> {
     if common.file_name().is_some_and(|n| n == ".git") {
@@ -249,9 +255,31 @@ pub fn shared_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option
     Ok(Some(target))
 }
 pub fn worker_env(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Vec<(String, String)>> {
-    Ok(shared_target(home, repo_path, owner)?
+    Ok(writer_target(home, repo_path, owner)?
         .map(|p| vec![("CARGO_TARGET_DIR".into(), p.to_string_lossy().into_owned())])
         .unwrap_or_default())
+}
+pub fn writer_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option<PathBuf>> {
+    if !repo_path.join("Cargo.toml").is_file()
+        || common_dir(repo_path)?.is_none()
+        || !same(repo_path, &root(repo_path)?)
+    {
+        return Ok(None);
+    }
+    let mut identity = path_string(repo_path);
+    if cfg!(windows) {
+        identity.make_ascii_lowercase();
+    }
+    let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let target = ledger::normalize(&home.join("build-cache").join(format!("writer-{hash}")));
+    fs::create_dir_all(&target).map_err(io)?;
+    Ledger::open(home)?.take_over(
+        &target,
+        Class::BuildCache,
+        owner,
+        json!({"worktree": path_string(repo_path), "worktree_state": "active"}),
+    )?;
+    Ok(Some(target))
 }
 fn listed(repo: &Path) -> Res<Vec<PathBuf>> {
     let output = required(repo, ["worktree", "list", "--porcelain"])?;
@@ -324,11 +352,16 @@ fn scan_inner(home: &Path, now_ms: i64, persist: bool) -> Res<Vec<Worktree>> {
                 State::Dirty
             } else {
                 let mut tip = None;
-                for name in [
+                let integration = e
+                    .owner
+                    .wish
+                    .as_deref()
+                    .map(|wish| format!("refs/heads/integration/{wish}"));
+                for name in integration.as_deref().into_iter().chain([
                     "refs/remotes/origin/HEAD",
                     "refs/heads/main",
                     "refs/heads/master",
-                ] {
+                ]) {
                     let (ok, output, _) = git(&e.path, ["rev-parse", "--verify", name])?;
                     if ok {
                         tip = Some(output);
@@ -431,7 +464,7 @@ pub fn adopt(home: &Path, repo: &Path) -> Res<Vec<Worktree>> {
         if !same(&path, &main) && is_linked_worktree(&path)? {
             let ledger = Ledger::open(home)?;
             if ledger.get(&path)?.is_none() {
-                register_inner(home, &path, &owner, false)?;
+                register_inner(home, &path, &owner, false, false)?;
             }
             paths.push(path);
         }
@@ -460,7 +493,7 @@ pub fn announce_merged(home: &Path, now_ms: i64) -> Res<Vec<Worktree>> {
         }
         let data = json!({"path": w.path, "branch": w.branch, "build_caches": w.build_caches});
         if let Some(wish) = &w.owner.wish {
-            let store = store::wish_store(home, &w.owner.project, Some(wish))?;
+            let store = base::wish_store(home, &w.owner.project, Some(wish))?;
             if store.is_dir() {
                 events::append_event(&store, EVENT_CLEANUP_AVAILABLE, None, None, data.clone())?;
             }
@@ -497,6 +530,15 @@ pub fn remove(home: &Path, path: &Path, confirmed: bool, now_ms: i64) -> Res<Rem
         return Err(Failure::new(
             "worktree_busy",
             "worktree is active, dirty or leased",
+        ));
+    }
+    if !ledger
+        .get(&worktree.path)?
+        .is_some_and(|e| e.meta["engine_created"] == true)
+    {
+        return Err(Failure::new(
+            "not_engine_worktree",
+            "discovered worktrees are audit-only",
         ));
     }
     let caches = worktree.build_caches.clone();
