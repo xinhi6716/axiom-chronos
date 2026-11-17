@@ -155,6 +155,52 @@ fn wait_ready_times_out_without_content_ready() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+#[cfg(windows)]
+#[test]
+fn waits_for_content_ready() {
+    use std::cell::Cell;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("temporary perf log directory");
+    let log = dir.path().join("perf.jsonl");
+    std::fs::write(&log, "{\"t\":\"first_frame\"}\n").expect("write first_frame fixture");
+    let log_path = log.to_str().expect("UTF-8 perf log path");
+    let snapshots = Cell::new(0);
+    let fake_snapshot = || {
+        snapshots.set(snapshots.get() + 1);
+        Ok("fake PNG")
+    };
+
+    let result = png_support::capture_when_ready(
+        log_path,
+        Instant::now() + Duration::from_millis(20),
+        fake_snapshot,
+    );
+    assert_eq!(snapshots.get(), 0, "first_frame must not trigger a snapshot");
+    assert_eq!(
+        result,
+        Err("content_ready timed out".into()),
+        "first_frame alone must time out waiting for content_ready"
+    );
+
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("open fake perf log for append"),
+        r#"{{"t":"content_ready"}}"#
+    )
+    .expect("append content_ready fixture");
+    let result = png_support::capture_when_ready(
+        log_path,
+        Instant::now() + Duration::from_secs(2),
+        fake_snapshot,
+    );
+    assert_eq!(result, Ok("fake PNG"), "content_ready must release capture");
+    assert_eq!(snapshots.get(), 1, "capture must take exactly one snapshot");
+}
+
 fn source_body<'a>(source: &'a str, signature: &str) -> &'a str {
     let tail = source.split_once(signature).expect("source signature").1;
     let start = tail.find('{').expect("body opening brace");

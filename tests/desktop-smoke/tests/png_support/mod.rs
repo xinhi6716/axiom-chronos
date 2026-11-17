@@ -15,6 +15,15 @@ mod native;
 #[cfg(windows)]
 pub use native::{capture, dpi, launch};
 
+#[cfg(windows)]
+pub(super) fn capture_when_ready<T>(
+    _log_path: &str,
+    _deadline: Instant,
+    _snapshot: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    Err("not_implemented".into())
+}
+
 pub fn wait_ready(log_text_or_path: &str, deadline: Instant) -> Result<(), String> {
     loop {
         if Instant::now() >= deadline {
