@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -157,6 +158,66 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(calls, ["A", "B"] * 5, "base and change must alternate")
             self.assertFalse(got["passed"], "only base-tree limits may control the gate")
 
+    def limits_change_in_change_tree_ignored(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            base, change = root / "base", root / "change"
+            frozen = write_limits(base, limits())
+            relaxed = limits()
+            relaxed["metrics"]["orch_status_ms"]["max_ratio"] = 1.30
+            write_limits(change, relaxed)
+            base_exe, change_exe = str(base / "axiom.exe"), str(change / "axiom.exe")
+            measure = fake_measure({base_exe: {"orch_status_ms": 100}, change_exe: {"orch_status_ms": 120}})
+            with mock.patch.object(bench, "measure", measure), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                status = gate.main(["--base", base_exe, "--change", change_exe,
+                                    "--out", str(root / "out"), "--repeats", "5"])
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["verdict"], "slower", "change-tree limits must not excuse a regression")
+            self.assertEqual(status, 1)
+            self.assertEqual(result["limits_sha256"], bench.sha256(frozen))
+
+    def overlap_within_noise_is_fail(self):
+        base, change = vetted(), vetted()
+        base["metrics"]["orch_status_ms"] = metric([91, 100, 100, 100, 100])
+        change["metrics"]["orch_status_ms"] = metric([88, 88, 88, 88, 93])
+        result = gate.compare(base, change, limits(), require_faster=True)
+        self.assertFalse(result["passed"], "overlapping ranges must not pass an improvement claim")
+        self.assertEqual(result["verdict"], "no measurable difference")
+        self.assertTrue(gate.compare(base, change, limits())["passed"], "only the speedup claim must fail")
+        change["metrics"]["orch_status_ms"] = metric([88, 88, 88, 88, 90])
+        self.assertTrue(gate.compare(base, change, limits(), require_faster=True)["passed"],
+                        "separated ranges with the same medians must pass the improvement gate")
+
+    def alternating_runs_and_base_limits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base, change = root / "base", root / "change"
+            budgets = limits()
+            budgets["metrics"]["new_ms"] = {"direction": "lower", "absolute": 11}
+            write_limits(base, budgets)
+            budgets["metrics"]["new_ms"]["absolute"] = 9
+            write_limits(change, budgets)
+            base_exe, change_exe = str(base / "axiom.exe"), str(change / "axiom.exe")
+            measure = fake_measure({base_exe: {}, change_exe: {"new_ms": 10}})
+            result = gate.run_gate([base_exe], [change_exe], base, root / "out", repeats=5, measure_fn=measure)
+            self.assertEqual([call.args[0][-1] for call in measure.call_args_list], [base_exe, change_exe] * 5,
+                             "new work must still be measured in alternating base/change pairs")
+            self.assertTrue(result["passed"], "new work must use the base tree's absolute budget")
+            self.assertEqual(result["metrics"]["new_ms"], {"absolute": 11, "change": 10})
+
+    def test_runs_alternate_ab(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_limits(root, limits())
+            measure = fake_measure({"A": {}, "B": {}})
+            gate.run_gate(["A"], ["B"], root, root / "out", repeats=5, measure_fn=measure)
+            self.assertEqual([(call.args[0][-1], call.kwargs["repeats"]) for call in measure.call_args_list],
+                             [("A", 1), ("B", 1)] * 5, "measurement calls must alternate A/B one run at a time")
+            for side in ("base", "change"):
+                recorded = json.loads((root / "out" / f"{side}.json").read_text(encoding="utf-8"))
+                self.assertEqual(recorded["method"]["order"], ["base", "change"] * 5)
+                self.assertEqual(len(recorded["runs"]), 5)
+
     def test_fake_axiom_keeps_errors_and_imports_scorer(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -222,6 +283,35 @@ def metric(samples):
 
 def limits():
     return {"version": 1, "metrics": {"orch_status_ms": {"direction": "lower", "max_ratio": 1.05}}}
+
+
+def write_limits(tree, rules):
+    path = tree / "tools/bench/limits.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(rules), encoding="utf-8")
+    return path.read_bytes()
+
+
+def fake_measure(samples_by_exe):
+    def measure(command, out, *, repeats, claim, **kwargs):
+        data = vetted()
+        data["claim"] = dict(claim)
+        data["method"]["repeats"] = repeats
+        data["runs"] = data["runs"][:1]
+        data["runs"][0].update(claim_text=claim["text"], started_at=claim["written_at"] + 1)
+        samples = {"orch_status_ms": 100, **samples_by_exe[command[-1]]}
+        data["metrics"] = {name: metric([value]) for name, value in samples.items()}
+        return data
+    return mock.Mock(side_effect=measure)
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(EvidenceTests(name) for name in (
+        "limits_change_in_change_tree_ignored",
+        "overlap_within_noise_is_fail",
+        "alternating_runs_and_base_limits",
+    ))
+    return tests
 
 
 if __name__ == "__main__":
