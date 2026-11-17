@@ -354,6 +354,10 @@ impl Budget {
     }
 
     pub fn charge(&mut self, provider: &str, usd: Option<f64>, tokens: u64) -> Res<()> {
+        self.charge_total(provider, usd, Some(tokens))
+    }
+
+    pub(crate) fn charge_total(&mut self, provider: &str, usd: Option<f64>, tokens: Option<u64>) -> Res<()> {
         if usd.is_some_and(|usd| !usd.is_finite() || usd < 0.0) {
             return Err(Failure::new(
                 "invalid_argument",
@@ -363,7 +367,10 @@ impl Budget {
         let _lock = lock(&self.path)?;
         self.refresh()?;
         let mut next = self.state.clone();
-        let spend = &mut next.spent.entry(provider.to_owned()).or_default().totals;
+        let member = next.spent.entry(provider.to_owned()).or_default();
+        member.usage_unknown |= tokens.is_none();
+        let spend = &mut member.totals;
+        let tokens = tokens.unwrap_or_default();
         match usd {
             Some(usd) => {
                 spend.usd += usd;

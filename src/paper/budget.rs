@@ -3,6 +3,7 @@ use crate::engine::budgets::{self, Role};
 use crate::paper::{models::PassModels, paper_dir, SpendEstimate};
 use crate::research_program::{budget::Budget, history};
 use crate::seams::sha256_hex;
+use serde_json::json;
 use std::path::Path;
 
 pub const PAPER_PROGRAM_TYPE: &str = "paper_four_pass";
@@ -52,37 +53,21 @@ fn role(member: &str) -> Role {
 #[derive(Debug)]
 pub struct PaperBudget {
     budget: Budget,
-    fable_cap_usd: f64,
     latched: bool,
 }
 
 impl PaperBudget {
     pub fn open(store: &Path, run_id: &str, fable_cap_usd: f64) -> Res<Self> {
         let budget = Budget::open(&paper_dir(store).join("budget.json"), run_id, fable_cap_usd)?;
-        let fable_cap_usd = budget.cap_usd();
         Ok(Self {
             budget,
-            fable_cap_usd,
             latched: false,
         })
     }
 
     pub fn before_call(&self, store: &Path, home: &Path, member: &str, model: &str) -> Res<()> {
         if self.latched {
-            return Err(Failure::new("budget_exceeded", "budget recording failed"));
-        }
-        if member == "fable" {
-            let summary = self.budget.summary(PAPER_PROGRAM_TYPE, &[], false);
-            let unpriced = summary
-                .per_provider
-                .get("fable")
-                .is_some_and(|spend| spend.unpriced_tokens > 0);
-            if self.fable_cap_usd - self.fable_spent() <= 0.0 || unpriced {
-                return Err(Failure::new(
-                    "budget_exceeded",
-                    "fable budget exceeded or unpriced",
-                ));
-            }
+            return Err(Failure::new("metering_failed", "budget recording failed"));
         }
         budgets::check_model(store, home, role(member), "paper", model)
     }
@@ -96,9 +81,14 @@ impl PaperBudget {
         usd: Option<f64>,
         tokens: u64,
     ) -> Res<()> {
-        let result = self.budget.charge(member, usd, tokens).and_then(|()| {
-            budgets::record_model(store, home, role(member), model, usd, 0, tokens, "paper")
-                .map(|_| ())
+        let total = (tokens > 0).then_some(tokens);
+        let result = self.budget.charge_total(member, usd, total).and_then(|()| {
+            budgets::record_receipt(store, role(member), &json!({
+                "model":model, "usd":usd, "total_tokens":total,
+                "input_tokens":null, "cached_input_tokens":null, "uncached_input_tokens":null,
+                "output_tokens":null, "unpriced_tokens":if usd.is_none() { total } else { Some(0) },
+            }), "paper")?;
+            crate::usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
         });
         if result.is_err() {
             self.latched = true;
