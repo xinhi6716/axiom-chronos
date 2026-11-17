@@ -97,8 +97,8 @@ fn invalid(e: impl std::fmt::Display) -> Failure {
     Failure::new("invalid_argument", e.to_string())
 }
 
-fn append(home: &Path, entry: &Entry) -> Res<()> {
-    let dir = home.join("usage");
+fn append(ledger_root: &Path, entry: &Entry) -> Res<()> {
+    let dir = ledger_root.join("usage");
     fs::create_dir_all(&dir).map_err(io)?;
     let mut line = serde_json::to_vec(entry).map_err(invalid)?;
     line.push(b'\n');
@@ -119,6 +119,16 @@ pub fn charge(
     cost_usd: Option<f64>,
     caller: &str,
 ) -> Res<Option<Pool>> {
+    charge_in(home, model, tokens, cost_usd, caller)
+}
+
+pub fn charge_in(
+    ledger_root: &Path,
+    model: &str,
+    tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    caller: &str,
+) -> Res<Option<Pool>> {
     let Some(pool) = pool_for_model(model) else {
         return Ok(None);
     };
@@ -126,7 +136,7 @@ pub fn charge(
         return Err(invalid("invalid cost"));
     }
     append(
-        home,
+        ledger_root,
         &Entry::Charge {
             pool,
             model: model.into(),
@@ -141,8 +151,12 @@ pub fn charge(
 /// Record a provider exhaustion mark. When the provider gives no reset time,
 /// callers should pass the current time plus 60 minutes as `until_ms`.
 pub fn mark_exhausted(home: &Path, pool: Pool, until_ms: i64, reason: &str) -> Res<()> {
+    mark_exhausted_in(home, pool, until_ms, reason)
+}
+
+pub fn mark_exhausted_in(ledger_root: &Path, pool: Pool, until_ms: i64, reason: &str) -> Res<()> {
     append(
-        home,
+        ledger_root,
         &Entry::Exhausted {
             pool,
             until_ms,
@@ -152,6 +166,10 @@ pub fn mark_exhausted(home: &Path, pool: Pool, until_ms: i64, reason: &str) -> R
 }
 
 pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
+    status_in(home, home, now_ms)
+}
+
+pub fn status_in(home: &Path, ledger_root: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
     let limits: Limits = match fs::read(home.join("settings/pools.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
@@ -167,7 +185,27 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
             exhausted_until_ms: None,
         })
         .collect();
-    let path = home.join("usage/pools.jsonl");
+    let shared = home == ledger_root || home.canonicalize().ok().zip(ledger_root.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    read_ledger(home, now_ms, &mut statuses)?;
+    if !shared {
+        read_ledger(ledger_root, now_ms, &mut statuses)?;
+    }
+    for (s, limit) in statuses
+        .iter_mut()
+        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit])
+    {
+        s.remaining = match (limit, s.used_tokens) {
+            (Some(limit), Some(used)) => Remaining::Known {
+                tokens: limit.saturating_sub(used),
+            },
+            _ => Remaining::Unknown,
+        };
+    }
+    Ok(statuses)
+}
+
+fn read_ledger(ledger_root: &Path, now_ms: i64, statuses: &mut [PoolStatus]) -> Res<()> {
+    let path = ledger_root.join("usage/pools.jsonl");
     let mut contents = String::new();
     match File::open(path) {
         Ok(mut file) => {
@@ -206,26 +244,7 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
             Entry::Exhausted { .. } => {}
         }
     }
-    for (s, limit) in statuses
-        .iter_mut()
-        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit])
-    {
-        s.remaining = match (limit, s.used_tokens) {
-            (Some(limit), Some(used)) => Remaining::Known {
-                tokens: limit.saturating_sub(used),
-            },
-            _ => Remaining::Unknown,
-        };
-    }
-    Ok(statuses)
-}
-
-pub fn status_in(_home: &Path, _ledger_root: &Path, _now_ms: i64) -> Res<Vec<PoolStatus>> {
-    Err(Failure::new("not_implemented", "combined pool ledger"))
-}
-
-pub fn mark_exhausted_in(_ledger_root: &Path, _pool: Pool, _until_ms: i64, _reason: &str) -> Res<()> {
-    Err(Failure::new("not_implemented", "isolated exhaustion mark"))
+    Ok(())
 }
 
 pub fn check(home: &Path, model: &str) -> Res<()> {

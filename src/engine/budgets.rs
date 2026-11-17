@@ -79,27 +79,28 @@ pub fn spent(store: &Path, role: Role) -> Res<Spend> {
     }
     Ok(spend)
 }
-pub fn spent_in(_store: &Path, _ledger_root: &Path, _role: Role) -> Res<Spend> {
-    Err(Failure::new("not_implemented", "combined role ledger"))
-}
-pub fn check_model_in(_ledger_root: &Path, _store: &Path, _role: Role, _call: &str, _model: &str) -> Res<()> {
-    Err(Failure::new("not_implemented", "isolated budget check"))
-}
-pub fn record_model_in(
-    _ledger_root: &Path, _role: Role, _model: &str, _usd: Option<f64>,
-    _input_tokens: u64, _output_tokens: u64, _call: &str,
-) -> Res<Event> {
-    Err(Failure::new("not_implemented", "isolated role ledger"))
+pub fn spent_in(store: &Path, ledger_root: &Path, role: Role) -> Res<Spend> {
+    let live = spent(store, role)?;
+    if store == ledger_root || store.canonicalize().ok().zip(ledger_root.canonicalize().ok()).is_some_and(|(a, b)| a == b) {
+        return Ok(live);
+    }
+    let isolated = spent(ledger_root, role)?;
+    let usd = live.usd + isolated.usd;
+    Ok(Spend { usd, unknown: live.unknown || isolated.unknown || !usd.is_finite() })
 }
 pub fn check(store: &Path, role: Role, call: &str) -> Res<()> {
+    check_in(store, store, role, call)
+}
+
+pub fn check_in(ledger_root: &Path, store: &Path, role: Role, call: &str) -> Res<()> {
     let Some(limit) = policy::load(store)?.budgets.get(&role).copied() else {
         return Ok(());
     };
-    let s = spent(store, role)?;
+    let s = spent_in(store, ledger_root, role)?;
     if s.unknown || s.usd >= limit {
         let reason = if s.unknown { "unknown_spend" } else { "spent" };
         let result = events::append_if(
-            store,
+            ledger_root,
             kinds::BUDGET_EXCEEDED,
             None,
             None,
@@ -127,19 +128,35 @@ pub fn record(
     output_tokens: u64,
     call: &str,
 ) -> Res<Event> {
+    record_in(store, role, model, usd, input_tokens, output_tokens, call)
+}
+
+pub fn record_in(
+    ledger_root: &Path,
+    role: Role,
+    model: &str,
+    usd: Option<f64>,
+    input_tokens: u64,
+    output_tokens: u64,
+    call: &str,
+) -> Res<Event> {
     if usd.is_some_and(|v| !v.is_finite() || v < 0.0) {
         return Err(Failure::new("invalid_argument", "invalid spend"));
     }
     events::append_event(
-        store,
+        ledger_root,
         kinds::ROLE_SPEND,
         None,
         None,
         json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":output_tokens,"unpriced_tokens":if usd.is_none() {input_tokens.saturating_add(output_tokens)} else {0},"call":call}),
     )
 }
-pub fn check_model(store: &Path, _home: &Path, role: Role, call: &str, _model: &str) -> Res<()> {
-    check(store, role, call)
+pub fn check_model(store: &Path, _home: &Path, role: Role, call: &str, model: &str) -> Res<()> {
+    check_model_in(store, store, role, call, model)
+}
+
+pub fn check_model_in(ledger_root: &Path, store: &Path, role: Role, call: &str, _model: &str) -> Res<()> {
+    check_in(ledger_root, store, role, call)
 }
 
 /// A provider's complete receipt, including cache accounting and unknown pricing.
@@ -161,8 +178,22 @@ pub fn record_model(
     output_tokens: u64,
     call: &str,
 ) -> Res<Event> {
-    let event = record(store, role, model, usd, input_tokens, output_tokens, call)?;
-    crate::usage::pools::charge(home, model, input_tokens.checked_add(output_tokens), usd, call)?;
+    record_model_at(store, home, role, model, usd, input_tokens, output_tokens, call)
+}
+
+pub fn record_model_in(
+    ledger_root: &Path, role: Role, model: &str, usd: Option<f64>,
+    input_tokens: u64, output_tokens: u64, call: &str,
+) -> Res<Event> {
+    record_model_at(ledger_root, ledger_root, role, model, usd, input_tokens, output_tokens, call)
+}
+
+fn record_model_at(
+    role_root: &Path, pool_root: &Path, role: Role, model: &str, usd: Option<f64>,
+    input_tokens: u64, output_tokens: u64, call: &str,
+) -> Res<Event> {
+    let event = record_in(role_root, role, model, usd, input_tokens, output_tokens, call)?;
+    crate::usage::pools::charge_in(pool_root, model, input_tokens.checked_add(output_tokens), usd, call)?;
     Ok(event)
 }
 pub fn role_for_agent(subagent: &str) -> Option<Role> {
