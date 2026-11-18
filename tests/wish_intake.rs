@@ -60,7 +60,8 @@ fn zero_behavior_change_constraint_enables_parity_gate() {
             Playbook::BugFix,
             "change",
             "Fix it later. Don't change any code yet."
-        ),
+        )
+        .unwrap(),
         "answer"
     );
 }
@@ -100,4 +101,31 @@ fn unattended_wish_requires_done_predicate_and_decision_rows() {
         playbook::done_gate(s.path()).unwrap_err().kind,
         "decision_rows_required"
     );
+}
+
+#[test]
+fn read_only_wording_inside_a_build_wish_does_not_force_answer_mode() {
+    let wish = "Add a read-only flag to the CLI";
+    assert_eq!(
+        playbook::classify(wish, "change"),
+        Some(Playbook::Feature),
+        "a read-only feature is still a feature"
+    );
+    assert_eq!(
+        playbook::effective_mode(Playbook::Feature, "change", wish).unwrap(),
+        "change",
+        "a read-only flag does not make the wish read-only"
+    );
+    for wish in [
+        "Add a flag\nCONSTRAINTS: read-only",
+        "Read-only: look at how the counter starts",
+        "Diagnosis only. The counter starts at one.",
+        "Fix the counter, no code changes please",
+    ] {
+        assert_eq!(
+            playbook::effective_mode(Playbook::BugFix, "change", wish).unwrap(),
+            "answer",
+            "{wish}"
+        );
+    }
 }

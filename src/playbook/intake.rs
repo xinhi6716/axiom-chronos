@@ -1,4 +1,5 @@
 use super::{catalog, parse, Intake, Playbook};
+use crate::base::Res;
 
 fn normalized(text: &str) -> String {
     text.to_lowercase().replace('’', "'")
@@ -122,17 +123,20 @@ pub(super) fn motivation(wish: &str) -> bool {
         || phrases(&text, &["what for", "who decided", "why was", "why does"])
 }
 
-pub fn effective_mode(p: Playbook, mode: &str, wish: &str) -> &'static str {
-    let default = catalog::entry(p)
-        .map(|entry| entry.mode)
-        .unwrap_or("answer");
-    if default == "answer" || mode.eq_ignore_ascii_case("answer") || no_changes(&normalized(wish)) {
-        "answer"
-    } else if default == "review" || mode.eq_ignore_ascii_case("review") {
-        "review"
-    } else {
-        "change"
-    }
+pub fn effective_mode(p: Playbook, mode: &str, wish: &str) -> Res<&'static str> {
+    let default = catalog::entry(p).map(|entry| entry.mode).unwrap_or("answer");
+    Ok(
+        if default == "answer"
+            || mode.eq_ignore_ascii_case("answer")
+            || no_changes(&normalized(wish))
+        {
+            "answer"
+        } else if default == "review" || mode.eq_ignore_ascii_case("review") {
+            "review"
+        } else {
+            "change"
+        },
+    )
 }
 
 pub fn classify(wish: &str, mode: &str) -> Option<Playbook> {

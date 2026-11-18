@@ -67,9 +67,9 @@ fn todos(p: Playbook, doc: &str) -> Vec<&str> {
         .collect()
 }
 
-fn load() -> Res<Vec<Entry>> {
+fn load_from(catalog: &'static str) -> Res<Vec<Entry>> {
     let mut tables = Vec::<Table>::new();
-    for line in CATALOG
+    for line in catalog
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -166,9 +166,13 @@ fn load() -> Res<Vec<Entry>> {
 }
 
 pub fn catalog() -> Res<&'static [Entry]> {
+    #[cfg(test)]
+    if let Some(result) = tests::installed() {
+        return result;
+    }
     static CACHE: OnceLock<Res<Vec<Entry>>> = OnceLock::new();
     CACHE
-        .get_or_init(load)
+        .get_or_init(|| load_from(CATALOG))
         .as_ref()
         .map(Vec::as_slice)
         .map_err(Clone::clone)
@@ -181,6 +185,62 @@ pub(super) fn entry(playbook: Playbook) -> Res<&'static Entry> {
         .ok_or_else(|| invalid(super::id(playbook)))
 }
 
+pub fn try_reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
+    Ok(entry(p).map(|e| e.fields.clone()).unwrap_or_default())
+}
+
 pub fn reply_fields(p: Playbook) -> Vec<&'static str> {
     entry(p).map(|e| e.fields.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playbook::effective_mode;
+    use std::cell::RefCell;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    thread_local! {
+        static INSTALLED: RefCell<Option<Res<&'static [Entry]>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn installed() -> Option<Res<&'static [Entry]>> {
+        INSTALLED.with(|slot| slot.borrow().clone())
+    }
+
+    fn corrupted() -> Res<&'static [Entry]> {
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen("reply_sha256 = \"", "reply_sha256 = \"00", 1)
+                .into_boxed_str(),
+        );
+        load_from(text).map(|entries| &*Box::leak(entries.into_boxed_slice()))
+    }
+
+    #[test]
+    fn corrupt_catalog_is_an_explicit_failure_for_reply_fields_and_mode() {
+        let bad = corrupted();
+        assert!(bad.is_err(), "the fixture must be a failing catalog");
+        INSTALLED.with(|slot| *slot.borrow_mut() = Some(bad));
+        let fields = try_reply_fields(Playbook::AuthoringASkill);
+        let mode = effective_mode(Playbook::BugFix, "change", "fix the counter");
+        let bare = catch_unwind(AssertUnwindSafe(|| {
+            reply_fields(Playbook::AuthoringASkill)
+        }));
+        INSTALLED.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(
+            fields.err().map(|e| e.kind).as_deref(),
+            Some("invalid_playbook_catalog"),
+            "reply fields propagate a catalog failure instead of an empty contract"
+        );
+        assert_eq!(
+            mode.err().map(|e| e.kind).as_deref(),
+            Some("invalid_playbook_catalog"),
+            "effective mode propagates a catalog failure instead of answer"
+        );
+        assert!(
+            bare.is_err(),
+            "the infallible reply_fields must not return an empty list for a bad catalog"
+        );
+    }
 }

@@ -121,3 +121,118 @@ fn non_improving_unit_reverted() {
         "non-improving attempt cannot be kept"
     );
 }
+
+fn higher_store(baseline: u32, target: u32) -> tempfile::TempDir {
+    let s = store();
+    put(
+        s.path(),
+        "hillclimb.json",
+        json!({"metric":"score","direction":"higher","target":target,"min_attempts":2,"baseline":baseline,"harness":{"measure":format!("{:x}",Sha256::digest(b"stable harness"))}}),
+    );
+    put(
+        s.path(),
+        "unit.json",
+        json!({"hypothesis":{"mechanism":"src/main.rs:7","prediction":"more cache hits"}}),
+    );
+    s
+}
+
+fn kind(result: axiom::base::Res<()>) -> Option<String> {
+    result.err().map(|e| e.kind)
+}
+
+#[test]
+fn higher_is_better_direction_keeps_increases_and_reverts_drops() {
+    let s = higher_store(10, 20);
+    attempts(s.path(), &[attempt("one", 15, "kept")]);
+    assert_eq!(
+        kind(check_step(s.path(), "dispatch")),
+        None,
+        "an increase is kept"
+    );
+    attempts(s.path(), &[attempt("one", 9, "kept")]);
+    assert_eq!(
+        kind(check_step(s.path(), "dispatch")).as_deref(),
+        Some("revert_required"),
+        "a decrease cannot be kept when higher is better"
+    );
+    attempts(
+        s.path(),
+        &[attempt("one", 12, "kept"), attempt("two", 11, "kept")],
+    );
+    assert_eq!(
+        kind(check_step(s.path(), "dispatch")).as_deref(),
+        Some("revert_required"),
+        "improvement is measured against the last kept value"
+    );
+    attempts(
+        s.path(),
+        &[attempt("one", 12, "kept"), attempt("two", 21, "reverted")],
+    );
+    assert_eq!(
+        kind(done_gate(s.path())).as_deref(),
+        Some("target_not_met"),
+        "a reverted attempt does not move the final value"
+    );
+    attempts(
+        s.path(),
+        &[attempt("one", 12, "kept"), attempt("two", 21, "kept")],
+    );
+    assert_eq!(
+        kind(done_gate(s.path())).as_deref(),
+        Some("unresolved_step"),
+        "meeting a higher target passes the target check"
+    );
+}
+
+#[test]
+fn equal_value_keep_needs_a_simplification_proof() {
+    let s = store();
+    let p = s.path();
+    put(
+        p,
+        "unit.json",
+        json!({"hypothesis":{"mechanism":"src/main.rs:7","prediction":"fewer allocations"}}),
+    );
+    let equal = |proof: Option<&str>, regression: bool| {
+        let mut row = attempt("one", 12, "kept");
+        row["regression_passed"] = json!(regression);
+        if let Some(path) = proof {
+            row["simplification_proof"] = json!(path);
+        }
+        row
+    };
+    fs::write(p.join("simplified.md"), "removed a wrapper").unwrap();
+    fs::write(p.join("empty.md"), "").unwrap();
+    for (label, row) in [
+        ("no proof", equal(None, true)),
+        ("missing proof file", equal(Some("none.md"), true)),
+        ("empty proof file", equal(Some("empty.md"), true)),
+        (
+            "proof outside the store",
+            equal(Some("../simplified.md"), true),
+        ),
+        ("regression failed", equal(Some("simplified.md"), false)),
+    ] {
+        attempts(p, &[row]);
+        assert_eq!(
+            kind(check_step(p, "dispatch")).as_deref(),
+            Some("revert_required"),
+            "{label}"
+        );
+    }
+    attempts(p, &[equal(Some("simplified.md"), true)]);
+    assert_eq!(
+        kind(check_step(p, "dispatch")),
+        None,
+        "a proven simplification is kept"
+    );
+    let mut improving = attempt("one", 11, "kept");
+    improving["regression_passed"] = json!(false);
+    attempts(p, &[improving]);
+    assert_eq!(
+        kind(check_step(p, "dispatch")).as_deref(),
+        Some("revert_required"),
+        "an improvement that fails regression is reverted"
+    );
+}

@@ -115,6 +115,8 @@ pub(super) struct Unit {
     pub id: String,
     pub base: String,
     pub surface: String,
+    pub head: String,
+    pub changed_files: Vec<String>,
     pub risk: Vec<String>,
     pub hypothesis: Option<super::hillclimb::Hypothesis>,
     pub authored_skills: Vec<super::skills::AuthoredSkill>,

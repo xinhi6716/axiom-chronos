@@ -57,7 +57,7 @@ impl<'a> Context<'a> {
 
     fn run(&self, step: &str, phase: Phase) -> Res<()> {
         let p = self.entry.playbook;
-        let mode = intake::effective_mode(p, &self.goal.mode, &self.goal.wish);
+        let mode = intake::effective_mode(p, &self.goal.mode, &self.goal.wish)?;
         let build = matches!(
             phase,
             Phase::Dispatch | Phase::Build | Phase::Verify | Phase::Ship

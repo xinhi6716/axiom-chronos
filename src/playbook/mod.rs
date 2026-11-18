@@ -8,7 +8,7 @@ mod reply;
 mod skills;
 
 pub use answers::forensics_follow_up;
-pub use catalog::{catalog, reply_fields, Entry, Step};
+pub use catalog::{catalog, reply_fields, try_reply_fields, Entry, Step};
 pub use gates::{check_step, done_gate};
 pub use intake::{classify, design_checkpoint, effective_mode, intake};
 pub use reply::{check_reply, resolved_reply};

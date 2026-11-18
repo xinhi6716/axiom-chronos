@@ -118,3 +118,101 @@ fn bug_fix_reply_pastes_red_then_green_output_verbatim() {
         green
     );
 }
+
+fn reply_store(playbook_id: &str, wish: &str) -> tempfile::TempDir {
+    let s = tempfile::tempdir().unwrap();
+    fs::write(
+        s.path().join("goal.json"),
+        json!({"playbook":playbook_id,"status":"active","wish":wish}).to_string(),
+    )
+    .unwrap();
+    s
+}
+
+fn field<'a>(reply: &'a [(&'static str, String)], key: &str) -> &'a str {
+    &reply.iter().find(|(k, _)| *k == key).unwrap().1
+}
+
+#[test]
+fn narrator_text_fills_only_non_engine_fields_with_a_digest() {
+    let s = reply_store("feature", "Add a counter");
+    let p = s.path();
+    fs::write(
+        p.join("reply-evidence.json"),
+        json!({"build":"counter built","decision":"keep it small"}).to_string(),
+    )
+    .unwrap();
+    let narrator = json!({"throughput_checkpoint":"one unit per hour","open_decisions":"none","design_alternatives":"two arms compared","build":"narrator build"});
+    fs::write(p.join("reply-narrator.json"), narrator.to_string()).unwrap();
+    let err = playbook::resolved_reply(p).unwrap_err();
+    assert_eq!(
+        err.kind, "missing_reply_field",
+        "narrator text without a digest is not evidence"
+    );
+    fs::write(p.join("reply-digest.md"), "Digest of the run").unwrap();
+    let reply = playbook::resolved_reply(p).unwrap();
+    assert_eq!(
+        field(&reply, "build"),
+        "counter built",
+        "engine evidence wins"
+    );
+    assert_eq!(field(&reply, "throughput_checkpoint"), "one unit per hour");
+    let mut blank = narrator.clone();
+    blank["open_decisions"] = json!("  ");
+    fs::write(p.join("reply-narrator.json"), blank.to_string()).unwrap();
+    assert_eq!(
+        playbook::resolved_reply(p).unwrap_err().kind,
+        "missing_reply_field",
+        "blank narrator text does not fill a field"
+    );
+}
+
+#[test]
+fn narrator_cannot_supply_engine_owned_fields() {
+    let s = reply_store("bug-fix", "Fix counter");
+    let p = s.path();
+    fs::write(p.join("reply-digest.md"), "Digest of the run").unwrap();
+    fs::write(
+        p.join("reply-evidence.json"),
+        json!({"symptom":"off by one","fix":"start at zero","verification":"cli"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        p.join("reply-narrator.json"),
+        json!({"root_cause":"narrated cause"}).to_string(),
+    )
+    .unwrap();
+    let err = playbook::resolved_reply(p).unwrap_err();
+    assert_eq!(
+        err.kind, "missing_reply_field",
+        "an engine-owned field cannot come from narrator text"
+    );
+    assert!(err.message.contains("root_cause"), "{err}");
+}
+
+#[test]
+fn perf_reply_fields_come_from_the_paired_measurement() {
+    let s = reply_store("perf-issue", "Speed up startup");
+    let p = s.path();
+    fs::create_dir(p.join("bench")).unwrap();
+    let mut bench = json!({"version":1,"method":{"limiter":"cpu","tuning":"warm","repeats":5,"end_to_end":"cli","work_done":10},"errors":[],"metrics":{"baseline":{"samples":[10,11,12,13,14],"p50":12,"unit":"ms"},"post_fix":{"samples":[8,9,9,10,10],"p50":9,"unit":"ms"}}});
+    fs::write(p.join("bench/results.json"), bench.to_string()).unwrap();
+    let reply = playbook::resolved_reply(p).unwrap();
+    assert_eq!(field(&reply, "baseline"), "12 ms");
+    assert_eq!(field(&reply, "post_fix"), "9 ms");
+    assert_eq!(field(&reply, "delta"), "-3 ms");
+    assert_eq!(field(&reply, "artifact_path"), "bench/results.json");
+    bench["metrics"]["post_fix"]["unit"] = json!("s");
+    fs::write(p.join("bench/results.json"), bench.to_string()).unwrap();
+    let err = playbook::resolved_reply(p).unwrap_err();
+    assert_eq!(
+        err.kind, "missing_reply_field",
+        "an incomparable post-fix leaves the perf fields unresolved"
+    );
+    fs::remove_file(p.join("bench/results.json")).unwrap();
+    assert_eq!(
+        playbook::resolved_reply(p).unwrap_err().kind,
+        "missing_reply_field",
+        "perf narrator text cannot replace the measurement"
+    );
+}

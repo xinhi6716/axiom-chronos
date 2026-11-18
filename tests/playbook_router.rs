@@ -76,7 +76,7 @@ fn investigation_playbook_forces_answer_mode() {
         "route a how question to investigation"
     );
     assert_eq!(
-        playbook::effective_mode(Playbook::Investigation, "change", ""),
+        playbook::effective_mode(Playbook::Investigation, "change", "").unwrap(),
         "answer"
     );
     assert_eq!(
@@ -335,6 +335,17 @@ fn feature_goal_requires_grounding_before_map() {
         "adversary_required",
         "contested feature needs adjudicated adversary evidence",
     );
+    put(s.path(), "unit.json", json!({"id":"counter","head":"built-head"}));
+    put(
+        s.path(),
+        "adversary.json",
+        json!({"commit":"stale-head","artifact":"synthesis.md","findings":["fixed"]}),
+    );
+    denies(
+        playbook::check_step(s.path(), "ship"),
+        "adversary_required",
+        "an adversary run on another commit is stale",
+    );
     put(
         s.path(),
         "adversary.json",
@@ -503,4 +514,451 @@ fn authored_structural_skill_is_validated_before_verify() {
         json!({"verifies":[{"id":"skill-demo","command":"cargo test --test skill_demo"}]}),
     );
     assert!(playbook::check_step(s.path(), "VERIFY").is_ok());
+}
+
+fn grounded(p: &Path) {
+    fs::create_dir_all(p.join("grounding")).unwrap();
+    fs::write(p.join("grounding/how.md"), "The workload is the counter").unwrap();
+}
+
+fn good_bench() -> Value {
+    json!({"version":1,"method":{"limiter":"cpu","tuning":"warm cache","repeats":5,"end_to_end":"cli startup","work_done":100},"errors":[],"metrics":{"baseline":{"samples":[10,11,12,13,14],"p50":12,"unit":"ms"}}})
+}
+
+fn set(value: &mut Value, edits: &[(&str, Value)]) {
+    for (pointer, edit) in edits {
+        *value.pointer_mut(pointer).unwrap() = edit.clone();
+    }
+}
+
+type Edits<'a> = Vec<(&'a str, Vec<(&'a str, Value)>)>;
+
+#[test]
+fn perf_baseline_vetting_refuses_each_defect() {
+    let s = store("perf-issue");
+    let p = s.path();
+    put(p, "bench/results.json", good_bench());
+    denies(
+        playbook::check_step(p, "dispatch"),
+        "grounding_required",
+        "a vetted baseline passes the bench gate and reaches grounding",
+    );
+    let defects: Edits = vec![
+        ("unknown version", vec![("/version", json!(2))]),
+        (
+            "fewer than five repeats",
+            vec![
+                ("/method/repeats", json!(4)),
+                ("/metrics/baseline/samples", json!([10, 11, 12, 13])),
+                ("/metrics/baseline/p50", json!(11.5)),
+            ],
+        ),
+        ("no work done", vec![("/method/work_done", json!(0))]),
+        ("recorded errors", vec![("/errors", json!([{"kind":"crash"}]))]),
+        ("empty limiter", vec![("/method/limiter", json!(""))]),
+        ("blank tuning", vec![("/method/tuning", json!("  "))]),
+        ("empty relevance", vec![("/method/end_to_end", json!(""))]),
+        (
+            "missing baseline metric",
+            vec![(
+                "/metrics",
+                json!({"other":{"samples":[1,1,1,1,1],"p50":1,"unit":"ms"}}),
+            )],
+        ),
+        (
+            "sample count differs from repeats",
+            vec![("/metrics/baseline/samples", json!([10, 11, 12, 13]))],
+        ),
+        ("empty unit", vec![("/metrics/baseline/unit", json!(""))]),
+        (
+            "p50 above every sample",
+            vec![("/metrics/baseline/p50", json!(20))],
+        ),
+        (
+            "p50 below every sample",
+            vec![("/metrics/baseline/p50", json!(1))],
+        ),
+        (
+            "p50 is not the sample median",
+            vec![("/metrics/baseline/p50", json!(11))],
+        ),
+    ];
+    for (label, edits) in defects {
+        let mut bench = good_bench();
+        set(&mut bench, &edits);
+        put(p, "bench/results.json", bench);
+        denies(
+            playbook::check_step(p, "dispatch"),
+            "baseline_required",
+            label,
+        );
+    }
+    let mut even = good_bench();
+    set(
+        &mut even,
+        &[
+            ("/method/repeats", json!(6)),
+            ("/metrics/baseline/samples", json!([10, 11, 12, 14, 15, 16])),
+        ],
+    );
+    for (p50, ok) in [(13, true), (12, true), (14, true), (11, false), (15, false)] {
+        set(&mut even, &[("/metrics/baseline/p50", json!(p50))]);
+        put(p, "bench/results.json", even.clone());
+        let result = playbook::check_step(p, "dispatch");
+        if ok {
+            denies(result, "grounding_required", "even-count median is accepted");
+        } else {
+            denies(
+                result,
+                "baseline_required",
+                "even-count p50 off the middle pair",
+            );
+        }
+    }
+}
+
+#[test]
+fn perf_ship_requires_comparable_post_fix_measurement() {
+    let s = store("perf-issue");
+    let p = s.path();
+    grounded(p);
+    put(p, "bench/results.json", good_bench());
+    denies(
+        playbook::check_step(p, "ship"),
+        "post_fix_required",
+        "no post-fix measurement",
+    );
+    let mut bench = good_bench();
+    bench["metrics"]["post_fix"] = json!({"samples":[1,1,1,1,1],"p50":1,"unit":"s"});
+    put(p, "bench/results.json", bench.clone());
+    denies(
+        playbook::check_step(p, "ship"),
+        "post_fix_required",
+        "a different unit is not comparable",
+    );
+    bench["metrics"]["post_fix"] = json!({"samples":[8,9,9,10,10],"p50":12,"unit":"ms"});
+    put(p, "bench/results.json", bench.clone());
+    denies(
+        playbook::check_step(p, "ship"),
+        "baseline_required",
+        "the post-fix sample set is vetted like the baseline",
+    );
+    bench["metrics"]["post_fix"] = json!({"samples":[8,9,9,10,10],"p50":9,"unit":"ms"});
+    put(p, "bench/results.json", bench);
+    assert!(playbook::check_step(p, "ship").is_ok());
+}
+
+fn visual_store() -> (tempfile::TempDir, Value) {
+    let s = store("visual-parity");
+    let p = s.path();
+    for (file, text) in [
+        ("harness.sh", "capture"),
+        ("empty.sh", ""),
+        ("base/a.png", "baseline pixels"),
+        ("cand/a.png", "candidate pixels"),
+        ("cand/empty.png", ""),
+    ] {
+        fs::create_dir_all(p.join(file).parent().unwrap()).unwrap();
+        fs::write(p.join(file), text).unwrap();
+    }
+    let record = json!({"harness":"harness.sh","components":{"button":{"baseline":"base/a.png","candidate":"cand/a.png","pixel_diff":0}}});
+    (s, record)
+}
+
+#[test]
+fn visual_parity_comparison_needs_distinct_zero_diff_captures() {
+    let (s, record) = visual_store();
+    let p = s.path();
+    let mut baseline_only = record.clone();
+    baseline_only["components"]["button"]
+        .as_object_mut()
+        .unwrap()
+        .remove("candidate");
+    put(p, "visual-parity.json", baseline_only);
+    assert!(
+        playbook::check_step(p, "GREEN").is_ok(),
+        "migrating needs only the baseline capture"
+    );
+    put(p, "visual-parity.json", record.clone());
+    assert!(playbook::check_step(p, "ship").is_ok());
+    let baseline_defects: Edits = vec![
+        ("missing harness", vec![("/harness", json!("nope.sh"))]),
+        ("empty harness", vec![("/harness", json!("empty.sh"))]),
+        ("no components", vec![("/components", json!({}))]),
+        (
+            "missing baseline capture",
+            vec![("/components/button/baseline", json!("base/none.png"))],
+        ),
+        (
+            "baseline outside the store",
+            vec![("/components/button/baseline", json!("../outside.png"))],
+        ),
+    ];
+    for (label, edits) in baseline_defects {
+        let mut bad = record.clone();
+        set(&mut bad, &edits);
+        put(p, "visual-parity.json", bad);
+        denies(playbook::check_step(p, "ship"), "capture_required", label);
+    }
+    let diff_defects: Edits = vec![
+        (
+            "no candidate",
+            vec![("/components/button/candidate", Value::Null)],
+        ),
+        (
+            "candidate is the baseline file",
+            vec![("/components/button/candidate", json!("base/a.png"))],
+        ),
+        (
+            "candidate capture missing",
+            vec![("/components/button/candidate", json!("cand/none.png"))],
+        ),
+        (
+            "candidate capture empty",
+            vec![("/components/button/candidate", json!("cand/empty.png"))],
+        ),
+        (
+            "nonzero pixel diff",
+            vec![("/components/button/pixel_diff", json!(3))],
+        ),
+        (
+            "unmeasured pixel diff",
+            vec![("/components/button/pixel_diff", Value::Null)],
+        ),
+    ];
+    for (label, edits) in diff_defects {
+        let mut bad = record.clone();
+        set(&mut bad, &edits);
+        put(p, "visual-parity.json", bad);
+        denies(
+            playbook::check_step(p, "ship"),
+            "capture_diff_required",
+            label,
+        );
+    }
+}
+
+#[test]
+fn prototype_writes_are_contained_in_scratch() {
+    let s = store("prototype");
+    let p = s.path();
+    for file in ["scratch/p1/a.rs", "scratch/other/b.rs", "src/lib.rs"] {
+        fs::create_dir_all(p.join(file).parent().unwrap()).unwrap();
+        fs::write(p.join(file), "x").unwrap();
+    }
+    fs::write(p.join("scratch/file"), "not a directory").unwrap();
+    put(
+        p,
+        "prototype.json",
+        json!({"scratch_path":"scratch/p1","changed":["scratch/p1/a.rs"]}),
+    );
+    assert!(playbook::check_step(p, "GREEN").is_ok());
+    let defects = [
+        (
+            "path outside scratch",
+            json!({"scratch_path":"src","changed":["src/lib.rs"]}),
+        ),
+        (
+            "path traversal out of scratch",
+            json!({"scratch_path":"scratch/../src","changed":[]}),
+        ),
+        (
+            "scratch path missing",
+            json!({"scratch_path":"scratch/none","changed":[]}),
+        ),
+        (
+            "scratch path is a file",
+            json!({"scratch_path":"scratch/file","changed":[]}),
+        ),
+        (
+            "changed file outside scratch",
+            json!({"scratch_path":"scratch/p1","changed":["scratch/p1/a.rs","src/lib.rs"]}),
+        ),
+        (
+            "changed file in a sibling scratch",
+            json!({"scratch_path":"scratch/p1","changed":["scratch/other/b.rs"]}),
+        ),
+        (
+            "changed file missing",
+            json!({"scratch_path":"scratch/p1","changed":["scratch/p1/none.rs"]}),
+        ),
+    ];
+    for (label, record) in defects {
+        put(p, "prototype.json", record);
+        denies(playbook::check_step(p, "GREEN"), "scratch_required", label);
+    }
+}
+
+#[test]
+fn cross_module_unit_needs_a_map_before_dispatch() {
+    let s = store("figure-it-out");
+    let p = s.path();
+    assert!(playbook::check_step(p, "dispatch").is_ok());
+    put(p, "unit.json", json!({"id":"u","risk":["cross_module"]}));
+    denies(
+        playbook::check_step(p, "dispatch"),
+        "map_required",
+        "cross_module risk needs a map",
+    );
+    fs::write(p.join("map.md"), "").unwrap();
+    denies(
+        playbook::check_step(p, "dispatch"),
+        "map_required",
+        "an empty map does not count",
+    );
+    fs::write(p.join("map.md"), "a -> b").unwrap();
+    assert!(playbook::check_step(p, "dispatch").is_ok());
+}
+
+#[test]
+fn prior_failure_unit_needs_an_adversary_on_the_built_head() {
+    let s = store("figure-it-out");
+    let p = s.path();
+    put(p, "unit.json", json!({"id":"u","head":"h1"}));
+    assert!(
+        playbook::check_step(p, "ship").is_ok(),
+        "no prior failure needs no adversary"
+    );
+    put(
+        p,
+        "unit.json",
+        json!({"id":"u","head":"h1","risk":["prior_failure"]}),
+    );
+    denies(
+        playbook::check_step(p, "ship"),
+        "adversary_required",
+        "prior failure needs an adversary run",
+    );
+    fs::write(p.join("run.md"), "adversary transcript").unwrap();
+    let run = json!({"commit":"h1","artifact":"run.md","findings":["fixed","ruled"]});
+    put(p, "adversary.json", run.clone());
+    assert!(playbook::check_step(p, "ship").is_ok());
+    let defects = [
+        ("empty commit", "/commit", json!("")),
+        ("stale commit", "/commit", json!("h0")),
+        ("missing artifact", "/artifact", json!("none.md")),
+        ("unresolved finding", "/findings", json!(["fixed", "open"])),
+    ];
+    for (label, pointer, edit) in defects {
+        let mut bad = run.clone();
+        set(&mut bad, &[(pointer, edit)]);
+        put(p, "adversary.json", bad);
+        denies(playbook::check_step(p, "ship"), "adversary_required", label);
+    }
+    put(p, "unit.json", json!({"id":"u","risk":["prior_failure"]}));
+    put(p, "adversary.json", run);
+    denies(
+        playbook::check_step(p, "ship"),
+        "adversary_required",
+        "a unit without a built head cannot bind the adversary run",
+    );
+}
+
+#[test]
+fn bug_fix_red_accepts_a_crashing_negative_exit_code() {
+    let s = store("bug-fix");
+    let p = s.path();
+    put(
+        p,
+        "unit.json",
+        json!({"id":"counter","surface":"fixture","base":"old"}),
+    );
+    let row = |code: i64| json!({"kind":"red","command":"test fixture","exit_code":code,"commit":"old","ts":"1","unit":"counter","surface":"fixture"}).to_string();
+    fs::write(p.join("evidence.jsonl"), row(0)).unwrap();
+    denies(
+        playbook::check_step(p, "GREEN"),
+        "red_required",
+        "a passing run is not a reproduction",
+    );
+    fs::write(p.join("evidence.jsonl"), row(-1073741819)).unwrap();
+    denies(
+        playbook::check_step(p, "GREEN"),
+        "grounding_required",
+        "a crash with a negative status is a failing reproduction",
+    );
+}
+
+#[test]
+fn changed_skill_md_must_be_in_the_unit_record() {
+    let s = store("bug-fix");
+    let p = s.path();
+    fs::create_dir_all(p.join("skills/new")).unwrap();
+    fs::write(
+        p.join("skills/new/SKILL.md"),
+        "---\nname: new\ndescription: A new skill\n---\nBody\n",
+    )
+    .unwrap();
+    let red = json!({"kind":"red","command":"c","exit_code":1,"commit":"old","ts":"1","unit":"counter","surface":"fixture"});
+    fs::write(p.join("evidence.jsonl"), red.to_string()).unwrap();
+    let mut unit = json!({"id":"counter","surface":"fixture","base":"old"});
+    unit["changed_files"] = json!(["src/a.rs"]);
+    put(p, "unit.json", unit.clone());
+    denies(
+        playbook::check_step(p, "VERIFY"),
+        "grounding_required",
+        "no changed SKILL.md reaches the next gate",
+    );
+    unit["changed_files"] = json!(["src/a.rs", "skills/new/SKILL.md"]);
+    put(p, "unit.json", unit.clone());
+    denies(
+        playbook::check_step(p, "VERIFY"),
+        "skill_record_required",
+        "a changed SKILL.md missing from the record skips validation",
+    );
+    unit["authored_skills"] = json!([{"path":"skills/new/SKILL.md","structural":false}]);
+    put(p, "unit.json", unit);
+    denies(
+        playbook::check_step(p, "VERIFY"),
+        "grounding_required",
+        "a recorded changed SKILL.md is validated and passes",
+    );
+}
+
+#[test]
+fn design_checkpoint_blocks_implementation_until_approved() {
+    let s = tempfile::tempdir().unwrap();
+    let p = s.path();
+    put(
+        p,
+        "goal.json",
+        json!({"playbook":"figure-it-out","wish":"Build a counter\nDESIGN_CHECKPOINT: requested"}),
+    );
+    assert!(
+        playbook::check_step(p, "plan").is_ok(),
+        "the design itself is allowed before approval"
+    );
+    for step in ["dispatch", "GREEN", "VERIFY", "ship"] {
+        denies(
+            playbook::check_step(p, step),
+            "checkpoint_required",
+            "an unapproved design checkpoint blocks building",
+        );
+    }
+    for record in [
+        json!({"approved":false,"approved_by":"user"}),
+        json!({"approved":true,"approved_by":" "}),
+    ] {
+        put(p, "checkpoint.json", record);
+        denies(
+            playbook::check_step(p, "dispatch"),
+            "checkpoint_required",
+            "a denied or anonymous approval does not release the checkpoint",
+        );
+    }
+    put(
+        p,
+        "checkpoint.json",
+        json!({"approved":true,"approved_by":"user"}),
+    );
+    assert!(playbook::check_step(p, "dispatch").is_ok());
+    let plain = tempfile::tempdir().unwrap();
+    put(
+        plain.path(),
+        "goal.json",
+        json!({"playbook":"figure-it-out","wish":"Build a counter"}),
+    );
+    assert!(
+        playbook::check_step(plain.path(), "dispatch").is_ok(),
+        "no requested checkpoint needs no approval"
+    );
 }
