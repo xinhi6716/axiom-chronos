@@ -1,5 +1,7 @@
 #![allow(dead_code)]
+mod geometry;
 mod pids;
+pub use geometry::*;
 pub use pids::*;
 use std::{
     collections::HashMap,
@@ -34,46 +36,6 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Monitor {
-    pub rect: (i32, i32, i32, i32),
-    pub primary: bool,
-    pub hz: u32,
-    pub dpi: u32,
-    pub device: String,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Secondary,
-    Offscreen,
-}
-pub fn place(monitors: &[Monitor]) -> Place {
-    if monitors.iter().any(|m| !m.primary) {
-        Place::Secondary
-    } else {
-        Place::Offscreen
-    }
-}
-pub fn place_args(p: Place) -> [&'static str; 2] {
-    [
-        "--place",
-        match p {
-            Place::Secondary => "secondary",
-            Place::Offscreen => "offscreen",
-        },
-    ]
-}
-pub fn monitor_of(monitors: &[Monitor], rect: (i32, i32, i32, i32)) -> Option<&Monitor> {
-    monitors
-        .iter()
-        .filter_map(|m| {
-            let w = (i64::from(rect.2.min(m.rect.2)) - i64::from(rect.0.max(m.rect.0))).max(0);
-            let h = (i64::from(rect.3.min(m.rect.3)) - i64::from(rect.1.max(m.rect.1))).max(0);
-            (w > 0 && h > 0).then_some((w * h, m))
-        })
-        .max_by_key(|(area, _)| *area)
-        .map(|(_, m)| m)
-}
 unsafe fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
     let mut info: MONITORINFOEXW = mem::zeroed();
     info.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
@@ -403,47 +365,6 @@ pub fn strays(exe: &Path, since: SystemTime) -> Vec<u32> {
         })
         .collect()
 }
-#[derive(Clone, Debug)]
-pub struct WinInfo {
-    pub hwnd: HWND,
-    pub pid: u32,
-    pub rect: (i32, i32, i32, i32),
-    pub visible: bool,
-}
-pub fn window_violations(
-    windows: &[WinInfo],
-    monitors: &[Monitor],
-    place: Place,
-    foreground_pid: u32,
-    pid: u32,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    for window in windows.iter().filter(|w| w.pid == pid && w.visible) {
-        let overlaps = |m: &Monitor| {
-            window.rect.0.max(m.rect.0) < window.rect.2.min(m.rect.2)
-                && window.rect.1.max(m.rect.1) < window.rect.3.min(m.rect.3)
-        };
-        if let Some(m) = monitors.iter().find(|m| m.primary && overlaps(m)) {
-            violations.push(format!(
-                "pid {pid} window {:?} is on primary display {}",
-                window.hwnd, m.device
-            ));
-        }
-        if place == Place::Offscreen {
-            if let Some(m) = monitors.iter().find(|m| overlaps(m)) {
-                violations.push(format!(
-                    "pid {pid} offscreen window {:?} overlaps display {}",
-                    window.hwnd, m.device
-                ));
-            }
-        }
-    }
-    if foreground_pid == pid {
-        violations.push(format!("application pid {pid} is foreground"));
-    }
-    violations
-}
-
 struct WindowSnapshot {
     pid: u32,
     windows: Vec<WinInfo>,
@@ -464,7 +385,7 @@ unsafe extern "system" fn visit_watched_window(hwnd: HWND, data: LPARAM) -> i32 
             }
         } else {
             snapshot.windows.push(WinInfo {
-                hwnd,
+                hwnd: hwnd as usize,
                 pid,
                 rect: (rect.left, rect.top, rect.right, rect.bottom),
                 visible,

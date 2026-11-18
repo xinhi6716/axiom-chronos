@@ -1,5 +1,9 @@
-#![cfg(windows)]
+#[cfg(windows)]
 mod isolation_support;
+#[cfg(not(windows))]
+#[path = "isolation_support/geometry.rs"]
+mod isolation_support;
+#[cfg(windows)]
 mod release_support;
 
 #[test]
@@ -120,7 +124,7 @@ mod placement {
         assert_eq!(monitor_of(&m, (-2000, 180, -1920, 300)), None);
     }
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod sweep {
     use super::isolation_support::*;
     use std::cell::RefCell;
@@ -235,6 +239,7 @@ mod input {
     }
 }
 
+#[cfg(windows)]
 mod live_helpers {
     use super::isolation_support::{self as isolation, Launched, Place};
     use std::{
@@ -355,6 +360,7 @@ mod live_helpers {
         )
     }
 }
+#[cfg(windows)]
 mod cleanup {
     use super::{isolation_support as isolation, live_helpers, release_support};
     use std::{
@@ -419,6 +425,7 @@ mod cleanup {
         run(true);
     }
 }
+#[cfg(windows)]
 mod live {
     use super::{live_helpers, release_support};
     #[test]
