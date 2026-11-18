@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "currency": "USD",
+  "models": {
+    "claude-sonnet-5-5": {
+      "input_uncached": 3.0,
+      "input_cached": 0.3,
+      "output": 15.0,
+      "cache_write_5m": 3.75,
+      "cache_write_1h": 6.0
+    },
+    "gpt-6.1-terra": {
+      "input_uncached": 2.0,
+      "input_cached": 0.5,
+      "output": 8.0
+    },
+    "gpt-6.1-sol": {
+      "input_uncached": 4.0,
+      "input_cached": 1.0,
+      "output": 12.0
+    },
+    "gemini-4-hydrogen": {
+      "input_uncached": 0.0,
+      "input_cached": 0.0,
+      "output": 0.0,
+      "pooled": true
+    }
+  }
+}

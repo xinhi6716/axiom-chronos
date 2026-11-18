@@ -872,7 +872,7 @@ impl WireFixture {
 }
 
 #[test]
-fn codex_budget_refuses_before_calls_and_records_spend() {
+fn zero_codex_budget_allows_call_and_records_spend() {
     use axiom::engine::{
         budgets::{self, Role},
         policy,
@@ -881,13 +881,9 @@ fn codex_budget_refuses_before_calls_and_records_spend() {
     policy::set(&f.store, "budget.core", "0").unwrap();
     let args =
         json!({"project":"demo","role":"astra","brief":"test","cwd":f.repo,"sandbox":"read-only"});
-    let refused = f.call("codex_run", args.clone());
-    assert_eq!(refused["status"], "refused", "{refused}");
-    assert_eq!(refused["error"]["kind"], "budget_exceeded");
-    assert!(f.turns().is_empty());
-    policy::set(&f.store, "budget.core", "none").unwrap();
     let result = f.call("codex_run", args);
     assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(f.turns().iter().filter(|row| row["method"] == "turn/start").count(), 1);
     assert!(events::read_events(&f.store, 0)
         .unwrap()
         .iter()
@@ -940,16 +936,16 @@ fn codex_cycle_review_modes_route_and_name_reviewers() {
 }
 
 #[test]
-fn council_budget_refuses_before_calls() {
+fn zero_council_budget_calls_members_and_records_spend() {
     let f = WireFixture::new(json!([]));
     axiom::engine::policy::set(&f.store, "budget.council_member", "0").unwrap();
+    fs::write(f.temp.path().join("schema.json"), r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
+    fs::write(f.store.join("plan.json"), r#"{"changes":[]}"#).unwrap();
     let result = f.call("council", json!({"project":"demo","plan_path":f.store.join("plan.json"),"schema_path":f.temp.path().join("schema.json"),"cwd":f.repo,"brief":"test"}));
-    assert_eq!(result["status"], "refused", "{result}");
-    assert_eq!(result["error"]["kind"], "budget_exceeded");
-    assert!(f.turns().is_empty());
-    assert!(fs::read_to_string(f.temp.path().join("member.jsonl"))
-        .unwrap_or_default()
-        .is_empty());
+    assert_eq!(result["status"], "completed", "{result}");
+    assert!(!fs::read_to_string(f.temp.path().join("member.jsonl")).unwrap().is_empty());
+    assert!(events::read_events(&f.store, 0).unwrap().iter().any(|e|
+        e.kind == kinds::ROLE_SPEND && e.data["role"] == "council_member"));
 }
 
 #[test]

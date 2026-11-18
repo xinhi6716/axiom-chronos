@@ -1,0 +1,1570 @@
+[
+  {
+    "id": "PL-001",
+    "item": "`playbook:authoring-a-skill`, `playbook:authoring-a-skill#1` and 4 more units in Appendix A",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "pstack-skills + pstack-drift-guard",
+    "source": "pstack-adoption.md:178"
+  },
+  {
+    "id": "PL-002",
+    "item": "`playbook:autonomous-run#1`, `playbook:autonomous-run`, `playbook:autonomous-run#autonomous-run` (exit predicate)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:179"
+  },
+  {
+    "id": "PL-003",
+    "item": "`playbook:autonomous-run#2`, `package:README.md#usage.just-use-poteto-mode` (wake mechanism)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch",
+    "source": "pstack-adoption.md:180"
+  },
+  {
+    "id": "PL-004",
+    "item": "`playbook:autonomous-run#3`, `playbook:bug-fix#note-1` (smallest change revert what didnt help)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:181"
+  },
+  {
+    "id": "PL-005",
+    "item": "`playbook:autonomous-run#4` (own mid run discoveries)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "pstack-gates",
+    "source": "pstack-adoption.md:182"
+  },
+  {
+    "id": "PL-006",
+    "item": "`playbook:autonomous-run#5` (checkpoint every iteration)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch",
+    "source": "pstack-adoption.md:183"
+  },
+  {
+    "id": "PL-007",
+    "item": "`playbook:autonomous-run#6` (stop only at predicate)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry + pstack-gates",
+    "source": "pstack-adoption.md:184"
+  },
+  {
+    "id": "PL-008",
+    "item": "`playbook:autopilot-full#1` (operator gates first)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry",
+    "source": "pstack-adoption.md:185"
+  },
+  {
+    "id": "PL-009",
+    "item": "`playbook:autopilot-full#2`, `playbook:autopilot-full` and 2 more units in Appendix A (owner per pr durable trail)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:186"
+  },
+  {
+    "id": "PL-010",
+    "item": "`playbook:autopilot-full#3` (parallel off trunk)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:187"
+  },
+  {
+    "id": "PL-011",
+    "item": "`playbook:autopilot-full#4`, `playbook:autopilot-full#note-1` and 2 more units in Appendix A (swarm verify once)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate + pstack-gates",
+    "source": "pstack-adoption.md:188"
+  },
+  {
+    "id": "PL-012",
+    "item": "`playbook:autopilot-full#5` (merge only verified on landing trunk)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:189"
+  },
+  {
+    "id": "PL-013",
+    "item": "`playbook:autopilot-full#6` (root layer countersign)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry + pstack-gates",
+    "source": "pstack-adoption.md:190"
+  },
+  {
+    "id": "PL-014",
+    "item": "`playbook:autopilot-full#6` (audit tick)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch",
+    "source": "pstack-adoption.md:191"
+  },
+  {
+    "id": "PL-015",
+    "item": "`playbook:autopilot-full#7` (stand down)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:192"
+  },
+  {
+    "id": "PL-016",
+    "item": "`playbook:autopilot-stack#1`, `playbook:autopilot-stack`, `playbook:autopilot-stack#autopilot-stack` (stop at verified)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:193"
+  },
+  {
+    "id": "PL-017",
+    "item": "`playbook:autopilot-stack#2`, `playbook:autopilot-full#note-1` (stack only when built on)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:194"
+  },
+  {
+    "id": "PL-018",
+    "item": "`playbook:babysit#1`, `playbook:babysit`, `playbook:babysit#babysit` (declare mode)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "release",
+    "source": "pstack-adoption.md:195"
+  },
+  {
+    "id": "PL-019",
+    "item": "`playbook:babysit#2` (merge frontier)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:196"
+  },
+  {
+    "id": "PL-020",
+    "item": "`playbook:babysit#3` (one babysitter)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:197"
+  },
+  {
+    "id": "PL-021",
+    "item": "`playbook:babysit#4` (never mutate topology)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees + prompts",
+    "source": "pstack-adoption.md:198"
+  },
+  {
+    "id": "PL-022",
+    "item": "`playbook:babysit#5` (conflicts threads ci order)",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:199"
+  },
+  {
+    "id": "PL-023",
+    "item": "`playbook:babysit#6` (trust forge watcher drives)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "prompts",
+    "source": "pstack-adoption.md:200"
+  },
+  {
+    "id": "PL-024",
+    "item": "`playbook:babysit#7` (classify ci before retrigger)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:201"
+  },
+  {
+    "id": "PL-025",
+    "item": "`playbook:babysit#8` (bugbot triage)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "pstack-gates",
+    "source": "pstack-adoption.md:202"
+  },
+  {
+    "id": "PL-026",
+    "item": "`playbook:babysit#9`, `playbook:babysit#note-2` (stop at human line)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry",
+    "source": "pstack-adoption.md:203"
+  },
+  {
+    "id": "PL-027",
+    "item": "`playbook:bug-fix#1` (reproduce on surface)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:204"
+  },
+  {
+    "id": "PL-028",
+    "item": "`playbook:bug-fix#2`, `playbook:bug-fix#note-1` (binary search with runtime evidence)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "pstack-gates + prompts",
+    "source": "pstack-adoption.md:205"
+  },
+  {
+    "id": "PL-029",
+    "item": "`playbook:bug-fix#3`, `playbook:bug-fix`, `playbook:bug-fix#bug-fix` (plan fix architect)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:206"
+  },
+  {
+    "id": "PL-030",
+    "item": "`playbook:bug-fix#4` (verify same surface)",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:207"
+  },
+  {
+    "id": "PL-031",
+    "item": "`playbook:bug-fix#5` (failing repro before fix)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "orch-core + briefs",
+    "source": "pstack-adoption.md:208"
+  },
+  {
+    "id": "PL-032",
+    "item": "`playbook:eval#non-negotiables-for-blinding`, `playbook:eval#3` (blinding)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "evolve-loop + ab-freeze",
+    "source": "pstack-adoption.md:209"
+  },
+  {
+    "id": "PL-033",
+    "item": "`playbook:eval#1`, `playbook:eval#2` and 6 more units in Appendix A (steps)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "evolve-loop",
+    "source": "pstack-adoption.md:210"
+  },
+  {
+    "id": "PL-034",
+    "item": "`playbook:eval#6` (chain from transcripts)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "ab-run",
+    "source": "pstack-adoption.md:211"
+  },
+  {
+    "id": "PL-035",
+    "item": "`playbook:feature#3` (throughput checkpoint)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:212"
+  },
+  {
+    "id": "PL-036",
+    "item": "`playbook:feature#4`, `playbook:feature`, `playbook:feature#feature` (delegate with shape)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:213"
+  },
+  {
+    "id": "PL-037",
+    "item": "`playbook:feature#5`, `playbook:feature#6` (verify and ordered commits)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:214"
+  },
+  {
+    "id": "PL-038",
+    "item": "`playbook:feature#note-1` (single owner coupled work)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:215"
+  },
+  {
+    "id": "PL-039",
+    "item": "`playbook:hillclimb#1`, `playbook:hillclimb` and 2 more units in Appendix A (metric and stop predicate)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router",
+    "source": "pstack-adoption.md:216"
+  },
+  {
+    "id": "PL-040",
+    "item": "`playbook:hillclimb#2`, `skill:benchmark-checklist#other-perf-material` (frozen harness)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "bench",
+    "source": "pstack-adoption.md:217"
+  },
+  {
+    "id": "PL-041",
+    "item": "`playbook:hillclimb#3` (decision log)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "receipts",
+    "source": "pstack-adoption.md:218"
+  },
+  {
+    "id": "PL-042",
+    "item": "`playbook:hillclimb#5`, `playbook:hillclimb#note-1`, `skill:figure-it-out#phase-c-run-the-loop` (one change keep or revert)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:219"
+  },
+  {
+    "id": "PL-043",
+    "item": "`playbook:hillclimb#6`, `playbook:hillclimb#7` (plateau and stop)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router",
+    "source": "pstack-adoption.md:220"
+  },
+  {
+    "id": "PL-044",
+    "item": "`playbook:investigation#note-1`, `playbook:investigation`, `playbook:investigation#investigation` (read only)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + prompts",
+    "source": "pstack-adoption.md:221"
+  },
+  {
+    "id": "PL-045",
+    "item": "`playbook:investigation#1`, `playbook:investigation#3`, `guide:03-understand#start-with-a-read-only-investigation` (trace why and shape)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + pstack-skills",
+    "source": "pstack-adoption.md:222"
+  },
+  {
+    "id": "PL-046",
+    "item": "`playbook:investigation#note-2` (no pr hand back)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "supervise + core-session",
+    "source": "pstack-adoption.md:223"
+  },
+  {
+    "id": "PL-047",
+    "item": "`playbook:investigation#reply` (judgment on are we sure)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router",
+    "source": "pstack-adoption.md:224"
+  },
+  {
+    "id": "PL-048",
+    "item": "`playbook:multi-phase-plan#1` (skip small)",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:225"
+  },
+  {
+    "id": "PL-049",
+    "item": "`playbook:multi-phase-plan#2`, `playbook:multi-phase-plan#appendix-a-prototype-evidence` (prototype open questions)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:226"
+  },
+  {
+    "id": "PL-050",
+    "item": "`playbook:multi-phase-plan#3` (explore in subagents)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:227"
+  },
+  {
+    "id": "PL-051",
+    "item": "`playbook:multi-phase-plan#4`, `playbook:multi-phase-plan` and 2 more units in Appendix A (skeleton one section per pr)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:228"
+  },
+  {
+    "id": "PL-052",
+    "item": "`playbook:multi-phase-plan#5` (plan prose)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "prose-lint + briefs",
+    "source": "pstack-adoption.md:229"
+  },
+  {
+    "id": "PL-053",
+    "item": "`playbook:multi-phase-plan#6` (check plan script)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:230"
+  },
+  {
+    "id": "PL-054",
+    "item": "`playbook:multi-phase-plan#7`, `playbook:multi-phase-plan#arm-the-program` (hand back before execution)",
+    "classification": "absent",
+    "baseline_status": "deviation",
+    "owner": "council-gate + engine-integration",
+    "source": "pstack-adoption.md:231"
+  },
+  {
+    "id": "PL-055",
+    "item": "`playbook:multi-phase-plan#verification`, `playbook:multi-phase-plan#how-to-read-this` and 2 more units in Appendix A (verification rule unit live perf)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:232"
+  },
+  {
+    "id": "PL-056",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#boot-recipe-for-every-live-lane`, `playbook:multi-phase-plan#task-as-a-verb-phrase-pr-id` (ten live lanes regression lane)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:233"
+  },
+  {
+    "id": "PL-057",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#task-as-a-verb-phrase-pr-id` (perf dual sided)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "bench",
+    "source": "pstack-adoption.md:234"
+  },
+  {
+    "id": "PL-058",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#spawn-owners`, `playbook:multi-phase-plan#task-as-a-verb-phrase-pr-id` (review gate)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "captures-final + release",
+    "source": "pstack-adoption.md:235"
+  },
+  {
+    "id": "PL-059",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#program-checklist`, `playbook:multi-phase-plan#arm-the-program` (arm audit tick)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch",
+    "source": "pstack-adoption.md:236"
+  },
+  {
+    "id": "PL-060",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#program-checklist`, `playbook:multi-phase-plan#arm-the-program` (hold zero writes)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:237"
+  },
+  {
+    "id": "PL-061",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#program-checklist`, `playbook:multi-phase-plan#spawn-owners` (dependency graph and boundaries)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "scheduler",
+    "source": "pstack-adoption.md:238"
+  },
+  {
+    "id": "PL-062",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#pr-mechanics-for-every-pr` (pr mechanics rebase policy)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:239"
+  },
+  {
+    "id": "PL-063",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#verdict-and-merge-for-every-pr` (full swarm once)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:240"
+  },
+  {
+    "id": "PL-064",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#verdict-and-merge-for-every-pr` (trunk failures dont block)",
+    "classification": "absent",
+    "baseline_status": "deviation",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:241"
+  },
+  {
+    "id": "PL-065",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#verdict-and-merge-for-every-pr`, `playbook:multi-phase-plan#task-as-a-verb-phrase-pr-id` (merge at exact head)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:242"
+  },
+  {
+    "id": "PL-066",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#appendix-b-alternatives-rejected`, `playbook:multi-phase-plan#appendix-c-risks` (appendices)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:243"
+  },
+  {
+    "id": "PL-067",
+    "item": "`playbook:multi-phase-plan#code-1`, `playbook:multi-phase-plan#control-skill`, `playbook:multi-phase-plan#boot-recipe-for-every-live-lane` (boot recipe)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "capture-harness",
+    "source": "pstack-adoption.md:244"
+  },
+  {
+    "id": "PL-068",
+    "item": "`playbook:opening-a-pr#worktree` (worktree)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:245"
+  },
+  {
+    "id": "PL-069",
+    "item": "`playbook:opening-a-pr#commits` (commits)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:246"
+  },
+  {
+    "id": "PL-070",
+    "item": "`playbook:opening-a-pr#titles`, `playbook:opening-a-pr#descriptions` and 2 more units in Appendix A (pr text)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "release",
+    "source": "pstack-adoption.md:247"
+  },
+  {
+    "id": "PL-071",
+    "item": "`playbook:opening-a-pr#forge`, `playbook:opening-a-pr#built-in-pr-tool` (forge resolution)",
+    "classification": "absent",
+    "baseline_status": "deviation",
+    "owner": "release",
+    "source": "pstack-adoption.md:248"
+  },
+  {
+    "id": "PL-072",
+    "item": "`playbook:opening-a-pr#size-and-stacks` (size and stacks)",
+    "classification": "absent",
+    "baseline_status": "deviation",
+    "owner": "pstack-drift-guard",
+    "source": "pstack-adoption.md:249"
+  },
+  {
+    "id": "PL-073",
+    "item": "`playbook:opening-a-pr#readiness` (readiness live state)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "release",
+    "source": "pstack-adoption.md:250"
+  },
+  {
+    "id": "PL-074",
+    "item": "`playbook:opening-a-pr#babysit`, `playbook:opening-a-pr#note-2` (no babysit per pr)",
+    "classification": "absent",
+    "baseline_status": "deviation",
+    "owner": "release",
+    "source": "pstack-adoption.md:251"
+  },
+  {
+    "id": "PL-075",
+    "item": "`playbook:orchestrate`, `playbook:orchestrate#orchestrate` (run the program not the code)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "prompts",
+    "source": "pstack-adoption.md:252"
+  },
+  {
+    "id": "PL-076",
+    "item": "`playbook:orchestrate#note-1` (state in store no polling no relay)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise + prompts",
+    "source": "pstack-adoption.md:253"
+  },
+  {
+    "id": "PL-077",
+    "item": "`playbook:orchestrate#one-owner-per-pr` (one owner per pr)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:254"
+  },
+  {
+    "id": "PL-078",
+    "item": "`playbook:orchestrate#a-fresh-worker-for-each` (fresh worker full kickoff)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:255"
+  },
+  {
+    "id": "PL-079",
+    "item": "`playbook:orchestrate#a-sub-coordinator-only-when` (sub coordinators and rolling refill)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:256"
+  },
+  {
+    "id": "PL-080",
+    "item": "`playbook:orchestrate#fork-when-new-work-needs` (never message to check)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "prompts",
+    "source": "pstack-adoption.md:257"
+  },
+  {
+    "id": "PL-081",
+    "item": "`playbook:orchestrate#each-pr-gets-a-verifier` (verifier not author other family)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:258"
+  },
+  {
+    "id": "PL-082",
+    "item": "`playbook:orchestrate#start-with-one-unit` (start with one unit)",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "scheduler + core-session",
+    "source": "pstack-adoption.md:259"
+  },
+  {
+    "id": "PL-083",
+    "item": "`playbook:orchestrate#each-kickoff-names-the-evidence` (kickoff names evidence)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:260"
+  },
+  {
+    "id": "PL-084",
+    "item": "`playbook:orchestrate#read-the-diff-or-the` (read diff not summary)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "accept-gate + briefs",
+    "source": "pstack-adoption.md:261"
+  },
+  {
+    "id": "PL-085",
+    "item": "`playbook:orchestrate#send-back-work-that-drifts` (send back drift)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:262"
+  },
+  {
+    "id": "PL-086",
+    "item": "`playbook:orchestrate#check-a-pr-s-live` (live state account every worker)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "receipts",
+    "source": "pstack-adoption.md:263"
+  },
+  {
+    "id": "PL-087",
+    "item": "`playbook:orchestrate#stop-or-replace-a-worker` (stall judged by side effects retry by cause)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch + briefs",
+    "source": "pstack-adoption.md:264"
+  },
+  {
+    "id": "PL-088",
+    "item": "`playbook:orchestrate#ask-the-user-only-for` (ask user only real decisions)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "pstack-gates",
+    "source": "pstack-adoption.md:265"
+  },
+  {
+    "id": "PL-089",
+    "item": "`playbook:pause-safely`, `playbook:pause-safely#pause-safely` (explicit only)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:266"
+  },
+  {
+    "id": "PL-090",
+    "item": "`playbook:pause-safely#1` (safe boundary)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:267"
+  },
+  {
+    "id": "PL-091",
+    "item": "`playbook:pause-safely#2` (no irreversible to pause)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:268"
+  },
+  {
+    "id": "PL-092",
+    "item": "`playbook:pause-safely#3` (make durable)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:269"
+  },
+  {
+    "id": "PL-093",
+    "item": "`playbook:pause-safely#4` (resume note)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:270"
+  },
+  {
+    "id": "PL-094",
+    "item": "`playbook:perf-issue#1`, `playbook:perf-issue`, `playbook:perf-issue#perf-issue` (baseline)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + bench",
+    "source": "pstack-adoption.md:271"
+  },
+  {
+    "id": "PL-095",
+    "item": "`playbook:perf-issue#2` (mantras)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "council + briefs",
+    "source": "pstack-adoption.md:272"
+  },
+  {
+    "id": "PL-096",
+    "item": "`playbook:perf-issue#3` (plan from trace)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "receipts",
+    "source": "pstack-adoption.md:273"
+  },
+  {
+    "id": "PL-097",
+    "item": "`playbook:perf-issue#4` (compare artifacts)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "bench",
+    "source": "pstack-adoption.md:274"
+  },
+  {
+    "id": "PL-098",
+    "item": "`playbook:perf-issue#5` (cite measurement)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "docs",
+    "source": "pstack-adoption.md:275"
+  },
+  {
+    "id": "PL-099",
+    "item": "`playbook:prototype#1`, `playbook:prototype#3` and 3 more units in Appendix A (scope and throwaway isolation)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "design-arms + briefs",
+    "source": "pstack-adoption.md:276"
+  },
+  {
+    "id": "PL-100",
+    "item": "`playbook:prototype#5`, `playbook:prototype#6` (observe and decide)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "design-arms",
+    "source": "pstack-adoption.md:277"
+  },
+  {
+    "id": "PL-101",
+    "item": "`playbook:refactoring#1`, `playbook:refactoring`, `playbook:refactoring#refactoring` (pin behavior contract)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "orch-core + briefs",
+    "source": "pstack-adoption.md:278"
+  },
+  {
+    "id": "PL-102",
+    "item": "`playbook:refactoring#2`, `playbook:refactoring#7` (structure and reader load)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router",
+    "source": "pstack-adoption.md:279"
+  },
+  {
+    "id": "PL-103",
+    "item": "`playbook:refactoring#4` (subtract migrate delete legacy)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry",
+    "source": "pstack-adoption.md:280"
+  },
+  {
+    "id": "PL-104",
+    "item": "`playbook:refactoring#5`, `playbook:refactoring#6` (small steps equivalence proof)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "orch-core",
+    "source": "pstack-adoption.md:281"
+  },
+  {
+    "id": "PL-105",
+    "item": "`playbook:runtime-forensics#1` (capture live artifact)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "watch",
+    "source": "pstack-adoption.md:282"
+  },
+  {
+    "id": "PL-106",
+    "item": "`playbook:runtime-forensics#2` (reduce artifact)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch",
+    "source": "pstack-adoption.md:283"
+  },
+  {
+    "id": "PL-107",
+    "item": "`playbook:runtime-forensics#3` (prove mechanism)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + investigate",
+    "source": "pstack-adoption.md:284"
+  },
+  {
+    "id": "PL-108",
+    "item": "`playbook:runtime-forensics#4` (map to source)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + investigate",
+    "source": "pstack-adoption.md:285"
+  },
+  {
+    "id": "PL-109",
+    "item": "`playbook:runtime-forensics#5`, `playbook:runtime-forensics`, `playbook:runtime-forensics#runtime-forensics` (diagnosis not fix)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + prompts",
+    "source": "pstack-adoption.md:286"
+  },
+  {
+    "id": "PL-110",
+    "item": "`playbook:session-pickup#1` (locate trail)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:287"
+  },
+  {
+    "id": "PL-111",
+    "item": "`playbook:session-pickup#2`, `playbook:session-pickup`, `playbook:session-pickup#session-pickup` (trail authoritative)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "supervise",
+    "source": "pstack-adoption.md:288"
+  },
+  {
+    "id": "PL-112",
+    "item": "`playbook:session-pickup#3` (done vs pending)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:289"
+  },
+  {
+    "id": "PL-113",
+    "item": "`playbook:session-pickup#4` (route and verdict)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:290"
+  },
+  {
+    "id": "PL-114",
+    "item": "`playbook:session-pickup#5` (verify inherited claims)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:291"
+  },
+  {
+    "id": "PL-115",
+    "item": "`playbook:shipping#1`, `playbook:shipping`, `playbook:shipping#shipping` (independent verdict)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:292"
+  },
+  {
+    "id": "PL-116",
+    "item": "`playbook:shipping#2` (contiguous verified run)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:293"
+  },
+  {
+    "id": "PL-117",
+    "item": "`playbook:shipping#3` (verdicts still describe code)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:294"
+  },
+  {
+    "id": "PL-118",
+    "item": "`playbook:shipping#4` (land bottom up read back)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:295"
+  },
+  {
+    "id": "PL-119",
+    "item": "`playbook:shipping#5` (leave stack alone)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees + watch",
+    "source": "pstack-adoption.md:296"
+  },
+  {
+    "id": "PL-120",
+    "item": "`playbook:shipping#6` (stop at ceiling)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "release",
+    "source": "pstack-adoption.md:297"
+  },
+  {
+    "id": "PL-121",
+    "item": "`playbook:trace-forensics#2` (queryable before reading)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "watch + investigate",
+    "source": "pstack-adoption.md:298"
+  },
+  {
+    "id": "PL-122",
+    "item": "`playbook:trace-forensics#4` (attribute to source)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + investigate",
+    "source": "pstack-adoption.md:299"
+  },
+  {
+    "id": "PL-123",
+    "item": "`playbook:trace-forensics#5` (paired capture or hypothesis)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + investigate",
+    "source": "pstack-adoption.md:300"
+  },
+  {
+    "id": "PL-124",
+    "item": "`playbook:visual-parity#1`, `playbook:visual-parity`, `playbook:visual-parity#visual-parity` (baseline first)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "capture-harness",
+    "source": "pstack-adoption.md:301"
+  },
+  {
+    "id": "PL-125",
+    "item": "`playbook:visual-parity#2` (anti shortcut)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry",
+    "source": "pstack-adoption.md:302"
+  },
+  {
+    "id": "PL-126",
+    "item": "`playbook:visual-parity#3` (one component at a time)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs + worktrees",
+    "source": "pstack-adoption.md:303"
+  },
+  {
+    "id": "PL-127",
+    "item": "`playbook:visual-parity#4` (image diff zero)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "captures-final",
+    "source": "pstack-adoption.md:304"
+  },
+  {
+    "id": "PL-128",
+    "item": "`playbook:worktree-cleanup#1`, `playbook:worktree-cleanup`, `playbook:worktree-cleanup#worktree-and-simulator-cleanup` (audit lever)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:305"
+  },
+  {
+    "id": "PL-129",
+    "item": "`playbook:worktree-cleanup#2` (in use set wins)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:306"
+  },
+  {
+    "id": "PL-130",
+    "item": "`playbook:worktree-cleanup#3` (verify usage)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:307"
+  },
+  {
+    "id": "PL-131",
+    "item": "`playbook:worktree-cleanup#4`, `playbook:worktree-cleanup#note-1` (pause on loss)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:308"
+  },
+  {
+    "id": "PL-132",
+    "item": "`playbook:worktree-cleanup#5` (prune confirmed)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:309"
+  },
+  {
+    "id": "PL-133",
+    "item": "`playbook:worktree-cleanup#6` (simulators and caches)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:310"
+  },
+  {
+    "id": "PL-134",
+    "item": "`playbook:authoring-a-skill#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:311"
+  },
+  {
+    "id": "PL-135",
+    "item": "`playbook:autonomous-run#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:312"
+  },
+  {
+    "id": "PL-136",
+    "item": "`playbook:autopilot-full#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:313"
+  },
+  {
+    "id": "PL-137",
+    "item": "`playbook:autopilot-stack#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:314"
+  },
+  {
+    "id": "PL-138",
+    "item": "`playbook:bug-fix#reply`, `skill:tdd#final-response` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:315"
+  },
+  {
+    "id": "PL-139",
+    "item": "`playbook:eval#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:316"
+  },
+  {
+    "id": "PL-140",
+    "item": "`playbook:feature#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:317"
+  },
+  {
+    "id": "PL-141",
+    "item": "`playbook:hillclimb#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:318"
+  },
+  {
+    "id": "PL-142",
+    "item": "`playbook:investigation#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:319"
+  },
+  {
+    "id": "PL-143",
+    "item": "`playbook:multi-phase-plan#reply`, `playbook:multi-phase-plan#close-the-program` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:320"
+  },
+  {
+    "id": "PL-144",
+    "item": "`playbook:orchestrate#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:321"
+  },
+  {
+    "id": "PL-145",
+    "item": "`playbook:pause-safely#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:322"
+  },
+  {
+    "id": "PL-146",
+    "item": "`playbook:perf-issue#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:323"
+  },
+  {
+    "id": "PL-147",
+    "item": "`playbook:prototype#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:324"
+  },
+  {
+    "id": "PL-148",
+    "item": "`playbook:refactoring#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:325"
+  },
+  {
+    "id": "PL-149",
+    "item": "`playbook:runtime-forensics#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:326"
+  },
+  {
+    "id": "PL-150",
+    "item": "`playbook:session-pickup#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:327"
+  },
+  {
+    "id": "PL-151",
+    "item": "`playbook:shipping#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:328"
+  },
+  {
+    "id": "PL-152",
+    "item": "`playbook:trace-forensics#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:329"
+  },
+  {
+    "id": "PL-153",
+    "item": "`playbook:visual-parity#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + accept-gate",
+    "source": "pstack-adoption.md:330"
+  },
+  {
+    "id": "PL-154",
+    "item": "`playbook:worktree-cleanup#reply` (reply contract)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:331"
+  },
+  {
+    "id": "PL-155",
+    "item": "`playbook:feature#1` (trace the affected subsystem)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + briefs",
+    "source": "pstack-adoption.md:332"
+  },
+  {
+    "id": "PL-156",
+    "item": "`playbook:feature#2` (architect for parallel design exploration)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + design-arms",
+    "source": "pstack-adoption.md:333"
+  },
+  {
+    "id": "PL-157",
+    "item": "`playbook:feature#7` (interrogate a contested design before shipping)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router + pstack-gates",
+    "source": "pstack-adoption.md:334"
+  },
+  {
+    "id": "PL-158",
+    "item": "`playbook:hillclimb#4` (ground each hypothesis in the architecture model)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + receipts",
+    "source": "pstack-adoption.md:335"
+  },
+  {
+    "id": "PL-159",
+    "item": "`playbook:hillclimb#8` (accepted commits stacked in landing order)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees + playbook-router",
+    "source": "pstack-adoption.md:336"
+  },
+  {
+    "id": "PL-160",
+    "item": "`playbook:trace-forensics#1`, `playbook:trace-forensics#note-1` (identify the format; parse large artifacts off the main thread)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "watch + playbook-router",
+    "source": "pstack-adoption.md:337"
+  },
+  {
+    "id": "PL-161",
+    "item": "`playbook:trace-forensics#3` (narrow to the cause by query)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "watch",
+    "source": "pstack-adoption.md:338"
+  },
+  {
+    "id": "PL-162",
+    "item": "`playbook:trace-forensics#6`, `playbook:trace-forensics`, `playbook:trace-forensics#trace-forensics` (hand back a cited diagnosis and route)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "playbook-router",
+    "source": "pstack-adoption.md:339"
+  },
+  {
+    "id": "PL-163",
+    "item": "`playbook:refactoring#3` (name the target shape)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + council",
+    "source": "pstack-adoption.md:340"
+  },
+  {
+    "id": "PL-164",
+    "item": "`playbook:refactoring#8` (subtraction commit, then reshape, then cleanup)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees + scheduler",
+    "source": "pstack-adoption.md:341"
+  },
+  {
+    "id": "PL-165",
+    "item": "`playbook:prototype#2` (gather references when the design space is open)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "design-arms",
+    "source": "pstack-adoption.md:342"
+  },
+  {
+    "id": "PL-166",
+    "item": "`playbook:prototype#4` (one switcher with labelled variants)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "design-arms",
+    "source": "pstack-adoption.md:343"
+  },
+  {
+    "id": "PL-167",
+    "item": "`playbook:bug-fix#6`, `playbook:feature#8` and 5 more units in Appendix A (run Opening a PR at the end of a playbook)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "supervise + worktrees",
+    "source": "pstack-adoption.md:344"
+  },
+  {
+    "id": "PL-168",
+    "item": "`playbook:refactoring#note-1` (split out bugs and features found during a refactor)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "playbook-router + orch-core",
+    "source": "pstack-adoption.md:345"
+  },
+  {
+    "id": "PR-01",
+    "item": "`principle:attack-the-premise`, `skill:poteto-mode#principles.attack-the-premise`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:351"
+  },
+  {
+    "id": "PR-02",
+    "item": "`principle:boundary-discipline`, `skill:poteto-mode#principles.boundary-discipline`",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "pstack-skills + accept-gate",
+    "source": "pstack-adoption.md:352"
+  },
+  {
+    "id": "PR-03",
+    "item": "`principle:build-the-lever`, `skill:poteto-mode#principles.build-the-lever`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs",
+    "source": "pstack-adoption.md:353"
+  },
+  {
+    "id": "PR-04",
+    "item": "`principle:encode-lessons-in-structure`, `playbook:authoring-a-skill#note-1`, `skill:poteto-mode#principles.encode-lessons-in-structure`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "registry + prompts",
+    "source": "pstack-adoption.md:354"
+  },
+  {
+    "id": "PR-05",
+    "item": "`principle:exhaust-the-design-space`, `skill:poteto-mode#principles.exhaust-the-design-space`",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "design-arms",
+    "source": "pstack-adoption.md:355"
+  },
+  {
+    "id": "PR-06",
+    "item": "`principle:experience-first`, `skill:poteto-mode#principles.experience-first`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "council + briefs",
+    "source": "pstack-adoption.md:356"
+  },
+  {
+    "id": "PR-07",
+    "item": "`principle:explain-the-number`, `skill:poteto-mode#principles.explain-the-number`",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "bench",
+    "source": "pstack-adoption.md:357"
+  },
+  {
+    "id": "PR-08",
+    "item": "`principle:fix-root-causes`, `skill:poteto-mode#principles.fix-root-causes`, `automation:benny/reproduce-and-fix-issues#12-root-cause-and-implement`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs + pstack-gates",
+    "source": "pstack-adoption.md:358"
+  },
+  {
+    "id": "PR-09",
+    "item": "`principle:foundational-thinking`, `skill:poteto-mode#principles.foundational-thinking` (data structures first)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs + scheduler",
+    "source": "pstack-adoption.md:359"
+  },
+  {
+    "id": "PR-10",
+    "item": "`principle:foundational-thinking` (concurrency corollary)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees + orch-core",
+    "source": "pstack-adoption.md:360"
+  },
+  {
+    "id": "PR-11",
+    "item": "`principle:foundational-thinking` (scaffold first)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "scheduler",
+    "source": "pstack-adoption.md:361"
+  },
+  {
+    "id": "PR-12",
+    "item": "`principle:guard-the-context-window`, `skill:poteto-mode#principles.guard-the-context-window`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:362"
+  },
+  {
+    "id": "PR-13",
+    "item": "`principle:laziness-protocol`, `skill:poteto-mode#principles.laziness-protocol`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs + registry",
+    "source": "pstack-adoption.md:363"
+  },
+  {
+    "id": "PR-14",
+    "item": "`principle:make-operations-idempotent`, `skill:poteto-mode#principles.make-operations-idempotent`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "supervise + receipts + accept-gate",
+    "source": "pstack-adoption.md:364"
+  },
+  {
+    "id": "PR-15",
+    "item": "`principle:migrate-callers-then-delete-legacy-apis`, `skill:poteto-mode#principles.migrate-callers-then-delete-legacy`",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:365"
+  },
+  {
+    "id": "PR-16",
+    "item": "`principle:minimize-reader-load`, `skill:poteto-mode#principles.minimize-reader-load`",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "pstack-skills + accept-gate + briefs",
+    "source": "pstack-adoption.md:366"
+  },
+  {
+    "id": "PR-17",
+    "item": "`principle:model-the-domain`, `skill:poteto-mode#principles.model-the-domain`",
+    "classification": "prompt text only",
+    "baseline_status": "prompt only",
+    "owner": "briefs + pstack-skills",
+    "source": "pstack-adoption.md:367"
+  },
+  {
+    "id": "PR-18",
+    "item": "`principle:never-block-on-the-human`, `skill:poteto-mode#principles.never-block-on-the-human`",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "core-session",
+    "source": "pstack-adoption.md:368"
+  },
+  {
+    "id": "PR-19",
+    "item": "`principle:outcome-oriented-execution`, `skill:poteto-mode#principles.outcome-oriented-execution`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:369"
+  },
+  {
+    "id": "PR-20",
+    "item": "`principle:prove-it-works`, `principle:prove-it-works#script-the-check-when-you-can`, `skill:poteto-mode#principles.prove-it-works`",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:370"
+  },
+  {
+    "id": "PR-21",
+    "item": "`principle:redesign-from-first-principles`, `skill:poteto-mode#principles.redesign-from-first-principles`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "briefs + core-session",
+    "source": "pstack-adoption.md:371"
+  },
+  {
+    "id": "PR-22",
+    "item": "`principle:separate-before-serializing-shared-state`, `skill:poteto-mode#principles.separate-before-serializing-shared-state`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "worktrees + orch-core",
+    "source": "pstack-adoption.md:372"
+  },
+  {
+    "id": "PR-23",
+    "item": "`principle:sequence-verifiable-units`, `skill:poteto-mode#principles.sequence-work-into-verifiable-units` (execution)",
+    "classification": "engine mechanism",
+    "baseline_status": "mechanism",
+    "owner": "scheduler",
+    "source": "pstack-adoption.md:373"
+  },
+  {
+    "id": "PR-24",
+    "item": "`principle:sequence-verifiable-units` (delivery)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "worktrees",
+    "source": "pstack-adoption.md:374"
+  },
+  {
+    "id": "PR-25",
+    "item": "`principle:subtract-before-you-add`, `skill:poteto-mode#principles.subtract-before-you-add`",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "scheduler",
+    "source": "pstack-adoption.md:375"
+  },
+  {
+    "id": "PR-26",
+    "item": "`principle:test-behavior-not-implementation`, `skill:poteto-mode#principles.test-behavior-not-implementation` (worker tests)",
+    "classification": "engine mechanism",
+    "baseline_status": "partial",
+    "owner": "accept-gate",
+    "source": "pstack-adoption.md:376"
+  },
+  {
+    "id": "PR-27",
+    "item": "`principle:test-behavior-not-implementation` (engine prompt tests)",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "prompts",
+    "source": "pstack-adoption.md:377"
+  },
+  {
+    "id": "PR-28",
+    "item": "`principle:type-system-discipline`, `skill:poteto-mode#principles.type-system-discipline`",
+    "classification": "absent",
+    "baseline_status": "absent",
+    "owner": "pstack-skills + accept-gate + orch-stubs",
+    "source": "pstack-adoption.md:378"
+  }
+]

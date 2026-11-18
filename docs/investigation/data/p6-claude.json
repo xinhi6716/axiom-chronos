@@ -1,0 +1,118 @@
+{
+  "summary": {
+    "activity": {
+      "unclassified": {
+        "messages": 5332,
+        "input": 10680,
+        "cached": 358277823,
+        "write": 21383269,
+        "output": 68311
+      },
+      "decision": {
+        "messages": 1676,
+        "input": 3354,
+        "cached": 102563760,
+        "write": 3038169,
+        "output": 32476
+      },
+      "status": {
+        "messages": 40,
+        "input": 80,
+        "cached": 2888977,
+        "write": 48812,
+        "output": 643
+      }
+    },
+    "messages": 7048,
+    "sessions": 9,
+    "files_per_session": {
+      "15f6133c-994a-4113-b801-34b4f7a096c9": 8,
+      "3fff2ce0-51f8-4b60-b4bc-41f36dd71eaa": 1,
+      "47d5d78d-2484-470b-8fce-772af0c0e77b": 1,
+      "57e4c4ce-51c7-459e-a9af-9e5f64b0be01": 1,
+      "6399c19e-eac3-4b18-b611-c8630c278095": 1,
+      "7e701352-aa5f-472c-b1df-4cd20952016f": 2,
+      "ad4df526-b934-42bc-98e7-36eb53f6d79c": 1,
+      "aff93378-f362-4777-970a-f78b5b8b026f": 3,
+      "ed2616a0-8898-4f23-8918-1abf666a12a5": 3
+    },
+    "status_share": 0.0056753688989784334,
+    "observed_tokens_per_decision_message": 63029.68914081145,
+    "true_tokens_per_decision": null,
+    "causal_wait_rewrite_cost": null,
+    "unknown_usage_messages": 0,
+    "priced_cost_usd_by_observed_activity": {
+      "decision": 25.333018239999973,
+      "status": 0.6649769999999999,
+      "wait": 0.0,
+      "unclassified": 157.84272513000005
+    },
+    "observed_after_gap_cache_write_usd": 0.001304,
+    "session_context": [
+      {
+        "session": "15f6133c-994a-4113-b801-34b4f7a096c9",
+        "messages": 2234,
+        "max_context": 543943,
+        "source": "logs/20261113-162749-wish.jsonl:3"
+      },
+      {
+        "session": "3fff2ce0-51f8-4b60-b4bc-41f36dd71eaa",
+        "messages": 1004,
+        "max_context": 475970,
+        "source": "logs/20261113-121039-wish.jsonl:4"
+      },
+      {
+        "session": "47d5d78d-2484-470b-8fce-772af0c0e77b",
+        "messages": 898,
+        "max_context": 227260,
+        "source": "logs/20261113-003715-wish.jsonl:3"
+      },
+      {
+        "session": "57e4c4ce-51c7-459e-a9af-9e5f64b0be01",
+        "messages": 284,
+        "max_context": 389610,
+        "source": "logs/20261113-000405-wish.jsonl:3"
+      },
+      {
+        "session": "6399c19e-eac3-4b18-b611-c8630c278095",
+        "messages": 445,
+        "max_context": 265732,
+        "source": "logs/20261113-162346-wish.jsonl:3"
+      },
+      {
+        "session": "7e701352-aa5f-472c-b1df-4cd20952016f",
+        "messages": 88,
+        "max_context": 452469,
+        "source": "logs/20261113-072941-wish.jsonl:3"
+      },
+      {
+        "session": "ad4df526-b934-42bc-98e7-36eb53f6d79c",
+        "messages": 876,
+        "max_context": 275183,
+        "source": "logs/20261114-005926-wish.jsonl:3"
+      },
+      {
+        "session": "aff93378-f362-4777-970a-f78b5b8b026f",
+        "messages": 557,
+        "max_context": 186011,
+        "source": "logs/20261113-011407-wish.jsonl:3"
+      },
+      {
+        "session": "ed2616a0-8898-4f23-8918-1abf666a12a5",
+        "messages": 662,
+        "max_context": 301688,
+        "source": "logs/20261113-001708-wish.jsonl:3"
+      }
+    ]
+  },
+  "wait_gaps": [
+    {
+      "previous": "logs/20261114-115344-wish.jsonl:2057",
+      "following": "logs/20261114-115344-wish.jsonl:2180",
+      "gap_ms": 1802740,
+      "following_cache_write_tokens": 326,
+      "attribution": "observed_after_gap_not_causal",
+      "status": "hypothesis"
+    }
+  ]
+}
