@@ -100,6 +100,20 @@ class EvidenceTests(unittest.TestCase):
         host["cpu_busy_cores"] = host["cores"]
         self.assertIn("busy machine", gate.validate(data), "Windows load must use the busy-machine threshold")
 
+    def test_windows_multiple_processor_groups_report_blocker(self):
+        with mock.patch.object(bench.os, "name", "nt"), mock.patch.object(bench.os, "cpu_count", return_value=96), \
+                mock.patch.object(bench, "windows_cpu_times") as sample:
+            host = bench.host_record()
+        self.assertEqual(host.get("cpu_load_unavailable"), "multiple Windows processor groups",
+                         "Windows multi-group hosts must report why load is unavailable")
+        self.assertIsNone(host["cpu_busy_cores"])
+        sample.assert_not_called()
+        data = vetted()
+        data["runs"][0]["host"] = host
+        result = gate.compare(vetted(), data, limits())
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertIn("change: host load unavailable: multiple Windows processor groups", result["reasons"])
+
     def test_script_hash_change_refused(self):
         data = vetted()
         data["runs"][1]["script_sha256"] = "b" * 64
@@ -112,10 +126,47 @@ class EvidenceTests(unittest.TestCase):
 
     def test_amdahl_bound_refuses_impossible_speedup(self):
         data = vetted()
-        data["metrics"]["orch_status_ms"] = metric([10] * 5)
+        data["method"]["claimed_speedup"] = 10
         got = gate.compare(vetted(), data, limits())
         self.assertEqual(got["verdict"], "inconclusive", "10x exceeds measured Amdahl bound")
         self.assertTrue(any("Amdahl" in x for x in got["reasons"]))
+
+    def test_single_process_improvement_can_exceed_worker_bound(self):
+        data = vetted()
+        data["metrics"]["orch_status_ms"] = metric([50] * 5)
+        got = gate.compare(vetted(), data, limits(), require_faster=True)
+        self.assertEqual(got["verdict"], "faster", "a 2x status improvement must pass the 1.6x worker bound")
+        self.assertTrue(got["passed"])
+
+    def test_claimed_speedup_requires_magnitude(self):
+        data = vetted()
+        data["method"]["speedup_kind"] = "parallel"
+        got = gate.compare(vetted(), data, limits())
+        self.assertEqual(got["verdict"], "inconclusive", "an explicit speedup claim needs claimed_speedup")
+        self.assertTrue(any("claimed_speedup" in reason for reason in got["reasons"]))
+
+    def test_declared_timing_cannot_back_speedup(self):
+        base, change = vetted(), vetted()
+        change["method"].update(speedup_kind="parallel", claimed_speedup=1.2)
+        for field in ("serial_ms", "component_ms", "end_to_end_ms"):
+            with self.subTest(field=field):
+                data = copy.deepcopy(base)
+                data["runs"][0].pop(field, None)
+                got = gate.compare(data, change, limits())
+                self.assertEqual(got["verdict"], "inconclusive",
+                                 f"declared fractions cannot replace missing {field} evidence")
+        base["method"].update(serial_fraction=0.1, end_to_end_share=0.9)
+        got = gate.compare(base, change, limits())
+        self.assertEqual(got["verdict"], "inconclusive", "declared fractions must match measured run timings")
+
+    def test_component_claim_above_amdahl_bound_refused(self):
+        base, change = vetted(), vetted()
+        change["method"].update(speedup_kind="component", claimed_speedup=1.2)
+        got = gate.compare(base, change, limits())
+        self.assertEqual(got["verdict"], "inconclusive", "a component taking 10% cannot explain a 1.2x total speedup")
+        self.assertTrue(any("Amdahl" in reason for reason in got["reasons"]))
+        change["method"]["claimed_speedup"] = 1 / 0.9
+        self.assertTrue(gate.compare(base, change, limits())["passed"], "the component bound is inclusive")
 
     def test_slower_change_fails_equal_passes(self):
         data = vetted()
@@ -311,6 +362,30 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue((root / "out/results.json").is_file())
             self.assertTrue(list((root / "out").rglob("calls.jsonl")))
 
+    def test_harness_measures_fractions_and_labels_declarations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = {"serial_fraction": 0.0, "end_to_end_share": 1.0, "limiter": "profiled",
+                        "profile_artifact": "profile.txt", "tuning": "release", "claimed_speedup": 1.2,
+                        "checklist": {"limiter": {"answer": "profiled", "evidence": ["method.limiter"]}}}
+            result = bench.measure([sys.executable, str(HERE / "fixtures/fake_axiom.py")],
+                                   Path(temp), repeats=1, method=settings,
+                                   scorer_path=HERE / "fixtures/fake_score.py", workers=2)
+            run = result["runs"][0]
+            self.assertTrue({"serial_ms", "component_ms", "end_to_end_ms"} <= run.keys(),
+                            "the harness must record both fractions' raw timing evidence")
+            self.assertEqual(run["component_ms"], result["metrics"]["orch_accept_ms"]["samples"][0])
+            self.assertEqual(run["end_to_end_ms"], result["metrics"]["end_to_end_ms"]["samples"][0])
+            self.assertAlmostEqual(result["method"]["serial_fraction"], run["serial_ms"] / run["end_to_end_ms"])
+            self.assertAlmostEqual(result["method"]["end_to_end_share"], run["component_ms"] / run["end_to_end_ms"])
+            self.assertTrue({"method.limiter", "method.profile_artifact", "method.tuning", "method.claimed_speedup",
+                             "checklist"} <= set(result.get("declared", [])),
+                            "unmeasured method inputs and checklist must be labelled declared")
+            self.assertNotIn("method.serial_fraction", result["declared"])
+            self.assertNotIn("method.end_to_end_share", result["declared"])
+            registration = json.loads((Path(temp) / "registration.json").read_text(encoding="utf-8"))
+            self.assertNotIn("serial_fraction", registration["method"])
+            self.assertNotIn("end_to_end_share", registration["method"])
+
     def test_command_without_deadline_is_unbounded(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, "Popen") as popen:
             child = popen.return_value
@@ -396,6 +471,23 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench, "execute", return_value={"exit_code": 0}):
             with self.assertRaisesRegex(ValueError, "locked.*offline", msg="probe must refuse an unfrozen online Cargo command"):
                 bench.parallel_builds(["cargo", "build"], Path(temp), 1)
+
+    def test_wrapped_cargo_probe_requires_locked_offline(self):
+        for argv in (["rustup", "run", "stable", "cargo", "build"],
+                     ["cmd", "/c", "cargo build"],
+                     ["cmd", "/c", "cargo build && echo --locked --offline"],
+                     ["rustup", "run", "stable", "cargo.exe", "build", "--", "--locked", "--offline"]):
+            with self.subTest(argv=argv), tempfile.TemporaryDirectory() as temp, \
+                    mock.patch.object(bench, "execute", return_value={"exit_code": 0}) as execute:
+                with self.assertRaisesRegex(ValueError, "locked.*offline",
+                                            msg="probe must refuse unfrozen Cargo behind a wrapper"):
+                    bench.parallel_builds(argv, Path(temp), 1)
+                execute.assert_not_called()
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(bench, "execute", return_value={"exit_code": 0}) as execute:
+            argv = ["rustup", "run", "stable", "cargo", "build", "--locked", "--offline"]
+            bench.parallel_builds(argv, Path(temp), 1)
+            self.assertEqual(execute.call_args.args[0], argv)
 
 
 def metric(samples):
