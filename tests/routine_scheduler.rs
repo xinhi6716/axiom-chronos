@@ -460,6 +460,43 @@ fn retry_claim_is_persisted_before_launch_and_blocks_concurrent_retry() {
 }
 
 #[test]
+fn retry_claim_without_a_launch_record_is_never_launched_twice() {
+    struct Crash;
+    impl WishLauncher for Crash {
+        fn launch(&self, _: &LaunchRequest) -> Res<String> {
+            panic!("host died between the claim and the launch record");
+        }
+    }
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let approval = Arc::new(FakeApproval::approving());
+    routines::runner::tick(&store, &*clock, &[], &Fail, &*approval).unwrap();
+    let crashing = config(clock.clone(), Arc::new(Crash), approval.clone());
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        retry_routine(temp.path(), &crashing, &r.id)
+    }));
+    assert!(crashed.is_err(), "the launcher must have been reached");
+    let state = store.state().unwrap();
+    assert_eq!(state.log.len(), 1, "the interrupted retry left no launch record");
+    assert_eq!(
+        state.retried.into_iter().collect::<Vec<_>>(),
+        vec!["test/0"],
+        "the claim stays persisted after the interruption"
+    );
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    let after = config(clock, launcher.clone(), approval);
+    let again = retry_routine(temp.path(), &after, &r.id);
+    assert_eq!(
+        again.unwrap_err().kind,
+        "already_retried",
+        "an interrupted claim is at-most-once: it must not launch a second time"
+    );
+    assert!(launcher.launched().is_empty());
+}
+#[test]
 fn ipc_remains_responsive_during_launch_and_shutdown_joins() {
     let temp = common::temp();
     Store::open(temp.path())
