@@ -32,9 +32,10 @@ pub fn wait_ready(log_text_or_path: &str, deadline: Instant) -> Result<(), Strin
 pub fn wait_ready_checked(
     log_text_or_path: &str,
     deadline: Instant,
-    _check: impl FnMut() -> Result<(), String>,
+    mut check: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     loop {
+        check()?;
         if Instant::now() >= deadline {
             return Err("content_ready timed out".into());
         }
