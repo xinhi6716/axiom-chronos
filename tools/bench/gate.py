@@ -10,7 +10,16 @@ import sys
 import bench
 
 
-QUESTIONS = ("limiter", "tuning", "limits", "errors", "repeats", "end_to_end", "work")
+CHECKLIST_FIELDS = {
+    "limiter": ("method.limiter", "method.profile_artifact"),
+    "tuning": ("method.tuning", "method.toolchain", "method.warm_or_cold"),
+    "limits": ("method.serial_fraction", "method.workers"),
+    "errors": ("method.error_count", "errors"),
+    "repeats": ("method.repeats", "method.interleaved", "method.order", "runs"),
+    "end_to_end": ("method.end_to_end_share", "metrics.end_to_end_ms.samples"),
+    "work": ("method.work_count", "method.unit_count"),
+}
+LIMITS_PATH = Path("tools/bench/limits.json")
 
 
 def number(value):
@@ -67,15 +76,15 @@ def validate(data):
     if number(method.get("end_to_end_share")) and not 0 < method["end_to_end_share"] <= 1:
         reasons.append("end_to_end_share must be in (0,1]")
     checklist = data.get("checklist", {})
-    for question in QUESTIONS:
+    for question, fields in CHECKLIST_FIELDS.items():
         answer = checklist.get(question, {}) if isinstance(checklist, dict) else {}
         if not isinstance(answer, dict) or not isinstance(answer.get("answer"), str) or not answer["answer"].strip():
             reasons.append(f"checklist.{question} lacks an answer")
             continue
         evidence = answer.get("evidence")
-        if not isinstance(evidence, list) or not evidence or any(
-                not isinstance(item, str) or pointer(data, item) is None for item in evidence):
-            reasons.append(f"checklist.{question} lacks resolvable evidence")
+        if not isinstance(evidence, list) or fields[0] not in evidence or any(
+                item not in fields or pointer(data, item) is None for item in evidence):
+            reasons.append(f"checklist.{question} requires evidence for {fields[0]}")
     metrics = data.get("metrics")
     if not isinstance(metrics, dict) or not metrics:
         reasons.append("metrics are missing")
@@ -113,6 +122,8 @@ def validate(data):
         if not isinstance(run, dict):
             reasons.append("run must be an object")
             continue
+        if run.get("status") == "timeout":
+            reasons.append("benchmark repeat timed out")
         start = run.get("started_at")
         if not number(start) or not number(claim.get("written_at")) or claim["written_at"] > start:
             reasons.append("claim written after first sample")
@@ -121,9 +132,16 @@ def validate(data):
         if run.get("script_sha256") != digest:
             reasons.append("script hash changed between runs")
         host = run.get("host", {})
-        if not isinstance(host, dict) or not number(host.get("load_1m")) or not number(host.get("cores")) or host["cores"] < 1:
+        if not isinstance(host, dict) or not number(host.get("cores")) or host["cores"] < 1:
             reasons.append("host load or core count is unknown")
-        elif host["load_1m"] > host["cores"] / 2 and method.get("interleaved") is not True:
+            continue
+        windows_load = "cpu_busy_cores" in host
+        load = host.get("cpu_busy_cores" if windows_load else "load_1m")
+        window = host.get("cpu_sample_seconds")
+        if (not number(load) or load < 0
+                or (windows_load and (load > host["cores"] or not number(window) or window <= 0))):
+            reasons.append("host load or core count is unknown")
+        elif load > host["cores"] / 2 and method.get("interleaved") is not True:
             reasons.append("busy machine")
     return list(dict.fromkeys(reasons))
 
@@ -136,8 +154,8 @@ def compare(base, change, limits, require_faster=False):
     reasons = [f"base: {x}" for x in validate(base)] + [f"change: {x}" for x in validate(change)]
     if reasons:
         return inconclusive(reasons)
-    for field in ("scenario", "unit_count", "workers", "warm_or_cold", "host", "os", "cpu", "disk"):
-        if base["method"][field] != change["method"][field]:
+    for field in ("scenario", "unit_count", "workers", "warm_or_cold", "host", "os", "cpu", "disk", "run_timeout_s"):
+        if base["method"].get(field) != change["method"].get(field):
             reasons.append(f"unlike scenarios: {field}")
     if base["script"]["sha256"] != change["script"]["sha256"]:
         reasons.append("script differs between sides")
@@ -221,7 +239,7 @@ def combine(parts, order):
 def run_gate(base, change, base_tree, out, repeats=30, method=None, measure_fn=None, **kwargs):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    limits_path = Path(base_tree) / "tools/bench/limits.json"
+    limits_path = Path(base_tree) / LIMITS_PATH
     frozen = limits_path.read_bytes()
     limits = json.loads(frozen)
     measure_fn = measure_fn or bench.measure
@@ -252,9 +270,18 @@ def run_gate(base, change, base_tree, out, repeats=30, method=None, measure_fn=N
     return result
 
 
-def performance_unit(unit, root):
+def performance_unit(unit, root, base_tree):
     root = Path(root).resolve()
     try:
+        if base_tree is None:
+            return inconclusive(["--base-tree is required for --validate-unit"])
+        if "limits" in unit:
+            return inconclusive(["performance unit cannot supply limits"])
+        base_tree = Path(base_tree).resolve()
+        limits_file = (base_tree / LIMITS_PATH).resolve()
+        if limits_file.is_relative_to(root) or not limits_file.is_relative_to(base_tree):
+            return inconclusive(["limits must be inside the base tree and outside the evidence root"])
+        frozen = limits_file.read_bytes()
         paths = {}
         for key in ("baseline", "after", "profile"):
             path = (root / unit[key]).resolve()
@@ -269,10 +296,9 @@ def performance_unit(unit, root):
                 reasons.append(f"{side}: profile does not match limiter artifact")
         if reasons:
             return inconclusive(reasons)
-        limits_file = root / unit["limits"] if "limits" in unit else Path(__file__).with_name("limits.json")
-        frozen = json.loads(limits_file.read_text(encoding="utf-8"))
-        result = compare(data["baseline"], data["after"], frozen,
+        result = compare(data["baseline"], data["after"], json.loads(frozen),
                          require_faster=unit.get("require_faster", False))
+        result["limits_sha256"] = bench.sha256(frozen)
         result.update({key: unit[key] for key in ("baseline", "after", "profile")})
         return result
     except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -281,7 +307,7 @@ def performance_unit(unit, root):
 
 def find_tree(executable):
     for parent in Path(executable).resolve().parents:
-        if (parent / "tools/bench/limits.json").is_file():
+        if (parent / LIMITS_PATH).is_file():
             return parent
     raise ValueError("base tree cannot be located; pass --base-tree from the base checkout")
 
@@ -298,7 +324,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.validate_unit:
-            result = performance_unit(json.loads(args.validate_unit.read_text(encoding="utf-8")), args.validate_unit.parent)
+            result = performance_unit(json.loads(args.validate_unit.read_text(encoding="utf-8")),
+                                      args.validate_unit.parent, args.base_tree)
         else:
             if args.base is None or args.change is None or args.repeats < 5:
                 parser.error("--base, --change and at least five repeats are required")

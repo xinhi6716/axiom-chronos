@@ -15,6 +15,7 @@ import platform
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -58,12 +59,41 @@ def summarize(samples, unit):
             "spread": values[-1] - values[0]}
 
 
+def windows_cpu_times():
+    import ctypes
+    from ctypes import wintypes
+
+    idle, kernel, user = (wintypes.FILETIME() for _ in range(3))
+    get_times = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemTimes
+    if not get_times(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return tuple((value.dwHighDateTime << 32) | value.dwLowDateTime for value in (idle, kernel, user))
+
+
 def host_record():
+    cores = os.cpu_count()
+    if os.name == "nt":
+        record = {"cpu_busy_cores": None, "cores": cores}
+        if not cores or cores > 64:
+            return record
+        try:
+            start = time.monotonic()
+            idle, kernel, user = windows_cpu_times()
+            time.sleep(0.1)
+            end_idle, end_kernel, end_user = windows_cpu_times()
+            total = (end_kernel - kernel) + (end_user - user)
+            idle_delta = end_idle - idle
+            if total > 0 and 0 <= idle_delta <= total:
+                record.update(cpu_busy_cores=(total - idle_delta) / total * cores,
+                              cpu_sample_seconds=time.monotonic() - start)
+        except OSError:
+            pass
+        return record
     try:
         load = os.getloadavg()[0]
     except (AttributeError, OSError):
         load = None
-    return {"load_1m": load, "cores": os.cpu_count()}
+    return {"load_1m": load, "cores": cores}
 
 
 def load_scorer(path):
@@ -89,28 +119,69 @@ def isolated_env(home, store):
     return env
 
 
-def execute(argv, cwd, env, calls, errors, label, input_text=None, timeout=60):
-    started_at, started = now(), time.perf_counter_ns()
-    proc = None
+def wait_for_command(proc, deadline):
+    while proc.poll() is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            proc.wait(timeout=min(remaining, 1))
+        except subprocess.TimeoutExpired:
+            continue
+    return True
+
+
+def stop_command(proc):
     try:
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **options)
-        stdout, stderr = proc.communicate(input_text, timeout=timeout)
-        code = proc.returncode
-    except subprocess.TimeoutExpired as exc:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-        stdout, stderr = proc.communicate()
-        code, stderr = -1, stderr + " timeout"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+def execute(argv, cwd, env, calls, errors, label, input_text=None, deadline=None):
+    started_at, started = now(), time.perf_counter_ns()
+    pid, code, stdout, stderr, status = None, -1, "", "", "error"
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    try:
+        if deadline is None:
+            stdin = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace", **options)
+            pid = proc.pid
+            stdout, stderr = proc.communicate(input_text)
+            code = proc.returncode
+        elif time.monotonic() >= deadline:
+            status, stderr = "timeout", "repeat deadline expired before command start"
+        else:
+            with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                if input_text is not None:
+                    stdin.write(input_text.encode("utf-8"))
+                    stdin.seek(0)
+                proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, stdout=out, stderr=err, **options)
+                pid = proc.pid
+                if wait_for_command(proc, deadline):
+                    code = proc.returncode
+                else:
+                    status = "timeout"
+                    stop_command(proc)
+                out.seek(0)
+                err.seek(0)
+                stdout, stderr = (stream.read().decode("utf-8", errors="replace") for stream in (out, err))
     except OSError as exc:
-        code, stdout, stderr = -1, "", str(exc)
+        stderr = f"{stderr}\n{exc}".strip()
+    if code == 0:
+        status = "completed"
     elapsed = (time.perf_counter_ns() - started) / 1e6
     row = {"command": label, "argv": argv, "started_at": started_at, "elapsed_ms": elapsed,
-           "exit_code": code, "stdout": stdout, "stderr": stderr}
+           "pid": pid, "status": status, "exit_code": code, "stdout": stdout, "stderr": stderr}
     with CALL_LOCK, calls.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(row) + "\n")
     if code != 0:
@@ -118,7 +189,7 @@ def execute(argv, cwd, env, calls, errors, label, input_text=None, timeout=60):
     return row
 
 
-def generate_store(root, axiom, errors):
+def generate_store(root, axiom, call):
     home, repo = root / "home", root / "repo"
     store = home / "orchestrate/bench"
     home.mkdir(parents=True)
@@ -129,7 +200,7 @@ def generate_store(root, axiom, errors):
         (store / name).mkdir()
     env = isolated_env(home, store)
     calls = root / "calls.jsonl"
-    execute(axiom + ["orch", "--store", str(store), "--json", "init"], repo, env, calls, errors, "init")
+    call(axiom + ["orch", "--store", str(store), "--json", "init"], repo, env, calls, "init")
     check_script = repo / "check.py"
     check_script.write_text("import pathlib,sys\npaths = [pathlib.Path(sys.argv[1])] if len(sys.argv)>1 else sorted(pathlib.Path('src').glob('u*.rs'))\nassert paths\nassert all(p.read_text(encoding='utf-8') == 'fake-written\\n' for p in paths)\nprint('verified',len(paths))\n", encoding="utf-8")
     verify = f'"{sys.executable}" "{check_script}"'
@@ -145,8 +216,8 @@ def generate_store(root, axiom, errors):
     (repo / "Cargo.toml").write_text('[package]\nname="bench-coupled"\nversion="0.0.0"\nedition="2021"\n', encoding="utf-8")
     (repo / "src/lib.rs").write_text("\n".join(f"mod u{i:03};" for i in range(150)) + "\n", encoding="utf-8")
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Bench", "-c", "user.email=bench@example.invalid", "commit", "-qm", "synthetic workload"]):
-        execute(["git"] + args, repo, env, calls, errors, "setup_git")
-    return home, repo, store, env, calls
+        call(["git"] + args, repo, env, calls, "setup_git")
+    return repo, store, env, calls
 
 
 def score_metrics(scorer, store, tariff, errors):
@@ -212,12 +283,92 @@ def score_metrics(scorer, store, tariff, errors):
     return metrics, scored, verified
 
 
+class RepeatTimeout(Exception):
+    pass
+
+
+def measure_workload(axiom, root, workers, errors, deadline):
+    samples = {}
+
+    def call(argv, cwd, env, calls, label, input_text=None):
+        row = execute(argv, cwd, env, calls, errors, label, input_text, deadline=deadline)
+        if row["status"] == "timeout":
+            raise RepeatTimeout
+        return row
+
+    started = time.perf_counter_ns()
+    repo, store, env, calls = generate_store(root, axiom, call)
+    for name, args in (("status", ["status"]), ("unit_list", ["unit", "list"]),
+                       ("unit_counts", ["unit", "counts"]), ("ready", ["ready"]),
+                       ("map", ["map", "--repo", str(repo)])):
+        row = call(axiom + ["orch", "--store", str(store), "--json"] + args,
+                   repo, env, calls, name)
+        samples.setdefault(f"orch_{name}_ms", ([], "ms"))[0].append(row["elapsed_ms"])
+    call(axiom + ["orch", "--store", str(store), "--json", "schedule", "claim", "bench"],
+         repo, env, calls, "claim")
+    requests = [{"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {
+        "name": "codex_run", "arguments": {"project": "bench", "unit": f"u{index:03}",
+                                           "cwd": str(repo), "role": "terra"}}} for index in range(150)]
+    batches = [requests[offset::workers] for offset in range(workers)]
+
+    def dispatch(batch):
+        row = call(axiom + ["bridge"], repo, env, calls, "dispatch",
+                   "".join(json.dumps(request) + "\n" for request in batch))
+        try:
+            responses = [json.loads(line) for line in row["stdout"].splitlines() if line.strip()]
+            replies = {response["id"]: response for response in responses if "id" in response}
+            for request in batch:
+                response = replies.get(request["id"], {})
+                payload = response.get("result", {}).get("structuredContent", {})
+                if payload.get("status") != "completed":
+                    errors.append({"command": "dispatch", "unit": request["id"], "response": response})
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.append({"command": "dispatch", "error": str(exc)})
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        list(executor.map(dispatch, batches))
+
+    def review(index):
+        unit = f"u{index:03}"
+        prefix = axiom + ["orch", "--store", str(store), "--json"]
+        pack = call(prefix + ["review-pack", unit, "--repo", str(repo)], repo, env,
+                    calls, "review_pack")
+        if pack["exit_code"] != 0:
+            return False
+        try:
+            tree = json.loads(pack["stdout"])["tree"]
+            verdict = store / "reports" / f"{unit}.scripted-verdict.json"
+            write_json(verdict, {"unit": unit, "tree": tree, "verdict": "pass", "findings": []})
+            row = call(prefix + ["review", unit, "--repo", str(repo), "--reviewer", "chronos:reviewer",
+                                 "--verdict-file", str(verdict)], repo, env, calls, "scripted_review")
+            return row["exit_code"] == 0
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append({"command": "scripted_review", "unit": unit, "error": str(exc)})
+            return False
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        reviewed = sum(executor.map(review, range(150)))
+    if reviewed == 150:
+        write_json(store / "scripted-review.json", {"units": reviewed, "model_calls": 0,
+                                                   "method": "deterministic synthetic passing verdicts; no Claude inference"})
+    row = call(axiom + ["orch", "--store", str(store), "--json", "accept", "bench", "--repo", str(repo)],
+               repo, env, calls, "accept")
+    samples.setdefault("orch_accept_ms", ([], "ms"))[0].append(row["elapsed_ms"])
+    samples.setdefault("end_to_end_ms", ([], "ms"))[0].append((time.perf_counter_ns() - started) / 1e6)
+    if deadline is not None and time.monotonic() >= deadline:
+        errors.append({"command": "run", "status": "timeout"})
+        raise RepeatTimeout
+    return store, samples
+
+
 def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, claim=None, tariff_path=None):
     if repeats < 1 or workers < 1:
         raise ValueError("positive repeats and workers required")
+    settings = copy.deepcopy(method or {})
+    timeout = settings.setdefault("run_timeout_s", None)
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                or not 0 < timeout <= sys.float_info.max):
+        raise ValueError("run_timeout_s must be a positive finite number or null")
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    settings = copy.deepcopy(method or {})
     settings.update({"host": platform.node(), "os": platform.platform(), "cpu": platform.processor() or platform.machine(),
                      "disk": out.anchor, "repeats": repeats, "workers": workers, "unit_count": 150,
                      "scenario": "150-unit-v1", "interleaved": False, "error_count": 0, "work_count": 0})
@@ -243,64 +394,18 @@ def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, cl
     for index in range(repeats):
         root = out / f"run-{index:03}"
         root.mkdir()
-        record = {"started_at": now(), "host": host_record(), "script_sha256": harness_script()["sha256"],
+        host = host_record()
+        record = {"started_at": now(), "host": host, "script_sha256": harness_script()["sha256"],
                   "claim_text": claim["text"], "artifacts": root.name}
-        started = time.perf_counter_ns()
-        home, repo, store, env, calls = generate_store(root, axiom, data["errors"])
-        for name, args in (("status", ["status"]), ("unit_list", ["unit", "list"]),
-                           ("unit_counts", ["unit", "counts"]), ("ready", ["ready"]),
-                           ("map", ["map", "--repo", str(repo)])):
-            row = execute(axiom + ["orch", "--store", str(store), "--json"] + args,
-                          repo, env, calls, data["errors"], name)
-            samples.setdefault(f"orch_{name}_ms", ([], "ms"))[0].append(row["elapsed_ms"])
-        execute(axiom + ["orch", "--store", str(store), "--json", "schedule", "claim", "bench"],
-                repo, env, calls, data["errors"], "claim")
-        requests = [{"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {
-            "name": "codex_run", "arguments": {"project": "bench", "unit": f"u{index:03}",
-                                               "cwd": str(repo), "role": "terra"}}} for index in range(150)]
-        batches = [requests[offset::workers] for offset in range(workers)]
-        def dispatch(batch):
-            row = execute(axiom + ["bridge"], repo, env, calls, data["errors"], "dispatch",
-                          "".join(json.dumps(request) + "\n" for request in batch))
-            try:
-                responses = [json.loads(line) for line in row["stdout"].splitlines() if line.strip()]
-                replies = {response["id"]: response for response in responses if "id" in response}
-                for request in batch:
-                    response = replies.get(request["id"], {})
-                    payload = response.get("result", {}).get("structuredContent", {})
-                    if payload.get("status") != "completed":
-                        data["errors"].append({"command": "dispatch", "unit": request["id"], "response": response})
-            except (ValueError, TypeError, KeyError) as exc:
-                data["errors"].append({"command": "dispatch", "error": str(exc)})
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            list(executor.map(dispatch, batches))
-        def review(index):
-            unit = f"u{index:03}"
-            prefix = axiom + ["orch", "--store", str(store), "--json"]
-            pack = execute(prefix + ["review-pack", unit, "--repo", str(repo)], repo, env,
-                           calls, data["errors"], "review_pack")
-            if pack["exit_code"] != 0:
-                return False
-            try:
-                tree = json.loads(pack["stdout"])["tree"]
-                verdict = store / "reports" / f"{unit}.scripted-verdict.json"
-                write_json(verdict, {"unit": unit, "tree": tree, "verdict": "pass", "findings": []})
-                row = execute(prefix + ["review", unit, "--repo", str(repo), "--reviewer", "chronos:reviewer",
-                                        "--verdict-file", str(verdict)], repo, env, calls, data["errors"], "scripted_review")
-                return row["exit_code"] == 0
-            except (ValueError, KeyError, TypeError) as exc:
-                data["errors"].append({"command": "scripted_review", "unit": unit, "error": str(exc)})
-                return False
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            reviewed = sum(executor.map(review, range(150)))
-        if reviewed == 150:
-            write_json(store / "scripted-review.json", {"units": reviewed, "model_calls": 0,
-                                                       "method": "deterministic synthetic passing verdicts; no Claude inference"})
-        row = execute(axiom + ["orch", "--store", str(store), "--json", "accept", "bench", "--repo", str(repo)],
-                      repo, env, calls, data["errors"], "accept")
-        samples.setdefault("orch_accept_ms", ([], "ms"))[0].append(row["elapsed_ms"])
-        samples.setdefault("end_to_end_ms", ([], "ms"))[0].append((time.perf_counter_ns() - started) / 1e6)
-        if scorer is not None:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            store, run_samples = measure_workload(axiom, root, workers, data["errors"], deadline)
+        except RepeatTimeout:
+            record["status"] = "timeout"
+        else:
+            for name, (values, unit) in run_samples.items():
+                samples.setdefault(name, ([], unit))[0].extend(values)
+        if record.get("status") != "timeout" and scorer is not None:
             try:
                 metrics, scored, verified = score_metrics(scorer, store, tariff, data["errors"])
                 write_json(root / "score.json", scored)

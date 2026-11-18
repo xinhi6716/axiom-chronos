@@ -15,8 +15,8 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::run_gate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_slower_change_fails_equal_passes", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::limits_change_in_change_tree_ignored", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["tools/bench/gate.py::run_gate", "tools/bench/gate.py::performance_unit"]
+tests = [{ fn = "tools/bench/test_bench.py::test_slower_change_fails_equal_passes", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_limits_change_in_change_tree_ignored", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-057"
@@ -25,7 +25,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["tools/bench/gate.py::compare", "tools/bench/gate.py::run_gate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_new_work_requires_absolute_budget", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::alternating_runs_and_base_limits", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tools/bench/test_bench.py::test_new_work_requires_absolute_budget", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_alternating_runs_and_base_limits", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PR-07"
@@ -61,7 +61,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["tools/bench/gate.py::compare"]
-tests = [{ fn = "tools/bench/test_bench.py::test_gap_within_range_is_no_difference", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::overlap_within_noise_is_fail", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tools/bench/test_bench.py::test_gap_within_range_is_no_difference", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_overlap_within_noise_is_fail", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "SK-44"

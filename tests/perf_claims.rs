@@ -20,6 +20,7 @@ fn check(mut baseline: Value, mut after: Value, profile: bool) -> Value {
     let output = Command::new(common::python())
         .arg(common::repo_root().join("tools/bench/gate.py"))
         .arg("--validate-unit").arg(root.join("unit.json"))
+        .arg("--base-tree").arg(common::repo_root())
         .env("AXIOM_HOME", root.join("home"))
         .env("AXIOM_DATA_HOME", root.join("home"))
         .output().unwrap();

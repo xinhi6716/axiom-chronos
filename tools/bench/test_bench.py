@@ -150,16 +150,17 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(gate.compare(vetted(), data, limits())["verdict"], "inconclusive", "unlike work cannot pass")
 
     def test_performance_unit_needs_vetted_files(self):
-        self.assertFalse(gate.performance_unit({}, Path("."))["passed"], "missing evidence must refuse done")
+        base_tree = HERE.parent.parent
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            self.assertFalse(gate.performance_unit({}, root, base_tree)["passed"], "missing evidence must refuse done")
             for name in ("base.json", "after.json"):
                 (root / name).write_text(json.dumps(vetted()), encoding="utf-8")
             (root / "profile.txt").write_text("profiled serial fraction 0.5", encoding="utf-8")
             unit = {"baseline": "base.json", "after": "after.json", "profile": "profile.txt"}
-            self.assertTrue(gate.performance_unit(unit, root)["passed"], "vetted baseline/after/profile must pass")
+            self.assertTrue(gate.performance_unit(unit, root, base_tree)["passed"], "vetted baseline/after/profile must pass")
             (root / "profile.txt").unlink()
-            self.assertFalse(gate.performance_unit(unit, root)["passed"])
+            self.assertFalse(gate.performance_unit(unit, root, base_tree)["passed"])
 
     def test_performance_unit_uses_only_base_limits(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -232,7 +233,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(calls, ["A", "B"] * 5, "base and change must alternate")
             self.assertFalse(got["passed"], "only base-tree limits may control the gate")
 
-    def limits_change_in_change_tree_ignored(self):
+    def test_limits_change_in_change_tree_ignored(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base, change = root / "base", root / "change"
@@ -250,7 +251,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertEqual(result["limits_sha256"], bench.sha256(frozen))
 
-    def overlap_within_noise_is_fail(self):
+    def test_overlap_within_noise_is_fail(self):
         base, change = vetted(), vetted()
         base["metrics"]["orch_status_ms"] = metric([91, 100, 100, 100, 100])
         change["metrics"]["orch_status_ms"] = metric([88, 88, 88, 88, 93])
@@ -262,7 +263,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(gate.compare(base, change, limits(), require_faster=True)["passed"],
                         "separated ranges with the same medians must pass the improvement gate")
 
-    def alternating_runs_and_base_limits(self):
+    def test_alternating_runs_and_base_limits(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             base, change = root / "base", root / "change"
@@ -315,6 +316,7 @@ class EvidenceTests(unittest.TestCase):
             child = popen.return_value
             child.communicate.return_value = ("", "")
             child.returncode = 0
+            child.pid = 42
             bench.execute(["fake"], Path(temp), {}, Path(temp) / "calls.jsonl", [], "fake")
             self.assertIsNone(child.communicate.call_args.kwargs.get("timeout"),
                               "an unconfigured command must not have a hard-coded timeout")
@@ -346,6 +348,19 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue(any(row.get("status") == "timeout" for row in result["errors"]))
             self.assertEqual(result["metrics"], {}, "a timed-out repeat cannot contribute any measurement")
             score.assert_not_called()
+
+    def test_deadline_stops_a_running_child_and_keeps_its_output(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench, "stop_command", wraps=bench.stop_command) as stop:
+            root = Path(temp)
+            calls, errors = root / "calls.jsonl", []
+            env = bench.isolated_env(root, root / "store")
+            row = bench.execute([sys.executable, "-I", "-c", "import time; print('started', flush=True); time.sleep(10)"],
+                                root, env, calls, errors, "fake", deadline=bench.time.monotonic() + 2)
+            self.assertEqual(row["status"], "timeout")
+            self.assertEqual(errors, [row])
+            self.assertEqual(json.loads(calls.read_text(encoding="utf-8")), row)
+            self.assertIn("started", row["stdout"])
+            self.assertIsNotNone(stop.call_args.args[0].poll(), "the timed-out child must be reaped")
 
     def test_missing_scorer_is_explicit(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -414,15 +429,6 @@ def fake_measure(samples_by_exe):
         data["metrics"] = {name: metric([value]) for name, value in samples.items()}
         return data
     return mock.Mock(side_effect=measure)
-
-
-def load_tests(loader, tests, pattern):
-    tests.addTests(EvidenceTests(name) for name in (
-        "limits_change_in_change_tree_ignored",
-        "overlap_within_noise_is_fail",
-        "alternating_runs_and_base_limits",
-    ))
-    return tests
 
 
 if __name__ == "__main__":
