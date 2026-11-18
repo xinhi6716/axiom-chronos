@@ -1,5 +1,5 @@
 use axiom::base::Res;
-use axiom::orch::registry::{check_change, correction_candidates, triage_pattern};
+use axiom::orch::registry::{check_change, check_change_at, correction_candidates, triage_pattern};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,6 +57,11 @@ fn fixture(entries: &[Value]) -> TempDir {
         "#![allow(dead_code)]\nfn enforce_example() {}\n",
     );
     write(repo, "tests/check.rs", "#[test]\nfn rejects_example() {}\n");
+    commit(repo, "registry base");
+    dir
+}
+
+fn commit(repo: &Path, message: &str) -> String {
     git(repo, &["add", "."]);
     git(
         repo,
@@ -69,10 +74,10 @@ fn fixture(entries: &[Value]) -> TempDir {
             "commit.gpgsign=false",
             "commit",
             "-qm",
-            "registry base",
+            message,
         ],
     );
-    dir
+    git(repo, &["rev-parse", "HEAD"]).trim().to_owned()
 }
 
 fn entry(id: &str, kind: &str, scope: &str, asserts: Value, value: Value) -> Value {
@@ -353,6 +358,154 @@ fn added_ignore_attribute_refused_without_ruling() {
 }
 
 #[test]
+fn deleting_registered_test_source_refused_even_with_ruling() {
+    let path = "tests/desktop_architecture.rs";
+    let mut gate = entry("desktop.run", "gate", path, json!("Test run."), Value::Null);
+    gate["source"] = json!({"file":path,"test":"run::violations"});
+    gate["unskippable"] = json!(true);
+    let mut ruling = entry("permit-skip", "ruling", path, json!("Scoped skip."), Value::Null);
+    ruling["resolves"] = json!([["added ignore or group skip", path]]);
+    let repo = fixture(&[gate, ruling]);
+    fs::remove_file(repo.path().join(path)).unwrap();
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "unskippable source deletion must be refused even with a ruling",
+        &[path],
+    );
+}
+
+#[test]
+fn removing_desktop_group_refused_by_identity() {
+    let repo = fixture(&[]);
+    let path = "tests/desktop_architecture.rs";
+    write(repo.path(), path, "group_tests!(other, shell);\n");
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "replacing a desktop group loses its original acceptance test",
+        &[path, "run"],
+    );
+}
+
+#[test]
+fn deleting_test_function_refused_by_identity() {
+    let repo = fixture(&[]);
+    let path = "tests/check.rs";
+    write(repo.path(), path, "#[test]\nfn replacement() {}\n");
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "replacing a test function loses its original acceptance test",
+        &[path, "rejects_example"],
+    );
+}
+
+#[test]
+fn disabling_test_with_cfg_needs_base_ruling() {
+    let repo = fixture(&[]);
+    let path = "tests/check.rs";
+    write(repo.path(), path, "#![cfg(any())]\n#[test]\nfn rejects_example() {}\n");
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "adding cfg to a test source can disable every test",
+        &[path, "rejects_example"],
+    );
+}
+
+#[test]
+fn enabling_operator_preapproval_needs_base_ruling() {
+    let mut gate = entry("publish", "operator_gate", "module:release", json!("Require approval."), Value::Null);
+    let repo = fixture(&[gate.clone()]);
+    gate["preapproved_on_green_both"] = json!(true);
+    write(repo.path(), REGISTRY, &snapshot(&[gate]).to_string());
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "candidate cannot grant itself operator preapproval",
+        &["publish"],
+    );
+}
+
+#[test]
+fn demoting_enforcement_level_needs_base_ruling() {
+    let mut gate = rule();
+    gate["level"] = json!("architecture");
+    let repo = fixture(&[gate.clone()]);
+    gate["level"] = json!("prose");
+    gate["higher_levels_rejected"] = json!({"architecture":"reason","type":"reason","lint":"reason","runtime":"reason"});
+    gate["failure_example"] = json!("An unenforced rule.");
+    write(repo.path(), REGISTRY, &snapshot(&[gate]).to_string());
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "candidate cannot demote architecture enforcement to prose",
+        &["example"],
+    );
+}
+
+#[test]
+fn windows_exception_cannot_self_authorize() {
+    let repo = fixture(&[]);
+    let mut candidate = snapshot(&[]);
+    candidate["windows_only"] = json!([{"id":"new-exception","path":"tests/check.rs","why":"skip Linux"}]);
+    candidate["windows_only_owner_signoff"] = json!({"approved":true});
+    write(repo.path(), REGISTRY, &candidate.to_string());
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "candidate Windows exception requires authority from the base",
+        &["windows_only"],
+    );
+}
+
+#[test]
+fn removing_prose_policy_needs_base_ruling() {
+    let repo = fixture(&[]);
+    let mut manifest = snapshot(&[]);
+    manifest["prose_lint"] = json!({"filler_phrases":[{"phrase":"In order to","fix":"To"}]});
+    write(repo.path(), REGISTRY, &manifest.to_string());
+    commit(repo.path(), "prose policy");
+    manifest["prose_lint"]["filler_phrases"] = json!([]);
+    write(repo.path(), REGISTRY, &manifest.to_string());
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "candidate cannot empty base prose rules",
+        &["prose_lint"],
+    );
+}
+
+#[test]
+fn committed_candidate_cannot_be_its_own_base() {
+    let path = "engine/DISPATCH.md";
+    let repo = fixture(&[quantity("dispatch", path, 100)]);
+    let base = git(repo.path(), &["rev-parse", "HEAD"]);
+    let loosened = quantity("dispatch", path, 200);
+    write(repo.path(), REGISTRY, &snapshot(&[loosened.clone()]).to_string());
+    commit(repo.path(), "loosen prompt gate");
+    outcome(
+        check_change(repo.path(), &json!({"op":"diff"})),
+        "registry_base",
+        "committed diff requires an explicit attempt base",
+        &["base"],
+    );
+    outcome(
+        check_change(repo.path(), &json!({"op":"change","entry":loosened})),
+        "registry_base",
+        "committed change requires an explicit attempt base",
+        &["base"],
+    );
+    outcome(
+        check_change_at(repo.path(), base.trim(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "original attempt base still refuses the committed loosened gate",
+        &["dispatch"],
+    );
+}
+
+#[test]
 fn png_threshold_change_refused_without_ruling() {
     let repo = fixture(&[]);
     write(
@@ -504,28 +657,38 @@ fn module_mixing_engine_prompts_and_product_paths_refused() {
 }
 
 #[test]
-fn gated_action_refused_until_resolved() {
-    let gate = entry(
+fn candidate_cannot_supply_operator_approval() {
+    let mut gate = entry(
         "publish",
         "operator_gate",
         "module:release",
         json!("Require approval to publish."),
         Value::Null,
     );
+    gate["preapproved_on_green_both"] = json!(true);
     let repo = fixture(&[gate]);
+    let mut refused = Vec::new();
+    for evidence in [json!({}), json!({"resolved":true}), json!({"passed_both_on_same_tree":true})] {
+        let mut change = evidence;
+        change["op"] = json!("operator_action");
+        change["id"] = json!("publish");
+        refused.push(check_change(repo.path(), &change).is_err());
+    }
+    assert_eq!(refused, [true, true, true], "operator evidence supplied by the candidate cannot authorize publish");
+}
+
+#[test]
+fn candidate_cannot_supply_prompt_eval_receipt() {
+    let repo = fixture(&[]);
+    let path = "engine/agents/example.md";
+    write(repo.path(), path, "changed prompt");
     outcome(
-        check_change(repo.path(), &json!({"op":"operator_action","id":"publish"})),
+        check_change(repo.path(), &json!({"op":"diff","eval":{
+            "frozen_task":"candidate-task","neutral_labels":true,"read_graph":["candidate transcript"]
+        }})),
         "registry_conflict",
-        "operator action cannot run before approval",
-        &["publish"],
-    );
-    let result = check_change(
-        repo.path(),
-        &json!({"op":"operator_action","id":"publish","resolved":true}),
-    );
-    assert!(
-        result.is_ok(),
-        "resolved operator action should proceed: {result:?}"
+        "prompt edit requires eval evidence outside the candidate payload",
+        &[path, "eval"],
     );
 }
 
@@ -545,6 +708,34 @@ fn live_legacy_entry_blocks_release() {
         "registry_conflict",
         "release must not retain a registered legacy API",
         &["old-api", "desk-gates"],
+    );
+}
+
+#[test]
+fn removing_live_legacy_entry_refused_by_direct_and_diff_checks() {
+    let mut legacy = entry("old-api", "legacy_api", "src/**", json!("Remove old API."), Value::Null);
+    legacy["deleting_module"] = json!("desk-gates");
+    legacy["legacy_symbols"] = json!(["enforce_example"]);
+    let repo = fixture(&[legacy]);
+    write(repo.path(), REGISTRY, &snapshot(&[]).to_string());
+    let remove = json!({"op":"remove","entry":{"id":"old-api"}});
+    let diff = json!({"op":"diff"});
+    let errors = [&remove, &diff].map(|change| check_change(repo.path(), change).is_err());
+    assert_eq!(errors, [true, true], "registry removal cannot hide a live legacy API");
+    write(repo.path(), "src/check.rs", "fn new_api() {}\n");
+    for change in [&remove, &diff] {
+        let result = check_change(repo.path(), change);
+        assert!(result.is_ok(), "removed legacy API may be unregistered: {result:?}");
+    }
+}
+
+#[test]
+fn committed_registry_validates_through_production_parser() {
+    outcome(
+        check_change(root(), &json!({"op":"release"})),
+        "registry_conflict",
+        "committed registry validates before its release guard reports the live API",
+        &["legacy.council-cap-fields", "desk-gates"],
     );
 }
 
@@ -992,75 +1183,108 @@ fn scans_desktop_architecture_and_prompt_caps() {
 #[test]
 fn ci_suites_equal_workflow_steps() {
     let data = manifest();
-    let ci = include_str!("../.github/workflows/ci.yml");
-    let ci = ci.replace("\r\n", "\n");
-    let jobs = regex::Regex::new(r"(?m)^  [\w-]+:\s*$").unwrap();
+    let suites = data["ci_suites"].as_array().unwrap();
+    let ct = "cargo test --locked --offline --no-fail-fast";
+    let mut section8 = BTreeMap::new();
+    for (id, command) in [
+        ("readme-workflow", "python tools/render_readme_workflow.py --check"),
+        ("readme-assets", "python -m unittest discover -s tests -p test_readme_workflow_assets.py"),
+        ("package-release", "python -m unittest discover -s tests -p test_package_release.py"),
+        ("build", "cargo build --locked"),
+        ("version", "cargo run --locked -- --version"),
+        ("default", ct),
+    ] {
+        section8.insert(id.to_owned(), (command.to_owned(), None, None));
+    }
+    for (id, args, stage) in [
+        ("desktop-lib", "--features app --lib desktop::", None),
+        ("desktop-smoke", "--manifest-path tests/desktop-smoke/Cargo.toml -j 1", None),
+        ("pstack-drift-real-tree", "--test pstack_drift -- --ignored real_tree_", Some("engine-integration")),
+        ("pstack-drift-release", "--test pstack_drift -- --ignored release_", Some("F8")),
+        ("formal-models", "--test formal_models", Some("formal-verify")),
+        ("formal-verify", "--test formal_verify", Some("formal-verify")),
+        ("statechart", "--test statechart", Some("formal-verify")),
+    ] {
+        section8.insert(id.to_owned(), (format!("{ct} {args}"), None, stage.map(str::to_owned)));
+    }
+    for tool in ["ab", "bench", "arch", "pstack", "investigate"] {
+        let dir = format!("tools/{tool}");
+        section8.insert(
+            format!("tools-{tool}"),
+            (format!("python -m unittest discover -s {dir} -p test_*.py"), Some(dir), None),
+        );
+    }
+    let ci = include_str!("../.github/workflows/ci.yml").replace("\r\n", "\n");
+    let jobs = regex::Regex::new(r"(?m)^  [\w-]+:[ \t]*$").unwrap();
     let steps = regex::Regex::new(r"(?m)^      - ").unwrap();
-    let mut actual = BTreeSet::new();
+    let mut actual = BTreeMap::<_, BTreeSet<_>>::new();
     for job in jobs.split(&ci).skip(1) {
         let (header, body) = job.split_once("\n    steps:").expect("CI job has steps");
-        let runners = header
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("runs-on: "))
-            .unwrap();
-        let matrix = header
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("os: "))
-            .unwrap_or_default();
+        let field = |prefix| header.lines().find_map(|line| line.trim().strip_prefix(prefix));
+        let runner = field("runs-on: ").expect("CI job has runs-on");
+        let matrix = field("os: ").unwrap_or_default();
         for step in steps.split(body).skip(1) {
-            let Some(run) = step
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("run: "))
-            else {
-                continue;
-            };
-            if run.starts_with("python tools/laya/fetch.py") || run.starts_with("echo '") {
+            let field = |prefix| step.lines().find_map(|line| line.trim().strip_prefix(prefix));
+            let Some(run) = field("run: ") else { continue };
+            if run == "python tools/laya/fetch.py --runtime" || run.starts_with("echo 'CARGO_HOME=") {
                 continue;
             }
-            let dir = step
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("working-directory: "))
-                .unwrap_or(".");
-            for (platform, runner) in [("windows", "windows-latest"), ("linux", "ubuntu-latest")] {
-                if runners == runner || (runners == "${{ matrix.os }}" && matrix.contains(runner)) {
-                    actual.insert((platform, dir, run));
+            let dir = field("working-directory: ").unwrap_or(".");
+            for (platform, label, os) in [
+                ("windows", "windows-latest", "Windows"), ("linux", "ubuntu-latest", "Linux")
+            ] {
+                let scheduled = runner == label || (runner == "${{ matrix.os }}" && matrix.contains(label));
+                let condition = format!("runner.os == '{os}'");
+                if scheduled && field("if: ").is_none_or(|value| value == condition) {
+                    actual.entry(platform).or_default().insert(suite_command(run, dir));
                 }
             }
         }
     }
-    let suites = data["ci_suites"].as_array().unwrap();
-    let current: BTreeSet<_> = suites
-        .iter()
-        .filter_map(|row| {
-            Some((
-                row["workflow_run"].as_str()?,
-                row["workflow_directory"].as_str().unwrap_or("."),
-                row["workflow_platforms"]
-                    .as_array()
-                    .or_else(|| row["platforms"].as_array())
-                    .unwrap(),
-            ))
-        })
-        .flat_map(|(run, dir, platforms)| {
-            platforms
-                .iter()
-                .map(move |p| (p.as_str().unwrap(), dir, run))
-        })
-        .collect();
-    assert_eq!(
-        current, actual,
-        "registry and CI must agree on scheduled platform, working directory and command"
-    );
+    let mut differences = Vec::new();
     for platform in ["windows", "linux"] {
-        assert!(
-            suites.iter().any(|row| row["id"] == "desktop-smoke"
-                && row["platforms"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(platform))),
-            "D7 desktop smoke required on {platform}"
-        );
+        let mut registered = BTreeMap::new();
+        for row in suites {
+            let platforms = row["platforms"].as_array().expect("suite has platforms");
+            assert!(
+                platforms.iter().all(|p| p == "linux" || p == "windows"),
+                "D7 suite uses known platforms: {row}"
+            );
+            if platforms.contains(&json!(platform)) {
+                let value = |field: &str| row[field].as_str().map(str::to_owned);
+                let prior = registered.insert(
+                    value("id").expect("suite has id"),
+                    (value("command").expect("suite has command"), value("when_path"), value("stage")),
+                );
+                assert!(prior.is_none(), "duplicate D7 suite on {platform}: {row}");
+            }
+        }
+        assert_eq!(registered, section8, "registry must match every §8 suite on {platform}");
+        let expected: BTreeSet<_> = registered.values().map(|(run, _, _)| suite_command(run, ".")).collect();
+        let actual = actual.remove(platform).unwrap_or_default();
+        if expected != actual {
+            differences.push(format!(
+                "{platform}: missing {:?}; unexpected {:?}",
+                expected.difference(&actual).collect::<Vec<_>>(),
+                actual.difference(&expected).collect::<Vec<_>>()
+            ));
+        }
     }
+    assert!(differences.is_empty(), "D7 full workflow parity NOT PASSED\n{}", differences.join("\n"));
+}
+
+fn suite_command(run: &str, dir: &str) -> String {
+    let mut words: Vec<_> = run
+        .split_whitespace()
+        .filter(|word| *word != "--offline")
+        .map(|word| word.trim_matches(['\'', '"']))
+        .collect();
+    if dir == "tests/desktop-smoke" && words.starts_with(&["cargo", "test"]) {
+        words.splice(4.min(words.len())..4.min(words.len()), ["--manifest-path", "tests/desktop-smoke/Cargo.toml"]);
+    } else if dir != "." {
+        words.insert(0, dir);
+    }
+    words.join(" ")
 }
 
 #[test]
