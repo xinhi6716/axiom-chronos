@@ -55,6 +55,10 @@ fn run(text: &str, p: Profile, project: Option<&Path>, source: Option<&Path>) ->
     sorted(out)
 }
 
+pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
+    Err("not_implemented".into())
+}
+
 pub fn against_digest(text: &str, digest: &str) -> Vec<Hit> {
     let doc = Markdown::new(text);
     let mut out = Vec::new();

@@ -87,10 +87,11 @@ module = "prose-lint"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/prose/style.rs", "src/prose/unslop_judgment.toml"]
+code = ["src/prose/style.rs", "src/prose/mod.rs::judgment_rules", "src/prose/unslop_judgment.toml"]
 tests = [
   { fn = "tests/prose_lint.rs::every_vendored_unslop_rule_id_detected_or_judgment", first = "beta1-red" },
-  { fn = "tests/prose_lint.rs::remaining_rule_detectors_fire_on_fixtures", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::judgment_rules_are_exposed_by_the_library", first = "r14-review-red" },
+  { fn = "tests/prose_lint.rs::snapshot_fallback_refused_when_vendor_dir_exists", first = "r14-review-red" },
 ]
 
 [[entry]]

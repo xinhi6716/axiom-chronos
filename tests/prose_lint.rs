@@ -42,13 +42,97 @@ fn unslop_rule_ids_detected() {
     }
 }
 
-#[test]
-fn remaining_rule_detectors_fire_on_fixtures() {
-    for (id, bad, _) in fixtures().filter(|(id, _, _)| {
-        ["3", "5", "12", "15", "24", "25", "29", "30", "31", "33"].contains(id)
-    }) {
-        expect(lint(bad, Profile::En), id);
+fn upstream_unslop(root: &std::path::Path) -> (&'static str, String) {
+    let vendored = root.join("third_party/pstack/skills/unslop/SKILL.md");
+    match fs::read_to_string(&vendored) {
+        Ok(text) => ("vendored", text),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && !root.join("third_party/pstack").is_dir() =>
+        {
+            (
+                "snapshot",
+                include_str!("fixtures/prose/unslop-0.15.42-headings.md").to_owned(),
+            )
+        }
+        Err(err) => panic!(
+            "vendored unslop rules unreadable: {}: {err}",
+            vendored.display()
+        ),
     }
+}
+
+#[test]
+fn snapshot_fallback_refused_when_vendor_dir_exists() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        upstream_unslop(root.path()).0,
+        "snapshot",
+        "no vendor dir allows the snapshot"
+    );
+    fs::create_dir_all(root.path().join("third_party/pstack/skills")).unwrap();
+    let refused = std::panic::catch_unwind(|| upstream_unslop(root.path()).0);
+    assert!(
+        refused.is_err(),
+        "vendor dir without the unslop file must not fall back to the snapshot"
+    );
+}
+
+#[test]
+fn judgment_rules_are_exposed_by_the_library() {
+    let rules = axiom::prose::judgment_rules().expect("judgment catalog loads");
+    let ids = rules.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["10", "11", "27", "28", "32"],
+        "judgment-only rule ids"
+    );
+    assert!(
+        rules.iter().all(|(_, reason)| reason.len() > 10),
+        "every judgment rule has a reason"
+    );
+}
+
+#[test]
+fn common_tools_and_flags_are_not_code_names() {
+    let repo = fixture_repo();
+    fs::write(repo.path().join("code.rs"), "pub fn check_input() {}\n").unwrap();
+    let out = cli(
+        repo.path(),
+        "mode: reference\n\nRun `cargo` with `--locked` and `--write`, or `git`.",
+        "docs",
+    );
+    assert!(
+        out.status.success(),
+        "tools and flags stay clean: {}",
+        diagnostic(&out)
+    );
+}
+
+#[test]
+fn utf8_bom_does_not_break_digest_first_sentence() {
+    let digest = r#"{"waiting_on_owner":[{"kind":"approval","id":"approval-12"}]}"#;
+    clean(against_digest(
+        "\u{feff}# Status\n\nApproval approval-12 waits on you.",
+        digest,
+    ));
+}
+
+#[test]
+fn usage_line_lists_project_flag() {
+    let repo = fixture_repo();
+    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .args(["lint", "--prose"])
+        .current_dir(repo.path())
+        .env("AXIOM_HOME", repo.path().join("home"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        diagnostic(&out).contains("--project"),
+        "usage names --project: {}",
+        diagnostic(&out)
+    );
 }
 
 #[test]
@@ -56,11 +140,14 @@ fn every_vendored_unslop_rule_id_detected_or_judgment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let judgment =
         fs::read_to_string(root.join("src/prose/unslop_judgment.toml")).unwrap_or_default();
-    let upstream = fs::read_to_string(root.join("third_party/pstack/skills/unslop/SKILL.md"))
-        .unwrap_or_else(|err| {
-            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-            include_str!("fixtures/prose/unslop-0.15.42-headings.md").to_owned()
-        });
+    let (source, upstream) = upstream_unslop(root);
+    eprintln!("unslop rule source: {source}");
+    if root.join("third_party/pstack").is_dir() {
+        assert_eq!(
+            source, "vendored",
+            "vendored pstack present must be the source"
+        );
+    }
     let rules = upstream
         .lines()
         .filter_map(|line| {
