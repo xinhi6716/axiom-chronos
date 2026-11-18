@@ -315,7 +315,7 @@ pub fn shared_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option
     Ok(Some(target))
 }
 pub fn worker_env(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Vec<(String, String)>> {
-    Ok(writer_target(home, repo_path, owner)?
+    Ok(shared_target(home, repo_path, owner)?
         .map(|p| vec![("CARGO_TARGET_DIR".into(), p.to_string_lossy().into_owned())])
         .unwrap_or_default())
 }

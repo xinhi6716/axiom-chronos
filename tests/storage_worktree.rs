@@ -294,24 +294,48 @@ fn workers_have_distinct_warm_targets() {
     let f = Fixture::new();
     let p = f.worktree("one");
     let q = f.worktree("two");
-    let a = worktree::worker_env(&f.home, &p, &f.owner).unwrap();
-    let b = worktree::worker_env(&f.home, &q, &f.owner).unwrap();
+    let a = worktree::writer_target(&f.home, &p, &f.owner)
+        .unwrap()
+        .unwrap();
+    let b = worktree::writer_target(&f.home, &q, &f.owner)
+        .unwrap()
+        .unwrap();
     assert_ne!(
         a, b,
         "L21: separate writers must not share a target directory"
     );
-    assert_eq!(a, worktree::worker_env(&f.home, &p, &f.owner).unwrap());
-    assert_eq!(a[0].0, "CARGO_TARGET_DIR");
-    assert!(Path::new(&a[0].1).starts_with(normalize(&f.home.join("build-cache"))));
+    assert_eq!(
+        a,
+        worktree::writer_target(&f.home, &p, &f.owner)
+            .unwrap()
+            .unwrap()
+    );
+    assert!(a.starts_with(normalize(&f.home.join("build-cache"))));
     let other = Fixture::new();
     assert_ne!(
         a,
-        worktree::worker_env(&f.home, &other.repo, &f.owner).unwrap()
+        worktree::writer_target(&f.home, &other.repo, &f.owner)
+            .unwrap()
+            .unwrap()
     );
     fs::remove_file(q.join("Cargo.toml")).unwrap();
-    assert!(worktree::worker_env(&f.home, &q, &f.owner)
+    assert!(worktree::writer_target(&f.home, &q, &f.owner)
         .unwrap()
-        .is_empty());
+        .is_none());
+}
+
+#[test]
+fn worker_env_names_the_shared_warm_target_for_every_checkout() {
+    let f = Fixture::new();
+    let p = f.worktree("one");
+    let q = f.worktree("two");
+    let a = worktree::worker_env(&f.home, &p, &f.owner).unwrap();
+    assert_eq!(a, worktree::worker_env(&f.home, &q, &f.owner).unwrap());
+    let shared = worktree::shared_target(&f.home, &p, &f.owner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a[0].0, "CARGO_TARGET_DIR");
+    assert_eq!(Path::new(&a[0].1), shared);
 }
 #[test]
 fn shared_target_survives_one_worktree_removal() {
