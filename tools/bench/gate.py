@@ -140,7 +140,9 @@ def validate(data):
         window = host.get("cpu_sample_seconds")
         if (not number(load) or load < 0
                 or (windows_load and (load > host["cores"] or not number(window) or window <= 0))):
-            reasons.append("host load or core count is unknown")
+            unavailable = host.get("cpu_load_unavailable")
+            reasons.append(f"host load unavailable: {unavailable}" if unavailable
+                           else "host load or core count is unknown")
         elif load > host["cores"] / 2 and method.get("interleaved") is not True:
             reasons.append("busy machine")
     return list(dict.fromkeys(reasons))

@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import subprocess
 import sys
@@ -23,6 +24,8 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CALL_LOCK = threading.Lock()
+CARGO_NAME = r"cargo(?:\.exe|\.cmd|\.bat)?"
+CARGO_TOKEN = re.compile(rf"""(?:^|[\\/\s"'&|;()<>]){CARGO_NAME}(?=$|[\s"'&|;()<>])""", re.IGNORECASE)
 
 
 def now():
@@ -74,7 +77,10 @@ def host_record():
     cores = os.cpu_count()
     if os.name == "nt":
         record = {"cpu_busy_cores": None, "cores": cores}
-        if not cores or cores > 64:
+        if cores and cores > 64:
+            record["cpu_load_unavailable"] = "multiple Windows processor groups"
+            return record
+        if not cores:
             return record
         try:
             start = time.monotonic()
@@ -429,8 +435,17 @@ def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, cl
 def parallel_builds(build_command, out, workers):
     if workers < 1:
         raise ValueError("positive workers required")
-    if Path(build_command[0]).stem.lower() == "cargo" and not {"--locked", "--offline"} <= set(build_command):
-        raise ValueError("Cargo build probes require --locked --offline")
+    for index, arg in enumerate(build_command):
+        if not CARGO_TOKEN.search(arg):
+            continue
+        cargo_args = set()
+        for option in build_command[index + 1:]:
+            if option == "--" or re.search(r"[&|;\n\r]", option):
+                break
+            cargo_args.add(option)
+        if not re.fullmatch(CARGO_NAME, re.split(r"[\\/]", arg)[-1], re.IGNORECASE) or not {
+                "--locked", "--offline"} <= cargo_args:
+            raise ValueError("Cargo build probes require --locked --offline in explicit argv")
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     repo = out / "coupled"
