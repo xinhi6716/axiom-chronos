@@ -934,7 +934,7 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     impl Provider for MemoryToolProvider {
         fn ask(&self, ask: &Ask) -> Res<Reply> {
             if ask.context.contains("Tool memory_search:") {
-                if ask.context.contains("UNIQUE_MEMORY_TOKEN_A2D") {
+                if ask.context.contains("Seeded UNIQUE_MEMORY_TOKEN_A2D") {
                     self.found.store(true, Ordering::SeqCst);
                 }
                 return Ok(Reply { text: "checked".into(), tool_requests: vec![], cost_usd: Some(0.01), tokens: None });
@@ -954,7 +954,7 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     crate::memory::Memory::open(r._home.path()).unwrap();
     let db = rusqlite::Connection::open(r._home.path().join("memory/memory.db")).unwrap();
     db.execute(
-        "INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES ('demo', 'u1', 'Existing memory', 'Seeded for Plaza read', 'UNIQUE_MEMORY_TOKEN_A2D', '', 'w1', '[]', ?1, 1762000000.0)",
+        "INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES ('demo', 'u1', 'Existing memory', 'Seeded UNIQUE_MEMORY_TOKEN_A2D', 'UNIQUE_MEMORY_TOKEN_A2D', '', 'w1', '[]', ?1, 1762000000.0)",
         rusqlite::params![r._home.path().to_string_lossy().as_ref()],
     )
     .unwrap();
@@ -965,7 +965,7 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
             .search("UNIQUE_MEMORY_TOKEN_A2D", None, 5)
             .unwrap()
             .to_string()
-            .contains("UNIQUE_MEMORY_TOKEN_A2D"),
+            .contains("Seeded UNIQUE_MEMORY_TOKEN_A2D"),
         "fixture must seed searchable memory under home"
     );
     let before = tree(r._home.path());
