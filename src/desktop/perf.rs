@@ -7,7 +7,7 @@ fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mute
 fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
 fn us(d: std::time::Duration) -> u128 { d.as_micros() }
 const SETTLE_MARGIN_MS: u64 = 200;
-fn ready_after_for(_launch_seconds: f32) -> std::time::Duration { std::time::Duration::from_millis(2600) }
+fn ready_after_for(launch_seconds: f32) -> std::time::Duration { std::time::Duration::from_millis((launch_seconds * 1000.0).round() as u64 + SETTLE_MARGIN_MS) }
 fn ready_after() -> std::time::Duration { ready_after_for(super::launch::duration()) }
 fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], placement: &str) -> String {
  let refresh = super::targets::place::refresh_hz_of(displays, id).filter(|rate| rate.is_finite());
