@@ -55,12 +55,38 @@ fn run(text: &str, p: Profile, project: Option<&Path>, source: Option<&Path>) ->
     sorted(out)
 }
 
+const JUDGMENT: &str = include_str!("unslop_judgment.toml");
+
+/// Unslop rules no detector can decide, each with the reason a rewrite must still apply them.
 pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
-    Err("not_implemented".into())
+    let mut rules = Vec::new();
+    for (n, line) in JUDGMENT.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line == "[judgment]" {
+            continue;
+        }
+        let quoted = |s: &str| {
+            s.trim()
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .map(str::to_owned)
+        };
+        let (id, reason) = line
+            .split_once(" = ")
+            .and_then(|(id, reason)| Some((quoted(id)?, quoted(reason)?)))
+            .ok_or_else(|| {
+                format!("unslop_judgment.toml line {}: expected \"id\" = \"reason\"", n + 1)
+            })?;
+        rules.push((id, reason));
+    }
+    if rules.is_empty() {
+        return Err("unslop_judgment.toml lists no rules".into());
+    }
+    Ok(rules)
 }
 
 pub fn against_digest(text: &str, digest: &str) -> Vec<Hit> {
-    let doc = Markdown::new(text);
+    let doc = Markdown::new(text.strip_prefix('\u{feff}').unwrap_or(text));
     let mut out = Vec::new();
     visuals::run(&doc, &mut out);
     digest::run(&doc, digest, &mut out);
@@ -77,7 +103,7 @@ pub fn command(args: &[String]) -> i32 {
         }
         Err(message) => {
             eprintln!("axiom: lint --prose: {message}");
-            eprintln!("usage: axiom lint --prose <file> [--profile en|zh-tw|owner|docs|pr-body|epistemics]");
+            eprintln!("usage: axiom lint --prose <file> [--profile en|zh-tw|owner|docs|pr-body|epistemics] [--project <dir>]");
             2
         }
     }

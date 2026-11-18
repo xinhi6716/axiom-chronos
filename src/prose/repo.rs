@@ -83,6 +83,11 @@ fn name_exists(name: &str, root: &Path, source: Option<&Path>) -> Result<bool, S
     }
 }
 
+const KNOWN_TOOLS: &[&str] = &[
+    "cargo", "git", "rg", "npm", "npx", "node", "pnpm", "yarn", "python", "pip", "uv", "rustc",
+    "rustup", "clippy", "rustfmt", "gh", "curl", "bash", "sh", "make", "docker", "sed", "grep",
+];
+
 pub(super) fn check_code_names(
     doc: &Markdown<'_>,
     root: &Path,
@@ -93,7 +98,9 @@ pub(super) fn check_code_names(
     for &(line, raw) in &doc.prose {
         for (_, code) in inline_code(raw) {
             let code = code.trim_end_matches("()");
-            if !rx!(r"^\.?[A-Za-z_./-][\w.:/\\-]*$").is_match(code) {
+            if KNOWN_TOOLS.contains(&code)
+                || !rx!(r"^\.?[A-Za-z_./][\w.:/\\-]*$").is_match(code)
+            {
                 continue;
             }
             match seen
