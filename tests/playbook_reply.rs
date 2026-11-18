@@ -197,7 +197,12 @@ fn perf_reply_fields_come_from_the_paired_measurement() {
     fs::create_dir(p.join("bench")).unwrap();
     let mut bench = json!({"version":1,"method":{"limiter":"cpu","tuning":"warm","repeats":5,"end_to_end":"cli","work_done":10},"errors":[],"metrics":{"baseline":{"samples":[10,11,12,13,14],"p50":12,"unit":"ms"},"post_fix":{"samples":[8,9,9,10,10],"p50":9,"unit":"ms"}}});
     fs::write(p.join("bench/results.json"), bench.to_string()).unwrap();
-    let reply = playbook::resolved_reply(p).unwrap();
+    let reply = playbook::resolved_reply(p);
+    assert!(
+        reply.is_ok(),
+        "perf reply resolves from the paired measurement: {reply:?}"
+    );
+    let reply = reply.unwrap();
     assert_eq!(field(&reply, "baseline"), "12 ms");
     assert_eq!(field(&reply, "post_fix"), "9 ms");
     assert_eq!(field(&reply, "delta"), "-3 ms");

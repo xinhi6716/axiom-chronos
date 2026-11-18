@@ -23,7 +23,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/hillclimb.rs"]
-tests = [{ fn = "tests/hillclimb.rs::hillclimb_done_refused_before_min_attempts", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/hillclimb.rs::hillclimb_done_refused_before_min_attempts", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/hillclimb.rs::higher_is_better_direction_keeps_increases_and_reverts_drops", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/hillclimb.rs::equal_value_keep_needs_a_simplification_proof", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-043"
@@ -42,7 +42,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::read_only_wording_inside_a_build_wish_does_not_force_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-094"
@@ -51,7 +51,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::perf_goal_requires_baseline", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::perf_goal_requires_baseline", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::perf_baseline_vetting_refuses_each_defect", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::perf_ship_requires_comparable_post_fix_measurement", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-107"
@@ -158,8 +158,8 @@ module = "playbook-router"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/playbook/intake.rs"]
-tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-01"
@@ -210,7 +210,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::novel_unit_without_arms_record_not_dispatched", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::novel_unit_without_arms_record_not_dispatched", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::cross_module_unit_needs_a_map_before_dispatch", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-34"
@@ -219,7 +219,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/records.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::bug_fix_unit_without_red_refused_in_unrouted_store", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::bug_fix_unit_without_red_refused_in_unrouted_store", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::bug_fix_red_accepts_a_crashing_negative_exit_code", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-38"
@@ -357,7 +357,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_fields_come_from_the_paired_measurement", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_text_fills_only_non_engine_fields_with_a_digest", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_cannot_supply_engine_owned_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-147"
@@ -366,7 +366,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::prototype_writes_are_contained_in_scratch", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-148"
@@ -420,7 +420,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::visual_parity_comparison_needs_distinct_zero_diff_captures", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-045"
