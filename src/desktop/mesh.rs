@@ -2331,6 +2331,7 @@ impl Mesh {
                 .into_any_element()), research,
                 state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d)), paper]
         };
+        // GPUI lays an element out once, so measuring and drawing each need a fresh set; the build has no driver side effects.
         let measured = make_labels();
         let label_elements = make_labels();
         let menu_id = self.menu.id();
