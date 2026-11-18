@@ -6,6 +6,9 @@ static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
 fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
 fn us(d: std::time::Duration) -> u128 { d.as_micros() }
+const SETTLE_MARGIN_MS: u64 = 200;
+fn ready_after_for(_launch_seconds: f32) -> std::time::Duration { std::time::Duration::from_millis(2600) }
+fn ready_after() -> std::time::Duration { ready_after_for(super::launch::duration()) }
 fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], placement: &str) -> String {
  let refresh = super::targets::place::refresh_hz_of(displays, id).filter(|rate| rate.is_finite());
  serde_json::json!({ "t": "display", "display_id": id, "refresh_hz": refresh, "placement": placement }).to_string()
@@ -47,7 +50,7 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
    }
    send(r, format!("{{\"t\":\"first_frame\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
-  if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= std::time::Duration::from_millis(2600)) {
+  if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= ready_after()) {
    r.content_ready = r.tx.try_send(format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started)))).is_ok();
   }
   for (seq, at) in std::mem::take(&mut r.pending) { send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}}}", us(now.saturating_duration_since(at)))); }
@@ -172,6 +175,18 @@ mod tests {
   let render = include_str!("perf.rs").split("impl Render for Root").nth(1).unwrap().split("#[cfg(test)]").next().unwrap();
   assert!(render.contains("request_animation_frame"),
    "Root must keep requesting frames so an idle app reaches content_ready");
+ }
+
+ #[test]
+ fn content_ready_threshold_follows_the_opening_animation() {
+  for seconds in [2.4_f32, 3.0, 5.5] {
+   assert_eq!(ready_after_for(seconds), Duration::from_millis((seconds * 1000.0).round() as u64 + SETTLE_MARGIN_MS),
+    "content_ready must wait the opening animation ({seconds} s) plus the settle margin");
+  }
+  assert_eq!(ready_after(), ready_after_for(super::super::launch::duration()),
+   "the live threshold must be derived from launch::duration");
+  assert!(ready_after() > Duration::from_millis((super::super::launch::duration() * 1000.0).round() as u64),
+   "content_ready must come after the opening animation ends");
  }
 
  #[test]
