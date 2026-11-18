@@ -1157,6 +1157,7 @@ pub fn run_with_events(
     seats[1].tokens = meter.tokens();
     seats[1].usd = meter.priced().then_some(meter.spent_usd());
     seats[1].unpriced_tokens = meter.unpriced_tokens();
+    let seat_usd: f64 = seats.iter().filter_map(|s| s.usd).sum();
     let usage_unknown = seats.iter().any(|s| s.usage_unknown);
     let unpriced_tokens = seats.iter().map(|s| s.unpriced_tokens).sum();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
@@ -1181,7 +1182,7 @@ pub fn run_with_events(
         phases,
         claims,
         cost: Cost {
-            usd: meter.spent_usd(),
+            usd: seat_usd,
             cap_usd: meter.cap_usd(),
             unpriced_tokens,
             usage_unknown,

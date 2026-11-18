@@ -1096,9 +1096,13 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
         .unwrap()
         .contains("SECRET-RAW"));
     let stored = case.stored();
-    let usd = stored["cost"]["usd"].as_f64().unwrap();
+    let members = stored["members"].as_array().unwrap();
+    let seat = |name: &str| members.iter().find(|m| m["name"] == name).unwrap()["usd"].as_f64().unwrap();
     let expected = 2.0 * (1000.0 * 8.0 + 2000.0 * 0.20 + 4000.0 * 10.0 + 500.0 * 40.0) / 1e6;
-    assert!((usd - expected).abs() < 1e-9, "{usd}");
+    assert!((seat("fable") - expected).abs() < 1e-9, "{}", seat("fable"));
+    let usd = stored["cost"]["usd"].as_f64().unwrap();
+    let sum: f64 = members.iter().filter_map(|m| m["usd"].as_f64()).sum();
+    assert!((usd - sum).abs() < 1e-9, "{usd} vs {sum}");
 }
 
 /// A wish store under a temp data home, with evidence the brief names under that home.
