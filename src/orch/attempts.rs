@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{ErrorKind, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptOpen {
@@ -94,17 +94,92 @@ fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
     }
 }
 
-fn lock(dir: &Path) -> Res<File> {
+struct AttemptLock {
+    holder: PathBuf,
+    _file: File,
+}
+
+impl Drop for AttemptLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.holder);
+    }
+}
+
+fn lock(dir: &Path, operation: &str) -> Res<AttemptLock> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(5);
     fs::create_dir_all(dir).map_err(io)?;
+    let path = dir.join("attempts.lock");
+    let holder = dir.join("attempts.holder");
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join("attempts.lock"))
+        .open(&path)
         .map_err(io)?;
-    file.lock().map_err(io)?;
-    Ok(file)
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::Error(error)) => return Err(io(error)),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let record = fs::read_to_string(&holder).unwrap_or_default();
+            let pid = record.lines().find_map(|line| {
+                line.strip_prefix("pid=").and_then(|pid| pid.parse().ok())
+            });
+            let known = pid.is_some_and(base::proc::pid_alive)
+                && record.lines().any(|line| line.starts_with("process_start="));
+            let label = if known { "holder" } else { "holder unknown" };
+            return Err(Failure::new(
+                "lock_timeout",
+                format!(
+                    "lock={} operation={operation} waited_ms={} {label}: {}",
+                    path.display(),
+                    started.elapsed().as_millis(),
+                    record.trim()
+                ),
+            ));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+    }
+    let record = format!(
+        "pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",
+        std::process::id(),
+        lock_process_start(),
+        std::thread::current().id(),
+        base::now_iso()
+    );
+    base::atomic_write(&holder, record.as_bytes()).map_err(io)?;
+    Ok(AttemptLock { holder, _file: file })
+}
+
+fn lock_process_start() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetCurrentProcess, GetProcessTimes},
+        };
+        let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [start, exit, kernel, user] = &mut times;
+        if GetProcessTimes(GetCurrentProcess(), start, exit, kernel, user) != 0 {
+            return ((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
+                .to_string();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = fs::read_to_string("/proc/self/stat") {
+        if let Some(start) = stat
+            .rsplit_once(')')
+            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        {
+            return start.to_owned();
+        }
+    }
+    "unknown".into()
 }
 
 struct Journal {
@@ -195,7 +270,7 @@ pub(crate) fn read_latest(store: &Path) -> Res<Vec<Receipt>> {
         Err(e) => return Err(io(e)),
         Ok(_) => (),
     }
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, "read_latest")?;
     Ok(Journal::read(&dir)?.rows)
 }
 
@@ -218,7 +293,7 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
         claim.unit = None;
     }
     let dir = store.join("receipts");
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, "open")?;
     let journal = Journal::read(&dir)?;
     if let Some(existing) = journal.get(&claim.attempt_id) {
         if existing.claim.unit != claim.unit || existing.claim.stage != claim.stage {
@@ -367,7 +442,7 @@ fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -
 
 pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
     let dir = store.join("receipts");
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, "settle")?;
     let journal = Journal::read(&dir)?;
     let Some(row) = journal.get(attempt).filter(|row| row.kind == Kind::Open) else {
         return Ok(());
@@ -387,7 +462,7 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
         return Ok(Vec::new());
     }
     super::with_lock(store, false, || {
-        let _lock = lock(&dir)?;
+        let _lock = lock(&dir, "reconcile")?;
         let journal = Journal::read(&dir)?;
         let claims = super::store::read_claims(store)?;
         let owners: HashMap<_, _> = claims
@@ -477,7 +552,7 @@ pub fn record_experiment(store: &Path, attempt: &str, repo: &Path, evidence: &Va
         ));
     }
     let dir = store.join("receipts");
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, "record_experiment")?;
     let journal = Journal::read(&dir)?;
     let row = journal
         .get(attempt)
