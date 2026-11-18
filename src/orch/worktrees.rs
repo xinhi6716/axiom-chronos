@@ -304,6 +304,21 @@ pub fn writer_for(store: &Path, repo: &Path, unit: &str) -> Res<Writer> {
     })
 }
 
+pub struct Space<'a> {
+    pub free: &'a dyn Fn(&Path) -> Res<u64>,
+    pub floor: u64,
+}
+
+pub fn writer_for_space(
+    store: &Path,
+    repo: &Path,
+    unit: &str,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    _space: &Space,
+) -> Res<Writer> {
+    writer_for_with(store, repo, unit, build)
+}
+
 pub fn writer_for_with(
     store: &Path,
     repo: &Path,
@@ -609,4 +624,4 @@ fn append(path: &Path, value: &Value) -> Res<()> {
 }
 
 mod queue;
-pub use queue::{enqueue, merge_next, merge_next_with};
+pub use queue::{enqueue, merge_next, merge_next_space, merge_next_with, withdraw};

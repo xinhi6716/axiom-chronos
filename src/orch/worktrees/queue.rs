@@ -304,6 +304,20 @@ impl Drop for Checkout<'_> {
     }
 }
 
+pub fn merge_next_space(
+    store: &Path,
+    repo: &Path,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
+    _space: &Space,
+) -> Res<Option<Value>> {
+    merge_next_with(store, repo, build, gate)
+}
+
+pub fn withdraw(_store: &Path, _repo: &Path, _module: &str, _branch: &str) -> Res<Value> {
+    Err(Failure::new("not_implemented", "withdraw"))
+}
+
 pub fn merge_next_with(
     store: &Path,
     repo: &Path,

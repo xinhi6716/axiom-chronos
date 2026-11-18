@@ -505,13 +505,51 @@ fn worktree_not_created_by_engine_never_removed() {
     );
 }
 
+fn use_paths(_src: &str) -> Vec<String> {
+    Vec::new()
+}
+
+fn upward_refs(_src: &str) -> Vec<String> {
+    Vec::new()
+}
+
 #[test]
 fn worktree_storage_uses_only_lower_layer_imports() {
-    let src = include_str!("../src/storage/worktree.rs");
+    let reflowed =
+        "use crate::base::{\n    self,\n    events,\n    goal::Goal,\n    Failure,\n};\n";
+    let paths = use_paths(reflowed);
     assert!(
-        src.contains("crate::base::{self, events, goal::Goal")
-            && !src.contains("orch::{events, store}"),
-        "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events"
+        paths.contains(&"crate::base::events".to_owned())
+            && paths.contains(&"crate::base::goal::Goal".to_owned())
+            && paths.contains(&"crate::base".to_owned()),
+        "use paths must expand a reflowed brace group: {paths:?}"
+    );
+    assert!(upward_refs(reflowed).is_empty());
+    assert_eq!(
+        upward_refs("use crate::{base, orch::store};"),
+        ["crate::orch::store"],
+        "an upward import inside a brace group must be found"
+    );
+    assert_eq!(
+        upward_refs("fn f() {\n    let _ = crate::orch::events::emit;\n}\n"),
+        ["crate::orch::events::emit"],
+        "an upward path outside a use item must be found"
+    );
+    assert!(
+        upward_refs("// crate::orch::store is forbidden\nfn f() {}\n").is_empty(),
+        "comments are not imports"
+    );
+    let src = include_str!("../src/storage/worktree.rs");
+    let up = upward_refs(src);
+    assert!(
+        up.is_empty(),
+        "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events: {up:?}"
+    );
+    let used = use_paths(src);
+    assert!(
+        used.contains(&"crate::base::events".to_owned())
+            && used.contains(&"crate::base::goal::Goal".to_owned()),
+        "R2-3 rows 2-3: Goal and events come from base: {used:?}"
     );
 }
 

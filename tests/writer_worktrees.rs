@@ -7,6 +7,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, MutexGuard, OnceLock,
+    },
 };
 
 const WISH: &str = "w-1234567890123-abcdef";
@@ -61,6 +65,11 @@ impl Fixture {
             initial,
         };
         f.units(&["a\tm\tpending\t\t\t\t", "b\tm\tpending\t\t\t\t"]);
+        fs::write(
+            f.store.join("modules.md"),
+            "## m\nPURPOSE input\nPATHS new\nDEPENDS none\nCONTRACT fixture\nACCEPT new `true`\n",
+        )
+        .unwrap();
         f
     }
 
@@ -583,4 +592,396 @@ fn stale_disposition_cannot_checkpoint_another_writer() {
     assert_eq!(git(&writer.path, &["rev-parse", "HEAD"]), f.initial);
     assert!(Ledger::open(&f.home).unwrap().in_use(&writer.path).unwrap());
     wt::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+const FLOOR: u64 = 100;
+
+fn builds() -> AtomicUsize {
+    AtomicUsize::new(0)
+}
+
+fn counted(n: &AtomicUsize) -> impl Fn(&Path, &str) -> Res<()> + '_ {
+    move |_, _| {
+        n.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn checkouts(f: &Fixture) -> Vec<String> {
+    fs::read_dir(&f.store)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("merge-"))
+        .collect()
+}
+
+#[test]
+fn writer_below_disk_floor_creates_nothing_and_builds_nothing() {
+    let f = Fixture::new();
+    let n = builds();
+    let free = |_: &Path| Ok(50);
+    let space = wt::Space {
+        free: &free,
+        floor: FLOOR,
+    };
+    let result = wt::writer_for_space(&f.store, &f.repo, "a", &counted(&n), &space);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "disk_space"),
+        "a writer below the disk floor must be refused: {result:?}"
+    );
+    assert_eq!(n.load(Ordering::SeqCst), 0, "no build below the disk floor");
+    assert!(
+        !f.store.join("writer-worktrees/a").exists()
+            && git(&f.repo, &["branch", "--list", "w/*"]).is_empty(),
+        "a refused writer must create no worktree or branch"
+    );
+}
+
+#[test]
+fn writer_build_is_refused_when_disk_drops_after_creation() {
+    let f = Fixture::new();
+    let n = builds();
+    let free = |p: &Path| Ok(if p.exists() { 50 } else { 1000 });
+    let space = wt::Space {
+        free: &free,
+        floor: FLOOR,
+    };
+    let result = wt::writer_for_space(&f.store, &f.repo, "a", &counted(&n), &space);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "disk_space"),
+        "the disk floor must be checked again before the writer build: {result:?}"
+    );
+    assert_eq!(n.load(Ordering::SeqCst), 0, "no build below the disk floor");
+}
+
+#[test]
+fn merge_below_disk_floor_creates_nothing_and_stays_runnable() {
+    let f = Fixture::new();
+    let tip = f.queue("candidate", "new", "candidate");
+    let n = builds();
+    let free = |_: &Path| Ok(50);
+    let space = wt::Space {
+        free: &free,
+        floor: FLOOR,
+    };
+    let result = wt::merge_next_space(&f.store, &f.repo, &counted(&n), &green, &space);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "disk_space"),
+        "a merge below the disk floor must be refused: {result:?}"
+    );
+    assert_eq!(n.load(Ordering::SeqCst), 0, "no build below the disk floor");
+    assert!(
+        checkouts(&f).is_empty(),
+        "a refused merge must create no validation checkout"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
+}
+
+#[test]
+fn merge_build_is_refused_when_disk_drops_after_checkout() {
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    let n = builds();
+    let free = |p: &Path| Ok(if p.join(".git").exists() { 50 } else { 1000 });
+    let space = wt::Space {
+        free: &free,
+        floor: FLOOR,
+    };
+    let result = wt::merge_next_space(&f.store, &f.repo, &counted(&n), &green, &space);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "disk_space"),
+        "the disk floor must be checked again before the validation build: {result:?}"
+    );
+    assert_eq!(n.load(Ordering::SeqCst), 0, "no build below the disk floor");
+    assert!(
+        checkouts(&f).is_empty(),
+        "a refused build must leave no validation checkout"
+    );
+}
+
+fn cargo_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    fs::create_dir_all(f.repo.join("src")).unwrap();
+    fs::write(
+        f.repo.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        f.repo.join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n",
+    )
+    .unwrap();
+    let lock = Command::new("cargo")
+        .current_dir(&f.repo)
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "fixture lockfile must generate");
+    git(&f.repo, &["add", "--", "."]);
+    git(&f.repo, &["commit", "-m", "cargo fixture"]);
+    f.initial = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["update-ref", INTEGRATION, &f.initial]);
+    f
+}
+
+fn real_lane() -> (MutexGuard<'static, ()>, PathBuf) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    static DATA: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let data = DATA.get_or_init(|| tempfile::tempdir().unwrap());
+    std::env::set_var("AXIOM_DATA_HOME", data.path());
+    (guard, data.path().join("build-lanes").join("0"))
+}
+
+#[test]
+fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
+    let (_lane, _) = real_lane();
+    let f = cargo_fixture();
+    let good = f.queue("good", "note.txt", "note");
+    let landed = wt::merge_next(&f.store, &f.repo);
+    assert!(
+        matches!(&landed, Ok(Some(row)) if row["state"] == "merged"),
+        "a candidate that builds must land through the real lane: {landed:?}"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), good);
+    f.queue("bad", "src/lib.rs", "this is not rust");
+    let rejected = wt::merge_next(&f.store, &f.repo);
+    assert!(
+        matches!(&rejected, Ok(Some(row)) if row["state"] == "red"
+            && row["reason"].as_str().is_some_and(|r| r.starts_with("build_red"))),
+        "a candidate that does not build must be red through the real lane: {rejected:?}"
+    );
+    assert_eq!(
+        git(&f.repo, &["rev-parse", INTEGRATION]),
+        good,
+        "a red candidate must not move integration"
+    );
+    assert!(
+        checkouts(&f).is_empty(),
+        "a red build must leave no checkout"
+    );
+}
+
+#[test]
+fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
+    let (_lane, lane) = real_lane();
+    let f = cargo_fixture();
+    let tip = f.queue("good", "note.txt", "note");
+    fs::create_dir_all(&lane).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lane.join("axiom-merge.lock"))
+        .unwrap();
+    held.try_lock().unwrap();
+    let busy = wt::merge_next(&f.store, &f.repo);
+    assert!(
+        matches!(&busy, Err(e) if e.kind == "lane_busy"),
+        "a held validation lane must refuse the merge: {busy:?}"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    drop(held);
+    let landed = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&landed, Ok(Some(row)) if row["state"] == "merged"));
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
+}
+
+#[test]
+fn real_writer_build_accepts_a_good_tree_and_refuses_a_broken_one() {
+    let f = cargo_fixture();
+    let good = wt::writer_for(&f.store, &f.repo, "a");
+    assert!(
+        good.is_ok(),
+        "a writer on a building tree must pass the real cargo check: {good:?}"
+    );
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    fs::write(f.repo.join("src/lib.rs"), "this is not rust").unwrap();
+    git(&f.repo, &["commit", "-am", "break the build"]);
+    let broken = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["update-ref", INTEGRATION, &broken]);
+    let refused = wt::writer_for(&f.store, &f.repo, "b");
+    assert!(
+        matches!(&refused, Err(e) if e.kind == "build_red"),
+        "a writer on a broken tree must be refused by the real cargo check: {refused:?}"
+    );
+}
+
+#[test]
+fn missing_module_map_fails_instead_of_skipping_dependency_gating() {
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    fs::remove_file(f.store.join("modules.md")).unwrap();
+    let merged = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+    assert!(
+        matches!(&merged, Err(e) if e.kind == "map_missing"),
+        "merging without a module map must fail explicitly: {merged:?}"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    let tip = git(&f.repo, &["rev-parse", "refs/heads/candidate"]);
+    let queued = wt::enqueue(&f.store, &f.repo, "m", "candidate", &[tip]);
+    assert!(
+        matches!(&queued, Err(e) if e.kind == "map_missing"),
+        "enqueueing without a module map must fail explicitly: {queued:?}"
+    );
+}
+
+fn dependant(f: &Fixture) {
+    git(&f.repo, &["switch", "-c", "second", &f.initial]);
+    let sha = Fixture::commit(&f.repo, "next", "dependant");
+    git(&f.repo, &["switch", "main"]);
+    f.units(&[&format!("b\tn\tverified\tsecond\t\t{sha}\t")]);
+    assert!(
+        wt::enqueue(&f.store, &f.repo, "n", "second", &[sha]).is_ok(),
+        "verified dependant must enter the queue"
+    );
+}
+
+#[test]
+fn red_side_branch_does_not_block_dependants_of_a_merged_branch() {
+    let f = Fixture::new();
+    map(&f);
+    f.queue("side", "side", "alternative");
+    let red = f.step(&reject, &green);
+    assert_eq!(red["state"], "red");
+    f.queue("main-line", "new", "input");
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    dependant(&f);
+    let outcome = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+    assert!(
+        matches!(&outcome, Ok(Some(row)) if row["module"] == "n" && row["state"] == "merged"),
+        "a red side branch must not block dependants once the module has merged: {outcome:?}"
+    );
+}
+
+#[test]
+fn red_branch_alone_never_unblocks_dependants() {
+    let f = Fixture::new();
+    map(&f);
+    f.queue("side", "side", "alternative");
+    assert_eq!(f.step(&reject, &green)["state"], "red");
+    dependant(&f);
+    let outcome = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+    assert!(
+        matches!(&outcome, Ok(None)),
+        "a module with no merged branch must keep its dependants waiting: {outcome:?}"
+    );
+}
+
+#[test]
+fn withdrawn_branch_stops_gating_and_never_validates() {
+    let f = Fixture::new();
+    map(&f);
+    f.queue("side", "side", "alternative");
+    let withdrawn = wt::withdraw(&f.store, &f.repo, "m", "side");
+    assert!(
+        matches!(&withdrawn, Ok(row) if row["state"] == "withdrawn"),
+        "a queued branch must be withdrawable: {withdrawn:?}"
+    );
+    assert!(
+        matches!(
+            wt::merge_next_with(&f.store, &f.repo, &pass, &green),
+            Ok(None)
+        ),
+        "a withdrawn candidate must never be validated"
+    );
+    f.queue("main-line", "new", "input");
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    dependant(&f);
+    assert_eq!(
+        f.step(&pass, &green)["module"],
+        "n",
+        "a withdrawn side branch must not gate dependants"
+    );
+    let merged = wt::withdraw(&f.store, &f.repo, "m", "main-line");
+    assert!(
+        matches!(&merged, Err(e) if e.kind == "withdraw_merged"),
+        "a merged branch cannot be withdrawn: {merged:?}"
+    );
+}
+
+#[test]
+fn enqueue_after_withdraw_queues_the_same_tip_again() {
+    let f = Fixture::new();
+    let tip = f.queue("side", "side", "alternative");
+    assert!(
+        wt::withdraw(&f.store, &f.repo, "m", "side").is_ok(),
+        "a queued branch must be withdrawable"
+    );
+    let again = wt::enqueue(&f.store, &f.repo, "m", "side", &[tip]);
+    assert!(
+        matches!(&again, Ok(row) if row["state"] == "queued"),
+        "an explicit re-queue must replace a withdrawn row: {again:?}"
+    );
+}
+
+#[test]
+fn validation_checkout_is_registered_and_gone_after_a_red_build() {
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    let seen = Mutex::new(None);
+    let row = f.step(
+        &|path, _| {
+            let entry = Ledger::open(&f.home).unwrap().get(path).unwrap();
+            *seen.lock().unwrap() = Some((
+                path.to_path_buf(),
+                entry.is_some_and(|e| {
+                    e.state == axiom::storage::EntryState::Present
+                        && e.meta["engine_created"] == true
+                }),
+            ));
+            Err(Failure::new("build_red", "fixture"))
+        },
+        &green,
+    );
+    assert_eq!(row["state"], "red");
+    let (path, registered) = seen.lock().unwrap().take().unwrap();
+    assert!(
+        registered,
+        "the validation checkout must be an engine-created ledger entry"
+    );
+    assert!(
+        checkouts(&f).is_empty() && !path.exists(),
+        "a red build must leave no validation checkout"
+    );
+    let entry = Ledger::open(&f.home).unwrap().get(&path).unwrap();
+    assert!(
+        entry.is_none_or(|e| e.state != axiom::storage::EntryState::Present),
+        "a removed validation checkout must leave the ledger"
+    );
+}
+
+#[test]
+fn stale_validation_checkouts_are_swept_before_the_next_merge() {
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    let stale = f.store.join("merge-1-0");
+    fs::create_dir_all(&stale).unwrap();
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            "--",
+            stale.join("checkout").to_str().unwrap(),
+            &f.initial,
+        ],
+    );
+    let merged = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+    assert!(matches!(&merged, Ok(Some(row)) if row["state"] == "merged"));
+    assert!(
+        !stale.exists(),
+        "a stale validation checkout left by a crash must be swept"
+    );
+    assert!(
+        !git(&f.repo, &["worktree", "list", "--porcelain"]).contains("merge-1-0"),
+        "a swept checkout must leave the git worktree list"
+    );
 }
