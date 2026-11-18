@@ -184,6 +184,8 @@ struct Attempt {
     start: Option<i64>,
     end: Option<i64>,
     outcome: Option<Outcome>,
+    failed_needs_cause: bool,
+    capable: bool,
     features: RawFeatures,
     prediction: Option<Prediction>,
     excluded: bool,
@@ -206,6 +208,7 @@ impl Attempt {
         let cause = row.cause.as_deref();
         let capability = matches!(cause, Some("capability" | "model"));
         self.excluded |= cause.is_some() && !capability;
+        self.capable |= capability;
         let c = &mut self.conflicted;
         merge(&mut self.tier, row.tier.and_then(Tier::known), c);
         if starts {
@@ -221,12 +224,14 @@ impl Attempt {
                 row.status.as_deref(),
                 Some("timeout" | "interrupted" | "crashed")
             );
-            let outcome = match row.outcome.as_deref().or(row.status.as_deref()) {
+            let verdict = row.outcome.as_deref().or(row.status.as_deref());
+            self.failed_needs_cause |= verdict == Some("failed");
+            let outcome = match verdict {
                 Some("verified") if row.end.as_deref().is_none_or(|e| e == "completed") => {
                     Some(Outcome::Verified)
                 }
                 Some("rejected") => Some(Outcome::Failed),
-                Some("failed") if row.outcome.is_some() || capability => Some(Outcome::Failed),
+                Some("failed") => Some(Outcome::Failed),
                 _ => None,
             };
             merge(&mut self.outcome, outcome, c);
@@ -248,7 +253,11 @@ impl Attempt {
             return None;
         }
         let (start, end) = (self.start?, self.end?);
-        (start <= end).then_some((self.tier.or(self.role)?, start, end, self.outcome?))
+        let outcome = self.outcome?;
+        if outcome == Outcome::Failed && self.failed_needs_cause && !self.capable {
+            return None;
+        }
+        (start <= end).then_some((self.tier.or(self.role)?, start, end, outcome))
     }
 }
 
@@ -498,6 +507,7 @@ struct CalibrationReport {
     heldout_scored: usize,
     ece_bins: usize,
     temperature: Option<f64>,
+    temperature_at_grid_edge: Option<bool>,
     ece_before: Option<f64>,
     ece_after: Option<f64>,
     weight_training: WeightTraining,
@@ -524,7 +534,12 @@ impl Example {
     }
 }
 
-fn fit(calibration: &[Example]) -> Option<f64> {
+struct Fit {
+    temperature: f64,
+    at_grid_edge: bool,
+}
+
+fn fit(calibration: &[Example]) -> Option<Fit> {
     if calibration.is_empty() {
         return None;
     }
@@ -534,15 +549,18 @@ fn fit(calibration: &[Example]) -> Option<f64> {
             .map(|e| e.scaled(t).iter().sum::<f64>().ln() - e.logits[e.label] / t)
             .sum::<f64>()
     };
-    let mut best = (loss(1.0), 1.0);
-    for step in -40..=40 {
+    let mut best = (loss(1.0), 1.0, false);
+    for step in -40_i32..=40 {
         let t = (f64::from(step) / 10.0).exp();
         let l = loss(t);
         if l < best.0 {
-            best = (l, t);
+            best = (l, t, step.abs() == 40);
         }
     }
-    Some(best.1)
+    Some(Fit {
+        temperature: best.1,
+        at_grid_edge: best.2,
+    })
 }
 
 fn ece(test: &[Example], temperature: f64) -> Option<f64> {
@@ -644,7 +662,8 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     let fit_version = (calibration_versions.len() == 1)
         .then(|| calibration_versions.first().copied())
         .flatten();
-    let temperature = fit_version.and_then(|_| fit(&calibration));
+    let fitted = fit_version.and_then(|_| fit(&calibration));
+    let temperature = fitted.as_ref().map(|f| f.temperature);
     let comparable = fit_version.filter(|v| test_versions.len() == 1 && test_versions.contains(v));
     let pairs_total = rows.len();
     let report = CalibrationReport {
@@ -657,6 +676,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
         heldout_scored: test.len(),
         ece_bins: BINS,
         temperature,
+        temperature_at_grid_edge: fitted.as_ref().map(|f| f.at_grid_edge),
         ece_before: comparable.and_then(|_| ece(&test, 1.0)),
         ece_after: comparable.zip(temperature).and_then(|(_, temp)| ece(&test, temp)),
         weight_training: WeightTraining {
@@ -707,6 +727,11 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
                 "need separate scored calibration and test data from one model version",
             ));
         };
+        if fitted.as_ref().is_some_and(|f| f.at_grid_edge) {
+            return Err(refuse(
+                "fitted temperature sits on the grid edge, so the optimum is unresolved",
+            ));
+        }
         if after >= before {
             return Err(refuse("test ECE did not improve"));
         }
