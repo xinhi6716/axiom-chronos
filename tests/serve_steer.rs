@@ -1,3 +1,4 @@
+mod common;
 use axiom::{
     goal,
     service::{
@@ -6,6 +7,11 @@ use axiom::{
         steer::{self, Steering},
         tray, Client, Server, ServerOptions,
     },
+    session,
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const WISH: &str = "session-test";
@@ -155,4 +161,145 @@ fn daemon_dispatches_new_operations_and_preserves_legacy_replies() {
         Some("not_found".into()),
         "live daemon dispatches attach and reports the missing wish, not an unknown operation"
     );
+}
+
+const SESSION: &str = "12345678-1234-1234-1234-123456789abc";
+static ENV: Mutex<()> = Mutex::new(());
+
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+struct Quit(std::path::PathBuf);
+
+impl Drop for Quit {
+    fn drop(&mut self) {
+        if let Ok(client) = Client::connect(&self.0) {
+            let _ = client.quit(true);
+        }
+    }
+}
+
+fn kind(result: axiom::base::Res<axiom::service::protocol::SteerReply>) -> String {
+    result.err().map_or_else(|| "ok".into(), |e| e.kind)
+}
+
+#[test]
+fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = common::temp();
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(home.join("storage")).unwrap();
+    std::fs::write(
+        home.join("storage/policy.json"),
+        r#"{"reserve_bytes": 0, "estimates": {"wish": 1}}"#,
+    )
+    .unwrap();
+    std::env::set_var("FAKE_CLAUDE_SCENARIO", "tick");
+    std::env::set_var("FAKE_CLAUDE_RECORD", temp.path().join("record"));
+    std::env::remove_var("FAKE_CLAUDE_SESSION");
+    let (cfg_home, bin) = (home.clone(), temp.path().join("axiom"));
+    let server = Server::start(ServerOptions {
+        home: home.clone(),
+        config: Arc::new(move || session::Config {
+            claude: Ok(common::fake("fake_claude")),
+            home: cfg_home.clone(),
+            bin: bin.clone(),
+            clock: session::Clock::system(),
+        }),
+        tray: Box::new(tray::Recording::default()),
+        desktop: Box::new(tray::Recording::default()),
+        login: Box::new(login::Recording::default()),
+        login_launch: false,
+    })
+    .unwrap();
+    let _quit = Quit(home.clone());
+    let client = Client::connect(&home).unwrap();
+    let handle = client
+        .start(axiom::service::protocol::StartRequest {
+            wish: "steer wish".into(),
+            cwd: temp.path().to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    until("a running wish with a session", || {
+        client.snapshot().unwrap().wishes.first().is_some_and(|w| {
+            w.state == "running" && w.session.as_deref() == Some(SESSION) && !w.log.is_empty()
+        })
+    });
+    let msg = |request: SteerRequest, who: &str| SteerMessage {
+        request,
+        client: who.into(),
+    };
+    let attach = |wish: &str, who: &str| {
+        steer::request(
+            &home,
+            &msg(SteerRequest::AttachSteer { wish: wish.into() }, who),
+        )
+    };
+
+    assert_eq!(kind(attach(&handle, "first")), "ok", "first client attaches by handle");
+    assert_eq!(
+        kind(attach(SESSION, "first")),
+        "ok",
+        "the session alias resolves to the same live wish"
+    );
+    assert_eq!(
+        kind(attach(&handle, "second")),
+        "attached_elsewhere",
+        "a second IPC client is refused while the first owns the live wish"
+    );
+    let text = SteerRequest::InjectInterjection {
+        wish: handle.clone(),
+        text: "Check the units.".into(),
+    };
+    if goal::load(&home, SESSION).unwrap().is_none() {
+        goal::open(&home, SESSION, "steer wish", temp.path().to_str()).unwrap();
+    }
+    let reply = steer::request(&home, &msg(text.clone(), "first")).unwrap();
+    let pending = goal::load(&home, SESSION).unwrap().and_then(|g| g.interjection);
+    assert_eq!(
+        pending.as_ref().map(|i| i.prompt.as_str()),
+        Some("Check the units."),
+        "the daemon route writes the interjection into the session's goal store"
+    );
+    assert_eq!(reply.interjection, pending.and_then(|i| i.id));
+    assert_eq!(
+        kind(steer::request(&home, &msg(text, "second"))),
+        "attached_elsewhere",
+        "a non-owner cannot inject through the daemon"
+    );
+
+    client.stop(&handle).unwrap();
+    until("the stopped wish to end", || {
+        client.snapshot().unwrap().wishes[0].state != "running"
+    });
+    let stopped = kind(attach(&handle, "first"));
+    assert!(
+        ["not_running", "service_unavailable"].contains(&stopped.as_str()),
+        "a stopped wish refuses attach, got {stopped}"
+    );
+
+    client.resume(&handle, None).unwrap();
+    until("the resumed wish to run", || {
+        client.snapshot().unwrap().wishes[0].state == "running"
+    });
+    assert_eq!(
+        kind(attach(&handle, "second")),
+        "ok",
+        "a resumed wish starts with fresh steering ownership"
+    );
+    assert_eq!(
+        kind(attach(&handle, "first")),
+        "attached_elsewhere",
+        "the previous owner no longer holds the resumed wish"
+    );
+    client.quit(true).unwrap();
+    assert_eq!(server.wait(), 0);
+    std::env::remove_var("FAKE_CLAUDE_SCENARIO");
+    std::env::remove_var("FAKE_CLAUDE_RECORD");
 }
