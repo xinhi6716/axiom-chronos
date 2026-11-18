@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "deddcbde6f8935f15b71820280b9488f14b70e75",
+  "commit": "45a333d3777599d3dae697b9dbb001c5d9f1343a",
   "cycles": [
     [
       "bridge",
@@ -146,11 +146,11 @@
     },
     {
       "path": "src/council/member.rs",
-      "lines": 1416
+      "lines": 1739
     },
     {
       "path": "src/council/mod.rs",
-      "lines": 1595
+      "lines": 1561
     },
     {
       "path": "src/desktop/composer.rs",
@@ -222,11 +222,11 @@
     },
     {
       "path": "src/orch/lifecycle.rs",
-      "lines": 1482
+      "lines": 1494
     },
     {
       "path": "src/orch/store.rs",
-      "lines": 2765
+      "lines": 2746
     },
     {
       "path": "src/paper/citations.rs",
@@ -238,7 +238,7 @@
     },
     {
       "path": "src/session/run.rs",
-      "lines": 1772
+      "lines": 1761
     }
   ],
   "fan_out": {
@@ -287,12 +287,15 @@
       "memory",
       "modes",
       "orch",
+      "prose",
       "provenance",
       "research_program",
       "review",
       "seams",
       "service",
       "session",
+      "setup",
+      "slop",
       "storage",
       "usage",
       "workshop"
@@ -446,6 +449,9 @@
       "seams",
       "usage"
     ],
+    "playbook": [
+      "base"
+    ],
     "provenance": [
       "base",
       "engine"
@@ -453,8 +459,10 @@
     "research_program": [
       "base",
       "council",
+      "engine",
       "orch",
-      "seams"
+      "seams",
+      "usage"
     ],
     "research_workspace": [
       "base",
@@ -473,6 +481,12 @@
     "routines": [
       "base",
       "seams"
+    ],
+    "sandbox": [
+      "base"
+    ],
+    "seams": [
+      "base"
     ],
     "service": [
       "base",
@@ -503,6 +517,9 @@
       "orch",
       "storage"
     ],
+    "slop": [
+      "base"
+    ],
     "storage": [
       "base",
       "engine",
@@ -516,6 +533,9 @@
       "orch",
       "session",
       "storage"
+    ],
+    "verify_harness": [
+      "base"
     ],
     "workshop": [
       "base",
@@ -541,7 +561,12 @@
         "linux",
         "codegraph",
         "storage",
-        "usage"
+        "usage",
+        "playbook",
+        "prose",
+        "sandbox",
+        "slop",
+        "verify_harness"
       ]
     },
     {
@@ -945,6 +970,7 @@
       "memory",
       "modes",
       "orch",
+      "prose",
       "provenance",
       "research_program",
       "review",
@@ -952,6 +978,7 @@
       "service",
       "session",
       "setup",
+      "slop",
       "storage",
       "usage",
       "workshop"
@@ -1094,6 +1121,10 @@
       "seams",
       "usage"
     ],
+    "playbook": [
+      "base"
+    ],
+    "prose": [],
     "provenance": [
       "base",
       "engine"
@@ -1101,8 +1132,10 @@
     "research_program": [
       "base",
       "council",
+      "engine",
       "orch",
-      "seams"
+      "seams",
+      "usage"
     ],
     "research_workspace": [
       "base",
@@ -1122,7 +1155,12 @@
       "base",
       "seams"
     ],
-    "seams": [],
+    "sandbox": [
+      "base"
+    ],
+    "seams": [
+      "base"
+    ],
     "service": [
       "base",
       "codegraph",
@@ -1157,12 +1195,18 @@
       "orch",
       "storage"
     ],
+    "slop": [
+      "base"
+    ],
     "storage": [
       "base"
     ],
     "usage": [
       "base",
       "storage"
+    ],
+    "verify_harness": [
+      "base"
     ],
     "workshop": [
       "base",

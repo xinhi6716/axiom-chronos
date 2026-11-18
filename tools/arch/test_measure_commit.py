@@ -2,22 +2,20 @@
 
 Exercise the real CLI without implementing validation in the test harness.
 If the CLI is absent, a signature-only stub fails with an assertion.
-Synthetic repositories and outputs stay inside tools/arch/fixtures/.
+Synthetic repositories live outside the checked-in fixture inventory.
 """
 
 import json
 import os
 from pathlib import Path
 import shutil
-import stat
+import tempfile
 import subprocess
 import sys
 import unittest
-from uuid import uuid4
 
 
 MEASURE = Path(__file__).resolve().with_name("measure.py")
-FIXTURES = MEASURE.parent / "fixtures"
 INVALID_COMMITS = (r"C:\Users\x", "/home/x", "abc", "a" * 41, "g123456", "")
 
 
@@ -26,20 +24,9 @@ def unimplemented_main(argv: list[str] | None = None) -> int:
     raise AssertionError("measure.py main(argv) is not implemented")
 
 
-def remove_readonly(function, path, error):
-    if not isinstance(error, PermissionError):
-        raise error
-    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-    function(path)
-
-
 class MeasureCommitContractMatrix(unittest.TestCase):
     def setUp(self):
-        # Inherit the parent's ACL, and keep even transient files in scope.
-        self.root = FIXTURES / ("commit-matrix-" + uuid4().hex)
-        self.assertEqual(self.root.resolve().parent, FIXTURES.resolve())
-        self.root.mkdir()
-        self.addCleanup(shutil.rmtree, self.root, onexc=remove_readonly)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="commit-matrix-")))
         self.repo = self.root / "input repo"
         (self.repo / "src").mkdir(parents=True)
         (self.repo / "src/lib.rs").write_text("", encoding="utf-8")

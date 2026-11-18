@@ -185,24 +185,24 @@ fn dual_core_contract() {
         .count();
     policy::set(store, "budget.co_core", "0").unwrap();
     assert_eq!(
-        judge(&server, store, store, &d).unwrap_err().kind,
-        "budget_exceeded"
+        judge(&server, store, store, &d).unwrap(),
+        Verdict::ToPerson { reason: "arbiter reason".into() }
     );
     assert_eq!(
         lines(&codex_log)
             .iter()
             .filter(|v| v["method"] == "turn/start")
             .count(),
-        calls
+        calls + 1
     );
     policy::set(store, "budget.co_core", "none").unwrap();
     policy::set(store, "budget.arbiter", "0").unwrap();
     let fables = lines(&member_log).len();
     assert_eq!(
-        judge(&server, store, store, &d).unwrap_err().kind,
-        "budget_exceeded"
+        judge(&server, store, store, &d).unwrap(),
+        Verdict::ToPerson { reason: "arbiter reason".into() }
     );
-    assert_eq!(lines(&member_log).len(), fables);
+    assert_eq!(lines(&member_log).len(), fables + 1);
     policy::set(store, "budget.arbiter", "none").unwrap();
     budgets::record(store, Role::Core, "unknown", None, 0, 0, "prior").unwrap();
     budgets::record(store, Role::CoCore, "unknown", None, 0, 0, "prior").unwrap();

@@ -50892,6 +50892,7 @@
         "memory",
         "modes",
         "orch",
+        "prose",
         "provenance",
         "research_program",
         "review",
@@ -50899,6 +50900,7 @@
         "service",
         "session",
         "setup",
+        "slop",
         "storage",
         "usage",
         "workshop"
@@ -51041,6 +51043,10 @@
         "seams",
         "usage"
       ],
+      "playbook": [
+        "base"
+      ],
+      "prose": [],
       "provenance": [
         "base",
         "engine"
@@ -51048,8 +51054,10 @@
       "research_program": [
         "base",
         "council",
+        "engine",
         "orch",
-        "seams"
+        "seams",
+        "usage"
       ],
       "research_workspace": [
         "base",
@@ -51069,7 +51077,12 @@
         "base",
         "seams"
       ],
-      "seams": [],
+      "sandbox": [
+        "base"
+      ],
+      "seams": [
+        "base"
+      ],
       "service": [
         "base",
         "codegraph",
@@ -51104,12 +51117,18 @@
         "orch",
         "storage"
       ],
+      "slop": [
+        "base"
+      ],
       "storage": [
         "base"
       ],
       "usage": [
         "base",
         "storage"
+      ],
+      "verify_harness": [
+        "base"
       ],
       "workshop": [
         "base",

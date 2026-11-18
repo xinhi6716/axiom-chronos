@@ -19,11 +19,14 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+pub(super) fn private_member_dirs(store: &Path) -> [PathBuf; 2] {
+    ["fable", "argon"].map(|member| council::plain_path(&paper_dir(store).join(member)))
+}
+
 struct CrossMember<'a> {
     name: &'static str,
     role: Role,
     bridge: &'a Bridge,
-    setup: &'a council::Setup,
     store: PathBuf,
     cwd: PathBuf,
     home: PathBuf,
@@ -53,9 +56,10 @@ impl PaperMember for CrossMember<'_> {
                 detail: Some(e.to_json().to_string()),
             };
         }
-        let reply = cross(
+        let mut reply = cross(
             self.bridge,
             &self.cwd.to_string_lossy(),
+            &self.store,
             &CrossRequest {
                 prompt: format!(
                     "{}\nReturn only JSON matching this schema:\n{}",
@@ -63,19 +67,20 @@ impl PaperMember for CrossMember<'_> {
                 ),
                 schema: call.schema.clone(),
                 timeout_s: call.timeout_s,
-                token_cap: self.setup.astra_token_cap,
+                token_cap: u64::MAX,
             },
+            &[],
         );
-        let _ = budgets::record_model(
-            &self.store,
-            &self.home,
-            self.role,
-            model,
-            None,
-            0,
-            reply.tokens,
-            "paper",
-        );
+        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
+            reply.raw.as_deref(), reply.model.as_deref().unwrap_or(model), reply.tokens);
+        if let Err(e) = budgets::record_receipt(&self.store, self.role, &serde_json::json!(receipt), "paper")
+            .and_then(|_| crate::usage::pools::charge(&self.home, &receipt.model,
+                (!receipt.usage_unknown).then(|| receipt.input_tokens.saturating_add(receipt.output_tokens)), receipt.usd, "paper").map(|_| ()))
+        {
+            reply.status = Status::Failed;
+            reply.output = None;
+            reply.detail = Some(e.message);
+        }
         let reply = map_raw_output(reply);
         MemberReply {
             status: reply.status,
@@ -83,7 +88,7 @@ impl PaperMember for CrossMember<'_> {
             raw: reply.raw,
             model: reply.model,
             provider: self.name.into(),
-            usd: None,
+            usd: receipt.usd,
             tokens: reply.tokens,
             detail: reply.detail,
         }
@@ -120,7 +125,6 @@ impl<'a> ProductionMembers<'a> {
             name,
             role,
             bridge,
-            setup,
             store: store.to_owned(),
             cwd: cwd.to_owned(),
             home: bridge
@@ -134,7 +138,7 @@ impl<'a> ProductionMembers<'a> {
             fable: PaperFable::new(
                 setup.fable.clone(),
                 paper_dir(store).join("fable-meter.json"),
-                setup.fable_cap_usd,
+                f64::INFINITY,
             ),
             gemini: PaperGemini::new(setup.argon.clone()),
             reviewer: member("reviewer", Role::Reviewer),
@@ -171,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_members_enforce_their_own_engine_budgets_before_cross() {
+    fn cross_members_report_budgets_and_still_attempt_cross() {
         let dir = tempdir().unwrap();
         let bridge = Bridge::new(Config {
             data_home: Some(dir.path().into()),
@@ -190,16 +194,10 @@ mod tests {
             policy::set(dir.path(), &format!("budget.{}", role.name()), "0").unwrap();
             let reply = member.call(&request, &stop);
             assert_eq!(reply.status, Status::Failed);
-            let detail: Value = serde_json::from_str(reply.detail.as_ref().unwrap()).unwrap();
-            assert_eq!(detail["kind"], "budget_exceeded");
-            assert!(reply.raw.is_none());
+            assert!(reply.detail.as_deref().unwrap().contains("codex unavailable"));
             let recorded = events::read_events(dir.path(), 0).unwrap();
-            let event = recorded.last().unwrap();
-            assert_eq!(event.data["role"], role.name());
-            assert_eq!(event.data["call"], "paper");
-            assert!(!recorded
-                .iter()
-                .any(|e| e.data["call"] == "paper" && e.kind == crate::engine::kinds::ROLE_SPEND));
+            assert_eq!(recorded.iter().filter(|e| e.kind == crate::engine::kinds::BUDGET_EXCEEDED && e.data["role"] == role.name()).count(), 1);
+            assert!(recorded.iter().any(|e| e.kind == crate::engine::kinds::ROLE_SPEND && e.data["role"] == role.name()));
         }
     }
 

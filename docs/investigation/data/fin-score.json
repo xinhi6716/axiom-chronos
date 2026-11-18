@@ -1,0 +1,48 @@
+{
+  "wall_clock_s": 94667.629,
+  "finished": false,
+  "codex_busy_share": 0.39782574463758885,
+  "slot_idle_while_eligible_share": 0.6021742553624112,
+  "codex_mean_concurrency": 0.5589597052229965,
+  "idle_split": {
+    "wish_down": 17263.558,
+    "hangs": 35625.255999999994,
+    "waiting_claude": 1996.7439999999997,
+    "accept_queue": 0.182,
+    "builds": 0.0,
+    "barriers": 1192.804,
+    "other": 927.865
+  },
+  "accept_runs": 101,
+  "accept_queue_wait_p95_s": 774.01,
+  "ready_to_start_p95_s": 43200.896,
+  "reviews": 20,
+  "fix_units": 56,
+  "max_fix_chain": 4,
+  "claude_usd_by_model": {
+    "claude-opus-5-5": 100.18650840000008,
+    "claude-sonnet-5-5": 82.91329409999987,
+    "claude-haiku-5-5": 0.7409178699999996
+  },
+  "codex_tokens": {
+    "cached": 590756992,
+    "uncached": 13754797,
+    "output": 1939275
+  },
+  "priced_cost_usd": 236.82974197,
+  "unknown_usage": [
+    {
+      "source": "receipts/runs.jsonl:139",
+      "reason": "no matching report, session record or stream usage"
+    }
+  ],
+  "manual_resumes": 9,
+  "intervention_minutes": 18.0,
+  "first_pass_rate": 0.3424657534246575,
+  "reviews_per_verified_unit": 0.273972602739726,
+  "gate_only_units": null,
+  "codex_input_per_verified_module": 30225589.45,
+  "codex_uncached_per_verified_module": 687739.85,
+  "claude_tokens_per_verified_module": 24415817.7,
+  "idle_tokens": null
+}
