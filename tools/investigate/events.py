@@ -156,7 +156,7 @@ def failures(store, log_calls=()):
     return rows
 
 
-def release_table(store):
+def release_table(store, review=None):
     result = []
     for line, event in records(Path(store) / "events.jsonl"):
         if event.get("kind") == "module_released":

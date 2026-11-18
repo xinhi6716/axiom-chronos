@@ -105,6 +105,14 @@ def analyse(run, logs):
             true_tokens_per_decision=None, causal_wait_rewrite_cost=None,
             unknown_usage_messages=sum(row["tokens"] is None for row in messages)), wait_gaps=waits)
 
+def attribute_sessions(logs, wish):
+    return {}
+
+
+def cost_by_attribution(costs, attribution):
+    return {}
+
+
 def codex_analysis(run, store):
     total_input = total_output = total_cached = 0
     reports = {r["run_started_ms"]: (source, r) for source, r in run.reports}
