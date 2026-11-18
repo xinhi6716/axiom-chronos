@@ -220,17 +220,7 @@ pub fn content_text(content: &Value) -> Option<String> {
         })
     }
 }
-pub(crate) fn comma(n: u64) -> String {
-    let t = n.to_string();
-    let mut x = String::new();
-    for (i, c) in t.chars().enumerate() {
-        if i > 0 && (t.len() - i) % 3 == 0 {
-            x.push(',');
-        }
-        x.push(c);
-    }
-    x
-}
+pub(crate) use crate::base::comma;
 #[derive(Default)]
 pub struct Renderer {
     result: Option<Value>,
