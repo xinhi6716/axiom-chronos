@@ -31,6 +31,142 @@ fn require(path: &str, needles: &[&str]) {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+#[test]
+fn sa_01_verdict_observer_is_installable() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubtraitVerdictObserver:")
+            && seams.contains("pubfninstall_verdict_observer(")
+            && seams.contains("pubfnobserve_verdict("),
+        "SA-1: verdict observer has an install and notification entry"
+    );
+}
+
+#[test]
+fn sa_02_conflict_oracle_is_optional() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubenumConflictVerdict{")
+            && seams.contains("pubfninstall_conflict_oracle(")
+            && seams.contains("pubfnconflict_oracle()->Option<&'staticdynConflictOracle>"),
+        "SA-2: conflict oracle exposes an optional lookup"
+    );
+}
+
+#[test]
+fn sa_03_claude_call_has_a_local_usage_contract() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubstructClaudeRequest{")
+            && seams.contains("pubstructCallUsage{")
+            && seams.contains("pubfninstall_claude_call(")
+            && seams.contains("pubfnclaude_call()->Res<&'staticdynClaudeCall>"),
+        "SA-3: Claude request and usage belong to the seam, not council"
+    );
+}
+
+#[test]
+fn sa_04_repo_ops_has_a_local_repo_contract() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubstructRepoCheck{")
+            && seams.contains("pubfninstall_repo_ops(")
+            && seams.contains("pubfnrepo_ops()->Res<&'staticdynRepoOps>"),
+        "SA-4: repo checks and operations are exposed through the seam"
+    );
+}
+
+#[test]
+fn sa_05_graph_tx_accepts_the_callers_transaction() {
+    let seams = norm(&source("src/seams.rs"));
+    assert!(
+        seams.contains("pubtraitGraphTx:")
+            && seams.contains(&norm("fn apply_typed(&self, tx: &Transaction<'_>, project_dir: &Path, entry_id: i64, typed: &Value) -> Res<Value>;"))
+            && seams.contains("pubfninstall_graph_tx(")
+            && seams.contains("pubfngraph_tx()->Res<&'staticdynGraphTx>"),
+        "SA-5: graph seam applies typed writes inside the caller's transaction"
+    );
+}
+
+#[test]
+fn sa_07_service_exports_diagnostics() {
+    assert!(
+        norm(&source("src/service/mod.rs")).contains("pubmoddiagnostics;")
+            && Path::new(env!("CARGO_MANIFEST_DIR")).join("src/service/diagnostics.rs").is_file(),
+        "SA-7: service exposes the diagnostics module"
+    );
+}
+
+#[test]
+fn sa_10_manifest_leaves_are_keyed_by_path() {
+    let contracts = norm(&source("src/seams/contracts.rs"));
+    assert!(
+        contracts.contains("pubstructPacketLeaf{pubpath:String,pubsha256:String}")
+            && contracts.contains("pubstructPacketManifest{pubversion:u32,pubsession:String,publeaves:Vec<PacketLeaf>}"),
+        "SA-10: packet manifest has version, session and path-keyed SHA leaves"
+    );
+}
+
+#[test]
+fn uninstalled_seams_keep_the_ruled_defaults() {
+    use axiom::{cli::compose::compose, orch::ext, seams};
+    use serde_json::Value;
+    use std::{path::PathBuf, sync::{Arc, Mutex}};
+
+    for mode in ["--prose", "--code"] {
+        assert_eq!(
+            ext::axiom("lint", &[mode.into()]),
+            None,
+            "uncomposed lint extension must not dispatch {mode}"
+        );
+    }
+    compose();
+    compose();
+    let root = tempfile::tempdir().unwrap();
+    seams::observe_verdict(root.path(), &Value::Null);
+    assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    assert!(seams::conflict_oracle().is_none(), "scheduler decides the fallback");
+    for error in [seams::claude_call().err(), seams::repo_ops().err(), seams::graph_tx().err()] {
+        assert_eq!(error.unwrap().kind, "seam_not_installed");
+    }
+
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);
+    impl seams::VerdictObserver for Recorder {
+        fn observe(&self, store: &Path, verdict: &Value) {
+            self.0.lock().unwrap().push((store.into(), verdict.clone()));
+        }
+    }
+    let recorder = Recorder::default();
+    seams::install_verdict_observer(Box::new(recorder.clone())).unwrap();
+    let rejected = Recorder::default();
+    assert_eq!(
+        seams::install_verdict_observer(Box::new(rejected.clone())).unwrap_err().kind,
+        "seam_already_installed"
+    );
+    let verdict = serde_json::json!({"verdict": "pass"});
+    seams::observe_verdict(root.path(), &verdict);
+    assert_eq!(*recorder.0.lock().unwrap(), [(root.path().to_owned(), verdict)]);
+    assert!(rejected.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn packet_manifest_v1_keeps_the_path_and_digest_for_each_leaf() {
+    use axiom::seams::contracts::{PacketLeaf, PacketManifest};
+    use serde_json::json;
+    let manifest = PacketManifest {
+        version: 1,
+        session: "review".into(),
+        leaves: vec![PacketLeaf { path: "principles/example/SKILL.md".into(), sha256: "ab".repeat(32) }],
+    };
+    let encoded = serde_json::to_value(manifest.clone()).unwrap();
+    assert_eq!(encoded, json!({
+        "version": 1, "session": "review",
+        "leaves": [{"path": "principles/example/SKILL.md", "sha256": "ab".repeat(32)}]
+    }));
+    assert_eq!(serde_json::from_value::<PacketManifest>(encoded).unwrap(), manifest);
+}
+
 struct Cli {
     root: tempfile::TempDir,
     home: tempfile::TempDir,
@@ -421,12 +557,41 @@ fn compile_time_table() {
         base::Res,
         engine::{arena, lanes, pstack, pstack_files},
         playbook, prose, sandbox,
-        seams::{contracts::*, domain},
+        seams::{self, contracts::*, domain},
         service::steer,
         slop, verify_harness::{self, feature_map},
     };
     use serde_json::Value;
-    use std::{path::PathBuf, sync::Arc};
+    use std::{path::PathBuf, sync::Arc, time::Duration};
+
+    #[allow(unused_imports)]
+    use axiom::service::diagnostics as _;
+    use seams::{CallUsage, ClaudeCall, ClaudeRequest, ConflictOracle, ConflictVerdict, GraphTx, RepoCheck, RepoOps, VerdictObserver};
+    use rusqlite::Transaction;
+    let _: fn(Box<dyn VerdictObserver>) -> Res<()> = seams::install_verdict_observer;
+    let _: fn(&Path, &Value) = seams::observe_verdict;
+    let _: fn(&dyn VerdictObserver, &Path, &Value) = |o, store, verdict| o.observe(store, verdict);
+    let _: fn(Box<dyn ConflictOracle>) -> Res<()> = seams::install_conflict_oracle;
+    let _: fn() -> Option<&'static dyn ConflictOracle> = seams::conflict_oracle;
+    let _: fn(&dyn ConflictOracle, &Path, &[String], &[String]) -> ConflictVerdict = |o, repo, a, b| o.check(repo, a, b);
+    let _ = [ConflictVerdict::Disjoint, ConflictVerdict::Overlap { paths: vec![] }, ConflictVerdict::Unknown { reason: String::new() }];
+    let _: fn(Box<dyn ClaudeCall>) -> Res<()> = seams::install_claude_call;
+    let _: fn() -> Res<&'static dyn ClaudeCall> = seams::claude_call;
+    let _: fn(&dyn ClaudeCall, &ClaudeRequest) -> Res<(Value, CallUsage)> = |c, r| c.call(r);
+    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
+    let _ = CallUsage { model: String::new(), usd: None::<f64>, input_tokens: None::<u64>, output_tokens: None::<u64> };
+    let _: fn(Box<dyn RepoOps>) -> Res<()> = seams::install_repo_ops;
+    let _: fn() -> Res<&'static dyn RepoOps> = seams::repo_ops;
+    let _: fn(&dyn RepoOps, &Path, &str) -> Res<RepoCheck> = |ops, dir, date| ops.check(dir, date);
+    let _: fn(&dyn RepoOps, &RepoCheck) -> Res<()> = |ops, checked| ops.create_branch(checked);
+    let _ = RepoCheck { root: PathBuf::new(), base_commit: String::new(), branch: String::new(), original_branch: String::new() };
+    let _: fn(Box<dyn GraphTx>) -> Res<()> = seams::install_graph_tx;
+    let _: fn() -> Res<&'static dyn GraphTx> = seams::graph_tx;
+    let _: fn(&dyn GraphTx, &Transaction<'_>) -> Res<()> = |g, tx| g.migrate(tx);
+    let _: fn(&dyn GraphTx, &Transaction<'_>, &Path, i64, &Value) -> Res<Value> = |g, tx, dir, id, typed| g.apply_typed(tx, dir, id, typed);
+    let _: fn(&dyn GraphTx, &Path, &Path) -> Res<Vec<Value>> = |g, home, dir| g.lint(home, dir);
+    let _: fn(u32, String, Vec<PacketLeaf>) -> PacketManifest = |version, session, leaves| PacketManifest { version, session, leaves };
+    let _: fn(String, String) -> PacketLeaf = |path, sha256| PacketLeaf { path, sha256 };
 
     let _: fn(&str) -> Res<String> = pstack::skill;
     let _: fn(&str) -> Res<String> = pstack::role;

@@ -33,6 +33,30 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 pub type Res<T> = Result<T, Failure>;
+
+pub const FABLE_MODEL: &str = "claude-fable-5-2";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BudgetError {
+    pub variable: &'static str,
+    pub value: String,
+    pub reason: &'static str,
+}
+impl std::fmt::Display for BudgetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} got {:?}: {}", self.variable, self.value, self.reason)
+    }
+}
+impl From<BudgetError> for Failure {
+    fn from(e: BudgetError) -> Self {
+        Failure::new("invalid_argument", e.to_string())
+    }
+}
+
+pub fn env_value(key: &str) -> Option<String> {
+    std::env::var_os(key).map(|v| v.to_string_lossy().into_owned())
+}
+
 pub fn resolve_command(env_name: &str, executable: &str) -> Res<Vec<String>> {
     if let Some(raw) = std::env::var_os(env_name).filter(|v| !v.is_empty()) {
         let parsed = raw
