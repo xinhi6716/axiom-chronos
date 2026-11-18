@@ -50892,6 +50892,7 @@
         "memory",
         "modes",
         "orch",
+        "prose",
         "provenance",
         "research_program",
         "review",
@@ -50899,6 +50900,7 @@
         "service",
         "session",
         "setup",
+        "slop",
         "storage",
         "usage",
         "workshop"
@@ -51052,8 +51054,10 @@
       "research_program": [
         "base",
         "council",
+        "engine",
         "orch",
-        "seams"
+        "seams",
+        "usage"
       ],
       "research_workspace": [
         "base",
@@ -51076,7 +51080,9 @@
       "sandbox": [
         "base"
       ],
-      "seams": [],
+      "seams": [
+        "base"
+      ],
       "service": [
         "base",
         "codegraph",
