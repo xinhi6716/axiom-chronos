@@ -52,6 +52,7 @@ impl Fixture {
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-b", "main"]);
         let initial = Self::commit(&repo, "base", "initial");
+        git(&repo, &["update-ref", INTEGRATION, &initial]);
         let f = Self {
             _tmp: tmp,
             home,
@@ -142,8 +143,11 @@ fn two_units_get_clean_isolated_worktrees() {
     let (a, b) = (a.unwrap(), b.unwrap());
     fs::write(a.path.join("dirty-a"), "private").unwrap();
     fs::write(b.path.join("dirty-b"), "private").unwrap();
+    assert!(
+        !b.path.join("dirty-a").exists() && !a.path.join("dirty-b").exists(),
+        "parallel writers must not see each other's files"
+    );
     assert_ne!(a.path, b.path);
-    assert!(!b.path.join("dirty-a").exists() && !a.path.join("dirty-b").exists());
     assert!(a
         .path
         .starts_with(axiom::storage::ledger::normalize(&f.home)));
@@ -194,7 +198,10 @@ fn failed_attempt_changes_never_reach_integration_ref() {
     fs::write(writer.path.join("unmerged"), "keep until disposition").unwrap();
     wt::release_writer(&f.store, &f.repo, "a").unwrap();
     assert!(writer.path.join("unmerged").exists());
-    assert!(!f.repo.join("unmerged").exists());
+    assert!(
+        !f.repo.join("unmerged").exists(),
+        "failed attempt edits must stay outside the primary checkout"
+    );
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
 }
 
@@ -208,8 +215,15 @@ fn red_or_unbuilt_candidate_does_not_advance_ref() {
             assert!(!bad_build, "unbuilt candidates never call the gate");
             Err(Failure::new("gate_red", "fixture"))
         });
+        assert_eq!(
+            git(&f.repo, &["rev-parse", INTEGRATION]),
+            f.initial,
+            "rejected or unbuilt candidates must not move integration"
+        );
         assert_eq!(row["state"], "red");
-        assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+        assert!(wt::merge_next_with(&f.store, &f.repo, &pass, &green)
+            .unwrap()
+            .is_none());
     }
 }
 
@@ -219,9 +233,43 @@ fn conflicting_candidate_marked_conflict_ref_unmoved() {
     f.queue("candidate", "base", "candidate");
     let current = Fixture::commit(&f.repo, "base", "parallel change");
     git(&f.repo, &["update-ref", INTEGRATION, &current]);
-    let row = f.step(&|_, _| panic!("conflicts never reach build"), &green);
-    assert_eq!(row["state"], "conflict");
+    let row = f.step(&pass, &green);
+    assert_eq!(row["state"], "conflict", "a Git conflict must be recorded");
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), current);
+}
+
+fn retry_after_infrastructure_failure(kind: &str, during_gate: bool) {
+    let f = Fixture::new();
+    let tip = f.queue("candidate", "new", "candidate");
+    let fail = || Err(Failure::new(kind, "fixture"));
+    let result = wt::merge_next_with(
+        &f.store,
+        &f.repo,
+        &|_, _| if during_gate { Ok(()) } else { fail() },
+        &|_, _, _| fail(),
+    );
+    assert!(
+        matches!(&result, Err(e) if e.kind == kind),
+        "{kind} must return a retryable error: {result:?}"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
+}
+
+#[test]
+fn disk_space_failure_leaves_candidate_runnable() {
+    retry_after_infrastructure_failure("disk_space", false);
+}
+
+#[test]
+fn busy_build_lane_leaves_candidate_runnable() {
+    retry_after_infrastructure_failure("lane_busy", false);
+}
+
+#[test]
+fn gate_io_failure_leaves_candidate_runnable() {
+    retry_after_infrastructure_failure("io", true);
 }
 
 #[test]
@@ -264,11 +312,19 @@ fn land_false_stops_at_gated() {
     let f = Fixture::new();
     f.queue("candidate", "new", "candidate");
     fs::write(f.store.join("merge-policy.json"), r#"{"land":false}"#).unwrap();
-    assert_eq!(f.step(&pass, &green)["state"], "gated");
-    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
-    assert!(wt::merge_next_with(&f.store, &f.repo, &pass, &green)
-        .unwrap()
-        .is_none());
+    let row = f.step(&pass, &green);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", INTEGRATION]),
+        f.initial,
+        "land=false must keep the integration ref at its original commit"
+    );
+    assert_eq!(row["state"], "gated");
+    assert!(
+        wt::merge_next_with(&f.store, &f.repo, &pass, &green)
+            .unwrap()
+            .is_none(),
+        "a verified dependant must wait for its unmerged dependency"
+    );
 }
 
 #[test]
@@ -304,8 +360,60 @@ fn writer_branch_bases_only_on_dag_inputs() {
         "b\tn\tpending\t\t\t\t",
     ]);
     let b = f.writer("b");
-    assert!(b.path.join("new").exists());
+    assert!(
+        b.path.join("new").exists(),
+        "dependent writer must contain its verified cross-module input"
+    );
     assert!(!b.path.join("not-verified").exists());
+    wt::release_writer(&f.store, &f.repo, "b").unwrap();
+}
+
+#[test]
+fn writer_retries_after_input_conflict_is_fixed() {
+    let f = Fixture::new();
+    map(&f);
+    let a = f.writer("a");
+    let conflicting = Fixture::commit(&a.path, "base", "input change");
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    let current = Fixture::commit(&f.repo, "base", "integration change");
+    git(&f.repo, &["update-ref", INTEGRATION, &current]);
+    let inputs = |sha: &str| {
+        f.units(&[
+            &format!("a\tm\tverified\t{}\t\t{sha}\t", a.branch),
+            "b\tn\tpending\t\t\t\t",
+        ]);
+    };
+    inputs(&conflicting);
+    let first = wt::writer_for_with(&f.store, &f.repo, "b", &pass);
+    assert!(matches!(first, Err(e) if e.kind == "merge_conflict"));
+    let listed = git(&f.repo, &["worktree", "list", "--porcelain"]);
+    let refs = git(&f.repo, &["for-each-ref", "--format=%(refname)"]);
+    let checkout = f.store.join("writer-worktrees/b");
+    let left_checkout = checkout.exists();
+    let live_entry = Ledger::open(&f.home)
+        .unwrap()
+        .entries()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == axiom::storage::ledger::normalize(&checkout));
+
+    git(&a.path, &["merge", "--no-edit", "-X", "theirs", &current]);
+    let fixed = Fixture::commit(&a.path, "new", "revalidated input");
+    inputs(&fixed);
+    let retry = wt::writer_for_with(&f.store, &f.repo, "b", &pass);
+    assert!(
+        retry.is_ok(),
+        "writer must be reusable after repairing a conflicting input: {retry:?}"
+    );
+    assert!(!left_checkout && !live_entry);
+    assert!(!listed.contains("/writer-worktrees/b"));
+    assert!(!refs.lines().any(|r| r == format!("refs/heads/w/{WISH}/b")));
+    let writer = retry.unwrap();
+    assert_eq!(writer.base, fixed);
+    assert_eq!(
+        git(&writer.path, &["show", "HEAD:base"]),
+        "integration change"
+    );
     wt::release_writer(&f.store, &f.repo, "b").unwrap();
 }
 
@@ -318,11 +426,14 @@ fn claim(f: &Fixture, attempt: &str) {
 }
 
 fn journal(f: &Fixture) -> Vec<serde_json::Value> {
-    fs::read_to_string(f.store.join("writer-attempts/a.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    match fs::read_to_string(f.store.join("writer-attempts/a.jsonl")) {
+        Ok(text) => text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 #[test]
@@ -344,7 +455,11 @@ fn failed_and_superseded_writers_preserve_and_journal_unmerged_work() {
             "terminal attempts must have a durable preserved disposition: {result:?}"
         );
         let row = result.unwrap();
-        assert_eq!(journal(&f).last(), Some(&row));
+        assert_eq!(
+            journal(&f).last(),
+            Some(&row),
+            "terminal attempts must journal their preserved work"
+        );
         assert_eq!(row["attempt_id"], "attempt-1");
         assert_eq!(row["outcome"], label);
         let archive = Path::new(row["path"].as_str().unwrap());
@@ -377,6 +492,7 @@ fn pause_commits_wip_on_writer_branch() {
     );
     let row = result.unwrap();
     let tip = git(&f.repo, &["rev-parse", &writer.branch]);
+    assert_ne!(tip, f.initial, "pause must commit the outstanding edits");
     assert_eq!(row["head"], tip);
     assert_eq!(row["outcome"], "paused");
     assert_eq!(journal(&f).last(), Some(&row));
