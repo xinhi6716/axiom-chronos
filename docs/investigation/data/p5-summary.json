@@ -37,5 +37,6 @@
   },
   "lint_observed_transitions": 28,
   "lint_distinct_diagnostics": 6,
+  "lint_distinct_matched_gates": 4,
   "caveat": "transitions may share one ACCEPT failure; diagnostic rule classes are hypotheses, not capability labels"
 }

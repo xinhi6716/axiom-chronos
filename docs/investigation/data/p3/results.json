@@ -439,99 +439,112 @@
         "call": "begin",
         "wait": "unknown",
         "source": "src/orch/parse.rs:350",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-01",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-02",
+        "call": null,
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-03",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-04",
+        "call": null,
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-05",
+        "call": null,
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-06",
+        "call": null,
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-07",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-08",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-09",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-10",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-11",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-12",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-13",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-14",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       },
       {
         "thread": "p3-15",
+        "call": null,
         "wait": "unknown",
         "source": null,
-        "symbols_absent": 1
+        "symbols_absent": true
       }
     ],
     "windows_dump": "NOT_RUN",
@@ -567,112 +580,112 @@
         "call": "begin",
         "wait": "fake git child",
         "source": "src/orch/lifecycle.rs:235",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-01",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-02",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-03",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-04",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-05",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-06",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-07",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-08",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-09",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-10",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-11",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-12",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-13",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-14",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-15",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       }
     ],
     "windows_dump": "NOT_RUN",
@@ -708,112 +721,112 @@
         "call": "release_claim",
         "wait": "events.lock",
         "source": "src/orch/events.rs:46",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-01",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-02",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-03",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-04",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-05",
         "call": "begin",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:597",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-06",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-07",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-08",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-09",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-10",
         "call": "finish",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:1092",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-11",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-12",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-13",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-14",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       },
       {
         "thread": "p3-15",
         "call": "unit add --fixes",
         "wait": "claims mutex",
         "source": "src/orch/lifecycle.rs:471",
-        "symbols_absent": 0
+        "symbols_absent": false
       }
     ],
     "windows_dump": "NOT_RUN",

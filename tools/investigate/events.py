@@ -1,12 +1,17 @@
 """Read-only SQLite event joins and explicit diagnostic classification rules."""
 
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
 
 from logs import records, content_text
+
+LINT_GATE = re.compile(r"(?P<gate>(?:deps|tokens)::[\w:]+)[^\n]{0,60}(?:FAILED|violation)")
+DOMINANT_RELEASE_CLASSES = {"red_gate", "shared_tree", "self_check"}
+REVIEW_FILE = Path(__file__).with_name("release_review.json")
 
 
 def load_records(path):
@@ -150,23 +155,53 @@ def failures(store, log_calls=()):
                     row["classification_status"] = "hypothesis_dispatcher_handback"
         row.update(classify_failure(text))
         row["capability_label_eligible"] = False
-        row["pre_review_lint_candidate"] = bool(re.search(r"(?:deps|tokens)::[\w:]+[^\n]{0,60}(?:FAILED|violation)", text))
+        gate = LINT_GATE.search(text)
+        row["pre_review_lint_candidate"] = gate is not None
+        row["matched_gate"] = gate.group("gate") if gate else None
         if row["class"] == "unknown":
             row["classification_status"] = "unknown"
     return rows
 
 
+def load_review(path=None):
+    path = Path(path) if path else REVIEW_FILE
+    if not path.is_file():
+        raise FileNotFoundError(f"release review file is required: {path.name}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def release_table(store, review=None):
+    review = load_review() if review is None else review
+    reader_rows = review.get("rows", {})
     result = []
     for line, event in records(Path(store) / "events.jsonl"):
-        if event.get("kind") == "module_released":
-            reason = (event.get("data") or {}).get("reason", "")
-            result.append(dict(seq=event["seq"], module=event.get("module"),
-                source=f"events.jsonl:{line}", proof=f"events.jsonl#seq={event['seq']}",
-                reason_sha256=__import__("hashlib").sha256(reason.encode()).hexdigest(),
-                classification=classify_release(reason), symbols_absent=True, status="hypothesis"))
-    return {"rows": result, "counts": dict(Counter(x["classification"] for x in result)),
-            "second_family_review": "NOT_RUN"}
+        if event.get("kind") != "module_released":
+            continue
+        reason = (event.get("data") or {}).get("reason", "")
+        digest = hashlib.sha256(reason.encode()).hexdigest()
+        seq = event["seq"]
+        reader = reader_rows.get(str(seq))
+        if reader is None:
+            raise ValueError(f"no reader row for release seq {seq}")
+        if reader["reason_sha256"] != digest:
+            raise ValueError(f"reader row for seq {seq} does not match the reason hash")
+        scripted = classify_release(reason)
+        result.append(dict(seq=seq, module=event.get("module"),
+            source=f"events.jsonl:{line}", proof=f"events.jsonl#seq={seq}", reason_sha256=digest,
+            historical_class=scripted, scripted_class=scripted, classification=scripted,
+            immediate_refusal=reader["immediate_refusal"], contributing_cause=reader["contributing_cause"],
+            reviewer_class=reader["reviewer_class"], reviewer_disposition=reader["reviewer_disposition"],
+            reviewer_note=reader["reviewer_note"], symbols_absent=True, status="hypothesis"))
+    dominant = [row for row in result if row["scripted_class"] in DOMINANT_RELEASE_CLASSES]
+    reader_dominant = [row for row in result if row["reviewer_class"] in DOMINANT_RELEASE_CLASSES]
+    summary = dict(total=len(result), scripted_dominant=len(dominant), reader_dominant=len(reader_dominant),
+        both_agree_dominant=sum(row["scripted_class"] == row["reviewer_class"] for row in dominant),
+        disposition=dict(Counter(row["reviewer_disposition"] for row in result)),
+        reader_counts=dict(Counter(row["reviewer_class"] for row in result)),
+        dominant_classes=sorted(DOMINANT_RELEASE_CLASSES))
+    return {"rows": result, "counts": dict(Counter(x["scripted_class"] for x in result)),
+            "reader": review.get("reader", {}), "review_summary": summary,
+            "second_family_review": review.get("reader", {}).get("status", "NOT_RUN")}
 
 
 if __name__ == "__main__":

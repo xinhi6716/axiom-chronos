@@ -225,7 +225,30 @@ fn derived_evidence_keeps_every_transition_and_missing_usage() {
 }
 
 fn has_machine_path(text: &str) -> bool {
-    text.contains("E:/") || text.contains("C:/") || text.contains("E:\\\\")
+    const ROOTS: [&str; 12] = [
+        "home", "mnt", "Users", "root", "tmp", "var", "etc", "usr", "opt", "private", "Volumes", "proc",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let path_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | '\\');
+    for i in 0..chars.len() {
+        let boundary = i == 0 || !path_char(chars[i - 1]);
+        if !boundary {
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic()
+            && matches!(chars.get(i + 1), Some(':'))
+            && matches!(chars.get(i + 2), Some('/' | '\\'))
+        {
+            return true;
+        }
+        if chars[i] == '/' {
+            let rest: String = chars[i + 1..].iter().take_while(|c| c.is_alphanumeric()).collect();
+            if ROOTS.contains(&rest.as_str()) && matches!(chars.get(i + 1 + rest.chars().count()), Some('/')) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn data(name: &str) -> serde_json::Value {
