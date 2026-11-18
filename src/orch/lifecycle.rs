@@ -1369,12 +1369,12 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
         pack_error,
     };
     let settled = cp.finished.is_some();
+    if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
     cp.finished = Some(finished.clone());
     cp.finished_tree = snapshot(repo, &brief.scope);
     cp.stage = if finished.verify_exit.is_some() { "verified" } else { "worker_done" }.into();
     cp.updated = base::now_iso();
     with_lock(store, false, || write_checkpoint(store, &cp))?;
-    if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
     Ok(finished)
 }
 

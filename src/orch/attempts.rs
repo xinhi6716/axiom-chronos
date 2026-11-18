@@ -391,11 +391,8 @@ fn price_usage(model: &str, mut u: Usage) -> Usage {
                 )
             };
             if let Some(usd) = usd {
-                let (cost, version) = incoming
-                    .clone()
-                    .unwrap_or_else(|| (usd, version.to_owned()));
-                u.usd = Some(cost);
-                u.price_version = Some(version);
+                u.usd = Some(usd);
+                u.price_version = Some(version.to_owned());
             }
         }
     }
@@ -487,11 +484,15 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
             .collect();
         let mut settled = Vec::new();
         for row in journal.rows.iter().filter(|row| row.kind == Kind::Open) {
-            let pid = row
+            let claim_pid = row
                 .claim
                 .unit
                 .as_deref()
-                .and_then(|unit| owners.get(&(unit, row.claim.attempt_id.as_str())))
+                .and_then(|unit| owners.get(&(unit, row.claim.attempt_id.as_str())).copied());
+            if claim_pid == Some("") {
+                continue;
+            }
+            let pid = claim_pid
                 .and_then(|pid| pid.parse::<u32>().ok().filter(|&pid| pid > 0))
                 .unwrap_or(row.pid);
             if base::proc::pid_alive(pid) {
