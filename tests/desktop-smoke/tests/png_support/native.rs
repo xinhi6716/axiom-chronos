@@ -145,8 +145,11 @@ unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
     1
 }
 fn window(app: &App) -> Result<HWND, String> {
+    window_of(app.child.lock().unwrap().child.id())
+}
+fn window_of(pid: u32) -> Result<HWND, String> {
     let mut s = Search {
-        pid: app.child.lock().unwrap().child.id(),
+        pid,
         hwnd: std::ptr::null_mut(),
         area: 0,
     };
@@ -158,6 +161,80 @@ fn window(app: &App) -> Result<HWND, String> {
     } else {
         Ok(s.hwnd)
     }
+}
+fn grab(hwnd: HWND) -> Result<Png, String> {
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return Err("GetWindowRect failed".into());
+        }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return Err("empty window".into());
+        }
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return Err("GetDC failed".into());
+        }
+        let mem = CreateCompatibleDC(dc);
+        if mem.is_null() {
+            ReleaseDC(hwnd, dc);
+            return Err("CreateCompatibleDC failed".into());
+        }
+        let bitmap = CreateCompatibleBitmap(dc, w, h);
+        if bitmap.is_null() {
+            DeleteDC(mem);
+            ReleaseDC(hwnd, dc);
+            return Err("CreateCompatibleBitmap failed".into());
+        }
+        let old = SelectObject(mem, bitmap);
+        let printed = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
+        SelectObject(mem, old);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0u8; w as usize * h as usize * 4];
+        let lines = GetDIBits(
+            mem,
+            bitmap,
+            0,
+            h as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        DeleteObject(bitmap);
+        DeleteDC(mem);
+        ReleaseDC(hwnd, dc);
+        if printed == 0 || lines != h {
+            Err::<Png, String>("PrintWindow or GetDIBits failed".into())
+        } else {
+            for p in pixels.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            Ok(Png {
+                width: w as u32,
+                height: h as u32,
+                rgba: pixels,
+            })
+        }
+    }
+}
+pub fn capture_pid(pid: u32) -> Result<Png, String> {
+    let _dpi_context = DpiContext::enter()?;
+    let image = grab(window_of(pid)?)?;
+    if !image.nonblank() {
+        return Err("blank or near-uniform capture".into());
+    }
+    if image.splash_only() {
+        return Err("splash-only capture".into());
+    }
+    Ok(image)
 }
 pub fn dpi(app: &App) -> u32 {
     let Ok(_dpi_context) = DpiContext::enter() else {
@@ -180,67 +257,7 @@ pub fn capture(app: &App) -> Result<Png, String> {
             isolation::shown(&launched, hwnd)?;
             isolation::not_foreground(&launched)?;
         }
-        let result = unsafe {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut rect) == 0 {
-                return Err("GetWindowRect failed".into());
-            }
-            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            if w <= 0 || h <= 0 {
-                return Err("empty window".into());
-            }
-            let dc = GetDC(hwnd);
-            if dc.is_null() {
-                return Err("GetDC failed".into());
-            }
-            let mem = CreateCompatibleDC(dc);
-            if mem.is_null() {
-                ReleaseDC(hwnd, dc);
-                return Err("CreateCompatibleDC failed".into());
-            }
-            let bitmap = CreateCompatibleBitmap(dc, w, h);
-            if bitmap.is_null() {
-                DeleteDC(mem);
-                ReleaseDC(hwnd, dc);
-                return Err("CreateCompatibleBitmap failed".into());
-            }
-            let old = SelectObject(mem, bitmap);
-            let printed = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
-            SelectObject(mem, old);
-            let mut info: BITMAPINFO = std::mem::zeroed();
-            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            info.bmiHeader.biWidth = w;
-            info.bmiHeader.biHeight = -h;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
-            let lines = GetDIBits(
-                mem,
-                bitmap,
-                0,
-                h as u32,
-                pixels.as_mut_ptr().cast(),
-                &mut info,
-                DIB_RGB_COLORS,
-            );
-            DeleteObject(bitmap);
-            DeleteDC(mem);
-            ReleaseDC(hwnd, dc);
-            if printed == 0 || lines != h {
-                Err::<Png, String>("PrintWindow or GetDIBits failed".into())
-            } else {
-                for p in pixels.chunks_exact_mut(4) {
-                    p.swap(0, 2);
-                    p[3] = 255;
-                }
-                Ok(Png {
-                    width: w as u32,
-                    height: h as u32,
-                    rgba: pixels,
-                })
-            }
-        }?;
+        let result = grab(hwnd)?;
         check(app)?;
         if !result.nonblank() {
             return Err("blank or near-uniform capture".into());
