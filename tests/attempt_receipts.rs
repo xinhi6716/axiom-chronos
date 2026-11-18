@@ -342,13 +342,18 @@ fn module_store(store: &Path) {
     }
     fs::write(store.join("modules.md"), modules).unwrap();
     fs::write(store.join("units.tsv"), units).unwrap();
-    for kind in ["run", "verify", "accept", "review"] {
+    for (kind, command) in [
+        ("run", "gpt-6.1-terra"),
+        ("verify", "fixture"),
+        ("accept", "fixture"),
+        ("review", "claude-opus-5-5"),
+    ] {
         axiom::orch::append_evidence(
             store,
             "done",
             &Evidence {
                 kind: kind.into(),
-                command: "fixture".into(),
+                command: command.into(),
                 exit_code: 0,
                 commit: "fixture-tree".into(),
                 ts: "2026-01-02T03:04:05.000Z".into(),
@@ -443,7 +448,10 @@ fn same_unit_retry_preserves_unknown_usage_in_verified_module() {
         "a priced retry must preserve the previous same-unit attempt's unknown usage"
     );
     let total = &usage["by_verified_module"]["finished"]["codex"]["gpt-6.1-terra"];
-    assert_eq!(total["unknown_count"], 1);
+    assert_eq!(
+        total["unknown_count"], 1,
+        "verified module totals must count the previous same-unit attempt as unknown"
+    );
     assert_eq!(total["usd"], Value::Null);
     assert!((total["known_usd"].as_f64().unwrap() - 1.12).abs() < 1e-12);
 }
