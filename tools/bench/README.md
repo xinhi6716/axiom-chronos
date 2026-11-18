@@ -30,19 +30,29 @@ Every receipt-derived readiness wait is retained alongside the scorer's p95.
 `end_to_end_share`, `decision_threshold`, `noise_floor`, and `checklist`.
 Each of the seven checklist keys (`limiter`, `tuning`, `limits`, `errors`,
 `repeats`, `end_to_end`, `work`) is an object with a nonempty `answer` and
-`evidence`: dotted pointers into the result, e.g. `method.error_count`.
+`evidence` pointers into the result. The required method fields, in the same
+order, are `limiter`, `tuning`, `serial_fraction`, `error_count`, `repeats`,
+`end_to_end_share`, and `work_count`. Each question accepts only its relevant
+fields.
 The profile is a separate run; the harness never invents a limiter or tuning
 evidence. `fixtures/vetted.json` illustrates the schema with synthetic values;
 its figures are test data, not measurement results or independent acceptance.
 
 Each result has every sample, nearest-rank p50/p95/p99, spread, units, the claim
 and its timestamp, harness hash, per-run timestamp/load/core count, error count
-and verified work count. On platforms without `os.getloadavg` the load is null;
-the numbers gate reports inconclusive. It never substitutes zero for unknown
-load. Windows real-run load collection requires an agreed external sampler
-interface before release measurements; this worker has not run real benchmarks.
+and verified work count. Unix records the one-minute load average. Windows
+samples `GetSystemTimes` over a 100 ms interval and records busy logical cores
+and the sample duration. Unavailable counters and Windows systems with over 64
+logical processors yield unknown load. Both load sources use the half-core-count
+busy threshold.
 Registration is written before calls. The fingerprint covers bench.py, gate.py,
 compiler.py and the reused fake Codex implementation, checked again every run.
+
+Set `run_timeout_s` in `method.json` to freeze a positive deadline per repeat.
+Omit it or set it to null for an unbounded repeat. The deadline covers the
+workload from setup through ACCEPT. On expiry the harness stops the active
+command tree, records a timeout and retains call output. It excludes the entire
+timed-out repeat from metrics and scoring.
 
 The gate runs A,B,A,B in fresh directories, at least five runs per side (30 by
 default). It snapshots only `<base-tree>/tools/bench/limits.json` before any
@@ -58,13 +68,16 @@ Inconclusive always exits 1.
 Performance units can call the same numbers gate:
 
 ```text
-python tools/bench/gate.py --validate-unit <evidence-root>/unit.json
+python tools/bench/gate.py --validate-unit <evidence-root>/unit.json --base-tree <base-checkout>
 ```
 
 `unit.json` names relative `baseline`, `after`, and `profile` files, optionally
-`limits` and `require_faster`. Both results must name that profile in
-`method.profile_artifact`. Empty, missing, escaping or unvetted artifacts refuse
-done. The engine/playbook/release owners must wire this seam into their gates;
+`require_faster`. Both results must name that profile in
+`method.profile_artifact`. Supply the trusted base checkout as `--base-tree`.
+The gate reads its `tools/bench/limits.json` and reports the SHA-256. Unit-level
+limits and limits within the evidence root are rejected. Empty, missing, escaping
+or unvetted artifacts refuse done. The engine/playbook/release owners must wire
+this seam into their gates;
 bench does not own those paths. A valid JSON response carries verdict and passed;
 only passed=true exits 0.
 
