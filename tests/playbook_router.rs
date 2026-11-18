@@ -335,7 +335,11 @@ fn feature_goal_requires_grounding_before_map() {
         "adversary_required",
         "contested feature needs adjudicated adversary evidence",
     );
-    put(s.path(), "unit.json", json!({"id":"counter","head":"built-head"}));
+    put(
+        s.path(),
+        "unit.json",
+        json!({"id":"counter","head":"built-head"}),
+    );
     put(
         s.path(),
         "adversary.json",
@@ -554,7 +558,10 @@ fn perf_baseline_vetting_refuses_each_defect() {
             ],
         ),
         ("no work done", vec![("/method/work_done", json!(0))]),
-        ("recorded errors", vec![("/errors", json!([{"kind":"crash"}]))]),
+        (
+            "recorded errors",
+            vec![("/errors", json!([{"kind":"crash"}]))],
+        ),
         ("empty limiter", vec![("/method/limiter", json!(""))]),
         ("blank tuning", vec![("/method/tuning", json!("  "))]),
         ("empty relevance", vec![("/method/end_to_end", json!(""))]),
@@ -606,7 +613,11 @@ fn perf_baseline_vetting_refuses_each_defect() {
         put(p, "bench/results.json", even.clone());
         let result = playbook::check_step(p, "dispatch");
         if ok {
-            denies(result, "grounding_required", "even-count median is accepted");
+            denies(
+                result,
+                "grounding_required",
+                "even-count median is accepted",
+            );
         } else {
             denies(
                 result,
@@ -863,7 +874,9 @@ fn bug_fix_red_accepts_a_crashing_negative_exit_code() {
         "unit.json",
         json!({"id":"counter","surface":"fixture","base":"old"}),
     );
-    let row = |code: i64| json!({"kind":"red","command":"test fixture","exit_code":code,"commit":"old","ts":"1","unit":"counter","surface":"fixture"}).to_string();
+    let row = |code: i64| {
+        json!({"kind":"red","command":"test fixture","exit_code":code,"commit":"old","ts":"1","unit":"counter","surface":"fixture"}).to_string()
+    };
     fs::write(p.join("evidence.jsonl"), row(0)).unwrap();
     denies(
         playbook::check_step(p, "GREEN"),

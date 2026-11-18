@@ -2,7 +2,12 @@ use super::records::{ensure, nonempty, under, Plan, Unit};
 use crate::base::{Failure, Res};
 use regex::Regex;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::OnceLock,
+};
 
 #[derive(Deserialize)]
 pub(super) struct AuthoredSkill {
@@ -12,7 +17,33 @@ pub(super) struct AuthoredSkill {
     test_row: String,
 }
 
+fn normal(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    path.strip_prefix("./").unwrap_or(&path).to_owned()
+}
+
+fn unlisted_changed_skill(unit: &Unit) -> Option<&str> {
+    let listed: BTreeSet<_> = unit
+        .authored_skills
+        .iter()
+        .map(|skill| normal(&skill.path))
+        .collect();
+    unit.changed_files
+        .iter()
+        .map(String::as_str)
+        .find(|changed| {
+            let changed = normal(changed);
+            changed.rsplit('/').next() == Some("SKILL.md") && !listed.contains(&changed)
+        })
+}
+
 pub(super) fn validate(store: &Path, unit: &Unit, plan: &Plan) -> Res<()> {
+    if let Some(changed) = unlisted_changed_skill(unit) {
+        return Err(Failure::new(
+            "skill_record_required",
+            format!("{changed} changed in this unit but is not in its authored skill record"),
+        ));
+    }
     static LINK: OnceLock<Regex> = OnceLock::new();
     let link =
         LINK.get_or_init(|| Regex::new(r"\]\(<?([^\s)>]+)>?(?:\s+[^)]*)?\)").expect("link regex"));

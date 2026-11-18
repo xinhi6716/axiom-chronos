@@ -127,6 +127,13 @@ impl<'a> Context<'a> {
         {
             self.gate("parity")?;
         }
+        if matches!(
+            phase,
+            Phase::Dispatch | Phase::Build | Phase::Verify | Phase::Ship | Phase::Close
+        ) && intake::design_checkpoint(&self.goal.wish)
+        {
+            self.gate("checkpoint")?;
+        }
         if phase == Phase::Verify || close {
             self.gate("skills")?;
         }
@@ -228,6 +235,7 @@ impl<'a> Context<'a> {
         let s = self.store;
         match gate {
             "journal" => Ok(()),
+            "checkpoint" => checkpoint(s),
             "red" => red_pair(s, &self.unit).map(|_| ()),
             "repro-verified" => ensure(
                 red_pair(s, &self.unit)?.1.is_some(),
@@ -287,12 +295,12 @@ impl<'a> Context<'a> {
             }
             "contested" => {
                 if self.plan.contested {
-                    adversary(s)
+                    adversary(s, &self.unit)
                 } else {
                     Ok(())
                 }
             }
-            "adversary" => adversary(s),
+            "adversary" => adversary(s, &self.unit),
             "formal-offer" => self.formal_offer(),
             "visual-baseline" => visual_baseline(s).map(|_| ()),
             "visual-diff" => visual_diff(s).map(|_| ()),
@@ -473,8 +481,22 @@ pub(super) fn bench(s: &Path) -> Res<Bench> {
     ensure(bench.version == 1 && bench.method.repeats >= 5 && bench.method.work_done != 0 && bench.errors.is_empty()
         && [&bench.method.limiter, &bench.method.tuning, &bench.method.end_to_end].into_iter().all(|v| nonempty(v))
         && bench.metrics.contains_key("baseline") && bench.metrics.values().all(|m| m.samples.len() == bench.method.repeats && nonempty(&m.unit)
-            && m.samples.iter().any(|v| *v <= m.p50) && m.samples.iter().any(|v| *v >= m.p50)), "baseline_required", "a vetted baseline needs work and error counts, a limiter, tuning, relevance and repeated raw samples")?;
+            && is_median(&m.samples, m.p50)), "baseline_required", "a vetted baseline needs work and error counts, a limiter, tuning, relevance and repeated raw samples")?;
     Ok(bench)
+}
+
+fn is_median(samples: &[f64], p50: f64) -> bool {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let n = sorted.len();
+    match n {
+        0 => false,
+        _ if n % 2 == 1 => sorted[n / 2] == p50,
+        _ => {
+            let (low, high) = (sorted[n / 2 - 1], sorted[n / 2]);
+            p50 == low || p50 == high || (p50 - (low + high) / 2.0).abs() < 1e-9
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -602,16 +624,33 @@ fn arms(s: &Path) -> Res<()> {
 }
 
 #[derive(Deserialize)]
+struct Approval {
+    approved: bool,
+    #[serde(default)]
+    approved_by: String,
+}
+
+fn checkpoint(s: &Path) -> Res<()> {
+    let approval: Option<Approval> = record(s, "checkpoint.json")?;
+    ensure(
+        approval.is_some_and(|a| a.approved && nonempty(&a.approved_by)),
+        "checkpoint_required",
+        "the requested design checkpoint needs a recorded approval before implementation",
+    )
+}
+
+#[derive(Deserialize)]
 struct Adversary {
     commit: String,
     artifact: String,
     findings: Vec<String>,
 }
 
-fn adversary(s: &Path) -> Res<()> {
+fn adversary(s: &Path, unit: &Unit) -> Res<()> {
     let a: Adversary = required(s, "adversary.json", "adversary_required")?;
     ensure(
         nonempty(&a.commit)
+            && a.commit == unit.head
             && under(s, &a.artifact).is_some_and(|p| present(&p))
             && a.findings
                 .iter()

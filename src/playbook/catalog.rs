@@ -186,11 +186,11 @@ pub(super) fn entry(playbook: Playbook) -> Res<&'static Entry> {
 }
 
 pub fn try_reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
-    Ok(entry(p).map(|e| e.fields.clone()).unwrap_or_default())
+    entry(p).map(|e| e.fields.clone())
 }
 
 pub fn reply_fields(p: Playbook) -> Vec<&'static str> {
-    entry(p).map(|e| e.fields.clone()).unwrap_or_default()
+    try_reply_fields(p).unwrap_or_else(|e| panic!("{}: {}", e.kind, e.message))
 }
 
 #[cfg(test)]
@@ -224,9 +224,7 @@ mod tests {
         INSTALLED.with(|slot| *slot.borrow_mut() = Some(bad));
         let fields = try_reply_fields(Playbook::AuthoringASkill);
         let mode = effective_mode(Playbook::BugFix, "change", "fix the counter");
-        let bare = catch_unwind(AssertUnwindSafe(|| {
-            reply_fields(Playbook::AuthoringASkill)
-        }));
+        let bare = catch_unwind(AssertUnwindSafe(|| reply_fields(Playbook::AuthoringASkill)));
         INSTALLED.with(|slot| *slot.borrow_mut() = None);
         assert_eq!(
             fields.err().map(|e| e.kind).as_deref(),

@@ -183,7 +183,7 @@ impl Evidence {
 pub(super) fn red_pair(store: &Path, unit: &Unit) -> Res<(Evidence, Option<Evidence>)> {
     let rows: Vec<Evidence> = jsonl(store, "evidence.jsonl")?;
     let Some(index) = rows.iter().rposition(|e| {
-        e.kind == "red" && e.scoped(unit) && e.exit_code > 0 && e.commit == unit.base
+        e.kind == "red" && e.scoped(unit) && e.exit_code != 0 && e.commit == unit.base
     }) else {
         return Err(Failure::new(
             "red_required",
