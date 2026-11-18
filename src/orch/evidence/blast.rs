@@ -265,6 +265,37 @@ pub fn check_blast_radius_dependents(
     scope: &[String],
     verdict: &Value,
 ) -> Res<()> {
-    let _ = (repo, before, after, scope, verdict);
+    let dependents = out_of_scope_dependents(repo, before, after, scope)?;
+    if dependents.is_empty() {
+        return Ok(());
+    }
+    let br = &verdict["blast_radius"];
+    let mut covered = BTreeSet::new();
+    for risk in br["risks"].as_array().into_iter().flatten() {
+        if let Some(fl) = risk["file_line"].as_str() {
+            let path = fl.rsplit_once(':').map_or(fl, |(p, _)| p).replace('\\', "/");
+            covered.insert(path);
+        }
+    }
+    for item in br["cleared"].as_array().into_iter().flatten() {
+        if let Some(what) = item["what"].as_str() {
+            let path = what.split(':').next().unwrap_or(what).replace('\\', "/");
+            covered.insert(path);
+        }
+    }
+    let missing: Vec<String> = dependents
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| !covered.contains(path))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Failure::new(
+            "unchecked_dependent",
+            format!(
+                "out-of-scope dependents neither listed as risk nor cleared: {}",
+                missing.join(", ")
+            ),
+        ));
+    }
     Ok(())
 }
