@@ -48,3 +48,18 @@ pub fn tested_codex_flag() -> String {
 pub fn temp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
+
+pub fn in_isolated_member_home() -> bool {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("AXIOM_MEMBER_TEST_CHILD").as_deref() == Ok(name) { return true; }
+    let home = temp();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_MEMBER_TEST_CHILD", name)
+        .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{name}: {stdout}{}", String::from_utf8_lossy(&output.stderr));
+    false
+}

@@ -1,0 +1,2151 @@
+{
+  "top_modules": [
+    "app",
+    "base",
+    "board",
+    "bridge",
+    "cli",
+    "codegraph",
+    "codex",
+    "compute",
+    "council",
+    "desktop",
+    "engine",
+    "evolve",
+    "goal",
+    "graph",
+    "hook",
+    "host",
+    "laya",
+    "linux",
+    "memory",
+    "modes",
+    "orch",
+    "paper",
+    "provenance",
+    "research_program",
+    "research_workspace",
+    "review",
+    "routines",
+    "seams",
+    "service",
+    "session",
+    "setup",
+    "storage",
+    "usage",
+    "workshop"
+  ],
+  "edges": [
+    {
+      "source": "app",
+      "target": "base",
+      "files": [
+        "src/app/mod.rs",
+        "src/app/store.rs"
+      ]
+    },
+    {
+      "source": "app",
+      "target": "goal",
+      "files": [
+        "src/app/mod.rs"
+      ]
+    },
+    {
+      "source": "app",
+      "target": "orch",
+      "files": [
+        "src/app/mod.rs",
+        "src/app/store.rs"
+      ]
+    },
+    {
+      "source": "app",
+      "target": "session",
+      "files": [
+        "src/app/log.rs"
+      ]
+    },
+    {
+      "source": "app",
+      "target": "storage",
+      "files": [
+        "src/app/log.rs",
+        "src/app/store.rs"
+      ]
+    },
+    {
+      "source": "app",
+      "target": "usage",
+      "files": [
+        "src/app/log.rs"
+      ]
+    },
+    {
+      "source": "board",
+      "target": "base",
+      "files": [
+        "src/board/mod.rs",
+        "src/board/real.rs"
+      ]
+    },
+    {
+      "source": "board",
+      "target": "codex",
+      "files": [
+        "src/board/real.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "base",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs",
+        "src/bridge/server.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "codex",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/council_tool.rs",
+        "src/bridge/server.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "council",
+      "files": [
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs",
+        "src/bridge/server.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "engine",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "goal",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/council_tool.rs",
+        "src/bridge/server.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "graph",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "laya",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "linux",
+      "files": [
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "memory",
+      "files": [
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "orch",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "paper",
+      "files": [
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "provenance",
+      "files": [
+        "src/bridge/server.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "research_program",
+      "files": [
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "review",
+      "files": [
+        "src/bridge/codex_tool.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "storage",
+      "files": [
+        "src/bridge/codex_tool.rs"
+      ]
+    },
+    {
+      "source": "bridge",
+      "target": "usage",
+      "files": [
+        "src/bridge/codex_tool.rs",
+        "src/bridge/tools.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "base",
+      "files": [
+        "src/cli/doctor.rs",
+        "src/cli/launch.rs",
+        "src/cli/mod.rs",
+        "src/cli/research_budget.rs",
+        "src/cli/storage.rs",
+        "src/cli/workshop.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "bridge",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "codegraph",
+      "files": [
+        "src/cli/doctor.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "codex",
+      "files": [
+        "src/cli/doctor.rs",
+        "src/cli/extreme.rs",
+        "src/cli/workshop.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "council",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "desktop",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "engine",
+      "files": [
+        "src/cli/doctor.rs",
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "evolve",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "graph",
+      "files": [
+        "src/cli/doctor.rs",
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "hook",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "laya",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "memory",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "modes",
+      "files": [
+        "src/cli/modes.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "orch",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "provenance",
+      "files": [
+        "src/cli/doctor.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "research_program",
+      "files": [
+        "src/cli/mod.rs",
+        "src/cli/research_budget.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "review",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "seams",
+      "files": [
+        "src/cli/research_budget.rs",
+        "src/cli/workshop.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "service",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "session",
+      "files": [
+        "src/cli/launch.rs",
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "storage",
+      "files": [
+        "src/cli/launch.rs",
+        "src/cli/mod.rs",
+        "src/cli/storage.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "usage",
+      "files": [
+        "src/cli/mod.rs"
+      ]
+    },
+    {
+      "source": "cli",
+      "target": "workshop",
+      "files": [
+        "src/cli/workshop.rs"
+      ]
+    },
+    {
+      "source": "codegraph",
+      "target": "base",
+      "files": [
+        "src/codegraph/mod.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "base",
+      "files": [
+        "src/codex/extreme.rs",
+        "src/codex/routing.rs",
+        "src/codex/rpc.rs",
+        "src/codex/run.rs",
+        "src/codex/slots.rs",
+        "src/codex/version.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "codegraph",
+      "files": [
+        "src/codex/run.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "council",
+      "files": [
+        "src/codex/slots.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "engine",
+      "files": [
+        "src/codex/routing.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "orch",
+      "files": [
+        "src/codex/routing.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "usage",
+      "files": [
+        "src/codex/run.rs"
+      ]
+    },
+    {
+      "source": "compute",
+      "target": "base",
+      "files": [
+        "src/compute/colab.rs",
+        "src/compute/consent.rs",
+        "src/compute/limits.rs",
+        "src/compute/local.rs",
+        "src/compute/mod.rs",
+        "src/compute/routing.rs",
+        "src/compute/session.rs"
+      ]
+    },
+    {
+      "source": "compute",
+      "target": "seams",
+      "files": [
+        "src/compute/consent.rs",
+        "src/compute/limits.rs",
+        "src/compute/routing.rs"
+      ]
+    },
+    {
+      "source": "compute",
+      "target": "usage",
+      "files": [
+        "src/compute/routing.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "base",
+      "files": [
+        "src/council/budgets.rs",
+        "src/council/member.rs",
+        "src/council/mod.rs",
+        "src/council/paper_member.rs",
+        "src/council/running.rs",
+        "src/council/settings.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "codex",
+      "files": [
+        "src/council/member.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "engine",
+      "files": [
+        "src/council/mod.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "orch",
+      "files": [
+        "src/council/mod.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "paper",
+      "files": [
+        "src/council/paper_member.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "research_program",
+      "files": [
+        "src/council/paper_member.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "storage",
+      "files": [
+        "src/council/mod.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "usage",
+      "files": [
+        "src/council/member.rs",
+        "src/council/mod.rs",
+        "src/council/paper_member.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "app",
+      "files": [
+        "src/desktop/live.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "base",
+      "files": [
+        "src/desktop/composer.rs",
+        "src/desktop/composer/github.rs",
+        "src/desktop/composer/optimizer.rs",
+        "src/desktop/composer/panel.rs",
+        "src/desktop/control.rs",
+        "src/desktop/data/accept.rs",
+        "src/desktop/data/feed.rs",
+        "src/desktop/data/io.rs",
+        "src/desktop/data/mod.rs",
+        "src/desktop/data/outboxes.rs",
+        "src/desktop/detail.rs",
+        "src/desktop/detail/actions.rs",
+        "src/desktop/detail/approvals.rs",
+        "src/desktop/detail/sessions.rs",
+        "src/desktop/detail/sessions_accept.rs",
+        "src/desktop/doctor/adapter.rs",
+        "src/desktop/doctor/ux_accept.rs",
+        "src/desktop/live.rs",
+        "src/desktop/live/accept.rs",
+        "src/desktop/live/activity.rs",
+        "src/desktop/live/board.rs",
+        "src/desktop/live/quota.rs",
+        "src/desktop/mini.rs",
+        "src/desktop/mod.rs",
+        "src/desktop/model.rs",
+        "src/desktop/model/facade/settings.rs",
+        "src/desktop/model/facade/usage.rs",
+        "src/desktop/model/facade/work.rs",
+        "src/desktop/paper/mod.rs",
+        "src/desktop/research/actions_accept.rs",
+        "src/desktop/research/adapter.rs",
+        "src/desktop/research/adapter/accept.rs",
+        "src/desktop/research/adapter/actions.rs",
+        "src/desktop/research/adapter/dataset.rs",
+        "src/desktop/research/adapter/exports.rs",
+        "src/desktop/research/mod.rs",
+        "src/desktop/shell.rs",
+        "src/desktop/shell/accept.rs",
+        "src/desktop/shell/ux_accept.rs",
+        "src/desktop/superswitch.rs",
+        "src/desktop/ux/accept.rs",
+        "src/desktop/ux/real/approvals.rs",
+        "src/desktop/ux/real/approvals_accept.rs",
+        "src/desktop/ux/real/background.rs",
+        "src/desktop/ux/real/background_accept.rs",
+        "src/desktop/ux/real/extreme.rs",
+        "src/desktop/ux/real/extreme_accept.rs",
+        "src/desktop/ux/real/interjections.rs",
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/mod.rs",
+        "src/desktop/ux/real/modes.rs",
+        "src/desktop/ux/real/modes_accept.rs",
+        "src/desktop/ux/real/paper.rs",
+        "src/desktop/ux/real/paper_accept.rs",
+        "src/desktop/ux/real/routines.rs",
+        "src/desktop/ux/real/sessions.rs",
+        "src/desktop/ux/real/storage.rs",
+        "src/desktop/ux/real/unit_actions.rs",
+        "src/desktop/ux/real/wiring.rs",
+        "src/desktop/ux/seams/approvals.rs",
+        "src/desktop/ux/seams/background.rs",
+        "src/desktop/ux/seams/extreme.rs",
+        "src/desktop/ux/seams/interjection.rs",
+        "src/desktop/ux/seams/modes.rs",
+        "src/desktop/ux/seams/optimizer.rs",
+        "src/desktop/ux/seams/paper.rs",
+        "src/desktop/ux/seams/research.rs",
+        "src/desktop/ux/seams/routines.rs",
+        "src/desktop/ux/seams/sessions.rs",
+        "src/desktop/ux/seams/storage.rs",
+        "src/desktop/ux/seams/unit_actions.rs",
+        "src/desktop/wishes.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "board",
+      "files": [
+        "src/desktop/live.rs",
+        "src/desktop/live/board.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "bridge",
+      "files": [
+        "src/desktop/ux/real/paper.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "cli",
+      "files": [
+        "src/desktop/live.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "codex",
+      "files": [
+        "src/desktop/doctor/extreme/accept.rs",
+        "src/desktop/live.rs",
+        "src/desktop/live/quota.rs",
+        "src/desktop/mod.rs",
+        "src/desktop/model/facade/settings.rs",
+        "src/desktop/ux/real/extreme.rs",
+        "src/desktop/ux/real/extreme_accept.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "council",
+      "files": [
+        "src/desktop/composer.rs",
+        "src/desktop/live.rs",
+        "src/desktop/live/council.rs",
+        "src/desktop/model.rs",
+        "src/desktop/model/facade/settings.rs",
+        "src/desktop/model/facade/usage.rs",
+        "src/desktop/ux/real/paper.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "engine",
+      "files": [
+        "src/desktop/model/facade/settings.rs",
+        "src/desktop/ux/real/approvals.rs",
+        "src/desktop/ux/real/approvals_accept.rs",
+        "src/desktop/ux/real/dual_core.rs",
+        "src/desktop/ux/real/dual_core_accept.rs",
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "evolve",
+      "files": [
+        "src/desktop/live.rs",
+        "src/desktop/model.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "goal",
+      "files": [
+        "src/desktop/research/adapter/actions.rs",
+        "src/desktop/ux/real/approvals.rs",
+        "src/desktop/ux/real/approvals_accept.rs",
+        "src/desktop/ux/real/dual_core_accept.rs",
+        "src/desktop/ux/real/foundation_accept.rs",
+        "src/desktop/ux/real/interjections.rs",
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/mod.rs",
+        "src/desktop/ux/real/paper.rs",
+        "src/desktop/ux/real/paper_accept.rs",
+        "src/desktop/ux/real/unit_actions_accept.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "graph",
+      "files": [
+        "src/desktop/live.rs",
+        "src/desktop/model.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "host",
+      "files": [
+        "src/desktop/live.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "memory",
+      "files": [
+        "src/desktop/live.rs",
+        "src/desktop/memory.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "modes",
+      "files": [
+        "src/desktop/ux/real/modes.rs",
+        "src/desktop/ux/real/modes_accept.rs",
+        "src/desktop/ux/real/wiring.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "orch",
+      "files": [
+        "src/desktop/live/activity.rs",
+        "src/desktop/live/board.rs",
+        "src/desktop/live/events.rs",
+        "src/desktop/live/feed.rs",
+        "src/desktop/ux/real/approvals.rs",
+        "src/desktop/ux/real/approvals_accept.rs",
+        "src/desktop/ux/real/dual_core.rs",
+        "src/desktop/ux/real/dual_core_accept.rs",
+        "src/desktop/ux/real/foundation_accept.rs",
+        "src/desktop/ux/real/interjections.rs",
+        "src/desktop/ux/real/mod.rs",
+        "src/desktop/ux/real/paper_accept.rs",
+        "src/desktop/ux/real/unit_actions.rs",
+        "src/desktop/ux/real/unit_actions_accept.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "paper",
+      "files": [
+        "src/desktop/ux/real/paper.rs",
+        "src/desktop/ux/real/paper_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "research_workspace",
+      "files": [
+        "src/desktop/research/accept.rs",
+        "src/desktop/research/actions_accept.rs",
+        "src/desktop/research/adapter.rs",
+        "src/desktop/research/adapter/actions.rs",
+        "src/desktop/research/adapter/dataset.rs",
+        "src/desktop/research/adapter/exports.rs",
+        "src/desktop/research/adapter/map_format.rs",
+        "src/desktop/research/dataset_accept.rs",
+        "src/desktop/research/evidence_accept.rs",
+        "src/desktop/research/exports_accept.rs",
+        "src/desktop/research/map_accept.rs",
+        "src/desktop/research/mod.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "seams",
+      "files": [
+        "src/desktop/research/actions_accept.rs",
+        "src/desktop/research/adapter.rs",
+        "src/desktop/research/adapter/actions.rs",
+        "src/desktop/research/adapter/exports.rs",
+        "src/desktop/research/exports_accept.rs",
+        "src/desktop/ux/real/paper.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "service",
+      "files": [
+        "src/desktop/live.rs",
+        "src/desktop/live/accept.rs",
+        "src/desktop/ux/real/background.rs",
+        "src/desktop/ux/real/background_accept.rs",
+        "src/desktop/ux/real/interjections.rs",
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/modes.rs",
+        "src/desktop/ux/real/modes_accept.rs",
+        "src/desktop/ux/real/sessions.rs",
+        "src/desktop/ux/real/sessions_accept.rs",
+        "src/desktop/ux/real/wiring.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "session",
+      "files": [
+        "src/desktop/doctor/adapter_quota.rs",
+        "src/desktop/live.rs",
+        "src/desktop/model/facade/usage.rs",
+        "src/desktop/model/facade/usage_accept.rs",
+        "src/desktop/model/facade/work.rs",
+        "src/desktop/model/facade/work_accept.rs",
+        "src/desktop/ux/real/background_accept.rs",
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/sessions_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "storage",
+      "files": [
+        "src/desktop/ux/real/interjections_accept.rs",
+        "src/desktop/ux/real/sessions_accept.rs",
+        "src/desktop/ux/real/storage.rs",
+        "src/desktop/ux/real/storage_accept.rs",
+        "src/desktop/ux/real/wiring_accept.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "usage",
+      "files": [
+        "src/desktop/demo.rs",
+        "src/desktop/doctor/adapter_quota.rs",
+        "src/desktop/live.rs",
+        "src/desktop/live/quota.rs",
+        "src/desktop/mod.rs",
+        "src/desktop/model.rs",
+        "src/desktop/model/accept.rs",
+        "src/desktop/model/facade/usage.rs",
+        "src/desktop/model/facade/usage_accept.rs",
+        "src/desktop/quota.rs",
+        "src/desktop/usage.rs",
+        "src/desktop/ux/real/paper_accept.rs",
+        "src/desktop/ux/real/unit_actions.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "base",
+      "files": [
+        "src/engine/adjudicator.rs",
+        "src/engine/approvals.rs",
+        "src/engine/budgets.rs",
+        "src/engine/calls.rs",
+        "src/engine/dual_core.rs",
+        "src/engine/finding_verification.rs",
+        "src/engine/interjections.rs",
+        "src/engine/mod.rs",
+        "src/engine/policy.rs",
+        "src/engine/self_check.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "codex",
+      "files": [
+        "src/engine/adjudicator.rs",
+        "src/engine/calls.rs",
+        "src/engine/dual_core.rs",
+        "src/engine/finding_verification.rs",
+        "src/engine/policy.rs",
+        "src/engine/self_check.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "council",
+      "files": [
+        "src/engine/calls.rs",
+        "src/engine/dual_core.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "goal",
+      "files": [
+        "src/engine/interjections.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "memory",
+      "files": [
+        "src/engine/approvals.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "orch",
+      "files": [
+        "src/engine/adjudicator.rs",
+        "src/engine/approvals.rs",
+        "src/engine/budgets.rs",
+        "src/engine/calls.rs",
+        "src/engine/dual_core.rs",
+        "src/engine/finding_verification.rs",
+        "src/engine/interjections.rs",
+        "src/engine/self_check.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "storage",
+      "files": [
+        "src/engine/mod.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "usage",
+      "files": [
+        "src/engine/budgets.rs",
+        "src/engine/calls.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "base",
+      "files": [
+        "src/evolve/collect.rs",
+        "src/evolve/golden/mod.rs",
+        "src/evolve/history.rs",
+        "src/evolve/lint.rs",
+        "src/evolve/mod.rs",
+        "src/evolve/receipts.rs",
+        "src/evolve/repo.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "engine",
+      "files": [
+        "src/evolve/receipts.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "goal",
+      "files": [
+        "src/evolve/collect.rs",
+        "src/evolve/mod.rs",
+        "src/evolve/receipts.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "memory",
+      "files": [
+        "src/evolve/lint.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "orch",
+      "files": [
+        "src/evolve/collect.rs",
+        "src/evolve/receipts.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "session",
+      "files": [
+        "src/evolve/mod.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "storage",
+      "files": [
+        "src/evolve/collect.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "usage",
+      "files": [
+        "src/evolve/collect.rs",
+        "src/evolve/digest.rs",
+        "src/evolve/mod.rs"
+      ]
+    },
+    {
+      "source": "goal",
+      "target": "base",
+      "files": [
+        "src/goal/batch.rs",
+        "src/goal/mod.rs"
+      ]
+    },
+    {
+      "source": "goal",
+      "target": "orch",
+      "files": [
+        "src/goal/mod.rs",
+        "src/goal/progress.rs"
+      ]
+    },
+    {
+      "source": "goal",
+      "target": "storage",
+      "files": [
+        "src/goal/mod.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "base",
+      "files": [
+        "src/graph/aliases.rs",
+        "src/graph/code/index/files.rs",
+        "src/graph/code/index/sync.rs",
+        "src/graph/conflicts.rs",
+        "src/graph/constraints.rs",
+        "src/graph/desktop.rs",
+        "src/graph/dream/mod.rs",
+        "src/graph/feedback.rs",
+        "src/graph/ingest/mod.rs",
+        "src/graph/ingest/orch.rs",
+        "src/graph/ingest/research.rs",
+        "src/graph/launch.rs",
+        "src/graph/lint.rs",
+        "src/graph/measure.rs",
+        "src/graph/query.rs",
+        "src/graph/store.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "codex",
+      "files": [
+        "src/graph/dream/mod.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "council",
+      "files": [
+        "src/graph/feedback.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "engine",
+      "files": [
+        "src/graph/feedback.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "goal",
+      "files": [
+        "src/graph/conflicts.rs",
+        "src/graph/feedback.rs",
+        "src/graph/ingest/research.rs",
+        "src/graph/launch.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "memory",
+      "files": [
+        "src/graph/dream/mod.rs",
+        "src/graph/lint.rs",
+        "src/graph/measure.rs",
+        "src/graph/store.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "orch",
+      "files": [
+        "src/graph/conflicts.rs",
+        "src/graph/feedback.rs",
+        "src/graph/ingest/orch.rs",
+        "src/graph/launch.rs",
+        "src/graph/measure.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "usage",
+      "files": [
+        "src/graph/dream/mod.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "base",
+      "files": [
+        "src/hook/mod.rs",
+        "src/hook/review.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "engine",
+      "files": [
+        "src/hook/mod.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "goal",
+      "files": [
+        "src/hook/mod.rs",
+        "src/hook/review.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "graph",
+      "files": [
+        "src/hook/mod.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "orch",
+      "files": [
+        "src/hook/mod.rs",
+        "src/hook/review.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "usage",
+      "files": [
+        "src/hook/context.rs"
+      ]
+    },
+    {
+      "source": "host",
+      "target": "base",
+      "files": [
+        "src/host/mod.rs"
+      ]
+    },
+    {
+      "source": "host",
+      "target": "council",
+      "files": [
+        "src/host/mod.rs"
+      ]
+    },
+    {
+      "source": "host",
+      "target": "session",
+      "files": [
+        "src/host/mod.rs"
+      ]
+    },
+    {
+      "source": "host",
+      "target": "storage",
+      "files": [
+        "src/host/mod.rs"
+      ]
+    },
+    {
+      "source": "host",
+      "target": "usage",
+      "files": [
+        "src/host/mod.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "base",
+      "files": [
+        "src/laya/curate/mod.rs",
+        "src/laya/infer/mod.rs",
+        "src/laya/mod.rs",
+        "src/laya/ort/artifacts.rs",
+        "src/laya/ort/runtime.rs",
+        "src/laya/ort/session.rs",
+        "src/laya/pipeline.rs",
+        "src/laya/router/record.rs",
+        "src/laya/shadow/mod.rs",
+        "src/laya/tokenizer/mod.rs",
+        "src/laya/tokenizer/normalize.rs",
+        "src/laya/tokenizer/pretokenize.rs",
+        "src/laya/train/mod.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "engine",
+      "files": [
+        "src/laya/router/observer.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "evolve",
+      "files": [
+        "src/laya/shadow/mod.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "goal",
+      "files": [
+        "src/laya/router/observer.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "orch",
+      "files": [
+        "src/laya/curate/mod.rs",
+        "src/laya/router/observer.rs",
+        "src/laya/router/record.rs",
+        "src/laya/shadow/mod.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "usage",
+      "files": [
+        "src/laya/pipeline.rs",
+        "src/laya/router/observer.rs",
+        "src/laya/train/mod.rs"
+      ]
+    },
+    {
+      "source": "linux",
+      "target": "base",
+      "files": [
+        "src/linux/mod.rs"
+      ]
+    },
+    {
+      "source": "memory",
+      "target": "base",
+      "files": [
+        "src/memory/mod.rs"
+      ]
+    },
+    {
+      "source": "memory",
+      "target": "graph",
+      "files": [
+        "src/memory/mod.rs"
+      ]
+    },
+    {
+      "source": "memory",
+      "target": "orch",
+      "files": [
+        "src/memory/mod.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "base",
+      "files": [
+        "src/modes/api.rs",
+        "src/modes/chat.rs",
+        "src/modes/launch.rs",
+        "src/modes/plaza/access.rs",
+        "src/modes/plaza/mod.rs",
+        "src/modes/plaza/pins.rs",
+        "src/modes/plaza/router.rs",
+        "src/modes/promotion.rs",
+        "src/modes/providers.rs",
+        "src/modes/quick.rs",
+        "src/modes/readonly.rs",
+        "src/modes/receipts.rs",
+        "src/modes/routine/mod.rs",
+        "src/modes/routine/triggers.rs",
+        "src/modes/runners.rs",
+        "src/modes/runs.rs",
+        "src/modes/store.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "codex",
+      "files": [
+        "src/modes/quick.rs",
+        "src/modes/runners.rs",
+        "src/modes/runs.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "council",
+      "files": [
+        "src/modes/runners.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "engine",
+      "files": [
+        "src/modes/runners.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "memory",
+      "files": [
+        "src/modes/readonly.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "orch",
+      "files": [
+        "src/modes/quick.rs",
+        "src/modes/runners.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "paper",
+      "files": [
+        "src/modes/runners.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "review",
+      "files": [
+        "src/modes/quick.rs"
+      ]
+    },
+    {
+      "source": "modes",
+      "target": "usage",
+      "files": [
+        "src/modes/receipts.rs",
+        "src/modes/runners.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "base",
+      "files": [
+        "src/orch/commands.rs",
+        "src/orch/events.rs",
+        "src/orch/evidence.rs",
+        "src/orch/findings.rs",
+        "src/orch/handoff.rs",
+        "src/orch/lifecycle.rs",
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/receipts.rs",
+        "src/orch/report.rs",
+        "src/orch/restore.rs",
+        "src/orch/store.rs",
+        "src/orch/summary.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "bridge",
+      "files": [
+        "src/orch/summary.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "codex",
+      "files": [
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle.rs",
+        "src/orch/parse.rs",
+        "src/orch/report.rs",
+        "src/orch/store.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "council",
+      "files": [
+        "src/orch/report.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "engine",
+      "files": [
+        "src/orch/commands.rs",
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/restore.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "goal",
+      "files": [
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/store.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "graph",
+      "files": [
+        "src/orch/lifecycle/scheduler.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "laya",
+      "files": [
+        "src/orch/commands.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "research_program",
+      "files": [
+        "src/orch/evidence.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "seams",
+      "files": [
+        "src/orch/lifecycle.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "setup",
+      "files": [
+        "src/orch/commands.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "storage",
+      "files": [
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle.rs",
+        "src/orch/receipts.rs",
+        "src/orch/report.rs",
+        "src/orch/store.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "base",
+      "files": [
+        "src/paper/bibliography.rs",
+        "src/paper/budget.rs",
+        "src/paper/cache.rs",
+        "src/paper/citations.rs",
+        "src/paper/crossref.rs",
+        "src/paper/csv.rs",
+        "src/paper/disclosure.rs",
+        "src/paper/evidence.rs",
+        "src/paper/figures/fonts.rs",
+        "src/paper/figures/pages.rs",
+        "src/paper/figures/plot.rs",
+        "src/paper/figures/presets.rs",
+        "src/paper/http.rs",
+        "src/paper/integrity.rs",
+        "src/paper/journals/doaj.rs",
+        "src/paper/journals/jcr.rs",
+        "src/paper/journals/matching.rs",
+        "src/paper/journals/openalex.rs",
+        "src/paper/journals/requirements.rs",
+        "src/paper/journals/sjr.rs",
+        "src/paper/journals/xlsx.rs",
+        "src/paper/latex.rs",
+        "src/paper/model.rs",
+        "src/paper/models.rs",
+        "src/paper/provenance.rs",
+        "src/paper/quantities.rs",
+        "src/paper/readiness.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs",
+        "src/paper/service.rs",
+        "src/paper/state.rs",
+        "src/paper/tables.rs",
+        "src/paper/tectonic.rs",
+        "src/paper/templates.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "council",
+      "files": [
+        "src/paper/disclosure.rs",
+        "src/paper/model.rs",
+        "src/paper/models.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs",
+        "src/paper/service.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "engine",
+      "files": [
+        "src/paper/budget.rs",
+        "src/paper/disclosure.rs",
+        "src/paper/figures/presets.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs",
+        "src/paper/style.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "research_program",
+      "files": [
+        "src/paper/budget.rs",
+        "src/paper/evidence.rs",
+        "src/paper/members.rs",
+        "src/paper/model.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "seams",
+      "files": [
+        "src/paper/budget.rs",
+        "src/paper/cache.rs",
+        "src/paper/evidence.rs",
+        "src/paper/http.rs",
+        "src/paper/journals/jcr.rs",
+        "src/paper/journals/matching.rs",
+        "src/paper/journals/requirements.rs",
+        "src/paper/model.rs",
+        "src/paper/readiness.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs",
+        "src/paper/service.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "usage",
+      "files": [
+        "src/paper/models.rs"
+      ]
+    },
+    {
+      "source": "provenance",
+      "target": "base",
+      "files": [
+        "src/provenance/mod.rs"
+      ]
+    },
+    {
+      "source": "provenance",
+      "target": "engine",
+      "files": [
+        "src/provenance/mod.rs"
+      ]
+    },
+    {
+      "source": "research_program",
+      "target": "base",
+      "files": [
+        "src/research_program/adjudication.rs",
+        "src/research_program/budget.rs",
+        "src/research_program/dossier.rs",
+        "src/research_program/history.rs",
+        "src/research_program/investigation.rs",
+        "src/research_program/runner.rs",
+        "src/research_program/state.rs"
+      ]
+    },
+    {
+      "source": "research_program",
+      "target": "council",
+      "files": [
+        "src/research_program/adjudication.rs",
+        "src/research_program/budget.rs",
+        "src/research_program/investigation.rs",
+        "src/research_program/runner.rs"
+      ]
+    },
+    {
+      "source": "research_program",
+      "target": "orch",
+      "files": [
+        "src/research_program/runner.rs"
+      ]
+    },
+    {
+      "source": "research_program",
+      "target": "seams",
+      "files": [
+        "src/research_program/budget.rs",
+        "src/research_program/runner.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "base",
+      "files": [
+        "src/research_workspace/annotations.rs",
+        "src/research_workspace/dataset.rs",
+        "src/research_workspace/evidence.rs",
+        "src/research_workspace/export.rs",
+        "src/research_workspace/funnel.rs",
+        "src/research_workspace/index.rs",
+        "src/research_workspace/manifest.rs",
+        "src/research_workspace/paper_handoff.rs",
+        "src/research_workspace/pdf.rs",
+        "src/research_workspace/read.rs",
+        "src/research_workspace/rram.rs",
+        "src/research_workspace/seams.rs",
+        "src/research_workspace/session.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "paper",
+      "files": [
+        "src/research_workspace/paper_handoff.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "research_program",
+      "files": [
+        "src/research_workspace/paper_handoff.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "seams",
+      "files": [
+        "src/research_workspace/annotations.rs",
+        "src/research_workspace/export.rs",
+        "src/research_workspace/manifest.rs",
+        "src/research_workspace/paper_handoff.rs",
+        "src/research_workspace/pdf.rs",
+        "src/research_workspace/rram.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "base",
+      "files": [
+        "src/review/mod.rs",
+        "src/review/roles.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "codex",
+      "files": [
+        "src/review/mod.rs",
+        "src/review/roles.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "council",
+      "files": [
+        "src/review/mod.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "engine",
+      "files": [
+        "src/review/roles.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "orch",
+      "files": [
+        "src/review/mod.rs",
+        "src/review/roles.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "usage",
+      "files": [
+        "src/review/roles.rs"
+      ]
+    },
+    {
+      "source": "routines",
+      "target": "base",
+      "files": [
+        "src/routines/mod.rs",
+        "src/routines/runner.rs",
+        "src/routines/store.rs"
+      ]
+    },
+    {
+      "source": "routines",
+      "target": "seams",
+      "files": [
+        "src/routines/runner.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "base",
+      "files": [
+        "src/service/client.rs",
+        "src/service/launcher.rs",
+        "src/service/lock.rs",
+        "src/service/login.rs",
+        "src/service/mod.rs",
+        "src/service/recover.rs",
+        "src/service/scheduler.rs",
+        "src/service/server.rs",
+        "src/service/tray.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "goal",
+      "files": [
+        "src/service/recover.rs",
+        "src/service/server.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "host",
+      "files": [
+        "src/service/server.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "modes",
+      "files": [
+        "src/service/launcher.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "routines",
+      "files": [
+        "src/service/launcher.rs",
+        "src/service/scheduler.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "seams",
+      "files": [
+        "src/service/scheduler.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "session",
+      "files": [
+        "src/service/mod.rs",
+        "src/service/server.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "usage",
+      "files": [
+        "src/service/server.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "base",
+      "files": [
+        "src/session/launch.rs",
+        "src/session/render.rs",
+        "src/session/run.rs",
+        "src/session/stage.rs",
+        "src/session/wait.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "codegraph",
+      "files": [
+        "src/session/render.rs",
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "codex",
+      "files": [
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "council",
+      "files": [
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "engine",
+      "files": [
+        "src/session/run.rs",
+        "src/session/stage.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "goal",
+      "files": [
+        "src/session/launch.rs",
+        "src/session/run.rs",
+        "src/session/stage.rs",
+        "src/session/wait.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "hook",
+      "files": [
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "modes",
+      "files": [
+        "src/session/wait.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "orch",
+      "files": [
+        "src/session/launch.rs",
+        "src/session/run.rs",
+        "src/session/stage.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "provenance",
+      "files": [
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "setup",
+      "files": [
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "storage",
+      "files": [
+        "src/session/launch.rs",
+        "src/session/run.rs"
+      ]
+    },
+    {
+      "source": "setup",
+      "target": "base",
+      "files": [
+        "src/setup/mod.rs"
+      ]
+    },
+    {
+      "source": "setup",
+      "target": "orch",
+      "files": [
+        "src/setup/mod.rs"
+      ]
+    },
+    {
+      "source": "setup",
+      "target": "storage",
+      "files": [
+        "src/setup/mod.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "base",
+      "files": [
+        "src/storage/archive.rs",
+        "src/storage/lane.rs",
+        "src/storage/ledger.rs",
+        "src/storage/mod.rs",
+        "src/storage/policy.rs",
+        "src/storage/preflight.rs",
+        "src/storage/retention.rs",
+        "src/storage/usage.rs",
+        "src/storage/worktree.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "engine",
+      "files": [
+        "src/storage/retention.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "goal",
+      "files": [
+        "src/storage/worktree.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "orch",
+      "files": [
+        "src/storage/preflight.rs",
+        "src/storage/worktree.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "base",
+      "files": [
+        "src/usage/extensions.rs",
+        "src/usage/laya.rs",
+        "src/usage/mod.rs",
+        "src/usage/pools.rs",
+        "src/usage/review_stats.rs",
+        "src/usage/scan.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "hook",
+      "files": [
+        "src/usage/scan.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "laya",
+      "files": [
+        "src/usage/laya.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "orch",
+      "files": [
+        "src/usage/laya.rs",
+        "src/usage/review_stats.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "session",
+      "files": [
+        "src/usage/report.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "storage",
+      "files": [
+        "src/usage/mod.rs",
+        "src/usage/scan.rs"
+      ]
+    },
+    {
+      "source": "workshop",
+      "target": "base",
+      "files": [
+        "src/workshop/api.rs",
+        "src/workshop/approval.rs",
+        "src/workshop/host.rs",
+        "src/workshop/manifest.rs",
+        "src/workshop/permissions.rs",
+        "src/workshop/router.rs",
+        "src/workshop/services.rs"
+      ]
+    },
+    {
+      "source": "workshop",
+      "target": "codex",
+      "files": [
+        "src/workshop/services.rs"
+      ]
+    },
+    {
+      "source": "workshop",
+      "target": "laya",
+      "files": [
+        "src/workshop/router.rs"
+      ]
+    },
+    {
+      "source": "workshop",
+      "target": "seams",
+      "files": [
+        "src/workshop/api.rs",
+        "src/workshop/approval.rs",
+        "src/workshop/host.rs",
+        "src/workshop/permissions.rs"
+      ]
+    },
+    {
+      "source": "workshop",
+      "target": "usage",
+      "files": [
+        "src/workshop/api.rs",
+        "src/workshop/router.rs"
+      ]
+    }
+  ],
+  "pairs": [
+    [
+      "bridge",
+      "orch"
+    ],
+    [
+      "cli",
+      "desktop"
+    ],
+    [
+      "codex",
+      "council"
+    ],
+    [
+      "codex",
+      "engine"
+    ],
+    [
+      "codex",
+      "orch"
+    ],
+    [
+      "council",
+      "engine"
+    ],
+    [
+      "council",
+      "orch"
+    ],
+    [
+      "council",
+      "paper"
+    ],
+    [
+      "council",
+      "research_program"
+    ],
+    [
+      "engine",
+      "orch"
+    ],
+    [
+      "engine",
+      "storage"
+    ],
+    [
+      "goal",
+      "orch"
+    ],
+    [
+      "goal",
+      "storage"
+    ],
+    [
+      "graph",
+      "memory"
+    ],
+    [
+      "graph",
+      "orch"
+    ],
+    [
+      "hook",
+      "usage"
+    ],
+    [
+      "laya",
+      "orch"
+    ],
+    [
+      "laya",
+      "usage"
+    ],
+    [
+      "orch",
+      "research_program"
+    ],
+    [
+      "orch",
+      "setup"
+    ],
+    [
+      "orch",
+      "storage"
+    ]
+  ],
+  "limits": "lexical cross-check, not alias-resolved AST; authoritative R2 counts owned by arch-metrics"
+}

@@ -35,3 +35,8 @@ pub mod setup;
 pub mod storage;
 pub mod usage;
 pub mod workshop;
+pub mod playbook;
+pub mod prose;
+pub mod verify_harness;
+pub mod slop;
+pub mod sandbox;

@@ -1594,28 +1594,17 @@ mod tests {
     }
 
     #[test]
-    fn core_budget_blocks_launch_and_send() {
+    fn spent_core_budget_allows_launch_and_send() {
         let dir = tempfile::tempdir().unwrap();
         let (config, store, record) = fixture(&dir);
         policy::set(&store, "budget.core", "0.3").unwrap();
         budgets::record(&store, Role::Core, "test", Some(0.3), 0, 0, "test").unwrap();
-        let err = match spawn(&config, "wish", "start", dir.path(), None, Some(SESSION)) {
-            Err(err) => err,
-            Ok(_) => panic!("budget must prevent launch"),
-        };
-        assert_eq!(err.kind, kinds::BUDGET_EXCEEDED);
-        assert!(err.message.contains("core budget exceeded"));
-        assert!(!record.exists());
-
-        policy::set(&store, "budget.core", "none").unwrap();
         let spawned = spawn(&config, "wish", "start", dir.path(), None, Some(SESSION)).unwrap();
-        policy::set(&store, "budget.core", "0.3").unwrap();
-        let err = send(
+        send(
             spawned.writer.lock().unwrap().as_mut().unwrap(),
-            "must not send",
+            "continue past budget",
         )
-        .unwrap_err();
-        assert!(err.to_string().contains("budget_exceeded"));
+        .unwrap();
         spawned.writer.lock().unwrap().take();
         let _ = drive(
             spawned,
@@ -1625,14 +1614,14 @@ mod tests {
             &mut |_| {},
         );
         let recorded: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
-        assert_eq!(recorded["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(recorded["messages"][1]["message"]["content"][0]["text"], "continue past budget");
         let events = orch::events::read_events(&store, 0).unwrap();
         assert!(
             events
                 .iter()
                 .filter(|e| e.kind == kinds::BUDGET_EXCEEDED)
                 .count()
-                >= 2
+                == 1
         );
     }
 
@@ -1669,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn core_budget_stops_automatic_continuation() {
+    fn core_budget_allows_metered_automatic_continuation() {
         let dir = tempfile::tempdir().unwrap();
         let (config, store, record) = fixture(&dir);
         policy::set(&store, "budget.core", "0.3").unwrap();
@@ -1683,9 +1672,9 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        assert!(String::from_utf8(out).unwrap().contains("budget_exceeded"));
         let recorded: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
-        assert_eq!(recorded["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(recorded["messages"].as_array().unwrap().len(), 2);
+        assert!((budgets::spent(&store, Role::Core).unwrap().usd - 0.5).abs() < 1e-9);
     }
 
     #[test]
