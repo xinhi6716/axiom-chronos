@@ -1,10 +1,15 @@
-use crate::{base::{events::{self, Event}, Failure, Res}, orch};
+use crate::base::{
+    self,
+    events::{self, Event},
+    Failure, Res,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -72,25 +77,54 @@ pub struct FirstPassInput {
     pub self_check_fixes: HashSet<String>,
 }
 
+pub trait StoreSource: Send + Sync {
+    fn wish_stores(&self, root: &Path) -> Vec<PathBuf>;
+    fn load_first_pass(&self, store: &Path) -> Res<FirstPassInput>;
+    fn load_reviews(&self, store: &Path) -> Res<ReviewInput>;
+}
+
+static STORE_SOURCE: OnceLock<Box<dyn StoreSource>> = OnceLock::new();
+
+pub fn install_store_source(source: Box<dyn StoreSource>) -> Res<()> {
+    STORE_SOURCE.set(source).map_err(|_| {
+        Failure::new(
+            "seam_already_installed",
+            "The review_stats store source already has an adapter",
+        )
+    })
+}
+
+fn store_source() -> Res<&'static dyn StoreSource> {
+    STORE_SOURCE.get().map(Box::as_ref).ok_or_else(|| {
+        Failure::new(
+            "seam_not_installed",
+            "Install the review_stats store source during composition before using it",
+        )
+    })
+}
+
 pub(crate) fn unique_stores(stores: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
     let mut seen = HashSet::new();
     stores.iter().filter(move |store| seen.insert(fs::canonicalize(store).unwrap_or_else(|_| (*store).clone())))
 }
 
-pub(crate) fn load_first_pass(store: &Path) -> Res<FirstPassInput> {
-    let units: Vec<_> = if store.join("units.tsv").exists() {
-        orch::read_units(store)?.into_iter().map(|u| (u.id, u.state)).collect()
-    } else {
-        vec![]
-    };
-    let events = events::read_events(store, 0)?;
-    let routing = orch::receipts::read_routing(store)?.into_iter().map(|r| {
-        (r.unit, (r.model_used.unwrap_or(r.model_assigned), r.effort.unwrap_or_default(), r.risk.unwrap_or_default()))
-    }).collect();
-    let self_check_fixes = units.iter().map(|(id, _)| id.as_str()).chain(
-        events.iter().filter(|e| e.kind == "review_recorded").map(|e| string(&e.data, "unit")),
-    ).filter(|id| fixed(store, id)).map(str::to_owned).collect();
-    Ok(FirstPassInput { events, units, routing, self_check_fixes })
+pub(crate) fn self_check_fixes(
+    store: &Path,
+    units: &[(String, String)],
+    events: &[Event],
+) -> HashSet<String> {
+    units
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .chain(
+            events
+                .iter()
+                .filter(|e| e.kind == "review_recorded")
+                .map(|e| string(&e.data, "unit")),
+        )
+        .filter(|id| fixed(store, id))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn collect_first_pass_impl(stores: impl IntoIterator<Item = Res<FirstPassInput>>) -> Res<(Vec<FirstPassRow>, Option<String>)> {
@@ -166,7 +200,9 @@ fn collect_first_pass_impl(stores: impl IntoIterator<Item = Res<FirstPassInput>>
     Ok((rows, cutoff.map(|(_, ts)| ts)))
 }
 pub fn collect_first_pass(stores: &[PathBuf]) -> Res<Vec<FirstPassRow>> {
-    collect_first_pass_impl(unique_stores(stores).map(|p| load_first_pass(p))).map(|(rows, _)| rows)
+    let source = store_source()?;
+    collect_first_pass_impl(unique_stores(stores).map(|p| source.load_first_pass(p)))
+        .map(|(rows, _)| rows)
 }
 
 pub fn collect_first_pass_data(stores: impl IntoIterator<Item = FirstPassInput>) -> Vec<FirstPassRow> {
@@ -177,18 +213,14 @@ fn display_key(value: &str) -> String {
     if value.is_empty() { "-".into() } else { value.replace(['\r','\n','\t'], " ") }
 }
 pub fn astra_summary(home: &Path, project: &str) -> String {
-    let Ok(stores) = project_summary_stores(home, project) else { return String::new(); };
-    let Ok((rows, cutoff)) = collect_first_pass_impl(unique_stores(&stores).map(|p| load_first_pass(p))) else { return String::new(); };
-    render_astra_summary(project, &rows, cutoff.as_deref())
-}
-
-pub(crate) fn project_summary_stores(home: &Path, project: &str) -> Res<Vec<PathBuf>> {
-    let root = crate::base::wish_store(home, project, None)?;
-    let mut stores = orch::wish_stores(&root);
+    let Ok(source) = store_source() else { return String::new(); };
+    let Ok(root) = base::wish_store(home, project, None) else { return String::new(); };
+    let mut stores = source.wish_stores(&root);
     if root.join("events.jsonl").exists() || root.join("units.tsv").exists() {
         stores.push(root);
     }
-    Ok(stores)
+    let Ok((rows, cutoff)) = collect_first_pass_impl(unique_stores(&stores).map(|p| source.load_first_pass(p))) else { return String::new(); };
+    render_astra_summary(project, &rows, cutoff.as_deref())
 }
 
 pub fn astra_summary_data(project: &str, stores: impl IntoIterator<Item = FirstPassInput>) -> String {
@@ -301,26 +333,6 @@ pub struct ReviewInput {
     pub fixes: Vec<FixInput>,
 }
 
-fn load_reviews(store: &Path) -> Res<ReviewInput> {
-    let events = events::read_events(store, 0)?;
-    let mut fixes = Vec::new();
-    if events.iter().any(|event| event.kind == "review_recorded") && store.join("units.tsv").exists() {
-        for unit in orch::read_units(store)? {
-            let evidence = orch::evidence(store, &unit.id)?;
-            let Some(brief) = fs::read_to_string(&unit.brief).ok().and_then(|s| orch::parse_brief(&s).ok()) else {
-                continue;
-            };
-            fixes.push(FixInput {
-                unit: unit.id,
-                scope: brief.scope,
-                timestamps_ms: evidence.iter().filter(|e| e.kind == orch::FIXES_KIND)
-                    .filter_map(|e| orch::receipts::parse_timestamp(&e.ts)).collect(),
-            });
-        }
-    }
-    Ok(ReviewInput { events, fixes })
-}
-
 fn collect_impl(stores: impl IntoIterator<Item = Res<ReviewInput>>) -> Res<Vec<Row>> {
     let mut counts = BTreeMap::<Key, Counts>::new();
     for store in stores {
@@ -424,7 +436,8 @@ fn collect_impl(stores: impl IntoIterator<Item = Res<ReviewInput>>) -> Res<Vec<R
 }
 
 pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
-    collect_impl(unique_stores(stores).map(|p| load_reviews(p)))
+    let source = store_source()?;
+    collect_impl(unique_stores(stores).map(|p| source.load_reviews(p)))
 }
 
 pub fn collect_data(stores: impl IntoIterator<Item = ReviewInput>) -> Vec<Row> {
@@ -472,12 +485,13 @@ fn command_impl(
     wish: Option<&str>,
     json_output: bool,
 ) -> Res<()> {
+    let source = store_source()?;
     let stores = if let Some(project) = project {
-        let project_store = orch::wish_store(home, project, wish)?;
+        let project_store = base::wish_store(home, project, wish)?;
         if wish.is_some() {
             vec![project_store]
         } else {
-            orch::wish_stores(&project_store)
+            source.wish_stores(&project_store)
         }
     } else {
         let dir = home.join("orchestrate");
@@ -491,7 +505,7 @@ fn command_impl(
             for entry in entries {
                 let path = entry.map_err(|e| Failure::new("io", e.to_string()))?.path();
                 if path.is_dir() {
-                    stores.extend(orch::wish_stores(&path));
+                    stores.extend(source.wish_stores(&path));
                 }
             }
         }

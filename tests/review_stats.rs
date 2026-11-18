@@ -9,6 +9,7 @@ use std::{
 };
 
 fn store(home: &Path, wish: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let path = home.join("orchestrate").join("project").join(wish);
     fs::create_dir_all(&path).unwrap();
     path
@@ -66,6 +67,7 @@ fn worker(seq: u64, id: &str, unit: &str, model: &str, effort: &str, risk: &str,
     e
 }
 fn sample(home: &Path, project: &str, wish: &str, model: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let s = axiom::orch::wish_store(home, project, Some(wish)).unwrap();
     fs::create_dir_all(&s).unwrap();
     units(&s, &[("u", "verified")]);
@@ -73,6 +75,7 @@ fn sample(home: &Path, project: &str, wish: &str, model: &str) -> PathBuf {
     s
 }
 fn root_sample(home: &Path, project: &str, model: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let s = axiom::orch::wish_store(home, project, None).unwrap();
     fs::create_dir_all(&s).unwrap();
     units(&s, &[("u", "verified")]);
@@ -151,6 +154,7 @@ fn root_layout_foreign_home_excluded() {
 }
 #[test]
 fn empty_home_gives_empty_summary() {
+    axiom::cli::compose::compose();
     let h = common::temp();
     assert_eq!(astra_summary(&h.path().join("missing-home"), "project"), "");
     assert_eq!(astra_summary(h.path(), "project"), "");
