@@ -958,10 +958,11 @@ fn migration_module_not_verified_while_legacy_symbol_defined() {
         "## m\nPURPOSE migrate\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT RISK migration. LEGACY legacy_old_helper\nACCEPT t `echo ok`\n",
     )
     .unwrap();
-    let err = validation::check_legacy_symbols(store.path(), "m", work.path()).unwrap_err();
+    let check = validation::check_legacy_symbols(store.path(), "m", work.path());
     assert!(
-        err.kind == "legacy_symbol_present" && err.message.contains("legacy_old_helper"),
-        "migration module must refuse verification while a declared LEGACY symbol remains: {err:?}"
+        check.is_err_and(|err| err.kind == "legacy_symbol_present"
+            && err.message.contains("legacy_old_helper")),
+        "migration module must refuse verification while a declared LEGACY symbol remains"
     );
 }
 
@@ -998,9 +999,9 @@ fn declared_break_tolerated_until_owner_verified_then_refused() {
 #[test]
 fn module_without_red_accept_on_base_tree_not_claimable() {
     let store = tempfile::tempdir().unwrap();
-    let err = validation::check_module_red(store.path(), "m", "tree:base0").unwrap_err();
-    assert_eq!(
-        err.kind, "missing_module_red",
+    let check = validation::check_module_red(store.path(), "m", "tree:base0");
+    assert!(
+        check.is_err_and(|err| err.kind == "missing_module_red"),
         "module without a recorded RED accept on the base tree must not be claimable"
     );
     validation::record_module_red(store.path(), "m", "tree:base0", 1, "expected assertion failure")
@@ -1014,14 +1015,18 @@ fn module_without_red_accept_on_base_tree_not_claimable() {
 #[test]
 fn migration_parity_diff_fails_on_changed_output() {
     let store = tempfile::tempdir().unwrap();
-    validation::record_parity_baseline(store.path(), "m", "fixture-a", b"exact-bytes").unwrap();
+    let recorded = validation::record_parity_baseline(store.path(), "m", "fixture-a", b"exact-bytes");
+    assert!(
+        recorded.is_ok(),
+        "parity baseline must be recorded for migration module fixtures"
+    );
     assert!(
         validation::check_parity(store.path(), "m", "fixture-a", b"exact-bytes").is_ok(),
         "identical output passes parity gate"
     );
-    let err = validation::check_parity(store.path(), "m", "fixture-a", b"changed-bytes").unwrap_err();
-    assert_eq!(
-        err.kind, "parity_mismatch",
+    let diff = validation::check_parity(store.path(), "m", "fixture-a", b"changed-bytes");
+    assert!(
+        diff.is_err_and(|err| err.kind == "parity_mismatch"),
         "changed migration output must fail byte-for-byte parity diff"
     );
 }
@@ -1071,9 +1076,9 @@ fn blast_radius_risk_without_resolving_file_line_refused() {
             "catching_test": "tests/accept_gate.rs::candidate"
         }
     });
-    let err = orch::report::validate_blast_radius(work.path(), &tree, &verdict).unwrap_err();
-    assert_eq!(
-        err.kind, "invalid_blast_radius",
+    let check = orch::report::validate_blast_radius(work.path(), &tree, &verdict);
+    assert!(
+        check.is_err_and(|err| err.kind == "invalid_blast_radius"),
         "blast_radius risk without a resolving file:line must be refused"
     );
 }
@@ -1090,9 +1095,9 @@ fn blast_radius_cleared_item_without_why_refused() {
             "catching_test": "tests/accept_gate.rs::candidate"
         }
     });
-    let err = orch::report::validate_blast_radius(work.path(), &tree, &verdict).unwrap_err();
-    assert_eq!(
-        err.kind, "invalid_blast_radius",
+    let check = orch::report::validate_blast_radius(work.path(), &tree, &verdict);
+    assert!(
+        check.is_err_and(|err| err.kind == "invalid_blast_radius"),
         "blast_radius cleared item with empty why must be refused"
     );
 }
