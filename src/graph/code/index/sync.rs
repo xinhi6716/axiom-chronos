@@ -681,7 +681,7 @@ pub fn health(home: &Path, project_dir: &Path) -> Res<Health> {
     };
     let path = home.join("memory/memory.db");
     if !path.is_file() {
-        h.detail = "graph database missing".into();
+        h.detail = "not built yet".into();
         return Ok(h);
     }
     let result = (|| -> Res<()> {
@@ -692,6 +692,10 @@ pub fn health(home: &Path, project_dir: &Path) -> Res<Health> {
             .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
             .map_err(err)?
             == "ok";
+        if h.integrity_ok && !crate::graph::store::has_g_meta(&c)? {
+            h.detail = "not built yet".into();
+            return Ok(());
+        }
         h.schema_version = c
             .query_row(
                 "SELECT schema_version FROM g_meta WHERE singleton=1",

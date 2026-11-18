@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "source": "Hand-written ownership precedence fixture",
+  "modules": {
+    "base-short": ["src/base/"],
+    "data-owner": ["src/seams/request.rs"],
+    "gamma-dir": ["src/gamma/"],
+    "gamma-types": ["src/gamma/types.rs"],
+    "ops-exact": ["src/base/ops/special.rs"],
+    "ops-long": ["src/base/ops/"]
+  }
+}

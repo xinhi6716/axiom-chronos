@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "commit": "1234567890abcdef1234567890abcdef12345678",
+  "cycles": [],
+  "sccs": [],
+  "domain_edges": [
+    {
+      "from": "orch",
+      "to": "paper",
+      "files": [
+        "src/orch/old.rs"
+      ]
+    }
+  ],
+  "big_files": [],
+  "fan_out": {
+    "orch": [
+      "paper"
+    ]
+  }
+}
