@@ -6,8 +6,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Component, Path},
-    thread,
-    time::{Duration, Instant},
 };
 
 #[cfg(windows)]
@@ -15,51 +13,9 @@ mod native;
 #[cfg(windows)]
 pub use native::{capture, dpi, launch};
 
-pub(super) fn capture_when_ready<T>(
-    log_path: &str,
-    deadline: Instant,
-    check: impl FnMut() -> Result<(), String>,
-    snapshot: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    wait_ready_checked(log_path, deadline, check)?;
-    snapshot()
-}
-
-pub fn wait_ready(log_text_or_path: &str, deadline: Instant) -> Result<(), String> {
-    wait_ready_checked(log_text_or_path, deadline, || Ok(()))
-}
-
-pub fn wait_ready_checked(
-    log_text_or_path: &str,
-    deadline: Instant,
-    mut check: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
-    loop {
-        check()?;
-        if Instant::now() >= deadline {
-            return Err("content_ready timed out".into());
-        }
-        let log =
-            fs::read_to_string(log_text_or_path).unwrap_or_else(|_| log_text_or_path.to_owned());
-        let mut first_frame = false;
-        for line in log.lines() {
-            if Instant::now() >= deadline {
-                return Err("content_ready timed out".into());
-            }
-            let Ok(record) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            match record["t"].as_str() {
-                Some("first_frame") => first_frame = true,
-                Some("content_ready") if first_frame => return Ok(()),
-                _ => {}
-            }
-        }
-        thread::sleep(
-            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
-        );
-    }
-}
+mod ready;
+pub use ready::{wait_ready, wait_ready_checked};
+pub use ready::capture_when_ready;
 
 pub struct Png {
     pub width: u32,
