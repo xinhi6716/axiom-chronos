@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
-use super::{in_window, scan::parse_ms};
+use super::{in_window, scan::parse_ms, Instance, Tally};
 
 const FIELDS: [&str; 4] = ["input", "cached_input", "output", "reasoning"];
 
@@ -20,6 +20,7 @@ pub struct ModelUsage {
 
 pub(super) struct Sample {
     model: String,
+    source: String,
     counts: [Option<u64>; 4],
     pub ms: Option<i64>,
 }
@@ -31,6 +32,7 @@ fn model(value: &Value) -> Option<&str> {
 fn sample(slug: &str, record: &Value, counts: &Value, keys: [&[&str]; 4]) -> Sample {
     Sample {
         model: slug.to_owned(),
+        source: String::new(),
         counts: keys.map(|aliases| aliases.iter().find_map(|key| counts[*key].as_u64())),
         ms: record["timestamp"].as_str().and_then(parse_ms),
     }
@@ -189,11 +191,91 @@ pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<Mode
 }
 
 pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>) {
-    let samples = paths
-        .iter()
-        .flat_map(|path| read(path).unwrap_or_default())
-        .collect();
-    (samples, Vec::new())
+    let (mut samples, mut unreadable) = (Vec::new(), Vec::new());
+    for path in paths {
+        match read(path) {
+            Ok(read) => {
+                let source = path
+                    .file_stem()
+                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                samples.extend(read.into_iter().map(|sample| Sample {
+                    source: source.clone(),
+                    ..sample
+                }));
+            }
+            Err(_) => unreadable.push(path.display().to_string()),
+        }
+    }
+    (samples, unreadable)
+}
+
+fn tally<'a>(samples: impl Iterator<Item = &'a Sample>) -> Tally {
+    let mut tally = Tally::default();
+    for sample in samples {
+        let [input, cached, output, _] = sample.counts;
+        tally.calls += 1;
+        tally.unpriced_calls += 1;
+        tally.input += input.unwrap_or(0);
+        tally.cache_read += cached.unwrap_or(0);
+        tally.output += output.unwrap_or(0);
+        tally.peak_context = tally.peak_context.max(input.unwrap_or(0));
+        tally.missing[0] |= input.is_none();
+        tally.missing[1] |= cached.is_none();
+        tally.missing[3] |= output.is_none();
+    }
+    tally
+}
+
+fn merge(into: &mut Tally, from: &Tally) {
+    into.calls += from.calls;
+    into.unpriced_calls += from.unpriced_calls;
+    into.input += from.input;
+    into.cache_read += from.cache_read;
+    into.output += from.output;
+    into.peak_context = into.peak_context.max(from.peak_context);
+    for (flag, other) in into.missing.iter_mut().zip(from.missing) {
+        *flag |= other;
+    }
+    into.usd = (into.unpriced_calls == 0).then_some(into.priced_usd);
+}
+
+/// Joins in-window Gemini calls to the run's totals, per-model rows and instances.
+/// Pricing is unknown, so the run's `usd` becomes unknown; reasoning counts stay in `totals()`.
+pub(super) fn join(
+    samples: &[Sample],
+    window: Option<(i64, i64)>,
+    totals: &mut Tally,
+    rows: &mut BTreeMap<(String, String), Tally>,
+    instances: &mut Vec<Instance>,
+) {
+    let live = || samples.iter().filter(|s| in_window(s.ms, window));
+    for model in live()
+        .map(|s| &s.model)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let row = tally(live().filter(|s| &s.model == model));
+        merge(totals, &row);
+        merge(
+            rows.entry(("gemini".to_owned(), model.clone()))
+                .or_default(),
+            &row,
+        );
+    }
+    for source in live()
+        .map(|s| &s.source)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let mut own = live().filter(|s| &s.source == source).peekable();
+        let peak_model = own.peek().map_or_else(String::new, |s| s.model.clone());
+        instances.push(Instance {
+            id: source.clone(),
+            agent_type: "gemini".to_owned(),
+            description: None,
+            peak_model,
+            compactions: 0,
+            tally: tally(own),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -259,6 +341,7 @@ mod tests {
     fn window_keeps_only_dated_samples_inside_it() {
         let dated = |ms| Sample {
             model: "gemini-3-pro".into(),
+            source: String::new(),
             counts: [Some(1); 4],
             ms,
         };

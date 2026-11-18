@@ -222,6 +222,8 @@ pub struct Ledger {
     pub codex: Vec<CodexRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gemini: Vec<gemini::ModelUsage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gemini_unreadable: Vec<String>,
     #[serde(skip)]
     pub codex_missing_models: Vec<String>,
     pub codex_runs_without_usage: u64,
@@ -371,7 +373,8 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
 fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
     let mut runs = BTreeMap::<String, Run>::new();
     for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
-        let Some((session, cwd)) = scan::log_identity(&log).or_else(|| gemini::identity(&log)) else {
+        let identity = scan::log_identity(&log).or_else(|| gemini::identity(&log));
+        let Some((session, cwd)) = identity else {
             continue;
         };
         let run = runs.entry(session).or_default();
@@ -553,11 +556,7 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
     let mut codex_missing_models = Vec::new();
     let (mut copied_calls, mut compactions, mut skipped_lines) = (0, 0, 0);
     let mut claude_code_usd = None;
-    let gemini_samples: Vec<_> = run
-        .logs
-        .iter()
-        .flat_map(|path| gemini::read(path).unwrap_or_default())
-        .collect();
+    let (gemini_samples, gemini_unreadable) = gemini::read_all(&run.logs);
 
     for source in &sources {
         let scanned = match scan::scan(&source.path) {
@@ -736,6 +735,7 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
             tally: instance,
         });
     }
+    gemini::join(&gemini_samples, window, &mut totals, &mut rows, &mut instances);
     instances.sort_by(|a, b| {
         b.tally
             .peak_context
@@ -798,6 +798,7 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
             instances,
             codex: codex.into_values().collect(),
             gemini: gemini::totals(&gemini_samples, window),
+            gemini_unreadable,
             codex_missing_models,
             codex_runs_without_usage,
             warnings,
@@ -836,6 +837,9 @@ pub fn ledger(locations: &Locations, session: Option<&str>) -> Res<Ledger> {
 pub fn render(ledger: &Ledger) -> String {
     use std::fmt::Write;
     let mut out = report::render(ledger);
+    for path in &ledger.gemini_unreadable {
+        let _ = writeln!(out, "\nGemini usage log unreadable, usage unknown: {path}");
+    }
     if !ledger.gemini.is_empty() {
         let _ = writeln!(out, "\nGemini tokens by model:");
         let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());

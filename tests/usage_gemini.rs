@@ -109,7 +109,10 @@ fn gemini_calls_join_the_run_totals_and_per_model_rows() {
     assert_eq!(gemini["output"], 35);
     assert!(gemini["usd"].is_null());
     let agy = agent_row(&ledger, "gemini-4-argon-high");
-    assert_eq!((agy["input"].as_u64(), agy["output"].as_u64()), (Some(16250), Some(1110)));
+    assert_eq!(
+        (agy["input"].as_u64(), agy["output"].as_u64()),
+        (Some(16250), Some(1110))
+    );
     let instances = ledger["instances"].as_array().map(Vec::len);
     assert_eq!(instances, Some(2), "each Gemini log is an instance");
 }
@@ -139,10 +142,25 @@ fn session_document_and_api_logs_are_read() {
 fn period_window_filters_gemini_rows_and_counts_undated_calls() {
     let (_home, loc) = fixture(&[AGY, UNDATED, OLD]);
     let period = usage::period(&loc, NOW_MS, 1).unwrap();
-    assert_eq!(period.undated_calls, 1, "the undated Gemini call is counted");
+    assert_eq!(
+        period.undated_calls, 1,
+        "the undated Gemini call is counted"
+    );
     let run = &period.runs[0];
-    let models: Vec<_> = run.ledger.gemini.iter().map(|row| row.model.as_str()).collect();
-    assert_eq!(models, ["gemini-4-argon-high"], "only the dated in-window sample");
-    assert_eq!(period.history[0].calls, 3, "history keeps every Gemini call");
+    let models: Vec<_> = run
+        .ledger
+        .gemini
+        .iter()
+        .map(|row| row.model.as_str())
+        .collect();
+    assert_eq!(
+        models,
+        ["gemini-4-argon-high"],
+        "only the dated in-window sample"
+    );
+    assert_eq!(
+        period.history[0].calls, 3,
+        "history keeps every Gemini call"
+    );
     assert_eq!(period.history[0].unpriced_calls, 3);
 }

@@ -242,7 +242,11 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
         )
     };
 
-    assert_eq!(kind(attach(&handle, "first")), "ok", "first client attaches by handle");
+    assert_eq!(
+        kind(attach(&handle, "first")),
+        "ok",
+        "first client attaches by handle"
+    );
     assert_eq!(
         kind(attach(SESSION, "first")),
         "ok",
@@ -261,7 +265,9 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
         goal::open(&home, SESSION, "steer wish", temp.path().to_str()).unwrap();
     }
     let reply = steer::request(&home, &msg(text.clone(), "first")).unwrap();
-    let pending = goal::load(&home, SESSION).unwrap().and_then(|g| g.interjection);
+    let pending = goal::load(&home, SESSION)
+        .unwrap()
+        .and_then(|g| g.interjection);
     assert_eq!(
         pending.as_ref().map(|i| i.prompt.as_str()),
         Some("Check the units."),
