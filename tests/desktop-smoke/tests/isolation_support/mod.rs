@@ -162,7 +162,7 @@ fn service_alive(pid: u32, expected: Option<u64>) -> Result<Option<u64>, String>
         Ok((code == STILL_ACTIVE as u32 && expected.is_none_or(|s| s == start)).then_some(start))
     }
 }
-fn image(pid: u32) -> Option<PathBuf> {
+pub fn image(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -251,6 +251,65 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
         creation_time(pid).expect("read launched process creation time"),
     );
     launched
+}
+struct Search {
+    pid: u32,
+    hwnd: HWND,
+    area: i64,
+}
+unsafe extern "system" fn visit_largest(hwnd: HWND, param: LPARAM) -> i32 {
+    let search = &mut *(param as *mut Search);
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
+        let mut rect: RECT = mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
+            if area > search.area {
+                search.area = area;
+                search.hwnd = hwnd;
+            }
+        }
+    }
+    1
+}
+pub fn main_window(pid: u32) -> Result<HWND, String> {
+    let mut search = Search { pid, hwnd: std::ptr::null_mut(), area: 0 };
+    unsafe {
+        EnumWindows(Some(visit_largest), &mut search as *mut _ as LPARAM);
+    }
+    if search.hwnd.is_null() {
+        Err("no visible application window".into())
+    } else {
+        Ok(search.hwnd)
+    }
+}
+pub fn launch_detached(
+    exe: &Path,
+    home: &Path,
+    args: &[&str],
+    stderr: Stdio,
+) -> Result<(u32, u64, Place), String> {
+    let launched = launch(exe, home, args, stderr);
+    let pid = launched.child.id();
+    let place = launched.place;
+    let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
+    std::mem::forget(launched);
+    Ok((pid, start, place))
+}
+pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
+    stop_if_same(pid, start);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid, start) {
+        if Instant::now() >= deadline {
+            return Err(format!("pid {pid} did not exit after termination"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop_serve_since(home, Duration::from_secs(10), Some(start))
+}
+pub fn instance_alive(pid: u32, start: u64) -> bool {
+    alive(pid, start)
 }
 pub fn verify_instance(pid: u32, built_exe: &Path) -> Result<(), String> {
     let running = image(pid)
@@ -682,6 +741,22 @@ pub mod input {
         for (msg, flags) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
             if unsafe { PostMessageW(hwnd, msg, flags, pos) } == 0 {
                 return Err(format!("PostMessageW click {msg:#x} failed"));
+            }
+        }
+        Ok(())
+    }
+    pub fn post_key(hwnd: HWND, vk: u16) -> Result<(), String> {
+        for (msg, repeat_and_flags) in [(WM_KEYDOWN, 1isize), (WM_KEYUP, (1isize << 30) | (1isize << 31) | 1)] {
+            if unsafe { PostMessageW(hwnd, msg, vk as usize, repeat_and_flags) } == 0 {
+                return Err(format!("PostMessageW key {msg:#x} failed"));
+            }
+        }
+        Ok(())
+    }
+    pub fn post_text(hwnd: HWND, text: &str) -> Result<(), String> {
+        for unit in text.encode_utf16() {
+            if unsafe { PostMessageW(hwnd, WM_CHAR, unit as usize, 1) } == 0 {
+                return Err("PostMessageW char failed".into());
             }
         }
         Ok(())

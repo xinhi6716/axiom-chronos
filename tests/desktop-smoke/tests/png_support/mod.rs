@@ -11,9 +11,11 @@ use std::{
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub use native::{capture, capture_pid, dpi, launch};
 
 mod ready;
+#[allow(unused_imports)]
 pub use ready::{wait_ready, wait_ready_checked};
 pub use ready::capture_when_ready;
 

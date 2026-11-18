@@ -123,44 +123,11 @@ fn check(app: &App) -> Result<(), String> {
     }
     Ok(())
 }
-struct Search {
-    pid: u32,
-    hwnd: HWND,
-    area: i64,
-}
-unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
-    let search = &mut *(param as *mut Search);
-    let mut pid = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) != 0 {
-            let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
-            if area > search.area {
-                search.area = area;
-                search.hwnd = hwnd;
-            }
-        }
-    }
-    1
-}
 fn window(app: &App) -> Result<HWND, String> {
     window_of(app.child.lock().unwrap().child.id())
 }
 fn window_of(pid: u32) -> Result<HWND, String> {
-    let mut s = Search {
-        pid,
-        hwnd: std::ptr::null_mut(),
-        area: 0,
-    };
-    unsafe {
-        EnumWindows(Some(visit), &mut s as *mut _ as isize);
-    }
-    if s.hwnd.is_null() {
-        Err("no visible application window".into())
-    } else {
-        Ok(s.hwnd)
-    }
+    isolation::main_window(pid)
 }
 fn grab(hwnd: HWND) -> Result<Png, String> {
     unsafe {
