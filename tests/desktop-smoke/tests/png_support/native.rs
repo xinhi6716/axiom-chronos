@@ -170,6 +170,7 @@ pub fn dpi(app: &App) -> u32 {
 pub fn capture(app: &App) -> Result<Png, String> {
     let _dpi_context = DpiContext::enter()?;
     check(app)?;
+    app.child.lock().unwrap().verify_build()?;
     let log_path = app.log.to_str().ok_or("capture log path is not UTF-8")?;
     capture_when_ready(log_path, Instant::now() + Duration::from_secs(30), || check(app), || {
         check(app)?;

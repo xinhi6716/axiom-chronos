@@ -1,6 +1,8 @@
 #![allow(dead_code)]
+mod build_identity;
 mod geometry;
 mod pids;
+pub use build_identity::verify_build;
 pub use geometry::*;
 pub use pids::*;
 use std::{
@@ -198,6 +200,7 @@ fn service_pid(home: &Path) -> Result<Option<u32>, String> {
 pub struct Launched {
     pub child: Child,
     pub place: Place,
+    exe: PathBuf,
     home: PathBuf,
     since: u64,
     recorded_service: Mutex<Option<(u32, u64)>>,
@@ -232,6 +235,7 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
     let launched = Launched {
         child,
         place: chosen,
+        exe: exe.to_owned(),
         home: home.to_owned(),
         since,
         recorded_service: Mutex::new(None),
@@ -248,7 +252,15 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
     );
     launched
 }
+pub fn verify_instance(pid: u32, built_exe: &Path) -> Result<(), String> {
+    let running = image(pid)
+        .ok_or_else(|| format!("stale_build: cannot read the image path of pid {pid}"))?;
+    verify_build(&running, built_exe, &axiom::engine::binary_id)
+}
 impl Launched {
+    pub fn verify_build(&self) -> Result<(), String> {
+        verify_instance(self.child.id(), &self.exe)
+    }
     fn record_service(&self) -> Result<(), String> {
         if let Some(pid) = service_pid(&self.home)? {
             if let Some(start) = creation_time(pid) {
