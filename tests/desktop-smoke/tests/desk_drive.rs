@@ -210,6 +210,30 @@ fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
     assert!(failing.path().join("session.json").exists(), "a failed stop must keep the session so cleanup can be retried");
 }
 
+#[test]
+fn verify_skill_is_complete_and_its_map_resolves() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
+    let skill = std::fs::read_to_string(root.join("SKILL.md")).expect("verify-chronos/SKILL.md");
+    assert!(skill.starts_with("---
+name: verify-chronos
+description: "), "frontmatter must register the skill");
+    for section in ["## Launch", "## Doctor", "## Drive", "## Evidence", "## Cleanup", "## Helpers"] {
+        assert!(skill.contains(section), "SKILL.md must have {section}");
+    }
+    for group in SIX {
+        assert!(skill.contains(group), "SKILL.md must name the {group} group");
+    }
+    let index = std::fs::read_to_string(root.join("features/README.md")).expect("features/README.md");
+    let linked: Vec<&str> = index.lines().filter_map(|line| line.split("](").nth(1)).filter_map(|rest| rest.split(')').next()).collect();
+    assert!(linked.len() >= 3, "the map must list features: {linked:?}");
+    for file in linked {
+        let text = std::fs::read_to_string(root.join("features").join(file)).unwrap_or_else(|e| panic!("mapped feature file {file}: {e}"));
+        for heading in ["## Sub-features", "## How to get to it (user POV)", "## Driving it with desk-drive", "## Gotchas"] {
+            assert!(text.contains(heading), "{file} must have {heading}");
+        }
+    }
+}
+
 #[cfg(windows)]
 struct Managed {
     session: PathBuf,
