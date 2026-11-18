@@ -1,0 +1,4 @@
+id	track	state
+w1	default	superseded:w2
+w2	default	verified
+p1	default	verified

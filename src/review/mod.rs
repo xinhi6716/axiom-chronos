@@ -31,24 +31,11 @@ const LISTING_BYTES: usize = 8_000;
 /// Room kept for the text between the listing and the diffs, and the note on a cut listing.
 const FIXED_TEXT: usize = 400;
 const CONTEXT: &str = "-U20";
-const TOKEN_CAP: u64 = 400_000;
-const TOKEN_CAP_ENV: &str = "AXIOM_REVIEW_TOKEN_CAP";
-
-/// The Codex token cap: `AXIOM_REVIEW_TOKEN_CAP` when it is a positive count, else 400k.
 /// `axiom review --diff-only`, or `AXIOM_REVIEW_DIFF_ONLY=1`: Codex judges from the diff alone.
-/// Each file it opens resends the whole context, so exploring a large change can exhaust the cap.
 pub fn diff_only() -> bool {
     std::env::var(DIFF_ONLY_ENV).is_ok_and(|v| v.trim() == "1")
 }
 const DIFF_ONLY_ENV: &str = "AXIOM_REVIEW_DIFF_ONLY";
-
-pub fn token_cap() -> u64 {
-    std::env::var(TOKEN_CAP_ENV)
-        .ok()
-        .and_then(|v| v.trim().replace('_', "").parse::<u64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(TOKEN_CAP)
-}
 
 pub struct Config {
     pub codex: Res<Vec<String>>,
@@ -61,8 +48,8 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Self {
         Self {
-            codex: base::resolve_command("AXIOM_CODEX_CMD", "codex"),
-            agy: base::resolve_command("AXIOM_AGY_CMD", "agy"),
+            codex: council::commands::resolve("AXIOM_CODEX_CMD", "codex"),
+            agy: council::commands::resolve("AXIOM_AGY_CMD", "agy"),
             codex_timeout: Duration::from_secs(900),
             agy_timeout: Duration::from_secs(600),
             schema_dir: base::axiom_home().join("review"),
@@ -363,7 +350,7 @@ fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &V
         keep_plugins: vec![],
         web_search: false,
     };
-    let report = match server.run_cancellable(&run, Some(token_cap()), Some(stop)) {
+    let report = match server.run_cancellable(&run, None, Some(stop)) {
         Ok(report) => report,
         Err(e) => return Attempt::Failed(e),
     };
@@ -527,20 +514,5 @@ pub fn command(args: &[String]) -> i32 {
             eprintln!("axiom: {}", e.message);
             1
         }
-    }
-}
-
-#[cfg(test)]
-mod cap_tests {
-    use super::*;
-
-    #[test]
-    fn the_token_cap_reads_a_positive_count_and_falls_back_otherwise() {
-        for (value, want) in [("700_000", 700_000), ("0", TOKEN_CAP), ("lots", TOKEN_CAP), ("", TOKEN_CAP)] {
-            std::env::set_var(TOKEN_CAP_ENV, value);
-            assert_eq!(token_cap(), want, "{value:?}");
-        }
-        std::env::remove_var(TOKEN_CAP_ENV);
-        assert_eq!(token_cap(), TOKEN_CAP);
     }
 }

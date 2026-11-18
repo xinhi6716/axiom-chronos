@@ -1,0 +1,247 @@
+[
+  {
+    "artifact": "windows-2/none/calls-final.jsonl",
+    "bytes": 4825,
+    "sha256": "17b405731ad160521a38d7f0be4978bf2a69d53d3ac81eb1a4527196e0e4eb2e"
+  },
+  {
+    "artifact": "windows-2/none/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "1d5ec1278b6278ac234ead9261c64f33e626846e6e2cf4e88efac3614e84ad23"
+  },
+  {
+    "artifact": "windows-2/none/inflight.jsonl",
+    "bytes": 2373,
+    "sha256": "cd12a4e6073d8ccd24aa268935179ce98b6f9eab012d7ca6df127203015d95ac"
+  },
+  {
+    "artifact": "windows-2/none/processes.json",
+    "bytes": 98,
+    "sha256": "66f76db154a7bc7cc216782cdf783a1906e83611c8e10c51b769b43e32231770"
+  },
+  {
+    "artifact": "windows-2/none/result.json",
+    "bytes": 3038,
+    "sha256": "da735f737470b2cf3adbe40e06de7f2555f48daf9dc63a2dee4a305d983adf67"
+  },
+  {
+    "artifact": "windows-2/none/store-holder.txt",
+    "bytes": 59,
+    "sha256": "05c6e1e9687c369f2ccc342e9264e04784e05ec40ca91c865758e3340d249e75"
+  },
+  {
+    "artifact": "windows-2/none/workload.log",
+    "bytes": 134,
+    "sha256": "fb588e129933af611c6cc9e2d1497341ae08ceb1bdca027ec6c815ef4faadaa1"
+  },
+  {
+    "artifact": "windows-2/slow_git/calls-final.jsonl",
+    "bytes": 4825,
+    "sha256": "f3881ea740819c44251881bb09a3619df29d97390b74aba875ee2d7b2f21efc3"
+  },
+  {
+    "artifact": "windows-2/slow_git/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "a5b76ee0f97e749dad8595b32c38661817745b8e29fea73db3f91caeafd157e2"
+  },
+  {
+    "artifact": "windows-2/slow_git/inflight.jsonl",
+    "bytes": 2373,
+    "sha256": "dce2254cff8c5c19c4169c74569e760a4085aededd369ffb814bfff1a799940f"
+  },
+  {
+    "artifact": "windows-2/slow_git/processes.json",
+    "bytes": 98,
+    "sha256": "d2d63b841a9535ce4d911c63576837d6dc3ddb1971c5e0230930e67e924863ac"
+  },
+  {
+    "artifact": "windows-2/slow_git/result.json",
+    "bytes": 3042,
+    "sha256": "799705630831b36ad88b6f6f1f008639f78468f3547a90eb357b45805f1c5642"
+  },
+  {
+    "artifact": "windows-2/slow_git/store-holder.txt",
+    "bytes": 59,
+    "sha256": "ae8103b1beafbaa6614b845963115571b0a408c70d24004de4519d18c60f0b0d"
+  },
+  {
+    "artifact": "windows-2/slow_git/workload.log",
+    "bytes": 134,
+    "sha256": "c5b614da25e0fad98fdd71feb172d11c4682fcc057df5e6d3f78d5e0138e02ef"
+  },
+  {
+    "artifact": "windows-2/events/calls-final.jsonl",
+    "bytes": 4844,
+    "sha256": "184f21d7375fcb5fff21c30d374a435fe8ebb0f79de86ea68dc5098d5576efe3"
+  },
+  {
+    "artifact": "windows-2/events/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "1a20ab0391e964716582d76740b4ced0fb3ed7f43b40523558a526add0dfb397"
+  },
+  {
+    "artifact": "windows-2/events/events-holder.txt",
+    "bytes": 43,
+    "sha256": "17c12b98a238f3aea898b9fcbeb4fa6be63deeac27f071b2005fefc16fed2d38"
+  },
+  {
+    "artifact": "windows-2/events/holder.log",
+    "bytes": 141,
+    "sha256": "64c3df8551ff4f3c7723ef1a661dd64000bb05b35159344a7fb25c3d0fe1c2b6"
+  },
+  {
+    "artifact": "windows-2/events/inflight.jsonl",
+    "bytes": 2381,
+    "sha256": "6195dd096ac399b66ba654c06a7a1c50850661f3ff112623b3cd200aea62e1f3"
+  },
+  {
+    "artifact": "windows-2/events/processes.json",
+    "bytes": 199,
+    "sha256": "bbdff6f4bc0052d21c13e8c40fa19ea772bec300a8a816722933e6d51d55dc65"
+  },
+  {
+    "artifact": "windows-2/events/result.json",
+    "bytes": 3056,
+    "sha256": "9e358d247be7068b457705d8d8c2fd9317e438b12b009bbbfe9665922dec4116"
+  },
+  {
+    "artifact": "windows-2/events/store-holder.txt",
+    "bytes": 67,
+    "sha256": "0340ef8901c4e9cbf220f21666e527fa046989f6f365c4d15e66bd998978bfd0"
+  },
+  {
+    "artifact": "windows-2/events/workload.log",
+    "bytes": 134,
+    "sha256": "019a6c20a36a3771512118b516a67f2fc1d0c5bf72ed15b48097825df507dca9"
+  },
+  {
+    "artifact": "wsl-2/none/calls-final.jsonl",
+    "bytes": 4921,
+    "sha256": "46494b8f399af227ee382ba99e50e7a395b67cb1c78215ede9a607c150f87967"
+  },
+  {
+    "artifact": "wsl-2/none/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "9007532c2be0637233029243fbe5808625cc4d88015160c021959645a7be04bb"
+  },
+  {
+    "artifact": "wsl-2/none/gdb.txt",
+    "bytes": 67912,
+    "sha256": "1c636b1f3b54af8c963dacc6fd042854b00729624ee85430e28d524f96ffdbc8"
+  },
+  {
+    "artifact": "wsl-2/none/inflight.jsonl",
+    "bytes": 441,
+    "sha256": "8dc117d837184f92ac1f95ff67c583028e9f886d6a402da9039eaba410b3b485"
+  },
+  {
+    "artifact": "wsl-2/none/processes.json",
+    "bytes": 92,
+    "sha256": "45f230911b7a77d947da2496414a799ae4ee5ab0f025235ad196f3aadeec21eb"
+  },
+  {
+    "artifact": "wsl-2/none/result.json",
+    "bytes": 2911,
+    "sha256": "da27aedcd204ed1d63c94db288126ac8456233567c1215d9b6b5390fc5fb156d"
+  },
+  {
+    "artifact": "wsl-2/none/store-holder.txt",
+    "bytes": 56,
+    "sha256": "49a4a1225834e5234a875c38677638cc12035402453443228e04981ddcc0ff0e"
+  },
+  {
+    "artifact": "wsl-2/none/workload.log",
+    "bytes": 134,
+    "sha256": "cc7d4cb33a6c6770a24407d7ed83e448fa972bdf7e551c98f8a4d591ffa95b08"
+  },
+  {
+    "artifact": "wsl-2/slow_git/calls-final.jsonl",
+    "bytes": 4921,
+    "sha256": "4c01a6363f4bbada87e9bde0e31453f45f8c2492aa606261c6b1d13facc2f3d4"
+  },
+  {
+    "artifact": "wsl-2/slow_git/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "d59b61b5c457fe94addc5151a5cc56b43fd604b260d4f97829d0a894cf873b85"
+  },
+  {
+    "artifact": "wsl-2/slow_git/gdb.txt",
+    "bytes": 67110,
+    "sha256": "1eb23ed3f29d9fd53553e1889c378676d1fd5b29898c3bcbad4eb5b3e5a72008"
+  },
+  {
+    "artifact": "wsl-2/slow_git/inflight.jsonl",
+    "bytes": 2421,
+    "sha256": "08d27e1d0e91e736194d46514d5e4114e9d210f6eac52ad76c1efae2976d7b54"
+  },
+  {
+    "artifact": "wsl-2/slow_git/processes.json",
+    "bytes": 92,
+    "sha256": "7bf02f1e326ad36edd1dadfadff96d44b190e429ec335d9fd2cfc2b978c9c44b"
+  },
+  {
+    "artifact": "wsl-2/slow_git/result.json",
+    "bytes": 3324,
+    "sha256": "6c5feb920588fa3154c0598e4a47f2232fb9c493de811c6bd5b96964d63e819f"
+  },
+  {
+    "artifact": "wsl-2/slow_git/store-holder.txt",
+    "bytes": 56,
+    "sha256": "bcafeed53387185d87b263e97de7a54d29b2e3d9c31ec5aae7c5eeb97e2497cf"
+  },
+  {
+    "artifact": "wsl-2/slow_git/workload.log",
+    "bytes": 134,
+    "sha256": "bbc8ab18a1390db7fd9a4402de5c783281c3c6edc33d00443a6449dc8ea534b9"
+  },
+  {
+    "artifact": "wsl-2/events/calls-final.jsonl",
+    "bytes": 4940,
+    "sha256": "95fb6695f8e910e436de0d9de7e2be4054838a1eed601233c04f432ce10a6447"
+  },
+  {
+    "artifact": "wsl-2/events/capture.sqlite",
+    "bytes": 12288,
+    "sha256": "7158b0a927f3f4a402b271c07d2bb975aba6cd1cced16f2fbec907b35fb163e5"
+  },
+  {
+    "artifact": "wsl-2/events/events-holder.txt",
+    "bytes": 43,
+    "sha256": "ed2aa75616d730e4e1e5578cd9698dbbb9d7135c0a431006e6c4f8fab6893c9d"
+  },
+  {
+    "artifact": "wsl-2/events/gdb.txt",
+    "bytes": 66630,
+    "sha256": "fa8e7cdba44204677624ba3b76f229d559667c9cabf5e66cb5518294f7b4c872"
+  },
+  {
+    "artifact": "wsl-2/events/holder.log",
+    "bytes": 141,
+    "sha256": "41e7e2d8359b61fee0d2fd24d45b5c0c5bfad08a9f108eadd5e8b5169945e1a2"
+  },
+  {
+    "artifact": "wsl-2/events/inflight.jsonl",
+    "bytes": 2429,
+    "sha256": "0a20dce83e5359a1ceef6aae166329a2615923341dac4821a4d2df65a61cdbc2"
+  },
+  {
+    "artifact": "wsl-2/events/processes.json",
+    "bytes": 189,
+    "sha256": "da3ab97ac0c79a82cf614380368bd76bdb6b89ee5ab21e28a01bef3293c2ce87"
+  },
+  {
+    "artifact": "wsl-2/events/result.json",
+    "bytes": 3334,
+    "sha256": "38eefb8ba5fbe4a7663cf44f023c8b60e9432b867bc81e043bf1299f57f8a4e0"
+  },
+  {
+    "artifact": "wsl-2/events/store-holder.txt",
+    "bytes": 64,
+    "sha256": "369496ac959710c576c56bf2a21d843798749c1c8060fb1fa0f61f1d5300389c"
+  },
+  {
+    "artifact": "wsl-2/events/workload.log",
+    "bytes": 134,
+    "sha256": "ee7018bbfdeeb62cf951f7d5b1b1a99a24bc2b1e34ff7165a0e6f7c48a715067"
+  }
+]

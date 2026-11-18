@@ -69,8 +69,7 @@ struct Checkpoint {
 }
 pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report: Option<&Value>) -> Res<Option<Value>> {
     with_lock(store, false, || {
-        let data = std::fs::read(checkpoint_path(store, unit)).map_err(|e| Failure::new("io", e.to_string()))?;
-        let mut cp: Checkpoint = serde_json::from_slice(&data).map_err(|e| Failure::new("io", e.to_string()))?;
+        let mut cp = read_checkpoint(store, unit)?;
         if cp.attempt_id != attempt { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
         if let Some(report) = report {
             cp.worker_result = Some(report.clone());
@@ -84,10 +83,7 @@ pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report:
 // Stage transitions and their durable result share the claim's store lock.
 pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &str, repo: &Path) -> Res<()> {
     with_lock(store, false, || {
-        let path = checkpoint_path(store, unit);
-        let mut cp: Checkpoint = serde_json::from_slice(&std::fs::read(&path)
-            .map_err(|e| Failure::new("io", e.to_string()))?)
-            .map_err(|e| Failure::new("io", e.to_string()))?;
+        let mut cp = read_checkpoint(store, unit)?;
         if cp.attempt_id != attempt { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
         let rank = |s: &str| match s { "reviewed" => 4, "selfchecked" => 3, "verified" => 2, "worker_done" => 1, _ => 0 };
         if rank(stage) > rank(&cp.stage) { cp.stage = stage.into(); }
@@ -107,6 +103,10 @@ pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &
 }
 fn checkpoint_path(store: &Path, unit: &str) -> PathBuf {
     store.join("checkpoints").join(format!("{unit}.json"))
+}
+fn read_checkpoint(store: &Path, unit: &str) -> Res<Checkpoint> {
+    let bytes = std::fs::read(checkpoint_path(store, unit)).map_err(|e| Failure::new("io", e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))
 }
 fn write_checkpoint(store: &Path, cp: &Checkpoint) -> Res<()> {
     let path = checkpoint_path(store, &cp.unit);
@@ -154,9 +154,7 @@ fn completed_brief_matches(store: &Path, unit: &str, brief_path: &Path) -> Res<b
 }
 pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::codex::routing::RoutingSnapshot) -> Res<()> {
     with_lock(store, false, || {
-        let path = checkpoint_path(store, unit);
-        let data = std::fs::read(path).map_err(|e| Failure::new("io", e.to_string()))?;
-        let mut cp: Checkpoint = serde_json::from_slice(&data).map_err(|e| Failure::new("io", e.to_string()))?;
+        let mut cp = read_checkpoint(store, unit)?;
         if cp.attempt_id != snapshot.attempt_id { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
         cp.routing = Some(snapshot.clone());
         cp.updated = base::now_iso();
@@ -595,7 +593,7 @@ fn begin_inner(
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
-    with_lock(store, false, || {
+    let (result, opened) = with_lock(store, false, || {
         let units = read_units(store)?;
         let u = units
             .iter()
@@ -613,9 +611,8 @@ fn begin_inner(
             if held || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
                 return Err(Failure::new("already_running", format!("unit {unit} is already running: {text}")));
             }
-            let cp: Checkpoint = std::fs::read(checkpoint_path(store, unit)).ok()
-                .and_then(|data| serde_json::from_slice(&data).ok())
-                .filter(|cp: &Checkpoint| cp.unit == unit && cp.attempt_id == c.attempt && matches!(cp.stage.as_str(), "claimed" | "worker_done" | "verified" | "selfchecked" | "reviewed"))
+            let cp = read_checkpoint(store, unit).ok()
+                .filter(|cp| cp.unit == unit && cp.attempt_id == c.attempt && matches!(cp.stage.as_str(), "claimed" | "worker_done" | "verified" | "selfchecked" | "reviewed"))
                 .ok_or_else(|| Failure::new("outcome_unknown", format!("claim outcome unknown: {text}")))?;
             // Later checkpoints only finish the existing attempt; a claimed
             // checkpoint would start a worker again for completed work.
@@ -635,7 +632,7 @@ fn begin_inner(
             write_checkpoint(store, &cp)?;
             save_claims(store, &disk)?;
             active.insert(key(store, unit), Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() });
-            return Ok(Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }));
+            return Ok((Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }), None));
         }
         // A legacy store may have no run evidence; changed trees also do not
         // make an explicitly completed unit eligible for a new execution
@@ -701,7 +698,7 @@ fn begin_inner(
         // A completed unit passed the check above only because it was reusable;
         // it is not checked again, so a later tree change cannot start a worker.
         if completed || reusable(store, u, &brief.scope, &rows, repo, needs_accept(store, unit)?)? {
-            return Ok(None);
+            return Ok((None, None));
         }
         let count = rows.iter().filter(|r| r.kind == "run").count();
         if astra_required {
@@ -744,6 +741,7 @@ fn begin_inner(
         });
         let bytes = std::fs::read(&u.brief).map_err(|e| Failure::new("io", e.to_string()))?;
         let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None };
+        let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
         write_checkpoint(store, &cp)?;
         save_claims(store, &disk)?;
         active.insert(
@@ -754,12 +752,18 @@ fn begin_inner(
                 base,
             },
         );
-        Ok(Some(Begin::Run {
-            brief,
-            attempt,
-            attempt_id,
-        }))
-    })
+        Ok((Some(Begin::Run { brief, attempt, attempt_id }), Some(opened)))
+    })?;
+    drop(active);
+    if let Some(opened) = opened {
+        hooks::on_claim(store, &opened).map_err(|mut error| {
+            if let Err(rollback) = clear_claim(store, unit, &opened.attempt_id, None) {
+                error.message.push_str(&format!("; rollback of {} failed: {rollback}", opened.attempt_id));
+            }
+            error
+        })?;
+    }
+    Ok(result)
 }
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
@@ -811,9 +815,7 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
         let mut disk = read_claims(store)?;
         let claim = disk.iter_mut().find(|c| c.unit == unit && c.attempt == attempt_id)
             .ok_or_else(|| Failure::new("claim_mismatch", "claim does not match"))?;
-        let mut cp: Checkpoint = serde_json::from_slice(&std::fs::read(checkpoint_path(store, unit))
-            .map_err(|e| Failure::new("io", e.to_string()))?)
-            .map_err(|e| Failure::new("io", e.to_string()))?;
+        let mut cp = read_checkpoint(store, unit)?;
         if cp.attempt_id != attempt_id { return Err(Failure::new("claim_mismatch", "checkpoint does not match")); }
         cp.pid = 0;
         cp.updated = base::now_iso();
@@ -826,33 +828,37 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
     })
 }
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
+    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
+}
+fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
     let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
-    with_lock(store, false, || {
+    let (end, checkpoint_cleanup) = with_lock(store, false, || {
         let mut disk = read_claims(store)?;
         let index = disk
             .iter()
             .position(|c| c.unit == unit && c.attempt == attempt_id)
-            .ok_or_else(|| {
-                Failure::new(
-                    "claim_mismatch",
-                    "claim not found or attempt does not match",
-                )
-            })?;
+            .ok_or_else(|| Failure::new("claim_mismatch", "claim not found or attempt does not match"))?;
+        let end = settle_as.filter(|_| !read_checkpoint(store, unit).is_ok_and(|cp| {
+            cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
+        }));
         let removed = disk.remove(index);
-        save_claims(store, &disk)?;
-        match std::fs::remove_file(checkpoint_path(store, unit)) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(Failure::new("io", e.to_string())),
+        if settle_as.is_none() {
+            for peer in &mut disk {
+                peer.peers.retain(|id| id != attempt_id);
+            }
         }
-
+        save_claims(store, &disk)?;
+        let checkpoint_cleanup = match std::fs::remove_file(checkpoint_path(store, unit)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new("io", e.to_string())),
+            _ => Ok(()),
+        };
         if active
             .get(&key(store, unit))
             .is_some_and(|c| c.attempt_id == attempt_id)
         {
             active.remove(&key(store, unit));
         }
-        if store.join("modules.md").is_file()
+        if settle_as.is_some() && store.join("modules.md").is_file()
             && !removed.module.is_empty()
             && scheduler::module_verified(store, &removed.module)?
         {
@@ -864,11 +870,14 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
                 serde_json::json!({}),
             )?;
         }
-        Ok(())
-    })
+        Ok((end, checkpoint_cleanup))
+    })?;
+    drop(active);
+    if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
+    checkpoint_cleanup
 }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
-    release_claim(store, unit, attempt_id).is_ok()
+    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)).is_ok()
 }
 pub fn running() -> Vec<String> {
     let mut v: Vec<_> = claims()
@@ -896,7 +905,7 @@ pub fn waiting_units(store: &Path) -> Res<Vec<Waiting>> {
 pub fn next_step_for(store: &Path, unit: &str) -> Res<String> {
     Scan::new(store)?.next_step(unit)
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub enum AutoAccept {
     Ran {
         module: String,
@@ -1000,7 +1009,8 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !pending.is_empty() {
         return Ok(skipped("units_pending", pending.join(", ")));
     }
-    let result = record_accept(store, &trigger.track, repo)?;
+    hooks::refuse_lint(hooks::before_review(store, unit, repo)?)?;
+    let result = hooks::accept_run(store, &trigger.track, repo)?;
     let states = module_units
         .iter()
         .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
@@ -1356,11 +1366,13 @@ fn finish_inner(store: &Path, unit: &str, attempt_id: &str, repo: &Path, role: &
         pack,
         pack_error,
     };
+    let settled = cp.finished.is_some();
     cp.finished = Some(finished.clone());
     cp.finished_tree = snapshot(repo, &brief.scope);
     cp.stage = if finished.verify_exit.is_some() { "verified" } else { "worker_done" }.into();
     cp.updated = base::now_iso();
     with_lock(store, false, || write_checkpoint(store, &cp))?;
+    if !settled { hooks::on_settle(store, attempt_id, hooks::finish_end(&finished), &attempts::Usage::default())?; }
     Ok(finished)
 }
 
