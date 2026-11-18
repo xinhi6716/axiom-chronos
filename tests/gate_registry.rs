@@ -1,5 +1,8 @@
 use axiom::base::Res;
-use axiom::orch::registry::{check_change, check_change_at, correction_candidates, triage_pattern};
+use axiom::orch::registry::{
+    check_change, check_change_at, check_change_trusted, correction_candidates, triage_pattern,
+    EvalReceipt, OperatorResolution, TrustedEvidence,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1655,4 +1658,267 @@ fn vendored_bugbot_patterns_seeded_with_vendored_confidence() {
         9,
         "do not promote upstream candidate confidence"
     );
+}
+
+fn commit_prompt(path: &str) -> (TempDir, String, String) {
+    let repo = fixture(&[]);
+    let base = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    write(repo.path(), path, "changed prompt");
+    commit(repo.path(), "edit prompt");
+    let tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+    (repo, base, tree)
+}
+
+fn receipt(tree: &str, path: &str) -> EvalReceipt {
+    EvalReceipt {
+        tree: tree.to_owned(),
+        paths: vec![path.to_owned()],
+        frozen_task: "frozen-task".to_owned(),
+        neutral_labels: true,
+        read_graph: vec!["graph-node".to_owned()],
+    }
+}
+
+#[test]
+fn trusted_eval_receipt_permits_bound_prompt_edit() {
+    let path = "engine/agents/example.md";
+    let (repo, base, tree) = commit_prompt(path);
+    let evidence = TrustedEvidence {
+        eval_receipts: vec![receipt(&tree, path)],
+        ..Default::default()
+    };
+    let result = check_change_trusted(repo.path(), &base, &json!({"op":"diff"}), &evidence);
+    assert!(
+        result.is_ok(),
+        "a trusted eval receipt bound to this tree and path permits the prompt edit: {result:?}"
+    );
+}
+
+#[test]
+fn unbound_eval_receipts_do_not_permit_prompt_edit() {
+    let path = "engine/agents/example.md";
+    let (repo, base, tree) = commit_prompt(path);
+    let mut neutral = receipt(&tree, path);
+    neutral.neutral_labels = false;
+    let mut empty_graph = receipt(&tree, path);
+    empty_graph.read_graph.clear();
+    let mut blank_task = receipt(&tree, path);
+    blank_task.frozen_task = " ".into();
+    for (name, bad) in [
+        ("other tree", receipt(&"0".repeat(40), path)),
+        ("other path", receipt(&tree, "engine/agents/other.md")),
+        ("labels not neutral", neutral),
+        ("empty read graph", empty_graph),
+        ("blank frozen task", blank_task),
+    ] {
+        let evidence = TrustedEvidence {
+            eval_receipts: vec![bad],
+            ..Default::default()
+        };
+        outcome(
+            check_change_trusted(repo.path(), &base, &json!({"op":"diff"}), &evidence),
+            "registry_conflict",
+            &format!("eval receipt with {name} cannot permit the prompt edit"),
+            &[path],
+        );
+    }
+}
+
+#[test]
+fn uncommitted_prompt_edit_has_no_trusted_receipt() {
+    let repo = fixture(&[]);
+    let base = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    let tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+    let path = "engine/agents/example.md";
+    write(repo.path(), path, "changed prompt");
+    let evidence = TrustedEvidence {
+        eval_receipts: vec![receipt(&tree, path)],
+        ..Default::default()
+    };
+    outcome(
+        check_change_trusted(repo.path(), &base, &json!({"op":"diff"}), &evidence),
+        "registry_conflict",
+        "a receipt cannot cover an uncommitted edit",
+        &[path],
+    );
+}
+
+fn publish_gate(preapproved: bool) -> Value {
+    let mut gate = entry(
+        "publish",
+        "operator_gate",
+        "module:release",
+        json!("Require approval to publish."),
+        Value::Null,
+    );
+    if preapproved {
+        gate["preapproved_on_green_both"] = json!(true);
+    }
+    gate
+}
+
+fn resolution(tree: &str, owner: bool, windows: bool, linux: bool) -> OperatorResolution {
+    OperatorResolution {
+        gate: "publish".into(),
+        tree: tree.to_owned(),
+        owner_approved: owner,
+        green_windows: windows,
+        green_linux: linux,
+    }
+}
+
+fn operator_result(preapproved: bool, resolutions: impl FnOnce(&str) -> Vec<OperatorResolution>) -> Res<()> {
+    let repo = fixture(&[publish_gate(preapproved)]);
+    let base = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    let tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+    let evidence = TrustedEvidence {
+        operator_resolutions: resolutions(&tree),
+        ..Default::default()
+    };
+    check_change_trusted(
+        repo.path(),
+        &base,
+        &json!({"op":"operator_action","id":"publish"}),
+        &evidence,
+    )
+}
+
+#[test]
+fn trusted_operator_resolution_permits_action_on_its_tree() {
+    let owner = operator_result(false, |tree| vec![resolution(tree, true, false, false)]);
+    assert!(owner.is_ok(), "owner approval for this tree permits the action: {owner:?}");
+    let green = operator_result(true, |tree| vec![resolution(tree, false, true, true)]);
+    assert!(
+        green.is_ok(),
+        "a preapproved gate passes on both platforms green at this tree: {green:?}"
+    );
+}
+
+#[test]
+fn operator_resolution_that_does_not_bind_is_refused() {
+    let cases: [(&str, bool, fn(&str) -> Vec<OperatorResolution>); 4] = [
+        ("another tree", true, |_| vec![resolution(&"1".repeat(40), true, true, true)]),
+        ("one platform green", true, |tree| vec![resolution(tree, false, true, false)]),
+        ("green without a preapproved gate", false, |tree| vec![resolution(tree, false, true, true)]),
+        ("no resolution", true, |_| vec![]),
+    ];
+    for (name, preapproved, resolutions) in cases {
+        outcome(
+            operator_result(preapproved, resolutions),
+            "registry_conflict",
+            &format!("operator resolution with {name} cannot authorize publish"),
+            &["publish"],
+        );
+    }
+}
+
+#[test]
+fn fabricated_failure_evidence_refused() {
+    for (name, evidence) in [
+        ("fixture", json!({"fixture":"no_such_test_anywhere"})),
+        ("commit", json!({"commit":"0123456789abcdef0123456789abcdef01234567"})),
+    ] {
+        let mut row = rule();
+        row["failed_on"] = json!([evidence]);
+        let repo = fixture(&[]);
+        outcome(
+            check_fixture_change(repo.path(), &json!({"op":"add","entry":row})),
+            "registry_invalid",
+            &format!("failed_on {name} must name existing evidence"),
+            &["example", "failed_on"],
+        );
+    }
+}
+
+#[test]
+fn real_failure_evidence_accepted() {
+    let repo = fixture(&[]);
+    let commit_id = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    for evidence in [json!({"fixture":"rejects_example"}), json!({"commit":commit_id})] {
+        let mut row = rule();
+        row["failed_on"] = json!([evidence]);
+        let result = check_fixture_change(repo.path(), &json!({"op":"add","entry":row}));
+        assert!(result.is_ok(), "existing evidence is accepted: {result:?}");
+    }
+}
+
+#[test]
+fn macro_defined_tests_cannot_be_ignored_unseen() {
+    let repo = fixture(&[]);
+    write(
+        repo.path(),
+        "tests/check.rs",
+        "macro_rules! t { ($n:ident) => { #[test] #[ignore] fn $n() {} } }\nt!(rejects_example);\n",
+    );
+    outcome(
+        check_fixture_change(repo.path(), &json!({"op":"diff"})),
+        "registry_invalid",
+        "unrecognised test-defining macro must be flagged",
+        &["tests/check.rs"],
+    );
+    write(
+        repo.path(),
+        "tests/check.rs",
+        "struct S;\nimpl S {\n    #[test]\n    #[ignore]\n    fn rejects_example() {}\n}\n",
+    );
+    outcome(
+        check_fixture_change(repo.path(), &json!({"op":"diff"})),
+        "registry_invalid",
+        "test attributes inside impl blocks must be flagged",
+        &["tests/check.rs"],
+    );
+}
+
+fn architecture_tests(module: &str) -> BTreeSet<String> {
+    let arch = include_str!("desktop_architecture.rs").replace("\r\n", "\n");
+    let body = arch.split_once(&format!("\nmod {module} {{")).unwrap().1;
+    let body = body.split_once("\n}\n").unwrap().0;
+    let lines: Vec<_> = body.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|pair| pair[0] == "#[test]")
+        .map(|pair| pair[1].strip_prefix("fn ").unwrap().split('(').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn every_classify_and_rules_architecture_test_is_registered() {
+    let data = manifest();
+    for module in ["classify", "rules"] {
+        let expected = architecture_tests(module);
+        let registered: BTreeSet<String> = entries(&data)
+            .iter()
+            .filter_map(|row| {
+                row["id"]
+                    .as_str()?
+                    .strip_prefix(&format!("desktop_architecture.{module}."))
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert!(!expected.is_empty(), "scan found the {module} tests");
+        assert_eq!(
+            registered, expected,
+            "every desktop_architecture {module} test must have exactly one registry entry"
+        );
+    }
+}
+
+#[test]
+fn per_file_prompt_caps_equal_prompt_size_test() {
+    let data = manifest();
+    let caps = include_str!("prompt_size.rs");
+    let list = caps.split_once("let files = [").unwrap().1.split_once("];").unwrap().0;
+    let mut checked = 0;
+    for line in list.lines().filter(|line| line.contains('"')) {
+        let path = line.split('"').nth(1).unwrap();
+        let size: u64 = line.rsplit(',').nth(1).unwrap().trim().trim_end_matches(')').parse().unwrap();
+        let rows: Vec<_> = entries(&data)
+            .iter()
+            .filter(|row| row["kind"] == "prompt_cap" && row["scope"] == json!([path]))
+            .collect();
+        assert_eq!(rows.len(), 1, "one cap for {path}");
+        assert_eq!(rows[0]["value"], size, "registered cap for {path} equals prompt_size.rs");
+        checked += 1;
+    }
+    assert_eq!(checked, 3, "prompt_size.rs lists three capped files");
 }

@@ -12,6 +12,9 @@ const REGISTRY: &str = "engine/registry/gates.json";
 const RELEASE_GATES: &str = "tests/desktop-smoke/release-gates.json";
 const LEVELS: [&str; 5] = ["architecture", "type", "lint", "runtime", "prose"];
 
+mod trusted;
+pub use trusted::{check_change_trusted, EvalReceipt, OperatorResolution, TrustedEvidence};
+
 fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
 }
