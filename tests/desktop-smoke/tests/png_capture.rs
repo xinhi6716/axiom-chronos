@@ -2,6 +2,8 @@
 mod png_support;
 #[path = "release_support/mod.rs"]
 mod release_support;
+#[path = "isolation_support/build_identity.rs"]
+mod build_identity;
 
 use png_support::wait_ready;
 
@@ -441,4 +443,36 @@ fn isolation_geometry_is_portable_and_win32_tests_are_gated() {
     let support = include_str!("isolation_support/mod.rs");
     assert!(support.contains("mod geometry;"), "the Win32 support module must reuse the shared geometry");
     assert!(!support.contains("pub fn window_violations("), "window_violations must live only in geometry.rs");
+}
+
+#[test]
+fn stale_build_id_refused() {
+    let dir = tempfile::tempdir().expect("temporary build directory");
+    let write = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).expect("write fixture executable");
+        path
+    };
+    let running = write("running.exe", b"older build of chronos");
+    let built = write("built.exe", b"newer build of chronos");
+    let same = write("same.exe", b"newer build of chronos");
+    let id = |path: &std::path::Path| axiom::engine::binary_id(path);
+    let running_id = id(&running).expect("hash running image");
+    let built_id = id(&built).expect("hash built executable");
+    assert_ne!(running_id, built_id);
+
+    let error = build_identity::verify_build(&running, &built, &id)
+        .expect_err("a running image that differs from the built executable must be refused");
+    assert!(error.contains("stale_build"), "refusal must be named stale_build: {error}");
+    assert!(error.contains(&running_id) && error.contains(&built_id),
+        "stale_build must name both ids ({running_id}, {built_id}): {error}");
+    assert_eq!(build_identity::verify_build(&same, &built, &id), Ok(()),
+        "an identical binary must be accepted");
+
+    let missing = dir.path().join("missing.exe");
+    for (label, running, built) in [("unreadable running image", &missing, &built), ("unreadable built executable", &same, &missing)] {
+        let error = build_identity::verify_build(running, built, &id)
+            .expect_err(label);
+        assert!(error.contains("stale_build"), "{label}: an id that cannot be read must refuse, not pass: {error}");
+    }
 }
