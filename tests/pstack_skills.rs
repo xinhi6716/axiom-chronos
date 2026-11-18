@@ -80,6 +80,7 @@ fn vendored_only_files_not_installed() {
         "docs/guide/images",
         "skills/poteto-mode/scripts",
         "skills/statechart/scripts",
+        "skills/show-me-your-work/scripts",
         "skills/statechart/references/render.md",
         "skills/setup-pstack",
     ] {
@@ -87,6 +88,36 @@ fn vendored_only_files_not_installed() {
         assert!(
             !dir.join("pstack").join(path).exists(),
             "vendored-only asset installed: {path}"
+        );
+    }
+}
+
+#[test]
+fn no_shell_asset_is_embedded_or_installed() {
+    let (_home, dir) = installed();
+    let shell: Vec<_> = pstack_files::FILES
+        .iter()
+        .filter(|(path, _)| path.ends_with(".sh") || path.contains("/scripts/"))
+        .map(|(path, _)| *path)
+        .collect();
+    assert!(shell.is_empty(), "shell asset embedded: {shell:?}");
+    let installed_shell: Vec<_> = paths(&dir.join("pstack"))
+        .into_iter()
+        .filter(|path| path.ends_with(".sh") || path.contains("/scripts/"))
+        .collect();
+    assert!(
+        installed_shell.is_empty(),
+        "shell asset installed: {installed_shell:?}"
+    );
+    let skill = pstack::skill("show-me-your-work").unwrap();
+    assert!(
+        !skill.contains("log.sh") && !skill.contains("scripts/"),
+        "show-me-your-work must not tell agents to run a shell script"
+    );
+    for guard in ["`=`, `+`, `-`, or `@`", "single quote", "tab"] {
+        assert!(
+            skill.contains(guard),
+            "plain TSV append rule keeps the formula-prefix guard: {guard}"
         );
     }
 }
@@ -119,6 +150,63 @@ fn vendored_hashes_match_source() {
     assert_eq!(manifest["version"], "0.15.42");
 }
 
+fn vendor_origin(path: &str) -> String {
+    let leaf = |prefix: &str| path.strip_prefix(prefix).map(str::to_owned);
+    if let Some(name) = leaf("principles/").and_then(|n| n.strip_suffix(".md").map(str::to_owned)) {
+        format!("skills/principle-{name}/SKILL.md")
+    } else if let Some(name) = leaf("playbooks/") {
+        format!("skills/poteto-mode/playbooks/{name}")
+    } else if let Some(name) = leaf("roles/reflect-") {
+        let name = name.strip_suffix(".md").unwrap();
+        let reviewer = if name == "synthesizer" { name.to_owned() } else { format!("{name}-reviewer") };
+        format!("skills/reflect/references/{reviewer}.md")
+    } else if let Some(name) = leaf("roles/") {
+        format!("agents/{name}")
+    } else {
+        path.to_owned()
+    }
+}
+
+#[test]
+fn engine_files_are_vendored_bytes_unless_listed_as_adapted() {
+    let vendor = root().join("third_party/pstack");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(vendor.join("SOURCE.json")).unwrap()).unwrap();
+    let adapted = manifest["adapted"].as_object();
+    assert!(adapted.is_some(), "SOURCE.json lists the adapted engine files");
+    let adapted = adapted.unwrap();
+    let engine = paths(&root().join("engine/pstack"));
+    for listed in adapted.keys() {
+        assert!(engine.contains(listed), "stale adapted entry: {listed}");
+    }
+    for path in &engine {
+        let installed = fs::read(root().join("engine/pstack").join(path)).unwrap();
+        match adapted.get(path) {
+            Some(Value::String(origin)) => {
+                let original = fs::read(vendor.join(origin));
+                assert!(original.is_ok(), "adapted origin missing: {path} <- {origin}");
+                assert_ne!(
+                    original.unwrap(),
+                    installed,
+                    "listed adapted file is identical to its original: {path}"
+                );
+            }
+            Some(Value::Null) => {
+                assert!(
+                    !vendor.join(vendor_origin(path)).exists(),
+                    "engine-original file shadows a vendored file: {path}"
+                );
+            }
+            Some(other) => panic!("adapted entry must name an origin or null: {path}: {other}"),
+            None => assert_eq!(
+                fs::read(vendor.join(vendor_origin(path))).ok(),
+                Some(installed),
+                "unlisted engine file differs from its vendored original: {path}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn mit_notice_shipped_with_vendored_copy() {
     let (_home, dir) = installed();
@@ -145,17 +233,41 @@ fn vendored_license_matches_licenses_dir() {
 
 #[test]
 fn role_loads_three_aos_roles() {
-    for (role, anchor) in [
-        ("coordinator", "integration"),
-        ("verifier", "NOT_RUN"),
-        ("gardener", "trial"),
+    for (role, anchors) in [
+        (
+            "coordinator",
+            &[
+                "Group reports by likely cause",
+                "Confirm each issue on the current integration ref",
+            ][..],
+        ),
+        (
+            "verifier",
+            &[
+                "Replay the affected workflow",
+                "Mark each check PASS, FAIL or NOT_RUN",
+            ][..],
+        ),
+        (
+            "gardener",
+            &[
+                "Group recurring corrections by shared cause",
+                "Run a trial against real work before promoting a tested lint",
+            ][..],
+        ),
     ] {
         let text = pstack::role(role);
-        assert!(
-            text.as_ref().is_ok_and(|text| text.contains(anchor)),
-            "AOS role can be loaded: {role}"
-        );
+        assert!(text.is_ok(), "AOS role can be loaded: {role}");
+        let text = text.unwrap();
+        for anchor in anchors {
+            assert!(text.contains(anchor), "{role} keeps its contract: {anchor}");
+        }
     }
+    let gardener = pstack::role("gardener").unwrap();
+    assert!(
+        gardener.find("trial").unwrap() < gardener.find("lint").unwrap(),
+        "gardener runs the trial before promoting a lint"
+    );
 }
 
 #[test]
@@ -381,27 +493,28 @@ fn cross_skill_links_resolve_locally() {
 }
 
 #[test]
-fn cross_skill_links_resolve() {
-    cross_skill_links_resolve_locally();
-}
-
-#[test]
 fn no_runtime_fetch_of_pstack() {
-    let source = include_str!("../src/engine/pstack.rs");
     assert!(
         pstack::skill("poteto-help").is_ok(),
         "local help text works without fetching Pstack"
     );
-    for token in [
-        "github.com/cursor/plugins",
-        "std::net",
-        "std::process::Command",
-        "reqwest",
+    for (file, source) in [
+        ("pstack.rs", include_str!("../src/engine/pstack.rs")),
+        ("pstack_files.rs", include_str!("../src/engine/pstack_files.rs")),
     ] {
-        assert!(
-            !source.contains(token),
-            "unexpected runtime fetch capability: {token}"
-        );
+        for token in [
+            "github.com/cursor/plugins",
+            "std::net",
+            "std::process",
+            "reqwest",
+            "TcpStream",
+            "curl",
+        ] {
+            assert!(
+                !source.contains(token),
+                "unexpected runtime fetch capability in {file}: {token}"
+            );
+        }
     }
 }
 
@@ -490,11 +603,67 @@ fn only_help_sharpen_and_chat_teach_are_user_invocable() {
         "public help entry is wired"
     );
     assert!(command("sharpen", "Clarify reports").1.status.success());
-    assert!(!command("architect", "Draft options").1.status.success());
-    assert!(!command("teach", "Explain reports").1.status.success());
+    for skill in ["architect", "teach", "how", "why", "interrogate", "poteto-mode"] {
+        let (effects, refused) = command(skill, "Draft options");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success()
+                && refused.stdout.is_empty()
+                && stderr.contains(&format!("unknown command or arguments: {skill}")),
+            "{skill} is not a user command: {stderr}"
+        );
+        assert!(effects.is_empty(), "{skill} refusal wrote files: {effects}");
+    }
     let mut unit = attrs();
     unit.mode = "chat".into();
     assert!(pstack::select(&unit).iter().any(|x| x.skill == "teach"));
+}
+
+#[test]
+fn skill_and_select_are_the_only_paths_to_non_help_skills() {
+    for mode in ["change", "review", "research", "batch", "unattended"] {
+        let mut unit = attrs();
+        unit.mode = mode.into();
+        let skills: Vec<_> = pstack::select(&unit).into_iter().map(|x| x.skill).collect();
+        for chat_only in ["teach", "how", "why"] {
+            assert!(
+                !skills.iter().any(|skill| skill == chat_only),
+                "{mode} mode selected chat-only {chat_only}"
+            );
+        }
+    }
+    let mut callers = Vec::new();
+    let mut stack = vec![root().join("src")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                let rel = path
+                    .strip_prefix(root())
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                if !rel.starts_with("src/engine/pstack") {
+                    for line in text.lines().filter(|line| line.contains("pstack::")) {
+                        callers.push(format!("{rel}: {}", line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    callers.sort();
+    assert_eq!(
+        callers,
+        [
+            r#"src/orch/ext.rs: "help" => Some(crate::engine::pstack::help_command(args)),"#,
+            r#"src/orch/ext.rs: "sharpen" => Some(crate::engine::pstack::sharpen_command(args)),"#,
+        ],
+        "only help and sharpen reach Pstack skills from the CLI"
+    );
 }
 
 #[test]
@@ -528,4 +697,58 @@ fn sharpen_output_without_prototype_and_owner_lists_refused() {
     );
     let (_, invalid) = command("sharpen", "  ");
     assert!(!invalid.status.success() && invalid.stdout.is_empty());
+}
+
+const TEMPLATE: &str = "Wish: {wish}\nPrototype choices: a, b\nOwner choices: c";
+
+#[test]
+fn sharpen_template_validation_rejects_missing_lists() {
+    let rendered = pstack::render_sharpen(TEMPLATE, "Clarify reports");
+    assert!(
+        rendered.as_ref().is_ok_and(|text| text.contains("Wish: Clarify reports")
+            && text.contains("Prototype choices: a, b")
+            && text.contains("Owner choices: c")),
+        "a complete template renders the wish: {rendered:?}"
+    );
+    let no_prototype = "Wish: {wish}\nOwner choices: c";
+    let no_owner = "Wish: {wish}\nPrototype choices: a";
+    let empty_prototype = "Wish: {wish}\nPrototype choices:   \nOwner choices: c";
+    let empty_owner = "Wish: {wish}\nPrototype choices: a\nOwner choices:";
+    let no_wish = "Prototype choices: a\nOwner choices: c";
+    for (name, template) in [
+        ("no prototype list", no_prototype),
+        ("no owner list", no_owner),
+        ("empty prototype list", empty_prototype),
+        ("empty owner list", empty_owner),
+        ("no wish slot", no_wish),
+        ("empty template", ""),
+    ] {
+        let refused = pstack::render_sharpen(template, "Clarify reports");
+        assert!(
+            refused.as_ref().is_err_and(|err| err.kind != "not_implemented"),
+            "template with {name} is refused by validation: {refused:?}"
+        );
+    }
+    let blank = pstack::render_sharpen(TEMPLATE, "  ");
+    assert!(
+        blank.as_ref().is_err_and(|err| err.kind != "not_implemented"),
+        "blank wish is refused by the renderer: {blank:?}"
+    );
+}
+
+#[test]
+fn embedded_sharpen_template_renders() {
+    let skill = pstack::skill("sharpen").unwrap();
+    let template = skill
+        .split_once("## Chronos answer template")
+        .map(|(_, template)| template.trim());
+    assert!(
+        template.is_some(),
+        "sharpen skill carries the Chronos answer template"
+    );
+    let rendered = pstack::render_sharpen(template.unwrap(), "Reduce loading time");
+    assert!(
+        rendered.is_ok_and(|text| text.contains("Reduce loading time")),
+        "embedded sharpen template passes validation"
+    );
 }

@@ -87,6 +87,10 @@ pub fn resolve_principles(text: &str) -> Vec<String> {
     hits.into_iter().map(|(_, id)| id).collect()
 }
 
+pub fn render_sharpen(_template: &str, _wish: &str) -> Res<String> {
+    Err(Failure::new("not_implemented", "render_sharpen"))
+}
+
 pub fn help_command(args: &[String]) -> i32 {
     let question = args.join(" ");
     let question = question.trim();
