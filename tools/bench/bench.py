@@ -14,6 +14,7 @@ from pathlib import Path
 import platform
 import re
 import signal
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,8 @@ REPO = HERE.parent.parent
 CALL_LOCK = threading.Lock()
 CARGO_NAME = r"cargo(?:\.exe|\.cmd|\.bat)?"
 CARGO_TOKEN = re.compile(rf"""(?:^|[\\/\s"'&|;()<>]){CARGO_NAME}(?=$|[\s"'&|;()<>])""", re.IGNORECASE)
+FRACTION_FIELDS = ("serial_fraction", "end_to_end_share")
+TIMING_METRICS = {"component_ms": "orch_accept_ms", "end_to_end_ms": "end_to_end_ms"}
 
 
 def now():
@@ -60,6 +63,24 @@ def summarize(samples, unit):
     return {"samples": list(samples), "unit": unit,
             **{f"p{p}": values[math.ceil(p / 100 * len(values)) - 1] for p in (50, 95, 99)},
             "spread": values[-1] - values[0]}
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def measured_fractions(runs):
+    fractions = []
+    for run in runs:
+        if not isinstance(run, dict):
+            break
+        serial, component, total = (run.get(field) for field in ("serial_ms", "component_ms", "end_to_end_ms"))
+        if not all(number(value) for value in (serial, component, total)) or not 0 < component <= serial <= total:
+            break
+        fractions.append((serial / total, component / total))
+    if not fractions or len(fractions) != len(runs):
+        return dict.fromkeys(FRACTION_FIELDS)
+    return dict(zip(FRACTION_FIELDS, map(median, zip(*fractions))))
 
 
 def windows_cpu_times():
@@ -312,6 +333,7 @@ def measure_workload(axiom, root, workers, errors, deadline):
         samples.setdefault(f"orch_{name}_ms", ([], "ms"))[0].append(row["elapsed_ms"])
     call(axiom + ["orch", "--store", str(store), "--json", "schedule", "claim", "bench"],
          repo, env, calls, "claim")
+    parallel_started = time.perf_counter_ns()
     requests = [{"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {
         "name": "codex_run", "arguments": {"project": "bench", "unit": f"u{index:03}",
                                            "cwd": str(repo), "role": "terra"}}} for index in range(150)]
@@ -352,42 +374,52 @@ def measure_workload(axiom, root, workers, errors, deadline):
             return False
     with ThreadPoolExecutor(max_workers=workers) as executor:
         reviewed = sum(executor.map(review, range(150)))
+    parallel_finished = time.perf_counter_ns()
     if reviewed == 150:
         write_json(store / "scripted-review.json", {"units": reviewed, "model_calls": 0,
                                                    "method": "deterministic synthetic passing verdicts; no Claude inference"})
     row = call(axiom + ["orch", "--store", str(store), "--json", "accept", "bench", "--repo", str(repo)],
                repo, env, calls, "accept")
-    samples.setdefault("orch_accept_ms", ([], "ms"))[0].append(row["elapsed_ms"])
-    samples.setdefault("end_to_end_ms", ([], "ms"))[0].append((time.perf_counter_ns() - started) / 1e6)
+    total = time.perf_counter_ns() - started
+    timings = {"serial_ms": (total - (parallel_finished - parallel_started)) / 1e6,
+               "component_ms": row["elapsed_ms"], "end_to_end_ms": total / 1e6}
+    for field, metric in TIMING_METRICS.items():
+        samples[metric] = ([timings[field]], "ms")
     if deadline is not None and time.monotonic() >= deadline:
         errors.append({"command": "run", "status": "timeout"})
         raise RepeatTimeout
-    return store, samples
+    return store, samples, timings
 
 
 def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, claim=None, tariff_path=None):
     if repeats < 1 or workers < 1:
         raise ValueError("positive repeats and workers required")
     settings = copy.deepcopy(method or {})
+    for field in FRACTION_FIELDS:
+        settings.pop(field, None)
     timeout = settings.setdefault("run_timeout_s", None)
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                                 or not 0 < timeout <= sys.float_info.max):
         raise ValueError("run_timeout_s must be a positive finite number or null")
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    settings.update({"host": platform.node(), "os": platform.platform(), "cpu": platform.processor() or platform.machine(),
-                     "disk": out.anchor, "repeats": repeats, "workers": workers, "unit_count": 150,
-                     "scenario": "150-unit-v1", "interleaved": False, "error_count": 0, "work_count": 0})
+    observed = {"host": platform.node(), "os": platform.platform(), "cpu": platform.processor() or platform.machine(),
+                "disk": out.anchor, "repeats": repeats, "workers": workers, "unit_count": 150,
+                "scenario": "150-unit-v1", "interleaved": False, "error_count": 0, "work_count": 0}
     settings.setdefault("toolchain", "unknown")
     settings.setdefault("warm_or_cold", "fresh store; OS cache uncontrolled")
     settings.setdefault("decision_threshold", .05)
     settings.setdefault("noise_floor", .01)
-    claim = claim or {"text": settings.pop("claim", "compare equal engine work against frozen baseline limits"), "written_at": now()}
+    claim_text = settings.pop("claim", "compare equal engine work against frozen baseline limits")
+    claim = claim or {"text": claim_text, "written_at": now()}
+    checklist = settings.pop("checklist", {})
+    declared = ["claim", "checklist", *(f"method.{key}" for key in sorted(settings.keys() - observed.keys()))]
+    settings.update(observed)
     script = harness_script()
     data = {"version": 1, "method": settings, "claim": claim, "script": script,
             "metrics": {}, "errors": [], "runs": [], "unknown_usage": [],
-            "checklist": settings.pop("checklist", {})}
-    write_json(out / "registration.json", {"claim": claim, "script": script, "method": copy.deepcopy(settings)})
+            "checklist": checklist, "declared": declared}
+    write_json(out / "registration.json", {key: data[key] for key in ("claim", "script", "method", "checklist", "declared")})
     samples = {}
     try:
         scorer_file = Path(scorer_path) if scorer_path else HERE.parent / "ab/score.py"
@@ -405,10 +437,11 @@ def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, cl
                   "claim_text": claim["text"], "artifacts": root.name}
         deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            store, run_samples = measure_workload(axiom, root, workers, data["errors"], deadline)
+            store, run_samples, timings = measure_workload(axiom, root, workers, data["errors"], deadline)
         except RepeatTimeout:
             record["status"] = "timeout"
         else:
+            record.update(timings)
             for name, (values, unit) in run_samples.items():
                 samples.setdefault(name, ([], unit))[0].extend(values)
         if record.get("status") != "timeout" and scorer is not None:
@@ -427,6 +460,7 @@ def measure(axiom, out, repeats=30, method=None, scorer_path=None, workers=4, cl
             data["errors"].append({"command": "harness", "error": "script hash changed during run"})
         data["runs"].append(record)
     settings["error_count"] = len(data["errors"])
+    settings.update(measured_fractions(data["runs"]))
     data["metrics"] = {name: summarize(values, unit) for name, (values, unit) in samples.items()}
     write_json(out / "results.json", data)
     return data

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 import bench
+from bench import number
 
 
 CHECKLIST_FIELDS = {
@@ -20,10 +21,6 @@ CHECKLIST_FIELDS = {
     "work": ("method.work_count", "method.unit_count"),
 }
 LIMITS_PATH = Path("tools/bench/limits.json")
-
-
-def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def pointer(data, path):
@@ -65,16 +62,15 @@ def validate(data):
     for field in ("decision_threshold", "noise_floor"):
         if number(method.get(field)) and not 0 <= method[field] <= 1:
             reasons.append(f"invalid {field}")
-    serial, workers = method.get("serial_fraction"), method.get("workers")
-    if not number(serial) or not 0 <= serial <= 1 or not number(workers) or workers < 1 or int(workers) != workers:
-        reasons.append("Amdahl needs a measured serial fraction in [0,1] and integer workers >= 1")
-    else:
-        bound = 1 / (serial + (1 - serial) / workers)
-        claimed = method.get("claimed_speedup", 1)
-        if not number(claimed) or claimed <= 0 or claimed > bound + 1e-12:
-            reasons.append(f"claimed speedup exceeds Amdahl bound {bound}")
-    if number(method.get("end_to_end_share")) and not 0 < method["end_to_end_share"] <= 1:
-        reasons.append("end_to_end_share must be in (0,1]")
+    workers = method.get("workers")
+    if not number(workers) or workers < 1 or int(workers) != workers:
+        reasons.append("Amdahl needs integer workers >= 1")
+    if "speedup_kind" in method and method["speedup_kind"] not in ("parallel", "component"):
+        reasons.append("speedup_kind must be parallel or component")
+    if "speedup_kind" in method or "claimed_speedup" in method:
+        claimed = method.get("claimed_speedup")
+        if not number(claimed) or claimed <= 1:
+            reasons.append("a speedup claim requires a finite claimed_speedup greater than 1")
     checklist = data.get("checklist", {})
     for question, fields in CHECKLIST_FIELDS.items():
         answer = checklist.get(question, {}) if isinstance(checklist, dict) else {}
@@ -118,6 +114,18 @@ def validate(data):
         return reasons + ["runs are missing"]
     if len(runs) != repeats:
         reasons.append("run count disagrees with repeats")
+    declared = data.get("declared", [])
+    if not isinstance(declared, list) or any(not isinstance(item, str) for item in declared):
+        return reasons + ["declared evidence paths must be a list of strings"]
+    for field, measured in bench.measured_fractions(runs).items():
+        if (f"method.{field}" in declared or measured is None or not number(method.get(field))
+                or not math.isclose(method[field], measured, rel_tol=1e-12, abs_tol=1e-12)):
+            reasons.append(f"method.{field} requires measured per-run timing evidence")
+    if all(isinstance(run, dict) for run in runs):
+        for field, metric in bench.TIMING_METRICS.items():
+            if (pointer(data, f"metrics.{metric}.unit") != "ms"
+                    or pointer(data, f"metrics.{metric}.samples") != [run.get(field) for run in runs]):
+                reasons.append(f"{metric}: samples must match per-run timing evidence")
     for run in runs:
         if not isinstance(run, dict):
             reasons.append("run must be an object")
@@ -167,6 +175,19 @@ def compare(base, change, limits, require_faster=False):
         reasons.append("invalid frozen limits")
     if set(base["metrics"]) - set(change["metrics"]):
         reasons.append("change dropped a baseline metric")
+    claims = [(method.get("speedup_kind", "parallel"), method["claimed_speedup"])
+              for method in (base["method"], change["method"]) if "claimed_speedup" in method]
+    claimed = None
+    if claims:
+        if len(set(claims)) > 1:
+            reasons.append("speedup claim differs between sides")
+        kind, claimed = claims[-1]
+        serial = base["method"]["serial_fraction"]
+        share = base["method"]["end_to_end_share"]
+        workers = change["method"]["workers"]
+        fraction = 1 - share if kind == "component" else serial + (1 - serial) / workers
+        if fraction > 0 and claimed > 1 / fraction + 1e-12:
+            reasons.append(f"claimed {kind} speedup exceeds Amdahl bound {1 / fraction}")
     details, faster, slower = {}, False, False
     for name, current in change["metrics"].items():
         rule = limits.get("metrics", {}).get(name)
@@ -188,13 +209,6 @@ def compare(base, change, limits, require_faster=False):
             continue
         before, after = previous["p50"], current["p50"]
         ratio = after / before if before else (1 if not after else None)
-        gain = (after / before if before else None) if higher else (before / after if after else None)
-        if before == after == 0:
-            gain = 1
-        serial, workers = base["method"]["serial_fraction"], change["method"]["workers"]
-        bound = 1 / (serial + (1 - serial) / workers)
-        if gain is None or gain > bound + 1e-12:
-            reasons.append(f"{name}: measured speedup exceeds Amdahl bound {bound}")
         noise = max(previous["spread"], current["spread"],
                     before * max(base["method"]["noise_floor"], change["method"]["noise_floor"]))
         improvement = after - before if higher else before - after
@@ -202,7 +216,11 @@ def compare(base, change, limits, require_faster=False):
         base_range = [min(previous["samples"]), max(previous["samples"])]
         change_range = [min(current["samples"]), max(current["samples"])]
         separated = change_range[0] > base_range[1] if higher else change_range[1] < base_range[0]
-        faster |= separated and improvement > max(noise, threshold)
+        improved = separated and improvement > max(noise, threshold)
+        faster |= improved
+        if name == "end_to_end_ms" and claimed is not None and (
+                higher or not improved or claimed > before / after + 1e-12):
+            reasons.append("claimed speedup lacks measured end-to-end support")
         limit = rule.get("min_ratio") if higher else rule.get("max_ratio")
         if not number(limit) or limit <= 0:
             reasons.append(f"{name}: invalid frozen ratio limit")
@@ -228,6 +246,7 @@ def combine(parts, order):
     data["method"]["interleaved"] = True
     data["method"]["error_count"] = len(data["errors"])
     data["method"]["work_count"] = sum(part["method"].get("work_count", 0) for part in parts)
+    data["method"].update(bench.measured_fractions(data["runs"]))
     data["method"]["order"] = order
     data["claim"]["written_at"] = min(part["claim"]["written_at"] for part in parts)
     names = set().union(*(part["metrics"] for part in parts))

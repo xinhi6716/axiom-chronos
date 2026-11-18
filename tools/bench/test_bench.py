@@ -158,6 +158,14 @@ class EvidenceTests(unittest.TestCase):
         base["method"].update(serial_fraction=0.1, end_to_end_share=0.9)
         got = gate.compare(base, change, limits())
         self.assertEqual(got["verdict"], "inconclusive", "declared fractions must match measured run timings")
+        base = vetted()
+        base["declared"].append("method.serial_fraction")
+        self.assertEqual(gate.compare(base, change, limits())["verdict"], "inconclusive",
+                         "a declared fraction cannot stand in for matching measured evidence")
+        base = vetted()
+        base["metrics"]["end_to_end_ms"] = metric([900] * 5)
+        self.assertEqual(gate.compare(base, change, limits())["verdict"], "inconclusive",
+                         "the end-to-end metric must agree with the repeat timings")
 
     def test_component_claim_above_amdahl_bound_refused(self):
         base, change = vetted(), vetted()
@@ -166,7 +174,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(got["verdict"], "inconclusive", "a component taking 10% cannot explain a 1.2x total speedup")
         self.assertTrue(any("Amdahl" in reason for reason in got["reasons"]))
         change["method"]["claimed_speedup"] = 1 / 0.9
-        self.assertTrue(gate.compare(base, change, limits())["passed"], "the component bound is inclusive")
+        got = gate.compare(base, change, limits())
+        self.assertIn("claimed speedup lacks measured end-to-end support", got["reasons"])
+        for run in change["runs"]:
+            run.update(serial_ms=450, component_ms=90, end_to_end_ms=900)
+        change["metrics"].update(orch_accept_ms=metric([90] * 5), end_to_end_ms=metric([900] * 5))
+        self.assertTrue(gate.compare(base, change, limits())["passed"],
+                        "a measured improvement at the component bound must pass")
 
     def test_slower_change_fails_equal_passes(self):
         data = vetted()
@@ -270,18 +284,10 @@ class EvidenceTests(unittest.TestCase):
             root = Path(temp)
             (root / "tools/bench").mkdir(parents=True)
             (root / "tools/bench/limits.json").write_text(json.dumps(limits()), encoding="utf-8")
-            calls = []
-
-            def measure(command, out, **kwargs):
-                calls.append(command[0])
-                data = vetted()
-                data["runs"] = data["runs"][:1]
-                data["method"]["repeats"] = 1
-                data["metrics"]["orch_status_ms"] = metric([120 if command[0] == "B" else 100])
-                return data
-
+            measure = fake_measure({"A": {}, "B": {"orch_status_ms": 120}})
             got = gate.run_gate(["A"], ["B"], root, root / "out", repeats=5, measure_fn=measure)
-            self.assertEqual(calls, ["A", "B"] * 5, "base and change must alternate")
+            self.assertEqual([call.args[0][0] for call in measure.call_args_list], ["A", "B"] * 5,
+                             "base and change must alternate")
             self.assertFalse(got["passed"], "only base-tree limits may control the gate")
 
     def test_limits_change_in_change_tree_ignored(self):
@@ -457,9 +463,10 @@ class EvidenceTests(unittest.TestCase):
             root = Path(temp)
             (root / "tools/bench").mkdir(parents=True)
             (root / "tools/bench/limits.json").write_text(json.dumps(limits()), encoding="utf-8")
+            make_result = fake_measure({"A": {}, "B": {}})
+
             def measure(command, out, **kwargs):
-                data = vetted()
-                data["runs"] = data["runs"][:1]
+                data = make_result(command, out, **kwargs)
                 data["runs"][0]["artifacts"] = "run-000"
                 return data
             gate.run_gate(["A"], ["B"], root, root / "out", repeats=5, measure_fn=measure)
@@ -500,7 +507,8 @@ def metric(samples):
 
 
 def limits():
-    return {"version": 1, "metrics": {"orch_status_ms": {"direction": "lower", "max_ratio": 1.05}}}
+    return {"version": 1, "metrics": {name: {"direction": "lower", "max_ratio": 1.05}
+                                     for name in ("orch_status_ms", "orch_accept_ms", "end_to_end_ms")}}
 
 
 def write_limits(tree, rules):
@@ -517,7 +525,8 @@ def fake_measure(samples_by_exe):
         data["method"]["repeats"] = repeats
         data["runs"] = data["runs"][:1]
         data["runs"][0].update(claim_text=claim["text"], started_at=claim["written_at"] + 1)
-        samples = {"orch_status_ms": 100, **samples_by_exe[command[-1]]}
+        samples = {name: values["samples"][0] for name, values in data["metrics"].items()}
+        samples.update(samples_by_exe[command[-1]])
         data["metrics"] = {name: metric([value]) for name, value in samples.items()}
         return data
     return mock.Mock(side_effect=measure)
