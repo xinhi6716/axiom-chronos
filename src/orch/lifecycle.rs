@@ -832,7 +832,7 @@ pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
 }
 fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
     let mut active = claims().lock().unwrap_or_else(|e| e.into_inner());
-    let (end, checkpoint_cleanup) = with_lock(store, false, || {
+    let checkpoint_cleanup = with_lock(store, false, || {
         let mut disk = read_claims(store)?;
         let index = disk
             .iter()
@@ -841,6 +841,9 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         let end = settle_as.filter(|_| !read_checkpoint(store, unit).is_ok_and(|cp| {
             cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
         }));
+        if let Some(end) = end {
+            hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?;
+        }
         let removed = disk.remove(index);
         if settle_as.is_none() {
             for peer in &mut disk {
@@ -870,10 +873,9 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
                 serde_json::json!({}),
             )?;
         }
-        Ok((end, checkpoint_cleanup))
+        Ok(checkpoint_cleanup)
     })?;
     drop(active);
-    if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
     checkpoint_cleanup
 }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {

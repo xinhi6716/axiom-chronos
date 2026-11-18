@@ -355,7 +355,10 @@ fn checkpoint(store: &Path, row: &Receipt) -> Res<Value> {
 }
 
 fn price_usage(model: &str, mut u: Usage) -> Usage {
-    let incoming = u.usd.zip(u.price_version.take());
+    let incoming = u
+        .usd
+        .zip(u.price_version.take())
+        .filter(|(cost, version)| cost.is_finite() && *cost >= 0.0 && !version.trim().is_empty());
     u.usd = None;
     if let (Some(cached), Some(uncached), Some(output)) =
         (u.input_cached, u.input_uncached, u.output)
@@ -389,13 +392,17 @@ fn price_usage(model: &str, mut u: Usage) -> Usage {
             };
             if let Some(usd) = usd {
                 let (cost, version) = incoming
-                    .filter(|(cost, version)| {
-                        cost.is_finite() && *cost >= 0.0 && !version.trim().is_empty()
-                    })
+                    .clone()
                     .unwrap_or_else(|| (usd, version.to_owned()));
                 u.usd = Some(cost);
                 u.price_version = Some(version);
             }
+        }
+    }
+    if u.usd.is_none() {
+        if let Some((cost, version)) = incoming {
+            u.usd = Some(cost);
+            u.price_version = Some(version);
         }
     }
     u
@@ -485,10 +492,9 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
                 .unit
                 .as_deref()
                 .and_then(|unit| owners.get(&(unit, row.claim.attempt_id.as_str())))
-                .map_or(Some(row.pid), |pid| {
-                    pid.parse::<u32>().ok().filter(|&pid| pid > 0)
-                });
-            if pid.is_none_or(base::proc::pid_alive) {
+                .and_then(|pid| pid.parse::<u32>().ok().filter(|&pid| pid > 0))
+                .unwrap_or(row.pid);
+            if base::proc::pid_alive(pid) {
                 continue;
             }
             let cp = checkpoint(store, row)?;
