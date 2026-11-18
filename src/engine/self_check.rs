@@ -245,6 +245,14 @@ fn attempt_base(store: &Path, unit: &str, attempt_id: &str) -> Res<String> {
             }
         }
     }
+    if orch::current_attempt(store, unit)?.as_deref() == Some(attempt_id) {
+        if let Some(run) = orch::evidence(store, unit)?.iter().rev().find(|r| r.kind == "run") {
+            let tree = run.commit.strip_prefix("tree:").unwrap_or(&run.commit);
+            if matches!(tree.len(), 40 | 64) && tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(tree.to_owned());
+            }
+        }
+    }
     Err(Failure::new("selfcheck", format!("{unit}: no recorded base_tree for attempt {attempt_id}")))
 }
 

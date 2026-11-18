@@ -762,3 +762,22 @@ fn orch_selfcheck_refuses_units_it_cannot_judge() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bridge orch tool"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+#[test]
+fn rerun_after_a_missing_selfcheck_report_finds_the_base_in_the_run_row() {
+    let f = Fixture::new(answer("untested"), "");
+    let (_bridge, first) = built_through_bridge(&f);
+    assert_eq!(first["error"]["kind"], "selfcheck_required", "{first}");
+    let attempt = orch::current_attempt(&f.store, "one").unwrap().expect("routed attempt");
+    let _ = fs::remove_file(f.store.join("checkpoints/one.json"));
+    for entry in fs::read_dir(f.store.join("reports")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_string_lossy().contains("selfcheck") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    set_answer(&f, &answer("untested"), &pass_answer());
+    let rerun = self_check::rerun(&f.server, Some(f._temp.path()), &f.store, "one", &f.repo);
+    let rerun = rerun.unwrap_or_else(|e| panic!("a rerun with no report and no checkpoint must recover the base from the run row: {}", e.message));
+    assert_eq!(rerun.attempt_id, attempt, "the rerun judges the same attempt");
+    assert_eq!(f.report()["status"], "pass");
+}
