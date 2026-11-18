@@ -122,6 +122,26 @@ pub fn capture(store: &Path) -> Res<PathBuf> {
     capture_wait(store, &Value::Null, None)
 }
 
+#[doc(hidden)]
+pub fn capture_with_debugger(
+    store: &Path,
+    incident: &Value,
+    process: Option<(u32, u64)>,
+    _debugger: Option<&Path>,
+) -> Res<PathBuf> {
+    capture_wait(store, incident, process)
+}
+
+#[doc(hidden)]
+pub fn find_windows_debugger() -> Option<PathBuf> {
+    None
+}
+
+#[doc(hidden)]
+pub fn process_start_token(pid: u32) -> Option<u64> {
+    process_start(pid)
+}
+
 pub(crate) fn capture_wait(
     store: &Path,
     incident: &Value,
@@ -272,4 +292,259 @@ fn stacks(dir: &Path, pid: u32, token: u64) -> Value {
 #[cfg(not(target_os = "linux"))]
 fn stacks(_: &Path, _: u32, _: u64) -> Value {
     json!({"status":"not_run","tool":if cfg!(windows) { "WinDbg (cdb.exe)" } else { "platform debugger" },"reason":"no approved platform debugger"})
+}
+
+pub mod watch_pr {
+    use serde::{Deserialize, Serialize};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Repository {
+        pub owner: String,
+        pub repo: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PrContext {
+        pub owner: String,
+        pub repo: String,
+        pub number: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct PullRequestFacts {
+        pub context: PrContext,
+        pub mergeable: String,
+        pub merge_state_status: String,
+        pub review_decision: Option<String>,
+        pub head_ref_oid: Option<String>,
+        pub head_ref_name: String,
+        pub base_ref_name: String,
+        pub state: String,
+        pub merged_at: Option<String>,
+        pub is_draft: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct OpenPullRequest {
+        pub number: u64,
+        pub is_cross_repository: bool,
+        pub head_ref_name: String,
+        pub base_ref_name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ReviewComment {
+        pub author_login: Option<String>,
+        pub body: String,
+        pub path: Option<String>,
+        pub line: Option<i64>,
+        pub created_at: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RawReviewThread {
+        pub id: String,
+        pub first_comment: Option<ReviewComment>,
+        pub resolved: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ReviewThread {
+        pub id: String,
+        pub first_comment: Option<ReviewComment>,
+        pub is_bugbot: bool,
+        pub bugbot_review_passes: usize,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ReviewThreadPage {
+        pub threads: Vec<RawReviewThread>,
+        pub end_cursor: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Check {
+        pub kind: String,
+        pub name: String,
+        pub reported_state: String,
+        pub description: String,
+        pub link: String,
+        pub workflow: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ChecksFastPath {
+        Checks(Vec<Check>),
+        Unusable { exit_code: i32, stderr: String },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CheckRead {
+        pub source: String,
+        pub checks: Vec<Check>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RollupPage {
+        pub checks: Vec<Check>,
+        pub end_cursor: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CommitRollup {
+        pub oid: String,
+        pub state: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct QueryFailure {
+        pub kind: String,
+        pub retryable: bool,
+        pub detail: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub raw_value: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GitHubMergeAssessment {
+        pub kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub basis: Option<String>,
+        pub merge_state_status: String,
+        pub head_rollup_state: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct PollingOptions {
+        pub interval: f64,
+        pub sweep_interval: f64,
+        pub timeout: f64,
+        pub max_query_errors: usize,
+        pub allow_draft: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct CliOptions {
+        pub owner: Option<String>,
+        pub repo: Option<String>,
+        pub pr: Option<u64>,
+        pub mode: String,
+        pub stack_prs: Vec<u64>,
+        pub status_only: bool,
+        pub pretty: bool,
+        pub polling: PollingOptions,
+    }
+
+    pub trait GitHubReader {
+        fn origin_repo(&mut self) -> Result<Option<Repository>, QueryFailure>;
+        fn current_pr(&mut self, pr: Option<u64>) -> Result<PrContext, QueryFailure>;
+        fn pull_request(&mut self, context: &PrContext) -> Result<PullRequestFacts, QueryFailure>;
+        fn open_pull_requests(&mut self, repo: &Repository) -> Result<Vec<OpenPullRequest>, QueryFailure>;
+        fn checks_fast_path(&mut self, context: &PrContext) -> Result<ChecksFastPath, QueryFailure>;
+        fn check_rollup_page(&mut self, context: &PrContext, after: Option<&str>) -> Result<RollupPage, QueryFailure>;
+        fn review_thread_page(&mut self, context: &PrContext, after: Option<&str>) -> Result<ReviewThreadPage, QueryFailure>;
+        fn commit_rollups(&mut self, context: &PrContext) -> Result<Vec<CommitRollup>, QueryFailure>;
+    }
+
+    pub trait WatchClock {
+        fn now(&self) -> f64;
+        fn observed_at(&self) -> String;
+        fn sleep(&mut self, seconds: f64) -> Result<(), String>;
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum QueueWork {
+        WholeStackSweep(Vec<PrContext>),
+        FrontierPoll(PrContext),
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct QueueState {
+        pub queue: Vec<PrContext>,
+        pub snapshots: BTreeMap<u64, Value>,
+        pub work: Option<QueueWork>,
+        pub next_sweep_at: f64,
+        pub frontier: Option<PrContext>,
+        pub last_wait_key: Option<String>,
+        pub started_at: f64,
+    }
+
+    pub struct GhGitHubReader {
+        pub gh_cmd: String,
+    }
+
+    impl GhGitHubReader {
+        pub fn new(gh_cmd: impl Into<String>) -> Self {
+            Self { gh_cmd: gh_cmd.into() }
+        }
+    }
+
+    fn not_impl() -> QueryFailure {
+        QueryFailure {
+            kind: "not_implemented".into(),
+            retryable: false,
+            detail: "not implemented".into(),
+            code: None,
+            raw_value: None,
+        }
+    }
+
+    impl GitHubReader for GhGitHubReader {
+        fn origin_repo(&mut self) -> Result<Option<Repository>, QueryFailure> { Err(not_impl()) }
+        fn current_pr(&mut self, _: Option<u64>) -> Result<PrContext, QueryFailure> { Err(not_impl()) }
+        fn pull_request(&mut self, _: &PrContext) -> Result<PullRequestFacts, QueryFailure> { Err(not_impl()) }
+        fn open_pull_requests(&mut self, _: &Repository) -> Result<Vec<OpenPullRequest>, QueryFailure> { Err(not_impl()) }
+        fn checks_fast_path(&mut self, _: &PrContext) -> Result<ChecksFastPath, QueryFailure> { Err(not_impl()) }
+        fn check_rollup_page(&mut self, _: &PrContext, _: Option<&str>) -> Result<RollupPage, QueryFailure> { Err(not_impl()) }
+        fn review_thread_page(&mut self, _: &PrContext, _: Option<&str>) -> Result<ReviewThreadPage, QueryFailure> { Err(not_impl()) }
+        fn commit_rollups(&mut self, _: &PrContext) -> Result<Vec<CommitRollup>, QueryFailure> { Err(not_impl()) }
+    }
+
+    pub fn parse_fast_check(_: &Value) -> Result<Check, QueryFailure> { Err(not_impl()) }
+    pub fn map_rollup_node(_: &Value) -> Result<Option<Check>, QueryFailure> { Err(not_impl()) }
+    pub fn parse_pull_request(_: &Value, _: &PrContext) -> Result<PullRequestFacts, QueryFailure> { Err(not_impl()) }
+    pub fn parse_review_thread_page(_: &Value) -> Result<ReviewThreadPage, QueryFailure> { Err(not_impl()) }
+    pub fn build_review_threads(_: &[RawReviewThread]) -> Vec<ReviewThread> { Vec::new() }
+    pub fn resolve_checks(_: &mut dyn GitHubReader, _: &PrContext) -> Result<CheckRead, QueryFailure> { Err(not_impl()) }
+    pub fn resolve_review_threads(_: &mut dyn GitHubReader, _: &PrContext) -> Result<Vec<ReviewThread>, QueryFailure> { Err(not_impl()) }
+    pub fn resolve_context(_: &mut dyn GitHubReader, _: Option<&str>, _: Option<&str>, _: Option<u64>) -> Result<PrContext, QueryFailure> { Err(not_impl()) }
+    pub fn order_stack(_: &PrContext, _: &[OpenPullRequest]) -> Vec<PrContext> { Vec::new() }
+    pub fn discover_stack(_: &mut dyn GitHubReader, _: &PrContext) -> Result<Vec<PrContext>, QueryFailure> { Err(not_impl()) }
+    pub fn assess_github_merge(merge_state_status: &str, head_rollup_state: Option<&str>) -> GitHubMergeAssessment {
+        GitHubMergeAssessment {
+            kind: "not_implemented".into(),
+            basis: None,
+            merge_state_status: merge_state_status.into(),
+            head_rollup_state: head_rollup_state.map(str::to_owned),
+        }
+    }
+    pub fn parse_args(_: &[&str]) -> Result<CliOptions, (i32, String)> { Err((1, "not_implemented".into())) }
+    pub fn render_json(_: &Value) -> String { String::new() }
+    pub fn render_pretty(_: &Value) -> String { String::new() }
+    pub fn read_snapshot(_: &mut dyn GitHubReader, _: &PrContext, _: bool, _: bool) -> Result<Value, QueryFailure> { Err(not_impl()) }
+    pub fn classify_pr(_: &Value, _: bool) -> Value { json!({"kind": "not_implemented"}) }
+    pub fn select_tier_major_stack_decision(_: &[Value], _: bool) -> Value { json!({"kind": "not_implemented"}) }
+    pub fn query_backoff_seconds(_: f64, _: usize) -> f64 { 0.0 }
+    pub fn create_queue_state(queue: Vec<PrContext>, now: f64) -> QueueState {
+        QueueState { queue, snapshots: BTreeMap::new(), work: None, next_sweep_at: now, frontier: None, last_wait_key: None, started_at: now }
+    }
+    pub fn plan_queue(state: QueueState, _: f64) -> QueueState { state }
+    pub fn apply_queue_snapshot(state: QueueState, _: Value, _: f64, _: &PollingOptions) -> Result<(QueueState, Option<Vec<Value>>), String> { Ok((state, None)) }
+    pub fn evaluate_queue(_: &QueueState, _: f64, _: &PollingOptions) -> Value { json!({"kind": "not_implemented"}) }
+    pub fn run_simple(_: &mut dyn GitHubReader, _: &mut dyn WatchClock, _: &mut dyn FnMut(Value), _: &[PrContext], _: &str, _: bool, _: &PollingOptions) -> Result<Value, String> { Ok(json!({"kind": "not_implemented"})) }
+    pub fn run_queued(_: &mut dyn GitHubReader, _: &mut dyn WatchClock, _: &mut dyn FnMut(Value), _: &[PrContext], _: &PollingOptions) -> Result<Value, String> { Ok(json!({"kind": "not_implemented"})) }
+    pub fn main_with(_: &[&str], _: &mut dyn GitHubReader, _: &mut dyn WatchClock) -> (i32, Vec<String>, Vec<String>) { (1, Vec::new(), vec!["not_implemented".into()]) }
+    pub fn run_cli(_: &[String]) -> i32 { 1 }
 }

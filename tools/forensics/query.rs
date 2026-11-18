@@ -12,6 +12,10 @@ fn invalid(err: impl std::fmt::Display) -> Failure {
     Failure::new("forensics", err.to_string())
 }
 
+pub fn inspect_with_debugger(path: &Path, _debugger: &Path) -> Res<Value> {
+    inspect(path)
+}
+
 pub fn inspect(path: &Path) -> Res<Value> {
     let mut source = BufReader::new(File::open(path).map_err(invalid)?);
     let prefix = source.fill_buf().map_err(invalid)?;

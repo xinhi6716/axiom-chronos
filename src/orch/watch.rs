@@ -1,4 +1,5 @@
 use super::forensics::{append, ci_class, json_lines, record_ci};
+pub use super::forensics::watch_pr as pr;
 use crate::base::{
     self,
     events::{self, Event, ProgressKind},
