@@ -1,6 +1,7 @@
 mod common;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -303,26 +304,86 @@ fn candidate_baseline_edit_is_caught_without_integrator_variable() {
     let tampered = dir.path().join("baseline.json");
     fs::write(&tampered, serde_json::to_string_pretty(&data).expect("serialize"))
         .expect("write tampered baseline");
-    let reference = default_reference(&tampered);
-    assert!(
-        reference.is_some(),
-        "E2: without AXIOM_ARCH_BASELINE the integrator copy must still be resolved, never skipped silently"
-    );
-    let output = Command::new(common::python())
-        .arg(repo.join("tools/arch/measure.py"))
-        .arg("--check")
-        .arg(&tampered)
-        .arg("--repo")
-        .arg(&repo)
-        .arg("--reference")
-        .arg(reference.expect("reference presence was asserted"))
-        .output()
-        .expect("measure.py must launch");
+    let output = check(&repo, &tampered, "baseline_growth");
     assert_exit(&output, 1, "tampered baseline", "baseline_growth");
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("rule: baseline_growth"),
-        "E2: a baseline edited together with its ruling must fail against the integrator copy"
+        "E2: check() must catch a tampered candidate baseline against the integrator copy\nstdout:\n{}",
+        String::from_utf8_lossy(&output.stdout)
     );
+}
+
+#[test]
+fn default_reference_uses_isolated_temp_paths() {
+    if std::env::var_os("AXIOM_ARCH_BASELINE").is_some()
+        || std::env::var("AXIOM_ARCH_NO_REFERENCE").as_deref() == Ok("1")
+    {
+        return;
+    }
+    let path = common::repo_root().join("engine/arch/baseline.json");
+    let first = default_reference(&path);
+    let second = default_reference(&path);
+    let (Some(first), Some(second)) = (first, second) else {
+        panic!("E2: default_reference must resolve the integrator baseline");
+    };
+    assert_ne!(
+        first.as_path(),
+        second.as_path(),
+        "E2: parallel test threads must write extracted git references to isolated temp paths"
+    );
+}
+
+#[test]
+fn layer_proposal_provenance_and_markdown_match_rules() {
+    let repo = common::repo_root();
+    let rules_text = read(&repo.join("tools/arch/ruled_r2.json"), "R3 ruling");
+    let rules: Value = serde_json::from_str(&rules_text).expect("ruled_r2.json must be JSON");
+    let normalized = rules_text.replace("\r\n", "\n");
+    let expected_sha = format!("{:x}", Sha256::digest(normalized.as_bytes()));
+    let proposal: Value = serde_json::from_str(&read(
+        &repo.join("docs/architecture/data/layer-proposal-r2.json"),
+        "R2 proposal JSON",
+    ))
+    .expect("layer-proposal-r2.json must be JSON");
+    assert_eq!(
+        proposal["inputs"]["rules_sha256"].as_str(),
+        Some(expected_sha.as_str()),
+        "docs/architecture/data/layer-proposal-r2.json: inputs.rules_sha256 must match tools/arch/ruled_r2.json"
+    );
+    let rules_source = rules["source"].as_str().expect("rules source string");
+    assert_eq!(
+        proposal["ruling"]["source"].as_str(),
+        Some(rules_source),
+        "docs/architecture/data/layer-proposal-r2.json: ruling.source must match tools/arch/ruled_r2.json"
+    );
+    let markdown = read(
+        &repo.join("docs/architecture/data/layer-proposal-r2.md"),
+        "R2 proposal markdown",
+    );
+    assert!(
+        markdown.lines().any(|line| line == rules_source),
+        "docs/architecture/data/layer-proposal-r2.md: ruling source line must match tools/arch/ruled_r2.json"
+    );
+    for row in rules["upward"].as_array().expect("rules upward list") {
+        let from = row["from"].as_str().expect("from");
+        let to = row["to"].as_str().expect("to");
+        let side = row["break_side"].as_str().expect("break_side");
+        let method = row["method"].as_str().expect("method");
+        let owners = row["owners"]
+            .as_array()
+            .expect("owners")
+            .iter()
+            .map(|owner| owner.as_str().expect("owner string"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let expected_prefix = format!(
+            "<tr><td>[ruled]</td><td>{from} → {to}</td><td>{owners}</td><td>{side}</td><td>{method}</td>"
+        );
+        assert!(
+            markdown.contains(&expected_prefix),
+            "docs/architecture/data/layer-proposal-r2.md: missing ruled row for {from} -> {to}: {expected_prefix}"
+        );
+    }
 }
 
 fn negative_control(case: &str, code: i32, rule: &str, files: &[&str]) {

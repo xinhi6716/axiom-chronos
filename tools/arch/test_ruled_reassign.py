@@ -25,10 +25,28 @@ class RuledReassignContract(unittest.TestCase):
         self.status(result, expected, "reapplying ruled metadata")
         return result, before
 
+    def initialize_with_owner_files(self, tree, owners, owner_files):
+        self.write_tree(tree)
+        self.rules = self.root / "rules.json"
+        rules = {"layers": [{"layer": 0, "name": "base", "modules": ["base", "seams"]},
+                            {"layer": 1, "name": "a", "modules": ["a"]},
+                            {"layer": 2, "name": "b", "modules": ["b"]}],
+                 "upward": [{"from": "a", "to": "b", "owners": owners,
+                             "owner_files": owner_files,
+                             "method": "seam trait", "break_side": "from"}],
+                 "fan_out_additions": {"a": ["base", "seams"]}}
+        self.rules.write_text(json.dumps(rules), encoding="utf-8")
+        self.path.unlink()
+        result = self.invoke("--ratchet", extra=("--rules", self.rules))
+        self.status(result, 0, "initialize ruled debt with owner_files")
+        return self.load_json(self.path)
+
     def test_added_owner_and_files_are_recorded(self):
-        self.initialize()
-        self.write("src/a.rs", "mod first; mod second;")
-        self.write("src/a/first.rs", "use crate::b;")
+        self.initialize_with_owner_files(
+            {"a": "mod first; mod second;", "a/first": "use crate::b;", "a/second": "",
+             "b": "", "base": "", "seams": ""},
+            ["owner-a"], {"owner-a": ["src/a/first.rs"]},
+        )
         self.write("src/a/second.rs", "use crate::b;")
 
         def mutate(rules):
@@ -41,6 +59,115 @@ class RuledReassignContract(unittest.TestCase):
         result = self.invoke(extra=("--merging", "owner-b"))
         self.status(result, 1, "the added owner is gated on its importer file")
         self.assertIn("file: src/a/second.rs", result.stdout)
+
+    def test_shrinking_or_dropping_owner_files_is_refused(self):
+        self.initialize_with_owner_files(
+            {"a": "mod first; mod second;", "a/first": "use crate::b;", "a/second": "use crate::b;",
+             "b": "", "base": "", "seams": ""},
+            ["owner-a"], {"owner-a": ["src/a/first.rs", "src/a/second.rs"]},
+        )
+        reference = self.root / "integrator.json"
+        reference.write_bytes(self.path.read_bytes())
+
+        def reassign_file(rules):
+            rules["upward"][0].update(owners=["owner-a", "owner-b"], owner_files={
+                "owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]})
+        result, before = self.reapply(reassign_file, 2)
+        self.assertIn("ruled owner files may only be extended", result.stderr)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        def drop_map(rules):
+            rules["upward"][0].pop("owner_files", None)
+        result, before = self.reapply(drop_map, 2)
+        self.assertIn("ruled owner files may only be extended", result.stderr)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        data = self.load_json(self.path)
+        data["upward"][0].update(owners=["owner-a", "owner-b"], owner_files={
+            "owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]})
+        self.save(data)
+        result = self.invoke(extra=("--reference", reference))
+        self.status(result, 1, "reference refuses shrinking an existing owner_files entry")
+        self.assertIn("rule: baseline_growth", result.stdout)
+
+        data = json.loads(reference.read_text(encoding="utf-8"))
+        data["upward"][0].pop("owner_files", None)
+        self.save(data)
+        result = self.invoke(extra=("--reference", reference))
+        self.status(result, 1, "reference refuses dropping an existing owner_files map")
+        self.assertIn("rule: baseline_growth", result.stdout)
+
+    def test_narrowing_unpartitioned_owner_with_owner_files_is_refused(self):
+        self.initialize()
+        self.write("src/a.rs", "mod first; mod second;")
+        self.write("src/a/first.rs", "use crate::b;")
+        self.write("src/a/second.rs", "use crate::b;")
+        reference = self.root / "integrator.json"
+        reference.write_bytes(self.path.read_bytes())
+
+        def narrow_to_dummy(rules):
+            rules["upward"][0]["owner_files"] = {"owner-a": ["src/a/first.rs"]}
+        result, before = self.reapply(narrow_to_dummy, 2)
+        self.assertIn("owner_files must cover all measured importer files", result.stderr)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        def offload_to_new_owner(rules):
+            rules["upward"][0].update(owners=["owner-a", "owner-b"], owner_files={
+                "owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]})
+        result, before = self.reapply(offload_to_new_owner, 2)
+        self.assertIn("ruled owner files cannot narrow an unpartitioned owner", result.stderr)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        data = self.load_json(self.path)
+        data["upward"][0]["owner_files"] = {"owner-a": ["src/a/first.rs"]}
+        self.save(data)
+        result = self.invoke(extra=("--reference", reference))
+        self.status(result, 1, "reference refuses partial owner_files on unpartitioned owner")
+        self.assertIn("rule: baseline_growth", result.stdout)
+
+        data = json.loads(reference.read_text(encoding="utf-8"))
+        data["upward"][0].update(owners=["owner-a", "owner-b"], owner_files={
+            "owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]})
+        self.save(data)
+        result = self.invoke(extra=("--reference", reference))
+        self.status(result, 1, "reference refuses offloading an unpartitioned owner's active files")
+        self.assertIn("rule: baseline_growth", result.stdout)
+
+    def test_uncovered_importer_file_is_refused_on_init_reapply_check_and_reference(self):
+        self.write_tree({"a": "mod first; mod second;", "a/first": "use crate::b;",
+                         "a/second": "use crate::b;", "b": "", "base": "", "seams": ""})
+        self.rules = self.root / "rules.json"
+        rules = {"layers": [{"layer": 0, "name": "base", "modules": ["base", "seams"]},
+                            {"layer": 1, "name": "a", "modules": ["a"]},
+                            {"layer": 2, "name": "b", "modules": ["b"]}],
+                 "upward": [{"from": "a", "to": "b", "owners": ["owner-a"],
+                             "owner_files": {"owner-a": ["src/a/first.rs"]},
+                             "method": "seam trait", "break_side": "from"}],
+                 "fan_out_additions": {"a": ["base", "seams"]}}
+        self.rules.write_text(json.dumps(rules), encoding="utf-8")
+        self.path.unlink()
+        result = self.invoke("--ratchet", extra=("--rules", self.rules))
+        self.status(result, 2, "init refuses owner_files that omit a measured importer file")
+        self.assertIn("owner_files must cover all measured importer files", result.stderr)
+
+        self.write("src/a/second.rs", "")
+        self.status(self.invoke("--ratchet", extra=("--rules", self.rules)), 0, "init succeeds when covered")
+        reference = self.root / "integrator.json"
+        reference.write_bytes(self.path.read_bytes())
+
+        self.write("src/a/second.rs", "use crate::b;")
+        result, before = self.reapply(lambda _: None, 2)
+        self.assertIn("owner_files must cover all measured importer files", result.stderr)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        result = self.invoke()
+        self.status(result, 1, "check refuses uncovered importer file")
+        self.assertIn("rule: upward_edge", result.stdout)
+        self.assertIn("file: src/a/second.rs", result.stdout)
+
+        result = self.invoke(extra=("--reference", reference))
+        self.status(result, 1, "reference refuses uncovered importer file")
+        self.assertIn("rule: baseline_growth", result.stdout)
 
     def test_dropping_an_owner_is_refused(self):
         self.initialize()
