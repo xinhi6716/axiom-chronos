@@ -1502,6 +1502,24 @@ fn astra_turn_without_usage_is_unknown_not_zero() {
 }
 
 #[test]
+fn council_cost_is_the_sum_of_every_seat() {
+    if isolated("council_cost_is_the_sum_of_every_seat") { return; }
+    let f = Fixture::new(false, false);
+    let saved = f.debate();
+    let seats = saved["members"].as_array().unwrap();
+    let mut sum = 0.0;
+    for name in ["astra", "fable", "argon"] {
+        let seat = seats.iter().find(|m| m["name"] == name).unwrap();
+        let usd = seat["usd"].as_f64().unwrap_or(0.0);
+        assert!(usd > 0.0, "{name} must be priced in this fixture: {seat}");
+        sum += usd;
+    }
+    let total = saved["cost"]["usd"].as_f64().expect("known seats give a known total");
+    assert!((total - sum).abs() < 1e-9,
+        "council cost.usd must be the sum of every seat's usd: total {total} vs seats {sum}");
+}
+
+#[test]
 fn an_unknown_turn_makes_every_total_unknown() {
     if isolated("an_unknown_turn_makes_every_total_unknown") { return; }
     for (missing, ledger_name) in [("astra", "council-astra-spend.json"),
