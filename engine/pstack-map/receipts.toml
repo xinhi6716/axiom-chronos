@@ -44,3 +44,25 @@ code = ["src/orch/attempts.rs::record_experiment"]
 tests = [
   { fn = "tests/attempt_receipts.rs::perf_attempt_records_before_after", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+
+[[entry]]
+id = "PR-14"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::reconcile"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::killed_attempt_reconciles_once_as_crashed", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-158"
+module = "receipts"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment", "src/orch/attempts.rs::grounded"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::hypothesis_without_grounded_mechanism_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
