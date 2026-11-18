@@ -514,3 +514,45 @@ fn hypothesis_without_grounded_mechanism_refused() {
         "a missing location is not a grounded hypothesis"
     );
 }
+
+#[test]
+fn settle_keeps_reported_cost_without_token_split() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    for (id, model) in [("known", "claude-sonnet-5-5"), ("unpriced", "mystery-model-9")] {
+        hooks::on_claim(store, &attempt(id, "codex", model)).unwrap();
+        let reported = Usage { usd: Some(0.5), price_version: Some("fixture-v1".into()), ..Usage::default() };
+        hooks::on_settle(store, id, AttemptEnd::Completed, &reported).unwrap();
+    }
+    for row in events(store).iter().filter(|row| row["kind"] == "settle") {
+        assert_eq!(row["usage"]["usd"], json!(0.5), "a reported cost must survive without a token split: {row}");
+        assert_eq!(row["usage"]["price_version"], json!("fixture-v1"), "{row}");
+    }
+}
+
+#[test]
+fn open_row_with_corrupt_claim_pid_is_reconciled_by_its_own_owner() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    crashed(store);
+    fs::write(
+        store.join("claims.tsv"),
+        "unit	attempt	scope	started	module	wish	pid	peers
+lost-unit	lost	src	2026-01-01			not-a-pid	
+",
+    )
+    .unwrap();
+    let mut rows = events(store);
+    rows[0]["unit"] = json!("lost-unit");
+    fs::write(
+        store.join("receipts/attempts.jsonl"),
+        format!("{}
+", serde_json::to_string(&rows[0]).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        attempts::reconcile(store).unwrap(),
+        ["lost"],
+        "a corrupt claim pid must fall back to the dead owner recorded on the open receipt"
+    );
+}

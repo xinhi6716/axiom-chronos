@@ -100,8 +100,12 @@ fn dead_claim(f: &Fixture) -> Value {
         .args(["--exact", "claim_child", "--nocapture"])
         .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo).spawn().unwrap();
     let path = f.store.join("checkpoints/one.json");
+    let journal = f.store.join("receipts/attempts.jsonl");
     for _ in 0..200 {
-        if path.exists() { break; }
+        let opened = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|cp| cp["attempt_id"].as_str().map(str::to_owned))
+            .is_some_and(|id| fs::read_to_string(&journal).unwrap_or_default().contains(&id));
+        if opened { break; }
         if child.try_wait().unwrap().is_some() { break; }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -419,3 +423,15 @@ fn codex_usage_limit_resumes_same_attempt() { interrupted_attempt_resume("codex"
 
 #[test]
 fn claude_limit_caller_cancel_resumes_same_attempt() { interrupted_attempt_resume("claude_limit_caller_cancel"); }
+
+#[test]
+fn release_without_open_receipt_keeps_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::release_claim(&f.store, "one", &attempt_id).err().expect("release without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed settle must leave the claim in place");
+    assert!(f.store.join("checkpoints/one.json").exists(), "a failed settle must leave the checkpoint in place");
+}

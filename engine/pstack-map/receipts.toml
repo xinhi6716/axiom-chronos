@@ -54,7 +54,9 @@ adds_change = true
 code = ["src/orch/attempts.rs::reconcile"]
 tests = [
   { fn = "tests/attempt_receipts.rs::killed_attempt_reconciles_once_as_crashed", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::open_row_with_corrupt_claim_pid_is_reconciled_by_its_own_owner", first = "r14-review2-red", platforms = ["windows", "linux"] },
 ]
+# Open wiring: attempts::reconcile has no production caller yet; orch-core/supervise must call it from recovery before PR-14 counts as complete.
 
 [[entry]]
 id = "PL-158"
