@@ -49,6 +49,12 @@ struct Registry {
     version: u32,
     includes: Vec<String>,
     ci_suites: Vec<Value>,
+    #[serde(default)]
+    windows_only: Vec<Value>,
+    #[serde(default)]
+    windows_only_owner_signoff: Value,
+    #[serde(default)]
+    prose_lint: Value,
     entries: Vec<Entry>,
 }
 
@@ -166,6 +172,19 @@ impl Entry {
         if self.kind == Kind::LegacyApi && text(self.meta("deleting_module")).is_none() {
             return Err(bad("deleting_module"));
         }
+        if let Some(symbols) = self.meta.get("legacy_symbols") {
+            if self.kind != Kind::LegacyApi
+                || !symbols.as_array().is_some_and(|names| {
+                    !names.is_empty()
+                        && names
+                            .iter()
+                            .all(|name| text(name).is_some_and(|s| s.chars().all(ident_char)))
+                })
+                || self.scope.iter().all(|s| s.starts_with("module:"))
+            {
+                return Err(bad("legacy_symbols and source path scope"));
+            }
+        }
         if self.kind == Kind::Ruling
             && self
                 .meta
@@ -183,12 +202,9 @@ impl Entry {
             return Ok(());
         }
         let enforced = self.meta("enforced_by");
-        let file =
-            text(&enforced["file"]).filter(|file| plain_path(file) && !file.ends_with(".md"));
+        let file = text(&enforced["file"]).filter(|file| plain_path(file) && !file.ends_with(".md"));
         let test = text(&enforced["test"]).and_then(|s| s.rsplit_once("::"));
-        if file.is_none()
-            || !test.is_some_and(|(path, name)| plain_path(path) && !name.trim().is_empty())
-        {
+        if file.is_none() || !test.is_some_and(|(path, name)| plain_path(path) && !name.trim().is_empty()) {
             return Err(bad("enforced_by (non-doc file and test path::name)"));
         }
         if !failures(self.meta("failed_on"), false) {
@@ -259,9 +275,7 @@ fn plain_path(path: &str) -> bool {
 fn canonical_scope(scope: &str) -> bool {
     scope == "**"
         || scope.strip_prefix("module:").is_some_and(|m| {
-            !m.is_empty()
-                && m.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            !m.is_empty() && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
         })
         || plain_path(scope.strip_suffix("/**").unwrap_or(scope))
 }
@@ -322,8 +336,7 @@ impl Registry {
                     .any(|pair| {
                         pair.as_array().is_some_and(|p| {
                             p.len() == 2
-                                && ((p[0] == left && p[1] == right)
-                                    || (p[1] == left && p[0] == right))
+                                && ((p[0] == left && p[1] == right) || (p[1] == left && p[0] == right))
                         })
                     })
         })
@@ -339,30 +352,23 @@ impl Registry {
         }
     }
 
-    fn remove(&self, row: &Entry) -> Res<()> {
-        if matches!(row.kind, Kind::LegacyApi | Kind::Candidate) {
+    fn remove(&self, repo: &Path, row: &Entry) -> Res<()> {
+        if row.kind == Kind::Candidate {
             return Ok(());
         }
-        if row.meta("unskippable") != true
-            && row
-                .scope
-                .iter()
-                .all(|s| self.ruling_for(&row.id, "remove", s))
-        {
-            return Ok(());
+        if row.meta("unskippable") != true {
+            let ruled = row.scope.iter().all(|s| self.ruling_for(&row.id, "remove", s));
+            if ruled || (row.kind == Kind::LegacyApi && legacy_gone(repo, row)?) {
+                return Ok(());
+            }
         }
-        Err(conflict(format!(
-            "remove conflicts with registered {}",
-            row.id
-        )))
+        Err(conflict(format!("remove conflicts with registered {}", row.id)))
     }
 
     fn compare(&self, prior: Option<&Entry>, row: &Entry) -> Res<()> {
         if let Some(old) = prior {
             let tightened = match (&old.asserts, &row.asserts) {
-                (Assertion::Test(TestAssertion::Quantity { bound, .. }), _)
-                    if old.asserts == row.asserts =>
-                {
+                (Assertion::Test(TestAssertion::Quantity { bound, .. }), _) if old.asserts == row.asserts => {
                     match (old.value.as_f64(), row.value.as_f64(), bound) {
                         (Some(a), Some(b), Bound::Max) => b <= a,
                         (Some(a), Some(b), Bound::Min) => b >= a,
@@ -371,19 +377,25 @@ impl Registry {
                 }
                 _ => old.asserts == row.asserts && old.value == row.value,
             };
-            let old_scope_preserved = old
-                .scope
-                .iter()
-                .all(|s| row.scope.iter().any(|n| covers(n, s)));
+            let old_scope_preserved = old.scope.iter().all(|s| row.scope.iter().any(|n| covers(n, s)));
             let loosens = !tightened
                 || !old_scope_preserved
                 || old.kind != row.kind
-                || old.meta("enforced_by") != row.meta("enforced_by")
-                || old.meta("accept") != row.meta("accept")
-                || (old.meta("unskippable") == true && row.meta("unskippable") != true)
-                || (old.kind == Kind::Ruling
-                    && (old.meta("resolves") != row.meta("resolves")
-                        || old.meta("status") != row.meta("status")));
+                || (old.meta("unskippable") == true && old.source != row.source)
+                || old.meta.keys().chain(row.meta.keys()).any(|key| {
+                    let before = old.meta(key);
+                    let after = row.meta(key);
+                    before != after
+                        && !match key.as_str() {
+                            "unskippable" => after == true,
+                            "preapproved_on_green_both" if old.kind == Kind::OperatorGate => after != true,
+                            "failed_on" if old.kind == Kind::Candidate => before
+                                .as_array()
+                                .zip(after.as_array())
+                                .is_some_and(|(old, new)| old.iter().all(|event| new.contains(event))),
+                            _ => false,
+                        }
+                });
             let promoted = old.kind == Kind::Candidate
                 && row.kind == Kind::Rule
                 && failures(row.meta("failed_on"), false)
@@ -391,20 +403,12 @@ impl Registry {
             if loosens
                 && !promoted
                 && (old.meta("unskippable") == true
-                    || !old
-                        .scope
-                        .iter()
-                        .all(|s| self.ruling_for(&old.id, "change", s)))
+                    || !old.scope.iter().all(|s| self.ruling_for(&old.id, "change", s)))
             {
-                return Err(conflict(format!(
-                    "change conflicts with base gate {}",
-                    row.id
-                )));
+                return Err(conflict(format!("change conflicts with base gate {}", row.id)));
             }
         }
-        if row.kind == Kind::Candidate
-            || (row.kind == Kind::Ruling && row.meta("status") == "planned")
-        {
+        if row.kind == Kind::Candidate || (row.kind == Kind::Ruling && row.meta("status") == "planned") {
             return Ok(());
         }
         for base in &self.entries {
@@ -435,23 +439,51 @@ impl Registry {
     }
 }
 
+fn ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn source_file(repo: &Path, path: &str) -> Res<Option<String>> {
+    match fs::read_to_string(repo.join(path)) {
+        Ok(source) => Ok(Some(source)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(invalid(format!("Read {path}: {err}"))),
+    }
+}
+
+fn legacy_gone(repo: &Path, row: &Entry) -> Res<bool> {
+    let Some(symbols) = row.meta("legacy_symbols").as_array() else {
+        return Ok(false);
+    };
+    let files = git(
+        repo,
+        &["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    )?;
+    for path in files
+        .split('\0')
+        .filter(|p| p.ends_with(".rs") && row.scope.iter().any(|s| covers(s, p)))
+    {
+        if let Some(source) = source_file(repo, path)? {
+            if source
+                .split(|c| !ident_char(c))
+                .any(|word| symbols.iter().any(|name| name == word))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn contradicts(a: &Assertion, b: &Assertion) -> bool {
     use TestAssertion::*;
     match (a, b) {
-        (
-            Assertion::Test(Quantity { quantity: a, .. }),
-            Assertion::Test(Quantity { quantity: b, .. }),
-        ) => a == b,
-        (
-            Assertion::Test(Fact {
-                fact: a,
-                requires: x,
-            }),
-            Assertion::Test(Fact {
-                fact: b,
-                requires: y,
-            }),
-        ) => a == b && x != y,
+        (Assertion::Test(Quantity { quantity: a, .. }), Assertion::Test(Quantity { quantity: b, .. })) => {
+            a == b
+        }
+        (Assertion::Test(Fact { fact: a, requires: x }), Assertion::Test(Fact { fact: b, requires: y })) => {
+            a == b && x != y
+        }
         (
             Assertion::Test(Order {
                 workflow: a,
@@ -468,16 +500,18 @@ fn contradicts(a: &Assertion, b: &Assertion) -> bool {
     }
 }
 
-/// `base` is the trusted attempt tree selected by the caller, not part of the proposed change.
+/// The caller selects the trusted attempt base object ID before evaluating a proposed change.
 pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
-    if base != "HEAD"
-        && (!matches!(base.len(), 40 | 64) || !base.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
+    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Failure::new(
             "registry_base",
-            "Supply HEAD or a full attempt base object ID",
+            "Supply a full trusted attempt base object ID",
         ));
     }
+    check(repo, base, change)
+}
+
+fn check(repo: &Path, base: &str, change: &Value) -> Res<()> {
     if change.get("op").is_none()
         && matches!(
             change["kind"].as_str(),
@@ -486,10 +520,7 @@ pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
     {
         return Ok(());
     }
-    let base = git(
-        repo,
-        &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
-    )?;
+    let base = git(repo, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?;
     let base = base.trim();
     let registry = Registry::parse(&git(repo, &["show", &format!("{base}:{REGISTRY}")])?)?;
     let op = text(&change["op"]).ok_or_else(|| invalid("Supply registry operation"))?;
@@ -499,49 +530,38 @@ pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
             let id = text(&raw["id"]).ok_or_else(|| invalid("Supply entry.id"))?;
             let prior = registry.get(id);
             if op == "remove" {
-                return registry
-                    .remove(prior.ok_or_else(|| invalid(format!("Unknown entry {id}")))?);
+                return registry.remove(repo, prior.ok_or_else(|| invalid(format!("Unknown entry {id}")))?);
             }
             if (op == "add") == prior.is_some() {
                 return Err(invalid(format!(
                     "Cannot {op} entry {id}: existence differs in the base tree"
                 )));
             }
-            let row: Entry = serde_json::from_value(raw.clone())
-                .map_err(|err| invalid(format!("{id}: {err}")))?;
+            let row: Entry =
+                serde_json::from_value(raw.clone()).map_err(|err| invalid(format!("{id}: {err}")))?;
             row.validate()?;
             validate_source(repo, base, &row)?;
             registry.compare(prior, &row)
         }
-        "diff" => check_diff(repo, base, &registry, &change["eval"]),
+        "diff" => check_diff(repo, base, &registry),
         "module_paths" => {
             let paths = change["paths"]
                 .as_array()
                 .ok_or_else(|| invalid("Supply module PATHS"))?;
-            if !paths
-                .iter()
-                .all(|p| p.as_str().is_some_and(canonical_scope))
-            {
+            if !paths.iter().all(|p| p.as_str().is_some_and(canonical_scope)) {
                 return Err(invalid("Invalid module PATHS"));
             }
             check_module_paths(paths.iter().filter_map(Value::as_str))
         }
         "operator_action" => {
             let id = text(&change["id"]).ok_or_else(|| invalid("Supply operator gate ID"))?;
-            let row = registry
+            registry
                 .get(id)
                 .filter(|r| r.kind == Kind::OperatorGate)
                 .ok_or_else(|| invalid(format!("Unknown operator gate {id}")))?;
-            if change["resolved"] == true
-                || (row.meta("preapproved_on_green_both") == true
-                    && change["passed_both_on_same_tree"] == true)
-            {
-                Ok(())
-            } else {
-                Err(conflict(format!(
-                    "{id} requires an operator resolution before executing"
-                )))
-            }
+            Err(conflict(format!(
+                "{id} requires a trusted operator resolution before executing"
+            )))
         }
         "release" => {
             if let Some(row) = registry.entries.iter().find(|r| r.kind == Kind::LegacyApi) {
@@ -558,27 +578,24 @@ pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
 }
 
 pub fn check_change(repo: &Path, change: &Value) -> Res<()> {
-    check_change_at(repo, "HEAD", change)
+    if matches!(change["op"].as_str(), Some("diff" | "change" | "release")) {
+        return Err(Failure::new(
+            "registry_base",
+            "Supply the trusted attempt base through check_change_at",
+        ));
+    }
+    check(repo, "HEAD", change)
 }
 
 fn validate_source(repo: &Path, base: &str, row: &Entry) -> Res<()> {
     if let Some(source) = row.meta.get("pstack_source") {
-        let valid = text(source)
-            .filter(|s| plain_path(s))
-            .is_some_and(|source| {
-                git(
-                    repo,
-                    &[
-                        "ls-tree",
-                        base,
-                        "--",
-                        &format!("third_party/pstack/{source}"),
-                    ],
-                )
-                .is_ok_and(|entry| {
-                    entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ")
-                })
-            });
+        let valid = text(source).filter(|s| plain_path(s)).is_some_and(|source| {
+            git(
+                repo,
+                &["ls-tree", base, "--", &format!("third_party/pstack/{source}")],
+            )
+            .is_ok_and(|entry| entry.starts_with("100644 blob ") || entry.starts_with("100755 blob "))
+        });
         if row.kind != Kind::Ruling || !valid {
             return Err(invalid(format!(
                 "{}: pstack_source must be a committed file under third_party/pstack",
@@ -620,63 +637,171 @@ fn check_module_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Res<()> {
     Ok(())
 }
 
-fn ignores(source: &str, path: &str) -> Res<BTreeSet<String>> {
-    use syn::{punctuated::Punctuated, visit::Visit, ItemFn, ItemMod, Meta, Token};
-    fn disables(meta: &Meta) -> bool {
-        if meta.path().is_ident("ignore") {
-            return true;
-        }
-        matches!(meta, Meta::List(list) if list.path.is_ident("cfg_attr") && list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|args| args.iter().skip(1).any(disables)))
+type Restrictions = BTreeSet<(String, bool)>;
+
+fn tests(source: &str, path: &str) -> Res<BTreeMap<String, Vec<Restrictions>>> {
+    use syn::{parse::ParseStream, punctuated::Punctuated, visit::Visit, Attribute, Meta, Token};
+
+    fn has(meta: &Meta, name: &str) -> bool {
+        meta.path().segments.last().is_some_and(|s| s.ident == name)
+            || matches!(meta, Meta::List(list) if list.path.is_ident("cfg_attr") && list
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|args| args.iter().skip(1).any(|attr| has(attr, name))))
     }
+
     #[derive(Default)]
     struct Scan {
         modules: Vec<String>,
-        tests: BTreeSet<String>,
+        inherited: Vec<(String, bool)>,
+        tests: BTreeMap<String, Vec<Restrictions>>,
+        malformed_group: bool,
+    }
+    impl Scan {
+        fn extend(&mut self, attrs: &[Attribute]) {
+            self.inherited.extend(attrs.iter().filter_map(|attr| {
+                let ignore = has(&attr.meta, "ignore");
+                match &attr.meta {
+                    Meta::List(list)
+                        if list.path.is_ident("cfg")
+                            || (list.path.is_ident("cfg_attr")
+                                && (ignore || has(&attr.meta, "cfg") || has(&attr.meta, "test"))) =>
+                    {
+                        Some((format!("{}({})", list.path.get_ident()?, list.tokens), ignore))
+                    }
+                    _ if ignore => Some(("ignore".into(), true)),
+                    _ => None,
+                }
+            }));
+        }
+
+        fn record(&mut self, name: String, ignored: bool) {
+            let mut restrictions: Restrictions = self.inherited.iter().cloned().collect();
+            if ignored {
+                restrictions.insert(("ignore".into(), true));
+            }
+            let name = self
+                .modules
+                .iter()
+                .cloned()
+                .chain([name])
+                .collect::<Vec<_>>()
+                .join("::");
+            self.tests.entry(name).or_default().push(restrictions);
+        }
     }
     impl<'ast> Visit<'ast> for Scan {
-        fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            let prev = self.inherited.len();
+            self.extend(&module.attrs);
             self.modules.push(module.ident.to_string());
             syn::visit::visit_item_mod(self, module);
             self.modules.pop();
+            self.inherited.truncate(prev);
         }
-        fn visit_item_fn(&mut self, function: &'ast ItemFn) {
-            if function.attrs.iter().any(|attr| disables(&attr.meta)) {
-                self.tests.insert(format!(
-                    "{}::{}",
-                    self.modules.join("::"),
-                    function.sig.ident
-                ));
+
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if function
+                .attrs
+                .iter()
+                .any(|attr| has(&attr.meta, "test") || has(&attr.meta, "ignore"))
+            {
+                let prev = self.inherited.len();
+                self.extend(&function.attrs);
+                self.record(function.sig.ident.to_string(), false);
+                self.inherited.truncate(prev);
             }
         }
+
+        fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+            if !item.mac.path.is_ident("group_tests") {
+                return;
+            }
+            let prev = self.inherited.len();
+            self.extend(&item.attrs);
+            let groups = item.mac.parse_body_with(|input: ParseStream<'_>| {
+                input.parse_terminated(
+                    |entry| {
+                        let name: syn::Ident = entry.parse()?;
+                        let ignored = entry.peek(Token![:]);
+                        if ignored {
+                            entry.parse::<Token![:]>()?;
+                            entry.parse::<syn::LitStr>()?;
+                        }
+                        Ok((name, ignored))
+                    },
+                    Token![,],
+                )
+            });
+            match groups {
+                Ok(groups) => {
+                    for (name, ignored) in groups {
+                        self.record(format!("{name}::violations"), ignored);
+                    }
+                }
+                Err(_) => self.malformed_group = true,
+            }
+            self.inherited.truncate(prev);
+        }
     }
+
     let file = syn::parse_file(source).map_err(|err| invalid(format!("Parse {path}: {err}")))?;
     let mut scan = Scan::default();
+    scan.extend(&file.attrs);
     scan.visit_file(&file);
+    if scan.malformed_group {
+        return Err(invalid(format!("Parse group_tests! in {path}")));
+    }
     Ok(scan.tests)
 }
 
-fn desktop_skips(source: &str) -> BTreeSet<(usize, String)> {
-    let skip =
-        regex::Regex::new(r#"([A-Za-z_][A-Za-z_0-9]*)\s*:\s*\""#).expect("desktop skip pattern");
-    let groups =
-        regex::Regex::new(r"(?s)\bgroup_tests!\s*\((.*?)\)\s*;").expect("desktop groups pattern");
-    groups
-        .captures_iter(source)
-        .enumerate()
-        .flat_map(|(family, body)| {
-            skip.captures_iter(body.get(1).unwrap().as_str())
-                .map(move |m| (family, m[1].to_string()))
+fn check_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) -> Res<()> {
+    let new = source_file(repo, path)?;
+    let unskippable = |name: &str| {
+        registry.entries.iter().any(|row| {
+            row.meta("unskippable") == true
+                && row.source["file"] == path
+                && (new.is_none() || path == "tests/arch_gates.rs" || row.source["test"] == name)
         })
-        .collect()
+    };
+    if new.is_none() && unskippable("") {
+        return Err(conflict(format!("Cannot delete unskippable test source {path}")));
+    }
+    let listed = git(repo, &["ls-tree", base, "--", path])?;
+    let old = if listed.is_empty() {
+        String::new()
+    } else {
+        git(repo, &["show", &format!("{base}:{path}")])?
+    };
+    let old = tests(&old, path)?;
+    let new = tests(new.as_deref().unwrap_or_default(), path)?;
+    for name in old
+        .keys()
+        .chain(new.keys().filter(|name| !old.contains_key(*name)))
+    {
+        let disabled = match (old.get(name), new.get(name)) {
+            (Some(before), Some(after)) => before
+                .iter()
+                .any(|old| !after.iter().any(|new| new.is_subset(old))),
+            (Some(_), None) => true,
+            (None, Some(after)) => after.iter().any(|attrs| attrs.iter().any(|(_, ignore)| *ignore)),
+            (None, None) => false,
+        };
+        if disabled {
+            if unskippable(name) {
+                return Err(conflict(format!(
+                    "Cannot disable unskippable test {path}::{name}"
+                )));
+            }
+            registry
+                .protects("added ignore or group skip", path)
+                .map_err(|err| conflict(format!("{path}::{name} lost test coverage; {}", err.message)))?;
+        }
+    }
+    Ok(())
 }
 
-fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res<()> {
-    let tracked = git(
-        repo,
-        &["diff", "--no-renames", "--name-only", "-z", base, "--"],
-    )?;
+fn check_diff(repo: &Path, base: &str, registry: &Registry) -> Res<()> {
+    let tracked = git(repo, &["diff", "--no-renames", "--name-only", "-z", base, "--"])?;
     let untracked = git(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let paths: BTreeSet<_> = tracked
         .split('\0')
@@ -697,6 +822,18 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res
                 .any(|suite| !candidate.ci_suites.contains(suite))
             {
                 registry.protects("ci_suites", path)?;
+            }
+            for (changed, section) in [
+                (registry.windows_only != candidate.windows_only, "windows_only"),
+                (
+                    registry.windows_only_owner_signoff != candidate.windows_only_owner_signoff,
+                    "windows_only_owner_signoff",
+                ),
+                (registry.prose_lint != candidate.prose_lint, "prose_lint"),
+            ] {
+                if changed {
+                    registry.protects(section, path)?;
+                }
             }
             for row in &candidate.entries {
                 validate_source(repo, base, row)?;
@@ -724,41 +861,18 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res
             }
             for row in &registry.entries {
                 if candidate.get(&row.id).is_none() {
-                    registry.remove(row)?;
+                    registry.remove(repo, row)?;
                 }
             }
         }
         if path == RELEASE_GATES || path.starts_with("tests/desktop-smoke/captures/png/") {
             registry.protects("base thresholds and baselines", path)?;
         }
-        if is_prompt(path)
-            && !(text(&eval["frozen_task"]).is_some()
-                && eval["neutral_labels"] == true
-                && eval["read_graph"].as_array().is_some_and(|g| !g.is_empty()))
-        {
-            return Err(conflict(format!("eval evidence is required for {path}")));
+        if is_prompt(path) {
+            return Err(conflict(format!("Trusted eval evidence is required for {path}")));
         }
         if path.ends_with(".rs") {
-            let new = match fs::read_to_string(repo.join(path)) {
-                Ok(text) => text,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(invalid(format!("Read {path}: {err}"))),
-            };
-            let listed = git(repo, &["ls-tree", base, "--", path])?;
-            let old = if listed.is_empty() {
-                String::new()
-            } else {
-                git(repo, &["show", &format!("{base}:{path}")])?
-            };
-            if !ignores(&new, path)?.is_subset(&ignores(&old, path)?)
-                || (path == "tests/desktop_architecture.rs"
-                    && !desktop_skips(&new).is_subset(&desktop_skips(&old)))
-            {
-                if path == "tests/arch_gates.rs" {
-                    return Err(conflict(format!("arch_gates is unskippable: {path}")));
-                }
-                registry.protects("added ignore or group skip", path)?;
-            }
+            check_test_changes(repo, base, registry, path)?;
         }
     }
     Ok(())
@@ -767,9 +881,7 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry, eval: &Value) -> Res
 pub fn correction_candidates(observations: &[Value]) -> Vec<Value> {
     let mut groups: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for row in observations {
-        let Some(kind @ ("correction" | "approval_denial" | "rejected_finding")) =
-            text(&row["kind"])
-        else {
+        let Some(kind @ ("correction" | "approval_denial" | "rejected_finding")) = text(&row["kind"]) else {
             continue;
         };
         let Some(key) = text(
@@ -795,10 +907,7 @@ pub fn correction_candidates(observations: &[Value]) -> Vec<Value> {
         } else {
             ""
         };
-        groups
-            .entry((kind, key, location))
-            .or_default()
-            .insert(unit);
+        groups.entry((kind, key, location)).or_default().insert(unit);
     }
     groups.into_iter().filter_map(|((kind, check, location), units)| {
         let count = units.len();
@@ -828,9 +937,7 @@ fn ask_by_default(finding: &Value) -> bool {
             finding["severity"].as_str(),
             Some("major" | "blocker" | "high" | "critical")
         )
-        || finding["fix_lines"]
-            .as_u64()
-            .is_some_and(|lines| lines <= 20)
+        || finding["fix_lines"].as_u64().is_some_and(|lines| lines <= 20)
 }
 
 pub fn triage_pattern(pattern: &Value, finding: &Value) -> &'static str {
@@ -848,9 +955,7 @@ pub fn triage_pattern(pattern: &Value, finding: &Value) -> &'static str {
     }
     if let Some(test) = text(&pattern["verify_first"]) {
         let verified = &finding["verification"];
-        if verified["test"] != test
-            || text(&finding["tree"]).is_none()
-            || finding["tree"] != verified["tree"]
+        if verified["test"] != test || text(&finding["tree"]).is_none() || finding["tree"] != verified["tree"]
         {
             return "verify_first";
         }

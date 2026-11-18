@@ -14,7 +14,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
-tests = [{ fn = "tests/gate_registry.rs::gated_action_refused_until_resolved", first = "beta1-red" }]
+tests = []
 
 [[entry]]
 id = "PL-013"
@@ -140,4 +140,4 @@ tests = [{ fn = "tests/gate_registry.rs::module_mixing_engine_prompts_and_produc
 # PM-40: pstack-gates; engine/registry/ask-by-default.toml; every_ask_by_default_class_never_auto_dismissed.
 # PR-13: briefs; src/orch/registry.rs; duplicate_quantity_detected.
 # GD-51: orch-core; engine/registry/failure-actions.json; every_failure_kind_has_actionable_message.
-# GD-79: evolve-loop; src/orch/registry.rs; engine_prompt_change_without_eval_record_refused.
+# GD-79: evolve-loop; pending trusted eval receipts; candidate receipts are refused.
