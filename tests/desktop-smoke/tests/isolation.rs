@@ -229,6 +229,15 @@ mod input {
                 }
             }
         }
+        let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/desk_drive.rs");
+        let source = fs::read_to_string(&driver).expect("desk-drive source");
+        let hits = word_hits(&source);
+        if !hits.is_empty() {
+            errors.push(format!("{}: forbidden calls {hits:?}", driver.display()));
+        }
+        if command_hits(&source) > 0 {
+            errors.push(format!("{}: spawns outside isolation_support", driver.display()));
+        }
         for file in ["png_support/native.rs", "perf_support/scenarios.rs"] {
             let source = fs::read_to_string(root.join(file)).unwrap();
             if !source.contains("isolation::launch") {

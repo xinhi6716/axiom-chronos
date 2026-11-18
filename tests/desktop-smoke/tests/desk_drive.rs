@@ -3,6 +3,10 @@ mod drive;
 #[path = "isolation_support/keys.rs"]
 mod keys;
 
+#[cfg(windows)]
+#[path = "release_support/mod.rs"]
+mod release_support;
+
 use drive::{Command, Invocation};
 use std::path::PathBuf;
 
@@ -204,4 +208,90 @@ fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
     let error = drive::cleanup_session(failing.path(), &|_, _| Err("cannot stop".into())).expect_err("a process that will not stop is an error");
     assert!(error.contains("cannot stop"), "{error}");
     assert!(failing.path().join("session.json").exists(), "a failed stop must keep the session so cleanup can be retried");
+}
+
+#[cfg(windows)]
+struct Managed {
+    session: PathBuf,
+    exe: PathBuf,
+}
+#[cfg(windows)]
+impl Managed {
+    fn new(name: &str) -> Self {
+        let exe = release_support::release_exe("chronos").expect("release executable for the tree under test");
+        let session = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&session);
+        Self { session, exe }
+    }
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let session = self.session.to_str().expect("UTF-8 session path");
+        let exe = self.exe.to_str().expect("UTF-8 exe path");
+        let mut full = vec!["--session", session, "--exe", exe];
+        full.extend_from_slice(args);
+        drive::run_tool(&tool(), &full).expect("run desk-drive")
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, stdout, stderr) = self.run(args);
+        assert_eq!(code, 0, "desk-drive {args:?} failed: {stdout}{stderr}");
+        stdout
+    }
+}
+#[cfg(windows)]
+impl Drop for Managed {
+    fn drop(&mut self) {
+        let _ = self.run(&["health", "cleanup"]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn six_groups_drive_isolated_instance() {
+    let app = Managed::new("desk-drive-six-groups");
+    let launched = app.ok(&["health", "relaunch"]);
+    assert!(launched.contains("placed secondary") || launched.contains("placed offscreen"),
+        "the instance must never be placed on the primary display: {launched}");
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    assert!(app.ok(&["perf", "record"]).contains("content_ready: yes"));
+    assert!(app.ok(&["inspect", "targets"]).lines().count() > 3, "targets list");
+    let info = app.ok(&["inspect", "info"]);
+    assert!(info.contains("alive: true") && info.contains("running binary_id"), "{info}");
+    let shot = app.ok(&["inspect", "screenshot"]);
+    assert!(shot.contains("sha256"), "{shot}");
+    app.ok(&["act", "wheel", "-120"]);
+    app.ok(&["act", "click", "300", "200"]);
+    app.ok(&["act", "key", "Escape"]);
+    app.ok(&["act", "type", "x"]);
+    app.ok(&["logs", "tail", "5"]);
+    app.ok(&["health", "doctor"]);
+    app.ok(&["navigate", "open", "usage"]);
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    let (code, _, stderr) = app.run(&["act", "key", "NoSuchKey"]);
+    assert_ne!(code, 0, "unknown keys are refused: {stderr}");
+    app.ok(&["health", "cleanup"]);
+    let (code, _, stderr) = app.run(&["health", "doctor"]);
+    assert_ne!(code, 0, "no instance remains after cleanup");
+    assert!(stderr.contains("no desk-drive session"), "{stderr}");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn proving_run_keeps_evidence_after_cleanup() {
+    let app = Managed::new("desk-drive-proving-run");
+    app.ok(&["health", "relaunch", "--", "--target", "usage"]);
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    app.ok(&["health", "doctor"]);
+    let shot = app.ok(&["inspect", "screenshot"]);
+    let cleaned = app.ok(&["health", "cleanup"]);
+    assert!(cleaned.contains("evidence kept"), "{cleaned}");
+    let evidence = app.session.join("evidence");
+    let names: Vec<String> = std::fs::read_dir(&evidence).expect("evidence directory survives cleanup")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    for expected in ["perf.jsonl", "stderr.log"] {
+        assert!(names.iter().any(|n| n == expected), "{expected} must survive cleanup: {names:?}");
+    }
+    let png = names.iter().find(|n| n.ends_with(".png")).unwrap_or_else(|| panic!("the screenshot must survive cleanup: {names:?} after {shot}"));
+    assert!(std::fs::metadata(evidence.join(png)).unwrap().len() > 1000, "the evidence screenshot must be a real image");
+    assert!(!app.session.join("home").exists(), "the scratch home is removed");
 }
