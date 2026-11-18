@@ -45,6 +45,10 @@ fn baseline() -> (String, Value) {
     (text, parsed.expect("baseline JSON validity was asserted"))
 }
 
+fn default_reference(_candidate: &Path) -> Option<std::path::PathBuf> {
+    std::env::var_os("AXIOM_ARCH_BASELINE").map(std::path::PathBuf::from)
+}
+
 fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
     let script = common::repo_root().join("tools/arch/measure.py");
     assert!(
@@ -60,7 +64,7 @@ fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
         .arg("--repo")
         .arg(repo);
     if baseline == common::repo_root().join("engine/arch/baseline.json") {
-        if let Some(reference) = std::env::var_os("AXIOM_ARCH_BASELINE") {
+        if let Some(reference) = default_reference(baseline) {
             command.arg("--reference").arg(reference);
         }
         if let Ok(owners) = std::env::var("AXIOM_ARCH_MERGING_MODULES") {
@@ -192,6 +196,106 @@ fn ruled_metadata_matches_recorded_evidence() {
             "R2 proposal retains the ruled method and importer owners"
         );
     }
+}
+
+fn blocks(stdout: &str) -> Vec<Vec<&str>> {
+    stdout
+        .split("
+
+")
+        .map(|block| block.lines().collect())
+        .collect()
+}
+
+fn merging_check(owner: &str, rule: &str) -> String {
+    let repo = common::repo_root();
+    let baseline = repo.join("engine/arch/baseline.json");
+    let mut command = Command::new(common::python());
+    command
+        .arg(repo.join("tools/arch/measure.py"))
+        .arg("--check")
+        .arg(&baseline)
+        .arg("--repo")
+        .arg(&repo)
+        .arg("--merging")
+        .arg(owner);
+    let output = command.output().expect("measure.py must launch");
+    assert_exit(&output, 1, owner, rule);
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn assert_edge_13_blocks(owner: &str, file: &str) {
+    let stdout = merging_check(owner, "edge 13 owner merge");
+    let found = blocks(&stdout).iter().any(|block| {
+        block.contains(&"rule: assigned_upward_edge")
+            && block.contains(&"modules: engine, orch")
+            && block.contains(&format!("file: {file}").as_str())
+    });
+    assert!(
+        found,
+        "ruling-r3 item 9: merging {owner} must fail on orch->engine file {file} while it still imports engine
+{stdout}"
+    );
+}
+
+#[test]
+fn scheduler_merge_is_gated_on_edge_13_file() {
+    assert_edge_13_blocks("scheduler", "src/orch/lifecycle/scheduler.rs");
+}
+
+#[test]
+fn briefs_merge_is_gated_on_edge_13_file() {
+    assert_edge_13_blocks("briefs", "src/orch/restore.rs");
+}
+
+#[test]
+fn ruled_metadata_has_no_unassigned_files() {
+    let repo = common::repo_root();
+    let rules: Value =
+        serde_json::from_str(&read(&repo.join("tools/arch/ruled_r2.json"), "R3 ruling"))
+            .expect("ruled metadata must be JSON");
+    let (_, data) = baseline();
+    for (name, value) in [("tools/arch/ruled_r2.json", &rules), ("engine/arch/baseline.json", &data)] {
+        for edge in value["upward"].as_array().expect("upward list") {
+            assert!(
+                edge.get("unassigned_files").is_none(),
+                "{name}: ruling-r3 item 9: unassigned_files must be empty, found on {} -> {}",
+                edge["from"],
+                edge["to"]
+            );
+        }
+    }
+}
+
+#[test]
+fn candidate_baseline_edit_is_caught_without_integrator_variable() {
+    let repo = common::repo_root();
+    let (_, mut data) = baseline();
+    data["upward"][0]["owners"] = serde_json::json!(["nobody"]);
+    let dir = common::temp();
+    let tampered = dir.path().join("baseline.json");
+    fs::write(&tampered, serde_json::to_string_pretty(&data).expect("serialize"))
+        .expect("write tampered baseline");
+    let reference = default_reference(&tampered);
+    assert!(
+        reference.is_some(),
+        "E2: without AXIOM_ARCH_BASELINE the integrator copy must still be resolved, never skipped silently"
+    );
+    let output = Command::new(common::python())
+        .arg(repo.join("tools/arch/measure.py"))
+        .arg("--check")
+        .arg(&tampered)
+        .arg("--repo")
+        .arg(&repo)
+        .arg("--reference")
+        .arg(reference.expect("reference presence was asserted"))
+        .output()
+        .expect("measure.py must launch");
+    assert_exit(&output, 1, "tampered baseline", "baseline_growth");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("rule: baseline_growth"),
+        "E2: a baseline edited together with its ruling must fail against the integrator copy"
+    );
 }
 
 fn negative_control(case: &str, code: i32, rule: &str, files: &[&str]) {
