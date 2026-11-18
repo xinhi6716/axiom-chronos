@@ -1,9 +1,16 @@
 use axiom::orch::{
     attempts::{self, AttemptEnd, AttemptOpen, Usage},
-    hooks, receipts,
+    hooks, receipts, Evidence,
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs::{self, OpenOptions},
+    path::Path,
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 fn attempt(id: &str, stage: &str, model: &str) -> AttemptOpen {
     AttemptOpen {
@@ -106,6 +113,74 @@ fn killed_attempt_reconciles_once_as_crashed() {
 }
 
 #[test]
+fn reconcile_times_out_on_contended_attempts_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    hooks::on_claim(store, &attempt("live", "core", "gpt-6.1-terra")).unwrap();
+    let dir = store.join("receipts");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("attempts.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let holder = dir.join("attempts.holder");
+    let owner = format!("pid={}", std::process::id());
+    fs::write(
+        &holder,
+        format!("{owner}\nprocess_start=fixture\ncall=fixture\noperation=fixture_holder\nstarted=2026-01-02T03:04:05.000Z\n"),
+    )
+    .unwrap();
+    let (send, receive) = mpsc::channel();
+    let result = thread::scope(|scope| {
+        scope.spawn(move || send.send(attempts::reconcile(store)).unwrap());
+        let result = receive.recv_timeout(Duration::from_secs(10));
+        drop(lock);
+        result
+    });
+    assert!(
+        matches!(&result, Ok(Err(error)) if error.kind == "lock_timeout"),
+        "reconcile must return lock_timeout before the watchdog releases attempts.lock: {result:?}"
+    );
+    let error = result.unwrap().unwrap_err();
+    assert!(error.message.contains("attempts.lock"), "{error}");
+    assert!(error.message.contains("operation=reconcile"), "{error}");
+    assert!(error.message.contains("waited_ms="), "{error}");
+    assert!(error.message.contains(&format!("holder: {owner}")), "{error}");
+    assert!(error.message.contains("operation=fixture_holder"), "{error}");
+    assert_eq!(events(store).len(), 1);
+    assert!(attempts::reconcile(store).unwrap().is_empty());
+    assert!(!holder.exists(), "successful acquisition must clear its holder on release");
+}
+
+#[test]
+fn reconciled_attempt_cannot_be_opened_again() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    crashed(store);
+    assert_eq!(attempts::reconcile(store).unwrap(), ["lost"]);
+    let result = hooks::on_claim(store, &attempt("lost", "codex", "gpt-6.1-terra"));
+    assert_eq!(
+        result.err().map(|error| error.kind).as_deref(),
+        Some("attempt_already_settled"),
+        "a reconciled attempt ID cannot open new work"
+    );
+    assert_eq!(events(store).len(), 2);
+}
+
+#[test]
+fn settle_without_open_reports_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let result = hooks::on_settle(home.path(), "missing", AttemptEnd::Failed, &Usage::default());
+    assert_eq!(
+        result.err().map(|error| error.kind).as_deref(),
+        Some("attempt_not_open"),
+        "settlement without an open receipt must report the missing accounting record"
+    );
+    assert!(events(home.path()).is_empty());
+}
+
+#[test]
 fn timeout_failed_and_interrupted_settle_once() {
     let home = tempfile::tempdir().unwrap();
     let store = home.path();
@@ -166,7 +241,7 @@ fn unpriced_model_reported_unknown_not_zero() {
     .unwrap();
     for a in [
         attempt("unpriced", "codex", "gpt-unpriced"),
-        attempt("retry", "codex", "gpt-6.1-terra"),
+        attempt("other-priced", "codex", "gpt-6.1-terra"),
     ] {
         hooks::on_claim(store, &a).unwrap();
         hooks::on_settle(
@@ -239,6 +314,96 @@ fn provider_totals_match_fixture_without_allocating_non_unit_attempts() {
     assert_eq!(r["attempt_usage"]["by_verified_module"], json!({}));
     assert_eq!(r["attempts"][2]["attempt_id"], "c");
     assert_eq!(r["attempts"][2]["end"], "completed");
+}
+
+fn module_store(store: &Path) {
+    let brief = store.join("fixture.brief");
+    fs::write(&brief, "GOAL build\nSCOPE src/mod.py\nVERIFY fixture\n").unwrap();
+    fs::write(
+        store.join("modules.md"),
+        "## finished\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `fixture`\n\n## unfinished\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `fixture`\n",
+    )
+    .unwrap();
+    let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+    for (unit, module) in [("done", "finished"), ("todo", "unfinished")] {
+        units.push_str(&format!("{unit}\t{module}\tpending\t\t\t\t{}\n", brief.display()));
+    }
+    fs::write(store.join("units.tsv"), units).unwrap();
+    for kind in ["run", "verify", "accept", "review"] {
+        axiom::orch::append_evidence(
+            store,
+            "done",
+            &Evidence {
+                kind: kind.into(),
+                command: "fixture".into(),
+                exit_code: 0,
+                commit: "fixture-tree".into(),
+                ts: "2026-01-02T03:04:05.000Z".into(),
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn verified_module_totals_exclude_unverified_and_non_unit_attempts() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    module_store(store);
+    for (id, unit, stage, model, u) in [
+        ("a", Some("done"), "codex", "gpt-6.1-terra", usage(100_000, 200_000, 30_000)),
+        ("b", Some("done"), "codex", "gpt-6.1-terra", usage(300_000, 400_000, 70_000)),
+        ("pending", Some("todo"), "codex", "gpt-6.1-terra", usage(10, 20, 30)),
+        ("core", None, "core", "gpt-6.1-terra", usage(20, 30, 40)),
+        ("council", None, "council", "claude-opus-5-5", usage(50_000, 10_000, 5_000)),
+    ] {
+        let mut claim = attempt(id, stage, model);
+        claim.unit = unit.map(str::to_owned);
+        hooks::on_claim(store, &claim).unwrap();
+        hooks::on_settle(store, id, AttemptEnd::Completed, &u).unwrap();
+    }
+    let r = report(store);
+    let usage = &r["attempt_usage"];
+    let modules = &usage["by_verified_module"];
+    let total = &modules["finished"]["codex"]["gpt-6.1-terra"];
+    assert_eq!(
+        total["input_cached"], 400_000,
+        "verified module must include only its own receipts"
+    );
+    assert_eq!(total["input_uncached"], 600_000);
+    assert_eq!(total["output"], 100_000);
+    assert!((total["usd"].as_f64().unwrap() - 1.12).abs() < 1e-12);
+    assert_eq!(total["unknown_count"], 0);
+    assert_eq!(modules.as_object().unwrap().len(), 1);
+    assert_eq!(modules["finished"].as_object().unwrap().len(), 1);
+    assert_eq!(usage["by_model"]["codex"]["gpt-6.1-terra"]["input_cached"], 400_030);
+    assert_eq!(usage["by_model"]["claude"]["claude-opus-5-5"]["input_cached"], 50_000);
+}
+
+#[test]
+fn same_unit_retry_preserves_unknown_usage_in_verified_module() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    module_store(store);
+    for (id, end, u) in [
+        ("first", AttemptEnd::Failed, Usage::default()),
+        ("retry", AttemptEnd::Completed, usage(400_000, 600_000, 100_000)),
+    ] {
+        let mut claim = attempt(id, "codex", "gpt-6.1-terra");
+        claim.unit = Some("done".into());
+        hooks::on_claim(store, &claim).unwrap();
+        hooks::on_settle(store, id, end, &u).unwrap();
+    }
+    let r = report(store);
+    let usage = &r["attempt_usage"];
+    assert_eq!(
+        usage["unknown_usage"], json!(["first"]),
+        "a priced retry must preserve the previous same-unit attempt's unknown usage"
+    );
+    let total = &usage["by_verified_module"]["finished"]["codex"]["gpt-6.1-terra"];
+    assert_eq!(total["unknown_count"], 1);
+    assert_eq!(total["usd"], Value::Null);
+    assert!((total["known_usd"].as_f64().unwrap() - 1.12).abs() < 1e-12);
 }
 
 fn experiment(hypothesis: Value) -> Value {
