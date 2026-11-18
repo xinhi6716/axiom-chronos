@@ -559,3 +559,298 @@ fn scratch_home_without_runtime_names_cause() {
         "missing runtime names the failed E05 lookup paths"
     );
 }
+
+#[test]
+fn orch_owned_files_respect_fan_out_target() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orch");
+    let mut owned = evidence_source();
+    owned += &fs::read_to_string(root.join("report.rs")).unwrap();
+    owned += &fs::read_to_string(root.join("validation.rs")).unwrap();
+    for forbidden in ["crate::linux", "crate::playbook", "crate::prose"] {
+        assert!(
+            !owned.contains(forbidden),
+            "accept-gate owned orch files must not add direct fan-out edge {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn scratch_home_runtime_order_matches_laya_lookup() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let dir = axiom::base::laya_dir(home);
+    fs::create_dir_all(&dir).unwrap();
+    let router_lib = dir.join("custom-ort.dll");
+    fs::write(
+        dir.join("router.json"),
+        json!({"runtime_lib": router_lib}).to_string(),
+    )
+    .unwrap();
+    let got = validation::runtime_lookup_paths(home, None);
+    let laya = axiom::laya::ort::runtime_candidates(Some(home), None);
+    assert!(
+        !got.is_empty() && laya.starts_with(&got),
+        "scratch home ORT lookup order must match laya::ort::runtime_candidates prefix: got={got:?}, laya={laya:?}"
+    );
+}
+
+#[test]
+fn requirements_name_real_bridge_calls_and_refuse_empty_tool() {
+    use axiom::seams::contracts::{BridgeCall, Requirement, UnitId};
+    let temp = tempfile::tempdir().unwrap();
+    let store = report_store(temp.path());
+    let brief = store.join("u.brief");
+    fs::write(&brief, "GOAL g\nSCOPE a.rs\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n", brief.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(
+        store.join("reports/u.evidence.tsv"),
+        "kind\tcommand\texit_code\tcommit\tts\nrun\tterra\t0\ttree:base\t1000\nverify\techo ok\t0\ttree:v1\t1001\nrequire\tchronos:reviewer\t0\ttree:v1\t1002\nrequire\tengine-astra:\t0\ttree:v1\t1003\n",
+    )
+    .unwrap();
+    let reqs = validation::requirements(&store, &UnitId::new("u")).unwrap();
+    assert!(
+        reqs.len() >= 2 && reqs.iter().all(|r| !r.call.tool.is_empty() && !r.call.args.is_empty()),
+        "every recorded requirement must name the bridge call that satisfies it: {reqs:?}"
+    );
+    let empty = Requirement {
+        unit: UnitId::new("u"),
+        id: "bad".into(),
+        text: "no bridge tool".into(),
+        call: BridgeCall {
+            tool: String::new(),
+            args: vec![],
+        },
+    };
+    assert!(
+        validation::record_requirement(&store, &empty)
+            .is_err_and(|e| e.kind == "invalid_validation"),
+        "requirements without a bridge tool must be refused"
+    );
+}
+
+#[test]
+fn perf_ceiling_claim_without_measurement_artifact_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing-bench.json");
+    let refused = validation::check_perf_ceiling_claim(
+        "No further gain is possible; we hit the hardware ceiling.",
+        Some(&missing),
+    );
+    assert!(
+        refused.is_err_and(|e| e.kind == "ungrounded_perf_claim"),
+        "a perf ceiling or no-further-gain claim without a measurement artifact must be refused"
+    );
+    let artifact = temp.path().join("bench.json");
+    fs::write(&artifact, "{\"p95_ms\": 12.4}").unwrap();
+    assert!(
+        validation::check_perf_ceiling_claim(
+            "No further gain is possible; measured ceiling reached.",
+            Some(&artifact),
+        )
+        .is_ok(),
+        "a perf ceiling claim backed by a real measurement artifact is allowed"
+    );
+}
+
+#[test]
+fn failure_outside_diff_is_stale_base() {
+    let diff = vec!["src/orch/validation.rs".into()];
+    let outside = "error[E0425]: cannot find value `x`\n --> src/desktop/shell.rs:12:5\n";
+    let inside = "error[E0425]: cannot find value `x`\n --> src/orch/validation.rs:40:5\n";
+    assert_eq!(
+        validation::classify_failure(&diff, outside, false),
+        "stale_base",
+        "a failure outside the unit's diff paths must be classified as stale_base"
+    );
+    assert_eq!(
+        validation::classify_failure(&diff, inside, false),
+        "real",
+        "a failure inside the unit's diff paths must be classified as real"
+    );
+}
+
+#[test]
+fn merge_refused_when_verdict_tree_differs_from_candidate() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    fs::write(
+        store.path().join("evidence/candidate-verdict.json"),
+        json!({"tree": "tree:older-candidate", "verdict": "pass", "reviewer": "claude-opus"}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        "merge must be refused when the recorded verdict tree differs from the candidate tree"
+    );
+}
+
+#[test]
+fn verdict_on_other_tree_does_not_authorize_merge() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    let brief = store.path().join("u.brief");
+    fs::write(&brief, "GOAL g\nSCOPE candidate.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.path().join("units.tsv"),
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tverified\t\t\t\t{}\n", brief.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(store.path().join("reports")).unwrap();
+    fs::write(
+        store.path().join("reports/u.evidence.tsv"),
+        "kind\tcommand\texit_code\tcommit\tts\nrun\tterra\t0\ttree:base\t1000\nverify\techo ok\t0\ttree:stale\t1001\nreview\tclaude\t0\ttree:stale\t1002\n",
+    )
+    .unwrap();
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        "a unit review verdict on another tree must not authorize merge for the current candidate"
+    );
+}
+
+#[test]
+fn ci_failure_for_candidate_tree_blocks_integration() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    let recorded = validation::record_ci_observation(
+        store.path(),
+        &tree,
+        "linux",
+        "gh-run-101",
+        1,
+        "cargo test",
+        "rustc 1; cargo 1",
+        true,
+    );
+    assert!(
+        recorded.is_ok(),
+        "CI failure observation must be recorded with run provenance"
+    );
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        "a CI failure for the candidate tree must block integration"
+    );
+    let plan = validation::classify_babysit_blockers(
+        &["src/a.rs conflict".into()],
+        &["thread #1".into()],
+        &["linux test failed".into()],
+    );
+    assert_eq!(
+        plan.ordered_blockers.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        vec!["conflict", "review_thread", "ci"],
+        "babysit must order blockers: conflicts, then review threads, then CI"
+    );
+    assert!(!plan.auto_merge, "babysit must never auto-merge");
+}
+
+#[test]
+fn regression_lane_runs_base_and_head() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let base = repo(work.path());
+    fs::write(work.path().join("candidate.txt"), "updated").unwrap();
+    let head = orch::snapshot(work.path(), &[".".into()]);
+    let outcome = validation::run_regression_lane(
+        store.path(),
+        work.path(),
+        &base,
+        &head,
+        "git definitely-not-a-command",
+    );
+    assert!(
+        outcome.is_ok_and(|v| v["base_tree"] == base
+            && v["head_tree"] == head
+            && v["classification"] == "base_failure"),
+        "regression lane must run on both base and head and classify base failures against base"
+    );
+}
+
+#[test]
+fn base_failure_still_blocks_done() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    fs::create_dir_all(work.path().join("engine/registry")).unwrap();
+    fs::write(
+        work.path().join("engine/registry/gates.json"),
+        r#"{"version":1,"ci_suites":["cargo test"],"entries":[]}"#,
+    )
+    .unwrap();
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    fs::write(
+        store.path().join("evidence/regression.jsonl"),
+        json!({"base_tree": "tree:old", "head_tree": tree, "base_exit": 1, "head_exit": 1, "classification": "base_failure"}).to_string() + "\n",
+    )
+    .unwrap();
+    assert!(
+        validation::done_gate(store.path(), work.path()).is_err(),
+        "a recorded base failure must still block done under R13 deviation PL-064"
+    );
+}
+
+#[test]
+fn fulltest_accepts_platform_qualified_registry_rows() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("engine/registry")).unwrap();
+    fs::write(
+        work.path().join("engine/registry/gates.json"),
+        r#"{"version":1,"ci_suites":[{"command":"cargo test --test missing_win_only","platforms":["windows"]},{"command":"cargo test --test linux_only","platforms":["linux"]}],"entries":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        store.path().join("modules.md"),
+        "FULL TEST cargo test\n",
+    )
+    .unwrap();
+    let message = validation::fulltest(store.path(), work.path(), Some("windows"))
+        .err()
+        .map(|e| e.message)
+        .unwrap_or_default();
+    assert!(
+        message.contains("missing_win_only"),
+        "platform-qualified registry rows must filter by platform and name uncovered suites, got {message:?}"
+    );
+}
+
+#[test]
+fn verify_reuses_key_identical_module_accept_pass() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let k = validation::key_for(store.path(), "m", work.path()).unwrap();
+    validation::run_once(store.path(), &k, &mut || Ok(result(0, false))).unwrap();
+    let reused = validation::verify_reuse_accept(store.path(), "m", work.path(), "echo ok").unwrap();
+    assert!(
+        reused.is_some_and(|v| v["exit_code"] == 0),
+        "unit VERIFY must reuse a key-identical passing module ACCEPT"
+    );
+}

@@ -469,3 +469,76 @@ pub fn requirements(store: &Path, unit: &UnitId) -> Res<Vec<Requirement>> {
     let _ = (store, unit);
     Ok(vec![])
 }
+
+pub fn record_requirement(store: &Path, req: &Requirement) -> Res<()> {
+    let _ = (store, req);
+    Err(Failure::new("not_implemented", "record_requirement"))
+}
+
+pub fn runtime_lookup_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {
+    let _ = (home, explicit);
+    Vec::new()
+}
+
+pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> {
+    let _ = (text, artifact);
+    Ok(())
+}
+
+pub fn classify_failure(diff_paths: &[String], output: &str, timed_out: bool) -> &'static str {
+    let _ = (diff_paths, output, timed_out);
+    "real"
+}
+
+pub fn record_ci_observation(
+    store: &Path,
+    tree: &str,
+    platform: &str,
+    run_id: &str,
+    exit: i32,
+    command: &str,
+    toolchain: &str,
+    verified: bool,
+) -> Res<Value> {
+    let _ = (store, tree, platform, run_id, exit, command, toolchain, verified);
+    Err(Failure::new("not_implemented", "record_ci_observation"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BabysitPlan {
+    pub ordered_blockers: Vec<(&'static str, String)>,
+    pub auto_merge: bool,
+}
+
+pub fn classify_babysit_blockers(
+    conflicts: &[String],
+    review_threads: &[String],
+    ci_failures: &[String],
+) -> BabysitPlan {
+    let _ = (conflicts, review_threads, ci_failures);
+    BabysitPlan {
+        ordered_blockers: Vec::new(),
+        auto_merge: true,
+    }
+}
+
+pub fn run_regression_lane(
+    store: &Path,
+    repo: &Path,
+    base_tree: &str,
+    head_tree: &str,
+    command: &str,
+) -> Res<Value> {
+    let _ = (store, repo, base_tree, head_tree, command);
+    Err(Failure::new("not_implemented", "run_regression_lane"))
+}
+
+pub fn verify_reuse_accept(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+    command: &str,
+) -> Res<Option<Value>> {
+    let _ = (store, module, repo, command);
+    Ok(None)
+}
