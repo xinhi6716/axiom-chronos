@@ -435,3 +435,31 @@ fn release_without_open_receipt_keeps_claim() {
     assert!(claims.contains(&attempt_id), "a failed settle must leave the claim in place");
     assert!(f.store.join("checkpoints/one.json").exists(), "a failed settle must leave the checkpoint in place");
 }
+
+#[test]
+fn finish_without_open_receipt_keeps_claim_and_checkpoint() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::finish_unit(
+        &f.store,
+        "one",
+        &attempt_id,
+        &f.repo,
+        "terra",
+        "gpt-6.1-terra",
+        &json!({"status": "completed", "final_message": "done"}),
+    )
+    .err()
+    .expect("finish without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed finish settle must leave the claim in place");
+    let cp_path = f.store.join("checkpoints/one.json");
+    assert!(cp_path.exists(), "a failed finish settle must leave the checkpoint in place");
+    let cp: Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    assert!(
+        cp.get("finished").is_none_or(Value::is_null),
+        "a failed finish settle must leave checkpoint.finished unset: {cp}"
+    );
+}

@@ -556,3 +556,65 @@ lost-unit	lost	src	2026-01-01			not-a-pid
         "a corrupt claim pid must fall back to the dead owner recorded on the open receipt"
     );
 }
+
+#[test]
+fn suspended_claim_is_not_reconciled_after_owner_exits() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    crashed(store);
+    fs::write(
+        store.join("claims.tsv"),
+        "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nsuspended-unit\tlost\tsrc\t2026-01-01\t\t\t\t\n",
+    )
+    .unwrap();
+    let mut rows = events(store);
+    rows[0]["unit"] = json!("suspended-unit");
+    fs::write(
+        store.join("receipts/attempts.jsonl"),
+        format!("{}\n", serde_json::to_string(&rows[0]).unwrap()),
+    )
+    .unwrap();
+    assert!(
+        attempts::reconcile(store).unwrap().is_empty(),
+        "a deliberately suspended claim must not be reconciled after the suspending process exits"
+    );
+    assert_eq!(events(store).len(), 1, "suspended attempt must remain open");
+    fs::write(
+        store.join("claims.tsv"),
+        "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nsuspended-unit\tlost\tsrc\t2026-01-01\t\t\t0\t\n",
+    )
+    .unwrap();
+    assert_eq!(
+        attempts::reconcile(store).unwrap(),
+        ["lost"],
+        "a zero claim pid must fall back to the dead owner recorded on the open receipt"
+    );
+}
+
+#[test]
+fn settle_prefers_price_table_when_model_and_tokens_are_priced() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    hooks::on_claim(store, &attempt("priced-override", "codex", "gpt-6.1-terra")).unwrap();
+    let incoming = Usage {
+        input_cached: Some(400_000),
+        input_uncached: Some(600_000),
+        output: Some(100_000),
+        usd: Some(99.0),
+        price_version: Some("stale-caller".into()),
+    };
+    hooks::on_settle(store, "priced-override", AttemptEnd::Completed, &incoming).unwrap();
+    let row = events(store)
+        .into_iter()
+        .find(|row| row["kind"] == "settle")
+        .unwrap();
+    assert!(
+        (row["usage"]["usd"].as_f64().unwrap() - 1.12).abs() < 1e-12,
+        "price table must govern when model and token split are priced: {row}"
+    );
+    assert_eq!(
+        row["usage"]["price_version"],
+        json!(axiom::usage::price::CODEX_PRICES_AS_OF),
+        "price table version must govern when model and token split are priced: {row}"
+    );
+}
