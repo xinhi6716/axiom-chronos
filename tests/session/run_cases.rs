@@ -183,11 +183,10 @@ fn background_results_wait_for_a_result_after_last_notification() {
     assert_eq!(results, ["initial", "completion before notification", "after notification"]);
 }
 #[test]
-fn background_result_records_cost_and_stops_at_budget() {
+fn background_result_records_cost_and_continues_past_budget() {
     let (code, output, record, _) = execute("background-budget", empty(), true);
-    assert_eq!(code, 0);
-    assert!(output.contains("budget_exceeded"), "{output}");
-    assert_eq!(record["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(record["messages"].as_array().unwrap().len(), 2);
     let events = record["budget_events"].as_array().unwrap();
     assert!(events.iter().any(|e| e["kind"] == "role_spend" && e["data"]["usd"] == 0.1));
     assert!(events.iter().any(|e| e["kind"] == "budget_exceeded"));

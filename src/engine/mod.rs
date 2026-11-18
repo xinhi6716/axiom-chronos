@@ -43,6 +43,8 @@ const OWN_FILES: &[(&str, &str)] = &[
         "agents/pm-qa.md",
         include_str!("../../engine/agents/pm-qa.md"),
     ),
+    ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
+    ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
     (
         "roles/adjudicator.md",
         include_str!("../../engine/roles/adjudicator.md"),

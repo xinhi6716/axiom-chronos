@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "top_modules": [
+    "desktop"
+  ],
+  "edges": [],
+  "cycles": [],
+  "fan_out": {},
+  "domain_edges": [],
+  "big_files": [],
+  "pub_mods": [
+    "desktop"
+  ],
+  "ignored": [],
+  "group_skips": [],
+  "private_service_background": [
+    "src/desktop/live.rs:1"
+  ],
+  "line_comments": 0
+}
