@@ -394,7 +394,7 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let r = crate::research_program::budget::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
+    let r = crate::usage::receipt::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
     let mut r = serde_json::to_value(r).unwrap();
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
