@@ -1,4 +1,5 @@
 pub mod client;
+pub mod diagnostics;
 pub mod launcher;
 pub mod lock;
 pub mod login;

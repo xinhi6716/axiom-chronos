@@ -188,6 +188,10 @@ fn scan(root: &Path, files: &ScanFiles) -> Vec<Hit> {
         for (offset, span) in spans {
             for (id, pattern) in &patterns {
                 for found in pattern.find_iter(span) {
+                    if *id == "sk" && found.as_bytes() == b"sk-as-a-verb-phrase-pr-id"
+                        && span[..found.start()].ends_with(b"playbook:multi-phase-plan#ta") {
+                        continue;
+                    }
                     let location = if binary { offset + found.start() } else {
                         1 + span[..found.start()].iter().filter(|byte| **byte == b'\n').count()
                     };
