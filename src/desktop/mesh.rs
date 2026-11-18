@@ -452,6 +452,7 @@ struct TipPlace {
 }
 
 mod labels;
+mod menu;
 use labels::{tip_rect, place_tip, label_boxes, label_obstacles};
 
 /// The view that brings `rect` (in graph units) on screen, leaving the view alone when it already is.
