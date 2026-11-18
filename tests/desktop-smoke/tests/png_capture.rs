@@ -427,3 +427,18 @@ fn win32_dependency_is_target_specific() {
     assert!(matches!((windows, dependency), (Some(section), Some(dep)) if section < dep),
         "windows-sys must be a cfg(windows) dependency so desktop-smoke builds on Linux");
 }
+
+#[test]
+fn isolation_geometry_is_portable_and_win32_tests_are_gated() {
+    let isolation = include_str!("isolation.rs");
+    assert!(!isolation.trim_start().starts_with("#![cfg(windows)]"),
+        "isolation.rs must not be cfg(windows) as a whole file: the pure geometry tests must run on Linux");
+    let geometry = include_str!("isolation_support/geometry.rs");
+    for item in ["pub fn window_violations(", "pub fn monitor_of(", "pub fn place(", "pub struct WinInfo", "pub struct Monitor"] {
+        assert!(geometry.contains(item), "geometry.rs must hold {item} so it builds without windows-sys");
+    }
+    assert!(!geometry.contains("windows_sys"), "geometry.rs must not name windows_sys");
+    let support = include_str!("isolation_support/mod.rs");
+    assert!(support.contains("mod geometry;"), "the Win32 support module must reuse the shared geometry");
+    assert!(!support.contains("pub fn window_violations("), "window_violations must live only in geometry.rs");
+}
