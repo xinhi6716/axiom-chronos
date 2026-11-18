@@ -1762,3 +1762,66 @@ fn no_test_can_launch_a_real_member_cli() {
         }
     }
 }
+
+fn budget_refusal_violations(_source: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[test]
+fn budget_refusal_guard_catches_legacy_assertions() {
+    if isolated("budget_refusal_guard_catches_legacy_assertions") { return; }
+    for (label, snippet) in [
+        ("Status::BudgetCut", r#"#[test] fn t() { assert_eq!(reply.status, Status::BudgetCut); }"#),
+        ("budget_cut literal", r#"#[test] fn t() { assert_eq!(turn["status"], "budget_cut"); }"#),
+        ("budget_exceeded error", r#"#[test] fn t() { assert_eq!(call().unwrap_err().kind, "budget_exceeded"); }"#),
+    ] {
+        let hits = budget_refusal_violations(snippet);
+        assert!(
+            !hits.is_empty(),
+            "Departure 15: budget refusal guard must catch {label} assertion"
+        );
+    }
+    for clean in [
+        r#"#[test] fn t() { assert!(!saved.to_string().contains("budget_cut")); }"#,
+        r#"#[test] fn t() { assert!(events.iter().any(|e| e.kind == kinds::BUDGET_EXCEEDED)); }"#,
+        r#"#[test] fn t() { assert_ne!(reply.status, Status::BudgetCut); }"#,
+    ] {
+        let hits = budget_refusal_violations(clean);
+        assert!(hits.is_empty(), "Departure 15: guard must allow no-caps assertion: {clean} -> {hits:?}");
+    }
+}
+
+#[test]
+fn no_test_asserts_budget_refusal() {
+    if isolated("no_test_asserts_budget_refusal") { return; }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    files.sort();
+    let mut violations = Vec::new();
+    for file in files {
+        if file.file_name().is_some_and(|n| n == "council_nocap.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&file).unwrap();
+        let rel = file.strip_prefix(&root).unwrap().display().to_string();
+        for hit in budget_refusal_violations(&source) {
+            violations.push(format!("{rel}:{hit}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Departure 15: tests/ must not assert a budget refusal or BudgetCut:\n{}",
+        violations.join("\n")
+    );
+}

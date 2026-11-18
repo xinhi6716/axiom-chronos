@@ -2,11 +2,14 @@
 //! engine settles what they agree on mechanically. The switch is explicit: a session gets the
 //! bridge's `council` tool only when `--advanced-research` launched it.
 pub mod budgets;
+pub mod packet;
+pub mod sandbox_guard;
 pub mod settings;
 pub use budgets::Budgets;
 mod converge;
 mod member;
 mod evidence;
+pub use evidence::evidence_dirs;
 pub(crate) use evidence::plain_path;
 pub(crate) mod commands;
 pub use crate::base::FABLE_MODEL;
@@ -20,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Component, Path, PathBuf},
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicBool, OnceLock},
     time::Duration,
 };
@@ -38,8 +41,6 @@ const CLAIMS_PER_MEMBER: usize = 10;
 const CLAIM_TEXT_CHARS: usize = 400;
 const CLAIM_EVIDENCE_CHARS: usize = 300;
 const BRIEF_ECHO_CHARS: usize = 2_000;
-/// More would only repeat the data home, which is readable already.
-const NAMED_DIRS_MAX: usize = 16;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -283,96 +284,6 @@ pub struct CrossReply {
     pub tokens: u64,
     pub model: Option<String>,
     pub detail: Option<String>,
-}
-
-/// Directory spelling for comparison: one separator, no trailing one, and on Windows one case.
-fn dir_key(path: &Path) -> String {
-    let text = plain_path(path).to_string_lossy().replace('\\', "/");
-    let text = text.trim_end_matches('/');
-    if cfg!(windows) {
-        text.to_ascii_lowercase()
-    } else {
-        text.to_owned()
-    }
-}
-
-/// Directories under `home` that `question` names by absolute path; a named file gives its
-/// directory. Only plain components are followed, so nothing outside `home` comes in.
-fn named_dirs(home: &Path, question: &str) -> Vec<PathBuf> {
-    let needle = dir_key(home);
-    if needle.is_empty() {
-        return vec![];
-    }
-    let text = question.replace('\\', "/");
-    // ASCII case folding keeps byte offsets, so a match indexes the original text.
-    let hay = if cfg!(windows) {
-        text.to_ascii_lowercase()
-    } else {
-        text.clone()
-    };
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = hay[from..].find(&needle) {
-        from += at + needle.len();
-        let tail = &text[from..];
-        let end = tail
-            .find(|c: char| c.is_whitespace() || "\"'`<>|*?,;()[]{}".contains(c))
-            .unwrap_or(tail.len());
-        let rest = tail[..end].trim_end_matches(['.', ':']);
-        if !rest.starts_with('/') {
-            continue;
-        }
-        let parts: Vec<&str> = rest
-            .split('/')
-            .filter(|p| !p.is_empty() && *p != ".")
-            .collect();
-        if parts.is_empty()
-            || parts.iter().any(|p| {
-                !matches!(Path::new(p).components().next(), Some(Component::Normal(_)))
-                    || p.contains(':')
-            })
-        {
-            continue;
-        }
-        let path = parts
-            .iter()
-            .fold(home.to_path_buf(), |path, part| path.join(part));
-        let dir = if path.is_dir() {
-            path
-        } else if path.is_file() {
-            match path.parent() {
-                Some(parent) => parent.to_path_buf(),
-                None => continue,
-            }
-        } else {
-            continue;
-        };
-        if !found.contains(&dir) {
-            found.push(dir);
-        }
-        if found.len() >= NAMED_DIRS_MAX {
-            break;
-        }
-    }
-    found
-}
-
-/// What a member may read for a council or research turn: the project (its cwd), the data
-/// home, the wish's store, and any directory under the data home that the question names.
-/// Members read the evidence where it lies, read-only, instead of receiving it in the prompt.
-/// Directories that do not exist are left out, and each appears once.
-pub fn evidence_dirs(
-    cwd: &Path,
-    home: &Path,
-    store: Option<&Path>,
-    question: &str,
-) -> Vec<PathBuf> {
-    let mut dirs = vec![cwd.to_path_buf(), home.to_path_buf()];
-    dirs.extend(store.map(Path::to_path_buf));
-    dirs.extend(named_dirs(home, question));
-    let mut seen = HashSet::new();
-    dirs.retain(|dir| dir.is_dir() && seen.insert(dir_key(dir)));
-    dirs
 }
 
 /// One agy call outside a council: `axiom review` asks Argon for a verdict on a diff. The
@@ -1504,59 +1415,3 @@ pub fn stage_note_at(dir: &Path) -> Option<String> {
     Some(stage_note(&load_council(&dir.join("council.json"))?))
 }
 pub mod paper_member; // p8
-
-#[cfg(test)]
-mod evidence_tests {
-    use super::*;
-
-    #[test]
-    fn evidence_is_the_project_the_home_the_store_and_what_the_question_names_under_home() {
-        let root = tempfile::tempdir().unwrap();
-        let (cwd, home) = (root.path().join("project"), root.path().join("home"));
-        let store = home.join("orchestrate").join("proj").join("w-1-abc");
-        let (refs, pstack, elsewhere) = (
-            home.join("refs"),
-            home.join("refs").join("pstack"),
-            root.path().join("elsewhere"),
-        );
-        for dir in [&cwd, &store, &pstack, &elsewhere] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        std::fs::write(refs.join("brief.md"), "brief").unwrap();
-        let spell = |p: &Path| p.display().to_string().replace('\\', "/");
-        let question = format!(
-            "Read {} first; the foundation is Pstack at {} (adopt it). Not {}, not {}/../elsewhere, not {}/missing, and the home itself is {}.",
-            spell(&refs.join("brief.md")),
-            spell(&pstack),
-            spell(&elsewhere),
-            spell(&home),
-            spell(&home),
-            spell(&home)
-        );
-        assert_eq!(
-            evidence_dirs(&cwd, &home, Some(&store), &question),
-            vec![
-                cwd.clone(),
-                home.clone(),
-                store.clone(),
-                refs.clone(),
-                pstack.clone()
-            ]
-        );
-        // A missing directory is left out, and a repeat appears once.
-        assert_eq!(
-            evidence_dirs(&cwd, &root.path().join("no-home"), Some(&cwd), ""),
-            vec![cwd.clone()]
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_question_may_name_home_in_another_case_or_with_backslashes() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("Home");
-        std::fs::create_dir_all(home.join("refs")).unwrap();
-        let question = format!("see {}\\REFS\\.", home.display().to_string().to_uppercase());
-        assert_eq!(named_dirs(&home, &question), vec![home.join("REFS")]);
-    }
-}

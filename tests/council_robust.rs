@@ -1090,3 +1090,291 @@ fn argon_usage_maps_cached_input_without_double_counting_thinking() {
     assert!(expected.is_some(), "Argon usage must have a price at the call date");
     assert!(turn["usd"].as_f64().is_some_and(|usd| (usd-expected.unwrap()).abs()<1e-9), "Argon receipt uses the price at the call date: {turn}");
 }
+
+#[test]
+fn member_pack_writes_packet_manifest() {
+    if crate::isolated_home(concat!(module_path!(), "::member_pack_writes_packet_manifest")) { return; }
+    use axiom::seams::{contracts::PacketManifest, sha256_hex};
+    let case = Case::new();
+    let home = base::data_home().unwrap();
+    let pstack = home.join("refs/pstack/principles");
+    let leaf = pstack.join("principle-boundary-discipline/SKILL.md");
+    let index = pstack.join("index.md");
+    fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+    let leaf_bytes = b"# principle-boundary-discipline\nEnforce boundaries at launch.\n";
+    fs::write(&leaf, leaf_bytes).unwrap();
+    fs::write(&index, "# Principle index\n- principle-boundary-discipline: one-line trigger\n").unwrap();
+    let store = axiom::orch::store_for(&home, "packet-demo").unwrap();
+    let plan_dir = store.join("astra");
+    fs::create_dir_all(&plan_dir).unwrap();
+    let plan = plan_dir.join("plan.json");
+    fs::copy(&case.plan, &plan).unwrap();
+    let brief = format!(
+        "Adopt {} and check index {} without treating the index as a read leaf.",
+        leaf.display(),
+        index.display()
+    );
+    let request = council::Request {
+        brief,
+        cwd: case.temp.path().into(),
+        plan_path: plan,
+        schema_path: common::repo_root().join("engine/research/audit.schema.json"),
+    };
+    let setup = case.setup("ok", "ok");
+    let answer = |r: &CrossRequest| {
+        let ids = regex::Regex::new(r"(?m)^(C\d+) \[Position").unwrap();
+        let stances = ids
+            .captures_iter(&r.prompt)
+            .map(|c| json!({"claim":&c[1],"stance":"agree","evidence":"src/a.rs:12"}))
+            .collect::<Vec<_>>();
+        CrossReply {
+            status: Status::Ok,
+            output: Some(json!({"stances":stances,"approved":true})),
+            raw: Some("{}".into()),
+            tokens: 10,
+            model: Some("gpt-6-astra".into()),
+            detail: None,
+        }
+    };
+    council::run_with_events(&setup, &request, &answer, &AtomicBool::new(false), &|_| {}).unwrap();
+    let expected_sha = sha256_hex(leaf_bytes);
+    for member in ["astra", "fable", "argon"] {
+        let path = council::packet::manifest_path(&store, &format!("council-{member}"));
+        assert!(
+            path.is_file(),
+            "PO-87: {member} member pack must write a packet manifest at {}",
+            path.display()
+        );
+        let manifest: PacketManifest =
+            serde_json::from_slice(&fs::read(&path).unwrap()).expect("valid v1 PacketManifest");
+        assert_eq!(manifest.version, 1, "PO-87: manifest version must be 1");
+        assert_eq!(manifest.session, format!("council-{member}"));
+        assert!(
+            manifest.leaves.iter().any(|l| l.path.ends_with("principle-boundary-discipline/SKILL.md") && l.sha256 == expected_sha),
+            "PO-87: {member} manifest must include inlined leaf SKILL.md with exact sha256: {manifest:?}"
+        );
+        assert!(
+            !manifest.leaves.iter().any(|l| l.path.to_ascii_lowercase().ends_with("index.md")),
+            "PO-87: principle index alone must never be recorded as a leaf: {manifest:?}"
+        );
+    }
+    let index_only = council::packet::build_member_pack(
+        &store,
+        "council-index-only",
+        "Check index only",
+        std::slice::from_ref(&index),
+        Some(&home),
+    )
+    .expect("index-only pack builds with empty leaf list");
+    assert!(
+        index_only.manifest.leaves.is_empty(),
+        "PO-87: principle index alone must produce zero manifest leaves: {:?}",
+        index_only.manifest
+    );
+}
+
+#[test]
+fn reading_member_started_through_readonly_sandbox() {
+    if crate::isolated_home(concat!(module_path!(), "::reading_member_started_through_readonly_sandbox")) { return; }
+    use axiom::bridge::{call, Bridge, Config};
+    use std::sync::Arc;
+    let case = Case::new();
+    let home = base::data_home().unwrap();
+    let project = case.temp.path().join("project");
+    let refs = home.join("refs");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("evidence.txt"), "read-only evidence").unwrap();
+    let recorded: Arc<Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&recorded);
+    let _hook = council::sandbox_guard::install_test_hook(Arc::new(move |cmd, policy| {
+        sink.lock().unwrap().push((policy.read.clone(), policy.write.clone(), policy.network));
+        axiom::sandbox::readonly(cmd, policy)
+    }));
+    let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
+    let schema_path = case.temp.path().join("argon/schema.json");
+    fs::create_dir_all(schema_path.parent().unwrap()).unwrap();
+    fs::write(&schema_path, schema.to_string()).unwrap();
+    let readable = vec![refs.clone()];
+    let setup = case.setup("ok", "ok");
+    let fable_reply = council::ask_fable_once(
+        &setup,
+        "READ-EVIDENCE",
+        &project,
+        &readable,
+        &schema,
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    assert_ne!(fable_reply.status, Status::Missing);
+    let after_fable = recorded.lock().unwrap().len();
+    assert!(
+        after_fable >= 1,
+        "PO-143: Fable reading turn must start through sandbox::readonly"
+    );
+    let argon_reply = council::ask_agy_reading(
+        &setup.argon,
+        "READ-EVIDENCE",
+        &project,
+        &readable,
+        &schema,
+        &schema_path,
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    assert_ne!(argon_reply.status, Status::Missing);
+    let after_argon = recorded.lock().unwrap().len();
+    assert!(
+        after_argon > after_fable,
+        "PO-143: Argon reading turn must start through sandbox::readonly"
+    );
+    let store = axiom::orch::store_for(&home, "sandbox-astra").unwrap();
+    fs::create_dir_all(store.join("astra")).unwrap();
+    fs::copy(&case.plan, store.join("astra/plan.json")).unwrap();
+    let bridge = Bridge::new(Config {
+        data_home: Some(home.clone()),
+        codex: Ok(common::fake_codex(&[])),
+        wsl: None,
+        on_windows: false,
+    })
+    .with_council(case.setup("ok", "ok"));
+    let _ = call(
+        &bridge,
+        "council",
+        &json!({
+            "action": "run",
+            "project": "sandbox-astra",
+            "cwd": project,
+            "plan_path": store.join("astra/plan.json"),
+            "schema_path": common::repo_root().join("engine/research/audit.schema.json"),
+            "brief": format!("Check {}", refs.display())
+        }),
+    );
+    let calls = recorded.lock().unwrap().clone();
+    assert!(
+        calls.len() > after_argon,
+        "PO-143: every reading member (astra, fable, argon) must start through sandbox::readonly"
+    );
+    for (read, write, _) in &calls {
+        assert!(!read.is_empty(), "PO-143: sandbox::readonly policy must list readable evidence dirs");
+        assert!(!write.is_empty(), "PO-143: sandbox::readonly policy must list the member staging dir in write");
+    }
+    drop(_hook);
+
+    let fail_case = Case::new();
+    let _fail = council::sandbox_guard::install_test_hook(Arc::new(|_cmd, _policy| {
+        Err(base::Failure::new("sandbox_unavailable", "no OS sandbox on test host"))
+    }));
+    let refused = council::ask_fable_once(
+        &fail_case.setup("ok", "ok"),
+        "READ-EVIDENCE",
+        &project,
+        &readable,
+        &schema,
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    assert_eq!(refused.status, Status::Failed, "PO-143: unavailable sandbox must fail closed");
+    assert!(
+        refused.detail.as_deref().is_some_and(|d| d.contains("sandbox_unavailable")),
+        "PO-143: refusal must name sandbox_unavailable: {:?}",
+        refused.detail
+    );
+    assert!(
+        fail_case.calls().is_empty(),
+        "PO-143: reading member must never spawn when sandbox_unavailable and opt-out is unset"
+    );
+
+    council::sandbox_guard::set_opt_out(&home, true).expect("explicit owner opt-out saves");
+    let opt_case = Case::new();
+    let (digest, _) = opt_case.run(&opt_case.setup("no-claims", "raw-valid"));
+    assert_eq!(digest["degraded"], false, "PO-143: explicit opt-out allows the round to run: {digest}");
+    let stored = opt_case.stored();
+    for member in ["fable", "argon"] {
+        let seat = stored["members"].as_array().unwrap().iter().find(|m| m["name"] == member).unwrap();
+        assert_eq!(seat["sandbox"], "opted_out", "PO-143: record must show sandbox: opted_out for {member}: {seat}");
+        let dseat = digest["members"].as_array().unwrap().iter().find(|m| m["name"] == member).unwrap();
+        assert_eq!(dseat["sandbox"], "opted_out", "PO-143: digest must show sandbox: opted_out for {member}: {dseat}");
+    }
+    assert!(
+        digest["stage_note"].as_str().is_some_and(|s| s.contains("sandbox: opted_out"))
+            || digest["note"].as_str().is_some_and(|s| s.contains("sandbox: opted_out")),
+        "PO-143: readiness note must show sandbox: opted_out: {digest}"
+    );
+    council::sandbox_guard::set_opt_out(&home, false).unwrap();
+}
+
+#[test]
+fn second_sandbox_degraded_round_alerts_owner() {
+    if crate::isolated_home(concat!(module_path!(), "::second_sandbox_degraded_round_alerts_owner")) { return; }
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+    let case = Case::new();
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hook_hits);
+    let _fail = council::sandbox_guard::install_test_hook(Arc::new(move |_cmd, _policy| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Err(base::Failure::new(
+            "sandbox_unavailable",
+            "Landlock/AppContainer unavailable on test host",
+        ))
+    }));
+    let setup = case.setup("ok", "ok");
+    let (round1, events1) = case.run(&setup);
+    assert!(
+        case.calls().is_empty(),
+        "PO-143: reading member must not spawn when sandbox_unavailable and opt-out is unset"
+    );
+    assert_eq!(round1["degraded"], true, "PO-143: round 1 must be degraded: {round1}");
+    assert!(
+        round1.get("owner_alert").is_none_or(Value::is_null),
+        "PO-143: first degraded round must not raise the second-round alert yet: {round1}"
+    );
+    assert!(
+        !events1.iter().any(|e| e["subtype"] == "owner_alert"),
+        "PO-143: no owner_alert event on round 1: {events1:?}"
+    );
+
+    fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
+    let (round2, events2) = case.run(&setup);
+    assert!(
+        case.calls().is_empty(),
+        "PO-143: round 2 must still not spawn reading members"
+    );
+    assert_eq!(round2["degraded"], true, "PO-143: round 2 must stay unpassed/degraded: {round2}");
+    let alert = round2.get("owner_alert").filter(|v| !v.is_null()).unwrap_or_else(|| {
+        panic!("PO-143: second sandbox_unavailable degraded round must record owner_alert naming reason and opt-out setting: {round2}")
+    });
+    assert_eq!(alert["cause"], "sandbox_unavailable");
+    assert_eq!(alert["halted"], true);
+    assert_eq!(alert["degraded_rounds"], 2);
+    assert!(
+        alert["reason"].as_str().is_some_and(|s| s.contains("Landlock/AppContainer unavailable on test host")),
+        "PO-143: owner_alert must name the mechanism reason: {alert}"
+    );
+    assert!(
+        alert["opt_out_setting"].as_str().is_some_and(|s| s.contains(council::sandbox_guard::OPT_OUT_SETTING)),
+        "PO-143: owner_alert must name the opt-out setting: {alert}"
+    );
+    assert!(
+        events2.iter().any(|e| e["subtype"] == "owner_alert" && e["cause"] == "sandbox_unavailable"),
+        "PO-143: second degraded round must emit an owner_alert event: {events2:?}"
+    );
+    let stored = case.stored();
+    assert_eq!(stored["owner_alert"]["cause"], "sandbox_unavailable");
+
+    let hits_after_second = hook_hits.load(Ordering::SeqCst);
+    fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
+    let (round3, events3) = case.run(&setup);
+    assert_eq!(
+        hook_hits.load(Ordering::SeqCst),
+        hits_after_second,
+        "PO-143: after a second sandbox_unavailable round, council must not rerun again"
+    );
+    assert!(case.calls().is_empty(), "PO-143: third attempt must launch zero members");
+    assert_eq!(round3["degraded"], true, "PO-143: halted round must remain unpassed/degraded");
+    assert_eq!(round3["owner_alert"]["halted"], true);
+    assert!(
+        events3.iter().any(|e| e["subtype"] == "owner_alert"),
+        "PO-143: halted attempt must surface the owner_alert event: {events3:?}"
+    );
+}

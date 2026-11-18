@@ -1,5 +1,11 @@
 use super::member::Ask;
-use std::{path::{Path, PathBuf}, process::Command};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
+
+const NAMED_DIRS_MAX: usize = 16;
 
 /// CLI paths use ordinary Windows spelling even when obtained from canonicalize().
 pub(crate) fn plain_path(path: &Path) -> PathBuf {
@@ -9,6 +15,95 @@ pub(crate) fn plain_path(path: &Path) -> PathBuf {
             format!(r"\\{unc}")
         } else { text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned() })
     } else { path.to_path_buf() }
+}
+
+/// Directory spelling for comparison: one separator, no trailing one, and on Windows one case.
+pub(super) fn dir_key(path: &Path) -> String {
+    let text = plain_path(path).to_string_lossy().replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Directories under `home` that `question` names by absolute path; a named file gives its
+/// directory. Only plain components are followed, so nothing outside `home` comes in.
+pub(super) fn named_dirs(home: &Path, question: &str) -> Vec<PathBuf> {
+    let needle = dir_key(home);
+    if needle.is_empty() {
+        return vec![];
+    }
+    let text = question.replace('\\', "/");
+    let hay = if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text.clone()
+    };
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = hay[from..].find(&needle) {
+        from += at + needle.len();
+        let tail = &text[from..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || "\"'`<>|*?,;()[]{}".contains(c))
+            .unwrap_or(tail.len());
+        let rest = tail[..end].trim_end_matches(['.', ':']);
+        if !rest.starts_with('/') {
+            continue;
+        }
+        let parts: Vec<&str> = rest
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
+        if parts.is_empty()
+            || parts.iter().any(|p| {
+                !matches!(Path::new(p).components().next(), Some(Component::Normal(_)))
+                    || p.contains(':')
+            })
+        {
+            continue;
+        }
+        let path = parts
+            .iter()
+            .fold(home.to_path_buf(), |path, part| path.join(part));
+        let dir = if path.is_dir() {
+            path
+        } else if path.is_file() {
+            match path.parent() {
+                Some(parent) => parent.to_path_buf(),
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        if !found.contains(&dir) {
+            found.push(dir);
+        }
+        if found.len() >= NAMED_DIRS_MAX {
+            break;
+        }
+    }
+    found
+}
+
+/// What a member may read for a council or research turn: the project (its cwd), the data
+/// home, the wish's store, and any directory under the data home that the question names.
+/// Members read the evidence where it lies, read-only, instead of receiving it in the prompt.
+/// Directories that do not exist are left out, and each appears once.
+pub fn evidence_dirs(
+    cwd: &Path,
+    home: &Path,
+    store: Option<&Path>,
+    question: &str,
+) -> Vec<PathBuf> {
+    let mut dirs = vec![cwd.to_path_buf(), home.to_path_buf()];
+    dirs.extend(store.map(Path::to_path_buf));
+    dirs.extend(named_dirs(home, question));
+    let mut seen = HashSet::new();
+    dirs.retain(|dir| dir.is_dir() && seen.insert(dir_key(dir)));
+    dirs
 }
 
 /// Discover only council/research stage layouts beneath authorised roots, not arbitrary
@@ -96,7 +191,7 @@ pub(super) fn agy_evidence(ask: &Ask, schema_path: &Path) -> std::io::Result<Opt
     let excluded: Vec<_> = denied
         .iter()
         .chain(std::iter::once(&view.root))
-        .map(|p| super::dir_key(&p.canonicalize().unwrap_or_else(|_| p.clone())))
+        .map(|p| dir_key(&p.canonicalize().unwrap_or_else(|_| p.clone())))
         .collect();
     fn copy(src: &Path, dst: &Path, excluded: &[String]) -> std::io::Result<()> {
         if src.file_name().is_some_and(|n| {
@@ -110,7 +205,7 @@ pub(super) fn agy_evidence(ask: &Ask, schema_path: &Path) -> std::io::Result<Opt
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(std::io::Error::other(format!("{}: {e}", src.display()))),
         };
-        let key = super::dir_key(&real);
+        let key = dir_key(&real);
         if excluded
             .iter()
             .any(|p| key == *p || key.starts_with(&format!("{p}/")))
@@ -311,6 +406,56 @@ mod tests {
         assert_eq!(plain_path(Path::new(r"\\?\C:\store\argon\schema.json")), PathBuf::from(r"C:\store\argon\schema.json"));
         assert_eq!(plain_path(Path::new(r"\\?\UNC\server\share\argon")), PathBuf::from(r"\\server\share\argon"));
         assert_eq!(plain_path(Path::new(r"C:\store\argon")), PathBuf::from(r"C:\store\argon"));
+    }
+
+    #[test]
+    fn evidence_is_the_project_the_home_the_store_and_what_the_question_names_under_home() {
+        let root = tempfile::tempdir().unwrap();
+        let (cwd, home) = (root.path().join("project"), root.path().join("home"));
+        let store = home.join("orchestrate").join("proj").join("w-1-abc");
+        let (refs, pstack, elsewhere) = (
+            home.join("refs"),
+            home.join("refs").join("pstack"),
+            root.path().join("elsewhere"),
+        );
+        for dir in [&cwd, &store, &pstack, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(refs.join("brief.md"), "brief").unwrap();
+        let spell = |p: &Path| p.display().to_string().replace('\\', "/");
+        let question = format!(
+            "Read {} first; the foundation is Pstack at {} (adopt it). Not {}, not {}/../elsewhere, not {}/missing, and the home itself is {}.",
+            spell(&refs.join("brief.md")),
+            spell(&pstack),
+            spell(&elsewhere),
+            spell(&home),
+            spell(&home),
+            spell(&home)
+        );
+        assert_eq!(
+            evidence_dirs(&cwd, &home, Some(&store), &question),
+            vec![
+                cwd.clone(),
+                home.clone(),
+                store.clone(),
+                refs.clone(),
+                pstack.clone()
+            ]
+        );
+        assert_eq!(
+            evidence_dirs(&cwd, &root.path().join("no-home"), Some(&cwd), ""),
+            vec![cwd.clone()]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_question_may_name_home_in_another_case_or_with_backslashes() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("Home");
+        std::fs::create_dir_all(home.join("refs")).unwrap();
+        let question = format!("see {}\\REFS\\.", home.display().to_string().to_uppercase());
+        assert_eq!(named_dirs(&home, &question), vec![home.join("REFS")]);
     }
 }
 

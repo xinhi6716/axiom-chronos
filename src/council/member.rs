@@ -439,7 +439,7 @@ fn run_process(
         )
     })?;
     // Reporting failure must not abort a paid call or invent an occupancy.
-    let _running = super::running::Member::start(&crate::codex::slots::home(), member).ok();
+    let _running = super::running::Member::start(&crate::base::data_home().unwrap_or_else(|_| crate::base::axiom_home()), member).ok();
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
