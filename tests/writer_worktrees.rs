@@ -273,6 +273,24 @@ fn gate_io_failure_leaves_candidate_runnable() {
 }
 
 #[test]
+fn legacy_infrastructure_red_can_still_land() {
+    let f = Fixture::new();
+    let tip = f.queue("candidate", "new", "candidate");
+    let queue = f.store.join("merge-queue.jsonl");
+    let queued = fs::read_to_string(&queue).unwrap();
+    let mut old_row: serde_json::Value = serde_json::from_str(&queued).unwrap();
+    old_row["state"] = "red".into();
+    old_row["reason"] = "lane_busy: fixture".into();
+    fs::write(queue, format!("{queued}{old_row}\n")).unwrap();
+    let result = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+    assert!(
+        matches!(&result, Ok(Some(row)) if row["state"] == "merged"),
+        "a legacy lane_busy red row must become runnable: {result:?}"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
+}
+
+#[test]
 fn merge_record_names_pre_ref() {
     let f = Fixture::new();
     let sha = f.queue("candidate", "new", "candidate");
@@ -415,6 +433,29 @@ fn writer_retries_after_input_conflict_is_fixed() {
         "integration change"
     );
     wt::release_writer(&f.store, &f.repo, "b").unwrap();
+}
+
+#[test]
+fn writer_conflict_aborts_merge_in_existing_checkout() {
+    let f = Fixture::new();
+    let writer = f.writer("b");
+    let original = Fixture::commit(&writer.path, "base", "saved writer work");
+    wt::release_writer(&f.store, &f.repo, "b").unwrap();
+    Ledger::open(&f.home)
+        .unwrap()
+        .set_meta(&writer.path, serde_json::json!({"writer_base": null}))
+        .unwrap();
+    let current = Fixture::commit(&f.repo, "base", "integration change");
+    git(&f.repo, &["update-ref", INTEGRATION, &current]);
+
+    let result = wt::writer_for_with(&f.store, &f.repo, "b", &pass);
+    assert!(matches!(result, Err(e) if e.kind == "merge_conflict"));
+    assert!(
+        git(&writer.path, &["status", "--porcelain"]).is_empty(),
+        "composition conflict must leave a reused writer checkout clean"
+    );
+    assert_eq!(git(&writer.path, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git(&f.repo, &["rev-parse", &writer.branch]), original);
 }
 
 fn claim(f: &Fixture, attempt: &str) {
