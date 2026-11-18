@@ -505,16 +505,10 @@ fn contradicts(a: &Assertion, b: &Assertion) -> bool {
 
 /// The caller selects the trusted attempt base object ID before evaluating a proposed change.
 pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
-    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Failure::new(
-            "registry_base",
-            "Supply a full trusted attempt base object ID",
-        ));
-    }
-    check(repo, base, change)
+    check_change_trusted(repo, base, change, &TrustedEvidence::default())
 }
 
-fn check(repo: &Path, base: &str, change: &Value) -> Res<()> {
+fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) -> Res<()> {
     if change.get("op").is_none()
         && matches!(
             change["kind"].as_str(),
@@ -543,10 +537,11 @@ fn check(repo: &Path, base: &str, change: &Value) -> Res<()> {
             let row: Entry =
                 serde_json::from_value(raw.clone()).map_err(|err| invalid(format!("{id}: {err}")))?;
             row.validate()?;
+            trusted::failure_evidence_exists(repo, &row)?;
             validate_source(repo, base, &row)?;
             registry.compare(prior, &row)
         }
-        "diff" => check_diff(repo, base, &registry),
+        "diff" => check_diff(repo, base, &registry, evidence),
         "module_paths" => {
             let paths = change["paths"]
                 .as_array()
@@ -558,13 +553,11 @@ fn check(repo: &Path, base: &str, change: &Value) -> Res<()> {
         }
         "operator_action" => {
             let id = text(&change["id"]).ok_or_else(|| invalid("Supply operator gate ID"))?;
-            registry
+            let gate = registry
                 .get(id)
                 .filter(|r| r.kind == Kind::OperatorGate)
                 .ok_or_else(|| invalid(format!("Unknown operator gate {id}")))?;
-            Err(conflict(format!(
-                "{id} requires a trusted operator resolution before executing"
-            )))
+            trusted::operator_authorized(repo, gate, evidence)
         }
         "release" => {
             if let Some(row) = registry.entries.iter().find(|r| r.kind == Kind::LegacyApi) {
@@ -587,7 +580,7 @@ pub fn check_change(repo: &Path, change: &Value) -> Res<()> {
             "Supply the trusted attempt base through check_change_at",
         ));
     }
-    check(repo, "HEAD", change)
+    check(repo, "HEAD", change, &TrustedEvidence::default())
 }
 
 fn validate_source(repo: &Path, base: &str, row: &Entry) -> Res<()> {
@@ -641,8 +634,9 @@ fn check_module_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Res<()> {
 }
 
 type Restrictions = BTreeSet<(String, bool)>;
+type TestMap = BTreeMap<String, Vec<Restrictions>>;
 
-fn tests(source: &str, path: &str) -> Res<BTreeMap<String, Vec<Restrictions>>> {
+fn tests(source: &str, path: &str) -> Res<(TestMap, BTreeSet<String>)> {
     use syn::{parse::ParseStream, punctuated::Punctuated, visit::Visit, Attribute, Meta, Token};
 
     fn has(meta: &Meta, name: &str) -> bool {
@@ -656,7 +650,8 @@ fn tests(source: &str, path: &str) -> Res<BTreeMap<String, Vec<Restrictions>>> {
     struct Scan {
         modules: Vec<String>,
         inherited: Vec<(String, bool)>,
-        tests: BTreeMap<String, Vec<Restrictions>>,
+        tests: TestMap,
+        unseen: BTreeSet<String>,
         malformed_group: bool,
     }
     impl Scan {
@@ -715,8 +710,27 @@ fn tests(source: &str, path: &str) -> Res<BTreeMap<String, Vec<Restrictions>>> {
             }
         }
 
+        fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+            if function
+                .attrs
+                .iter()
+                .any(|attr| has(&attr.meta, "test") || has(&attr.meta, "ignore"))
+            {
+                self.unseen.insert(format!("impl fn {}", function.sig.ident));
+            }
+        }
+
         fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
             if !item.mac.path.is_ident("group_tests") {
+                let known = item.ident.as_ref().is_some_and(|name| name == "group_tests");
+                let body = item.mac.tokens.to_string();
+                if !known
+                    && body
+                        .split(|c: char| !ident_char(c))
+                        .any(|word| word == "test" || word == "ignore")
+                {
+                    self.unseen.insert(format!("macro {body}"));
+                }
                 return;
             }
             let prev = self.inherited.len();
@@ -754,7 +768,7 @@ fn tests(source: &str, path: &str) -> Res<BTreeMap<String, Vec<Restrictions>>> {
     if scan.malformed_group {
         return Err(invalid(format!("Parse group_tests! in {path}")));
     }
-    Ok(scan.tests)
+    Ok((scan.tests, scan.unseen))
 }
 
 fn check_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) -> Res<()> {
@@ -775,8 +789,11 @@ fn check_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) 
     } else {
         git(repo, &["show", &format!("{base}:{path}")])?
     };
-    let old = tests(&old, path)?;
-    let new = tests(new.as_deref().unwrap_or_default(), path)?;
+    let (old, old_unseen) = tests(&old, path)?;
+    let (new, new_unseen) = tests(new.as_deref().unwrap_or_default(), path)?;
+    if old_unseen != new_unseen {
+        registry.protects("unseen test definition", path)?;
+    }
     for name in old
         .keys()
         .chain(new.keys().filter(|name| !old.contains_key(*name)))
@@ -803,7 +820,7 @@ fn check_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) 
     Ok(())
 }
 
-fn check_diff(repo: &Path, base: &str, registry: &Registry) -> Res<()> {
+fn check_diff(repo: &Path, base: &str, registry: &Registry, evidence: &TrustedEvidence) -> Res<()> {
     let tracked = git(repo, &["diff", "--no-renames", "--name-only", "-z", base, "--"])?;
     let untracked = git(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let paths: BTreeSet<_> = tracked
@@ -841,6 +858,7 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry) -> Res<()> {
             for row in &candidate.entries {
                 validate_source(repo, base, row)?;
                 if registry.get(&row.id) != Some(row) {
+                    trusted::failure_evidence_exists(repo, row)?;
                     registry.compare(registry.get(&row.id), row)?;
                 }
                 if candidate.entries.iter().any(|other| {
@@ -872,7 +890,7 @@ fn check_diff(repo: &Path, base: &str, registry: &Registry) -> Res<()> {
             registry.protects("base thresholds and baselines", path)?;
         }
         if is_prompt(path) {
-            return Err(conflict(format!("Trusted eval evidence is required for {path}")));
+            trusted::prompt_edit_allowed(repo, path, evidence)?;
         }
         if path.ends_with(".rs") {
             check_test_changes(repo, base, registry, path)?;

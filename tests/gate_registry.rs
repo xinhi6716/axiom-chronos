@@ -1852,9 +1852,9 @@ fn macro_defined_tests_cannot_be_ignored_unseen() {
     );
     outcome(
         check_fixture_change(repo.path(), &json!({"op":"diff"})),
-        "registry_invalid",
+        "registry_conflict",
         "unrecognised test-defining macro must be flagged",
-        &["tests/check.rs"],
+        &["tests/check.rs", "unseen test definition"],
     );
     write(
         repo.path(),
@@ -1863,9 +1863,9 @@ fn macro_defined_tests_cannot_be_ignored_unseen() {
     );
     outcome(
         check_fixture_change(repo.path(), &json!({"op":"diff"})),
-        "registry_invalid",
+        "registry_conflict",
         "test attributes inside impl blocks must be flagged",
-        &["tests/check.rs"],
+        &["tests/check.rs", "unseen test definition"],
     );
 }
 
