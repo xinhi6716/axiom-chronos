@@ -25,9 +25,16 @@ scorer's deduplicated assistant messages (including cache writes), or its token
 totals when provided. Codex totals, busy share and concurrency come from score.
 Every receipt-derived readiness wait is retained alongside the scorer's p95.
 
-`method.json` records a preregistered `claim`, `toolchain`, `warm_or_cold`,
-`limiter`, `profile_artifact`, `tuning`, measured `serial_fraction`, `workers`,
-`end_to_end_share`, `decision_threshold`, `noise_floor`, and `checklist`.
+`method.json` accepts a preregistered `claim`, `toolchain`, `warm_or_cold`,
+`limiter`, `profile_artifact`, `tuning`, `workers`, `decision_threshold`,
+`noise_floor`, and `checklist`. The result's `declared` paths identify the
+supplied descriptions and settings, including the claim and checklist.
+Each repeat records the time outside the parallel dispatch and review region
+(`serial_ms`), the ACCEPT call (`component_ms`) and total workload time
+(`end_to_end_ms`). The result derives `serial_fraction` and `end_to_end_share`
+as the medians of the respective per-repeat fractions. The gate verifies
+both against raw timings and reconciles the ACCEPT and total metric samples.
+Input fractions have no effect on the measured results.
 Each of the seven checklist keys (`limiter`, `tuning`, `limits`, `errors`,
 `repeats`, `end_to_end`, `work`) is an object with a nonempty `answer` and
 `evidence` pointers into the result. The required method fields, in the same
@@ -42,9 +49,10 @@ Each result has every sample, nearest-rank p50/p95/p99, spread, units, the claim
 and its timestamp, harness hash, per-run timestamp/load/core count, error count
 and verified work count. Unix records the one-minute load average. Windows
 samples `GetSystemTimes` over a 100 ms interval and records busy logical cores
-and the sample duration. Unavailable counters and Windows systems with over 64
-logical processors yield unknown load. Both load sources use the half-core-count
-busy threshold.
+and the sample duration. Both load sources use the half-core-count busy threshold.
+On Windows hosts with over 64 logical processors, the gate reports that load
+across processor groups is unavailable and returns inconclusive. The ab-run
+owner tracks machine-wide sampling for that topology in the review amendment.
 Registration is written before calls. The fingerprint covers bench.py, gate.py,
 compiler.py and the reused fake Codex implementation, checked again every run.
 
@@ -58,8 +66,15 @@ The gate runs A,B,A,B in fresh directories, at least five runs per side (30 by
 default). It snapshots only `<base-tree>/tools/bench/limits.json` before any
 work and checks that snapshot again afterwards. The change tree's limits are
 never consulted. Existing metrics use frozen ratios; new metrics need frozen
-absolute budgets and matching units/scenarios. A declared or observed speedup
-above `1 / (serial_fraction + (1-serial_fraction)/workers)` is inconclusive.
+absolute budgets and matching units/scenarios. For an explicit end-to-end
+speedup claim, set `speedup_kind` to `parallel` or `component` and supply
+`claimed_speedup` as a multiplier greater than 1. The parallel bound is
+`1 / (serial_fraction + (1-serial_fraction)/workers)`. The ACCEPT component
+bound is `1 / (1-end_to_end_share)`. Both use measured baseline fractions.
+Claims must also clear the measured end-to-end improvement threshold and
+match or fall below the observed median gain. A supplied multiplier without
+a kind uses the parallel bound. Ordinary metric comparisons use the frozen
+regression rules and observed variation.
 An equal pair passes the regression check with `no measurable difference`.
 `compare(..., require_faster=True)` requires non-overlapping sample ranges and
 an improvement beyond the run-to-run spread and the decision/noise floors.
@@ -82,7 +97,9 @@ bench does not own those paths. A valid JSON response carries verdict and passed
 only passed=true exits 0.
 
 The optional `bench.py --build-command '["cargo","build","--locked","--offline"]'`
-adds a coupled-crate concurrency probe. Each of N worker commands gets its own
+adds a coupled-crate concurrency probe. Cargo invocations, including rustup
+wrappers, must name the executable and both flags in separate arguments. The
+probe refuses Cargo embedded in shell command strings. Each worker gets its own
 target; RUSTC_WRAPPER records actual compiler PIDs, excluding version/metadata
 queries, and requires N simultaneous compilers and no unclosed intervals.
 Per-PID logs avoid cross-process append races. The worker tests this with fake

@@ -42,8 +42,8 @@ module = "bench"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::validate", "tools/bench/gate.py::run_gate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_missing_limiter_gives_inconclusive", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_runs_alternate_ab", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["tools/bench/bench.py::measured_fractions", "tools/bench/gate.py::validate", "tools/bench/gate.py::compare", "tools/bench/gate.py::run_gate"]
+tests = [{ fn = "tools/bench/test_bench.py::test_missing_limiter_gives_inconclusive", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_runs_alternate_ab", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_declared_timing_cannot_back_speedup", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-49"
@@ -69,8 +69,8 @@ module = "bench"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::validate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_claim_written_after_first_sample_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["tools/bench/bench.py::host_record", "tools/bench/gate.py::validate"]
+tests = [{ fn = "tools/bench/test_bench.py::test_claim_written_after_first_sample_refused", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_windows_multiple_processor_groups_report_blocker", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-37"
