@@ -195,6 +195,7 @@ pub struct ModesEngine {
     state: Arc<Mutex<Tasks>>,
     alias_lock: Mutex<()>,
     plaza_scratch: Mutex<Option<PlazaScratch>>,
+    plaza_root: Option<PathBuf>,
 }
 
 /// Kept: the seam has only a text field, so `SCOPE` and `VERIFY` lines carry the required brief.
@@ -242,7 +243,12 @@ impl ModesEngine {
             state: Arc::default(),
             alias_lock: Mutex::new(()),
             plaza_scratch: Mutex::default(),
+            plaza_root: None,
         }
+    }
+    pub fn with_plaza_root(mut self, root: PathBuf) -> Self {
+        self.plaza_root = Some(root);
+        self
     }
     fn aliases_path(&self) -> PathBuf {
         self.home.join("desktop").join("modes").join("aliases.json")

@@ -68,6 +68,7 @@ impl Launcher for FakeQuick {
 
 struct Rig {
     _home: tempfile::TempDir,
+    plaza: tempfile::TempDir,
     engine: ModesEngine,
     provider: Arc<FakeProvider>,
     start: Arc<FakeStart>,
@@ -82,15 +83,18 @@ fn rig() -> Rig {
         home: home.path().into(),
         start: start.clone(),
     });
+    let plaza = tempfile::tempdir().unwrap();
     let engine = ModesEngine::new(
         home.path(),
         provider.clone(),
         Arc::new(FakeRouter),
         wish,
         quick.clone(),
-    );
+    )
+    .with_plaza_root(plaza.path().join("plaza"));
     Rig {
         _home: home,
+        plaza,
         engine,
         provider,
         start,
@@ -799,4 +803,43 @@ fn plaza_unknown_spend_is_not_reported_as_zero() {
     let room = engine.plaza("unknown-price");
     let seat = room.seats.iter().find(|seat| seat.member == Speaker::Core).unwrap();
     assert_eq!(seat.spent_usd, None, "unpriced model usage must remain unknown");
+}
+
+#[test]
+fn plaza_turns_and_pins_survive_an_engine_restart() {
+    let r = rig();
+    let before = tree(&r.engine.home);
+    r.engine
+        .plaza_send(
+            "durable",
+            &PlazaAsk::Say {
+                text: "keep this".into(),
+                mentions: vec![],
+            },
+        )
+        .unwrap();
+    let room = r.engine.plaza("durable");
+    r.engine.pin("durable", room.messages[1].id).unwrap();
+    let sent = r.engine.plaza("durable");
+    drop(r.engine);
+
+    let again = ModesEngine::new(
+        &r._home.path().to_path_buf(),
+        r.provider.clone(),
+        Arc::new(FakeRouter),
+        Arc::new(ServiceLauncher {
+            home: r._home.path().into(),
+            start: r.start.clone(),
+        }),
+        r.quick.clone(),
+    )
+    .with_plaza_root(r.plaza.path().join("plaza"));
+    let restored = again.plaza("durable");
+    assert_eq!(
+        restored.messages.len(),
+        sent.messages.len(),
+        "Plaza turns must survive an engine restart"
+    );
+    assert_eq!(restored.pins.len(), 1, "Plaza pins must survive an engine restart");
+    assert_eq!(before, tree(r._home.path()), "restart must leave home untouched");
 }
