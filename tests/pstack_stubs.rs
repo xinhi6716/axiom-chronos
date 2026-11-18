@@ -109,10 +109,17 @@ fn sa_10_manifest_leaves_are_keyed_by_path() {
 
 #[test]
 fn uninstalled_seams_keep_the_ruled_defaults() {
-    use axiom::{cli::compose::compose, seams};
+    use axiom::{cli::compose::compose, orch::ext, seams};
     use serde_json::Value;
     use std::{path::PathBuf, sync::{Arc, Mutex}};
 
+    for mode in ["--prose", "--code"] {
+        assert_eq!(
+            ext::axiom("lint", &[mode.into()]),
+            None,
+            "uncomposed lint extension must not dispatch {mode}"
+        );
+    }
     compose();
     compose();
     let root = tempfile::tempdir().unwrap();
