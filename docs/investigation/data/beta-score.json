@@ -1,0 +1,59 @@
+{
+  "wall_clock_s": 43854.275,
+  "finished": false,
+  "codex_busy_share": 0.21556412746603112,
+  "slot_idle_while_eligible_share": 0.7844358725339688,
+  "codex_mean_concurrency": 0.2421816117128832,
+  "idle_split": {
+    "wish_down": 2234.51,
+    "hangs": 401.778,
+    "waiting_claude": 2436.142,
+    "accept_queue": 0.0,
+    "builds": 0.0,
+    "barriers": 506.278,
+    "other": 24288.287
+  },
+  "accept_runs": 0,
+  "accept_queue_wait_p95_s": 0.0,
+  "ready_to_start_p95_s": 20101.284,
+  "reviews": 0,
+  "fix_units": 37,
+  "max_fix_chain": 11,
+  "claude_usd_by_model": {},
+  "codex_tokens": {
+    "cached": 45279872,
+    "uncached": 1240466,
+    "output": 262484
+  },
+  "priced_cost_usd": 34.175138,
+  "unknown_usage": [
+    {
+      "source": "receipts/runs.jsonl:1",
+      "reason": "no matching report, session record or stream usage"
+    },
+    {
+      "source": "research/program/budget.json:spent.argon",
+      "model": "argon",
+      "reason": "unpriced_tokens=829834"
+    },
+    {
+      "source": "research/program/budget.json:spent.astra",
+      "model": "astra",
+      "reason": "unpriced_tokens=56397"
+    },
+    {
+      "source": "research/program/budget.json:spent.fable",
+      "model": "fable",
+      "reason": "unpriced_tokens=1703980"
+    }
+  ],
+  "manual_resumes": 19,
+  "intervention_minutes": 38.0,
+  "first_pass_rate": null,
+  "reviews_per_verified_unit": null,
+  "gate_only_units": null,
+  "codex_input_per_verified_module": null,
+  "codex_uncached_per_verified_module": null,
+  "claude_tokens_per_verified_module": null,
+  "idle_tokens": null
+}

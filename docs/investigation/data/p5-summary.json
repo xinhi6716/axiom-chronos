@@ -1,0 +1,41 @@
+{
+  "transitions": {
+    "review-failed": 25,
+    "accept-failed": 69
+  },
+  "classes": {
+    "missing_contract": 0,
+    "scope_architecture": 32,
+    "real_defect": 57,
+    "flaky_environment": 4,
+    "unknown": 1
+  },
+  "shares": {
+    "flaky_environment": 0.0425531914893617,
+    "missing_contract": 0.0,
+    "real_defect": 0.6063829787234043,
+    "scope_architecture": 0.3404255319148936,
+    "unknown": 0.010638297872340425
+  },
+  "cause_counts": {
+    "model": 57,
+    "engine": 32,
+    "environment": 4,
+    "unknown": 1
+  },
+  "by_state": {
+    "review-failed": {
+      "real_defect": 21,
+      "scope_architecture": 4
+    },
+    "accept-failed": {
+      "real_defect": 36,
+      "scope_architecture": 28,
+      "flaky_environment": 4,
+      "unknown": 1
+    }
+  },
+  "lint_observed_transitions": 28,
+  "lint_distinct_diagnostics": 6,
+  "caveat": "transitions may share one ACCEPT failure; diagnostic rule classes are hypotheses, not capability labels"
+}

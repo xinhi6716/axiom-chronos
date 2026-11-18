@@ -42,6 +42,20 @@ pub fn run_once(
     let _ = (store, k);
     run()
 }
+pub fn run_once_checked(
+    store: &Path,
+    k: &ValidationKey,
+    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
+    run: &mut dyn FnMut() -> Res<Value>,
+) -> Res<Value> {
+    if !still_valid(k)? {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "The ACCEPT validation key changed; recompute it before running ACCEPT",
+        ));
+    }
+    run_once(store, k, run)
+}
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
     let _ = (store, repo, platform);
     Err(Failure::new("not_implemented", "not_implemented: fulltest"))
