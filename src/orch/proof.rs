@@ -247,9 +247,9 @@ fn emit_once(store: &Path, kind: &str, module: &str, unit: &str, data: Value) ->
 }
 
 fn missing_check(store: &Path, module: &str, unit: &str, class: Class, receipt: &Value) -> Res<()> {
-    let (class, check, default_tool) = match class {
-        Class::Ui => ("C01", "journey", "capture-harness"),
-        Class::Perf => ("C02", "profile_pair", "bench"),
+    let (class, check) = match class {
+        Class::Ui => ("C01", "journey"),
+        Class::Perf => ("C02", "profile_pair"),
         Class::Quality => return Err(incomplete("missing passing E04 PROOF")),
     };
     let proof = &receipt["e04_proof"];
@@ -273,13 +273,13 @@ fn missing_check(store: &Path, module: &str, unit: &str, class: Class, receipt: 
         unit,
         json!({"message":"missing check","class":class,"check":check,"attempt_id":receipt["attempt_id"]}),
     )?;
-    if proof["kind"] != check || proof["status"] == "NOT_RUN" || proof["status"].is_null() {
+    if let Some(missing_tool) = missing_tool {
         emit_once(
             store,
             "tool_gap",
             module,
             unit,
-            json!({"unit":unit,"class":class,"check":check,"missing_tool":missing_tool.unwrap_or(default_tool)}),
+            json!({"unit":unit,"class":class,"check":check,"missing_tool":missing_tool}),
         )?;
     }
     Err(Failure::new(
@@ -328,8 +328,8 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
                 text(&f["reference"]).unwrap_or_default(),
                 text(&f["detail"]).unwrap_or_default(),
             );
-            if kind == "untested" {
-                route_coverage(store, unit, &brief, reference, detail)?;
+            if kind == "untested" && route_coverage(store, unit, &brief, reference, detail)? {
+                continue;
             }
             blocked.push(format!("{kind} {reference}: {detail}"));
         }
@@ -450,11 +450,6 @@ pub fn done_gate(store: &Path, module: &str) -> Res<()> {
     Ok(())
 }
 
-/// Whether `unit`, whose parsed TEST_MATRIX is `rows`, closes `obligation`.
-pub fn closes_obligation(_store: &Path, _unit: &str, _rows: &[parse::MatrixRow], _obligation: &Value) -> Res<bool> {
-    Ok(false)
-}
-
 fn verified_check(store: &Path, unit: &str, obligation: &Value) -> Res<bool> {
     unit_key(unit)?;
     if !read_units(store)?
@@ -464,7 +459,18 @@ fn verified_check(store: &Path, unit: &str, obligation: &Value) -> Res<bool> {
         return Ok(false);
     }
     let brief = unit_brief(store, unit)?;
-    let Some(check) = brief.test_matrix.iter().find(|r| {
+    closes_obligation(store, unit, &brief.test_matrix, obligation)
+}
+
+/// Whether `unit`, whose parsed TEST_MATRIX is `rows`, closes `obligation`: a matching
+/// `check` row whose latest engine matrix run passed on the tree of the passing VERIFY.
+pub fn closes_obligation(
+    store: &Path,
+    unit: &str,
+    rows: &[parse::MatrixRow],
+    obligation: &Value,
+) -> Res<bool> {
+    let Some(check) = rows.iter().find(|r| {
         r.kind == "check"
             && obligation["id"] == r.id
             && obligation["file"] == r.file
