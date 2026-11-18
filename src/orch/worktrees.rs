@@ -84,22 +84,44 @@ fn ancestor(repo: &Path, a: &str, b: &str) -> Res<bool> {
     }
 }
 
-fn disk(path: &Path) -> Res<()> {
+pub struct Space<'a> {
+    pub free: &'a dyn Fn(&Path) -> Res<u64>,
+    pub floor: u64,
+}
+
+fn os_free(path: &Path) -> Res<u64> {
     #[cfg(windows)]
-    {
+    let volume = {
         let e = Path::new("E:/");
-        let volume = if e.is_dir() { e } else { path };
-        let free = preflight::os_probe().free_bytes(volume)?;
-        if free < 100_000_000_000 {
-            return Err(Failure::new(
-                "disk_space",
-                format!("{} has {free} bytes free; need 100 GB", volume.display()),
-            ));
+        if e.is_dir() {
+            e
+        } else {
+            path
         }
-    }
+    };
     #[cfg(not(windows))]
-    {
-        preflight::os_probe().free_bytes(path)?;
+    let volume = path;
+    preflight::os_probe().free_bytes(volume)
+}
+
+fn with_os_space<T>(f: impl FnOnce(&Space) -> T) -> T {
+    f(&Space {
+        free: &os_free,
+        floor: if cfg!(windows) { 100_000_000_000 } else { 0 },
+    })
+}
+
+fn disk(space: &Space, path: &Path) -> Res<()> {
+    let free = (space.free)(path)?;
+    if free < space.floor {
+        return Err(Failure::new(
+            "disk_space",
+            format!(
+                "{} has {free} bytes free; need {}",
+                path.display(),
+                space.floor
+            ),
+        ));
     }
     Ok(())
 }
@@ -204,8 +226,8 @@ fn held() -> Res<MutexGuard<'static, HashMap<PathBuf, HeldWriter>>> {
     HELD.get_or_init(Mutex::default).lock().map_err(io)
 }
 
-fn cargo_check(repo: &Path, target: &Path) -> Res<()> {
-    disk(target)?;
+fn cargo_check(repo: &Path, target: &Path, space: &Space) -> Res<()> {
+    disk(space, target)?;
     let output = base::proc::cmd("cargo")
         .args(["check", "--locked", "--offline"])
         .current_dir(repo)
@@ -295,18 +317,13 @@ fn input_tips(
 }
 
 pub fn writer_for(store: &Path, repo: &Path, unit: &str) -> Res<Writer> {
-    writer_impl(store, repo, unit, &|checkout, _, target| {
-        cargo_check(
-            checkout,
-            target
-                .ok_or_else(|| Failure::new("build_missing", "no Cargo manifest in writer tree"))?,
-        )
+    with_os_space(|space| {
+        writer_impl(store, repo, unit, space, &|checkout, _, target| {
+            let target = target
+                .ok_or_else(|| Failure::new("build_missing", "no Cargo manifest in writer tree"))?;
+            cargo_check(checkout, target, space)
+        })
     })
-}
-
-pub struct Space<'a> {
-    pub free: &'a dyn Fn(&Path) -> Res<u64>,
-    pub floor: u64,
 }
 
 pub fn writer_for_space(
@@ -314,9 +331,9 @@ pub fn writer_for_space(
     repo: &Path,
     unit: &str,
     build: &dyn Fn(&Path, &str) -> Res<()>,
-    _space: &Space,
+    space: &Space,
 ) -> Res<Writer> {
-    writer_for_with(store, repo, unit, build)
+    writer_impl(store, repo, unit, space, &|path, tree, _| build(path, tree))
 }
 
 pub fn writer_for_with(
@@ -325,13 +342,14 @@ pub fn writer_for_with(
     unit: &str,
     build: &dyn Fn(&Path, &str) -> Res<()>,
 ) -> Res<Writer> {
-    writer_impl(store, repo, unit, &|path, tree, _| build(path, tree))
+    with_os_space(|space| writer_for_space(store, repo, unit, build, space))
 }
 
 fn writer_impl(
     store: &Path,
     repo: &Path,
     unit: &str,
+    space: &Space,
     build: &dyn Fn(&Path, &str, Option<&Path>) -> Res<()>,
 ) -> Res<Writer> {
     base::require_slug("unit", unit)?;
@@ -356,7 +374,7 @@ fn writer_impl(
     let fresh = !path.exists();
     let new_branch = fresh && commit(repo, &branch_ref).is_err();
     if fresh {
-        disk(&path)?;
+        disk(space, &path)?;
         fs::create_dir_all(path.parent().ok_or_else(|| io("writer has no parent"))?).map_err(io)?;
         if !new_branch {
             if !existing.is_some_and(|e| e.meta["engine_created"] == true) {
@@ -436,7 +454,7 @@ fn writer_impl(
         let tree = git(&path, &["rev-parse", "HEAD^{tree}"])?;
         let target = worktree::writer_target(&ctx.home, &path, &ctx.owner)?;
         let target_lease = target.as_deref().map(|p| storage.lease(p)).transpose()?;
-        disk(target.as_deref().unwrap_or(&path))?;
+        disk(space, target.as_deref().unwrap_or(&path))?;
         build(&path, &tree, target.as_deref())?;
         clean_checkout(&path, &head)?;
         Ok((

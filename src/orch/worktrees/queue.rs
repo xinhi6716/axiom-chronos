@@ -14,6 +14,7 @@ enum State {
     Merged,
     Conflict,
     Red,
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,14 +67,24 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
     Ok(value)
 }
 
-fn modules(store: &Path) -> Res<Option<Map>> {
+fn modules(store: &Path) -> Res<Map> {
     match fs::read_to_string(store.join("modules.md")) {
-        Ok(text) => parse_map(&text)
-            .map(Some)
-            .map_err(|e| Failure::new("invalid_map", e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(text) => parse_map(&text).map_err(|e| Failure::new("invalid_map", e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Failure::new(
+            "map_missing",
+            "modules.md is required to gate dependants",
+        )),
         Err(e) => Err(io(e)),
     }
+}
+
+fn rejected(row: &Row) -> bool {
+    row.state == State::Red
+        && row
+            .reason
+            .as_deref()
+            .and_then(|reason| reason.split_once(": "))
+            .is_some_and(|(kind, _)| matches!(kind, "build_red" | "gate_red"))
 }
 
 pub fn enqueue(
@@ -119,18 +130,17 @@ pub fn enqueue(
             ));
         }
     }
-    if let Some(map) = modules(store)? {
-        if !map.modules.iter().any(|m| m.id == module) {
-            return Err(Failure::new(
-                "not_found",
-                format!("module {module} is not in the map"),
-            ));
-        }
+    if !modules(store)?.modules.iter().any(|m| m.id == module) {
+        return Err(Failure::new(
+            "not_found",
+            format!("module {module} is not in the map"),
+        ));
     }
     if let Some(existing) = rows(store)?
         .into_iter()
         .rev()
         .find(|r| r.module == module && r.branch == branch && r.tip == tip)
+        .filter(|r| r.state != State::Withdrawn)
     {
         return serde_json::to_value(existing).map_err(io);
     }
@@ -149,6 +159,30 @@ pub fn enqueue(
             reason: None,
         },
     )
+}
+
+pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Value> {
+    base::require_slug("module", module)?;
+    let ctx = Context::new(store, repo)?;
+    let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
+    let mut row = rows(store)?
+        .into_iter()
+        .rev()
+        .find(|r| r.module == module && r.branch == branch)
+        .ok_or_else(|| Failure::new("not_found", format!("no queued row for {module} {branch}")))?;
+    match row.state {
+        State::Merged => {
+            return Err(Failure::new(
+                "withdraw_merged",
+                "a merged branch cannot be withdrawn",
+            ))
+        }
+        State::Withdrawn => return serde_json::to_value(row).map_err(io),
+        _ => {}
+    }
+    row.state = State::Withdrawn;
+    row.reason = Some("withdrawn".into());
+    record(store, &row)
 }
 
 fn land_enabled(store: &Path) -> Res<bool> {
@@ -183,11 +217,7 @@ fn next_row(
         }
         let runnable = match row.state {
             State::Queued | State::Building => true,
-            State::Red => row
-                .reason
-                .as_deref()
-                .and_then(|reason| reason.split_once(": "))
-                .is_some_and(|(kind, _)| !matches!(kind, "build_red" | "gate_red")),
+            State::Red => !rejected(row),
             State::Gated => land || row.land_commit.as_deref() == Some(current),
             State::Conflict => {
                 history
@@ -202,26 +232,23 @@ fn next_row(
                     < 3
                     && row.pre_ref != current
             }
-            State::Merged => false,
+            State::Merged | State::Withdrawn => false,
         };
         if !runnable {
             continue;
         }
-        let deps = match &map {
-            None => &[][..],
-            Some(map) => map
-                .modules
-                .iter()
-                .find(|m| m.id == row.module)
-                .ok_or_else(|| {
-                    Failure::new(
-                        "not_found",
-                        format!("module {} is not in the map", row.module),
-                    )
-                })?
-                .depends
-                .as_slice(),
-        };
+        let deps = map
+            .modules
+            .iter()
+            .find(|m| m.id == row.module)
+            .ok_or_else(|| {
+                Failure::new(
+                    "not_found",
+                    format!("module {} is not in the map", row.module),
+                )
+            })?
+            .depends
+            .as_slice();
         let mut ready = true;
         for dep in deps {
             let latest: HashMap<_, _> = history
@@ -229,13 +256,16 @@ fn next_row(
                 .filter(|r| r.module == *dep)
                 .map(|r| (&r.branch, r))
                 .collect();
-            ready &= !latest.is_empty();
+            let mut landed = false;
             for previous in latest.into_values() {
-                ready &= match (previous.state, &previous.land_commit) {
-                    (State::Merged, Some(sha)) => ancestor(repo, sha, current)?,
-                    _ => false,
-                };
+                match (previous.state, &previous.land_commit) {
+                    (State::Merged, Some(sha)) if ancestor(repo, sha, current)? => landed = true,
+                    (State::Withdrawn, _) => {}
+                    _ if rejected(previous) => {}
+                    _ => ready = false,
+                }
             }
+            ready &= landed;
         }
         if ready {
             return Ok(Some(row.clone()));
@@ -245,26 +275,30 @@ fn next_row(
 }
 
 pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
-    merge_next_with(
-        store,
-        repo,
-        &|path, _| {
-            let target = validation::lane_target(0);
-            fs::create_dir_all(&target).map_err(io)?;
-            let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
-            cargo_check(path, &target)
-        },
-        &validation::integration_gate,
-    )
+    with_os_space(|space| {
+        merge_next_space(
+            store,
+            repo,
+            &|path, _| {
+                let target = validation::lane_target(0);
+                fs::create_dir_all(&target).map_err(io)?;
+                let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
+                cargo_check(path, &target, space)
+            },
+            &validation::integration_gate,
+            space,
+        )
+    })
 }
 
 struct Checkout<'a> {
     repo: &'a Path,
+    home: PathBuf,
     path: PathBuf,
 }
 
 impl<'a> Checkout<'a> {
-    fn new(store: &Path, repo: &'a Path, current: &str) -> Res<Self> {
+    fn new(ctx: &Context, store: &Path, repo: &'a Path, current: &str) -> Res<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -276,46 +310,86 @@ impl<'a> Checkout<'a> {
             }
         };
         let path = parent.join("checkout");
-        if let Err(e) = worktree_cmd(
+        let created = worktree_cmd(
             repo,
             &["worktree", "add", "--detach", "--"],
             &path,
             &[current],
-        ) {
-            let _ = fs::remove_dir(parent);
-            return Err(e);
+        )
+        .and_then(|_| {
+            worktree::register_engine(&ctx.home, &path, &ctx.owner)?
+                .ok_or_else(|| Failure::new("git", "validation checkout is not a linked worktree"))
+        });
+        let checkout = Self {
+            repo,
+            home: ctx.home.clone(),
+            path,
+        };
+        match created {
+            Ok(_) => Ok(checkout),
+            Err(e) => {
+                drop(checkout);
+                let _ = fs::remove_dir(parent);
+                Err(e)
+            }
         }
-        Ok(Self { repo, path })
     }
 }
 
 impl Drop for Checkout<'_> {
     fn drop(&mut self) {
-        if let Err(e) = worktree_cmd(
+        let removed = worktree_cmd(
             self.repo,
             &["worktree", "remove", "--force", "--"],
             &self.path,
             &[],
-        ) {
+        );
+        if let Err(e) = removed {
             eprintln!("merge checkout {}: {e}", self.path.display());
-        } else if let Some(parent) = self.path.parent() {
+            return;
+        }
+        if let Some(parent) = self.path.parent() {
             let _ = fs::remove_dir(parent);
+        }
+        if let Err(e) =
+            Ledger::open(&self.home).and_then(|l| l.mark_deleted(&self.path, ledger::now()))
+        {
+            eprintln!("merge checkout {}: {e}", self.path.display());
         }
     }
 }
 
-pub fn merge_next_space(
-    store: &Path,
-    repo: &Path,
-    build: &dyn Fn(&Path, &str) -> Res<()>,
-    gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
-    _space: &Space,
-) -> Res<Option<Value>> {
-    merge_next_with(store, repo, build, gate)
+fn stale_name(name: &str) -> bool {
+    name.strip_prefix("merge-").is_some_and(|rest| {
+        rest.split('-')
+            .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
-pub fn withdraw(_store: &Path, _repo: &Path, _module: &str, _branch: &str) -> Res<Value> {
-    Err(Failure::new("not_implemented", "withdraw"))
+fn sweep_checkouts(ctx: &Context, store: &Path, repo: &Path) -> Res<()> {
+    let storage = Ledger::open(&ctx.home)?;
+    for entry in fs::read_dir(store).map_err(io)? {
+        let dir = entry.map_err(io)?.path();
+        if !dir.is_dir()
+            || !dir
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(stale_name)
+        {
+            continue;
+        }
+        let checkout = dir.join("checkout");
+        let _ = worktree_cmd(
+            repo,
+            &["worktree", "remove", "--force", "--"],
+            &checkout,
+            &[],
+        );
+        fs::remove_dir_all(&dir).map_err(io)?;
+        storage.mark_deleted(&checkout, ledger::now())?;
+    }
+    git(repo, &["worktree", "prune"])?;
+    Ok(())
 }
 
 pub fn merge_next_with(
@@ -324,8 +398,19 @@ pub fn merge_next_with(
     build: &dyn Fn(&Path, &str) -> Res<()>,
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
 ) -> Res<Option<Value>> {
+    with_os_space(|space| merge_next_space(store, repo, build, gate, space))
+}
+
+pub fn merge_next_space(
+    store: &Path,
+    repo: &Path,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
+    space: &Space,
+) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
+    sweep_checkouts(&ctx, store, repo)?;
     let history = rows(store)?;
     if history.is_empty() {
         return Ok(None);
@@ -339,8 +424,8 @@ pub fn merge_next_with(
         row.state = State::Merged;
         return record(store, &row).map(Some);
     }
-    disk(store)?;
-    let checkout = Checkout::new(store, repo, &current)?;
+    disk(space, store)?;
+    let checkout = Checkout::new(&ctx, store, repo, &current)?;
     row.state = State::Building;
     row.pre_ref = current;
     row.reason = None;
@@ -351,7 +436,7 @@ pub fn merge_next_with(
         merge(&checkout.path, &row.tip)?;
         let head = commit(&checkout.path, "HEAD")?;
         row.candidate_tree = git(&checkout.path, &["rev-parse", "HEAD^{tree}"])?;
-        disk(&checkout.path)?;
+        disk(space, &checkout.path)?;
         build(&checkout.path, &row.candidate_tree)?;
         clean_checkout(&checkout.path, &head)?;
         gate(store, &checkout.path, &row.candidate_tree)?;
