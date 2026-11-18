@@ -26,7 +26,7 @@ Anchor-dependent directions/counts and ownership are proposed; underlying use ev
 
 ## Council round 2 ruling
 
-ruling-r2.md R2-1, R2-3, R2-5; importer owners follow build-plan.md 4
+ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; importer owners follow build-plan.md 4
 
 This table governs owners and methods; heuristic proposal columns below remain diagnostic only.
 
@@ -49,7 +49,7 @@ Remove the 24 ruled upward edges, then union the explicit base/seams and moved-c
 <tr><td>[ruled]</td><td>codex → orch</td><td>briefs</td><td>from</td><td>move Brief-taking routing entry into orch; codex takes plain data</td><td>orch::parse::Brief; orch::parse::parse_map; orch::store::read_units</td></tr>
 <tr><td>[ruled]</td><td>orch → bridge</td><td>orch-core</td><td>from</td><td>move reply_byte_cap_measures_whole_bridge_value test and both assertions into bridge</td><td>bridge::call_body</td></tr>
 <tr><td>[ruled]</td><td>orch → council</td><td>accept-gate</td><td>from</td><td>pass stage note as data</td><td>council::stage_note_at</td></tr>
-<tr><td>[ruled]</td><td>orch → engine</td><td>orch-core; accept-gate</td><td>from</td><td>move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes</td><td>engine::FILES; engine::interjections::paused; engine::kinds::REVIEW_RECORDED; engine::policy::ReviewerMode; engine::policy::ReviewerMode::AstraMax; engine::policy::ReviewerMode::Both; engine::policy::ReviewerMode::Claude; engine::policy::load; engine::policy::set</td></tr>
+<tr><td>[ruled]</td><td>orch → engine</td><td>orch-core; accept-gate; scheduler; briefs</td><td>from</td><td>move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes</td><td>engine::FILES; engine::interjections::paused; engine::kinds::REVIEW_RECORDED; engine::policy::ReviewerMode; engine::policy::ReviewerMode::AstraMax; engine::policy::ReviewerMode::Both; engine::policy::ReviewerMode::Claude; engine::policy::load; engine::policy::set</td></tr>
 <tr><td>[ruled]</td><td>orch → goal</td><td>orch-core; accept-gate; scheduler</td><td>to type/from calls</td><td>Goal pure-data closure to base (shared-types S2); pass load/disk_pause results as data</td><td>goal; goal::Goal; goal::accept_hold; goal::disk_pause; goal::load</td></tr>
 <tr><td>[ruled]</td><td>orch → graph</td><td>scheduler</td><td>from</td><td>conflict oracle trait in seams implemented by graph</td><td>graph::conflicts; graph::conflicts::blocking</td></tr>
 <tr><td>[ruled]</td><td>orch → laya</td><td>orch-core</td><td>from</td><td>verdict observer trait in seams registered at composition</td><td>laya::router::observe_verdict</td></tr>
