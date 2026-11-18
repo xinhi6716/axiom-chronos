@@ -146,26 +146,31 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(any("claimed_speedup" in reason for reason in got["reasons"]))
 
     def test_declared_timing_cannot_back_speedup(self):
-        base, change = vetted(), vetted()
-        change["method"].update(speedup_kind="parallel", claimed_speedup=1.2)
-        for field in ("serial_ms", "component_ms", "end_to_end_ms"):
+        serial = "method.serial_fraction requires measured per-run timing evidence"
+        share = "method.end_to_end_share requires measured per-run timing evidence"
+        for field, expected in (("serial_ms", serial), ("component_ms", share), ("end_to_end_ms", serial)):
             with self.subTest(field=field):
-                data = copy.deepcopy(base)
+                data = vetted()
                 data["runs"][0].pop(field, None)
-                got = gate.compare(data, change, limits())
-                self.assertEqual(got["verdict"], "inconclusive",
-                                 f"declared fractions cannot replace missing {field} evidence")
-        base["method"].update(serial_fraction=0.1, end_to_end_share=0.9)
-        got = gate.compare(base, change, limits())
-        self.assertEqual(got["verdict"], "inconclusive", "declared fractions must match measured run timings")
-        base = vetted()
-        base["declared"].append("method.serial_fraction")
-        self.assertEqual(gate.compare(base, change, limits())["verdict"], "inconclusive",
-                         "a declared fraction cannot stand in for matching measured evidence")
-        base = vetted()
-        base["metrics"]["end_to_end_ms"] = metric([900] * 5)
-        self.assertEqual(gate.compare(base, change, limits())["verdict"], "inconclusive",
-                         "the end-to-end metric must agree with the repeat timings")
+                self.assertIn(expected, gate.validate(data),
+                              f"declared fractions cannot replace missing {field} evidence")
+        data = vetted()
+        data["method"].update(serial_fraction=0.1, end_to_end_share=0.9)
+        reasons = gate.validate(data)
+        self.assertIn(serial, reasons, "declared serial fraction must match measured run timings")
+        self.assertIn(share, reasons, "declared end-to-end share must match measured run timings")
+        data = vetted()
+        data["declared"].append("method.serial_fraction")
+        self.assertIn(serial, gate.validate(data), "a declared fraction cannot stand in for measured evidence")
+        data = vetted()
+        data["metrics"]["end_to_end_ms"] = metric([900] * 5)
+        self.assertIn("end_to_end_ms: samples must match per-run timing evidence", gate.validate(data),
+                      "the end-to-end metric must agree with the repeat timings")
+        data = vetted()
+        data["metrics"]["orch_accept_ms"] = metric([900] * 5)
+        self.assertIn("orch_accept_ms: samples must match per-run timing evidence", gate.validate(data),
+                      "the ACCEPT metric must agree with the repeat timings")
+        self.assertEqual(gate.validate(vetted()), [], "untampered evidence must validate cleanly")
 
     def test_component_claim_above_amdahl_bound_refused(self):
         base, change = vetted(), vetted()
