@@ -51041,6 +51041,10 @@
         "seams",
         "usage"
       ],
+      "playbook": [
+        "base"
+      ],
+      "prose": [],
       "provenance": [
         "base",
         "engine"
@@ -51068,6 +51072,9 @@
       "routines": [
         "base",
         "seams"
+      ],
+      "sandbox": [
+        "base"
       ],
       "seams": [],
       "service": [
@@ -51104,12 +51111,18 @@
         "orch",
         "storage"
       ],
+      "slop": [
+        "base"
+      ],
       "storage": [
         "base"
       ],
       "usage": [
         "base",
         "storage"
+      ],
+      "verify_harness": [
+        "base"
       ],
       "workshop": [
         "base",

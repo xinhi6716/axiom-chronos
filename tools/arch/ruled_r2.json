@@ -2,7 +2,7 @@
   "source": "ruling-r2.md R2-1, R2-3, R2-5; importer owners follow build-plan.md 4",
   "layers": [
     {"layer": 0, "name": "base", "modules": ["base", "seams"]},
-    {"layer": 1, "name": "infra", "modules": ["linux", "codegraph", "storage", "usage"]},
+    {"layer": 1, "name": "infra", "modules": ["linux", "codegraph", "storage", "usage", "playbook", "prose", "sandbox", "slop", "verify_harness"]},
     {"layer": 2, "name": "codex", "modules": ["codex"]},
     {"layer": 3, "name": "store", "modules": ["orch"]},
     {"layer": 4, "name": "engine", "modules": ["engine", "goal", "setup", "memory", "routines"]},
