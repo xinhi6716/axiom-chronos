@@ -9,11 +9,7 @@ use crate::{
     research_program::investigation::{MemberCall, MemberReply, ResearchMember},
     usage::pools::HYDROGEN_XHIGH,
 };
-use std::{
-    path::PathBuf,
-    sync::{atomic::AtomicBool, Mutex, OnceLock},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
 pub struct PaperFable {
     command: Res<Vec<String>>,
@@ -78,7 +74,7 @@ fn prepare(call: &MemberCall) -> Result<PathBuf, String> {
     let path = call.out_dir.join("schema.json");
     std::fs::write(&path, call.schema.to_string()).map_err(|e| e.to_string())?;
     // The child runs in out_dir; relative schema paths must not be interpreted twice.
-    path.canonicalize().map_err(|e| e.to_string())
+    path.canonicalize().map(|path| super::plain_path(&path)).map_err(|e| e.to_string())
 }
 /// Paper members keep tools off: the paper runner puts every evidence file and the schema in
 /// the prompt, so there is nothing for them to read.
@@ -103,12 +99,6 @@ impl ResearchMember for PaperFable {
 }
 impl PaperMember for PaperFable {
     fn call_model(&self, call: &MemberCall, model: &str, stop: &AtomicBool) -> MemberReply {
-        // Serialize ledger read/modify/write across paper calls within this process.
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _guard = LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let mut meter = match Meter::open(&self.ledger, "paper", self.cap_usd) {
             Ok(meter) => meter,
             Err(e) => return reply(failed(e.message), "fable", model, None),
@@ -116,21 +106,17 @@ impl PaperMember for PaperFable {
         if let Err(e) = prepare(call) {
             return reply(failed(e), "fable", model, None);
         }
-        let before = meter.spent_usd();
-        let mut answer = ask_fable_model(
+        let answer = ask_fable_model(
             &self.command,
             ask(call, stop),
             Tools::None,
             &mut meter,
             model,
         );
-        if answer.status == Status::Ok && !meter.observed() {
-            answer.status = Status::BudgetCut;
-            answer.output = None;
-            answer.detail = Some("no usage was reported, so its cost cannot be bounded".into());
-        }
-        let usd = (meter.observed() && meter.unpriced_tokens() == 0)
-            .then_some(meter.spent_usd() - before);
+        let usd = meter
+            .run_receipt()
+            .get("usd")
+            .and_then(serde_json::Value::as_f64);
         reply(answer, "fable", model, usd)
     }
 }
@@ -148,12 +134,22 @@ impl PaperMember for PaperGemini {
             Ok(path) => path,
             Err(e) => return reply(failed(e), "gemini", model, None),
         };
-        let answer = if call.prompt.encode_utf16().count() <= AGY_PROMPT_LIMIT {
+        let mut answer = if call.prompt.encode_utf16().count() <= AGY_PROMPT_LIMIT {
             ask_agy(&self.command, ask(call, stop), &path, model)
         } else {
             ask_agy_stdin(&self.command, ask(call, stop), &path, model)
         };
+        let mut meter = match Meter::open(&call.out_dir.join("spend.json"), "paper", f64::INFINITY)
+        {
+            Ok(meter) => meter,
+            Err(e) => return reply(failed(e.message), "gemini", model, None),
+        };
+        meter.charge_answer(&mut answer, model);
+        let usd = meter
+            .run_receipt()
+            .get("usd")
+            .and_then(serde_json::Value::as_f64);
         // If the CLI echoes no model, argv proves the requested model, so it is the reply model.
-        reply(answer, "gemini", model, None)
+        reply(answer, "gemini", model, usd)
     }
 }

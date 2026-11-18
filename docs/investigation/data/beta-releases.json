@@ -1,0 +1,335 @@
+{
+  "rows": [
+    {
+      "seq": 236,
+      "module": "ab-freeze",
+      "source": "events.jsonl:236",
+      "proof": "events.jsonl#seq=236",
+      "reason_sha256": "0731e7278210c86e172eefd29f29da82a1ab02df6052ea5594e22f71f29978a1",
+      "classification": "ledger",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 353,
+      "module": "ab-freeze",
+      "source": "events.jsonl:353",
+      "proof": "events.jsonl#seq=353",
+      "reason_sha256": "18572ee39d9f2e3922b11ad405b9e149083888d07a7ded640611c799a26d3e09",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 369,
+      "module": "ab-freeze",
+      "source": "events.jsonl:369",
+      "proof": "events.jsonl#seq=369",
+      "reason_sha256": "bbfea8251d600a4347596ccfba942db6c523fe7ff27d400c2862309aace119a4",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 399,
+      "module": "ab-freeze",
+      "source": "events.jsonl:399",
+      "proof": "events.jsonl#seq=399",
+      "reason_sha256": "58b25a5a5693c1a7d250dc818b5221b5c67f301f19eaeda474b06d0568e641a1",
+      "classification": "domain_ruling",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 411,
+      "module": "ab-freeze",
+      "source": "events.jsonl:411",
+      "proof": "events.jsonl#seq=411",
+      "reason_sha256": "b30be75012610d3cf958ce17070bd3d3a2dcdeb0f467488a6ac521c0e892313e",
+      "classification": "fix_rounds",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 429,
+      "module": "ab-freeze",
+      "source": "events.jsonl:429",
+      "proof": "events.jsonl#seq=429",
+      "reason_sha256": "186691a30d6540a317fde675d6584f33e078542f402764b35476f8336ed054e8",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 460,
+      "module": "ab-freeze",
+      "source": "events.jsonl:460",
+      "proof": "events.jsonl#seq=460",
+      "reason_sha256": "988a1813ef8d091b2c8dd77b08f14d311ae5c856168e920bec979129e8171c5a",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 475,
+      "module": "ab-freeze",
+      "source": "events.jsonl:475",
+      "proof": "events.jsonl#seq=475",
+      "reason_sha256": "b66c7b425efa8a70407e23186dd0881c2e610428378e242e0201233a5ca73d91",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 479,
+      "module": "ab-freeze",
+      "source": "events.jsonl:479",
+      "proof": "events.jsonl#seq=479",
+      "reason_sha256": "8b35883033d422d981d7202760a7fbb9c070987dba1d7ecdb7c9a59da64371bd",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 639,
+      "module": "ab-freeze",
+      "source": "events.jsonl:639",
+      "proof": "events.jsonl#seq=639",
+      "reason_sha256": "ffc0f885b5b2fa6ec758a200759b8b9277271bcbd02637cac1354f396f712967",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 751,
+      "module": "hygiene",
+      "source": "events.jsonl:751",
+      "proof": "events.jsonl#seq=751",
+      "reason_sha256": "7c91d865dfe5fafd4932135cf891227b78d897ffbdadf6fe09697ebfa98faefe",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 779,
+      "module": "ab-freeze",
+      "source": "events.jsonl:779",
+      "proof": "events.jsonl#seq=779",
+      "reason_sha256": "7ae6082af1ae81d353b6494a932673d4d0ef7c3b4d7dd665bfe26dc965faea30",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 878,
+      "module": "ab-freeze",
+      "source": "events.jsonl:878",
+      "proof": "events.jsonl#seq=878",
+      "reason_sha256": "716171a3d3cc86cc4cb80af7ad23b461490bf463506dd89cf66d4c3e2bc58d25",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 935,
+      "module": "ab-freeze",
+      "source": "events.jsonl:935",
+      "proof": "events.jsonl#seq=935",
+      "reason_sha256": "139ac8f3bfcb4abecc1729d1ce7993e29bdad43e5546c2763b7b9aa62c3efa93",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 941,
+      "module": "desk-mini",
+      "source": "events.jsonl:941",
+      "proof": "events.jsonl#seq=941",
+      "reason_sha256": "13137b1df30ef7448d68071719c2474abecb97dcf672ee7d4ad95eb31c0a6a55",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 981,
+      "module": "research-fixes",
+      "source": "events.jsonl:981",
+      "proof": "events.jsonl#seq=981",
+      "reason_sha256": "0393a1f0cae8c8effcebfdf183a3373d4c07dd55555baa8727cad3c315bd9c4a",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 984,
+      "module": "desk-mini",
+      "source": "events.jsonl:984",
+      "proof": "events.jsonl#seq=984",
+      "reason_sha256": "81e3686d681bda7f892c70a34832daffa3f1c2d2fd53e11c9d572ec3362c5d78",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1021,
+      "module": "ab-freeze",
+      "source": "events.jsonl:1021",
+      "proof": "events.jsonl#seq=1021",
+      "reason_sha256": "b20e5cf4d9fdfd698780e5656aed1af90d34983e670a42cc580f2988c7f8d0e9",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1036,
+      "module": "hygiene",
+      "source": "events.jsonl:1036",
+      "proof": "events.jsonl#seq=1036",
+      "reason_sha256": "11ea09e0289fe7992926efb7bc1ac657985f78c9e899bd76d12d2b74982e0310",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1367,
+      "module": "ab-freeze",
+      "source": "events.jsonl:1367",
+      "proof": "events.jsonl#seq=1367",
+      "reason_sha256": "daa11303c3ba58105c6a227e4bcd6413a22be3b5779746731565c7c0b4a5b798",
+      "classification": "self_check",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1375,
+      "module": "desk-wishes",
+      "source": "events.jsonl:1375",
+      "proof": "events.jsonl#seq=1375",
+      "reason_sha256": "5c788b551f58ad180d126a0f4beeb1a7a02514a228e96082757a27720c0fa9e1",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1376,
+      "module": "capture-harness",
+      "source": "events.jsonl:1376",
+      "proof": "events.jsonl#seq=1376",
+      "reason_sha256": "377cc0c3a8be475134be8c791b5da7c58f10017eb4d4896f8eab9f57898e06b9",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1377,
+      "module": "desk-mini",
+      "source": "events.jsonl:1377",
+      "proof": "events.jsonl#seq=1377",
+      "reason_sha256": "6f09edfd827e609a276eaa1038b8cf4a0221aac6f922900ee3642c8af55b2844",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1401,
+      "module": "desk-run",
+      "source": "events.jsonl:1401",
+      "proof": "events.jsonl#seq=1401",
+      "reason_sha256": "911e73ea1d8cc6ba665cc9bacae003bd754f26f53b6ecf7d1c4a25c810d357cc",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1405,
+      "module": "desk-panels",
+      "source": "events.jsonl:1405",
+      "proof": "events.jsonl#seq=1405",
+      "reason_sha256": "19820f71e02b0a2d92fd01c0ed2adeb36db7f4d1d008f36cef2b482ca04e4ac1",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1421,
+      "module": "research-fixes",
+      "source": "events.jsonl:1421",
+      "proof": "events.jsonl#seq=1421",
+      "reason_sha256": "80e49fe927cb0cc5b32124881b2cf51192280084d175ba1529d790998d9e6ed9",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1422,
+      "module": "visual-shared",
+      "source": "events.jsonl:1422",
+      "proof": "events.jsonl#seq=1422",
+      "reason_sha256": "0d16bf1fb1570c0e425e8f1ac9ab35264617cebd6a648eb11504af164a0b5819",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1434,
+      "module": "hygiene",
+      "source": "events.jsonl:1434",
+      "proof": "events.jsonl#seq=1434",
+      "reason_sha256": "98b622ff350d1bab78be6014e6572ca702442351cbd10e1838467c1a17b6e6b2",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1446,
+      "module": "desk-modes",
+      "source": "events.jsonl:1446",
+      "proof": "events.jsonl#seq=1446",
+      "reason_sha256": "3c8ccee532935ba28b25fed2acb648945097b9d2fcd0eac227741e8a45fe4761",
+      "classification": "shared_tree",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1529,
+      "module": "pstack-drift-guard",
+      "source": "events.jsonl:1529",
+      "proof": "events.jsonl#seq=1529",
+      "reason_sha256": "09c3c26e51e35f0a37ed978b38963b8c25120537245b57b92aa43761aecdad43",
+      "classification": "red_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1574,
+      "module": "council",
+      "source": "events.jsonl:1574",
+      "proof": "events.jsonl#seq=1574",
+      "reason_sha256": "bd0990f703a82655c82acac4135674d4f4eaf7ec13192e6ad2d3f59e17e5f343",
+      "classification": "scope_gate",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    },
+    {
+      "seq": 1579,
+      "module": "arch-metrics",
+      "source": "events.jsonl:1579",
+      "proof": "events.jsonl#seq=1579",
+      "reason_sha256": "81522d83cdcd956fecae18fca803668f8453d647e0be2fe24c8e0946347c3876",
+      "classification": "input_limit",
+      "symbols_absent": true,
+      "status": "hypothesis"
+    }
+  ],
+  "counts": {
+    "ledger": 1,
+    "red_gate": 11,
+    "domain_ruling": 1,
+    "fix_rounds": 1,
+    "self_check": 7,
+    "shared_tree": 9,
+    "scope_gate": 1,
+    "input_limit": 1
+  },
+  "second_family_review": "NOT_RUN"
+}

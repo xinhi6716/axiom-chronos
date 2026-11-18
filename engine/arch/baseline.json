@@ -1,0 +1,1219 @@
+{
+  "version": 1,
+  "commit": "45a333d3777599d3dae697b9dbb001c5d9f1343a",
+  "cycles": [
+    [
+      "bridge",
+      "orch"
+    ],
+    [
+      "cli",
+      "desktop"
+    ],
+    [
+      "codex",
+      "council"
+    ],
+    [
+      "codex",
+      "engine"
+    ],
+    [
+      "codex",
+      "orch"
+    ],
+    [
+      "council",
+      "engine"
+    ],
+    [
+      "council",
+      "orch"
+    ],
+    [
+      "council",
+      "paper"
+    ],
+    [
+      "council",
+      "research_program"
+    ],
+    [
+      "engine",
+      "orch"
+    ],
+    [
+      "engine",
+      "storage"
+    ],
+    [
+      "goal",
+      "orch"
+    ],
+    [
+      "goal",
+      "storage"
+    ],
+    [
+      "graph",
+      "memory"
+    ],
+    [
+      "graph",
+      "orch"
+    ],
+    [
+      "hook",
+      "usage"
+    ],
+    [
+      "laya",
+      "orch"
+    ],
+    [
+      "laya",
+      "usage"
+    ],
+    [
+      "orch",
+      "research_program"
+    ],
+    [
+      "orch",
+      "setup"
+    ],
+    [
+      "orch",
+      "storage"
+    ]
+  ],
+  "sccs": [
+    [
+      "bridge",
+      "codex",
+      "council",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "hook",
+      "laya",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "provenance",
+      "research_program",
+      "review",
+      "session",
+      "setup",
+      "storage",
+      "usage"
+    ],
+    [
+      "cli",
+      "desktop"
+    ]
+  ],
+  "domain_edges": [
+    {
+      "from": "bridge",
+      "to": "paper",
+      "files": [
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "from": "bridge",
+      "to": "research_program",
+      "files": [
+        "src/bridge/council_tool.rs",
+        "src/bridge/paper_tool.rs"
+      ]
+    },
+    {
+      "from": "orch",
+      "to": "research_program",
+      "files": [
+        "src/orch/evidence.rs"
+      ]
+    }
+  ],
+  "big_files": [
+    {
+      "path": "src/bridge/codex_tool.rs",
+      "lines": 1076
+    },
+    {
+      "path": "src/council/member.rs",
+      "lines": 1739
+    },
+    {
+      "path": "src/council/mod.rs",
+      "lines": 1561
+    },
+    {
+      "path": "src/desktop/composer.rs",
+      "lines": 1991
+    },
+    {
+      "path": "src/desktop/control.rs",
+      "lines": 1824
+    },
+    {
+      "path": "src/desktop/detail.rs",
+      "lines": 2529
+    },
+    {
+      "path": "src/desktop/live.rs",
+      "lines": 6704
+    },
+    {
+      "path": "src/desktop/memory.rs",
+      "lines": 1066
+    },
+    {
+      "path": "src/desktop/mesh.rs",
+      "lines": 3672
+    },
+    {
+      "path": "src/desktop/model.rs",
+      "lines": 1356
+    },
+    {
+      "path": "src/desktop/ornament.rs",
+      "lines": 1020
+    },
+    {
+      "path": "src/desktop/palette.rs",
+      "lines": 1830
+    },
+    {
+      "path": "src/desktop/research/adapter.rs",
+      "lines": 1944
+    },
+    {
+      "path": "src/desktop/run_view.rs",
+      "lines": 2589
+    },
+    {
+      "path": "src/desktop/shell.rs",
+      "lines": 2500
+    },
+    {
+      "path": "src/desktop/todo.rs",
+      "lines": 2364
+    },
+    {
+      "path": "src/desktop/usage.rs",
+      "lines": 1815
+    },
+    {
+      "path": "src/desktop/wishes.rs",
+      "lines": 1337
+    },
+    {
+      "path": "src/hook/mod.rs",
+      "lines": 1227
+    },
+    {
+      "path": "src/orch/evidence.rs",
+      "lines": 1254
+    },
+    {
+      "path": "src/orch/lifecycle.rs",
+      "lines": 1494
+    },
+    {
+      "path": "src/orch/store.rs",
+      "lines": 2746
+    },
+    {
+      "path": "src/paper/citations.rs",
+      "lines": 1688
+    },
+    {
+      "path": "src/research_workspace/index.rs",
+      "lines": 1115
+    },
+    {
+      "path": "src/session/run.rs",
+      "lines": 1761
+    }
+  ],
+  "fan_out": {
+    "app": [
+      "base",
+      "goal",
+      "orch",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "board": [
+      "base",
+      "codex"
+    ],
+    "bridge": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "graph",
+      "laya",
+      "linux",
+      "memory",
+      "orch",
+      "paper",
+      "provenance",
+      "research_program",
+      "review",
+      "storage",
+      "usage"
+    ],
+    "cli": [
+      "base",
+      "bridge",
+      "codegraph",
+      "codex",
+      "council",
+      "desktop",
+      "engine",
+      "evolve",
+      "graph",
+      "hook",
+      "laya",
+      "memory",
+      "modes",
+      "orch",
+      "prose",
+      "provenance",
+      "research_program",
+      "review",
+      "seams",
+      "service",
+      "session",
+      "setup",
+      "slop",
+      "storage",
+      "usage",
+      "workshop"
+    ],
+    "codegraph": [
+      "base"
+    ],
+    "codex": [
+      "base",
+      "codegraph",
+      "council",
+      "engine",
+      "orch",
+      "usage"
+    ],
+    "compute": [
+      "base",
+      "seams",
+      "usage"
+    ],
+    "council": [
+      "base",
+      "codex",
+      "engine",
+      "orch",
+      "paper",
+      "research_program",
+      "storage",
+      "usage"
+    ],
+    "desktop": [
+      "app",
+      "base",
+      "board",
+      "bridge",
+      "cli",
+      "codex",
+      "council",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "host",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "research_workspace",
+      "seams",
+      "service",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "engine": [
+      "base",
+      "codex",
+      "council",
+      "goal",
+      "memory",
+      "orch",
+      "storage",
+      "usage"
+    ],
+    "evolve": [
+      "base",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "goal": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "graph": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "usage"
+    ],
+    "hook": [
+      "base",
+      "engine",
+      "goal",
+      "graph",
+      "orch",
+      "usage"
+    ],
+    "host": [
+      "base",
+      "council",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "laya": [
+      "base",
+      "engine",
+      "evolve",
+      "goal",
+      "orch",
+      "usage"
+    ],
+    "linux": [
+      "base"
+    ],
+    "memory": [
+      "base",
+      "graph",
+      "orch"
+    ],
+    "modes": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "memory",
+      "orch",
+      "paper",
+      "review",
+      "usage"
+    ],
+    "orch": [
+      "base",
+      "bridge",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "graph",
+      "laya",
+      "research_program",
+      "seams",
+      "setup",
+      "storage"
+    ],
+    "paper": [
+      "base",
+      "council",
+      "engine",
+      "research_program",
+      "seams",
+      "usage"
+    ],
+    "playbook": [
+      "base"
+    ],
+    "provenance": [
+      "base",
+      "engine"
+    ],
+    "research_program": [
+      "base",
+      "council",
+      "engine",
+      "orch",
+      "seams",
+      "usage"
+    ],
+    "research_workspace": [
+      "base",
+      "paper",
+      "research_program",
+      "seams"
+    ],
+    "review": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "orch",
+      "usage"
+    ],
+    "routines": [
+      "base",
+      "seams"
+    ],
+    "sandbox": [
+      "base"
+    ],
+    "seams": [
+      "base"
+    ],
+    "service": [
+      "base",
+      "goal",
+      "host",
+      "modes",
+      "routines",
+      "seams",
+      "session",
+      "usage"
+    ],
+    "session": [
+      "base",
+      "codegraph",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "hook",
+      "modes",
+      "orch",
+      "provenance",
+      "setup",
+      "storage"
+    ],
+    "setup": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "slop": [
+      "base"
+    ],
+    "storage": [
+      "base",
+      "engine",
+      "goal",
+      "orch"
+    ],
+    "usage": [
+      "base",
+      "hook",
+      "laya",
+      "orch",
+      "session",
+      "storage"
+    ],
+    "verify_harness": [
+      "base"
+    ],
+    "workshop": [
+      "base",
+      "codex",
+      "laya",
+      "seams",
+      "usage"
+    ]
+  },
+  "layers": [
+    {
+      "layer": 0,
+      "name": "base",
+      "modules": [
+        "base",
+        "seams"
+      ]
+    },
+    {
+      "layer": 1,
+      "name": "infra",
+      "modules": [
+        "linux",
+        "codegraph",
+        "storage",
+        "usage",
+        "playbook",
+        "prose",
+        "sandbox",
+        "slop",
+        "verify_harness"
+      ]
+    },
+    {
+      "layer": 2,
+      "name": "codex",
+      "modules": [
+        "codex"
+      ]
+    },
+    {
+      "layer": 3,
+      "name": "store",
+      "modules": [
+        "orch"
+      ]
+    },
+    {
+      "layer": 4,
+      "name": "engine",
+      "modules": [
+        "engine",
+        "goal",
+        "setup",
+        "memory",
+        "routines"
+      ]
+    },
+    {
+      "layer": 5,
+      "name": "domain",
+      "modules": [
+        "council",
+        "graph",
+        "hook",
+        "laya",
+        "review",
+        "provenance"
+      ]
+    },
+    {
+      "layer": 6,
+      "name": "research",
+      "modules": [
+        "paper",
+        "research_program",
+        "research_workspace"
+      ]
+    },
+    {
+      "layer": 7,
+      "name": "orchestration",
+      "modules": [
+        "evolve",
+        "session",
+        "modes",
+        "board",
+        "compute",
+        "workshop"
+      ]
+    },
+    {
+      "layer": 8,
+      "name": "hosts",
+      "modules": [
+        "bridge",
+        "host",
+        "service",
+        "app"
+      ]
+    },
+    {
+      "layer": 9,
+      "name": "desktop",
+      "modules": [
+        "desktop"
+      ]
+    },
+    {
+      "layer": 10,
+      "name": "cli",
+      "modules": [
+        "cli"
+      ]
+    }
+  ],
+  "upward": [
+    {
+      "from": "storage",
+      "to": "engine",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "break_side": "from",
+      "method": "pass build identity as data"
+    },
+    {
+      "from": "storage",
+      "to": "goal",
+      "owners": [
+        "worktrees"
+      ],
+      "break_side": "to",
+      "method": "Goal pure-data closure to base (shared-types S2)"
+    },
+    {
+      "from": "storage",
+      "to": "orch",
+      "owners": [
+        "worktrees",
+        "arch-layers"
+      ],
+      "owner_files": {
+        "worktrees": [
+          "src/storage/worktree.rs"
+        ],
+        "arch-layers": [
+          "src/storage/preflight.rs"
+        ]
+      },
+      "break_side": "to",
+      "method": "events and wish_store/is_wish_id to base (shared-types S1/S2)"
+    },
+    {
+      "from": "usage",
+      "to": "hook",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "break_side": "to",
+      "method": "MAX_READ_LINES to base (shared-types S2)"
+    },
+    {
+      "from": "usage",
+      "to": "laya",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "break_side": "to",
+      "method": "laya_dir to base (shared-types S2)"
+    },
+    {
+      "from": "usage",
+      "to": "orch",
+      "owners": [
+        "arch-layers",
+        "arch-core-cycles"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/usage/review_stats.rs"
+        ],
+        "arch-core-cycles": [
+          "src/usage/laya.rs"
+        ]
+      },
+      "break_side": "from",
+      "method": "pass units, receipts, evidence, store lists and lock as data; events in base"
+    },
+    {
+      "from": "usage",
+      "to": "session",
+      "owners": [
+        "receipts"
+      ],
+      "break_side": "to",
+      "method": "render::comma to base (shared-types S2)"
+    },
+    {
+      "from": "codex",
+      "to": "council",
+      "owners": [
+        "scheduler"
+      ],
+      "break_side": "to",
+      "method": "BudgetError and env_value to base (council C1)"
+    },
+    {
+      "from": "codex",
+      "to": "engine",
+      "owners": [
+        "briefs"
+      ],
+      "break_side": "from",
+      "method": "pass effective model settings as data"
+    },
+    {
+      "from": "codex",
+      "to": "orch",
+      "owners": [
+        "briefs"
+      ],
+      "break_side": "from",
+      "method": "move Brief-taking routing entry into orch; codex takes plain data"
+    },
+    {
+      "from": "orch",
+      "to": "bridge",
+      "owners": [
+        "orch-core"
+      ],
+      "break_side": "from",
+      "method": "move reply_byte_cap_measures_whole_bridge_value test and both assertions into bridge"
+    },
+    {
+      "from": "orch",
+      "to": "council",
+      "owners": [
+        "accept-gate"
+      ],
+      "break_side": "from",
+      "method": "pass stage note as data"
+    },
+    {
+      "from": "orch",
+      "to": "engine",
+      "owners": [
+        "orch-core",
+        "accept-gate"
+      ],
+      "owner_files": {
+        "orch-core": [
+          "src/orch/commands.rs"
+        ],
+        "accept-gate": [
+          "src/orch/evidence.rs"
+        ]
+      },
+      "unassigned_files": [
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/restore.rs"
+      ],
+      "break_side": "from",
+      "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
+    },
+    {
+      "from": "orch",
+      "to": "goal",
+      "owners": [
+        "orch-core",
+        "accept-gate",
+        "scheduler"
+      ],
+      "owner_files": {
+        "orch-core": [
+          "src/orch/store.rs"
+        ],
+        "accept-gate": [
+          "src/orch/evidence.rs"
+        ],
+        "scheduler": [
+          "src/orch/lifecycle/scheduler.rs"
+        ]
+      },
+      "break_side": "to type/from calls",
+      "method": "Goal pure-data closure to base (shared-types S2); pass load/disk_pause results as data"
+    },
+    {
+      "from": "orch",
+      "to": "graph",
+      "owners": [
+        "scheduler"
+      ],
+      "break_side": "from",
+      "method": "conflict oracle trait in seams implemented by graph"
+    },
+    {
+      "from": "orch",
+      "to": "laya",
+      "owners": [
+        "orch-core"
+      ],
+      "break_side": "from",
+      "method": "verdict observer trait in seams registered at composition"
+    },
+    {
+      "from": "orch",
+      "to": "research_program",
+      "owners": [
+        "accept-gate"
+      ],
+      "break_side": "from",
+      "method": "seams::domain gate; never default success"
+    },
+    {
+      "from": "orch",
+      "to": "setup",
+      "owners": [
+        "orch-core"
+      ],
+      "break_side": "from",
+      "method": "four setup command arms to cli; scaffold amendment for cli owner"
+    },
+    {
+      "from": "engine",
+      "to": "council",
+      "owners": [
+        "arch-layers",
+        "pstack-gates"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/engine/calls.rs"
+        ],
+        "pstack-gates": [
+          "src/engine/dual_core.rs"
+        ]
+      },
+      "break_side": "from",
+      "method": "claude_call seam names no council type; FABLE_MODEL from base or passed as data"
+    },
+    {
+      "from": "memory",
+      "to": "graph",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "break_side": "from",
+      "method": "transactional graph seam preserves transaction, revision and rollback"
+    },
+    {
+      "from": "council",
+      "to": "paper",
+      "owners": [
+        "council-followup"
+      ],
+      "break_side": "from",
+      "method": "paper_member.rs moves to paper"
+    },
+    {
+      "from": "council",
+      "to": "research_program",
+      "owners": [
+        "council-followup"
+      ],
+      "break_side": "from",
+      "method": "paper_member.rs moves to paper; no MemberCall/MemberReply/ResearchMember sink"
+    },
+    {
+      "from": "laya",
+      "to": "evolve",
+      "owners": [
+        "arch-layers"
+      ],
+      "break_side": "from",
+      "method": "narrow RepoOps seam implemented by evolve and injected higher up"
+    },
+    {
+      "from": "desktop",
+      "to": "cli",
+      "owners": [
+        "arch-live"
+      ],
+      "break_side": "to",
+      "method": "doctor checks to service::diagnostics (arch-core-cycles lands); cli keeps output wrapper"
+    }
+  ],
+  "fan_out_targets": {
+    "app": [
+      "base",
+      "goal",
+      "orch",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "base": [],
+    "board": [
+      "base",
+      "codex"
+    ],
+    "bridge": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "graph",
+      "laya",
+      "linux",
+      "memory",
+      "orch",
+      "paper",
+      "provenance",
+      "research_program",
+      "review",
+      "storage",
+      "usage"
+    ],
+    "cli": [
+      "base",
+      "bridge",
+      "codegraph",
+      "codex",
+      "council",
+      "desktop",
+      "engine",
+      "evolve",
+      "graph",
+      "hook",
+      "laya",
+      "memory",
+      "modes",
+      "orch",
+      "prose",
+      "provenance",
+      "research_program",
+      "review",
+      "seams",
+      "service",
+      "session",
+      "setup",
+      "slop",
+      "storage",
+      "usage",
+      "workshop"
+    ],
+    "codegraph": [
+      "base"
+    ],
+    "codex": [
+      "base",
+      "codegraph",
+      "usage"
+    ],
+    "compute": [
+      "base",
+      "seams",
+      "usage"
+    ],
+    "council": [
+      "base",
+      "codex",
+      "engine",
+      "orch",
+      "seams",
+      "storage",
+      "usage"
+    ],
+    "desktop": [
+      "app",
+      "base",
+      "board",
+      "bridge",
+      "codex",
+      "council",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "host",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "research_workspace",
+      "seams",
+      "service",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "engine": [
+      "base",
+      "codex",
+      "goal",
+      "memory",
+      "orch",
+      "seams",
+      "storage",
+      "usage"
+    ],
+    "evolve": [
+      "base",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "seams",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "goal": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "graph": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "memory",
+      "orch",
+      "seams",
+      "usage"
+    ],
+    "hook": [
+      "base",
+      "engine",
+      "goal",
+      "graph",
+      "orch",
+      "usage"
+    ],
+    "host": [
+      "base",
+      "council",
+      "session",
+      "storage",
+      "usage"
+    ],
+    "laya": [
+      "base",
+      "engine",
+      "goal",
+      "orch",
+      "seams",
+      "usage"
+    ],
+    "linux": [
+      "base"
+    ],
+    "memory": [
+      "base",
+      "orch",
+      "seams"
+    ],
+    "modes": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "memory",
+      "orch",
+      "paper",
+      "review",
+      "usage"
+    ],
+    "orch": [
+      "base",
+      "codex",
+      "seams",
+      "storage"
+    ],
+    "paper": [
+      "base",
+      "council",
+      "engine",
+      "research_program",
+      "seams",
+      "usage"
+    ],
+    "playbook": [
+      "base"
+    ],
+    "prose": [],
+    "provenance": [
+      "base",
+      "engine"
+    ],
+    "research_program": [
+      "base",
+      "council",
+      "engine",
+      "orch",
+      "seams",
+      "usage"
+    ],
+    "research_workspace": [
+      "base",
+      "paper",
+      "research_program",
+      "seams"
+    ],
+    "review": [
+      "base",
+      "codex",
+      "council",
+      "engine",
+      "orch",
+      "usage"
+    ],
+    "routines": [
+      "base",
+      "seams"
+    ],
+    "sandbox": [
+      "base"
+    ],
+    "seams": [
+      "base"
+    ],
+    "service": [
+      "base",
+      "codegraph",
+      "codex",
+      "engine",
+      "goal",
+      "graph",
+      "host",
+      "modes",
+      "provenance",
+      "routines",
+      "seams",
+      "session",
+      "usage"
+    ],
+    "session": [
+      "base",
+      "codegraph",
+      "codex",
+      "council",
+      "engine",
+      "goal",
+      "hook",
+      "modes",
+      "orch",
+      "provenance",
+      "setup",
+      "storage"
+    ],
+    "setup": [
+      "base",
+      "orch",
+      "storage"
+    ],
+    "slop": [
+      "base"
+    ],
+    "storage": [
+      "base"
+    ],
+    "usage": [
+      "base",
+      "storage"
+    ],
+    "verify_harness": [
+      "base"
+    ],
+    "workshop": [
+      "base",
+      "codex",
+      "laya",
+      "seams",
+      "usage"
+    ]
+  }
+}

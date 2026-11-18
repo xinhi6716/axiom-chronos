@@ -211,8 +211,9 @@ fn budget_failure_and_invalid_decision() {
     let f = Fixture::new(json!({"decision":"waive","reason":"x","evidence":["E1"]}));
     f.enable();
     policy::set(&f.store, "budget.adjudicator", "0").unwrap();
-    assert_person(f.run(&needs(), item(), false), "budget_exceeded");
-    assert!(f.log().is_empty());
+    assert_person(f.run(&needs(), item(), false), "failed");
+    assert_eq!(f.log().iter().filter(|row| row["method"] == "turn/start").count(), 1);
+    assert!(f.events().iter().any(|e| e.kind == "role_spend" && e.data["role"] == "adjudicator"));
     policy::set(&f.store, "budget.adjudicator", "none").unwrap();
     assert_person(f.run(&needs(), item(), false), "failed");
 }

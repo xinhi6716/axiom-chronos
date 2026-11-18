@@ -37,15 +37,16 @@ pub fn project_key(project_dir: &Path) -> String {
     let dir = git.map(|s| canonical(&project_dir.join(s))).unwrap_or(root);
     format!("{:x}", Sha256::digest(dir.as_bytes()))[..16].to_string()
 }
+pub(crate) fn has_g_meta(db: &Connection) -> Res<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='g_meta')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
 fn ready_db(db: &Connection) -> Res<bool> {
-    let exists: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='g_meta')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if !exists {
+    if !has_g_meta(db)? {
         return Ok(false);
     }
     Ok(db
