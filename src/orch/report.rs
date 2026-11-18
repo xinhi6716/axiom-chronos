@@ -16,7 +16,8 @@ const MAX_COVERAGE: usize = 6_000;
 
 #[path = "evidence/report_sections.rs"]
 mod sections;
-pub use sections::REVIEW_MATERIAL;
+pub use super::validation::blast::validate_blast_radius;
+pub use sections::{PLAYBOOK_REPLY_FIELDS, PROSE_CHECK, REVIEW_MATERIAL};
 
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
@@ -307,7 +308,12 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
         head.push_str(&format!("\n## Module contract\n\n{}\n", module.contract));
     }
     head.push_str(&format!("\n## Brief\n\n{}\n", brief.text.trim_end()));
-    sections::review_material(store, repo, &row, &brief, &mut head)?;
+    let base = earlier.map(|r| r.commit.as_str()).or_else(|| {
+        rows.iter()
+            .find(|r| r.kind == "run" && r.commit.starts_with("tree:"))
+            .map(|r| r.commit.as_str())
+    });
+    sections::review_material(store, repo, &row, &brief, base, &tree, &mut head)?;
     if !brief.contract.is_empty() {
         head.push_str(&format!("\n## CONTRACT\n\n{}\n", brief.contract.join("\n")));
     }
@@ -345,11 +351,6 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
     let mut diffs = String::new();
     let mut omitted = Vec::new();
     let mut file_count = 0;
-    let base = earlier.map(|r| r.commit.as_str()).or_else(|| {
-        rows.iter()
-            .find(|r| r.kind == "run" && r.commit.starts_with("tree:"))
-            .map(|r| r.commit.as_str())
-    });
     let deleted_dir = store.join("reports").join(format!("{unit}.deleted"));
     match std::fs::remove_dir_all(&deleted_dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
@@ -478,6 +479,9 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
         ));
     }
     let mut out = sections::attention(store)?;
+    if let Some(goal) = sections::restated_goal(store)? {
+        out.push_str(&format!("Goal: {goal}\n"));
+    }
     let mut counts = BTreeMap::<&str, usize>::new();
     for u in &units {
         *counts.entry(label(&u.state)).or_default() += 1;
@@ -747,9 +751,4 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
         sections::reply(store, &mut out)?;
     }
     Ok(out)
-}
-
-pub fn validate_blast_radius(repo: &Path, tree: &str, verdict: &Value) -> Res<()> {
-    let _ = (repo, tree, verdict);
-    Ok(())
 }

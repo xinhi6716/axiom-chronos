@@ -1,5 +1,4 @@
 use crate::base::{self, proc::ShellRun, Failure, Res};
-use crate::seams::contracts::{Requirement, UnitId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -10,9 +9,20 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "evidence/blast.rs"]
+pub(crate) mod blast;
 #[path = "evidence/full.rs"]
 mod full;
-pub use full::{done_gate, fulltest, integration_gate};
+#[path = "evidence/gates.rs"]
+pub(crate) mod gates;
+pub use blast::caller_verify_targets;
+pub use full::{done_gate, fulltest, fulltest_with_linux_runner, integration_gate, LINUX_RUNNER};
+pub use gates::{
+    break_is_tolerated, check_legacy_symbols, check_module_red, check_parity,
+    check_perf_ceiling_claim, classify_babysit_blockers, classify_failure, record_ci_observation,
+    record_module_red, record_parity_baseline, record_requirement, requirements,
+    run_regression_lane, BabysitPlan,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationKey {
@@ -164,7 +174,7 @@ pub fn run_once_checked(
             .ok_or_else(|| invalid("ACCEPT result is missing timeout status"))?;
         let hash = digest(log.as_bytes());
         let infra = timeout || value["class"] == "infra";
-        let result = if infra && previous.as_ref() != Some(&(exit, hash.clone())) {
+        let result = if infra && previous.is_none() {
             "infra"
         } else if exit == 0 && !infra {
             "pass"
@@ -465,72 +475,8 @@ pub fn run_portable(
     crate::base::proc::run_shell_env(&cmd.text, cwd, timeout, env)
 }
 
-pub fn requirements(store: &Path, unit: &UnitId) -> Res<Vec<Requirement>> {
-    let _ = (store, unit);
-    Ok(vec![])
-}
-
-pub fn record_requirement(store: &Path, req: &Requirement) -> Res<()> {
-    let _ = (store, req);
-    Err(Failure::new("not_implemented", "record_requirement"))
-}
-
 pub fn runtime_lookup_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {
-    let _ = (home, explicit);
-    Vec::new()
-}
-
-pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> {
-    let _ = (text, artifact);
-    Ok(())
-}
-
-pub fn classify_failure(diff_paths: &[String], output: &str, timed_out: bool) -> &'static str {
-    let _ = (diff_paths, output, timed_out);
-    "real"
-}
-
-pub fn record_ci_observation(
-    store: &Path,
-    tree: &str,
-    platform: &str,
-    run_id: &str,
-    exit: i32,
-    command: &str,
-    toolchain: &str,
-    verified: bool,
-) -> Res<Value> {
-    let _ = (store, tree, platform, run_id, exit, command, toolchain, verified);
-    Err(Failure::new("not_implemented", "record_ci_observation"))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BabysitPlan {
-    pub ordered_blockers: Vec<(&'static str, String)>,
-    pub auto_merge: bool,
-}
-
-pub fn classify_babysit_blockers(
-    conflicts: &[String],
-    review_threads: &[String],
-    ci_failures: &[String],
-) -> BabysitPlan {
-    let _ = (conflicts, review_threads, ci_failures);
-    BabysitPlan {
-        ordered_blockers: Vec::new(),
-        auto_merge: true,
-    }
-}
-
-pub fn run_regression_lane(
-    store: &Path,
-    repo: &Path,
-    base_tree: &str,
-    head_tree: &str,
-    command: &str,
-) -> Res<Value> {
-    let _ = (store, repo, base_tree, head_tree, command);
-    Err(Failure::new("not_implemented", "run_regression_lane"))
+    runtime_paths(home, explicit)
 }
 
 pub fn verify_reuse_accept(
@@ -539,69 +485,11 @@ pub fn verify_reuse_accept(
     repo: &Path,
     command: &str,
 ) -> Res<Option<Value>> {
-    let _ = (store, module, repo, command);
-    Ok(None)
+    let key = key_for(store, module, repo)?;
+    if key.command.trim() != command.trim() {
+        return Ok(None);
+    }
+    lookup(store, &key)
 }
 
 pub type LinuxRunner = fn(&Path, &str, Duration) -> Res<ShellRun>;
-
-pub fn fulltest_with_linux_runner(
-    store: &Path,
-    repo: &Path,
-    platform: Option<&str>,
-    linux_runner: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
-) -> Res<Value> {
-    let _ = (store, repo, platform, linux_runner);
-    Err(Failure::new("not_implemented", "fulltest_with_linux_runner"))
-}
-
-pub fn check_legacy_symbols(store: &Path, module: &str, repo: &Path) -> Res<()> {
-    let _ = (store, module, repo);
-    Ok(())
-}
-
-pub fn break_is_tolerated(store: &Path, repo: &Path, target: &str) -> Res<bool> {
-    let _ = (store, repo, target);
-    Ok(false)
-}
-
-pub fn record_module_red(
-    store: &Path,
-    module: &str,
-    base_tree: &str,
-    exit_code: i32,
-    reason: &str,
-) -> Res<()> {
-    let _ = (store, module, base_tree, exit_code, reason);
-    Err(Failure::new("not_implemented", "record_module_red"))
-}
-
-pub fn check_module_red(store: &Path, module: &str, base_tree: &str) -> Res<()> {
-    let _ = (store, module, base_tree);
-    Ok(())
-}
-
-pub fn record_parity_baseline(
-    store: &Path,
-    module: &str,
-    fixture: &str,
-    bytes: &[u8],
-) -> Res<()> {
-    let _ = (store, module, fixture, bytes);
-    Err(Failure::new("not_implemented", "record_parity_baseline"))
-}
-
-pub fn check_parity(store: &Path, module: &str, fixture: &str, actual: &[u8]) -> Res<()> {
-    let _ = (store, module, fixture, actual);
-    Ok(())
-}
-
-pub fn caller_verify_targets(
-    repo: &Path,
-    before: &str,
-    after: &str,
-    scope: &[String],
-) -> Res<Vec<String>> {
-    let _ = (repo, before, after, scope);
-    Ok(Vec::new())
-}

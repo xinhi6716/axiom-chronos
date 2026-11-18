@@ -11,7 +11,7 @@ fn tail(s: &str, count: usize) -> &str {
     &s[start..]
 }
 
-pub(crate) fn run_validation(
+pub fn run_validation(
     repo: &std::path::Path,
     text: &str,
     timeout: Duration,

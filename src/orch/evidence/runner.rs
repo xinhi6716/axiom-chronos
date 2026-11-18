@@ -117,6 +117,9 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
             "ACCEPT changed the candidate; discarded its unit results",
         ));
     }
+    if result.exit_code == 0 {
+        crate::orch::validation::check_legacy_symbols(store, module, repo)?;
+    }
     crate::storage::ensure_dir(
         &crate::orch::store::storage_context(store).0,
         &store.join("reports"),

@@ -1,16 +1,82 @@
-use super::{append_row, invalid, io, load_rows, parse_portable, toolchain, tree_for};
-use crate::base::{self, Failure, Res};
+use super::{append_row, invalid, io, load_rows, parse_portable, toolchain, tree_for, LinuxRunner};
+use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, process::Stdio, sync::OnceLock, time::Duration};
 
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
 
+pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CiSuiteEntry {
+    Command(String),
+    Qualified {
+        command: String,
+        #[serde(default)]
+        platforms: Vec<String>,
+        #[serde(default)]
+        platform: Option<String>,
+    },
+}
+
+impl CiSuiteEntry {
+    fn command_for(&self, platform: &str) -> Option<&str> {
+        match self {
+            Self::Command(cmd) => Some(cmd.as_str()),
+            Self::Qualified {
+                command,
+                platforms,
+                platform: single,
+            } => {
+                if !platforms.is_empty() {
+                    platforms.iter().any(|p| p == platform).then_some(command.as_str())
+                } else if let Some(p) = single {
+                    (p == platform).then_some(command.as_str())
+                } else {
+                    Some(command.as_str())
+                }
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Registry {
     version: u32,
-    ci_suites: Vec<String>,
+    ci_suites: Vec<CiSuiteEntry>,
+}
+
+fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<ShellRun> {
+    if let Some(runner) = LINUX_RUNNER.get() {
+        return runner(repo, text, timeout);
+    }
+    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
+    let child = base::proc::cmd("wsl.exe")
+        .arg("--cd")
+        .arg(repo)
+        .args(["-e", "sh", "-c", script, "axiom-fulltest", text])
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            Failure::new(
+                "platform_unavailable",
+                format!("could not start Linux runner: {e}"),
+            )
+        })?;
+    let run = base::proc::capture(child, timeout)?;
+    let mut bytes = run.stdout;
+    bytes.extend(run.stderr);
+    Ok(ShellRun {
+        exit_code: run.exit_code,
+        output: String::from_utf8_lossy(&bytes).replace('\0', ""),
+        timed_out: run.timed_out,
+    })
 }
 
 #[derive(Deserialize)]
@@ -87,7 +153,7 @@ fn normalized(step: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn validate_coverage(store: &Path, repo: &Path, suites: &[String]) -> Res<()> {
+fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String]) -> Res<()> {
     let registry: Registry =
         serde_json::from_slice(&fs::read(repo.join("engine/registry/gates.json")).map_err(io)?)
             .map_err(invalid)?;
@@ -104,8 +170,11 @@ fn validate_coverage(store: &Path, repo: &Path, suites: &[String]) -> Res<()> {
         .iter()
         .map(|cmd| parse_portable(cmd))
         .collect::<Res<Vec<_>>>()?;
-    for suite in registry.ci_suites {
-        let candidate = parse_portable(&suite)?;
+    for entry in registry.ci_suites {
+        let Some(suite) = entry.command_for(platform) else {
+            continue;
+        };
+        let candidate = parse_portable(suite)?;
         let covered = |step: &[String]| {
             declared
                 .steps
@@ -125,12 +194,21 @@ fn validate_coverage(store: &Path, repo: &Path, suites: &[String]) -> Res<()> {
 }
 
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
+    fulltest_with_linux_runner(store, repo, platform, &default_linux_validation)
+}
+
+pub fn fulltest_with_linux_runner(
+    store: &Path,
+    repo: &Path,
+    platform: Option<&str>,
+    linux_runner: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
+) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if !PLATFORMS.contains(&platform) {
         return Err(invalid("platform must be windows or linux"));
     }
     let suites = suites(repo, platform);
-    validate_coverage(store, repo, &suites)?;
+    validate_coverage(store, repo, platform, &suites)?;
     let tree = tree_for(repo, &[".".into()])?;
     let command = suites.join(" && ");
     let remote = platform == "linux" && cfg!(windows);
@@ -141,8 +219,7 @@ pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value>
         ));
     }
     let toolchain = if remote {
-        let result =
-            crate::linux::run_validation(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
+        let result = linux_runner(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
         if result.exit_code != 0 || result.output.trim().is_empty() {
             return Err(Failure::new(
                 "platform_unavailable",
@@ -155,7 +232,7 @@ pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value>
     };
     super::check_build_space()?;
     let result = if remote {
-        crate::linux::run_validation(repo, &command, Duration::from_secs(1800))?
+        linux_runner(repo, &command, Duration::from_secs(1800))?
     } else {
         let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
         let (env, _) = super::isolated_env(&home, repo)?;
@@ -225,15 +302,126 @@ fn require_passes<'a>(rows: &'a [FullRow], tree: &str) -> Res<Vec<&'a FullRow>> 
         .collect()
 }
 
+fn same_tree(candidate: &str, tree: &str) -> bool {
+    candidate == tree
+        || candidate.strip_prefix("tree:") == Some(tree)
+        || tree.strip_prefix("tree:") == Some(candidate)
+}
+
+fn check_candidate_verdict(store: &Path, candidate: &str) -> Res<()> {
+    let path = store.join("evidence/candidate-verdict.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(e)),
+    };
+    let verdict: Value = serde_json::from_str(&text).map_err(invalid)?;
+    let recorded_tree = verdict["tree"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Failure::new("integration_gate", "candidate verdict missing tree"))?;
+    if !same_tree(candidate, recorded_tree) {
+        return Err(Failure::new(
+            "integration_gate",
+            format!("candidate verdict tree {recorded_tree} differs from {candidate}"),
+        ));
+    }
+    let status = verdict["verdict"].as_str().unwrap_or("");
+    if !matches!(status, "pass" | "approve" | "approved") {
+        return Err(Failure::new(
+            "integration_gate",
+            format!("candidate verdict is not passing: {status}"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
+    if !store.join("units.tsv").is_file() {
+        return Ok(());
+    }
+    let units = super::super::read_units(store)?;
+    for unit in units
+        .iter()
+        .filter(|u| u.superseded_by().is_none() && u.state == "verified")
+    {
+        if unit.brief.trim().is_empty() {
+            continue;
+        }
+        let brief = super::super::unit_brief(store, &unit.id)?;
+        let current = super::super::snapshot(repo, &brief.scope);
+        let rows = super::super::evidence(store, &unit.id)?;
+        let latest_review = rows.iter().rev().find(|r| r.kind == "review");
+        if let Some(review) = latest_review {
+            if current.is_empty() || !same_tree(&current, &review.commit) || review.exit_code != 0 {
+                return Err(Failure::new(
+                    "integration_gate",
+                    format!(
+                        "unit {} review verdict ({}) does not match candidate scope tree ({current})",
+                        unit.id, review.commit
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_ci_observations(store: &Path, candidate: &str) -> Res<()> {
+    let rows = load_rows(&store.join("evidence/ci.jsonl"))?;
+    for platform in PLATFORMS {
+        if let Some(last) = rows
+            .iter()
+            .rfind(|r| r["platform"] == platform && r["tree"].as_str().is_some_and(|t| same_tree(candidate, t)))
+        {
+            if last["exit"] != 0 {
+                return Err(Failure::new(
+                    "integration_gate",
+                    format!(
+                        "CI failure for {candidate} on {platform} (run {}) blocks integration",
+                        last["run_id"].as_str().unwrap_or("unknown")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_regression_blockers(store: &Path, candidate: &str) -> Res<()> {
+    for row in load_rows(&store.join("evidence/regression.jsonl"))? {
+        let matches = row["head_tree"]
+            .as_str()
+            .is_some_and(|t| same_tree(candidate, t));
+        if matches
+            && (row["classification"] == "base_failure"
+                || row["head_exit"].as_i64().is_some_and(|c| c != 0)
+                || row["base_exit"].as_i64().is_some_and(|c| c != 0))
+        {
+            return Err(Failure::new(
+                "not_done",
+                format!(
+                    "regression lane recorded {} for {candidate}; base failures still block done",
+                    row["classification"].as_str().unwrap_or("failure")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
-    if candidate != tree && candidate.strip_prefix("tree:") != Some(tree) {
+    if !same_tree(&candidate, tree) {
         return Err(Failure::new(
             "integration_gate",
             "candidate differs from the worktree",
         ));
     }
     require_passes(&records(store)?, &candidate)?;
+    check_candidate_verdict(store, &candidate)?;
+    check_unit_verdicts(store, repo)?;
+    check_ci_observations(store, &candidate)?;
     if super::super::evidence::full_evidence(store)?
         .last()
         .is_some_and(|row| row.commit == candidate && row.exit_code != 0)
@@ -249,6 +437,8 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
 pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
     integration_gate(store, repo, &candidate)?;
+    check_regression_blockers(store, &candidate)?;
+    super::gates::check_active_breaks(store, repo)?;
     let rows = records(store)?;
     let passes = require_passes(&rows, &candidate)?;
     let registry: Value =

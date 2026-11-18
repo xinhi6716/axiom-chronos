@@ -194,6 +194,55 @@ pub(super) fn receipts(
             }
         }
     }
+    for u in units {
+        let Some(verdict) = json(&store.join("reports").join(format!("{}.verdict.json", u.id)))?
+        else {
+            continue;
+        };
+        if let Some(sf) = verdict.get("safety_fact") {
+            let level = sf["level"].as_u64().unwrap_or(0);
+            let proof_cmd = sf["proof_command"].as_str().unwrap_or("").trim();
+            let proven = level >= 4
+                && !proof_cmd.is_empty()
+                && sf["proof_passed"].as_bool() == Some(true);
+            let claim = sf["claim"].as_str().unwrap_or("unspecified");
+            if proven {
+                s.push_str(&format!(
+                    "{} safety_fact (level {level}): {claim}\n",
+                    u.id
+                ));
+            } else {
+                s.push_str(&format!(
+                    "{} safety_fact: unproven (level {level}): {claim}\n",
+                    u.id
+                ));
+            }
+        }
+        if let Some(br) = verdict.get("blast_radius") {
+            if let Some(test) = br["catching_test"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                s.push_str(&format!(
+                    "{} suggested regression catching_test: {test}\n",
+                    u.id
+                ));
+            }
+            for item in br["cleared"].as_array().into_iter().flatten() {
+                if let (Some(what), Some(why)) = (item["what"].as_str(), item["why"].as_str()) {
+                    s.push_str(&format!("{} cleared: {what} ({why})\n", u.id));
+                }
+            }
+            for risk in br["risks"].as_array().into_iter().flatten() {
+                if let (Some(fl), Some(how)) =
+                    (risk["file_line"].as_str(), risk["breaks_how"].as_str())
+                {
+                    s.push_str(&format!("{} risk: {fl} ({how})\n", u.id));
+                }
+            }
+        }
+    }
     for r in rows(&store.join("merge-queue.jsonl"))? {
         if r["state"] == "merged" && module.is_none_or(|m| r["module"] == m) {
             s.push_str(&format!(
@@ -205,6 +254,44 @@ pub(super) fn receipts(
     }
     Ok(())
 }
+
+pub(super) fn restated_goal(store: &Path) -> Res<Option<String>> {
+    if let Some(plan) = json(&store.join("astra/plan.json"))? {
+        if let Some(goal) = plan["restated_goal"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(Some(goal.to_owned()));
+        }
+    }
+    let (home, _) = crate::orch::store::storage_context(store);
+    let dir = home.join("goals");
+    if dir.try_exists().map_err(io)? {
+        for entry in fs::read_dir(dir).map_err(io)? {
+            let path = entry.map_err(io)?.path();
+            if !path.extension().is_some_and(|e| e == "json") {
+                continue;
+            }
+            let Some(goal) = json(&path)? else { continue };
+            let Ok(g) = serde_json::from_value::<base::goal::Goal>(goal) else {
+                continue;
+            };
+            if crate::orch::store_for_goal(&home, &g).is_ok_and(|p| p == store)
+                && !g.wish.trim().is_empty()
+            {
+                return Ok(Some(g.wish.trim().to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub type PlaybookReplyFields = fn(&str) -> Option<(String, Vec<&'static str>)>;
+pub static PLAYBOOK_REPLY_FIELDS: OnceLock<PlaybookReplyFields> = OnceLock::new();
+
+pub type ProseCheck = fn(&str, &str) -> Vec<String>;
+pub static PROSE_CHECK: OnceLock<ProseCheck> = OnceLock::new();
 
 pub(super) fn reply(store: &Path, s: &mut String) -> Res<()> {
     s.push_str("\n## Reply\n");
@@ -224,22 +311,32 @@ pub(super) fn reply(store: &Path, s: &mut String) -> Res<()> {
                 continue;
             }
             s.push_str(&format!("Goal: {}\n", g.wish));
-            if let Some(p) = goal["playbook"].as_str().and_then(crate::playbook::parse) {
-                s.push_str(&format!("Playbook: {}\n", crate::playbook::id(p)));
-                let fields = crate::playbook::reply_fields(p);
-                if fields.is_empty() {
-                    s.push_str("inconclusive: no reply contract published\n");
-                }
-                let digest = s.clone();
-                for k in fields {
-                    let value = goal["reply"][k].as_str().filter(|text| {
-                        !text.trim().is_empty()
-                            && crate::prose::against_digest(text, &digest).is_empty()
-                    });
-                    s.push_str(&format!(
-                        "- {k}: {}\n",
-                        value.unwrap_or("inconclusive: no grounded reply record")
-                    ));
+            if let Some(raw_pb) = goal["playbook"].as_str().filter(|p| !p.trim().is_empty()) {
+                let Some(provider) = PLAYBOOK_REPLY_FIELDS.get() else {
+                    s.push_str(&format!("Playbook: {raw_pb}\n"));
+                    s.push_str("inconclusive: no playbook reply provider installed\n");
+                    return Ok(());
+                };
+                if let Some((pb_id, fields)) = provider(raw_pb) {
+                    s.push_str(&format!("Playbook: {pb_id}\n"));
+                    if fields.is_empty() {
+                        s.push_str("inconclusive: no reply contract published\n");
+                    }
+                    let digest = s.clone();
+                    for k in fields {
+                        let value = goal["reply"][k].as_str().filter(|text| {
+                            !text.trim().is_empty()
+                                && PROSE_CHECK
+                                    .get()
+                                    .is_some_and(|check| check(text, &digest).is_empty())
+                        });
+                        s.push_str(&format!(
+                            "- {k}: {}\n",
+                            value.unwrap_or("inconclusive: no grounded reply record")
+                        ));
+                    }
+                } else {
+                    s.push_str("inconclusive: unknown playbook recorded\n");
                 }
             } else {
                 s.push_str("inconclusive: playbook not recorded\n");
@@ -259,6 +356,8 @@ pub(super) fn review_material(
     repo: &Path,
     unit: &Unit,
     brief: &Brief,
+    base: Option<&str>,
+    tree: &str,
     s: &mut String,
 ) -> Res<()> {
     if let Some(material) = REVIEW_MATERIAL.get() {
@@ -267,24 +366,37 @@ pub(super) fn review_material(
         s.push_str("\nReview skills: NOT_RUN (no review material provider)\n");
     }
     s.push_str("\n## Blast radius\n");
-    let Some(oracle) = crate::seams::conflict_oracle() else {
-        s.push_str("NOT_RUN: no graph conflict oracle installed\n");
-        return Ok(());
-    };
-    for other in crate::orch::read_units(store)?
-        .iter()
-        .filter(|o| o.id != unit.id && o.superseded_by().is_none())
-    {
-        let scope = crate::orch::unit_brief(store, &other.id)?.scope;
-        match oracle.check(repo, &brief.scope, &scope) {
-            crate::seams::ConflictVerdict::Overlap { paths } => {
-                s.push_str(&format!("{}: {}\n", other.id, paths.join(", ")))
-            }
-            crate::seams::ConflictVerdict::Unknown { reason } => {
-                s.push_str(&format!("{}: inconclusive ({reason})\n", other.id))
-            }
-            crate::seams::ConflictVerdict::Disjoint => {}
+    let mut listed = false;
+    if let Some(before) = base {
+        let deps = crate::orch::validation::blast::out_of_scope_dependents(
+            repo,
+            before,
+            tree,
+            &brief.scope,
+        )?;
+        for (path, syms) in deps {
+            s.push_str(&format!("- {path}: references {}\n", syms.join(", ")));
+            listed = true;
         }
+    }
+    if let Some(oracle) = crate::seams::conflict_oracle() {
+        for other in crate::orch::read_units(store)?
+            .iter()
+            .filter(|o| o.id != unit.id && o.superseded_by().is_none())
+        {
+            let scope = crate::orch::unit_brief(store, &other.id)?.scope;
+            match oracle.check(repo, &brief.scope, &scope) {
+                crate::seams::ConflictVerdict::Overlap { paths } => {
+                    s.push_str(&format!("{}: {}\n", other.id, paths.join(", ")));
+                }
+                crate::seams::ConflictVerdict::Unknown { reason } => {
+                    s.push_str(&format!("{}: inconclusive ({reason})\n", other.id));
+                }
+                crate::seams::ConflictVerdict::Disjoint => {}
+            }
+        }
+    } else if !listed {
+        s.push_str("NOT_RUN: no graph conflict oracle installed\n");
     }
     Ok(())
 }
