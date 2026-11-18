@@ -423,6 +423,9 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, \
                 mock.patch.object(bench.time, "monotonic", side_effect=lambda: clock), \
                 mock.patch.object(bench.subprocess, "Popen", side_effect=start), \
+                mock.patch.multiple(bench.platform, node=mock.Mock(return_value="fake-host"),
+                                    platform=mock.Mock(return_value="Fake-1"),
+                                    processor=mock.Mock(return_value="fake-cpu")), \
                 mock.patch.object(bench, "score_metrics") as score:
             root = Path(temp)
             result = bench.measure(["fake"], root, repeats=1, method={"run_timeout_s": 10},
