@@ -48,9 +48,23 @@ fn baseline() -> (String, Value) {
 
 const DEFAULT_BASE_REF: &str = "r13/official";
 
-fn default_reference(_candidate: &Path) -> Option<PathBuf> {
+struct ReferencePath {
+    path: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl ReferencePath {
+    fn as_path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn default_reference(_candidate: &Path) -> Option<ReferencePath> {
     if let Some(path) = std::env::var_os("AXIOM_ARCH_BASELINE") {
-        return Some(PathBuf::from(path));
+        return Some(ReferencePath {
+            path: PathBuf::from(path),
+            _temp: None,
+        });
     }
     if std::env::var("AXIOM_ARCH_NO_REFERENCE").as_deref() == Ok("1") {
         eprintln!("arch_gates: AXIOM_ARCH_NO_REFERENCE=1, the integrator baseline comparison did NOT run");
@@ -70,11 +84,13 @@ set AXIOM_ARCH_BASELINE to the integrator copy, AXIOM_ARCH_BASE_REF to its ref, 
     };
     let merge_base = String::from_utf8_lossy(&git(&["merge-base", "HEAD", &base])).trim().to_string();
     let content = git(&["show", &format!("{merge_base}:engine/arch/baseline.json")]);
-    let directory = std::env::temp_dir().join(format!("arch-reference-{}", std::process::id()));
-    fs::create_dir_all(&directory).expect("create reference directory");
-    let path = directory.join("baseline.json");
+    let directory = common::temp();
+    let path = directory.path().join("baseline.json");
     fs::write(&path, content).expect("write reference baseline");
-    Some(path)
+    Some(ReferencePath {
+        path,
+        _temp: Some(directory),
+    })
 }
 
 fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
@@ -91,9 +107,11 @@ fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
         .arg(baseline)
         .arg("--repo")
         .arg(repo);
-    if baseline == common::repo_root().join("engine/arch/baseline.json") {
-        if let Some(reference) = default_reference(baseline) {
-            command.arg("--reference").arg(reference);
+    let mut _reference = None;
+    if repo == common::repo_root() {
+        _reference = default_reference(baseline);
+        if let Some(reference) = &_reference {
+            command.arg("--reference").arg(reference.as_path());
         }
         if let Ok(owners) = std::env::var("AXIOM_ARCH_MERGING_MODULES") {
             for owner in owners.split(',').filter(|owner| !owner.is_empty()) {
