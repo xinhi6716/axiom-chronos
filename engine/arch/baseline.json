@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "45a333d3777599d3dae697b9dbb001c5d9f1343a",
+  "commit": "f45031e0ce8a55ffb9fe94e2dfe5a97cb12cccca",
   "cycles": [
     [
       "bridge",
@@ -784,7 +784,9 @@
       "to": "engine",
       "owners": [
         "orch-core",
-        "accept-gate"
+        "accept-gate",
+        "scheduler",
+        "briefs"
       ],
       "owner_files": {
         "orch-core": [
@@ -792,12 +794,14 @@
         ],
         "accept-gate": [
           "src/orch/evidence.rs"
+        ],
+        "scheduler": [
+          "src/orch/lifecycle/scheduler.rs"
+        ],
+        "briefs": [
+          "src/orch/restore.rs"
         ]
       },
-      "unassigned_files": [
-        "src/orch/lifecycle/scheduler.rs",
-        "src/orch/restore.rs"
-      ],
       "break_side": "from",
       "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
     },

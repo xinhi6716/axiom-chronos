@@ -150,6 +150,18 @@ def validate_rules(rules, modules):
     return ranks
 
 
+def tightening_problem(old, new):
+    if (old["method"], old["break_side"]) != (new["method"], new["break_side"]):
+        return "ruled method and break side cannot change"
+    if not set(old["owners"]) <= set(new["owners"]):
+        return "ruled owners may only be extended"
+    if "owner_files" in old:
+        before, after = old["owner_files"], new.get("owner_files", {})
+        if not all(set(files) <= set(after.get(owner, [])) for owner, files in before.items()):
+            return "ruled owner files may only be extended"
+    return None
+
+
 def attach_rules(metrics, old, rules):
     ranks = validate_rules(rules, metrics["top_modules"])
     ruled = {(row["from"], row["to"]) for row in rules["upward"]}
@@ -159,15 +171,33 @@ def attach_rules(metrics, old, rules):
         require(strings(targets) and all(target in ranks and target != module
                 and ranks[target] <= ranks[module] for target in targets), "invalid projected sink edge")
     if "layers" in old:
-        require(old["layers"] == rules["layers"] and all(row in rules["upward"] for row in old["upward"]),
-                "existing ruled metadata cannot be changed")
-        return old
+        require(old["layers"] == rules["layers"], "existing ruled metadata cannot be changed")
+        incoming = {(row["from"], row["to"]): row for row in rules["upward"]}
+        kept = []
+        for row in old["upward"]:
+            key = (row["from"], row["to"])
+            require(key in incoming, "existing ruled metadata cannot be changed")
+            problem = tightening_problem(row, incoming[key])
+            require(problem is None, problem)
+            kept.append(incoming[key])
+        known = {(row["from"], row["to"]) for row in old["upward"]}
+        present = {(row["from"], row["to"]) for row in metrics["edges"]}
+        require(not (set(incoming) - known) & present, "ruled upward edge returned after it was resolved")
+        for module, targets in additions.items():
+            require(set(targets) <= set(old["fan_out_targets"].get(module, [])),
+                    "ruled fan-out target cannot be raised")
+        return dict(old, upward=kept)
     result = dict(old)
     result.update(layers=rules["layers"], upward=rules["upward"], fan_out_targets={
         module: sorted(({target for target in metrics["fan_out"].get(module, [])
                          if (module, target) not in ruled} | set(additions.get(module, []))) - {module})
         for module in metrics["top_modules"]})
     return result
+
+
+def tightened_row(row, reference_rows):
+    return any((old["from"], old["to"]) == (row["from"], row["to"]) and tightening_problem(old, row) is None
+               for old in reference_rows)
 
 
 def reference_failures(candidate, reference):
@@ -185,7 +215,7 @@ def reference_failures(candidate, reference):
         allowed &= (candidate.get("layers") == reference["layers"]
                     and candidate.get("fan_out_targets") == reference["fan_out_targets"]
                     and "upward" in candidate
-                    and all(row in reference["upward"] for row in candidate["upward"]))
+                    and all(tightened_row(row, reference["upward"]) for row in candidate["upward"]))
     if not allowed:
         failures.append(("baseline_growth", [], ["engine/arch/baseline.json"],
                          "candidate baseline increases or reassigns integrator debt",

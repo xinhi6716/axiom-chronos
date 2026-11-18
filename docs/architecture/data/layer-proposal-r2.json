@@ -48575,7 +48575,9 @@
         "to": "engine",
         "owners": [
           "orch-core",
-          "accept-gate"
+          "accept-gate",
+          "scheduler",
+          "briefs"
         ],
         "owner_files": {
           "orch-core": [
@@ -48583,12 +48585,14 @@
           ],
           "accept-gate": [
             "src/orch/evidence.rs"
+          ],
+          "scheduler": [
+            "src/orch/lifecycle/scheduler.rs"
+          ],
+          "briefs": [
+            "src/orch/restore.rs"
           ]
         },
-        "unassigned_files": [
-          "src/orch/lifecycle/scheduler.rs",
-          "src/orch/restore.rs"
-        ],
         "break_side": "from",
         "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
       }
@@ -50654,7 +50658,9 @@
         "to": "engine",
         "owners": [
           "orch-core",
-          "accept-gate"
+          "accept-gate",
+          "scheduler",
+          "briefs"
         ],
         "owner_files": {
           "orch-core": [
@@ -50662,12 +50668,14 @@
           ],
           "accept-gate": [
             "src/orch/evidence.rs"
+          ],
+          "scheduler": [
+            "src/orch/lifecycle/scheduler.rs"
+          ],
+          "briefs": [
+            "src/orch/restore.rs"
           ]
         },
-        "unassigned_files": [
-          "src/orch/lifecycle/scheduler.rs",
-          "src/orch/restore.rs"
-        ],
         "break_side": "from",
         "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
       },

@@ -1,5 +1,5 @@
 {
-  "source": "ruling-r2.md R2-1, R2-3, R2-5; importer owners follow build-plan.md 4",
+  "source": "ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; importer owners follow build-plan.md 4",
   "layers": [
     {"layer": 0, "name": "base", "modules": ["base", "seams"]},
     {"layer": 1, "name": "infra", "modules": ["linux", "codegraph", "storage", "usage", "playbook", "prose", "sandbox", "slop", "verify_harness"]},
@@ -26,7 +26,7 @@
     {"from": "codex", "to": "orch", "owners": ["briefs"], "break_side": "from", "method": "move Brief-taking routing entry into orch; codex takes plain data"},
     {"from": "orch", "to": "bridge", "owners": ["orch-core"], "break_side": "from", "method": "move reply_byte_cap_measures_whole_bridge_value test and both assertions into bridge"},
     {"from": "orch", "to": "council", "owners": ["accept-gate"], "break_side": "from", "method": "pass stage note as data"},
-    {"from": "orch", "to": "engine", "owners": ["orch-core", "accept-gate"], "owner_files": {"orch-core": ["src/orch/commands.rs"], "accept-gate": ["src/orch/evidence.rs"]}, "unassigned_files": ["src/orch/lifecycle/scheduler.rs", "src/orch/restore.rs"], "break_side": "from", "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"},
+    {"from": "orch", "to": "engine", "owners": ["orch-core", "accept-gate", "scheduler", "briefs"], "owner_files": {"orch-core": ["src/orch/commands.rs"], "accept-gate": ["src/orch/evidence.rs"], "scheduler": ["src/orch/lifecycle/scheduler.rs"], "briefs": ["src/orch/restore.rs"]}, "break_side": "from", "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"},
     {"from": "orch", "to": "goal", "owners": ["orch-core", "accept-gate", "scheduler"], "owner_files": {"orch-core": ["src/orch/store.rs"], "accept-gate": ["src/orch/evidence.rs"], "scheduler": ["src/orch/lifecycle/scheduler.rs"]}, "break_side": "to type/from calls", "method": "Goal pure-data closure to base (shared-types S2); pass load/disk_pause results as data"},
     {"from": "orch", "to": "graph", "owners": ["scheduler"], "break_side": "from", "method": "conflict oracle trait in seams implemented by graph"},
     {"from": "orch", "to": "laya", "owners": ["orch-core"], "break_side": "from", "method": "verdict observer trait in seams registered at composition"},

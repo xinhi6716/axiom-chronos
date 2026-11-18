@@ -2,7 +2,7 @@ mod common;
 
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const VIEW_KEYS: [&str; 10] = [
@@ -45,8 +45,35 @@ fn baseline() -> (String, Value) {
     (text, parsed.expect("baseline JSON validity was asserted"))
 }
 
-fn default_reference(_candidate: &Path) -> Option<std::path::PathBuf> {
-    std::env::var_os("AXIOM_ARCH_BASELINE").map(std::path::PathBuf::from)
+const DEFAULT_BASE_REF: &str = "r13/official";
+
+fn default_reference(_candidate: &Path) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AXIOM_ARCH_BASELINE") {
+        return Some(PathBuf::from(path));
+    }
+    if std::env::var("AXIOM_ARCH_NO_REFERENCE").as_deref() == Ok("1") {
+        eprintln!("arch_gates: AXIOM_ARCH_NO_REFERENCE=1, the integrator baseline comparison did NOT run");
+        return None;
+    }
+    let repo = common::repo_root();
+    let base = std::env::var("AXIOM_ARCH_BASE_REF").unwrap_or_else(|_| DEFAULT_BASE_REF.to_string());
+    let git = |args: &[&str]| {
+        let output = Command::new("git").current_dir(&repo).args(args).output();
+        assert!(
+            output.as_ref().is_ok_and(|out| out.status.success()),
+            "E2: cannot resolve the integrator baseline with `git {}`: {output:?}
+set AXIOM_ARCH_BASELINE to the integrator copy, AXIOM_ARCH_BASE_REF to its ref, or AXIOM_ARCH_NO_REFERENCE=1 to skip knowingly",
+            args.join(" ")
+        );
+        output.expect("git launch was asserted").stdout
+    };
+    let merge_base = String::from_utf8_lossy(&git(&["merge-base", "HEAD", &base])).trim().to_string();
+    let content = git(&["show", &format!("{merge_base}:engine/arch/baseline.json")]);
+    let directory = std::env::temp_dir().join(format!("arch-reference-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("create reference directory");
+    let path = directory.join("baseline.json");
+    fs::write(&path, content).expect("write reference baseline");
+    Some(path)
 }
 
 fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
