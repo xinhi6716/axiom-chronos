@@ -185,9 +185,24 @@ fn contract_control_exposes_overlay_openers() {
 }
 
 #[test]
-fn contract_wishes_target_opens_supported_states() {
-    let source = include_str!("../targets/wishes.rs");
-    assert!(source.contains("set_view(Screen::Wishes"), "wishes target hook must open the actual wishes view");
+fn wishes_target_prepares_supported_states_and_rejects_the_rest() {
+    use crate::desktop::{demo, model::Screen, targets::{self, CaptureState}};
+    let wishes = targets::find("wishes").expect("wishes target must be registered");
+    for state in [CaptureState::Live, CaptureState::Empty, CaptureState::Error] {
+        let mut app = demo::state();
+        assert!(targets::prepare(&wishes, state, &mut app).is_ok(), "wishes must prepare {state:?}");
+    }
+    for state in [CaptureState::Action] {
+        let mut app = demo::state();
+        let refused = targets::prepare(&wishes, state, &mut app);
+        assert_eq!(refused.as_ref().err().map(|e| e.state), Some(state), "wishes must reject unsupported state {state:?}");
+    }
+    let mut foreign = wishes.clone();
+    foreign.id = "wishes.unknown";
+    let mut app = demo::state();
+    let refused = targets::prepare(&foreign, CaptureState::Live, &mut app);
+    assert_eq!(refused.as_ref().err().map(|e| e.target.as_str()), Some("wishes.unknown"), "wishes must reject a registration it does not own");
+    assert_eq!(wishes.opening, targets::Opening::Screen(Screen::Wishes));
 }
 
 #[test]
