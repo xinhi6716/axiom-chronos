@@ -450,6 +450,11 @@ pub fn done_gate(store: &Path, module: &str) -> Res<()> {
     Ok(())
 }
 
+/// Whether `unit`, whose parsed TEST_MATRIX is `rows`, closes `obligation`.
+pub fn closes_obligation(_store: &Path, _unit: &str, _rows: &[parse::MatrixRow], _obligation: &Value) -> Res<bool> {
+    Ok(false)
+}
+
 fn verified_check(store: &Path, unit: &str, obligation: &Value) -> Res<bool> {
     unit_key(unit)?;
     if !read_units(store)?

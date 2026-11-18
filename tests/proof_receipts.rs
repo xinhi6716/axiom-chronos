@@ -214,6 +214,13 @@ fn ui_receipt_with_screenshot_but_no_journey_blocked() {
         Some("blocked_missing_check"),
         "a screenshot is not journey proof"
     );
+    assert!(
+        !orch::events::read_events(&f.store, 0)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "tool_gap"),
+        "a wrong-kind proof names no tool, so it must not invent a tool gap"
+    );
 }
 
 #[test]
@@ -325,49 +332,142 @@ fn self_check_uses_attempt_base_and_read_only_scoped_diff() {
             && !log.contains("peer marker"),
         "self-check must see only the scoped delta from the recorded attempt base"
     );
+    let start: Value = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|r| r["method"] == "thread/start")
+        .expect("self-check must open a thread");
+    assert_eq!(
+        start["params"]["sandbox"], "read-only",
+        "the judge must request a read-only sandbox"
+    );
+}
+
+fn attempt_repo(f: &Fixture) -> PathBuf {
+    let repo = f.root.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("in.txt"), "base
+").unwrap();
+    git(&repo, &["add", "in.txt"]);
+    git(
+        &repo,
+        &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "seed"],
+    );
+    let tree = orch::snapshot(&repo, &["in.txt".into()]);
+    fs::create_dir(f.store.join("checkpoints")).unwrap();
+    fs::write(
+        f.store.join("checkpoints/one.json"),
+        json!({"attempt_id":"a1","base_tree":tree}).to_string(),
+    )
+    .unwrap();
+    fs::write(repo.join("in.txt"), "changed
+").unwrap();
+    repo
+}
+
+fn obligation_ids(f: &Fixture) -> Vec<Value> {
+    orch::events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "check_obligation")
+        .map(|e| e.data)
+        .collect()
+}
+
+#[test]
+fn routed_coverage_gap_leaves_review_open_and_blocks_module_done() {
+    let f = Fixture::new("in.txt");
+    let repo = attempt_repo(&f);
+    let answer = r#"{"status":"fail","changed":false,"fixed":0,"findings":[{"kind":"untested","reference":"tests/external.rs::regression","detail":"assert the returned value","fixed":false}]}"#;
+    fs::write(
+        f.store.join("one.brief"),
+        format!("GOAL test
+SCOPE in.txt
+VERIFY echo ok
+CONTEXT
+FAKE_SELFCHECK {answer}
+"),
+    )
+    .unwrap();
+    let codex = AppServer::new(common::fake_codex(&[])).with_slots_home(f.root.path().join("slots"));
+    let check = self_check::run(&codex, Some(f.root.path()), &f.store, "one", "a1", &repo)
+        .expect("self-check completes");
+    assert_eq!(
+        (check.status.as_str(), check.findings.len()),
+        ("pass", 0),
+        "a routed out-of-scope gap is a follow-on obligation, not a first-review finding"
+    );
+    proof::record(&f.store, "one", &receipt()).unwrap();
+    assert_eq!(
+        proof::gate(&f.store, "one").err().map(|e| e.kind),
+        None,
+        "the real self-check report must not block the first review"
+    );
+    let rows = obligation_ids(&f);
+    assert_eq!(rows.len(), 1, "one follow-on obligation is emitted");
     assert!(
-        log.contains("read-only") && !log.contains("workspace-write"),
-        "the judge must run read-only"
+        rows[0]["row"]["kind"] == "check" && rows[0]["row"]["file"] == "tests/external.rs",
+        "coverage gap must become a follow-on check row"
+    );
+    let legacy = f.store.join("reports/one.selfcheck.json");
+    fs::write(&legacy, json!({"findings":[{"kind":"untested","reference":"tests/external.rs::regression","detail":"assert the returned value","fixed":false}]}).to_string()).unwrap();
+    assert_eq!(
+        proof::gate(&f.store, "one").err().map(|e| e.kind),
+        None,
+        "a report that keeps a routable finding agrees with the real report: review stays open"
+    );
+    assert_eq!(obligation_ids(&f).len(), 1, "rechecking must not duplicate follow-on work");
+    fs::remove_file(legacy).unwrap();
+    assert_eq!(
+        proof::done_gate(&f.store, "m").err().map(|e| e.kind).as_deref(),
+        Some("selfcheck_blocked"),
+        "deleting the finding cannot close a module with an open obligation"
     );
 }
 
 #[test]
-fn coverage_outside_scope_emits_open_check_until_follow_on_verified() {
-    let f = Fixture::new("src/lib.rs");
-    let report = f.store.join("reports/one.selfcheck.json");
-    fs::write(&report, json!({"findings":[{"kind":"untested","reference":"tests/external.rs::regression","detail":"assert the returned value","fixed":false}]}).to_string()).unwrap();
-    proof::record(&f.store, "one", &receipt()).unwrap();
-    assert_eq!(
-        proof::gate(&f.store, "one")
-            .err()
-            .map(|e| e.kind)
-            .as_deref(),
-        Some("selfcheck_blocked"),
-        "out-of-scope gaps still block the first review"
-    );
-    let row = orch::events::read_events(&f.store, 0)
-        .unwrap()
-        .into_iter()
-        .find(|event| event.kind == "check_obligation")
-        .map(|event| event.data);
-    assert!(row.as_ref().is_some_and(|r| r["row"]["kind"] == "check" && r["row"]["file"] == "tests/external.rs"), "coverage gap must become a follow-on check row");
-    let _ = proof::gate(&f.store, "one");
-    assert_eq!(
-        orch::events::read_events(&f.store, 0)
-            .unwrap()
-            .iter()
-            .filter(|e| e.kind == "check_obligation")
-            .count(),
-        1,
-        "rechecking must not duplicate follow-on work"
-    );
-    fs::remove_file(report).unwrap();
-    assert_eq!(
-        proof::done_gate(&f.store, "m")
-            .err()
-            .map(|e| e.kind)
-            .as_deref(),
-        Some("selfcheck_blocked"),
-        "deleting the finding cannot close a module with an open obligation"
-    );
+fn follow_on_closes_obligation_only_with_matching_passing_matrix_on_verify_tree() {
+    let f = Fixture::new("in.txt");
+    let id = "check-0123456789abcdef";
+    let obligation = json!({"id":id,"kind":"check","file":"tests/external.rs","case":"regression","assertion":"assert the returned value","command":null});
+    let row = |command: &str| orch::parse::MatrixRow {
+        id: id.into(),
+        kind: "check".into(),
+        file: "tests/external.rs".into(),
+        case: "regression".into(),
+        assertion: "assert the returned value".into(),
+        command: command.into(),
+    };
+    fs::write(
+        f.store.join("units.tsv"),
+        format!("id	track	state	branch	pr	sha	brief
+{id}	m	verified				{}
+", f.store.join("one.brief").display()),
+    )
+    .unwrap();
+    axiom::codex::routing::write_snapshot(&f.store, &axiom::codex::routing::RoutingSnapshot {
+        unit: id.into(), attempt_id: "1-aaaa".into(), role: "terra".into(),
+        tier: Some(axiom::codex::routing::Tier::Terra), effort: Some(axiom::codex::routing::Effort::Medium),
+        risk: Some(axiom::codex::routing::Risk::Trivial), model: String::new(),
+        rule: axiom::codex::routing::Rule::Brief, reason: String::new(), settings_version: None,
+    })
+    .unwrap();
+    let ev = |kind: &str, command: &str, exit_code: i32, commit: &str| {
+        orch::append_evidence(&f.store, id, &orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code, commit: commit.into(), ts: "1".into(),
+        })
+        .unwrap();
+    };
+    let closes = |rows: &[orch::parse::MatrixRow]| proof::closes_obligation(&f.store, id, rows, &obligation).unwrap();
+    assert!(!closes(&[row("cargo test")]), "no VERIFY or matrix evidence yet");
+    ev("verify", "cargo test", 0, "tree:t1");
+    ev("matrix", &format!("1-aaaa|{id}|cargo test"), 0, "tree:t1");
+    assert!(closes(&[row("cargo test")]), "a passing matrix row on the VERIFY tree closes the obligation");
+    assert!(!closes(&[row("cargo test --all")]), "a matrix row for another command does not close it");
+    assert!(!closes(&[]), "without the check row in the follow-on brief it stays open");
+    ev("matrix", &format!("1-aaaa|{id}|cargo test"), 1, "tree:t1");
+    assert!(!closes(&[row("cargo test")]), "the latest matrix run failing reopens it");
+    ev("matrix", &format!("1-aaaa|{id}|cargo test"), 0, "tree:t0");
+    assert!(!closes(&[row("cargo test")]), "a pass on another tree than the VERIFY tree does not close it");
 }
