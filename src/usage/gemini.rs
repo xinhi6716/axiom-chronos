@@ -187,3 +187,85 @@ pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<Mode
         })
         .collect()
 }
+
+pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>) {
+    let samples = paths
+        .iter()
+        .flat_map(|path| read(path).unwrap_or_default())
+        .collect();
+    (samples, Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(bytes: &str) -> Sample {
+        let mut samples = scan(bytes.as_bytes());
+        assert_eq!(samples.len(), 1, "exactly one sample in {bytes}");
+        samples.remove(0)
+    }
+
+    #[test]
+    fn unreadable_log_is_listed_not_zeroed() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.jsonl");
+        std::fs::write(
+            &good,
+            "{\"type\":\"init\",\"model\":\"gemini-3-pro\"}
+{\"type\":\"result\",\"stats\":{\"input_tokens\":1}}
+",
+        )
+        .unwrap();
+        let missing = dir.path().join("gone.jsonl");
+        let (samples, unreadable) = read_all(&[good, missing.clone()]);
+        assert_eq!(samples.len(), 1, "readable logs still count");
+        assert_eq!(
+            unreadable,
+            vec![missing.display().to_string()],
+            "the unreadable log is named instead of becoming zero samples"
+        );
+    }
+
+    #[test]
+    fn session_document_uses_cli_aliases() {
+        let sample = one(
+            r#"{"sessionId":"s","startTime":"2026-11-16T00:00:00Z","messages":[{"type":"user"},{"type":"gemini","model":"gemini-2.5-flash","timestamp":"2026-11-16T00:03:00Z","tokens":{"input":50,"cached":5,"output":9,"thoughts":3}}]}"#,
+        );
+        assert_eq!(sample.model, "gemini-2.5-flash");
+        assert_eq!(sample.counts, [Some(50), Some(5), Some(9), Some(3)]);
+        assert!(sample.ms.is_some(), "session document keeps its timestamp");
+    }
+
+    #[test]
+    fn agy_single_document_uses_agy_aliases() {
+        let sample = one(
+            r#"{"conversation_id":"c","model":"gemini-4-argon-high","timestamp":"2026-11-16T00:00:00Z","usage":{"input_tokens":7,"cache_read_tokens":2,"output_tokens":3,"thinking_tokens":1}}"#,
+        );
+        assert_eq!(sample.counts, [Some(7), Some(2), Some(3), Some(1)]);
+    }
+
+    #[test]
+    fn api_usage_metadata_aliases() {
+        let sample = one(
+            "{\"type\":\"init\",\"model\":\"gemini-2.5-pro\"}
+{\"type\":\"result\",\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":40,\"candidatesTokenCount\":20,\"thoughtsTokenCount\":7}}
+",
+        );
+        assert_eq!(sample.counts, [Some(100), Some(40), Some(20), Some(7)]);
+    }
+
+    #[test]
+    fn window_keeps_only_dated_samples_inside_it() {
+        let dated = |ms| Sample {
+            model: "gemini-3-pro".into(),
+            counts: [Some(1); 4],
+            ms,
+        };
+        let samples = [dated(Some(10)), dated(Some(99)), dated(None)];
+        let rows = totals(&samples, Some((0, 50)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].calls, 1, "only the dated sample inside the window");
+        assert_eq!(totals(&samples, None)[0].calls, 3, "no window keeps all");
+    }
+}
