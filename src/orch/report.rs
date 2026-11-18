@@ -748,3 +748,8 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
     }
     Ok(out)
 }
+
+pub fn validate_blast_radius(repo: &Path, tree: &str, verdict: &Value) -> Res<()> {
+    let _ = (repo, tree, verdict);
+    Ok(())
+}

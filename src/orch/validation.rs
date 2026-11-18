@@ -542,3 +542,66 @@ pub fn verify_reuse_accept(
     let _ = (store, module, repo, command);
     Ok(None)
 }
+
+pub type LinuxRunner = fn(&Path, &str, Duration) -> Res<ShellRun>;
+
+pub fn fulltest_with_linux_runner(
+    store: &Path,
+    repo: &Path,
+    platform: Option<&str>,
+    linux_runner: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
+) -> Res<Value> {
+    let _ = (store, repo, platform, linux_runner);
+    Err(Failure::new("not_implemented", "fulltest_with_linux_runner"))
+}
+
+pub fn check_legacy_symbols(store: &Path, module: &str, repo: &Path) -> Res<()> {
+    let _ = (store, module, repo);
+    Ok(())
+}
+
+pub fn break_is_tolerated(store: &Path, repo: &Path, target: &str) -> Res<bool> {
+    let _ = (store, repo, target);
+    Ok(false)
+}
+
+pub fn record_module_red(
+    store: &Path,
+    module: &str,
+    base_tree: &str,
+    exit_code: i32,
+    reason: &str,
+) -> Res<()> {
+    let _ = (store, module, base_tree, exit_code, reason);
+    Err(Failure::new("not_implemented", "record_module_red"))
+}
+
+pub fn check_module_red(store: &Path, module: &str, base_tree: &str) -> Res<()> {
+    let _ = (store, module, base_tree);
+    Ok(())
+}
+
+pub fn record_parity_baseline(
+    store: &Path,
+    module: &str,
+    fixture: &str,
+    bytes: &[u8],
+) -> Res<()> {
+    let _ = (store, module, fixture, bytes);
+    Err(Failure::new("not_implemented", "record_parity_baseline"))
+}
+
+pub fn check_parity(store: &Path, module: &str, fixture: &str, actual: &[u8]) -> Res<()> {
+    let _ = (store, module, fixture, actual);
+    Ok(())
+}
+
+pub fn caller_verify_targets(
+    repo: &Path,
+    before: &str,
+    after: &str,
+    scope: &[String],
+) -> Res<Vec<String>> {
+    let _ = (repo, before, after, scope);
+    Ok(Vec::new())
+}

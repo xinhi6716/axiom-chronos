@@ -586,7 +586,7 @@ fn scratch_home_runtime_order_matches_laya_lookup() {
         json!({"runtime_lib": router_lib}).to_string(),
     )
     .unwrap();
-    let got = validation::runtime_lookup_paths(home, None);
+    let got = validation::runtime_lookup_paths(home, std::env::var_os("AXIOM_LAYA_ORT_LIB"));
     let laya = axiom::laya::ort::runtime_candidates(Some(home), None);
     assert!(
         !got.is_empty() && laya.starts_with(&got),
@@ -788,16 +788,21 @@ fn regression_lane_runs_base_and_head() {
 fn base_failure_still_blocks_done() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
-    let tree = repo(work.path());
+    repo(work.path());
     fs::create_dir_all(work.path().join("engine/registry")).unwrap();
     fs::write(
         work.path().join("engine/registry/gates.json"),
         r#"{"version":1,"ci_suites":["cargo test"],"entries":[]}"#,
     )
     .unwrap();
+    let tree = orch::snapshot(work.path(), &[".".into()]);
     record_full_rows(
         store.path(),
         &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    assert!(
+        validation::done_gate(store.path(), work.path()).is_ok(),
+        "positive control: green two-platform full test passes done_gate before regression failure"
     );
     fs::write(
         store.path().join("evidence/regression.jsonl"),
@@ -805,7 +810,8 @@ fn base_failure_still_blocks_done() {
     )
     .unwrap();
     assert!(
-        validation::done_gate(store.path(), work.path()).is_err(),
+        validation::done_gate(store.path(), work.path())
+            .is_err_and(|e| e.message.contains("base_failure")),
         "a recorded base failure must still block done under R13 deviation PL-064"
     );
 }
@@ -852,5 +858,301 @@ fn verify_reuses_key_identical_module_accept_pass() {
     assert!(
         reused.is_some_and(|v| v["exit_code"] == 0),
         "unit VERIFY must reuse a key-identical passing module ACCEPT"
+    );
+}
+
+#[test]
+fn infra_retry_once_then_reclassified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let k = key();
+    let mut attempt = 0;
+    validation::run_once(tmp.path(), &k, &mut || {
+        attempt += 1;
+        Ok(json!({
+            "exit_code": 124,
+            "output": format!("infra attempt {attempt}"),
+            "timed_out": true
+        }))
+    })
+    .unwrap();
+    let rows: Vec<Value> = fs::read_to_string(tmp.path().join("evidence/accept.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2, "infra must retry exactly once");
+    assert_eq!(
+        (rows[0]["result"].as_str(), rows[1]["result"].as_str()),
+        (Some("infra"), Some("fail")),
+        "second infra failure must be reclassified as fail even if output text varies"
+    );
+}
+
+#[test]
+fn unavailable_linux_is_not_a_pass() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("engine/registry")).unwrap();
+    fs::write(
+        work.path().join("engine/registry/gates.json"),
+        r#"{"version":1,"ci_suites":["cargo test --locked --no-fail-fast"],"entries":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        store.path().join("modules.md"),
+        "FULL TEST cargo test --locked --no-fail-fast\n",
+    )
+    .unwrap();
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    record_full_rows(store.path(), &[full_row(&tree, "windows", 0)]);
+    let err = validation::fulltest_with_linux_runner(
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, _, _| Err(axiom::base::Failure::new("platform_unavailable", "wsl absent")),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.kind, "platform_unavailable",
+        "unavailable Linux runner must fail with platform_unavailable, not pass"
+    );
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        "unavailable Linux platform must never authorize integration_gate"
+    );
+}
+
+#[test]
+fn report_opens_with_restated_goal() {
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    fs::create_dir_all(store.join("astra")).unwrap();
+    fs::write(
+        store.join("astra/plan.json"),
+        json!({"restated_goal": "Harden accept-gate verification"}).to_string(),
+    )
+    .unwrap();
+    let text = orch::digest(&store, home.path(), None).unwrap();
+    let goal_pos = text.find("Goal: Harden accept-gate verification");
+    let units_pos = text.find("units:");
+    assert!(
+        goal_pos.is_some() && units_pos.is_some() && goal_pos < units_pos,
+        "report digest must open with the restated goal before unit summary: {text}"
+    );
+}
+
+#[test]
+fn migration_module_not_verified_while_legacy_symbol_defined() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("src")).unwrap();
+    fs::write(
+        work.path().join("src/lib.rs"),
+        "pub fn legacy_old_helper() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE migrate\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT RISK migration. LEGACY legacy_old_helper\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let err = validation::check_legacy_symbols(store.path(), "m", work.path()).unwrap_err();
+    assert!(
+        err.kind == "legacy_symbol_present" && err.message.contains("legacy_old_helper"),
+        "migration module must refuse verification while a declared LEGACY symbol remains: {err:?}"
+    );
+}
+
+#[test]
+fn declared_break_tolerated_until_owner_verified_then_refused() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::write(
+        store.path().join("modules.md"),
+        "## owner_mod\nPURPOSE fix\nPATHS candidate.txt\nDEPENDS none\nCONTRACT BREAKS tests/broken_target.rs UNTIL owner_mod\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    fs::write(
+        store.path().join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\towner_mod\tbuilt\t\t\t\t\n",
+    )
+    .unwrap();
+    assert!(
+        validation::break_is_tolerated(store.path(), work.path(), "tests/broken_target.rs").unwrap(),
+        "declared BREAKS must be tolerated while owner module is not yet verified"
+    );
+    fs::write(
+        store.path().join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\towner_mod\tverified\t\t\t\t\n",
+    )
+    .unwrap();
+    assert!(
+        !validation::break_is_tolerated(store.path(), work.path(), "tests/broken_target.rs").unwrap(),
+        "declared BREAKS must be refused once owner module is verified"
+    );
+}
+
+#[test]
+fn module_without_red_accept_on_base_tree_not_claimable() {
+    let store = tempfile::tempdir().unwrap();
+    let err = validation::check_module_red(store.path(), "m", "tree:base0").unwrap_err();
+    assert_eq!(
+        err.kind, "missing_module_red",
+        "module without a recorded RED accept on the base tree must not be claimable"
+    );
+    validation::record_module_red(store.path(), "m", "tree:base0", 1, "expected assertion failure")
+        .unwrap();
+    assert!(
+        validation::check_module_red(store.path(), "m", "tree:base0").is_ok(),
+        "module with a recorded RED accept on the base tree becomes claimable"
+    );
+}
+
+#[test]
+fn migration_parity_diff_fails_on_changed_output() {
+    let store = tempfile::tempdir().unwrap();
+    validation::record_parity_baseline(store.path(), "m", "fixture-a", b"exact-bytes").unwrap();
+    assert!(
+        validation::check_parity(store.path(), "m", "fixture-a", b"exact-bytes").is_ok(),
+        "identical output passes parity gate"
+    );
+    let err = validation::check_parity(store.path(), "m", "fixture-a", b"changed-bytes").unwrap_err();
+    assert_eq!(
+        err.kind, "parity_mismatch",
+        "changed migration output must fail byte-for-byte parity diff"
+    );
+}
+
+#[test]
+fn review_pack_lists_out_of_scope_dependents() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    repo(work.path());
+    fs::create_dir_all(work.path().join("src")).unwrap();
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 1 }\n").unwrap();
+    fs::write(work.path().join("src/caller.rs"), "pub fn use_it() -> i32 { shared_calc() }\n").unwrap();
+    let base = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 2 }\n").unwrap();
+    let verified = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    let brief = store.join("u.brief");
+    fs::write(&brief, "GOAL change calc\nSCOPE src/a.rs\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n", brief.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(
+        store.join("reports/u.evidence.tsv"),
+        format!("kind\tcommand\texit_code\tcommit\tts\nrun\tterra\t0\t{base}\t1000\nverify\techo ok\t0\t{verified}\t1001\n"),
+    )
+    .unwrap();
+    let info = orch::report::review_pack(&store, "u", work.path()).unwrap();
+    let pack = fs::read_to_string(info.path).unwrap();
+    assert!(
+        pack.contains("src/caller.rs") && pack.contains("shared_calc"),
+        "review_pack Blast radius section must list out-of-scope dependents of changed symbols: {pack}"
+    );
+}
+
+#[test]
+fn blast_radius_risk_without_resolving_file_line_refused() {
+    let work = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    let verdict = json!({
+        "blast_radius": {
+            "what_it_does": "changes candidate",
+            "risks": [{"breaks_how": "panic", "file_line": "src/missing.rs:42", "likelihood": "low", "severity": "major", "check": "run test"}],
+            "cleared": [],
+            "catching_test": "tests/accept_gate.rs::candidate"
+        }
+    });
+    let err = orch::report::validate_blast_radius(work.path(), &tree, &verdict).unwrap_err();
+    assert_eq!(
+        err.kind, "invalid_blast_radius",
+        "blast_radius risk without a resolving file:line must be refused"
+    );
+}
+
+#[test]
+fn blast_radius_cleared_item_without_why_refused() {
+    let work = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    let verdict = json!({
+        "blast_radius": {
+            "what_it_does": "changes candidate",
+            "risks": [],
+            "cleared": [{"what": "candidate.txt", "why": ""}],
+            "catching_test": "tests/accept_gate.rs::candidate"
+        }
+    });
+    let err = orch::report::validate_blast_radius(work.path(), &tree, &verdict).unwrap_err();
+    assert_eq!(
+        err.kind, "invalid_blast_radius",
+        "blast_radius cleared item with empty why must be refused"
+    );
+}
+
+#[test]
+fn catching_test_and_cleared_items_listed_in_report() {
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(
+        store.join("reports/u.verdict.json"),
+        json!({
+            "unit": "u",
+            "tree": "tree:x",
+            "verdict": "pass",
+            "findings": [],
+            "safety_fact": {"claim": "bounds checked", "level": 3, "proof_command": ""},
+            "blast_radius": {
+                "what_it_does": "updates parser",
+                "risks": [],
+                "cleared": [{"what": "src/caller.rs", "why": "only reads immutable field"}],
+                "catching_test": "tests/accept_gate.rs::parser_boundary"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let text = orch::digest(&store, home.path(), None).unwrap();
+    assert!(
+        text.contains("tests/accept_gate.rs::parser_boundary")
+            && text.contains("src/caller.rs")
+            && text.contains("unproven"),
+        "report must list catching_test, cleared items, and label unproven safety_fact: {text}"
+    );
+}
+
+#[test]
+fn caller_tests_added_to_verify_for_shared_symbol_change() {
+    let work = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("src")).unwrap();
+    fs::create_dir_all(work.path().join("tests")).unwrap();
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 1 }\n").unwrap();
+    fs::write(
+        work.path().join("tests/caller_check.rs"),
+        "#[test] fn uses_shared() { let _ = shared_calc(); }\n",
+    )
+    .unwrap();
+    let before = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 2 }\n").unwrap();
+    let after = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    let targets = validation::caller_verify_targets(
+        work.path(),
+        &before,
+        &after,
+        &["src/a.rs".into()],
+    )
+    .unwrap();
+    assert!(
+        targets.iter().any(|t| t == "caller_check"),
+        "caller test target referencing a changed public symbol must be added to VERIFY: {targets:?}"
     );
 }
