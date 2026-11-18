@@ -102,7 +102,34 @@ fn plaza_io(error: std::io::Error) -> Failure {
     Failure::new("io", error.to_string())
 }
 
+fn default_plaza_root(home: &Path) -> Res<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+    }
+    .ok_or_else(|| {
+        Failure::new(
+            "config",
+            "Plaza needs LOCALAPPDATA (Windows) or XDG_DATA_HOME or HOME to keep its rooms outside home",
+        )
+    })?;
+    let home = std::path::absolute(home).map_err(plaza_io)?;
+    let hash = home
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    Ok(base.join("axiom-chronos").join("plaza").join(format!("{hash:016x}")))
+}
+
 impl PlazaScratch {
+    fn aliases_file(root: &Path) -> PathBuf {
+        root.join("aliases.json")
+    }
+
     fn session(&self, id: &str, legacy: Option<&str>) -> Option<&str> {
         self.rooms
             .get(id)
@@ -110,8 +137,36 @@ impl PlazaScratch {
             .map(String::as_str)
     }
 
-    fn new(home: &Path, project: Option<&Path>) -> Res<Self> {
-        let temp = std::env::temp_dir().canonicalize().map_err(plaza_io)?;
+    fn read_rooms(root: &Path) -> Res<HashMap<String, String>> {
+        match fs::read(Self::aliases_file(root)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| Failure::new("io", format!("Plaza room index is damaged: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(plaza_io(e)),
+        }
+    }
+
+    fn existing(root: &Path) -> Res<Option<Self>> {
+        if !Self::aliases_file(root).exists() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            root: root.to_path_buf(),
+            rooms: Self::read_rooms(root)?,
+        }))
+    }
+
+    fn persist(&self) -> Res<()> {
+        base::atomic_write(
+            &Self::aliases_file(&self.root),
+            &serde_json::to_vec(&self.rooms).map_err(|e| Failure::new("io", e.to_string()))?,
+        )
+        .map_err(plaza_io)
+    }
+
+    fn new(root: &Path, home: &Path, project: Option<&Path>) -> Res<Self> {
+        fs::create_dir_all(root).map_err(plaza_io)?;
+        let root = root.canonicalize().map_err(plaza_io)?;
         let home = match home.canonicalize() {
             Ok(path) => path,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -120,27 +175,14 @@ impl PlazaScratch {
             Err(e) => return Err(plaza_io(e)),
         };
         let project = project.and_then(|path| path.canonicalize().ok());
-        if temp.starts_with(home) || project.as_ref().is_some_and(|p| temp.starts_with(p)) {
+        if root.starts_with(&home) || project.as_ref().is_some_and(|p| root.starts_with(p)) {
             return Err(Failure::new(
                 "io",
-                "Plaza scratch must be outside home and project",
+                "Plaza store must be outside home and project",
             ));
         }
-        let root = temp.join(format!("axiom-plaza-{}", base::unique()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&root)
-                .map_err(plaza_io)?;
-        }
-        #[cfg(not(unix))]
-        fs::create_dir(&root).map_err(plaza_io)?;
-        Ok(Self {
-            root,
-            rooms: HashMap::new(),
-        })
+        let rooms = Self::read_rooms(&root)?;
+        Ok(Self { root, rooms })
     }
 
     fn copy_room(&self, room: plaza::Room) -> Res<plaza::Room> {
@@ -151,7 +193,7 @@ impl PlazaScratch {
             .and_then(|p| p.canonicalize().ok())
             .is_some_and(|project| self.root.starts_with(project))
         {
-            return Err(Failure::new("io", "Plaza scratch must be outside the project"));
+            return Err(Failure::new("io", "Plaza store must be outside the project"));
         }
         let session_dir = Path::new("modes/sessions").join(&room.session.id);
         fs::create_dir_all(self.root.join(&session_dir)).map_err(plaza_io)?;
@@ -177,12 +219,6 @@ impl PlazaScratch {
         let file = format!("{}.json", room.run.id);
         fs::copy(room.home.join("modes/runs").join(&file), runs.join(file)).map_err(plaza_io)?;
         plaza::resume(&self.root, &room.session.id)
-    }
-}
-
-impl Drop for PlazaScratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -310,12 +346,21 @@ impl ModesEngine {
                 .id)
         })
     }
+    fn plaza_root(&self) -> Res<PathBuf> {
+        match &self.plaza_root {
+            Some(root) => Ok(root.clone()),
+            None => default_plaza_root(&self.home),
+        }
+    }
     fn plaza_record(&self, id: &str) -> Option<(PathBuf, String)> {
         let legacy = self.lookup(&format!("plaza:{id}"), id);
-        let scratch = self
+        let mut scratch = self
             .plaza_scratch
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if scratch.is_none() {
+            *scratch = PlazaScratch::existing(&self.plaza_root().ok()?).ok().flatten();
+        }
         if let Some(scratch) = scratch.as_ref() {
             if let Some(sid) = scratch.session(id, legacy.as_deref()) {
                 return Some((scratch.root.clone(), sid.to_owned()));
@@ -329,6 +374,9 @@ impl ModesEngine {
             .plaza_scratch
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if scratch.is_none() {
+            *scratch = PlazaScratch::existing(&self.plaza_root()?)?;
+        }
         if let Some(scratch) = scratch.as_ref() {
             if let Some(sid) = scratch.session(id, legacy.as_deref()) {
                 return plaza::resume(&scratch.root, sid);
@@ -338,6 +386,7 @@ impl ModesEngine {
         let scratch = match &mut *scratch {
             Some(scratch) => scratch,
             slot @ None => slot.insert(PlazaScratch::new(
+                &self.plaza_root()?,
                 &self.home,
                 legacy.as_ref().and_then(|room| room.session.project.as_deref()),
             )?),
@@ -362,6 +411,7 @@ impl ModesEngine {
             plaza::open(&scratch.root, None, &[], budgets)?
         };
         scratch.rooms.insert(id.to_owned(), room.session.id.clone());
+        scratch.persist()?;
         Ok(room)
     }
     fn tools(&self, session: &str) -> ReadOnly {

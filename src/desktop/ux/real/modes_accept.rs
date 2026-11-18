@@ -706,7 +706,8 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
         Arc::new(FakeRouter),
         r.engine.wish.clone(),
         r.quick.clone(),
-    );
+    )
+    .with_plaza_root(r.plaza.path().join("tool-plaza"));
 
     let previous = engine.plaza("room");
     assert_eq!(previous.messages.len(), 2);
@@ -798,7 +799,7 @@ fn plaza_unknown_spend_is_not_reported_as_zero() {
         }
     }
     let rig = rig();
-    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone());
+    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone()).with_plaza_root(rig.plaza.path().join("unpriced"));
     engine.plaza_send("unknown-price", &PlazaAsk::Say { text: "hello".into(), mentions: vec![Speaker::Core] }).unwrap();
     let room = engine.plaza("unknown-price");
     let seat = room.seats.iter().find(|seat| seat.member == Speaker::Core).unwrap();
@@ -842,4 +843,116 @@ fn plaza_turns_and_pins_survive_an_engine_restart() {
     );
     assert_eq!(restored.pins.len(), 1, "Plaza pins must survive an engine restart");
     assert_eq!(before, tree(r._home.path()), "restart must leave home untouched");
+}
+
+fn files_named(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    tree(root)
+        .into_iter()
+        .filter(|(p, v)| v.is_some() && p.file_name().is_some_and(|f| f == name))
+        .map(|(p, _)| root.join(p))
+        .collect()
+}
+
+fn production_engine(r: &Rig, plaza_root: std::path::PathBuf) -> ModesEngine {
+    let script = r._home.path().join("fake-model.py");
+    std::fs::write(
+        &script,
+        "import json\nprint(json.dumps({'type':'result','result':json.dumps({'text':'real reply','tool_requests':[]}),'usage':{'input_tokens':10,'output_tokens':5},'total_cost_usd':0.02}))\n",
+    )
+    .unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into());
+    let command = Ok(vec![python, "-I".into(), script.to_string_lossy().into_owned()]);
+    let commands = crate::modes::runners::MemberCommands {
+        claude: command.clone(),
+        agy: command.clone(),
+        codex: command,
+    };
+    ModesEngine::new(
+        r._home.path(),
+        Arc::new(crate::modes::runners::ModelProvider::with_commands(
+            r._home.path().into(),
+            commands,
+        )),
+        Arc::new(FakeRouter),
+        Arc::new(ServiceLauncher {
+            home: r._home.path().into(),
+            start: r.start.clone(),
+        }),
+        r.quick.clone(),
+    )
+    .with_plaza_root(plaza_root)
+}
+
+#[test]
+fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
+    let r = rig();
+    let root = r.plaza.path().join("production");
+    let engine = production_engine(&r, root.clone());
+    engine
+        .plaza_send(
+            "metered",
+            &PlazaAsk::Say {
+                text: "hello".into(),
+                mentions: vec![Speaker::Fable],
+            },
+        )
+        .unwrap();
+    let room = engine.plaza("metered");
+    assert_eq!(room.messages.len(), 2, "the production provider must answer");
+    let seat = room.seats.iter().find(|s| s.member == Speaker::Fable).unwrap();
+    let spent = seat.spent_usd;
+    assert!(
+        spent.is_some_and(|usd| usd > 0.0),
+        "Plaza spend must be recorded in the durable store: {spent:?}"
+    );
+    drop(engine);
+    let again = production_engine(&r, root.clone());
+    let seat = again
+        .plaza("metered")
+        .seats
+        .into_iter()
+        .find(|s| s.member == Speaker::Fable)
+        .unwrap();
+    assert_eq!(seat.spent_usd, spent, "Plaza spend must survive an engine restart");
+    assert!(!files_named(&root, "spend.json").is_empty());
+}
+
+#[test]
+#[ignore = "A2a/A2b: needs src/modes/runners.rs and src/engine/budgets.rs owners (desk-gates follow-up) to route metering outside home"]
+fn plaza_production_provider_leaves_home_unchanged_while_metering() {
+    let r = rig();
+    let engine = production_engine(&r, r.plaza.path().join("production"));
+    let before = tree(r._home.path());
+    engine
+        .plaza_send(
+            "metered",
+            &PlazaAsk::Say {
+                text: "hello".into(),
+                mentions: vec![Speaker::Fable],
+            },
+        )
+        .unwrap();
+    let after = tree(r._home.path());
+    let changed: std::collections::BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .filter(|p| p.file_name().is_none_or(|f| f != "fake-model.py"))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "A2a/A2b open: production ModelProvider writes under home: {changed:?}"
+    );
+}
+
+#[test]
+#[ignore = "A2c: needs src/codex/slots.rs and council::claude_call owners (desk-gates follow-up) to keep slot and work-dir state outside home"]
+fn plaza_astra_and_argon_calls_leave_home_unchanged() {
+    panic!("A2c open: Astra slot acquisition and Argon/Claude work dirs still use home");
+}
+
+#[test]
+#[ignore = "A2d: needs src/modes/readonly.rs and src/memory owners (desk-gates follow-up) for a read-only memory API"]
+fn plaza_memory_tools_read_existing_memory_without_writing_home() {
+    panic!("A2d open: memory_search and memory_get cannot reach the user's memory read-only");
 }
