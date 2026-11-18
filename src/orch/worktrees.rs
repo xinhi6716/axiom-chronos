@@ -342,14 +342,12 @@ fn writer_impl(
     let existing = storage.get(&path)?;
     let lease = storage.lease(&path)?;
     let fresh = !path.exists();
+    let new_branch = fresh && commit(repo, &branch_ref).is_err();
     if fresh {
         disk(&path)?;
         fs::create_dir_all(path.parent().ok_or_else(|| io("writer has no parent"))?).map_err(io)?;
-        if commit(repo, &branch_ref).is_ok() {
-            if !existing
-                .as_ref()
-                .is_some_and(|e| e.meta["engine_created"] == true)
-            {
+        if !new_branch {
+            if !existing.is_some_and(|e| e.meta["engine_created"] == true) {
                 return Err(Failure::new(
                     "ownership_conflict",
                     "writer branch is not engine-owned",
@@ -364,10 +362,9 @@ fn writer_impl(
                 &[&integration],
             )?;
         }
-    } else if !existing
-        .as_ref()
-        .is_some_and(|e| e.state == EntryState::Present && e.meta["engine_created"] == true)
-        || worktree::common_dir(&path)?.as_ref() != Some(&ctx.common)
+    } else if !existing.is_some_and(|e| {
+        e.state == EntryState::Present && e.meta["engine_created"] == true
+    }) || worktree::common_dir(&path)?.as_ref() != Some(&ctx.common)
         || git(&path, &["symbolic-ref", "HEAD"])? != branch_ref
     {
         return Err(Failure::new(
@@ -376,7 +373,7 @@ fn writer_impl(
         ));
     }
 
-    let result: Res<(Writer, Option<Lease>)> = (|| {
+    let (writer, target) = (|| -> Res<_> {
         let work = worktree::register_engine(&ctx.home, &path, &ctx.owner)?
             .ok_or_else(|| Failure::new("git", "writer is not a linked worktree"))?;
         storage.set_meta(&path, json!({"writer_lock": lock_path}))?;
@@ -384,26 +381,45 @@ fn writer_impl(
         let resumed = work.meta["writer_base"]
             .as_str()
             .filter(|_| !fresh || head != integration);
-        let base = if let Some(base) = resumed {
+        let (base, head) = if let Some(base) = resumed {
             if !oid(base) || !ancestor(repo, base, &head)? {
                 return Err(Failure::new(
                     "tree_changed",
                     "writer head no longer includes its recorded base",
                 ));
             }
-            base.to_owned()
+            (base.to_owned(), head)
         } else {
-            if !ancestor(repo, &integration, &head)? {
-                merge(&path, &integration)?;
-            }
-            for tip in &tips {
-                merge(&path, tip)?;
-            }
-            let base = commit(&path, "HEAD")?;
+            let abort_merge = || {
+                if commit(&path, "MERGE_HEAD").is_ok() {
+                    git(&path, &["merge", "--abort"])?;
+                }
+                Ok::<(), Failure>(())
+            };
+            abort_merge()?;
+            clean_checkout(&path, &head)?;
+            let compose = || {
+                if !ancestor(repo, &integration, &head)? {
+                    merge(&path, &integration)?;
+                }
+                tips.iter().try_for_each(|tip| merge(&path, tip))?;
+                commit(&path, "HEAD")
+            };
+            let base = compose().or_else(|error| {
+                abort_merge()?;
+                git(&path, &["reset", "--keep", &head])?;
+                if fresh {
+                    worktree_cmd(repo, &["worktree", "remove", "--"], &path, &[])?;
+                    if new_branch {
+                        git(repo, &["branch", "-D", "--", &branch])?;
+                    }
+                    storage.mark_deleted(&path, ledger::now())?;
+                }
+                Err(error)
+            })?;
             storage.set_meta(&path, json!({"writer_base": base}))?;
-            base
+            (base.clone(), base)
         };
-        let head = commit(&path, "HEAD")?;
         clean_checkout(&path, &head)?;
         let tree = git(&path, &["rev-parse", "HEAD^{tree}"])?;
         let target = worktree::writer_target(&ctx.home, &path, &ctx.owner)?;
@@ -421,8 +437,7 @@ fn writer_impl(
             },
             target_lease,
         ))
-    })();
-    let (writer, target) = result?;
+    })()?;
     if current_attempt(store, unit)? != attempt {
         return Err(Failure::new(
             "conflict",
@@ -551,15 +566,12 @@ pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     let ctx = Context::new(store, repo)?;
     let path = ctx.path(store, unit);
     let local = held()?.remove(&path);
-    let _local = match local {
-        Some(writer) => writer,
-        None => {
-            let _lock = lock(
-                &ctx.lock_dir()?.join(format!("writer-{unit}.lock")),
-                "writer_held",
-            )?;
-            return Ok(());
-        }
+    let Some(_local) = local else {
+        let _lock = lock(
+            &ctx.lock_dir()?.join(format!("writer-{unit}.lock")),
+            "writer_held",
+        )?;
+        return Ok(());
     };
     let storage = Ledger::open(&ctx.home)?;
     let Some(row) = storage.get(&path)? else {
