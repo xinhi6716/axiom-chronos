@@ -144,7 +144,6 @@ struct Case {
 impl Case {
     fn new() -> Self {
         Self {
-            // Keep ancestor names in the system temp path out of readable-path assertions.
             dir: tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap(),
             a: Fake::new("a"),
             b: Fake::new("b"),
@@ -188,6 +187,7 @@ impl Case {
 }
 #[test]
 fn synthesis_rejects_a_plan_change_without_tier() {
+    if crate::isolated_home(concat!(module_path!(), "::", "synthesis_rejects_a_plan_change_without_tier")) { return; }
     let mut c = Case::new();
     c.synth.mode = "missing-tier";
     let error = c.run(10., &AtomicBool::new(false)).unwrap_err();
@@ -200,6 +200,7 @@ fn synthesis_rejects_a_plan_change_without_tier() {
 
 #[test]
 fn complete_gate_resume_and_tamper() {
+    if crate::isolated_home(concat!(module_path!(), "::", "complete_gate_resume_and_tamper")) { return; }
     let c = Case::new();
     let cfg = c.cfg(10.);
     let stop = AtomicBool::new(false);
@@ -247,12 +248,32 @@ fn complete_gate_resume_and_tamper() {
     for fake in [&c.a, &c.b, &c.c] {
         for paths in fake.paths.lock().unwrap().iter() {
             assert_eq!(paths, &vec![cfg.cwd.clone(), cfg.cwd.join("src/a")]);
-            assert!(!paths.iter().any(|p| p.to_string_lossy().contains("plan")));
+            assert!(!paths.iter().any(|p| reads_plan_below(c.dir.path(), p)));
         }
+    }
+}
+
+fn reads_plan_below(root: &Path, path: &Path) -> bool {
+    let root = root.to_string_lossy().replace('\\', "/");
+    let path = path.to_string_lossy().replace('\\', "/");
+    let below = path.strip_prefix(root.trim_end_matches('/')).expect("readable path must be under the Case temp dir");
+    assert!(below.is_empty() || below.starts_with('/'), "readable path must be below the Case temp dir");
+    below.contains("plan")
+}
+
+#[test]
+fn plan_check_reads_only_below_the_temp_dir() {
+    if crate::isolated_home(concat!(module_path!(), "::plan_check_reads_only_below_the_temp_dir")) { return; }
+    for root in ["/home/u/planb/council/.tmpX", r"C:\Users\u\planb\council\.tmpX"] {
+        assert!(!reads_plan_below(Path::new(root), Path::new(&format!("{root}/src/a"))),
+            "plan_check_reads_only_below_the_temp_dir: ancestor plan must pass: {root}");
+        assert!(reads_plan_below(Path::new(root), Path::new(&format!("{root}/plan/x"))),
+            "plan_check_reads_only_below_the_temp_dir: descendant plan must be caught: {root}");
     }
 }
 #[test]
 fn cancel_then_resume() {
+    if crate::isolated_home(concat!(module_path!(), "::", "cancel_then_resume")) { return; }
     let mut c = Case::new();
     c.red.stop_on_call = true;
     let cfg = c.cfg(10.);
@@ -271,13 +292,13 @@ fn cancel_then_resume() {
 }
 #[test]
 fn degraded_members_are_recorded_and_two_valid_are_required() {
+    if crate::isolated_home(concat!(module_path!(), "::", "degraded_members_are_recorded_and_two_valid_are_required")) { return; }
     let mut c = Case::new();
     c.c.mode = "missing";
     let stop = AtomicBool::new(false);
     c.run(10., &stop).unwrap();
     let s = state::load(&c.cfg(10.).store).unwrap().unwrap();
     assert_eq!(s.stages[0].members["c"], "Missing");
-    // The member that delivered nothing is on record with its reason, not only its status.
     assert_eq!(s.stages[0].detail.as_deref(), Some("c: missing"));
     let mut c = Case::new();
     c.b.mode = "invalid";
@@ -293,6 +314,7 @@ fn degraded_members_are_recorded_and_two_valid_are_required() {
 }
 #[test]
 fn refused_reads_and_empty_answers_are_on_record_not_silent() {
+    if crate::isolated_home(concat!(module_path!(), "::", "refused_reads_and_empty_answers_are_on_record_not_silent")) { return; }
     const AGY: &str = "agy refused read_file (ReadFile)";
     const FABLE: &str = "refused: Read E:/refs/brief.md";
     let mut c = Case::new();
@@ -307,7 +329,6 @@ fn refused_reads_and_empty_answers_are_on_record_not_silent() {
     let s = state::load(&c.cfg(10.).store).unwrap().unwrap();
     let investigation = &s.stages[0];
     assert_eq!(investigation.stage, Stage::Investigation);
-    // A usable answer keeps its refused reads on record; a valid but empty one is no finding.
     assert_eq!(
         investigation.detail.as_deref(),
         Some(format!("b: ok; {FABLE}; c: no findings; {AGY}").as_str())
@@ -329,7 +350,6 @@ fn refused_reads_and_empty_answers_are_on_record_not_silent() {
             "{stage:?}"
         );
     }
-    // Empty answers do not make up the quorum, and each says why it counted for nothing.
     let mut c = Case::new();
     c.b.mode = "empty";
     c.c.mode = "empty";
@@ -347,6 +367,7 @@ fn refused_reads_and_empty_answers_are_on_record_not_silent() {
 }
 #[test]
 fn stage_prompts_ask_for_exactly_the_json_their_schema_checks() {
+    if crate::isolated_home(concat!(module_path!(), "::", "stage_prompts_ask_for_exactly_the_json_their_schema_checks")) { return; }
     let c = Case::new();
     c.run(10., &AtomicBool::new(false)).unwrap();
     for fake in [&c.red, &c.pre, &c.synth] {
@@ -392,6 +413,7 @@ fn stage_prompts_ask_for_exactly_the_json_their_schema_checks() {
 }
 #[test]
 fn program_members_read_evidence_outside_cwd_and_say_when_they_could_not() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_members_read_evidence_outside_cwd_and_say_when_they_could_not")) { return; }
     let temp = tempfile::tempdir().unwrap();
     let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
     let refs = home.join("refs");
@@ -450,27 +472,18 @@ fn program_members_read_evidence_outside_cwd_and_say_when_they_could_not() {
     );
 }
 #[test]
-fn budget_cut_and_missing_ruling() {
-    let c = Case::new();
+fn budget_never_cuts_and_missing_ruling() {
+    if crate::isolated_home(concat!(module_path!(), "::", "budget_never_cuts_and_missing_ruling")) { return; }
     let stop = AtomicBool::new(false);
-    let err = c.run(0., &stop).unwrap_err();
-    assert!(err.kind == "too_few_members" || err.kind == "budget_cut");
-    assert_eq!(
-        c.a.calls.load(Ordering::SeqCst)
-            + c.b.calls.load(Ordering::SeqCst)
-            + c.c.calls.load(Ordering::SeqCst),
-        0
-    );
-    let partial = Case::new();
-    assert_eq!(partial.run(0.015, &stop).unwrap_err().kind, "budget_cut");
-    assert_eq!(
-        partial.a.calls.load(Ordering::SeqCst)
-            + partial.b.calls.load(Ordering::SeqCst)
-            + partial.c.calls.load(Ordering::SeqCst),
-        2
-    );
-    let state = state::load(&partial.cfg(0.015).store).unwrap().unwrap();
-    assert!(state.stages[0].members.values().any(|s| s == "BudgetCut"));
+    for cap in [0.0, 0.015] {
+        let c = Case::new();
+        let result = c.run(cap, &stop);
+        assert!(result.is_ok(), "research budget must never cut a member or stage: {result:?}");
+        assert_eq!(result.unwrap()["complete"], true, "uncapped research program completes");
+        assert!(c.a.calls.load(Ordering::SeqCst) > 0);
+        assert!(c.b.calls.load(Ordering::SeqCst) > 0);
+        assert!(c.c.calls.load(Ordering::SeqCst) > 0);
+    }
     let mut c = Case::new();
     c.judge.missing = true;
     assert_eq!(c.run(10., &stop).unwrap_err().kind, "malformed");
@@ -481,6 +494,7 @@ fn budget_cut_and_missing_ruling() {
 
 #[test]
 fn fable_once_reports_missing_command() {
+    if crate::isolated_home(concat!(module_path!(), "::", "fable_once_reports_missing_command")) { return; }
     let missing = || Err(axiom::base::Failure::new("not_installed", "not available"));
     let setup = axiom::council::Setup::new(missing(), missing());
     let temp = tempfile::tempdir().unwrap();
@@ -501,7 +515,7 @@ fn fable_once_reports_missing_command() {
 
 mod council_stage_integration {
     use super::common;
-    use axiom::council::{self, CrossReply, CrossRequest, Setup, Status};
+    use axiom::council::{CrossReply, CrossRequest, Setup, Status};
     use axiom::research_program::runner::CouncilStage;
     use regex::Regex;
     use serde_json::{json, Value};
@@ -609,6 +623,7 @@ mod council_stage_integration {
 
     #[test]
     fn program_council_argon_every_round_and_pool() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_council_argon_every_round_and_pool")) { return; }
         use axiom::usage::pools::{self, Pool};
         let case = Case::new();
         let mut setup = case.setup("disagree,resolve-a", "disagree");
@@ -629,6 +644,7 @@ mod council_stage_integration {
     }
     #[test]
     fn program_council_off_calls_argon_once() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_council_off_calls_argon_once")) { return; }
         let case = Case::new();
         let setup = case.setup("disagree,resolve-a", "disagree");
         case.run(&setup, &Astra::ok()).unwrap();
@@ -758,6 +774,7 @@ mod bridge_program {
 
     #[test]
     fn program_members_get_the_project_home_store_and_named_refs_and_read_outside_cwd() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_members_get_the_project_home_store_and_named_refs_and_read_outside_cwd")) { return; }
         let p = Program::new();
         p.run("", &p.brief);
         let expected = vec![
@@ -768,7 +785,14 @@ mod bridge_program {
         ];
         let agy = p.investigation_call("argon");
         let agy_argv = argv(&agy);
-        assert_eq!(added(&agy_argv), expected);
+        let roots = added(&agy_argv);
+        assert_eq!(roots.len(), expected.len());
+        assert_eq!(roots[0], PathBuf::from(agy["cwd"].as_str().unwrap()));
+        assert_eq!(roots[2], roots[1].join("orchestrate/demo"));
+        assert_eq!(roots[3], roots[1].join("refs"));
+        assert!(roots[1] != p.home, "Argon must receive a separate evidence view without sibling work directories");
+        assert!(!p.home.starts_with(&roots[1]), "Argon must receive a separate evidence view without sibling work directories");
+        assert!(roots[1].components().any(|c| c.as_os_str().to_string_lossy().starts_with(".argon-evidence-")), "Argon must receive a separate evidence view without sibling work directories");
         assert!(agy_argv.iter().any(|a| a == "--sandbox"));
         assert_eq!(value_of(&agy_argv, "--mode"), "plan");
         let fable = p.investigation_call("fable");
@@ -777,10 +801,7 @@ mod bridge_program {
         assert_eq!(value_of(&fable_argv, "--tools"), "Read,Glob,Grep");
         assert_eq!(value_of(&fable_argv, "--allowedTools"), "Read,Glob,Grep");
         assert!(fable_argv.iter().any(|a| a == "--restricted"));
-        for call in [&agy, &fable] {
-            assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), p.cwd);
-        }
-        // Both read the brief under the data home, outside their cwd, and their findings say so.
+        assert_eq!(PathBuf::from(fable["cwd"].as_str().unwrap()), p.cwd);
         let program = research_program::program_dir(&p.store);
         for member in ["argon", "fable"] {
             let findings = program
@@ -802,6 +823,7 @@ mod bridge_program {
 
     #[test]
     fn an_empty_answer_after_refused_reads_is_on_record_and_not_a_finding() {
+    if crate::isolated_home(concat!(module_path!(), "::", "an_empty_answer_after_refused_reads_is_on_record_and_not_a_finding")) { return; }
         let p = Program::new();
         let reply = p.run("empty-items", &p.outside);
         assert_eq!(
@@ -831,4 +853,26 @@ mod bridge_program {
             assert!(!dir.join("findings.json").exists(), "{member}");
         }
     }
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }

@@ -238,7 +238,10 @@ impl ModelProvider {
         if tokens.is_some() {
             budgets::record_model(store, &self.home, role, model, usd, input, output, "modes")?;
         } else {
-            budgets::record(store, role, model, usd, input, output, "modes")?;
+            let receipt = json!({"model": model, "usd": usd, "usage_unknown": true,
+                "input_tokens": null, "cached_input_tokens": null, "uncached_input_tokens": null,
+                "output_tokens": null, "unpriced_tokens": null});
+            budgets::record_receipt(store, role, &receipt, "modes")?;
             pools::charge(&self.home, model, None, usd, "modes")?;
         }
         Ok(())

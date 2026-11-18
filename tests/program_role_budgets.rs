@@ -3,7 +3,10 @@ mod common;
 use axiom::{
     bridge::server::{self, Bridge, Config},
     council,
-    engine::{kinds, policy},
+    engine::{
+        budgets::{self, Role},
+        kinds, policy,
+    },
     orch::{
         self,
         events::{self, Event},
@@ -79,7 +82,14 @@ impl Fixture {
     }
 
     fn requests(&self) -> usize {
-        lines(&self.member_log) + lines(&self.codex_log)
+        lines(&self.member_log)
+            + fs::read_to_string(&self.codex_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| {
+                    serde_json::from_str::<Value>(line).unwrap()["method"] == "turn/start"
+                })
+                .count()
     }
 }
 
@@ -88,21 +98,24 @@ fn lines(path: &Path) -> usize {
 }
 
 #[test]
-fn exhausted_refuses_before_any_member() {
+fn exhausted_budget_never_refuses_a_member() {
+    if crate::isolated_home(concat!(module_path!(), "::", "exhausted_budget_never_refuses_a_member")) { return; }
     let f = Fixture::new(Some("0"));
     let result = f.call();
-    assert_eq!(result["status"], "refused", "{result}");
-    assert_eq!(result["error"]["kind"], "budget_exceeded");
-    assert_eq!(lines(&f.member_log), 0);
-    assert_eq!(lines(&f.codex_log), 0);
-    assert!(!f.events().iter().any(|e| e.kind == kinds::ROLE_SPEND));
+    assert_ne!(result["status"], "refused", "program role budget must never refuse members: {result}");
+    assert!(
+        f.requests() > 0,
+        "an exhausted budget must still run members"
+    );
+    assert!(f.events().iter().any(|e| e.kind == kinds::ROLE_SPEND));
 }
 
 #[test]
 fn budget_left_records_program_spend() {
+    if crate::isolated_home(concat!(module_path!(), "::", "budget_left_records_program_spend")) { return; }
     let f = Fixture::new(Some("1000"));
     let result = f.call();
-    assert_ne!(result["status"], "refused", "{result}");
+    assert_ne!(result["status"], "refused", "program role budget must never refuse members: {result}");
     let spend: Vec<_> = f
         .events()
         .into_iter()
@@ -118,38 +131,115 @@ fn budget_left_records_program_spend() {
 }
 
 #[test]
-fn mid_run_exhaustion_stops_later_requests() {
-    // Any council_member budget refuses every call after the first unpriced spend,
-    // so a budgeted baseline depends on which member wins the race. Only an
-    // unbudgeted run gives a fixed request count to compare against.
-    let baseline = Fixture::new(None);
-    baseline.call();
-    let f = Fixture::new(Some("0.0000001"));
-    f.call();
-    let events = f.events();
-    let first_spend = events
-        .iter()
-        .find(|e| e.kind == kinds::ROLE_SPEND)
-        .expect("expected the first member's spend");
-    assert!(first_spend.data["usd"].is_null());
-    assert!(events.iter().any(|e| e.kind == kinds::BUDGET_EXCEEDED
-        && e.data["call"] == "program"
-        && e.data["role"] == "council_member"));
-    assert!(
-        events
-            .iter()
-            .filter(|e| e.kind == kinds::ROLE_SPEND)
-            .count()
-            <= baseline
-                .events()
+fn mid_run_exhaustion_never_stops_requests() {
+    if crate::isolated_home(concat!(module_path!(), "::", "mid_run_exhaustion_never_stops_requests")) { return; }
+    let temp = common::temp();
+    let home = temp.path().join("home");
+    for run in ["first-run", "second-run"] {
+        let store = temp.path().join(run);
+        for role in [Role::CouncilMember, Role::Reviewer] {
+            policy::set(&store, &format!("budget.{}", role.name()), "0.50").unwrap();
+            let mut requests = Vec::new();
+            let mut decisions = Vec::new();
+            for request in 0..5 {
+                let call = format!("program/{request}");
+                let decision = if request % 2 == 0 {
+                    budgets::check(&store, role, &call)
+                } else {
+                    budgets::check_model(&store, &home, role, &call, "gpt-6-astra")
+                };
+                if decision.is_ok() {
+                    requests.push(request);
+                    budgets::record(
+                        &store,
+                        role,
+                        "gpt-6-astra",
+                        Some(0.75),
+                        100 + request,
+                        20,
+                        &call,
+                    )
+                    .unwrap();
+                }
+                decisions.push(decision);
+            }
+            assert_eq!(
+                requests,
+                [0, 1, 2, 3, 4],
+                "{}: later requests must execute: {decisions:?}",
+                role.name()
+            );
+            assert!(decisions.iter().all(Result::is_ok), "{decisions:?}");
+            assert!(
+                budgets::check_model(&store, &home, role, "after-program", "gpt-6-astra").is_ok()
+            );
+            let saved = events::read_events(&store, 0).unwrap();
+            let exceeded: Vec<_> = saved
                 .iter()
-                .filter(|e| e.kind == kinds::ROLE_SPEND)
-                .count()
-    );
-    assert!(
-        f.requests() <= baseline.requests(),
-        "mid-run: {}, baseline: {}",
-        f.requests(),
-        baseline.requests()
-    );
+                .filter(|e| e.kind == kinds::BUDGET_EXCEEDED && e.data["role"] == role.name())
+                .collect();
+            assert_eq!(
+                exceeded.len(),
+                1,
+                "one notification per role per run: {exceeded:?}"
+            );
+            assert_eq!(exceeded[0].data["call"], "program/1");
+            assert_eq!(exceeded[0].data["limit_usd"], 0.5);
+            assert_eq!(
+                exceeded[0].data["spent_usd"], 0.75,
+                "the notification records the first crossing, not the final total"
+            );
+            let spend: Vec<_> = saved
+                .iter()
+                .filter(|e| e.kind == kinds::ROLE_SPEND && e.data["role"] == role.name())
+                .collect();
+            assert_eq!(spend.len(), 5);
+            for (request, event) in spend.iter().enumerate() {
+                assert_eq!(event.data["call"], format!("program/{request}"));
+                assert_eq!(event.data["model"], "gpt-6-astra");
+                assert_eq!(event.data["input_tokens"], 100 + request as u64);
+                assert_eq!(event.data["output_tokens"], 20);
+                assert_eq!(event.data["usd"], 0.75);
+            }
+            assert!(
+                spend[0].seq < exceeded[0].seq && exceeded[0].seq < spend[1].seq,
+                "notify at the crossing and still run the next request"
+            );
+            assert_eq!(budgets::spent(&store, role).unwrap().usd, 3.75);
+            assert!(!saved
+                .iter()
+                .any(|e| e.kind == "budget_cut" || e.data.to_string().contains("budget_cut")));
+        }
+        assert_eq!(
+            events::read_events(&store, 0)
+                .unwrap()
+                .iter()
+                .filter(|e| e.kind == kinds::BUDGET_EXCEEDED)
+                .count(),
+            2,
+            "each run must notify once for each of its two roles"
+        );
+    }
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }
