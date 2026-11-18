@@ -87,7 +87,7 @@ fn menu_anchor_and_center() {
 
 fn has_context_menu(source: &str) -> bool {
     source.contains("this.open_cursor_menu(window, cx)")
-        && source.contains("PopupMenu::new(\"popup-menu\"") && source.contains("MouseButton::Right")
+        && source.contains("PopupMenu::new(menu_id, ") && source.contains("MouseButton::Right")
 }
 
 #[test]
@@ -190,11 +190,32 @@ fn production_uses_scaled_text_and_radii() {
     assert!(!has_literal_chrome_sizes(production));
 }
 
+const COMPONENTS_IMPORT: &str = "use crate::desktop::components::{Button, IconButton, PopupMenu};";
+
+fn foreign_popup_menus(source: &str) -> Vec<String> {
+    source.lines().filter(|line| line.contains("PopupMenu") && line.trim() != COMPONENTS_IMPORT
+        && (line.contains("::PopupMenu") || line.contains("PopupMenu {") || line.trim_start().starts_with("use ")))
+        .map(str::to_string).collect()
+}
+
 #[test]
 fn mesh_has_no_foreign_view_dependencies() {
     let source = include_str!("../mesh.rs");
     for forbidden in ["palette::", "plain_text::", "superswitch::", "gpui_kit::component::button", ".capped()"] {
         assert!(!source.contains(forbidden), "{forbidden}");
+    }
+    assert!(source.contains(COMPONENTS_IMPORT), "PopupMenu comes from components, exactly");
+    let production = source.split("#[cfg(test)]").next().unwrap();
+    assert_eq!(foreign_popup_menus(production), Vec::<String>::new(), "mesh uses only components::PopupMenu");
+}
+
+#[test]
+fn foreign_popup_menus_are_detected() {
+    assert!(foreign_popup_menus(COMPONENTS_IMPORT).is_empty());
+    assert!(foreign_popup_menus("let m = PopupMenu::new(menu_id, &t);").is_empty());
+    for foreign in ["use gpui_kit::component::popup_menu::PopupMenu;", "use gpui_kit::*; use x::PopupMenu;",
+        "let m = gpui_kit::PopupMenu::new(a, b);", "use crate::desktop::components::PopupMenu;"] {
+        assert_eq!(foreign_popup_menus(foreign).len(), 1, "{foreign}");
     }
 }
 
@@ -270,4 +291,23 @@ fn mesh_has_no_registered_capture_targets() {
     let target = Target { id: "mesh.unregistered", group: "mesh", opening: Opening::Page("unknown"), panels: &[], actions: &[], states: &[] };
     let mut state = super::super::demo::state();
     assert_eq!(targets::prepare(&target, CaptureState::Live, &mut state), Err(Unregistered { target: target.id.into(), state: CaptureState::Live }));
+}
+
+#[test]
+fn measuring_and_drawing_label_elements_share_one_driver_state() {
+    use crate::desktop::{motion::{Driver, FrameAsk}, ux::celestial::DualCore};
+    let at = Instant::now();
+    let t = theme::night();
+    let dual = DualCore::Deciding { topic: "Pick a storage layout".into() };
+    let build = |driver: &mut Driver| dual.element(driver, Lang::En, &t, theme::Density::default()).is_some();
+    let mut once = Driver::at(at, false);
+    assert!(build(&mut once), "a deciding dual core renders a label");
+    assert_eq!(once.ask(true), FrameAsk::Next, "a deciding dual core asks for animation frames");
+    let mut twice = Driver::at(at, false);
+    assert!(build(&mut twice) && build(&mut twice));
+    assert_eq!(twice.ask(true), once.ask(true), "the measuring build must not change the frame request");
+    assert_eq!(twice.now(), once.now(), "the measuring build must not advance time");
+    let mut reduced = Driver::at(at, true);
+    assert!(build(&mut reduced) && build(&mut reduced));
+    assert_eq!(reduced.ask(true), FrameAsk::Idle, "reduced motion stays idle across both builds");
 }

@@ -11,6 +11,6 @@ pub fn section_heading(tokens: &Tokens, label: &str) -> Div {
 }
 
 #[cfg(test)]
-pub(super) fn heading_text(label: &str) -> Result<String, &'static str> {
-    Ok(text(label))
+pub(super) fn heading_text(label: &str) -> String {
+    text(label)
 }

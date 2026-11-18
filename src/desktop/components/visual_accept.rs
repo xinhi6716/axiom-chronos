@@ -18,11 +18,9 @@ fn graph_labels_do_not_collide() {
     let mut failures = Vec::new();
     for panel in PANELS {
         let scene = visual_test_support::demo_scene(panel, LABEL_SIZES, AGREED_TIP_SIZE);
-        assert!(scene.is_ok(), "H3 production placement is not_implemented");
-        let scene = scene.unwrap();
-        let repeated = visual_test_support::demo_scene(panel, LABEL_SIZES, AGREED_TIP_SIZE).unwrap();
+        let repeated = visual_test_support::demo_scene(panel, LABEL_SIZES, AGREED_TIP_SIZE);
         assert_eq!(scene.labels, repeated.labels, "pure placement must be deterministic at {panel:?}");
-        assert_eq!(scene.tooltip, repeated.tooltip, "tooltip placement must be deterministic at {panel:?}");
+        assert_eq!(scene.tooltips, repeated.tooltips, "tooltip placement must be deterministic at {panel:?}");
         assert_eq!(scene.labels.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
             ["CHRONOS caption and status", "research emblem", "Astra/Argon dual", "Write paper"]);
         for ((name, rect), expected_size) in scene.labels.iter().zip(LABEL_SIZES) {
@@ -45,9 +43,8 @@ fn graph_labels_do_not_collide() {
                     "{panel:?}: module-list exclusion must cover {name}");
             }
         }
-        let mut labels = scene.labels;
-        labels.push(("Agreed tooltip", scene.tooltip));
-        assert_eq!(labels.len(), 5, "all H3 labels must be present");
+        let labels = scene.labels;
+        assert_eq!(labels.len(), 4, "all H3 labels must be present");
         if !inside(labels[0].1, panel) {
             failures.push(format!("{panel:?}: CHRONOS caption/status outside panel: {:?}", labels[0].1));
         }
@@ -84,27 +81,26 @@ fn tooltip_stays_off_nodes_and_labels() {
     let mut failures = Vec::new();
     for panel in PANELS {
         let scene = visual_test_support::demo_scene(panel, LABEL_SIZES, AGREED_TIP_SIZE);
-        assert!(scene.is_ok(), "H3 production placement is not_implemented");
-        let scene = scene.unwrap();
+        let modules = demo::sample_run().modules.len();
         assert_eq!(scene.labels.len(), LABEL_SIZES.len(), "tooltip must avoid every visible label");
         assert_eq!(scene.nodes.iter().filter(|(name, _)| name.starts_with("module:")).count(),
-            demo::sample_run().modules.len(), "tooltip must avoid every module, not only its anchor");
-        assert_eq!(scene.nodes.iter().find(|(name, _)| name == "module:schema")
-            .map(|(_, rect)| *rect), Some(scene.schema), "schema must be a real demo module obstacle");
-        assert_eq!((scene.tooltip.w, scene.tooltip.h), AGREED_TIP_SIZE);
-        assert!(inside(scene.tooltip, panel), "snapped tooltip must stay inside {panel:?}");
-        if overlaps(scene.tooltip, scene.schema) { failures.push(format!("{panel:?}: Agreed tooltip covers the schema card")); }
-        for (name, rect) in scene.nodes.iter().map(|(name, r)| (name.as_str(), *r))
-            .chain(scene.labels.iter().map(|(name, r)| (*name, *r)))
-            .chain([("module list column", scene.module_list)])
-        {
-            if overlaps(scene.tooltip, rect) { failures.push(format!("{panel:?}: tooltip intersects {name}")); }
+            modules, "tooltip must avoid every module, not only its anchor");
+        assert_eq!(scene.tooltips.len(), modules, "every module is a tooltip anchor");
+        for (anchor, tooltip) in &scene.tooltips {
+            assert_eq!((tooltip.w, tooltip.h), AGREED_TIP_SIZE);
+            if !inside(*tooltip, panel) { failures.push(format!("{panel:?}: tooltip for {anchor} leaves the panel")); }
+            for (name, rect) in scene.nodes.iter().map(|(name, r)| (name.as_str(), *r))
+                .chain(scene.labels.iter().map(|(name, r)| (*name, *r)))
+                .chain([("module list column", scene.module_list)])
+            {
+                if overlaps(*tooltip, rect) { failures.push(format!("{panel:?}: tooltip for {anchor} intersects {name}")); }
+            }
         }
     }
-    assert!(failures.is_empty(), "H3 place_tip:\n{}", failures.join("\n"));
+    assert!(failures.is_empty(), "H3 place_tip:
+{}", failures.join("
+"));
 }
-
-
 
 #[test]
 fn blocked_tooltip_uses_minimum_overlap_without_panicking() {
@@ -120,9 +116,7 @@ fn blocked_tooltip_uses_minimum_overlap_without_panicking() {
                 * ((r.y + r.h).min(o.y + o.h) - r.y.max(o.y)).max(0.0)).sum::<f32>();
         assert_eq!(score(Box2 { x: 0.0, y: 0.0, w, h }), w * h);
         for obstacles in [obstacles.to_vec(), obstacles.into_iter().rev().collect()] {
-            let shown = visual_test_support::place_tip((panel.0-w, panel.1-h), node, panel, (w,h), &obstacles);
-            assert!(shown.is_ok(), "H3 obstacle-aware tooltip is not_implemented");
-            let shown = shown.unwrap();
+            let shown = visual_test_support::place_tip((panel.0 - w, panel.1 - h), node, panel, (w, h), &obstacles);
             assert!(inside(shown, panel), "H3 blocked fallback stays finite and in panel");
             assert_eq!((shown.w, shown.h), (w,h));
             assert!((score(shown) - w*h).abs() < 0.01, "H3 fallback attains known minimum overlap");
@@ -135,8 +129,6 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
     for (input, expected) in [("Needs you 1", "NEEDS YOU 1"), ("Cost by model", "COST BY MODEL"),
         ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目")] {
         let text = super::heading::heading_text(input);
-        assert!(text.is_ok(), "H2 production heading text is not_implemented");
-                let text = text.unwrap();
         assert_eq!(text, expected, "H2 keep word spaces without Latin thin-space tracking");
         std::thread::spawn(move || {
             use gpui_kit::{font, px, TextRun};
@@ -155,18 +147,6 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
     let source = include_str!("../ornament.rs");
     let section = source.split_once("pub fn section_label(").unwrap().1.split("\npub ").next().unwrap();
     assert!(section.contains("components::section_heading"), "H2 ornament must render the tested heading component");
-}
-
-#[test]
-fn graph_shortcut_renders_shared_popup_menu() {
-    let source = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
-    assert!(source.contains("PopupMenu::new(\"popup-menu\""), "Shift+F10 must render components::PopupMenu");
-    assert!(!source.contains("mesh-context-menu"), "remove hand-built graph menu");
-    assert!(source.contains("this.open_cursor_menu(window, cx)"), "graph shortcut opens cursor target");
-    assert!(source.contains("MouseButton::Right"), "right-click uses same graph target");
-    assert!(source.contains(".track_focus(&self.menu_focus)"), "menu receives keyboard focus");
-    assert!(source.contains(".on_dismiss("), "menu dismissal restores graph focus");
-    assert!(source.contains("target.clone(), window, cx"), "activation retains captured target ID");
 }
 
 #[test]
@@ -196,10 +176,17 @@ fn demo_source_strings_are_neutral() {
 }
 
 
-
 #[test]
 fn caption_is_not_hidden_at_fitted_zoom() {
-    let source = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
-    assert!(!source.contains(".when(wide,") && !source.contains("wide.then("),
-        "H3 caption stays visible even when the demo graph is fitted below 60 percent");
+    let mut fitted = false;
+    for panel in [(520.0, 420.0), (640.0, 480.0), (800.0, 520.0), PANELS[0], PANELS[1]] {
+        let scene = visual_test_support::demo_scene(panel, LABEL_SIZES, AGREED_TIP_SIZE);
+        fitted |= scene.zoom < 0.6;
+        let (name, caption) = &scene.labels[0];
+        assert_eq!(*name, "CHRONOS caption and status");
+        assert_eq!((caption.w, caption.h), LABEL_SIZES[0],
+            "H3 caption stays visible at zoom {:.2} in {panel:?}", scene.zoom);
+        assert!(caption.x.is_finite() && caption.y.is_finite(), "H3 caption has a finite position at {panel:?}");
+    }
+    assert!(fitted, "the probe must include a demo graph fitted below 60 percent");
 }

@@ -10,14 +10,39 @@ pub(super) struct MenuModel {
 }
 
 impl MenuModel {
-    pub(super) fn open(&mut self, _run: Option<&Run>, _node: Node, _position: Point<Pixels>) -> FocusOwner { FocusOwner::Graph }
-    pub(super) fn dismiss(&mut self) -> Option<FocusOwner> { None }
-    pub(super) fn activate(&mut self) -> FocusOwner { FocusOwner::Graph }
+    pub(super) fn open(&mut self, run: Option<&Run>, node: Node, position: Point<Pixels>) -> FocusOwner {
+        self.open = run.and_then(|run| menu_target(run, node)).map(|target| (target, position));
+        if self.open.is_some() {
+            self.epoch += 1;
+            FocusOwner::Menu
+        } else {
+            FocusOwner::Graph
+        }
+    }
+
+    pub(super) fn dismiss(&mut self) -> Option<FocusOwner> {
+        self.open.take().map(|_| FocusOwner::Graph)
+    }
+
+    pub(super) fn activate(&mut self) -> FocusOwner {
+        self.open = None;
+        FocusOwner::Graph
+    }
+
     pub(super) fn current(&self) -> Option<&(MenuTarget, Point<Pixels>)> { self.open.as_ref() }
+
     pub(super) fn id(&self) -> (&'static str, usize) { ("popup-menu", self.epoch) }
 }
 
-pub(super) fn resolve_menu_target(_run: &Run, _target: &MenuTarget) -> Option<(Node, Selection, String)> { None }
+pub(super) fn resolve_menu_target(run: &Run, target: &MenuTarget) -> Option<(Node, Selection, String)> {
+    match target {
+        MenuTarget::Unit { session, unit } if &run.session == session => run.units.iter().position(|u| &u.id == unit)
+            .map(|i| (Node::Unit(i), Selection::Unit(i), format!("{} — {}", run.units[i].id, run.units[i].title))),
+        MenuTarget::Module { session, module } if &run.session == session => run.modules.iter().position(|m| &m.id == module)
+            .map(|i| (Node::Module(i), Selection::Module(i), format!("{} — {}", run.modules[i].id, run.modules[i].purpose))),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
