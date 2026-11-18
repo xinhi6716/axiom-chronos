@@ -87,8 +87,30 @@ pub fn resolve_principles(text: &str) -> Vec<String> {
     hits.into_iter().map(|(_, id)| id).collect()
 }
 
-pub fn render_sharpen(_template: &str, _wish: &str) -> Res<String> {
-    Err(Failure::new("not_implemented", "render_sharpen"))
+pub fn render_sharpen(template: &str, wish: &str) -> Res<String> {
+    let wish = wish.trim();
+    if wish.is_empty() {
+        return Err(Failure::new("invalid_argument", "wish is empty"));
+    }
+    if !template.contains("{wish}") {
+        return Err(Failure::new(
+            "invalid_template",
+            "sharpen template has no {wish} slot",
+        ));
+    }
+    for key in ["Prototype choices:", "Owner choices:"] {
+        let filled = template.lines().any(|line| {
+            line.strip_prefix(key)
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+        if !filled {
+            return Err(Failure::new(
+                "invalid_template",
+                format!("sharpen template must supply {key}"),
+            ));
+        }
+    }
+    Ok(template.replace("{wish}", wish))
 }
 
 pub fn help_command(args: &[String]) -> i32 {
@@ -137,30 +159,24 @@ pub fn help_command(args: &[String]) -> i32 {
 
 pub fn sharpen_command(args: &[String]) -> i32 {
     let wish = args.join(" ");
-    let wish = wish.trim();
-    if wish.is_empty() {
+    if wish.trim().is_empty() {
         eprintln!("usage: axiom sharpen <wish>");
         return 2;
     }
-    let (_, template) = skill_asset("sharpen").expect("embedded sharpen skill");
-    let template = template
+    let (_, skill) = skill_asset("sharpen").expect("embedded sharpen skill");
+    let template = skill
         .split_once("## Chronos answer template")
-        .map(|(_, template)| template.trim());
-    let answer = template.filter(|text| {
-        text.contains("{wish}")
-            && ["Prototype choices:", "Owner choices:"].iter().all(|key| {
-                text.lines().any(|line| {
-                    line.strip_prefix(key)
-                        .is_some_and(|value| !value.trim().is_empty())
-                })
-            })
-    });
-    let Some(answer) = answer else {
-        eprintln!("axiom: sharpen template must supply prototype and owner choices");
-        return 2;
-    };
-    println!("{}", answer.replace("{wish}", wish));
-    0
+        .map_or("", |(_, template)| template.trim());
+    match render_sharpen(template, &wish) {
+        Ok(answer) => {
+            println!("{answer}");
+            0
+        }
+        Err(failure) => {
+            eprintln!("axiom: {}", failure.message);
+            2
+        }
+    }
 }
 
 fn name_boundary(text: &str, start: usize, len: usize) -> bool {

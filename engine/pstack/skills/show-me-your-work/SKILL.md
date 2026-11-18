@@ -35,7 +35,7 @@ ts	phase	decision	why	evidence	result
 
 Write each entry the way you'd tell a teammate what you did. Plain words, concrete actions, no AI speak or abstract jargon (the **unslop** skill applies to log text too).
 
-Use the helper `scripts/log.sh <logfile> <phase> <decision> <why> <evidence> <result>`. It stamps `ts`, writes the header on first use, strips stray tabs/newlines, and prefixes any cell starting with `=`, `+`, `-`, or `@` with a single quote. A bare `printf` appending a row works too, but mind those same bytes if cells come from generated or user-supplied text.
+Append each row with a plain write to the log file. Chronos ships no helper script. Write the header row first when the file is missing or empty, and always append, never truncate. Stamp `ts` in UTC ISO8601. Replace any tab, newline or carriage return inside a cell with a space so the row stays one line. Prefix any cell whose first character is `=`, `+`, `-`, or `@` with a single quote. The log is read in spreadsheets, so attacker-controlled evidence (PR titles, filenames, generated text) must not become formula execution when a reviewer opens the file.
 
 Log decision points and checkpoints, not every action: a fork chosen, a unit completed with its verification result, a pivot or revert with its trigger, a blocker surfaced, a gate fixed. For loop runs, one row per iteration. Skip the trivial and self-evident.
 

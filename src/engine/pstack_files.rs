@@ -118,7 +118,6 @@ pub const FILES: &[(&str, &str)] = &[
     asset!("pstack/skills/reflect/SKILL.md"),
     asset!("pstack/skills/sharpen/SKILL.md"),
     asset!("pstack/skills/show-me-your-work/references/decision-log-template.tsv"),
-    asset!("pstack/skills/show-me-your-work/scripts/log.sh"),
     asset!("pstack/skills/show-me-your-work/SKILL.md"),
     asset!("pstack/skills/statechart/SKILL.md"),
     asset!("pstack/skills/swarm/SKILL.md"),

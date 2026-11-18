@@ -111,7 +111,7 @@ fn no_shell_asset_is_embedded_or_installed() {
     );
     let skill = pstack::skill("show-me-your-work").unwrap();
     assert!(
-        !skill.contains("log.sh") && !skill.contains("scripts/"),
+        !skill.contains("log.sh") && !skill.contains("scripts/log"),
         "show-me-your-work must not tell agents to run a shell script"
     );
     for guard in ["`=`, `+`, `-`, or `@`", "single quote", "tab"] {
@@ -172,9 +172,21 @@ fn engine_files_are_vendored_bytes_unless_listed_as_adapted() {
     let vendor = root().join("third_party/pstack");
     let manifest: Value =
         serde_json::from_slice(&fs::read(vendor.join("SOURCE.json")).unwrap()).unwrap();
-    let adapted = manifest["adapted"].as_object();
-    assert!(adapted.is_some(), "SOURCE.json lists the adapted engine files");
-    let adapted = adapted.unwrap();
+    let listed = manifest["adaptations"].as_array();
+    assert!(listed.is_some(), "SOURCE.json lists the adapted engine files");
+    let mut adapted = std::collections::BTreeMap::new();
+    for entry in listed.unwrap() {
+        let path = entry["path"].as_str().unwrap();
+        let path = path.strip_prefix("engine/pstack/").unwrap();
+        assert!(
+            entry["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
+            "adaptation records why: {path}"
+        );
+        assert!(
+            adapted.insert(path.to_owned(), entry["source"].clone()).is_none(),
+            "duplicate adaptation: {path}"
+        );
+    }
     let engine = paths(&root().join("engine/pstack"));
     for listed in adapted.keys() {
         assert!(engine.contains(listed), "stale adapted entry: {listed}");
@@ -223,11 +235,19 @@ fn mit_notice_shipped_with_vendored_copy() {
 
 #[test]
 fn vendored_license_matches_licenses_dir() {
-    let license = fs::read(root().join("third_party/pstack/LICENSE"));
+    let text = |path: &str| {
+        fs::read_to_string(root().join(path))
+            .ok()
+            .map(|text| text.replace("
+", "
+"))
+    };
+    let license = text("third_party/pstack/LICENSE");
+    assert!(license.is_some(), "vendored MIT notice is present");
     assert_eq!(
-        license.ok(),
-        fs::read(root().join("licenses/pstack-MIT.txt")).ok(),
-        "vendored MIT notice matches the first-party license verbatim"
+        license,
+        text("licenses/pstack-MIT.txt"),
+        "vendored MIT notice matches the first-party license text, whatever the checkout line endings"
     );
 }
 

@@ -567,19 +567,29 @@
   },
   "adaptations": [
     {
-      "path": "engine/pstack/roles/comment-sicko.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "agents/comment-sicko.md"
+      "path": "engine/pstack/NOTICE",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/roles/poteto-agent.md",
+      "path": "engine/pstack/README.md",
       "reason": "Local engine layout and Claude harness names where used",
-      "source": "agents/poteto-agent.md"
+      "source": "README.md"
     },
     {
       "path": "engine/pstack/automations/benny/FOR_AGENTS.md",
-      "reason": "Local engine layout and Claude harness names where used",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
       "source": "automations/benny/FOR_AGENTS.md"
+    },
+    {
+      "path": "engine/pstack/automations/benny/templates/reproduce-automation-prompt.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "automations/benny/templates/reproduce-automation-prompt.md"
+    },
+    {
+      "path": "engine/pstack/automations/benny/templates/triage-automation-prompt.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "automations/benny/templates/triage-automation-prompt.md"
     },
     {
       "path": "engine/pstack/docs/guide/01-setup.md",
@@ -598,7 +608,7 @@
     },
     {
       "path": "engine/pstack/docs/guide/04-design.md",
-      "reason": "Local engine layout and Claude harness names where used",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
       "source": "docs/guide/04-design.md"
     },
     {
@@ -642,46 +652,6 @@
       "source": "docs/harness/claude-code.md"
     },
     {
-      "path": "engine/pstack/README.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "README.md"
-    },
-    {
-      "path": "engine/pstack/skills/arena/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/arena/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/skills/automate-me/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/automate-me/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/skills/create-verification-skill/references/feature-map-example/README.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/create-verification-skill/references/feature-map-example/README.md"
-    },
-    {
-      "path": "engine/pstack/skills/create-verification-skill/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/create-verification-skill/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/skills/how/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/how/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-help/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-help/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/authoring-a-skill.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/authoring-a-skill.md"
-    },
-    {
       "path": "engine/pstack/playbooks/autonomous-run.md",
       "reason": "Local engine layout and Claude harness names where used",
       "source": "skills/poteto-mode/playbooks/autonomous-run.md"
@@ -698,33 +668,13 @@
     },
     {
       "path": "engine/pstack/playbooks/babysit.md",
-      "reason": "Local engine layout and Claude harness names where used",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
       "source": "skills/poteto-mode/playbooks/babysit.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/bug-fix.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/bug-fix.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/eval.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/eval.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/feature.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/feature.md"
     },
     {
       "path": "engine/pstack/playbooks/hillclimb.md",
       "reason": "Local engine layout and Claude harness names where used",
       "source": "skills/poteto-mode/playbooks/hillclimb.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/investigation.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/investigation.md"
     },
     {
       "path": "engine/pstack/playbooks/multi-phase-plan.md",
@@ -737,39 +687,9 @@
       "source": "skills/poteto-mode/playbooks/opening-a-pr.md"
     },
     {
-      "path": "engine/pstack/playbooks/orchestrate.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/orchestrate.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/pause-safely.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/pause-safely.md"
-    },
-    {
       "path": "engine/pstack/playbooks/perf-issue.md",
       "reason": "Local engine layout and Claude harness names where used",
       "source": "skills/poteto-mode/playbooks/perf-issue.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/prototype.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/prototype.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/refactoring.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/refactoring.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/runtime-forensics.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/runtime-forensics.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/session-pickup.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/session-pickup.md"
     },
     {
       "path": "engine/pstack/playbooks/shipping.md",
@@ -777,39 +697,9 @@
       "source": "skills/poteto-mode/playbooks/shipping.md"
     },
     {
-      "path": "engine/pstack/playbooks/trace-forensics.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/trace-forensics.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/visual-parity.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/visual-parity.md"
-    },
-    {
-      "path": "engine/pstack/playbooks/worktree-cleanup.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/playbooks/worktree-cleanup.md"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-mode/references/bugbot-triage.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/references/bugbot-triage.md"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-mode/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/poteto-mode/SKILL.md"
-    },
-    {
       "path": "engine/pstack/principles/attack-the-premise.md",
       "reason": "Local engine layout and Claude harness names where used",
       "source": "skills/principle-attack-the-premise/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/boundary-discipline.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-boundary-discipline/SKILL.md"
     },
     {
       "path": "engine/pstack/principles/build-the-lever.md",
@@ -817,54 +707,9 @@
       "source": "skills/principle-build-the-lever/SKILL.md"
     },
     {
-      "path": "engine/pstack/principles/encode-lessons-in-structure.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-encode-lessons-in-structure/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/exhaust-the-design-space.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-exhaust-the-design-space/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/experience-first.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-experience-first/SKILL.md"
-    },
-    {
       "path": "engine/pstack/principles/explain-the-number.md",
       "reason": "Local engine layout and Claude harness names where used",
       "source": "skills/principle-explain-the-number/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/fix-root-causes.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-fix-root-causes/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/foundational-thinking.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-foundational-thinking/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/guard-the-context-window.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-guard-the-context-window/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/laziness-protocol.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-laziness-protocol/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/make-operations-idempotent.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-make-operations-idempotent/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/principles/migrate-callers-then-delete-legacy-apis.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md"
     },
     {
       "path": "engine/pstack/principles/minimize-reader-load.md",
@@ -872,54 +717,99 @@
       "source": "skills/principle-minimize-reader-load/SKILL.md"
     },
     {
-      "path": "engine/pstack/principles/model-the-domain.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-model-the-domain/SKILL.md"
+      "path": "engine/pstack/roles/adversary.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/never-block-on-the-human.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-never-block-on-the-human/SKILL.md"
+      "path": "engine/pstack/roles/architect-runner.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/outcome-oriented-execution.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-outcome-oriented-execution/SKILL.md"
+      "path": "engine/pstack/roles/coordinator.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/prove-it-works.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-prove-it-works/SKILL.md"
+      "path": "engine/pstack/roles/gardener.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/redesign-from-first-principles.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-redesign-from-first-principles/SKILL.md"
+      "path": "engine/pstack/roles/judge.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/separate-before-serializing-shared-state.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-separate-before-serializing-shared-state/SKILL.md"
+      "path": "engine/pstack/roles/verifier.md",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     },
     {
-      "path": "engine/pstack/principles/sequence-verifiable-units.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-sequence-verifiable-units/SKILL.md"
+      "path": "engine/pstack/skills/architect/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/architect/SKILL.md"
     },
     {
-      "path": "engine/pstack/principles/subtract-before-you-add.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-subtract-before-you-add/SKILL.md"
+      "path": "engine/pstack/skills/arena/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/arena/SKILL.md"
     },
     {
-      "path": "engine/pstack/principles/test-behavior-not-implementation.md",
+      "path": "engine/pstack/skills/automate-me/SKILL.md",
       "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-test-behavior-not-implementation/SKILL.md"
+      "source": "skills/automate-me/SKILL.md"
     },
     {
-      "path": "engine/pstack/principles/type-system-discipline.md",
+      "path": "engine/pstack/skills/create-formal-verification-skill/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/create-formal-verification-skill/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/create-verification-skill/SKILL.md",
       "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/principle-type-system-discipline/SKILL.md"
+      "source": "skills/create-verification-skill/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/create-verification-skill/references/feature-map-example/README.md",
+      "reason": "Local engine layout and Claude harness names where used",
+      "source": "skills/create-verification-skill/references/feature-map-example/README.md"
+    },
+    {
+      "path": "engine/pstack/skills/how/SKILL.md",
+      "reason": "Local engine layout and Claude harness names where used",
+      "source": "skills/how/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/interrogate/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/interrogate/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/maintain-formal-verification-skill/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/maintain-formal-verification-skill/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/poteto-help/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/poteto-help/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/poteto-help/references/routes.tsv",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
+    },
+    {
+      "path": "engine/pstack/skills/poteto-mode/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/poteto-mode/SKILL.md"
+    },
+    {
+      "path": "engine/pstack/skills/poteto-mode/references/bugbot-triage.md",
+      "reason": "Local engine layout and Claude harness names where used",
+      "source": "skills/poteto-mode/references/bugbot-triage.md"
     },
     {
       "path": "engine/pstack/skills/reflect/SKILL.md",
@@ -927,169 +817,29 @@
       "source": "skills/reflect/SKILL.md"
     },
     {
-      "path": "engine/pstack/skills/swarm/SKILL.md",
-      "reason": "Local engine layout and Claude harness names where used",
-      "source": "skills/swarm/SKILL.md"
+      "path": "engine/pstack/skills/sharpen/SKILL.md",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/sharpen/SKILL.md"
     },
     {
-      "path": "engine/pstack/NOTICE",
-      "reason": "Installed attribution with the verbatim upstream MIT license",
-      "source": "LICENSE"
-    },
-    {
-      "path": "engine/pstack/roles/architect-runner.md",
-      "reason": "Role loader entry for an upstream skill reference",
-      "source": "skills/architect/references/runner-prompt.md"
-    },
-    {
-      "path": "engine/pstack/roles/reflect-divergent.md",
-      "reason": "Role loader entry for an upstream skill reference",
-      "source": "skills/reflect/references/divergent-reviewer.md"
-    },
-    {
-      "path": "engine/pstack/roles/reflect-judgment.md",
-      "reason": "Role loader entry for an upstream skill reference",
-      "source": "skills/reflect/references/judgment-reviewer.md"
-    },
-    {
-      "path": "engine/pstack/roles/reflect-tooling.md",
-      "reason": "Role loader entry for an upstream skill reference",
-      "source": "skills/reflect/references/tooling-reviewer.md"
-    },
-    {
-      "path": "engine/pstack/roles/reflect-synthesizer.md",
-      "reason": "Role loader entry for an upstream skill reference",
-      "source": "skills/reflect/references/synthesizer.md"
-    },
-    {
-      "path": "engine/pstack/roles/adversary.md",
-      "reason": "Chronos role/probe contract",
-      "source": "skills/interrogate/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/roles/judge.md",
-      "reason": "Chronos role/probe contract",
-      "source": "skills/arena/SKILL.md"
-    },
-    {
-      "path": "engine/pstack/roles/coordinator.md",
-      "reason": "Chronos role/probe contract",
-      "source": "Potato 1.6"
-    },
-    {
-      "path": "engine/pstack/roles/verifier.md",
-      "reason": "Chronos role/probe contract",
-      "source": "Potato 1.6"
-    },
-    {
-      "path": "engine/pstack/roles/gardener.md",
-      "reason": "Chronos role/probe contract",
-      "source": "Potato 1.6"
-    },
-    {
-      "path": "engine/pstack/sources.toml",
-      "reason": "Chronos role/probe contract",
-      "source": "SK-56"
-    },
-    {
-      "path": "assets/logo.png",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": ".gitignore",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "docs/guide/images/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/poteto-mode/scripts/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/statechart/scripts/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/statechart/references/render.md",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/setup-pstack/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/ketchup-video/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
-    },
-    {
-      "path": "skills/make-bot-ui/",
-      "reason": "Vendor only under R13 or PB-8; not installed or run"
+      "path": "engine/pstack/skills/show-me-your-work/SKILL.md",
+      "reason": "Rust-only tooling (PB-8): the upstream log.sh helper is replaced by plain TSV append rules that keep the formula-prefix guard",
+      "source": "skills/show-me-your-work/SKILL.md"
     },
     {
       "path": "engine/pstack/skills/statechart/SKILL.md",
-      "reason": "PB-8: Chronos Rust runner replaces the upstream toolchain"
-    },
-    {
-      "path": "engine/pstack/skills/create-formal-verification-skill/SKILL.md",
-      "reason": "PB-8: Chronos Rust runner replaces the upstream toolchain"
-    },
-    {
-      "path": "engine/pstack/skills/maintain-formal-verification-skill/SKILL.md",
-      "reason": "PB-8: Chronos Rust runner replaces the upstream toolchain"
-    },
-    {
-      "path": "engine/pstack/skills/sharpen/SKILL.md",
-      "reason": "Template for read-only CLI sharpen"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-help/SKILL.md",
-      "reason": "Read-only Chronos help and local sources, no marketplace setup"
-    },
-    {
-      "path": "engine/pstack/skills/arena/SKILL.md",
-      "reason": "The engine supplies Chronos worktrees, judges, model routes and permissions"
-    },
-    {
-      "path": "engine/pstack/skills/interrogate/SKILL.md",
-      "reason": "The engine supplies Chronos worktrees, judges, model routes and permissions"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-mode/SKILL.md",
-      "reason": "Engine-owned routing and release watch; no tier overrides"
-    },
-    {
-      "path": "engine/pstack/skills/architect/SKILL.md",
-      "reason": "Engine-owned routing and release watch; no tier overrides"
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/statechart/SKILL.md"
     },
     {
       "path": "engine/pstack/skills/swarm/SKILL.md",
-      "reason": "Engine-owned routing and release watch; no tier overrides"
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "source": "skills/swarm/SKILL.md"
     },
     {
-      "path": "engine/pstack/docs/guide/04-design.md",
-      "reason": "Engine-owned routing and release watch; no tier overrides"
-    },
-    {
-      "path": "engine/pstack/playbooks/babysit.md",
-      "reason": "Engine-owned routing and release watch; no tier overrides"
-    },
-    {
-      "path": "engine/pstack/automations/benny/FOR_AGENTS.md",
-      "reason": "AU-07: GitHub issue and run records replace Slack coordinates and Cursor Automation"
-    },
-    {
-      "path": "engine/pstack/automations/benny/templates/triage-automation-prompt.md",
-      "reason": "AU-07: GitHub issue and run records replace Slack coordinates and Cursor Automation"
-    },
-    {
-      "path": "engine/pstack/automations/benny/templates/reproduce-automation-prompt.md",
-      "reason": "AU-07: GitHub issue and run records replace Slack coordinates and Cursor Automation"
-    },
-    {
-      "path": "engine/pstack/skills/poteto-help/references/routes.tsv",
-      "reason": "Read-only question routes and ready-to-send wishes from the help recipes"
+      "path": "engine/pstack/sources.toml",
+      "reason": "Chronos-original file with no upstream counterpart",
+      "source": null
     }
   ]
 }

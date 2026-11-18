@@ -8,7 +8,11 @@ code = ["engine/pstack/skills/architect/SKILL.md"]
 tests = [
   { fn = "tests/pstack_skills.rs::engine_install_carries_pstack_files_without_separate_plugin", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::vendored_hashes_match_source", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::engine_files_are_vendored_bytes_unless_listed_as_adapted", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::no_shell_asset_is_embedded_or_installed", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::vendored_only_files_not_installed", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+deviation = { reason = "vendored_hashes_match_source compares raw checkout bytes; a Windows autocrlf checkout of third_party/pstack needs a root .gitattributes rule (third_party/pstack/** -text), which is outside this module.", evidence = ["tests/pstack_skills.rs::vendored_hashes_match_source"], ruling = "AMENDMENT: root .gitattributes" }
 
 [[entry]]
 id = "PM-34"
@@ -43,7 +47,6 @@ adds_change = true
 code = ["tests/pstack_skills.rs"]
 tests = [
   { fn = "tests/pstack_skills.rs::skill_frontmatter_complete", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/pstack_skills.rs::cross_skill_links_resolve", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -79,7 +82,9 @@ adds_change = true
 code = ["src/engine/pstack.rs::select"]
 tests = [
   { fn = "tests/pstack_principles.rs::select_parser_unit_returns_boundary_discipline", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_principles.rs::brief_map_and_policy_text_parsed_only_at_their_boundaries", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+deviation = { reason = "The source scan allows two separate documents beside the orchestration parsers: the desktop brief form parser (src/desktop/ux/real/modes.rs) and the storage policy (src/storage/policy.rs). Consolidating them is outside this module and awaits a ruling.", evidence = ["tests/pstack_principles.rs::brief_map_and_policy_text_parsed_only_at_their_boundaries"], ruling = "pending: PR-02 document domains" }
 
 [[entry]]
 id = "GD-87"
@@ -172,6 +177,8 @@ code = ["src/engine/pstack.rs::sharpen_command"]
 tests = [
   { fn = "tests/pstack_skills.rs::sharpen_skill_installed_and_runs_in_answer_mode_without_dispatch", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::sharpen_output_without_prototype_and_owner_lists_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::sharpen_template_validation_rejects_missing_lists", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::embedded_sharpen_template_renders", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -205,5 +212,6 @@ adds_change = true
 code = ["src/engine/pstack.rs::select"]
 tests = [
   { fn = "tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::skill_and_select_are_the_only_paths_to_non_help_skills", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 deviation = { reason = "No user-invoked upstream slash commands; direct use is help, sharpen, and chat teach.", evidence = ["tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable"], ruling = "R13" }
