@@ -12,8 +12,90 @@ fn invalid(err: impl std::fmt::Display) -> Failure {
     Failure::new("forensics", err.to_string())
 }
 
-pub fn inspect_with_debugger(path: &Path, _debugger: &Path) -> Res<Value> {
-    inspect(path)
+pub fn summarize_stacks(stacks: &str) -> Value {
+    fn is_hex_addr(tok: &str) -> bool {
+        tok.len() >= 8 && tok.bytes().all(|b| b.is_ascii_hexdigit() || b == b'`')
+    }
+    let windbg = stacks.contains("Child-SP")
+        || stacks.contains("Windows Debugger")
+        || stacks.lines().any(|line| {
+            let mut parts = line.split_whitespace();
+            matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), Some(_)) if is_hex_addr(a) && is_hex_addr(b))
+        });
+    let mut frames = std::collections::BTreeMap::new();
+    for line in stacks
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("thread "))
+    {
+        let frame = if windbg {
+            let mut parts = line.split_whitespace();
+            let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if !is_hex_addr(a) || !is_hex_addr(b) {
+                continue;
+            }
+            let rest: String = parts.collect::<Vec<_>>().join(" ");
+            if rest.is_empty() {
+                continue;
+            }
+            rest
+        } else {
+            line.strip_prefix("[<")
+                .and_then(|s| s.split_once(">]"))
+                .map_or(line, |(_, frame)| frame.trim())
+                .to_owned()
+        };
+        let frame: String = frame.chars().take(160).collect();
+        *frames.entry(frame).or_insert(0_u64) += 1;
+    }
+    let kinds = frames.len();
+    let mut frames: Vec<_> = frames.into_iter().collect();
+    frames.sort_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
+    json!({"distinct_frames":kinds,"top_frames":frames.into_iter().take(10).map(|(frame, count)| json!({"frame":frame,"count":count})).collect::<Vec<_>>()})
+}
+
+pub fn inspect_with_debugger(path: &Path, debugger: &Path) -> Res<Value> {
+    use std::process::Stdio;
+    let mut result = inspect(path)?;
+    if result["format"] != "minidump" {
+        return Ok(result);
+    }
+    let sym_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut cmd = crate::base::proc::cmd(debugger);
+    cmd.arg("-y")
+        .arg(sym_dir)
+        .arg("-z")
+        .arg(path)
+        .args(["-c", "~*k 32; q"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let tool = debugger
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("WinDbg (cdb.exe)");
+    let child = match crate::base::proc::spawn_group(&mut cmd) {
+        Ok(child) => child,
+        Err(err) => {
+            result["symbolization"] = json!({"status":"not_run","tool":tool,"reason":err.to_string()});
+            return Ok(result);
+        }
+    };
+    match crate::base::proc::capture(child, std::time::Duration::from_secs(15)) {
+        Ok(out) if out.exit_code == 0 && !out.holders_ended => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            result["symbolization"] = json!({"status":"captured","tool":tool,"summary":summarize_stacks(&text)});
+        }
+        Ok(out) => {
+            result["symbolization"] = json!({"status":"not_run","tool":tool,"reason":format!("debugger exited {}", out.exit_code)});
+        }
+        Err(err) => {
+            result["symbolization"] = json!({"status":"not_run","tool":tool,"reason":err.message});
+        }
+    }
+    Ok(result)
 }
 
 pub fn inspect(path: &Path) -> Res<Value> {

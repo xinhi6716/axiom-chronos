@@ -1,16 +1,16 @@
 use crate::base::{Failure, Res};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[path = "../../tools/forensics/query.rs"]
 pub mod query;
+pub use query::summarize_stacks;
 
 const SNAPSHOT_FILES: &[&str] = &[
     "units.tsv",
@@ -119,7 +119,7 @@ pub(super) fn record_ci(store: &Path, events: &[crate::base::events::Event]) -> 
 }
 
 pub fn capture(store: &Path) -> Res<PathBuf> {
-    capture_wait(store, &Value::Null, None)
+    capture_with_debugger(store, &Value::Null, None, None)
 }
 
 #[doc(hidden)]
@@ -127,14 +127,50 @@ pub fn capture_with_debugger(
     store: &Path,
     incident: &Value,
     process: Option<(u32, u64)>,
-    _debugger: Option<&Path>,
+    debugger: Option<&Path>,
 ) -> Res<PathBuf> {
-    capture_wait(store, incident, process)
+    capture_inner(store, incident, process, debugger)
 }
 
 #[doc(hidden)]
 pub fn find_windows_debugger() -> Option<PathBuf> {
-    None
+    #[cfg(windows)]
+    {
+        let names = ["cdbX64.exe", "cdb.exe", "cdbARM64.exe"];
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for name in names {
+                    let cand = dir.join(name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let apps = PathBuf::from(local).join("Microsoft").join("WindowsApps");
+            for name in names {
+                let cand = apps.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        for root in [
+            r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe",
+            r"C:\Program Files\Windows Kits\10\Debuggers\x64\cdb.exe",
+        ] {
+            let cand = PathBuf::from(root);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 #[doc(hidden)]
@@ -146,6 +182,15 @@ pub(crate) fn capture_wait(
     store: &Path,
     incident: &Value,
     process: Option<(u32, u64)>,
+) -> Res<PathBuf> {
+    capture_inner(store, incident, process, None)
+}
+
+fn capture_inner(
+    store: &Path,
+    incident: &Value,
+    process: Option<(u32, u64)>,
+    debugger: Option<&Path>,
 ) -> Res<PathBuf> {
     if !store.is_dir() {
         return Err(Failure::new(
@@ -186,7 +231,10 @@ pub(crate) fn capture_wait(
         }
     }
     let stack = match process {
-        Some((pid, token)) if process_start(pid) == Some(token) => stacks(&dir, pid, token),
+        Some((pid, token)) if process_start(pid) == Some(token) => match debugger {
+            Some(dbg) => capture_debugger_stacks(&dir, pid, token, dbg),
+            None => stacks(&dir, pid, token),
+        },
         _ => json!({"status":"not_run","reason":"no confirmed live process owned by this attempt"}),
     };
     let manifest = json!({"version":1,"incident":incident,"files":files,"errors":errors,"stacks":stack,"snapshot":"best_effort"});
@@ -199,24 +247,41 @@ pub(crate) fn capture_wait(
     Ok(dir)
 }
 
-pub fn summarize_stacks(stacks: &str) -> Value {
-    let mut frames = BTreeMap::new();
-    for line in stacks
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("thread "))
-    {
-        let frame = line
-            .strip_prefix("[<")
-            .and_then(|s| s.split_once(">]"))
-            .map_or(line, |(_, frame)| frame.trim());
-        let frame: String = frame.chars().take(160).collect();
-        *frames.entry(frame).or_insert(0_u64) += 1;
+fn capture_debugger_stacks(dir: &Path, pid: u32, token: u64, debugger: &Path) -> Value {
+    use std::process::Stdio;
+    let tool = debugger
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("WinDbg (cdb.exe)");
+    if process_start(pid) != Some(token) {
+        return json!({"status":"not_run","tool":tool,"reason":"process identity changed before attach"});
     }
-    let kinds = frames.len();
-    let mut frames: Vec<_> = frames.into_iter().collect();
-    frames.sort_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
-    json!({"distinct_frames":kinds,"top_frames":frames.into_iter().take(10).map(|(frame, count)| json!({"frame":frame,"count":count})).collect::<Vec<_>>()})
+    let mut cmd = crate::base::proc::cmd(debugger);
+    cmd.arg("-y")
+        .arg(dir)
+        .args(["-pv", "-p", &pid.to_string(), "-c", "~*k 32; q"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = match crate::base::proc::spawn_group(&mut cmd) {
+        Ok(child) => child,
+        Err(err) => return json!({"status":"not_run","tool":tool,"reason":err.to_string()}),
+    };
+    let captured = match crate::base::proc::capture(child, Duration::from_secs(15)) {
+        Ok(c) => c,
+        Err(err) => return json!({"status":"not_run","tool":tool,"reason":err.message}),
+    };
+    if process_start(pid) != Some(token) {
+        return json!({"status":"not_run","tool":tool,"reason":"process identity changed during capture"});
+    }
+    if captured.exit_code != 0 || captured.holders_ended {
+        return json!({"status":"not_run","tool":tool,"reason":format!("debugger exited {}", captured.exit_code)});
+    }
+    let artifact = String::from_utf8_lossy(&captured.stdout);
+    match crate::base::atomic_write(&dir.join("debugger-stacks.txt"), artifact.as_bytes()) {
+        Ok(()) => json!({"status":"captured","scope":"debugger non-invasive","tool":tool,"file":"debugger-stacks.txt","summary":summarize_stacks(&artifact)}),
+        Err(err) => json!({"status":"not_run","tool":tool,"reason":err.to_string()}),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -290,8 +355,11 @@ fn stacks(dir: &Path, pid: u32, token: u64) -> Value {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn stacks(_: &Path, _: u32, _: u64) -> Value {
-    json!({"status":"not_run","tool":if cfg!(windows) { "WinDbg (cdb.exe)" } else { "platform debugger" },"reason":"no approved platform debugger"})
+fn stacks(dir: &Path, pid: u32, token: u64) -> Value {
+    if let Some(dbg) = find_windows_debugger() {
+        return capture_debugger_stacks(dir, pid, token, &dbg);
+    }
+    json!({"status":"not_run","tool":if cfg!(windows) { "WinDbg (cdbX64.exe / cdb.exe)" } else { "platform debugger" },"reason":"no approved platform debugger"})
 }
 
 pub mod watch_pr {
