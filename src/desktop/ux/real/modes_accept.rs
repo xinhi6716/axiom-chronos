@@ -388,6 +388,7 @@ fn quick_promotion_is_child_of_the_quick_run() {
 #[test]
 fn unavailable_provider_refuses_chat() {
     let home = tempfile::tempdir().unwrap();
+    let plaza = tempfile::tempdir().unwrap();
     let engine = ModesEngine::new(
         home.path(),
         Arc::new(Unavailable),
@@ -397,17 +398,10 @@ fn unavailable_provider_refuses_chat() {
             start: Arc::new(FakeStart::default()),
         }),
         Arc::new(FakeQuick(Mutex::default(), home.path().into())),
-    );
+    )
+    .with_plaza_root(plaza.path().join("plaza"));
     assert_eq!(engine.chat_send("t", "hi").unwrap_err().kind, "unavailable");
-    let err = engine
-        .plaza_send(
-            "plaza",
-            &PlazaAsk::Say {
-                text: "hi".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap_err();
+    let err = engine.plaza_send("plaza", &say("hi", vec![])).unwrap_err();
     assert_eq!(err.kind, "unavailable");
 }
 

@@ -102,8 +102,44 @@ fn plaza_io(error: std::io::Error) -> Failure {
     Failure::new("io", error.to_string())
 }
 
+fn normalize_path(path: &Path) -> Res<PathBuf> {
+    let abs = std::path::absolute(path).map_err(plaza_io)?;
+    match abs.ancestors().find(|p| p.exists()) {
+        Some(base) => Ok(base
+            .canonicalize()
+            .map_err(plaza_io)?
+            .join(abs.strip_prefix(base).unwrap())),
+        None => Ok(abs),
+    }
+}
+
 fn default_plaza_root(home: &Path) -> Res<PathBuf> {
+    let norm_home = normalize_path(home)?;
+    let hash = norm_home
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    let suffix = Path::new("axiom-chronos")
+        .join("plaza")
+        .join(format!("{hash:016x}"));
+    let outside_home = |base: &Path| -> Res<bool> {
+        let norm_base = normalize_path(base)?;
+        Ok(!norm_base.starts_with(&norm_home) && !norm_base.join(&suffix).starts_with(&norm_home))
+    };
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(data_home) = var("AXIOM_DATA_HOME").map(PathBuf::from) {
+        if outside_home(&data_home)? {
+            return Ok(data_home.join(&suffix));
+        }
+    }
+    let temp = std::env::temp_dir();
+    if let Ok(norm_temp) = normalize_path(&temp) {
+        if norm_home.starts_with(&norm_temp) && norm_home != norm_temp && outside_home(&temp)? {
+            return Ok(temp.join(&suffix));
+        }
+    }
     let base = if cfg!(windows) {
         var("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -114,15 +150,10 @@ fn default_plaza_root(home: &Path) -> Res<PathBuf> {
     .ok_or_else(|| {
         Failure::new(
             "config",
-            "Plaza needs LOCALAPPDATA (Windows) or XDG_DATA_HOME or HOME to keep its rooms outside home",
+            "Plaza needs AXIOM_DATA_HOME, LOCALAPPDATA (Windows) or XDG_DATA_HOME or HOME to keep its rooms outside home",
         )
     })?;
-    let home = std::path::absolute(home).map_err(plaza_io)?;
-    let hash = home
-        .to_string_lossy()
-        .bytes()
-        .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    Ok(base.join("axiom-chronos").join("plaza").join(format!("{hash:016x}")))
+    Ok(base.join(&suffix))
 }
 
 impl PlazaScratch {
@@ -165,22 +196,19 @@ impl PlazaScratch {
     }
 
     fn new(root: &Path, home: &Path, project: Option<&Path>) -> Res<Self> {
-        fs::create_dir_all(root).map_err(plaza_io)?;
-        let root = root.canonicalize().map_err(plaza_io)?;
-        let home = match home.canonicalize() {
-            Ok(path) => path,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::path::absolute(home).map_err(plaza_io)?
-            }
-            Err(e) => return Err(plaza_io(e)),
-        };
-        let project = project.and_then(|path| path.canonicalize().ok());
-        if root.starts_with(&home) || project.as_ref().is_some_and(|p| root.starts_with(p)) {
+        let norm_root = normalize_path(root)?;
+        let norm_home = normalize_path(home)?;
+        let norm_project = project.map(normalize_path).transpose()?;
+        if norm_root.starts_with(&norm_home)
+            || norm_project.as_ref().is_some_and(|p| norm_root.starts_with(p))
+        {
             return Err(Failure::new(
                 "io",
                 "Plaza store must be outside home and project",
             ));
         }
+        fs::create_dir_all(root).map_err(plaza_io)?;
+        let root = root.canonicalize().map_err(plaza_io)?;
         let rooms = Self::read_rooms(&root)?;
         Ok(Self { root, rooms })
     }
@@ -352,21 +380,21 @@ impl ModesEngine {
             None => default_plaza_root(&self.home),
         }
     }
-    fn plaza_record(&self, id: &str) -> Option<(PathBuf, String)> {
+    fn plaza_record(&self, id: &str) -> Res<Option<(PathBuf, String)>> {
         let legacy = self.lookup(&format!("plaza:{id}"), id);
         let mut scratch = self
             .plaza_scratch
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if scratch.is_none() {
-            *scratch = PlazaScratch::existing(&self.plaza_root().ok()?).ok().flatten();
+            *scratch = PlazaScratch::existing(&self.plaza_root()?)?;
         }
         if let Some(scratch) = scratch.as_ref() {
             if let Some(sid) = scratch.session(id, legacy.as_deref()) {
-                return Some((scratch.root.clone(), sid.to_owned()));
+                return Ok(Some((scratch.root.clone(), sid.to_owned())));
             }
         }
-        legacy.map(|sid| (self.home.clone(), sid))
+        Ok(legacy.map(|sid| (self.home.clone(), sid)))
     }
     fn plaza_room(&self, id: &str) -> Res<plaza::Room> {
         let legacy = self.lookup(&format!("plaza:{id}"), id);
@@ -497,7 +525,7 @@ impl ModesEngine {
                 (self.home.clone(), sid, run)
             }
             ModeRef::Plaza(id) => {
-                self.plaza_record(id)
+                self.plaza_record(id)?
                     .ok_or_else(|| Failure::new("not_found", "Mode not found"))?;
                 let room = self.plaza_room(id)?;
                 (room.home, room.session.id, room.run)
@@ -550,7 +578,7 @@ impl ModesEngine {
 
 impl ModesEngine {
     fn plaza_view(&self, room: &str, limit: Option<usize>) -> PlazaRoom {
-        let Some((home, sid)) = self.plaza_record(room) else {
+        let Ok(Some((home, sid))) = self.plaza_record(room) else {
             return PlazaRoom {
                 id: room.into(),
                 ..Default::default()
@@ -845,7 +873,7 @@ impl ModeEngine for ModesEngine {
                     .ok_or_else(not_found)?,
             ),
             ModeRef::Plaza(id) => {
-                let (home, sid) = self.plaza_record(id).ok_or_else(not_found)?;
+                let (home, sid) = self.plaza_record(id)?.ok_or_else(not_found)?;
                 Self::snapshot_text(&home, &sid)
             }
             ModeRef::Quick(id) => self
