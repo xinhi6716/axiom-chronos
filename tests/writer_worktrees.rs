@@ -341,7 +341,7 @@ fn land_false_stops_at_gated() {
         wt::merge_next_with(&f.store, &f.repo, &pass, &green)
             .unwrap()
             .is_none(),
-        "a verified dependant must wait for its unmerged dependency"
+        "the queue must leave a gated candidate pending while landing is disabled"
     );
 }
 
@@ -357,9 +357,12 @@ fn queue_advances_dependency_before_dependant() {
         wt::enqueue(&f.store, &f.repo, "n", "second", &[sha]).is_ok(),
         "verified dependant must enter the queue"
     );
-    assert!(wt::merge_next_with(&f.store, &f.repo, &pass, &green)
-        .unwrap()
-        .is_none());
+    assert!(
+        wt::merge_next_with(&f.store, &f.repo, &pass, &green)
+            .unwrap()
+            .is_none(),
+        "a verified dependant must wait for its unmerged dependency"
+    );
     f.queue("first", "new", "dependency");
     assert_eq!(f.step(&pass, &green)["module"], "m");
     assert_eq!(f.step(&pass, &green)["module"], "n");
@@ -382,7 +385,10 @@ fn writer_branch_bases_only_on_dag_inputs() {
         b.path.join("new").exists(),
         "dependent writer must contain its verified cross-module input"
     );
-    assert!(!b.path.join("not-verified").exists());
+    assert!(
+        !b.path.join("not-verified").exists(),
+        "dependent writer must exclude later unverified changes"
+    );
     wt::release_writer(&f.store, &f.repo, "b").unwrap();
 }
 
