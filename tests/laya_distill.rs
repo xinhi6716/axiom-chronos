@@ -23,7 +23,13 @@ fn attempts(store: &Path, rows: &[Value]) {
     receipt(store, "attempts.jsonl", &bytes);
 }
 
+const NO_CAUSE: &str = "~none";
+
 fn pair(unit: &str, wish: &str, chain: &str, high: &str, cause: Option<&str>) -> Vec<Value> {
+    let cause = match cause {
+        Some(NO_CAUSE) => None,
+        other => Some(other.unwrap_or("capability")),
+    };
     let open = |id: &str, tier: &str, at: u64| {
         json!({
             "v":1,"kind":"open","unit":unit,"attempt_id":format!("{unit}-{id}"),"module":null,
@@ -236,14 +242,62 @@ fn ece_fixture(store: &Path, test_label: &str) {
     attempts(store, &rows);
 }
 
+const CAL_WISHES: [&str; 3] = ["w2", "w4", "w6"];
+const HELD_WISHES: [&str; 2] = ["w0", "w1"];
+
+fn interior(store: &Path, held: [&str; 2], edit: impl Fn(&mut [Vec<Value>])) {
+    let mut units: Vec<Vec<Value>> = CAL_WISHES
+        .iter()
+        .zip(["sol", "sol", "astra"])
+        .chain(HELD_WISHES.iter().zip(held))
+        .map(|(wish, high)| {
+            pair(
+                &format!("unit-{wish}"),
+                wish,
+                &format!("chain-{wish}"),
+                high,
+                None,
+            )
+        })
+        .collect();
+    edit(&mut units);
+    attempts(store, &units.concat());
+}
+
+fn improving(store: &Path) {
+    interior(store, ["sol", "astra"], |_| ());
+}
+
+fn worsening(store: &Path) {
+    interior(store, ["sol", "sol"], |_| ());
+}
+
+fn write_calibration(home: &Path, version: &str, temperature: f64, abstain: f64) -> PathBuf {
+    let row = |t: f64, a: f64, labels: &[&str]| json!({"labels":labels,"temperature":t,"abstain_below":a,"fitted_on":"dev"});
+    let path = home.join("installed.json");
+    let cal = json!({"format":1,"model_version":version,"types":{
+        "routing": row(temperature, abstain, &["terra","sol","astra"]),
+        "triage": row(1.7, 0.25, &["blocker","major","minor"]),
+    }});
+    fs::write(&path, cal.to_string()).unwrap();
+    let mut config = router::load_config(home).unwrap();
+    config.calibration = Some(path.clone());
+    router::save_config(home, &config).unwrap();
+    path
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 #[test]
 fn apply_refuses_when_ece_worsens() {
     let (_temp, home, store, out) = dirs();
     let config = setup_model(&home);
-    ece_fixture(&store, "astra");
+    worsening(&store);
     let result = run(&home, &out, &[&store], true);
     let cal = report(&out);
-    let stderr = String::from_utf8_lossy(&result.stderr);
+    let stderr = stderr(&result);
     assert!(
         stderr.contains("laya_distill_refused"),
         "worse test ECE produces a named refusal: {stderr}"
@@ -258,17 +312,20 @@ fn apply_refuses_when_ece_worsens() {
 fn apply_uses_test_ece_only_and_keeps_routing_mode() {
     let (temp, home, store, out) = dirs();
     let config = setup_model(&home);
-    ece_fixture(&store, "sol");
+    improving(&store);
     let accepted = run(&home, &out, &[&store], true);
     assert!(
         accepted.status.success(),
         "improved test ECE applies calibration: {}",
-        String::from_utf8_lossy(&accepted.stderr)
+        stderr(&accepted)
     );
     let cal = report(&out);
-    let expected = 2.0 / (2.0 + 2.0_f64.exp());
+    let expected = 2.0_f64.exp() / (2.0_f64.exp() + 2.0) - 0.5;
     assert!((cal["ece_before"].as_f64().unwrap() - expected).abs() < 1e-12);
     assert!(cal["ece_after"].as_f64().unwrap() < expected);
+    assert_eq!(cal["temperature_at_grid_edge"], false);
+    assert_eq!(cal["calibration_pairs"], 3);
+    assert_eq!(cal["heldout_pairs"], 2);
     let settings = router::load_config(&home).unwrap();
     assert_eq!(settings.mode, config.mode);
     assert_eq!(settings.model_dir, config.model_dir);
@@ -278,13 +335,230 @@ fn apply_uses_test_ece_only_and_keeps_routing_mode() {
         cal["temperature"].as_f64().unwrap()
     );
     let changed = temp.path().join("changed");
-    ece_fixture(&store, "astra");
+    worsening(&store);
     assert!(!run(&home, &changed, &[&store], true).status.success());
     let changed = report(&changed);
     assert_eq!(changed["assignment_sha256"], cal["assignment_sha256"]);
     assert_eq!(changed["temperature"], cal["temperature"]);
     assert!(changed["ece_after"].as_f64().unwrap() > changed["ece_before"].as_f64().unwrap());
     assert_eq!(router::load_config(&home).unwrap(), settings);
+}
+
+#[test]
+fn apply_refuses_a_temperature_on_the_fit_grid_edge() {
+    let (_temp, home, store, out) = dirs();
+    let config = setup_model(&home);
+    ece_fixture(&store, "sol");
+    let result = run(&home, &out, &[&store], true);
+    assert_eq!(
+        report(&out)["temperature_at_grid_edge"],
+        true,
+        "a single-pair fit sits on the grid edge and says so"
+    );
+    let stderr = stderr(&result);
+    assert!(
+        stderr.contains("laya_distill_refused") && stderr.contains("grid edge"),
+        "edge temperature is refused by name: {stderr}"
+    );
+    assert_eq!(router::load_config(&home).unwrap(), config);
+}
+
+#[test]
+fn apply_must_beat_the_installed_temperature() {
+    let (_temp, home, store, out) = dirs();
+    setup_model(&home);
+    write_calibration(&home, "distill-v1", 2.8, 0.4);
+    improving(&store);
+    let before = router::load_config(&home).unwrap();
+    let result = run(&home, &out, &[&store], true);
+    let stderr = stderr(&result);
+    assert!(
+        stderr.contains("did not improve over installed ECE"),
+        "a candidate no better than the installed temperature is refused: {stderr}"
+    );
+    let cal = report(&out);
+    assert!(cal["ece_after"].as_f64().unwrap() < cal["ece_before"].as_f64().unwrap());
+    assert_eq!(router::load_config(&home).unwrap(), before);
+}
+
+#[test]
+fn apply_keeps_installed_abstain_and_other_decision_rows() {
+    let (_temp, home, store, out) = dirs();
+    setup_model(&home);
+    write_calibration(&home, "distill-v1", 1.0, 0.4);
+    improving(&store);
+    let result = run(&home, &out, &[&store], true);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let settings = router::load_config(&home).unwrap();
+    let loaded = infer::load_calibration(settings.calibration.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        loaded.types["routing"].temperature,
+        report(&out)["temperature"].as_f64().unwrap()
+    );
+    assert_eq!(
+        loaded.types["routing"].abstain_below, 0.4,
+        "the installed abstain threshold survives the new temperature"
+    );
+    assert_eq!(loaded.types["triage"].temperature, 1.7);
+    assert_eq!(loaded.types["triage"].abstain_below, 0.25);
+}
+
+#[test]
+fn apply_refuses_model_version_mismatches() {
+    let (_temp, home, store, out) = dirs();
+    setup_model(&home);
+    let config = router::load_config(&home).unwrap();
+    interior(&store, ["sol", "astra"], |units| {
+        for unit in units {
+            unit[0]["prediction"]["model_version"] = json!("distill-v0");
+        }
+    });
+    let text = stderr(&run(&home, &out, &[&store], true));
+    assert!(
+        text.contains("differs from the local model"),
+        "predictions from another model version are refused: {text}"
+    );
+    assert_eq!(router::load_config(&home).unwrap(), config);
+
+    improving(&store);
+    write_calibration(&home, "distill-v0", 1.0, 0.4);
+    let before = router::load_config(&home).unwrap();
+    let text = stderr(&run(&home, &out, &[&store], true));
+    assert!(
+        text.contains("current calibration belongs to a different model version"),
+        "an installed calibration of another model version is refused: {text}"
+    );
+    assert_eq!(router::load_config(&home).unwrap(), before);
+}
+
+#[test]
+fn mixed_model_versions_cannot_authorize_apply() {
+    for side in ["calibration", "test"] {
+        let (_temp, home, store, out) = dirs();
+        setup_model(&home);
+        let config = router::load_config(&home).unwrap();
+        let victim = if side == "calibration" { 0 } else { 3 };
+        interior(&store, ["sol", "astra"], |units| {
+            units[victim][0]["prediction"]["model_version"] = json!("distill-v2");
+        });
+        let text = stderr(&run(&home, &out, &[&store], true));
+        assert!(
+            text.contains("one model version"),
+            "mixed versions on the {side} side block apply: {text}"
+        );
+        assert_eq!(router::load_config(&home).unwrap(), config);
+    }
+}
+
+#[test]
+fn output_may_not_overwrite_a_router_calibration() {
+    let (_temp, home, store, _out) = dirs();
+    let config = setup_model(&home);
+    improving(&store);
+    let model = config.model_dir.clone().unwrap();
+    let result = run(&home, &model, &[&store], false);
+    assert!(
+        stderr(&result).contains("must not overwrite a router calibration"),
+        "report into the model directory is refused: {}",
+        stderr(&result)
+    );
+    assert!(!model.join("calibration.json").exists());
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let configured = elsewhere.join("calibration.json");
+    let installed = write_calibration(&home, "distill-v1", 1.0, 0.4);
+    fs::copy(&installed, &configured).unwrap();
+    let mut config = router::load_config(&home).unwrap();
+    config.calibration = Some(configured.clone());
+    router::save_config(&home, &config).unwrap();
+    let before = fs::read(&configured).unwrap();
+    let result = run(&home, &elsewhere, &[&store], false);
+    assert!(
+        stderr(&result).contains("must not overwrite a router calibration"),
+        "report onto the configured calibration is refused: {}",
+        stderr(&result)
+    );
+    assert_eq!(fs::read(&configured).unwrap(), before);
+}
+
+#[test]
+fn failed_settle_without_a_cause_is_not_a_capability_label() {
+    let (_temp, home, store, out) = dirs();
+    let mut rows = pair("control", "w2", "control-chain", "sol", None);
+    rows.extend(pair(
+        "uncaused",
+        "w4",
+        "uncaused-chain",
+        "sol",
+        Some(NO_CAUSE),
+    ));
+    assert_eq!(rows[5]["outcome"], "failed");
+    assert!(rows[5]["cause"].is_null());
+    attempts(&store, &rows);
+    let result = run(&home, &out, &[&store], false);
+    assert!(result.status.success());
+    assert_eq!(
+        report(&out)["pairs_total"],
+        1,
+        "a failed settle with no classified cause is excluded"
+    );
+}
+
+#[test]
+fn chain_only_bridge_and_wish_links_each_decide_the_split() {
+    let (_temp, home, store, out) = dirs();
+    let mut rows = pair("u0", "w1", "c0", "sol", None);
+    rows.extend(pair("u1", "w1", "bridge", "sol", None));
+    rows.extend(pair("u2", "w2", "bridge", "sol", None));
+    rows.extend(pair("u4", "w4", "c4", "sol", None));
+    attempts(&store, &rows);
+    assert!(run(&home, &out, &[&store], false).status.success());
+    let cal = report(&out);
+    assert_eq!(
+        cal["heldout_pairs"], 3,
+        "the wish link and the chain-only bridge both carry the held-out side"
+    );
+    assert_eq!(cal["calibration_pairs"], 1);
+}
+
+#[test]
+fn legacy_fix_records_link_units_of_different_wishes() {
+    let (_temp, home, store, out) = dirs();
+    let runs = [
+        ("x", "x-lo", 1, 3, "rejected"),
+        ("x", "x-hi", 4, 5, "verified"),
+        ("y", "y-lo", 1, 3, "rejected"),
+        ("y", "y-hi", 4, 5, "verified"),
+    ]
+    .map(|(u, a, s, e, st)| json!({"unit":u,"attempt":a,"started_ms":s,"ended_ms":e,"status":st}));
+    let routes = [
+        ("x", "x-lo", "terra", "w1"),
+        ("x", "x-hi", "astra", "w1"),
+        ("y", "y-lo", "terra", "w2"),
+        ("y", "y-hi", "astra", "w2"),
+    ]
+    .map(|(u, a, t, w)| json!({"unit":u,"attempt":a,"tier":t,"wish_id":w}));
+    let lines = |v: &[Value]| {
+        v.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    receipt(&store, "runs.jsonl", &lines(&runs));
+    receipt(&store, "routing.jsonl", &lines(&routes));
+    let routing = store.join("routing");
+    fs::create_dir_all(&routing).unwrap();
+    let fix = json!({"unit":"x","parent":"y","parent_tier":"terra","parent_effort":"high",
+        "tier":"astra","effort":"high","rule":"fix_escalation","reason":"private prompt"});
+    fs::write(routing.join("x.fix.json"), fix.to_string()).unwrap();
+    assert!(run(&home, &out, &[&store], false).status.success());
+    let cal = report(&out);
+    assert_eq!(
+        cal["heldout_pairs"], 2,
+        "a legacy fix parent link joins wishes w1 and w2 into one held-out component"
+    );
+    assert_eq!(cal["calibration_pairs"], 0);
 }
 
 #[test]
