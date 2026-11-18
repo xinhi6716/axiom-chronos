@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "top_modules": [
+    "a"
+  ],
+  "edges": [],
+  "cycles": [],
+  "fan_out": {},
+  "domain_edges": [],
+  "big_files": [],
+  "pub_mods": [
+    "a"
+  ],
+  "ignored": [
+    {
+      "file": "src/a.rs",
+      "test": "source_test",
+      "reason": "why"
+    },
+    {
+      "file": "tests/desktop-smoke/tests/s.rs",
+      "test": "smoke_test",
+      "reason": ""
+    },
+    {
+      "file": "tests/t.rs",
+      "test": "integration_test",
+      "reason": ""
+    }
+  ],
+  "group_skips": [],
+  "private_service_background": [],
+  "line_comments": 0
+}
