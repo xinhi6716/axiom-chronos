@@ -250,7 +250,7 @@ pub fn digest(council: &Council, path: &std::path::Path, reused: bool) -> Value 
         "stage_note": stage_note(council),
         "degraded": council.degraded,
         "degraded_members": degraded_members,
-        "members": council.members.iter().map(|m| json!({"name":m.name,"status":m.status,"tokens":m.tokens,"usd":m.usd})).collect::<Vec<_>>(),
+        "members": council.members.iter().map(|m| json!({"name":m.name,"status":m.status,"tokens":m.tokens,"usd":m.usd,"unpriced_tokens":m.unpriced_tokens,"price":if m.usd.is_some() { "known" } else { "unknown" }})).collect::<Vec<_>>(),
         "cost": council.cost,
         "phases":council.phases.iter().map(|p|json!({"phase":p.phase,"agreement":p.agreement,"reason":cut(&p.reason,200),"open":p.open})).collect::<Vec<_>>(),
         "rounds":round_digest(council),

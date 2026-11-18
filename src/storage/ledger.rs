@@ -297,6 +297,9 @@ impl Ledger {
             self.get_key(&k)?.ok_or_else(|| err("entry disappeared"))
         })
     }
+    pub fn take_over(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
+        self.register(path, class, owner, meta)
+    }
     pub fn touch(&self, path: &Path, now_ms: i64) -> Res<()> {
         self.conn
             .execute(

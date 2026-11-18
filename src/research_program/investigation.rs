@@ -35,6 +35,8 @@ pub struct MemberReply {
 
 pub trait ResearchMember: Sync {
     fn name(&self) -> &str;
+    /// Production adapters persist detailed receipts themselves, including adjudication.
+    fn meters_usage(&self) -> bool { false }
     fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply;
 }
 
