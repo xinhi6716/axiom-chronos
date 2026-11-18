@@ -739,7 +739,7 @@ pub fn run_with_events(
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
         let mut answer = ask_argon(&setup.argon, ask, &schema2_path);
-        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
+        let receipt = crate::usage::receipt::UsageReceipt::from_raw(
             answer.raw.as_deref(),
             ARGON_MODEL,
             answer.tokens,

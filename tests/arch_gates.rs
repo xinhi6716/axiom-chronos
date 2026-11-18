@@ -104,6 +104,19 @@ fn real_tree_not_worse_than_baseline() {
 }
 
 #[test]
+fn council_metering_has_no_research_program_dependency() {
+    let repo = common::repo_root();
+    let offenders: Vec<_> = ["src/council/mod.rs", "src/council/member.rs"]
+        .into_iter()
+        .filter(|file| read(&repo.join(file), "R2-1 council metering").contains("research_program::"))
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "R2-1: council metering must not depend on research_program: {offenders:?}"
+    );
+}
+
+#[test]
 fn baseline_has_known_commit_and_view_keys() {
     let (text, data) = baseline();
     let keys: Vec<&str> = text
