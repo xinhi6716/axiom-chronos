@@ -1,0 +1,273 @@
+{
+  "upward": [
+    {
+      "source": "codex",
+      "target": "council",
+      "files": [
+        "src/codex/slots.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "engine",
+      "files": [
+        "src/codex/routing.rs"
+      ]
+    },
+    {
+      "source": "codex",
+      "target": "orch",
+      "files": [
+        "src/codex/routing.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "paper",
+      "files": [
+        "src/council/paper_member.rs"
+      ]
+    },
+    {
+      "source": "council",
+      "target": "research_program",
+      "files": [
+        "src/council/paper_member.rs"
+      ]
+    },
+    {
+      "source": "desktop",
+      "target": "cli",
+      "files": [
+        "src/desktop/live.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "council",
+      "files": [
+        "src/engine/calls.rs",
+        "src/engine/dual_core.rs"
+      ]
+    },
+    {
+      "source": "laya",
+      "target": "evolve",
+      "files": [
+        "src/laya/shadow/mod.rs"
+      ]
+    },
+    {
+      "source": "memory",
+      "target": "graph",
+      "files": [
+        "src/memory/mod.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "bridge",
+      "files": [
+        "src/orch/summary.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "council",
+      "files": [
+        "src/orch/report.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "engine",
+      "files": [
+        "src/orch/commands.rs",
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/restore.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "goal",
+      "files": [
+        "src/orch/evidence.rs",
+        "src/orch/lifecycle/scheduler.rs",
+        "src/orch/store.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "graph",
+      "files": [
+        "src/orch/lifecycle/scheduler.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "laya",
+      "files": [
+        "src/orch/commands.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "research_program",
+      "files": [
+        "src/orch/evidence.rs"
+      ]
+    },
+    {
+      "source": "orch",
+      "target": "setup",
+      "files": [
+        "src/orch/commands.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "engine",
+      "files": [
+        "src/storage/retention.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "goal",
+      "files": [
+        "src/storage/worktree.rs"
+      ]
+    },
+    {
+      "source": "storage",
+      "target": "orch",
+      "files": [
+        "src/storage/preflight.rs",
+        "src/storage/worktree.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "hook",
+      "files": [
+        "src/usage/scan.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "laya",
+      "files": [
+        "src/usage/laya.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "orch",
+      "files": [
+        "src/usage/laya.rs",
+        "src/usage/review_stats.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "session",
+      "files": [
+        "src/usage/report.rs"
+      ]
+    }
+  ],
+  "same": [
+    {
+      "source": "engine",
+      "target": "goal",
+      "files": [
+        "src/engine/interjections.rs"
+      ]
+    },
+    {
+      "source": "engine",
+      "target": "memory",
+      "files": [
+        "src/engine/approvals.rs"
+      ]
+    },
+    {
+      "source": "evolve",
+      "target": "session",
+      "files": [
+        "src/evolve/mod.rs"
+      ]
+    },
+    {
+      "source": "graph",
+      "target": "council",
+      "files": [
+        "src/graph/feedback.rs"
+      ]
+    },
+    {
+      "source": "hook",
+      "target": "graph",
+      "files": [
+        "src/hook/mod.rs"
+      ]
+    },
+    {
+      "source": "paper",
+      "target": "research_program",
+      "files": [
+        "src/paper/budget.rs",
+        "src/paper/evidence.rs",
+        "src/paper/members.rs",
+        "src/paper/model.rs",
+        "src/paper/review.rs",
+        "src/paper/runner.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "paper",
+      "files": [
+        "src/research_workspace/paper_handoff.rs"
+      ]
+    },
+    {
+      "source": "research_workspace",
+      "target": "research_program",
+      "files": [
+        "src/research_workspace/paper_handoff.rs"
+      ]
+    },
+    {
+      "source": "review",
+      "target": "council",
+      "files": [
+        "src/review/mod.rs"
+      ]
+    },
+    {
+      "source": "service",
+      "target": "host",
+      "files": [
+        "src/service/server.rs"
+      ]
+    },
+    {
+      "source": "session",
+      "target": "modes",
+      "files": [
+        "src/session/wait.rs"
+      ]
+    },
+    {
+      "source": "usage",
+      "target": "storage",
+      "files": [
+        "src/usage/mod.rs",
+        "src/usage/scan.rs"
+      ]
+    }
+  ],
+  "unranked": []
+}

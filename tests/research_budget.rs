@@ -1,3 +1,4 @@
+mod common;
 use axiom::research_program::{
     budget::{Budget, BudgetState},
     history::{self, ProviderSpend, RunSummary},
@@ -30,6 +31,7 @@ fn run(id: &str, kind: &str, names: &[&str], usd: f64, unpriced: u64) -> RunSumm
 
 #[test]
 fn history_averages_matching_type_and_model_set_and_skips_bad_lines() {
+    if crate::isolated_home(concat!(module_path!(), "::", "history_averages_matching_type_and_model_set_and_skips_bad_lines")) { return; }
     let dir = tempdir().unwrap();
     let home = dir.path();
     assert!(history::read(home).unwrap().is_empty());
@@ -63,6 +65,7 @@ fn history_averages_matching_type_and_model_set_and_skips_bad_lines() {
 
 #[test]
 fn unknown_charges_remain_separate_from_priced_spend() {
+    if crate::isolated_home(concat!(module_path!(), "::", "unknown_charges_remain_separate_from_priced_spend")) { return; }
     let dir = tempdir().unwrap();
     let mut budget = Budget::open(&dir.path().join("budget.json"), "r", 10.0).unwrap();
     budget.charge("provider", Some(3.0), 20).unwrap();
@@ -86,6 +89,7 @@ fn unknown_charges_remain_separate_from_priced_spend() {
 
 #[test]
 fn raises_require_approval_and_validate_values() {
+    if crate::isolated_home(concat!(module_path!(), "::", "raises_require_approval_and_validate_values")) { return; }
     let dir = tempdir().unwrap();
     let mut budget = Budget::open(&dir.path().join("budget.json"), "run-1", 10.0).unwrap();
     let denied = FakeApproval::denying();
@@ -122,6 +126,7 @@ fn raises_require_approval_and_validate_values() {
 
 #[test]
 fn reopen_preserves_state_and_rejects_wrong_run() {
+    if crate::isolated_home(concat!(module_path!(), "::", "reopen_preserves_state_and_rejects_wrong_run")) { return; }
     let dir = tempdir().unwrap();
     let path = dir.path().join("nested").join("budget.json");
     let mut budget = Budget::open(&path, "run", 10.0).unwrap();
@@ -154,6 +159,7 @@ fn reopen_preserves_state_and_rejects_wrong_run() {
 
 #[test]
 fn tampered_receipt_is_ignored_and_previous_valid_raise_used() {
+    if crate::isolated_home(concat!(module_path!(), "::", "tampered_receipt_is_ignored_and_previous_valid_raise_used")) { return; }
     let dir = tempdir().unwrap();
     let path = dir.path().join("budget.json");
     let mut budget = Budget::open(&path, "run", 10.0).unwrap();
@@ -172,6 +178,7 @@ fn tampered_receipt_is_ignored_and_previous_valid_raise_used() {
 
 #[test]
 fn exceeding_cap_and_failed_persistence_are_visible() {
+    if crate::isolated_home(concat!(module_path!(), "::", "exceeding_cap_and_failed_persistence_are_visible")) { return; }
     let dir = tempdir().unwrap();
     let path = dir.path().join("budget.json");
     let mut budget = Budget::open(&path, "r", 10.0).unwrap();
@@ -189,6 +196,7 @@ fn exceeding_cap_and_failed_persistence_are_visible() {
 
 #[test]
 fn default_models_follow_council_setting() {
+    if crate::isolated_home(concat!(module_path!(), "::", "default_models_follow_council_setting")) { return; }
     let home = tempdir().unwrap();
     let on = axiom::cli::research_budget::default_models_for(home.path()).unwrap();
     assert_eq!(on.iter().filter(|m| *m == "argon").count(), 11);
@@ -199,9 +207,32 @@ fn default_models_follow_council_setting() {
 
 #[test]
 fn estimate_mentions_argon_pool_only_when_present() {
+    if crate::isolated_home(concat!(module_path!(), "::", "estimate_mentions_argon_pool_only_when_present")) { return; }
     let home = tempdir().unwrap();
     let argon = models(&["argon"]);
     let estimate = axiom::research_program::history::estimate(home.path(), "research", &argon).unwrap();
     assert!(axiom::research_program::budget::estimate_line(&estimate, &argon).contains("Argon spend lands in the Argon pool"));
     assert!(!axiom::research_program::budget::estimate_line(&estimate, &models(&["astra"])).contains("Argon spend lands in the Argon pool"));
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }

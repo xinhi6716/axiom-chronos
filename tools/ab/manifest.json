@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "frozen_at": "2026-11-15T18:47:15.825416Z",
+  "repo_commit": "9f8a682bbc8772aff43defcaa519ba09ea63c373",
+  "branches": {
+    "main": "8ac27f4bd518298ec26a3275a2df2663eefcad0c",
+    "r13/official": "9f8a682bbc8772aff43defcaa519ba09ea63c373",
+    "r12/wishes": "e46691c0504eab7e48a07123d2fed30fcdaf5bd9",
+    "r12/panels": "5ea08eb7efa023d2e3fccf0644bc57e0db1bceb9",
+    "r12/run": "7d7db5ff68ef0b564e62ad93d05aa30ebf5f5d9b",
+    "r12/modes": "c5afdbb0556b9057127d18c1b1af226eb0e9d27d",
+    "r12/shell": "305c56f4a55096cf0e7554a66878cc6a256bcbab",
+    "r12/mini": "887d0e4ae288f560239bbbd1757b155e5c10f586",
+    "r12/overlays": "b1f6bc1f6509add4efa7b1717833bae9fcc9d602"
+  },
+  "fin_store_sha256": "9416d07c82631abb6fca89909950a0d6f9c644f6fece61f6b3608e463faa4a44",
+  "accept": {
+    "wishes": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::wishes desktop::detail desktop::control && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::wishes deps::wishes && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- wishes:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test wishes --test ux_detail --test ux_interjection --test ux_lists",
+    "panels": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::memory desktop::usage desktop::doctor desktop::quota desktop::evolve desktop::plain_text && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::panels deps::panels && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- panels:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test usage --test quota --test evolve --test plain_text --test memory_graph --test ux_storage && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix -- shell::memory shell::usage sessions_settings::settings modes::storage && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test fault_matrix -- sessions_settings::",
+    "run": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::run_view desktop::todo && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::run deps::run && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- run:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test ux_run --test board && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix -- shell::run",
+    "modes": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::shell::modes desktop::ux::real::routines_accept desktop::ux::real::modes_accept desktop::composer::modes && cargo test --locked --offline --no-fail-fast --test routines --test routine_scheduler --test modes_routine && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::modes deps::modes && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- modes:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test modes_smoke",
+    "shell": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::shell desktop::launch && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::shell deps::shell && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- shell:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test smoke --test keyboard --test walk --test ux_shell",
+    "mini": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::mini desktop::superswitch desktop::targets::mini && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::mini deps::mini && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- mini:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test mini",
+    "overlays": "cargo test --locked --offline --no-fail-fast --features app --lib -- desktop::palette desktop::composer desktop::ux::composer && cargo test --locked --offline --no-fail-fast --test desktop_architecture -- tokens::overlays deps::overlays && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test layout_matrix --test fault_matrix -- overlays:: && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test ux_composer",
+    "captures-final": "cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test png_gates",
+    "perf-final": "cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test perf_gates",
+    "final": "cargo test --locked --offline --no-fail-fast --test r11_finish --test r11_merge --test release && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test release_gates --test release_evidence"
+  },
+  "tariff_sha256": "8b693999a212d535e19070cd97a137970db5703d2b7a4e65884a32f51afab847",
+  "rules_sha256": "2b4c780eaab89a80c5d0938a236a75831752351373b841a41becec0602053c0e",
+  "scoring_sha256": "4d846a4c811c2d7eaebf9b45046600213bf77cba7ab6599a70c554e0143db58e"
+}
