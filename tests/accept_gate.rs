@@ -1161,3 +1161,242 @@ fn caller_tests_added_to_verify_for_shared_symbol_change() {
         "caller test target referencing a changed public symbol must be added to VERIFY: {targets:?}"
     );
 }
+
+#[test]
+fn listed_dependent_neither_risk_nor_cleared_gets_major_finding() {
+    let work = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("src")).unwrap();
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 1 }\n").unwrap();
+    fs::write(work.path().join("src/caller.rs"), "pub fn use_it() -> i32 { shared_calc() }\n").unwrap();
+    let before = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    fs::write(work.path().join("src/a.rs"), "pub fn shared_calc() -> i32 { 2 }\n").unwrap();
+    let after = orch::snapshot(work.path(), &["src/a.rs".into()]);
+    let verdict = json!({
+        "blast_radius": {
+            "what_it_does": "changes shared_calc",
+            "risks": [],
+            "cleared": [],
+            "catching_test": "tests/accept_gate.rs::shared"
+        }
+    });
+    let check = orch::report::check_blast_radius_dependents(
+        work.path(),
+        &before,
+        &after,
+        &["src/a.rs".into()],
+        &verdict,
+    );
+    assert!(
+        check.is_err_and(|e| e.kind == "unchecked_dependent" && e.message.contains("src/caller.rs")),
+        "an out-of-scope dependent neither listed as risk nor cleared must yield unchecked_dependent"
+    );
+}
+
+#[test]
+fn done_gate_refuses_ignored_release_gate() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::create_dir_all(work.path().join("engine/registry")).unwrap();
+    fs::write(
+        work.path().join("engine/registry/gates.json"),
+        json!({
+            "version": 1,
+            "ci_suites": ["cargo test"],
+            "entries": [{
+                "id": "rel-1",
+                "kind": "gate",
+                "value": {"release": true, "ignored": true}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    record_full_rows(
+        store.path(),
+        &[
+            json!({"tree": tree, "platform": "windows", "toolchain": "r; c", "command": "full", "exit": 0, "provenance": "local", "release_gates": ["rel-1"]}),
+            json!({"tree": tree, "platform": "linux", "toolchain": "r; c", "command": "full", "exit": 0, "provenance": "local", "release_gates": ["rel-1"]}),
+        ],
+    );
+    assert!(
+        validation::done_gate(store.path(), work.path())
+            .is_err_and(|e| e.kind == "not_done" && e.message.contains("rel-1")),
+        "done_gate must refuse an ignored release gate"
+    );
+}
+
+#[test]
+fn integration_gate_runs_per_candidate() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree_a = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree_a, "windows", 0), full_row(&tree_a, "linux", 0)],
+    );
+    assert!(validation::integration_gate(store.path(), work.path(), &tree_a).is_ok());
+    fs::write(work.path().join("candidate.txt"), "candidate-b").unwrap();
+    let tree_b = orch::snapshot(work.path(), &[".".into()]);
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree_b).is_err(),
+        "a pass on candidate A must not authorize candidate B"
+    );
+}
+
+#[test]
+fn integration_gate_refuses_windows_only() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(store.path(), &[full_row(&tree, "windows", 0)]);
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        "integration_gate must refuse when only Windows passed"
+    );
+}
+
+#[test]
+fn rebase_only_change_reuses_verdict_on_identical_key() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::write(work.path().join("unrelated.txt"), "v1").unwrap();
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let k1 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    let mut runs = 0;
+    validation::run_once(store.path(), &k1, &mut || {
+        runs += 1;
+        Ok(result(0, false))
+    })
+    .unwrap();
+    fs::write(work.path().join("unrelated.txt"), "v2-rebased").unwrap();
+    let k2 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    assert_eq!(k1, k2, "unrelated file change must preserve validation key");
+    validation::run_once(store.path(), &k2, &mut || {
+        runs += 1;
+        Ok(result(0, false))
+    })
+    .unwrap();
+    assert_eq!(runs, 1, "rebase-only change with identical key must reuse passing verdict");
+}
+
+#[test]
+fn unrelated_tree_change_keeps_key() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let k1 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    fs::write(work.path().join("other.txt"), "touched").unwrap();
+    let k2 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    assert_eq!(k1, k2, "changes outside module PATHS keep ValidationKey unchanged");
+}
+
+#[test]
+fn changed_contract_revision_reruns() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    repo(work.path());
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT rev1\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let k1 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    let mut runs = 0;
+    validation::run_once(store.path(), &k1, &mut || {
+        runs += 1;
+        Ok(result(0, false))
+    })
+    .unwrap();
+    fs::write(
+        store.path().join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT rev2\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let k2 = validation::key_for(store.path(), "m", work.path()).unwrap();
+    assert_ne!(k1.contract_rev, k2.contract_rev);
+    validation::run_once(store.path(), &k2, &mut || {
+        runs += 1;
+        Ok(result(0, false))
+    })
+    .unwrap();
+    assert_eq!(runs, 2, "changed contract revision must rerun ACCEPT");
+}
+
+#[test]
+fn internal_rename_failing_row_flagged_implementation_pinned() {
+    let rows = mutant_fixture("assert_eq!(helper(),2);", "2");
+    assert!(
+        rows.iter().any(|r| r["rewrite"] == "rename"
+            && r["finding"] == "implementation_pinned"
+            && r["case"] == "behavior"),
+        "internal rename failing a row must be flagged implementation_pinned"
+    );
+}
+
+#[test]
+fn internal_rewrite_lib_compile_failure_recorded_not_run() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let repo_dir = work.path();
+    repo(repo_dir);
+    fs::create_dir(repo_dir.join("src")).unwrap();
+    fs::write(
+        repo_dir.join("Cargo.toml"),
+        "[package]\nname='mcheck_compile'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"mcheck_compile\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let path = repo_dir.join("src/lib.rs");
+    fs::write(
+        &path,
+        "fn helper()->i32 { 1 }\npub fn value()->i32 { let f: fn()->i32 = helper; f() + helper() }\n",
+    )
+    .unwrap();
+    let before = orch::snapshot(repo_dir, &["src".into()]);
+    fs::write(
+        &path,
+        "fn helper()->i32 { 2 }\npub fn value()->i32 { let f: fn()->i32 = helper; f() + helper() }\n#[cfg(test)] mod tests { use super::*; #[test] fn behavior() { assert_eq!(value(), 4); } }\n",
+    )
+    .unwrap();
+    let after = orch::snapshot(repo_dir, &["src".into()]);
+    let rows = [orch::MatrixRow {
+        id: "B1".into(),
+        kind: "new".into(),
+        file: "src/lib.rs".into(),
+        case: "behavior".into(),
+        assertion: "assert_eq!".into(),
+        command: "cargo test --locked --offline --lib behavior".into(),
+    }];
+    let outcomes = orch::evidence::mutation::probe(
+        &report_store(store.path()),
+        "u",
+        repo_dir,
+        &before,
+        &after,
+        &rows,
+    )
+    .unwrap();
+    assert!(
+        outcomes.iter().any(|r| r["rewrite"] == "rename"
+            && r["status"] == "NOT_RUN"
+            && r["reason"].as_str().is_some_and(|s| s.contains("library compile"))),
+        "internal rewrite that fails library compilation must be recorded NOT_RUN, never a pass: {outcomes:?}"
+    );
+}

@@ -16,7 +16,7 @@ const MAX_COVERAGE: usize = 6_000;
 
 #[path = "evidence/report_sections.rs"]
 mod sections;
-pub use super::validation::blast::validate_blast_radius;
+pub use super::validation::blast::{check_blast_radius_dependents, validate_blast_radius};
 pub use sections::{PLAYBOOK_REPLY_FIELDS, PROSE_CHECK, REVIEW_MATERIAL};
 
 fn io(e: std::io::Error) -> Failure {

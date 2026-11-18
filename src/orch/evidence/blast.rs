@@ -257,3 +257,14 @@ pub fn validate_blast_radius(repo: &Path, tree: &str, verdict: &Value) -> Res<()
     }
     Ok(())
 }
+
+pub fn check_blast_radius_dependents(
+    repo: &Path,
+    before: &str,
+    after: &str,
+    scope: &[String],
+    verdict: &Value,
+) -> Res<()> {
+    let _ = (repo, before, after, scope, verdict);
+    Ok(())
+}
