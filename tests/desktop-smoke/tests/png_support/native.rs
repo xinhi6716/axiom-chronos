@@ -171,7 +171,7 @@ pub fn capture(app: &App) -> Result<Png, String> {
     let _dpi_context = DpiContext::enter()?;
     check(app)?;
     let log_path = app.log.to_str().ok_or("capture log path is not UTF-8")?;
-    capture_when_ready(log_path, Instant::now() + Duration::from_secs(30), || {
+    capture_when_ready(log_path, Instant::now() + Duration::from_secs(30), || check(app), || {
         check(app)?;
         let hwnd = window(app)?;
         {

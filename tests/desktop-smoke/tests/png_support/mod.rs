@@ -15,17 +15,25 @@ mod native;
 #[cfg(windows)]
 pub use native::{capture, dpi, launch};
 
-#[cfg(windows)]
 pub(super) fn capture_when_ready<T>(
     log_path: &str,
     deadline: Instant,
+    check: impl FnMut() -> Result<(), String>,
     snapshot: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    wait_ready(log_path, deadline)?;
+    wait_ready_checked(log_path, deadline, check)?;
     snapshot()
 }
 
 pub fn wait_ready(log_text_or_path: &str, deadline: Instant) -> Result<(), String> {
+    wait_ready_checked(log_text_or_path, deadline, || Ok(()))
+}
+
+pub fn wait_ready_checked(
+    log_text_or_path: &str,
+    deadline: Instant,
+    _check: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     loop {
         if Instant::now() >= deadline {
             return Err("content_ready timed out".into());

@@ -155,7 +155,6 @@ fn wait_ready_times_out_without_content_ready() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-#[cfg(windows)]
 #[test]
 fn waits_for_content_ready() {
     use std::cell::Cell;
@@ -175,6 +174,7 @@ fn waits_for_content_ready() {
     let result = png_support::capture_when_ready(
         log_path,
         Instant::now() + Duration::from_millis(20),
+        || Ok(()),
         fake_snapshot,
     );
     assert_eq!(snapshots.get(), 0, "first_frame must not trigger a snapshot");
@@ -195,10 +195,44 @@ fn waits_for_content_ready() {
     let result = png_support::capture_when_ready(
         log_path,
         Instant::now() + Duration::from_secs(2),
+        || Ok(()),
         fake_snapshot,
     );
     assert_eq!(result, Ok("fake PNG"), "content_ready must release capture");
     assert_eq!(snapshots.get(), 1, "capture must take exactly one snapshot");
+}
+
+#[test]
+fn readiness_wait_polls_child_and_window_watch() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().expect("temporary perf log directory");
+    let log = dir.path().join("perf.jsonl");
+    std::fs::write(&log, "{\"t\":\"first_frame\"}
+").expect("write first_frame fixture");
+    let log_path = log.to_str().expect("UTF-8 perf log path");
+    for (label, failure) in [
+        ("child exited before content_ready", "application exited exit code: 3"),
+        ("primary display violation already recorded", "window on the primary display"),
+        ("foreground violation already recorded", "process took the foreground"),
+    ] {
+        let polls = Cell::new(0u32);
+        let snapshots = Cell::new(0u32);
+        let started = Instant::now();
+        let result = png_support::capture_when_ready(
+            log_path,
+            started + Duration::from_secs(30),
+            || {
+                polls.set(polls.get() + 1);
+                if polls.get() >= 3 { Err(failure.to_owned()) } else { Ok(()) }
+            },
+            || { snapshots.set(snapshots.get() + 1); Ok(()) },
+        );
+        assert_eq!(result, Err(failure.to_owned()), "{label}: the wait must surface the failure, not a readiness timeout");
+        assert!(started.elapsed() < Duration::from_secs(10), "{label}: the failure must end the wait long before the 30 s deadline");
+        assert_eq!(polls.get(), 3, "{label}: the check must run on every poll iteration");
+        assert_eq!(snapshots.get(), 0, "{label}: no snapshot after a failed check");
+    }
 }
 
 fn source_body<'a>(source: &'a str, signature: &str) -> &'a str {
