@@ -17,7 +17,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::settle_writer", "src/orch/worktrees.rs::enqueue"]
+code = ["src/orch/worktrees.rs::settle_writer", "src/orch/worktrees/queue.rs::enqueue"]
 tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
 
 [[entry]]
@@ -35,7 +35,7 @@ module = "worktrees"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::merge_next_with"]
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::red_or_unbuilt_candidate_does_not_advance_ref", first = "beta1-red" }]
 
 [[entry]]
@@ -71,7 +71,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees.rs::merge_next_with"]
+code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees", first = "beta1-red" }]
 
 [[entry]]
@@ -92,7 +92,7 @@ module = "worktrees"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::merge_next_with"]
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::conflicting_candidate_marked_conflict_ref_unmoved", first = "beta1-red" }]
 
 [[entry]]
@@ -158,7 +158,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::land_enabled", "src/orch/worktrees.rs::merge_next_with"]
+code = ["src/orch/worktrees.rs::land_enabled", "src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::land_false_stops_at_gated", first = "beta1-red" }]
 
 [[entry]]
@@ -167,7 +167,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::next_row"]
+code = ["src/orch/worktrees/queue.rs::next_row"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
 
 [[entry]]
@@ -176,8 +176,7 @@ module = "worktrees"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::merge_next_with", "src/hook/mod.rs"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::merge_next_with", "src/hook/mod.rs"]
 
 [[entry]]
 id = "PL-037"
@@ -185,8 +184,7 @@ module = "worktrees"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::merged_candidate_keeps_unit_commits", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "PL-042"
@@ -203,8 +201,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees.rs::merge_next_with"]
-tests = [{ fn = "tests/writer_worktrees.rs::no_rebase_between_fix_rounds", first = "beta1-red" }]
+code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
 
 [[entry]]
 id = "PL-069"
@@ -212,8 +209,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::merged_candidate_keeps_unit_commits", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "PL-092"
@@ -230,7 +226,7 @@ module = "worktrees"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::next_row"]
+code = ["src/orch/worktrees/queue.rs::next_row"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
 
 [[entry]]
@@ -239,8 +235,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::merge_next_with"]
-tests = [{ fn = "tests/no_silent_waits.rs::stalled_merge_candidate_alerts", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
 
 [[entry]]
 id = "PL-133"
@@ -267,8 +262,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::hillclimb_accepted_attempts_land_as_commits_in_acceptance_order", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "PL-164"
@@ -276,8 +270,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::next_row"]
-tests = [{ fn = "tests/writer_worktrees.rs::refactor_commits_land_subtraction_then_reshape_then_cleanup", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::next_row"]
 
 [[entry]]
 id = "PR-24"
@@ -285,8 +278,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::merge_candidate_has_red_commit_before_fix_commit", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "GD-55"
@@ -294,8 +286,7 @@ module = "worktrees"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/orch/worktrees.rs::enqueue"]
-tests = [{ fn = "tests/writer_worktrees.rs::ship_stage_pr_body_lists_each_unit_evidence", first = "beta1-red" }]
+code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "GD-57"
@@ -303,7 +294,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::next_row", "src/orch/worktrees.rs::merge_next_with"]
+code = ["src/orch/worktrees/queue.rs::next_row", "src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
 
 [[entry]]

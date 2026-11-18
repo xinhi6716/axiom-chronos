@@ -505,12 +505,98 @@ fn worktree_not_created_by_engine_never_removed() {
     );
 }
 
-fn use_paths(_src: &str) -> Vec<String> {
-    Vec::new()
+fn code_of(src: &str) -> String {
+    src.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" ::", "::")
+        .replace(":: ", "::")
+        .replace("{ ", "{")
+        .replace(" }", "}")
 }
 
-fn upward_refs(_src: &str) -> Vec<String> {
-    Vec::new()
+fn expand(prefix: &str, tree: &str, out: &mut Vec<String>) {
+    let (mut depth, mut start) = (0, 0);
+    let mut parts = Vec::new();
+    for (i, c) in tree.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&tree[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&tree[start..]);
+    for part in parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        if let (Some(open), Some(close)) = (part.find('{'), part.rfind('}')) {
+            expand(
+                &format!("{prefix}{}", &part[..open]),
+                &part[open + 1..close],
+                out,
+            );
+        } else if part == "self" {
+            out.push(prefix.trim_end_matches("::").to_owned());
+        } else {
+            out.push(format!(
+                "{prefix}{}",
+                part.split(" as ").next().unwrap_or(part)
+            ));
+        }
+    }
+}
+
+fn use_items(code: &str) -> Vec<(usize, usize)> {
+    let mut items = Vec::new();
+    for (at, _) in code.match_indices("use ") {
+        let boundary = at == 0 || code[..at].ends_with([' ', '}', ';']);
+        if let (true, Some(end)) = (boundary, code[at..].find(';')) {
+            items.push((at, at + end + 1));
+        }
+    }
+    items
+}
+
+fn use_paths(src: &str) -> Vec<String> {
+    let code = code_of(src);
+    let mut out = Vec::new();
+    for (start, end) in use_items(&code) {
+        expand("", code[start + 4..end - 1].trim(), &mut out);
+    }
+    out
+}
+
+fn upward(path: &str) -> bool {
+    let mut parts = path.split("::");
+    parts.next() == Some("crate") && matches!(parts.next(), Some("orch" | "goal"))
+}
+
+fn upward_refs(src: &str) -> Vec<String> {
+    let code = code_of(src);
+    let mut found: Vec<String> = use_paths(src).into_iter().filter(|p| upward(p)).collect();
+    let mut rest = String::new();
+    let mut last = 0;
+    for (start, end) in use_items(&code) {
+        rest.push_str(&code[last..start]);
+        last = end;
+    }
+    rest.push_str(&code[last..]);
+    for (at, _) in rest.match_indices("crate::") {
+        let path: String = rest[at..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+            .collect();
+        if upward(&path) {
+            found.push(path);
+        }
+    }
+    found
 }
 
 #[test]
