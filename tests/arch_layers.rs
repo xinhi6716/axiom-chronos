@@ -57,14 +57,23 @@ const RULED: [(&str, &str, &str); 4] = [
 ];
 
 const OWNED: &[&str] = &[
+    "src/provenance/mod.rs",
     "src/storage/preflight.rs",
     "src/usage/review_stats.rs",
     "src/engine/calls.rs",
+    "src/graph/feedback.rs",
+    "src/graph/launch.rs",
+    "src/graph/measure.rs",
+    "src/graph/ingest/orch.rs",
+    "src/graph/ingest/research.rs",
+    "src/laya/curate/",
+    "src/laya/router/",
     "src/laya/shadow/",
-    "src/laya/router/observer.rs",
+    "src/review/roles.rs",
     "src/modes/runners.rs",
     "src/evolve/repo.rs",
     "src/bridge/tools.rs",
+    "src/cli/compose.rs",
 ];
 
 fn in_scope(file: &str, scope: &str) -> bool {

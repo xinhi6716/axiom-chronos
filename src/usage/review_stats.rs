@@ -551,3 +551,33 @@ pub fn command(home: &Path, args: &[String]) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncomposed_collect_fails_with_seam_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let collect_err = collect(std::slice::from_ref(&store));
+        assert_eq!(
+            collect_err.as_ref().err().map(|e| e.kind.as_str()),
+            Some("seam_not_installed"),
+            "R2-3 #6: uncomposed collect must fail with seam_not_installed, got {collect_err:?}"
+        );
+        let first_pass_err = collect_first_pass(std::slice::from_ref(&store));
+        assert_eq!(
+            first_pass_err.as_ref().err().map(|e| e.kind.as_str()),
+            Some("seam_not_installed"),
+            "R2-3 #6: uncomposed collect_first_pass must fail with seam_not_installed, got {first_pass_err:?}"
+        );
+        assert_eq!(
+            command(dir.path(), &["--json".into()]),
+            1,
+            "R2-3 #6: uncomposed command must fail closed with exit 1"
+        );
+        assert_eq!(command(dir.path(), &["--bad".into()]), 2);
+    }
+}
