@@ -777,6 +777,11 @@ fn next_row(
         }
         let runnable = match row.state {
             State::Queued | State::Building => true,
+            State::Red => row
+                .reason
+                .as_deref()
+                .and_then(|reason| reason.split_once(": "))
+                .is_some_and(|(kind, _)| !matches!(kind, "build_red" | "gate_red")),
             State::Gated => land || row.land_commit.as_deref() == Some(current),
             State::Conflict => {
                 history
@@ -791,7 +796,7 @@ fn next_row(
                     < 3
                     && row.pre_ref != current
             }
-            _ => false,
+            State::Merged => false,
         };
         if !runnable {
             continue;
@@ -936,10 +941,10 @@ pub fn merge_next_with(
     let head = match result {
         Ok(head) => head,
         Err(e) => {
-            row.state = if e.kind == "merge_conflict" {
-                State::Conflict
-            } else {
-                State::Red
+            row.state = match e.kind.as_str() {
+                "merge_conflict" => State::Conflict,
+                "build_red" | "gate_red" => State::Red,
+                _ => return Err(e),
             };
             row.reason = Some(format!("{}: {}", e.kind, e.message));
             return record(store, &row).map(Some);
