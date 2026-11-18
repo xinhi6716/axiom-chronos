@@ -296,6 +296,12 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
     let _lock = lock(&dir, "open")?;
     let journal = Journal::read(&dir)?;
     if let Some(existing) = journal.get(&claim.attempt_id) {
+        if existing.kind == Kind::Settle {
+            return Err(Failure::new(
+                "attempt_already_settled",
+                format!("attempt {} is already settled; open a new attempt ID", claim.attempt_id),
+            ));
+        }
         if existing.claim.unit != claim.unit || existing.claim.stage != claim.stage {
             return Err(invalid(
                 "attempt id already belongs to a different unit or stage",
@@ -444,9 +450,12 @@ pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()
     let dir = store.join("receipts");
     let _lock = lock(&dir, "settle")?;
     let journal = Journal::read(&dir)?;
-    let Some(row) = journal.get(attempt).filter(|row| row.kind == Kind::Open) else {
+    let row = journal.get(attempt).ok_or_else(|| {
+        Failure::new("attempt_not_open", format!("attempt {attempt} has no open receipt"))
+    })?;
+    if row.kind == Kind::Settle {
         return Ok(());
-    };
+    }
     let cp = checkpoint(store, row)?;
     let end = match cp["worker_result"]["status"].as_str() {
         Some("timeout") if end == AttemptEnd::Failed => AttemptEnd::Timeout,
