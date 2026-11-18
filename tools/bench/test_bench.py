@@ -67,6 +67,15 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(gate.compare(data, vetted(), limits())["verdict"], "inconclusive",
                                  "every checklist answer needs evidence")
 
+    def test_checklist_refuses_unrelated_evidence(self):
+        for question in vetted()["checklist"]:
+            with self.subTest(question=question):
+                data = vetted()
+                data["checklist"][question]["evidence"] = ["method.host"]
+                result = gate.compare(vetted(), data, limits())
+                self.assertEqual(result["verdict"], "inconclusive",
+                                 f"{question}: host metadata cannot substantiate this checklist answer")
+
     def test_claim_written_after_first_sample_refused(self):
         data = vetted()
         data["claim"]["written_at"] = 200
@@ -77,6 +86,19 @@ class EvidenceTests(unittest.TestCase):
         data["runs"][0]["host"]["load_1m"] = 10
         data["method"]["interleaved"] = False
         self.assertIn("busy machine", gate.validate(data), "busy noninterleaved runs must be refused")
+
+    @unittest.skipUnless(os.name == "nt", "Windows host counters")
+    def test_windows_host_load_is_measured(self):
+        host = bench.host_record()
+        busy = host.get("cpu_busy_cores")
+        self.assertIsNotNone(busy, "Windows host load must come from a native CPU counter")
+        self.assertTrue(0 <= busy <= host["cores"], "busy cores must be within machine capacity")
+        data = vetted()
+        data["runs"][0]["host"] = host
+        self.assertEqual(gate.validate(data), [], "the numbers gate must accept Windows load evidence")
+        data["method"]["interleaved"] = False
+        host["cpu_busy_cores"] = host["cores"]
+        self.assertIn("busy machine", gate.validate(data), "Windows load must use the busy-machine threshold")
 
     def test_script_hash_change_refused(self):
         data = vetted()
@@ -138,6 +160,58 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue(gate.performance_unit(unit, root)["passed"], "vetted baseline/after/profile must pass")
             (root / "profile.txt").unlink()
             self.assertFalse(gate.performance_unit(unit, root)["passed"])
+
+    def test_performance_unit_uses_only_base_limits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base, evidence = root / "base", root / "change"
+            frozen_rules = limits()
+            frozen_rules["metrics"]["orch_status_ms"]["max_ratio"] = 1.01
+            frozen = write_limits(base, frozen_rules)
+            relaxed = limits()
+            relaxed["metrics"]["orch_status_ms"]["max_ratio"] = 99
+            write_limits(evidence, relaxed)
+            after = vetted()
+            after["metrics"]["orch_status_ms"] = metric([103] * 5)
+            bench.write_json(evidence / "base.json", vetted())
+            bench.write_json(evidence / "after.json", after)
+            (evidence / "profile.txt").write_text("separate profiling run", encoding="utf-8")
+            unit_path = evidence / "unit.json"
+            unit = {"baseline": "base.json", "after": "after.json", "profile": "profile.txt"}
+
+            def validate_unit(tree=None, **fields):
+                bench.write_json(unit_path, {**unit, **fields})
+                args = ["--validate-unit", str(unit_path)]
+                if tree is not None:
+                    args.extend(["--base-tree", str(tree)])
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                    status = gate.main(args)
+                return status, json.loads(output.getvalue())
+
+            with self.subTest("running sibling limits"):
+                status, result = validate_unit(base)
+                self.assertEqual(result["verdict"], "slower", "base limits must override the running gate's sibling limits")
+                self.assertEqual(status, 1)
+                self.assertEqual(result.get("limits_sha256"), bench.sha256(frozen))
+            with self.subTest("unit override"):
+                status, result = validate_unit(base, limits="tools/bench/limits.json")
+                self.assertEqual(result["verdict"], "inconclusive", "a performance unit cannot select its own limits")
+                self.assertEqual(status, 1)
+            with self.subTest("missing base"):
+                status, result = validate_unit()
+                self.assertEqual(result["verdict"], "inconclusive", "validation requires an explicit base tree")
+                self.assertEqual(status, 1)
+            with self.subTest("evidence root as base"):
+                status, result = validate_unit(evidence)
+                self.assertEqual(result["verdict"], "inconclusive", "base limits inside the evidence root must be refused")
+                self.assertEqual(status, 1)
+
+    def test_oc1_cases_use_default_discovery(self):
+        names = unittest.TestLoader().getTestCaseNames(EvidenceTests)
+        for name in ("test_limits_change_in_change_tree_ignored",
+                     "test_overlap_within_noise_is_fail", "test_alternating_runs_and_base_limits"):
+            with self.subTest(name=name):
+                self.assertIn(name, names, "oc-1 case must be discovered without a load_tests hook")
 
     def test_runs_alternate_ab_and_base_limits(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -235,6 +309,43 @@ class EvidenceTests(unittest.TestCase):
             self.assertIn("deliberate", json.dumps(result["errors"]))
             self.assertTrue((root / "out/results.json").is_file())
             self.assertTrue(list((root / "out").rglob("calls.jsonl")))
+
+    def test_command_without_deadline_is_unbounded(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, "Popen") as popen:
+            child = popen.return_value
+            child.communicate.return_value = ("", "")
+            child.returncode = 0
+            bench.execute(["fake"], Path(temp), {}, Path(temp) / "calls.jsonl", [], "fake")
+            self.assertIsNone(child.communicate.call_args.kwargs.get("timeout"),
+                              "an unconfigured command must not have a hard-coded timeout")
+
+    def test_configured_deadline_excludes_partial_run(self):
+        clock = 0
+        child = mock.Mock(returncode=0, pid=42)
+        child.poll.return_value = 0
+        child.wait.return_value = 0
+        child.communicate.return_value = ("", "")
+
+        def start(argv, **kwargs):
+            nonlocal clock
+            if argv[-1] == "status":
+                clock = 11
+            return child
+
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(bench.time, "monotonic", side_effect=lambda: clock), \
+                mock.patch.object(bench.subprocess, "Popen", side_effect=start), \
+                mock.patch.object(bench, "score_metrics") as score:
+            root = Path(temp)
+            result = bench.measure(["fake"], root, repeats=1, method={"run_timeout_s": 10},
+                                   scorer_path=HERE / "fixtures/fake_score.py")
+            self.assertEqual(result["runs"][0].get("status"), "timeout",
+                             "the frozen repeat deadline must record an explicit timeout")
+            registration = json.loads((root / "registration.json").read_text(encoding="utf-8"))
+            self.assertEqual(registration["method"]["run_timeout_s"], 10)
+            self.assertTrue(any(row.get("status") == "timeout" for row in result["errors"]))
+            self.assertEqual(result["metrics"], {}, "a timed-out repeat cannot contribute any measurement")
+            score.assert_not_called()
 
     def test_missing_scorer_is_explicit(self):
         with tempfile.TemporaryDirectory() as temp:
