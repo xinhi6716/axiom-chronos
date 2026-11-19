@@ -715,3 +715,373 @@ fn a_pointer_held_open_does_not_fail_a_drain() {
         serde_json::from_str(&inbox(&store, &["count"]).stdout).unwrap();
     assert_eq!(left["count"], 0);
 }
+
+
+#[test]
+fn t4_foreign_runs_and_routing_holders_time_out_naming_holder() {
+    const KIND: &str = "T4_LOCK_KIND";
+    const DIR: &str = "T4_LOCK_DIR";
+    if let (Some(kind), Some(dir)) = (std::env::var_os(KIND), std::env::var_os(DIR)) {
+        let dir = std::path::PathBuf::from(dir);
+        let kind = kind.to_string_lossy();
+        let receipts = dir.join("receipts");
+        fs::create_dir_all(&receipts).unwrap();
+        let lock_file = receipts.join(format!("{kind}.lock"));
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_file)
+            .unwrap();
+        f.lock().unwrap();
+        fs::write(
+            receipts.join(format!("{kind}.holder")),
+            format!(
+                "pid={}\nprocess_start={}\ncall=t4-foreign-{kind}\noperation=hold-{kind}\nstarted=2026-11-19T00:00:00.000Z\n",
+                std::process::id(),
+                base::locks::process_start_id()
+            ),
+        )
+        .unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    for kind in ["runs", "routing"] {
+        let t = tempfile::tempdir().unwrap();
+        let store = t.path().join("store");
+        fs::create_dir_all(store.join("receipts")).unwrap();
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "t4_foreign_runs_and_routing_holders_time_out_naming_holder",
+            ])
+            .env(KIND, kind)
+            .env(DIR, &store)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let marker = store.join("receipts").join(format!("{kind}.holder"));
+        let wait_start = Instant::now();
+        while !marker.is_file() && wait_start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.is_file(), "foreign {kind} holder must start");
+        let pid = holder.id().to_string();
+        let started = Instant::now();
+        let err = base::locks::with_test_tick(Duration::from_millis(20), || {
+            if kind == "runs" {
+                base::locks::lock_runs(&store, "record_run").err()
+            } else {
+                base::locks::lock_routing(&store, "record_routing").err()
+            }
+        });
+        let elapsed = started.elapsed();
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        let err = err.expect("contended receipt lock must time out");
+        assert_eq!(
+            err.kind, "lock_timeout",
+            "{kind}.lock contention must return lock_timeout naming the foreign holder: {err:?}"
+        );
+        for token in [
+            pid.as_str(),
+            "process_start=",
+            &format!("t4-foreign-{kind}"),
+            "operation=",
+            "started=",
+            "waited_ms=",
+        ] {
+            assert!(
+                err.message.contains(token),
+                "{kind}.lock timeout must include {token}: {}",
+                err.message
+            );
+        }
+        assert!(
+            !err.message.contains('\n'),
+            "{kind}.lock timeout message must be single-line: {:?}",
+            err.message
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{kind}.lock wait must respect scaled deadline: {elapsed:?}"
+        );
+        assert!(
+            base::locks::child_allowed().is_ok(),
+            "no lock rank may remain held after {kind}.lock timeout"
+        );
+        let acquired = if kind == "runs" {
+            base::locks::lock_runs(&store, "after_release")
+        } else {
+            base::locks::lock_routing(&store, "after_release")
+        };
+        assert!(
+            acquired.is_ok(),
+            "{kind}.lock must succeed once the foreign holder exits: {:?}",
+            acquired.err()
+        );
+    }
+}
+
+#[test]
+fn t5_store_lock_same_and_foreign_process_time_out_without_patient_scope() {
+    const HOLD: &str = "T5_HOLD_STORE";
+    if let Some(dir) = std::env::var_os(HOLD) {
+        let dir = std::path::PathBuf::from(dir);
+        let _call = orch::call_scope("t5-foreign-store");
+        let _lock = orch::lock_store(&dir).unwrap();
+        fs::write(dir.join("ready"), "ok").unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    for src in [
+        include_str!("../src/orch/store.rs"),
+        include_str!("../src/orch/store/locking.rs"),
+    ] {
+        assert!(
+            !src.contains("PatientScope") && !src.contains("PATIENT"),
+            "PatientScope must be deleted from store locking"
+        );
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("same-proc");
+    fs::create_dir_all(&store).unwrap();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+    let t1 = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            let _call = orch::call_scope("t5-same-proc");
+            let _lock = orch::lock_store(&store).unwrap();
+            held_tx.send(()).unwrap();
+            let _ = rel_rx.recv();
+        }
+    });
+    held_rx.recv().unwrap();
+    let started = Instant::now();
+    let err = base::locks::with_test_tick(Duration::from_millis(8), || {
+        orch::lock_store(&store).err()
+    })
+    .expect("same-process store contention must fail");
+    let elapsed = started.elapsed();
+    let _ = rel_tx.send(());
+    t1.join().unwrap();
+    assert_eq!(err.kind, "lock_timeout", "same-process store timeout kind: {err:?}");
+    assert!(elapsed < Duration::from_secs(2), "must honor scaled deadline: {elapsed:?}");
+    for token in [
+        std::process::id().to_string().as_str(),
+        "process_start=",
+        "t5-same-proc",
+        "operation=",
+        "started=",
+        "waited_ms=",
+    ] {
+        assert!(
+            err.message.contains(token),
+            "store lock timeout must include {token}: {}",
+            err.message
+        );
+    }
+    assert!(!err.message.contains('\n'), "single-line timeout: {:?}", err.message);
+
+    let foreign_store = t.path().join("foreign-proc");
+    fs::create_dir_all(&foreign_store).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t5_store_lock_same_and_foreign_process_time_out_without_patient_scope",
+        ])
+        .env(HOLD, &foreign_store)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_start = Instant::now();
+    while !foreign_store.join("ready").is_file() && wait_start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(foreign_store.join("ready").is_file());
+    let fpid = child.id().to_string();
+    let started = Instant::now();
+    let err = base::locks::with_test_tick(Duration::from_millis(8), || {
+        orch::lock_store(&foreign_store).err()
+    })
+    .expect("foreign-process store contention must fail");
+    let elapsed = started.elapsed();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(err.kind, "lock_timeout", "foreign store timeout kind: {err:?}");
+    assert!(elapsed < Duration::from_secs(2), "must honor scaled deadline: {elapsed:?}");
+    for token in [
+        fpid.as_str(),
+        "process_start=",
+        "t5-foreign-store",
+        "operation=",
+        "started=",
+        "waited_ms=",
+    ] {
+        assert!(
+            err.message.contains(token),
+            "foreign store lock timeout must include {token}: {}",
+            err.message
+        );
+    }
+    assert!(!err.message.contains('\n'), "single-line timeout: {:?}", err.message);
+}
+
+#[test]
+fn t6_holder_death_reports_holder_unknown_with_stale_pid_then_reclaims() {
+    const HOLD: &str = "T6_STALE_EVENTS";
+    if let Some(dir) = std::env::var_os(HOLD) {
+        let dir = std::path::PathBuf::from(dir);
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(dir.join("events.lock"))
+            .unwrap();
+        f.lock().unwrap();
+        fs::write(dir.join("events.holder"), "pid=4294967295\ncall=dead-owner\n").unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("events-stale");
+    fs::create_dir_all(&store).unwrap();
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t6_holder_death_reports_holder_unknown_with_stale_pid_then_reclaims",
+        ])
+        .env(HOLD, &store)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_start = Instant::now();
+    while !store.join("events.holder").is_file() && wait_start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let err = base::locks::with_test_tick(Duration::from_millis(10), || {
+        base::events::append_event(&store, "probe", None, None, serde_json::Value::Null).err()
+    })
+    .expect("events.lock contention must time out");
+    assert_eq!(err.kind, "lock_timeout");
+    assert!(
+        err.message.contains("holder unknown") && err.message.contains("4294967295"),
+        "stale/dead sidecar must report holder unknown with stale pid: {}",
+        err.message
+    );
+    assert!(!err.message.contains('\n'), "single-line message: {:?}", err.message);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert!(
+        base::events::append_event(&store, "after-death", None, None, serde_json::Value::Null)
+            .is_ok(),
+        "next acquisition must succeed after holder death"
+    );
+
+    let legacy_store = t.path().join("legacy-store");
+    fs::create_dir_all(&legacy_store).unwrap();
+    let live = LiveProcess::start();
+    fs::write(legacy_store.join(".orch.lock"), format!("{}\n", live.pid())).unwrap();
+    let err = base::locks::with_test_tick(Duration::from_millis(8), || {
+        orch::lock_store(&legacy_store).err()
+    })
+    .expect("legacy live store lock must not be stolen");
+    assert_eq!(err.kind, "lock_timeout");
+    assert!(
+        err.message.contains("holder unknown") && err.message.contains(&live.pid().to_string()),
+        "legacy/stale lock holder must report holder unknown naming the stale PID without stealing a live lock: {}",
+        err.message
+    );
+    assert!(legacy_store.join(".orch.lock").is_file(), "live lock must stay intact");
+    drop(live);
+    assert!(
+        orch::lock_store(&legacy_store).is_ok(),
+        "dead legacy store lock must be reclaimed once holder exits"
+    );
+}
+
+#[test]
+fn t10_nested_deadlines_propagate_and_clean_up_guards_on_error() {
+    const HOLD: &str = "T10_HOLD_DIR";
+    if let Some(dir) = std::env::var_os(HOLD) {
+        let dir = std::path::PathBuf::from(dir);
+        fs::create_dir_all(dir.join("receipts")).unwrap();
+        let e = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(dir.join("events.lock"))
+            .unwrap();
+        e.lock().unwrap();
+        let r = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(dir.join("receipts/runs.lock"))
+            .unwrap();
+        r.lock().unwrap();
+        fs::write(dir.join("ready"), "ok").unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t10_nested_deadlines_propagate_and_clean_up_guards_on_error",
+        ])
+        .env(HOLD, &store)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_start = Instant::now();
+    while !store.join("ready").is_file() && wait_start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    let outer = base::locks::Held::enter(
+        base::locks::Rank::Store,
+        Instant::now() + Duration::from_millis(150),
+    )
+    .unwrap();
+    let nested = base::events::append_event(&store, "nested", None, None, serde_json::Value::Null)
+        .err()
+        .expect("nested events append must time out on outer deadline");
+    let elapsed = started.elapsed();
+    assert_eq!(nested.kind, "lock_timeout");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "nested Events lock must inherit 150ms outer Store deadline instead of 10s cap: {elapsed:?}"
+    );
+    drop(outer);
+    assert!(
+        base::locks::child_allowed().is_ok(),
+        "rank stack must be clean after nested timeout and outer drop"
+    );
+
+    let err = base::locks::with_test_tick(Duration::from_millis(15), || {
+        orch::with_lock(&store, false, || {
+            base::locks::lock_runs(&store, "nested_runs").map(|_| ())
+        })
+        .err()
+    })
+    .expect("nested runs.lock failure must propagate out of with_lock");
+    assert_eq!(
+        err.kind, "lock_timeout",
+        "nested runs.lock inside with_lock must return lock_timeout: {err:?}"
+    );
+    assert!(
+        !store.join(".orch.lock").exists(),
+        "outer store lock file must be cleaned up after inner lock error"
+    );
+    assert!(
+        base::locks::child_allowed().is_ok(),
+        "rank stack must be completely empty after with_lock error return"
+    );
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    assert!(orch::lock_store(&store).is_ok());
+}

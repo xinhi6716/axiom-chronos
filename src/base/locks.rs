@@ -28,6 +28,14 @@ impl Rank {
     }
 }
 
+pub fn current_tick() -> Duration {
+    TICK.get()
+}
+
+pub fn process_start_id() -> String {
+    process_start()
+}
+
 pub fn with_test_tick<T>(tick: Duration, run: impl FnOnce() -> T) -> T {
     struct Restore(Duration);
     impl Drop for Restore { fn drop(&mut self) { TICK.set(self.0); } }
@@ -97,6 +105,22 @@ pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<Fil
     let record = format!("pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",std::process::id(), process_start(), std::thread::current().id(), super::now_iso());
     super::atomic_write(&holder, record.as_bytes()).map_err(io)?;
     Ok(FileGuard { holder, _file:file, _held:held })
+}
+
+pub fn lock_runs(_store: &Path, _operation: &str) -> Res<FileGuard> {
+    Err(Failure::new("not_implemented", "lock_runs"))
+}
+
+pub fn lock_runs_within(_store: &Path, _operation: &str, _until: Instant) -> Res<FileGuard> {
+    Err(Failure::new("not_implemented", "lock_runs_within"))
+}
+
+pub fn lock_routing(_store: &Path, _operation: &str) -> Res<FileGuard> {
+    Err(Failure::new("not_implemented", "lock_routing"))
+}
+
+pub fn lock_routing_within(_store: &Path, _operation: &str, _until: Instant) -> Res<FileGuard> {
+    Err(Failure::new("not_implemented", "lock_routing_within"))
 }
 
 fn process_start() -> String {

@@ -123,3 +123,64 @@ fn default_fulltest_uses_platform_runner() {
     let implicit = call(dir.path(), &args);
     assert_eq!((implicit.exit_code,implicit.stderr),(explicit.exit_code,explicit.stderr), "implicit platform must reach the same validation runner");
 }
+
+#[test]
+#[cfg(debug_assertions)]
+fn rank_guard_catches_reversed_orders_and_spawn_guard_blocks_children() {
+    use axiom::base::locks::{child_allowed, Held, Rank};
+    use std::time::{Duration, Instant};
+
+    let pairs = [
+        (Rank::Events, Rank::Store),
+        (Rank::Runs, Rank::Events),
+        (Rank::Routing, Rank::Runs),
+        (Rank::Claims, Rank::Store),
+        (Rank::Claims, Rank::Events),
+        (Rank::Claims, Rank::Runs),
+        (Rank::Claims, Rank::Routing),
+        (Rank::Events, Rank::Events),
+        (Rank::Claims, Rank::Claims),
+    ];
+    for (outer, inner) in pairs {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let guard = Held::enter(outer, deadline).unwrap();
+        let reversed = std::panic::catch_unwind(|| Held::enter(inner, deadline).is_ok());
+        assert!(
+            reversed.is_err(),
+            "acquiring {inner:?} while holding {outer:?} must trip the debug rank guard"
+        );
+        drop(guard);
+        assert!(
+            child_allowed().is_ok(),
+            "rank stack must be clean after dropping {outer:?}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for rank in [Rank::Store, Rank::Events, Rank::Runs, Rank::Routing, Rank::Claims] {
+        let guard = Held::enter(rank, Instant::now() + Duration::from_secs(1)).unwrap();
+        let checked = axiom::base::proc::checked_cmd("git").err();
+        assert_eq!(
+            checked.as_ref().map(|e| e.kind.as_str()),
+            Some("child_under_lock"),
+            "checked_cmd under {rank:?} must return child_under_lock: {checked:?}"
+        );
+        let shell = axiom::base::proc::run_shell("echo blocked", dir.path(), Duration::from_secs(1)).err();
+        assert_eq!(
+            shell.as_ref().map(|e| e.kind.as_str()),
+            Some("child_under_lock"),
+            "run_shell under {rank:?} must return child_under_lock: {shell:?}"
+        );
+        drop(guard);
+    }
+    let allowed = axiom::base::proc::checked_cmd("git");
+    assert!(
+        allowed.is_ok(),
+        "checked_cmd with no rank held must succeed: {:?}",
+        allowed.err()
+    );
+    assert!(
+        !include_str!("../src/orch/lifecycle.rs").contains("base::proc::cmd(\"git\")"),
+        "lifecycle git calls must go through checked_cmd so moving dirty under store fails T9"
+    );
+}
