@@ -164,3 +164,242 @@ fn period_window_filters_gemini_rows_and_counts_undated_calls() {
     );
     assert_eq!(period.history[0].unpriced_calls, 3);
 }
+
+#[test]
+fn corrupt_result_and_unclosed_init_surface_as_unknown_in_ledger() {
+    let corrupt_cli = concat!(
+        r#"{"type":"init","session_id":"usage-test","model":"gemini-3-pro","timestamp":"2026-11-16T00:00:00Z"}"#,
+        "\n",
+        r#"{"type":"result","status":"success","stats":{"input_tokens":200"#,
+        "\n"
+    );
+    let unclosed_agy = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
+        "\n",
+        r#"{"event":"init","conversation_id":"agy-unclosed","init":{"model":"gemini-4-argon-high"}}"#,
+        "\n"
+    );
+    let (_home, loc) = fixture(&[corrupt_cli, unclosed_agy]);
+    let raw = usage::ledger(&loc, Some("usage-test")).unwrap();
+    let rendered = usage::render(&raw);
+    let ledger = serde_json::to_value(&raw).unwrap();
+
+    let rows = ledger["gemini"].as_array().map(Vec::len);
+    assert_eq!(
+        rows,
+        Some(2),
+        "corrupt Gemini result and unclosed agy init emit explicit unknown rows instead of zero samples"
+    );
+    for (row, model) in ledger["gemini"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["gemini-3-pro", "gemini-4-argon-high"])
+    {
+        assert_eq!(row["model"], model);
+        assert_eq!(row["calls"], 1);
+        for key in ["input", "cached_input", "output", "reasoning", "usd"] {
+            assert!(row[key].is_null(), "{model} {key} must be unknown (null)");
+        }
+        assert_eq!(
+            row["unknown"],
+            serde_json::json!(["input", "cached_input", "output", "reasoning", "usd"])
+        );
+    }
+    assert_eq!(
+        ledger["totals"]["calls"], 2,
+        "unknown Gemini calls still join run totals"
+    );
+    assert!(
+        ledger["totals"]["usd"].is_null(),
+        "corrupt Gemini calls keep total USD unknown"
+    );
+    assert_eq!(
+        ledger["totals"]["unknown"],
+        serde_json::json!(["input", "cache_read", "output"])
+    );
+    for model in ["gemini-3-pro", "gemini-4-argon-high"] {
+        let row = agent_row(&ledger, model);
+        assert_eq!(row["calls"], 1);
+        assert!(row["usd"].is_null());
+        assert_eq!(
+            row["unknown"],
+            serde_json::json!(["input", "cache_read", "output"])
+        );
+    }
+    assert_eq!(
+        raw.gemini_unreadable.len(),
+        2,
+        "both corrupt/unclosed Gemini logs are recorded in gemini_unreadable"
+    );
+    assert!(
+        rendered.contains("Gemini usage log unreadable, usage unknown:"),
+        "rendered report surfaces unreadable/corrupt Gemini logs: {rendered}"
+    );
+}
+
+#[test]
+fn corrupt_gemini_log_with_transcript_surfaces_unknown_and_skipped_lines() {
+    let corrupt_cli = concat!(
+        r#"{"type":"init","session_id":"usage-test","model":"gemini-3-pro","timestamp":"2026-11-16T00:00:00Z"}"#,
+        "\n",
+        r#"{"type":"result","status":"success","stats":{"input_tokens":200"#,
+        "\n"
+    );
+    let (_home, loc) = fixture(&[corrupt_cli]);
+    let cwd = "/tmp/project";
+    let dir = loc.projects.join(usage::transcript_dir_name(cwd));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("usage-test.jsonl"),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-11-16T00:00:00Z",
+                "cwd": cwd,
+                "message": {
+                    "id": "call-1",
+                    "model": "claude-opus-5-5",
+                    "content": [],
+                    "usage": { "input_tokens": 100, "output_tokens": 20 }
+                }
+            })
+        ),
+    )
+    .unwrap();
+
+    let raw = usage::ledger(&loc, Some("usage-test")).unwrap();
+    assert_eq!(raw.source, "transcript");
+    assert!(
+        raw.skipped_lines >= 1,
+        "corrupt Gemini JSON line increments skipped_lines even when transcript is preferred"
+    );
+    assert_eq!(
+        raw.gemini_unreadable.len(),
+        1,
+        "corrupt Gemini log is listed in gemini_unreadable alongside a Claude transcript"
+    );
+    assert!(
+        raw.totals.usd.is_none(),
+        "corrupt Gemini log keeps total USD unknown despite priced Claude call"
+    );
+    assert_eq!(raw.gemini.len(), 1);
+    assert_eq!(raw.gemini[0].model, "gemini-3-pro");
+    assert!(raw.gemini[0].input.is_none());
+}
+
+#[test]
+fn unreadable_archived_log_reaches_ledger_and_period_as_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let loc = Locations {
+        home: home.path().into(),
+        projects: home.path().join("projects"),
+    };
+    let logs = loc.home.join("logs");
+    fs::create_dir(&logs).unwrap();
+    fs::write(
+        logs.join("20261116-000000-wish-usage-test.jsonl.gz"),
+        b"not-a-valid-gzip-archive",
+    )
+    .unwrap();
+
+    let raw = usage::ledger(&loc, Some("usage-test"));
+    assert!(
+        raw.is_ok(),
+        "unreadable archived log is discovered for its session instead of silently dropped: {raw:?}"
+    );
+    let raw = raw.unwrap();
+    let rendered = usage::render(&raw);
+    let ledger = serde_json::to_value(&raw).unwrap();
+    assert_eq!(
+        raw.gemini_unreadable.len(),
+        1,
+        "unreadable archived log reaches Ledger.gemini_unreadable through usage::ledger"
+    );
+    assert!(
+        raw.gemini_unreadable[0].ends_with("20261116-000000-wish-usage-test.jsonl"),
+        "logical log path is reported: {:?}",
+        raw.gemini_unreadable
+    );
+    assert!(
+        raw.totals.usd.is_none(),
+        "unreadable log keeps total USD unknown, never 0.0"
+    );
+    assert_eq!(
+        ledger["totals"]["unknown"],
+        serde_json::json!(["input", "cache_read", "output"])
+    );
+    assert!(
+        rendered.contains("Gemini usage log unreadable, usage unknown:"),
+        "rendered report names the unreadable archive: {rendered}"
+    );
+
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_eq!(
+        period.runs.len(),
+        1,
+        "period includes runs whose log is unreadable"
+    );
+    assert_eq!(period.runs[0].ledger.gemini_unreadable.len(), 1);
+    assert!(
+        period.history[0].usd.is_none(),
+        "period history keeps USD unknown for an unreadable log"
+    );
+}
+
+#[test]
+fn corrupt_gemini_log_without_init_still_surfaces_unknown() {
+    let broken_agy_result = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
+        "\n",
+        r#"{"event":"result","result":{"model":"gemini-4-argon-high","usage":{"input_tokens":100"#,
+        "\n"
+    );
+    let (_home, loc) = fixture(&[broken_agy_result]);
+    let raw = usage::ledger(&loc, Some("usage-test")).unwrap();
+    let ledger = serde_json::to_value(&raw).unwrap();
+    assert_eq!(
+        raw.gemini_unreadable.len(),
+        1,
+        "corrupt Gemini result line without init is still reported in gemini_unreadable"
+    );
+    assert!(
+        raw.totals.usd.is_none(),
+        "corrupt Gemini result line keeps total USD unknown"
+    );
+    assert_eq!(
+        ledger["totals"]["unknown"],
+        serde_json::json!(["input", "cache_read", "output"])
+    );
+
+    let broken_session_doc = r#"{"sessionId":"usage-test","startTime":"2026-11-16T00:00:00Z","messages":[{"type":"gemini","model":"gemini-2.5-flash","tokens":{"input":50"#;
+    let (_home2, loc2) = fixture(&[broken_session_doc]);
+    let raw2 = usage::ledger(&loc2, Some("usage-test"));
+    assert!(
+        raw2.is_ok(),
+        "corrupt Gemini session document is discovered instead of skipped: {raw2:?}"
+    );
+    let raw2 = raw2.unwrap();
+    assert_eq!(
+        raw2.gemini_unreadable.len(),
+        1,
+        "corrupt Gemini session document is recorded in gemini_unreadable"
+    );
+    assert!(raw2.totals.usd.is_none());
+}
+
+#[test]
+fn agy_single_document_is_discovered_by_ledger_and_chronos_sessions() {
+    let single_doc = r#"{"conversation_id":"usage-test","model":"gemini-4-argon-high","timestamp":"2026-11-16T00:00:00Z","usage":{"input_tokens":7,"cache_read_tokens":2,"output_tokens":3,"thinking_tokens":1}}"#;
+    let (_home, loc) = fixture(&[single_doc]);
+    let sessions = usage::chronos_sessions(&loc.home).unwrap();
+    assert!(
+        sessions.contains("usage-test"),
+        "chronos_sessions discovers Gemini/agy logs: {sessions:?}"
+    );
+    let raw = usage::ledger(&loc, Some("usage-test")).unwrap();
+    assert_eq!(raw.gemini.len(), 1);
+    assert_eq!(raw.gemini[0].model, "gemini-4-argon-high");
+    assert_eq!(raw.gemini[0].input, Some(7));
+}
