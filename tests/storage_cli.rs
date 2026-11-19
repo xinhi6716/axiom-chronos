@@ -105,6 +105,16 @@ fn storage_worktrees_remove_requires_yes() {
         &["worktree", "add", "-b", "feature", wt.to_str().unwrap()],
     );
     fs::create_dir(wt.join("target")).unwrap();
+    axiom::storage::worktree::register_engine(
+        &home,
+        &wt,
+        &Owner {
+            project: "test".into(),
+            wish: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
     fs::write(wt.join("change"), "x").unwrap();
     git(&wt, &["add", "."]);
     git(&wt, &["commit", "-m", "change"]);
