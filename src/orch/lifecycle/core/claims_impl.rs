@@ -330,9 +330,12 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
     clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
 }
+pub(super) fn release_after_finish(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
+    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed))
+}
 fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
     let deadline = base::locks::Rank::Events.deadline();
-    loop { let result = with_lock(store, false, || {
+    loop { let result = super::store::with_lock_until(store, deadline, || {
         let disk = read_claims(store)?;
         let cp = read_checkpoint(store,unit).ok();
         let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
@@ -440,6 +443,24 @@ pub enum AutoAccept {
     },
 }
 
+struct AcceptFlightGuard {
+    key: (PathBuf, String),
+    token: String,
+}
+impl Drop for AcceptFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut leaf) = lock_claims_op("accept_leave") {
+            let matches = leaf
+                .accept_map()
+                .get(&self.key)
+                .is_some_and(|holder| holder.token == self.token);
+            if matches {
+                leaf.accept_map().remove(&self.key);
+            }
+        }
+    }
+}
+
 pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept> {
     let skipped = |reason: &str, detail: String| AutoAccept::Skipped {
         reason: reason.into(),
@@ -455,16 +476,21 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !known_track(store, trigger)? {
         return Ok(skipped("not_module", String::new()));
     }
-    static LOCKS: OnceLock<Mutex<HashMap<(PathBuf, String), Arc<Mutex<()>>>>> = OnceLock::new();
     let store_key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
-    let lock = LOCKS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry((store_key, trigger.track.clone()))
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone();
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let flight_key = (store_key, trigger.track.clone());
+    let holder = AcceptHolder::me(unit);
+    let token = holder.token.clone();
+    {
+        let mut leaf = lock_claims_op("accept_enter")?;
+        if let Some(existing) = leaf.accept_map().get(&flight_key) {
+            return Ok(skipped("accept_running", existing.summary()));
+        }
+        leaf.accept_map().insert(flight_key.clone(), holder);
+    }
+    let _flight = AcceptFlightGuard {
+        key: flight_key,
+        token,
+    };
     let units = read_units(store)?;
     let module_units: Vec<_> = units
         .iter()
@@ -474,20 +500,29 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         let claims = read_claims(store)?;
         let mut claimed = Vec::new();
         for other in &module_units {
-            let Some(claim) = claims.iter().find(|c| c.unit == other.id) else { continue; };
-            if claim.unit == unit && lock_claims()?.get(&key(store, unit)).is_some_and(|c| c.attempt_id == claim.attempt) { continue; }
-            // Resume keeps ownership through ACCEPT/review. A peer that has finished
-            // self-check can no longer mutate its build and must not block ACCEPT.
+            let Some(claim) = claims.iter().find(|c| c.unit == other.id) else {
+                continue;
+            };
+            if claim.unit == unit
+                && lock_claims_op("accept_check_owner")?
+                    .get(&key(store, unit))
+                    .is_some_and(|c| c.attempt_id == claim.attempt)
+            {
+                continue;
+            }
             let checkpoint = match std::fs::read(checkpoint_path(store, &other.id)) {
-                Ok(bytes) => Some(serde_json::from_slice::<Checkpoint>(&bytes)
-                    .map_err(|e| Failure::new("io", e.to_string()))?),
+                Ok(bytes) => Some(
+                    serde_json::from_slice::<Checkpoint>(&bytes)
+                        .map_err(|e| Failure::new("io", e.to_string()))?,
+                ),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(Failure::new("io", e.to_string())),
             };
-            if !checkpoint.is_some_and(|cp| cp.attempt_id == claim.attempt
-                && matches!(cp.stage.as_str(), "selfchecked" | "reviewed")
-                && cp.finished.is_some_and(|f| f.verify_exit == Some(0)))
-            {
+            if !checkpoint.is_some_and(|cp| {
+                cp.attempt_id == claim.attempt
+                    && matches!(cp.stage.as_str(), "selfchecked" | "reviewed")
+                    && cp.finished.is_some_and(|f| f.verify_exit == Some(0))
+            }) {
                 claimed.push(other.id.clone());
             }
         }
@@ -496,7 +531,6 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !claimed.is_empty() {
         return Ok(skipped("claimed", claimed.join(", ")));
     }
-    let rows = evidence(store, unit)?;
     let built_verify = |rows: &[Evidence]| -> Option<usize> {
         let run = rows.iter().rposition(|r| r.kind == "run")?;
         if rows[run].exit_code != 0 {
@@ -513,17 +547,20 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         }
         Some(verify)
     };
+    let rows = evidence(store, unit)?;
     let Some(verify) = built_verify(&rows) else {
         return Ok(skipped("not_built", String::new()));
     };
     if rows[verify + 1..].iter().any(|r| r.kind == "accept") {
         return Ok(skipped("already_accepted", String::new()));
     }
+    let mut verify_fence = vec![(unit.to_owned(), verify, rows[verify].commit.clone())];
     let mut pending = Vec::new();
     for other in module_units.iter().filter(|u| u.id != unit) {
-        let rows = evidence(store, &other.id)?;
-        if built_verify(&rows).is_none() {
-            pending.push(format!("{}={}", other.id, derive_state(&rows, true)));
+        let other_rows = evidence(store, &other.id)?;
+        match built_verify(&other_rows) {
+            Some(v) => verify_fence.push((other.id.clone(), v, other_rows[v].commit.clone())),
+            None => pending.push(format!("{}={}", other.id, derive_state(&other_rows, true))),
         }
     }
     if !pending.is_empty() {
@@ -531,10 +568,27 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     }
     hooks::refuse_lint(hooks::before_review(store, unit, repo)?)?;
     let result = hooks::accept_run(store, &trigger.track, repo)?;
-    let states = module_units
-        .iter()
-        .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
-        .collect::<Res<Vec<_>>>()?;
+    let states = with_lock(store, false, || {
+        for (uid, expected_idx, expected_commit) in &verify_fence {
+            let current = evidence(store, uid)?;
+            let current_verify = built_verify(&current);
+            if current_verify != Some(*expected_idx)
+                || current[*expected_idx].commit != *expected_commit
+            {
+                return Err(Failure::new(
+                    "conflict",
+                    format!(
+                        "module {} verify fence changed during ACCEPT for unit {uid}",
+                        trigger.track
+                    ),
+                ));
+            }
+        }
+        module_units
+            .iter()
+            .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
+            .collect::<Res<Vec<_>>>()
+    })?;
     let output: String = result
         .output
         .chars()
@@ -553,7 +607,55 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     })
 }
 
+pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
+    let dir = store.join("checkpoints");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    let disk = read_claims(store)?;
+    let mut reconciled = 0;
+    for entry in entries {
+        let entry = entry.map_err(|e| Failure::new("io", e.to_string()))?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(cp) = serde_json::from_slice::<Checkpoint>(&bytes) else {
+            continue;
+        };
+        if cp.stage != "releasing" || disk.iter().any(|c| c.unit == cp.unit) {
+            continue;
+        }
+        if let Some(module) = cp.release_module.as_deref() {
+            let guard = base::events::lock_within(
+                store,
+                "reconcile_releases",
+                base::locks::Rank::Events.deadline(),
+            )?;
+            if scheduler::module_verified(store, module)? {
+                guard.verified_once(module, &cp.attempt_id)?;
+            }
+        }
+        if let Some(end) = cp.release_end {
+            hooks::on_settle(store, &cp.attempt_id, end, &attempts::Usage::default())?;
+        }
+        discard_local(store, &cp.unit, &cp.attempt_id)?;
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Failure::new("io", e.to_string()))
+            }
+            _ => {}
+        }
+        reconciled += 1;
+    }
+    Ok(reconciled)
+}
 
-pub fn reconcile_releases(_store: &Path) -> Res<usize> {
-    Err(Failure::new("not_implemented", "reconcile_releases"))
+pub fn reconcile_releases(store: &Path) -> Res<usize> {
+    with_lock(store, false, || reconcile_releases_locked(store))
 }

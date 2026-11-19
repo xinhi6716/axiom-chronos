@@ -1397,7 +1397,7 @@ fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
     assert_eq!(winners.len(), 1, "overlapping begins must produce one owner: {winners:?}");
     orch::release_claim(&store, "u2", &winners[0]).unwrap();
 
-    // Part C: disjoint wishes proceed independently while wish A holds its store lock.
+    // Part C: disjoint wishes proceed independently while wish A holds its store lock on another thread.
     let brief_b = store_b.join("wb.brief");
     fs::write(&brief_b, "GOAL g\nSCOPE wb.txt\nVERIFY echo ok\n").unwrap();
     fs::write(
@@ -1405,7 +1405,17 @@ fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
         format!("{HEADER}wb\tm\tpending\t\t\t\t{}\n", brief_b.display()),
     )
     .unwrap();
-    let _hold_a = orch::lock_store(&store).unwrap();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+    let holder_a = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            let _hold_a = orch::lock_store(&store).unwrap();
+            held_tx.send(()).unwrap();
+            let _ = rel_rx.recv();
+        }
+    });
+    held_rx.recv().unwrap();
     let started = Instant::now();
     let Begin::Run { attempt_id: wb_id, .. } =
         orch::begin_unit(&store_b, "wb", "sol", &repo, false).unwrap()
@@ -1414,6 +1424,8 @@ fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
     };
     assert!(started.elapsed() < Duration::from_secs(2));
     orch::release_claim(&store_b, "wb", &wb_id).unwrap();
+    let _ = rel_tx.send(());
+    holder_a.join().unwrap();
 }
 
 #[test]
@@ -1536,7 +1548,7 @@ fn t8_crash_at_begin_and_release_points_reclaims_and_replays_once() {
     // Crash point 3: crash during release after claims.tsv removed row, before MODULE_VERIFIED event.
     fs::write(
         store.join("reports/u1.evidence.tsv"),
-        format!("{EVIDENCE}run\tworker\t0\t\t1\nverify\techo ok\t0\ttree:t8\t2\naccept\techo ok\t0\ttree:t8\t3\nreview\tclaude\t0\ttree:t8\t4\n"),
+        format!("{EVIDENCE}run\tgpt-6.1-terra\t0\t\t1\nverify\techo ok\t0\ttree:t8\t2\naccept\techo ok\t0\ttree:t8\t3\nreview\tchronos:reviewer\t0\ttree:t8\t4\n"),
     )
     .unwrap();
     let cp_path = store.join("checkpoints/u1.json");

@@ -342,7 +342,7 @@ pub(super) fn fix_readiness_scan(store: &Path, unit: &str) -> Res<()> {
     crate::orch::waiting_units(store)?;
     Ok(())
 }
-pub(super) fn push(
+pub(crate) fn push(
     store: &Path,
     agent: &str,
     unit: &str,

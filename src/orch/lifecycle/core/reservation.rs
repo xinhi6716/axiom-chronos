@@ -33,6 +33,7 @@ pub(super) struct Reservation {
 
 impl Reservation {
     pub(super) fn take(store: &Path, unit: &str, owner: &mut Option<Owner>) -> Res<Self> {
+        let _ = claims_impl::reconcile_releases_locked(store)?;
         let units = read_units(store)?;
         let u = units.iter().find(|u| u.id == unit).ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         u.refuse_superseded()?;
