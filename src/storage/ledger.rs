@@ -235,7 +235,21 @@ impl Ledger {
         let db = super::dir(home).join("ledger.sqlite3");
         let conn = Connection::open(&db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, class TEXT NOT NULL, project TEXT NOT NULL, wish TEXT, created_ms INTEGER NOT NULL, last_used_ms INTEGER NOT NULL, size_bytes INTEGER, measured_ms INTEGER, state TEXT NOT NULL, meta TEXT NOT NULL); CREATE TABLE IF NOT EXISTS ledger_leases (id INTEGER PRIMARY KEY, path TEXT NOT NULL, pid INTEGER NOT NULL);").map_err(err)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, class TEXT NOT NULL, project TEXT NOT NULL, wish TEXT, created_ms INTEGER NOT NULL, last_used_ms INTEGER NOT NULL, size_bytes INTEGER, measured_ms INTEGER, state TEXT NOT NULL, meta TEXT NOT NULL); CREATE TABLE IF NOT EXISTS ledger_leases (id INTEGER PRIMARY KEY, path TEXT NOT NULL, pid INTEGER NOT NULL);") {
+                Ok(()) => break,
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if matches!(
+                        e.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(err(e)),
+            }
+        }
         Ok(Self { conn, db })
     }
     pub(crate) fn conn(&self) -> &Connection {
