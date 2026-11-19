@@ -83,7 +83,7 @@ impl Fixture {
         p
     }
     fn register(&self, p: &Path) {
-        worktree::register(&self.home, p, &self.owner)
+        worktree::register_engine(&self.home, p, &self.owner)
             .unwrap()
             .unwrap();
     }
@@ -290,24 +290,52 @@ fn dirty_or_active_worktree_is_preserved() {
     assert!(p.exists());
 }
 #[test]
-fn workers_share_repository_target() {
+fn workers_have_distinct_warm_targets() {
+    let f = Fixture::new();
+    let p = f.worktree("one");
+    let q = f.worktree("two");
+    let a = worktree::writer_target(&f.home, &p, &f.owner)
+        .unwrap()
+        .unwrap();
+    let b = worktree::writer_target(&f.home, &q, &f.owner)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        a, b,
+        "L21: separate writers must not share a target directory"
+    );
+    assert_eq!(
+        a,
+        worktree::writer_target(&f.home, &p, &f.owner)
+            .unwrap()
+            .unwrap()
+    );
+    assert!(a.starts_with(normalize(&f.home.join("build-cache"))));
+    let other = Fixture::new();
+    assert_ne!(
+        a,
+        worktree::writer_target(&f.home, &other.repo, &f.owner)
+            .unwrap()
+            .unwrap()
+    );
+    fs::remove_file(q.join("Cargo.toml")).unwrap();
+    assert!(worktree::writer_target(&f.home, &q, &f.owner)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn worker_env_names_the_shared_warm_target_for_every_checkout() {
     let f = Fixture::new();
     let p = f.worktree("one");
     let q = f.worktree("two");
     let a = worktree::worker_env(&f.home, &p, &f.owner).unwrap();
-    let b = worktree::worker_env(&f.home, &q, &f.owner).unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a[0].0, "CARGO_TARGET_DIR");
-    assert!(Path::new(&a[0].1).starts_with(normalize(&f.home.join("build-cache"))));
-    let other = Fixture::new();
-    assert_ne!(
-        a,
-        worktree::worker_env(&f.home, &other.repo, &f.owner).unwrap()
-    );
-    fs::remove_file(q.join("Cargo.toml")).unwrap();
-    assert!(worktree::worker_env(&f.home, &q, &f.owner)
+    assert_eq!(a, worktree::worker_env(&f.home, &q, &f.owner).unwrap());
+    let shared = worktree::shared_target(&f.home, &p, &f.owner)
         .unwrap()
-        .is_empty());
+        .unwrap();
+    assert_eq!(a[0].0, "CARGO_TARGET_DIR");
+    assert_eq!(Path::new(&a[0].1), shared);
 }
 #[test]
 fn shared_target_survives_one_worktree_removal() {
@@ -431,4 +459,309 @@ fn abandoned_gone_and_state_metadata() {
         worktree::remove(&f.home, &p, true, t + 3).unwrap(),
         Removal::Removed { .. }
     ));
+}
+
+#[test]
+fn goal_scope_takes_over_system_entry_only() {
+    let f = Fixture::new();
+    let p = f.worktree("takeover");
+    let ledger = Ledger::open(&f.home).unwrap();
+    let system = Owner {
+        project: "_chronos".into(),
+        wish: None,
+    };
+    let before = ledger
+        .register(
+            &p,
+            Class::Worktree,
+            &system,
+            serde_json::json!({"keep": true}),
+        )
+        .unwrap();
+    let after = ledger.take_over(
+        &p,
+        Class::Worktree,
+        &f.owner,
+        serde_json::json!({"goal": true}),
+    );
+    assert!(
+        after.is_ok(),
+        "L14: the first goal registration must take over _chronos: {after:?}"
+    );
+    let after = after.unwrap();
+    assert_eq!(after.owner, f.owner);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.meta, serde_json::json!({"keep": true, "goal": true}));
+    let foreign = Owner {
+        project: "other".into(),
+        ..f.owner.clone()
+    };
+    assert_eq!(
+        ledger
+            .take_over(&p, Class::Worktree, &foreign, serde_json::json!({}))
+            .unwrap_err()
+            .kind,
+        "ownership_conflict"
+    );
+    let other = f.worktree("other");
+    ledger
+        .register(&other, Class::Scratch, &system, serde_json::json!({}))
+        .unwrap();
+    assert_eq!(
+        ledger
+            .take_over(&other, Class::Worktree, &f.owner, serde_json::json!({}))
+            .unwrap_err()
+            .kind,
+        "ownership_conflict"
+    );
+}
+
+#[test]
+fn worktree_not_created_by_engine_never_removed() {
+    let f = Fixture::new();
+    let p = f.worktree("manual");
+    f.merge(&p, "manual");
+    worktree::adopt(&f.home, &f.repo).unwrap();
+    let result = worktree::remove(&f.home, &p, true, now());
+    assert!(
+        result.is_err() && p.exists(),
+        "PL-129: a discovered manual worktree is audit-only"
+    );
+}
+
+fn code_of(src: &str) -> String {
+    src.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" ::", "::")
+        .replace(":: ", "::")
+        .replace("{ ", "{")
+        .replace(" }", "}")
+}
+
+fn expand(prefix: &str, tree: &str, out: &mut Vec<String>) {
+    let (mut depth, mut start) = (0, 0);
+    let mut parts = Vec::new();
+    for (i, c) in tree.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&tree[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&tree[start..]);
+    for part in parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        if let (Some(open), Some(close)) = (part.find('{'), part.rfind('}')) {
+            expand(
+                &format!("{prefix}{}", &part[..open]),
+                &part[open + 1..close],
+                out,
+            );
+        } else if part == "self" {
+            out.push(prefix.trim_end_matches("::").to_owned());
+        } else {
+            out.push(format!(
+                "{prefix}{}",
+                part.split(" as ").next().unwrap_or(part)
+            ));
+        }
+    }
+}
+
+fn use_items(code: &str) -> Vec<(usize, usize)> {
+    let mut items = Vec::new();
+    for (at, _) in code.match_indices("use ") {
+        let boundary = at == 0 || code[..at].ends_with([' ', '}', ';']);
+        if let (true, Some(end)) = (boundary, code[at..].find(';')) {
+            items.push((at, at + end + 1));
+        }
+    }
+    items
+}
+
+fn use_paths(src: &str) -> Vec<String> {
+    let code = code_of(src);
+    let mut out = Vec::new();
+    for (start, end) in use_items(&code) {
+        expand("", code[start + 4..end - 1].trim(), &mut out);
+    }
+    out
+}
+
+fn upward(path: &str) -> bool {
+    let mut parts = path.split("::");
+    parts.next() == Some("crate") && matches!(parts.next(), Some("orch" | "goal"))
+}
+
+fn upward_refs(src: &str) -> Vec<String> {
+    let code = code_of(src);
+    let mut found: Vec<String> = use_paths(src).into_iter().filter(|p| upward(p)).collect();
+    let mut rest = String::new();
+    let mut last = 0;
+    for (start, end) in use_items(&code) {
+        rest.push_str(&code[last..start]);
+        last = end;
+    }
+    rest.push_str(&code[last..]);
+    for (at, _) in rest.match_indices("crate::") {
+        let path: String = rest[at..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+            .collect();
+        if upward(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn worktree_storage_uses_only_lower_layer_imports() {
+    let reflowed =
+        "use crate::base::{\n    self,\n    events,\n    goal::Goal,\n    Failure,\n};\n";
+    let paths = use_paths(reflowed);
+    assert!(
+        paths.contains(&"crate::base::events".to_owned())
+            && paths.contains(&"crate::base::goal::Goal".to_owned())
+            && paths.contains(&"crate::base".to_owned()),
+        "use paths must expand a reflowed brace group: {paths:?}"
+    );
+    assert!(upward_refs(reflowed).is_empty());
+    assert_eq!(
+        upward_refs("use crate::{base, orch::store};"),
+        ["crate::orch::store"],
+        "an upward import inside a brace group must be found"
+    );
+    assert_eq!(
+        upward_refs("fn f() {\n    let _ = crate::orch::events::emit;\n}\n"),
+        ["crate::orch::events::emit"],
+        "an upward path outside a use item must be found"
+    );
+    assert!(
+        upward_refs("// crate::orch::store is forbidden\nfn f() {}\n").is_empty(),
+        "comments are not imports"
+    );
+    let src = include_str!("../src/storage/worktree.rs");
+    let up = upward_refs(src);
+    assert!(
+        up.is_empty(),
+        "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events: {up:?}"
+    );
+    let used = use_paths(src);
+    assert!(
+        used.contains(&"crate::base::events".to_owned())
+            && used.contains(&"crate::base::goal::Goal".to_owned()),
+        "R2-3 rows 2-3: Goal and events come from base: {used:?}"
+    );
+}
+
+#[test]
+fn finished_worktree_target_reclaimed_unless_kept() {
+    let f = Fixture::new();
+    let p = f.worktree("done");
+    f.register(&p);
+    let cache = worktree::writer_target(&f.home, &p, &f.owner)
+        .unwrap()
+        .unwrap();
+    let artifact = cache.join("artifact");
+    fs::write(&artifact, "compiled").unwrap();
+    f.merge(&p, "done");
+    let ledger = Ledger::open(&f.home).unwrap();
+    ledger
+        .set_meta(&cache, serde_json::json!({"keep":true}))
+        .unwrap();
+    worktree::scan(&f.home, now()).unwrap();
+    let plan = retention::plan(&f.home, &Policy::default(), Mode::Pressure, now()).unwrap();
+    assert!(
+        !plan.items.iter().any(|i| i.path == cache),
+        "PL-133: a kept writer target must not enter a pressure plan"
+    );
+    let result = worktree::cleanup(&f.home, &[p.clone()], now()).unwrap();
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled");
+    assert!(result
+        .held_back
+        .iter()
+        .any(|(path, why)| path == &cache && why.contains("keep")));
+    let q = f.worktree("next");
+    f.register(&q);
+    let other = worktree::writer_target(&f.home, &q, &f.owner)
+        .unwrap()
+        .unwrap();
+    fs::write(other.join("artifact"), "compiled").unwrap();
+    f.merge(&q, "next");
+    let result = worktree::cleanup(&f.home, &[q], now()).unwrap();
+    assert!(result.pruned.contains(&other) && !other.exists());
+}
+
+#[test]
+fn nested_keep_blocks_containing_worktree_removal() {
+    let f = Fixture::new();
+    let p = f.worktree("nested");
+    let cache = p.join("target");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("artifact"), "keep").unwrap();
+    f.register(&p);
+    f.merge(&p, "nested");
+    Ledger::open(&f.home)
+        .unwrap()
+        .set_meta(&cache, serde_json::json!({"keep":true}))
+        .unwrap();
+    let result = worktree::remove(&f.home, &p, true, now());
+    assert!(
+        result.is_err() && cache.join("artifact").exists(),
+        "keep wins even when git would recursively remove a nested target"
+    );
+}
+
+#[test]
+fn cleanup_report_shows_space_reclaimed_and_held_back_reasons() {
+    let f = Fixture::new();
+    let p = f.worktree("prune");
+    let q = f.worktree("dirty");
+    let r = f.worktree("unconfirmed");
+    for path in [&p, &q, &r] {
+        f.register(path);
+    }
+    f.merge(&p, "prune");
+    f.merge(&r, "unconfirmed");
+    fs::write(q.join("pending"), "keep").unwrap();
+    let result = worktree::cleanup(&f.home, &[p.clone(), q.clone()], now());
+    assert!(
+        result.is_ok(),
+        "PL-154: cleanup must produce a measured report for the confirmed set: {result:?}"
+    );
+    let report = result.unwrap();
+    assert!(!report.space.is_empty());
+    for s in report.space {
+        assert!(!s.volume.is_empty());
+        assert_eq!(
+            s.reclaimed_bytes,
+            s.after_bytes.saturating_sub(s.before_bytes)
+        );
+    }
+    assert_eq!(report.pruned, [normalize(&p)]);
+    assert!(!p.exists() && q.exists() && r.exists());
+    assert!(report
+        .held_back
+        .iter()
+        .any(|(path, why)| *path == normalize(&q) && why.contains("dirty")));
+    assert!(report
+        .held_back
+        .iter()
+        .any(|(path, why)| *path == normalize(&r) && why.contains("confirm")));
+    let log = fs::read_to_string(retention::audit_log(&f.home)).unwrap();
+    assert!(log
+        .lines()
+        .map(|l| serde_json::from_str::<retention::AuditRecord>(l).unwrap())
+        .any(|r| r.class == Class::Worktree
+            && r.outcome == "done"
+            && Path::new(&r.path) == normalize(&p)));
 }

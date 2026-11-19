@@ -92,7 +92,7 @@ impl Drop for Lease {
 fn err(e: impl std::fmt::Display) -> Failure {
     Failure::new("storage", e.to_string())
 }
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -281,6 +281,16 @@ impl Ledger {
         Ok(())
     }
     pub fn register(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
+        self.register_inner(path, class, owner, meta, false)
+    }
+    fn register_inner(
+        &self,
+        path: &Path,
+        class: Class,
+        owner: &Owner,
+        meta: Value,
+        take_over: bool,
+    ) -> Res<Entry> {
         if owner.project != super::SYSTEM_PROJECT {
             base::require_slug("project", &owner.project)?;
         }
@@ -289,16 +299,21 @@ impl Ledger {
         self.transaction(|| {
             let t = now();
             if let Some(mut existing) = self.get_key(&k)? {
-                if existing.class != class || existing.owner != *owner { return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", path.display()))); }
+                let system_handoff = take_over && existing.owner.project == super::SYSTEM_PROJECT
+                    && existing.owner.wish.is_none() && owner.project != super::SYSTEM_PROJECT
+                    && owner.wish.as_deref().is_some_and(base::is_wish_id);
+                if existing.class != class || (existing.owner != *owner && !system_handoff) {
+                    return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", path.display())));
+                }
                 if existing.state == EntryState::Deleted { self.invalidate_ancestors(&normalized)?; self.conn.execute("UPDATE ledger_entries SET size_bytes=NULL, measured_ms=NULL WHERE id=?1", [existing.id]).map_err(err)?; }
                 merge(&mut existing.meta, meta);
-                self.conn.execute("UPDATE ledger_entries SET last_used_ms=?1, state='present', meta=?2 WHERE path_key=?3", params![t, existing.meta.to_string(), k]).map_err(err)?;
+                self.conn.execute("UPDATE ledger_entries SET last_used_ms=?1, state='present', meta=?2, project=?3, wish=?4 WHERE path_key=?5", params![t, existing.meta.to_string(), owner.project, owner.wish, k]).map_err(err)?;
             } else { self.invalidate_ancestors(&normalized)?; self.conn.execute("INSERT INTO ledger_entries(path,path_key,class,project,wish,created_ms,last_used_ms,state,meta) VALUES(?1,?2,?3,?4,?5,?6,?6,'present',?7)", params![normalized.to_string_lossy(), k, class.as_str(), owner.project, owner.wish, t, meta.to_string()]).map_err(err)?; }
             self.get_key(&k)?.ok_or_else(|| err("entry disappeared"))
         })
     }
     pub fn take_over(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
-        self.register(path, class, owner, meta)
+        self.register_inner(path, class, owner, meta, true)
     }
     pub fn touch(&self, path: &Path, now_ms: i64) -> Res<()> {
         self.conn
@@ -491,7 +506,25 @@ impl Ledger {
         let id = conn.last_insert_rowid();
         Ok(Lease { conn, id })
     }
+    /// A keep on a tree covers its descendants and its private out-of-tree cache.
+    /// A keep on a nested target also prevents removal of the containing tree.
+    pub fn kept(&self, path: &Path) -> Res<bool> {
+        let p = normalize(path);
+        let mut stmt = self.conn.prepare("SELECT path FROM ledger_entries WHERE state='present' AND json_extract(meta,'$.keep')=1 AND class IN ('worktree','build_cache')").map_err(err)?;
+        let pins = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(err)?;
+        let source = self.get(path)?.filter(|e| e.class == Class::BuildCache)
+            .and_then(|e| e.meta["worktree"].as_str().map(PathBuf::from));
+        for pin in pins {
+            let pin = PathBuf::from(pin.map_err(err)?);
+            if path_starts_with(&pin, &p) || path_starts_with(&p, &pin)
+                || source.as_ref().is_some_and(|s| path_starts_with(s, &pin)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub fn in_use(&self, path: &Path) -> Res<bool> {
+        if self.kept(path)? { return Ok(true); }
         let p = PathBuf::from(key(path));
         let mut stmt = self
             .conn
