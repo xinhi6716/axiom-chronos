@@ -81,7 +81,12 @@ pub fn astra_max(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> 
 pub fn codex_low(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> {
     codex_call(codex, store, c, "terra", "low")
 }
-pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
+fn claude_quick_with(
+    store: &Path,
+    c: &EngineCall,
+    model: &str,
+    claude: &dyn seams::ClaudeCall,
+) -> Res<Value> {
     budgets::check(store, c.role, c.case)?;
     let request = ClaudeRequest {
         command: base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?,
@@ -91,7 +96,7 @@ pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
         schema: c.schema.clone(),
         timeout: Duration::from_secs(c.timeout_s),
     };
-    let (answer, usage) = seams::claude_call()?.call(&request)?;
+    let (answer, usage) = claude.call(&request)?;
     if let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens) {
         budgets::record(store, c.role, &usage.model, usage.usd, input, output, c.case)?;
     } else {
@@ -111,6 +116,9 @@ pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
         )?;
     }
     Ok(answer)
+}
+pub fn claude_quick(store: &Path, c: &EngineCall, model: &str) -> Res<Value> {
+    claude_quick_with(store, c, model, seams::claude_call()?)
 }
 #[cfg(test)]
 mod tests {
@@ -233,7 +241,7 @@ mod tests {
             }
         }
         let requests = Arc::new(Mutex::new(Vec::new()));
-        seams::install_claude_call(Box::new(Fake(requests.clone()))).unwrap();
+        let fake = Fake(requests.clone());
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
         let previous = std::env::var_os("AXIOM_CLAUDE_CMD");
@@ -247,11 +255,17 @@ mod tests {
             timeout_s: 10,
         };
         policy::set(p, "budget.reviewer", "0").unwrap();
-        let result = claude_quick(p, &c, "claude-experimental-x");
+        let uncomposed = claude_quick(p, &c, "claude-experimental-x");
+        let result = claude_quick_with(p, &c, "claude-experimental-x", &fake);
         match previous {
             Some(v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
             None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
         };
+        assert_eq!(
+            uncomposed.err().map(|e| e.kind),
+            Some("seam_not_installed".into()),
+            "uncomposed claude_quick must fail closed with seam_not_installed"
+        );
         assert_eq!(result.unwrap(), json!({"answer":"ok"}));
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);

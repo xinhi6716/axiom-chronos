@@ -303,6 +303,7 @@ fn summary_is_bounded() {
 }
 
 fn bridge_prompt(home: &Path, data: bool, mode: &str) -> String {
+    axiom::cli::compose::compose();
     use axiom::bridge::{Bridge,Config,call};
     let repo=home.join("repo"); fs::create_dir_all(repo.join("src")).unwrap();
     let git=|args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());

@@ -15,11 +15,42 @@ pub fn compose() {
     COMPOSED.get_or_init(|| {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        crate::seams::install_claude_call(Box::new(CouncilClaudeCall))
+            .expect("compose ClaudeCall");
         crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps))
             .expect("compose RepoOps");
         review_stats::install_store_source(Box::new(OrchReviewStoreSource))
             .expect("compose review_stats StoreSource");
     });
+}
+
+struct CouncilClaudeCall;
+
+impl crate::seams::ClaudeCall for CouncilClaudeCall {
+    fn call(
+        &self,
+        request: &crate::seams::ClaudeRequest,
+    ) -> Res<(serde_json::Value, crate::seams::CallUsage)> {
+        let (value, usage) = crate::council::claude_call(
+            &Ok(request.command.clone()),
+            &request.model,
+            request.prompt.clone(),
+            &request.cwd,
+            &request.schema,
+            request.timeout,
+        )?;
+        let observed =
+            usage.usd.is_some() || usage.input_tokens > 0 || usage.output_tokens > 0;
+        Ok((
+            value,
+            crate::seams::CallUsage {
+                model: usage.model,
+                usd: usage.usd,
+                input_tokens: observed.then_some(usage.input_tokens),
+                output_tokens: observed.then_some(usage.output_tokens),
+            },
+        ))
+    }
 }
 
 struct OrchReviewStoreSource;
@@ -38,7 +69,6 @@ impl StoreSource for OrchReviewStoreSource {
                 self_check_fixes: HashSet::new(),
             });
         }
-        let _lock = orch::store::lock_store(store)?;
         let units: Vec<_> = if store.join("units.tsv").exists() {
             orch::read_units(store)?
                 .into_iter()
@@ -77,7 +107,6 @@ impl StoreSource for OrchReviewStoreSource {
                 fixes: vec![],
             });
         }
-        let _lock = orch::store::lock_store(store)?;
         let events = events::read_events(store, 0)?;
         let mut fixes = Vec::new();
         if events.iter().any(|event| event.kind == "review_recorded")
@@ -113,5 +142,93 @@ fn lint(args: &[String]) -> Option<i32> {
         Some(crate::slop::command(args))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seams::{ClaudeCall, ClaudeRequest};
+    use serde_json::{json, Value};
+    use std::time::Duration;
+
+    fn test_python() -> String {
+        std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
+            let names = if cfg!(windows) {
+                ["python", "python3"]
+            } else {
+                ["python3", "python"]
+            };
+            names
+                .into_iter()
+                .find(|p| {
+                    crate::base::proc::cmd(p)
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                })
+                .unwrap()
+                .into()
+        })
+    }
+
+    #[test]
+    fn council_claude_adapter_invokes_cli_and_preserves_unknown_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("script.json");
+        let log = dir.path().join("log.jsonl");
+        fs::write(
+            &script,
+            json!([{"match":"compose adapter test","reply":{"answer":"ok"}}]).to_string(),
+        )
+        .unwrap();
+        let fake_member = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fakes/fake_member.py")
+            .to_string_lossy()
+            .into_owned();
+        let base_cmd = vec![
+            test_python(),
+            "-I".into(),
+            fake_member,
+            format!("--fake-script={}", script.display()),
+            format!("--fake-log={}", log.display()),
+        ];
+        let request = ClaudeRequest {
+            command: base_cmd.clone(),
+            model: "claude-experimental-x".into(),
+            prompt: "compose adapter test".into(),
+            cwd: dir.path().to_owned(),
+            schema: json!({"type":"object","required":["answer"]}),
+            timeout: Duration::from_secs(15),
+        };
+        let (answer, usage) = CouncilClaudeCall.call(&request).unwrap();
+        assert_eq!(answer, json!({"answer":"ok"}));
+        assert_eq!(usage.model, "claude-experimental-x");
+        assert_eq!(usage.usd, None);
+        assert_eq!(usage.input_tokens, Some(7000));
+        assert_eq!(usage.output_tokens, Some(500));
+
+        let mut no_usage_cmd = base_cmd;
+        no_usage_cmd.push("--fake-scenario=no-usage".into());
+        let no_usage_request = ClaudeRequest {
+            command: no_usage_cmd,
+            ..request
+        };
+        let (answer2, usage2) = CouncilClaudeCall.call(&no_usage_request).unwrap();
+        assert_eq!(answer2, json!({"answer":"ok"}));
+        assert_eq!(usage2.usd, None);
+        assert_eq!(usage2.input_tokens, None);
+        assert_eq!(usage2.output_tokens, None);
+
+        let lines: Vec<Value> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["prompt"], "compose adapter test");
+        let argv = lines[0]["argv"].as_array().unwrap();
+        assert!(argv.iter().any(|v| v == "--strict-mcp-config"));
+        assert!(argv.iter().any(|v| v == "claude-experimental-x"));
     }
 }

@@ -86,7 +86,7 @@ impl ModelProvider {
     ) -> Res<Value> {
         if self.context.meter_root != self.context.config_home {
             return Err(Failure::new(
-                "seam_not_installed",
+                "unsupported",
                 "split invocation metering requires the ledger-root budget interface",
             ));
         }

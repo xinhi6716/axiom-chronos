@@ -8,36 +8,9 @@ use crate::{
     goal, graph, linux,
     memory::{Memory, Record},
     orch,
-    usage::review_stats,
 };
 use serde_json::{json, Value};
 use std::path::Path;
-
-fn astra_review_summary(home: &Path, project: &str) -> String {
-    let Ok(root) = crate::base::wish_store(home, project, None) else { return String::new(); };
-    let mut stores = orch::wish_stores(&root);
-    if root.join("events.jsonl").exists() || root.join("units.tsv").exists() {
-        stores.push(root);
-    }
-    let snapshots: Res<Vec<_>> = review_stats::unique_stores(&stores)
-        .map(|store| {
-            let _lock = orch::store::lock_store(store)?;
-            let units: Vec<_> = if store.join("units.tsv").exists() {
-                orch::read_units(store)?.into_iter().map(|u| (u.id, u.state)).collect()
-            } else {
-                vec![]
-            };
-            let events = crate::base::events::read_events(store, 0)?;
-            let routing = orch::receipts::read_routing(store)?
-                .into_iter()
-                .map(|r| (r.unit, (r.model_used.unwrap_or(r.model_assigned), r.effort.unwrap_or_default(), r.risk.unwrap_or_default())))
-                .collect();
-            let self_check_fixes = review_stats::self_check_fixes(store, &units, &events);
-            Ok(review_stats::FirstPassInput { events, units, routing, self_check_fixes })
-        })
-        .collect();
-    snapshots.map_or_else(|_| String::new(), |data| review_stats::astra_summary_data(project, data))
-}
 
 fn dual(
     b: &Bridge,
@@ -351,7 +324,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
         "codex_run" => {
             let mut prefixed;
             let args = if s(a, "role") == "astra" && a.get("save_to").is_some() && a.get("unit").is_none() {
-                let summary = astra_review_summary(b.home()?, s(a, "project"));
+                let summary = crate::usage::review_stats::astra_summary(b.home()?, s(a, "project"));
                 if !summary.is_empty() && a["brief"].is_string() {
                     prefixed = a.clone();
                     prefixed["brief"] = json!(format!("{summary}\n{}", s(a, "brief")));
