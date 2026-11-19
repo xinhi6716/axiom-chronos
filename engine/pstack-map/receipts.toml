@@ -2,13 +2,14 @@
 id = "PL-086"
 module = "receipts"
 today = "partial"
-state = "mechanism"
+state = "planned"
 adds_change = true
 code = ["src/orch/attempts.rs::open", "src/orch/attempts.rs::settle", "src/orch/receipts.rs::compute"]
 tests = [
   { fn = "tests/attempt_receipts.rs::killed_attempt_settles_crashed_after_reconcile", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/attempt_receipts.rs::timeout_failed_and_interrupted_settle_once", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+# Blocking integration obligation: attempts::reconcile has no production caller yet; keep planned until orch-core/supervise wires crash recovery and the merge gate can verify live dead-attempt settlement.
 
 [[entry]]
 id = "GD-05"
@@ -49,14 +50,14 @@ tests = [
 id = "PR-14"
 module = "receipts"
 today = "partial"
-state = "mechanism"
+state = "planned"
 adds_change = true
 code = ["src/orch/attempts.rs::reconcile"]
 tests = [
   { fn = "tests/attempt_receipts.rs::killed_attempt_reconciles_once_as_crashed", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/attempt_receipts.rs::open_row_with_corrupt_claim_pid_is_reconciled_by_its_own_owner", first = "r14-review2-red", platforms = ["windows", "linux"] },
 ]
-# Open wiring: attempts::reconcile has no production caller yet; orch-core/supervise must call it from recovery before PR-14 counts as complete.
+# Blocking integration obligation: attempts::reconcile has no production caller yet; keep planned until orch-core/supervise wires recovery and closes PID-reuse/incarnation tracking before PR-14 counts as adopted.
 
 [[entry]]
 id = "PL-158"

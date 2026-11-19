@@ -410,6 +410,36 @@ fn experiment_path(dir: &Path, id: &str) -> PathBuf {
         .join(format!("{}.json", crate::seams::sha256_hex(id.as_bytes())))
 }
 
+fn token_field(tokens: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| tokens[*key].as_u64())
+}
+
+fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> Usage {
+    let mut u = base.clone();
+    let input = token_field(tokens, &["inputTokens", "input_tokens"]);
+    let output = token_field(tokens, &["outputTokens", "output_tokens"]);
+    if model.starts_with("claude-") {
+        let cached = token_field(
+            tokens,
+            &[
+                "cacheReadInputTokens",
+                "cache_read_input_tokens",
+                "cachedInputTokens",
+            ],
+        );
+        u.input_cached = u.input_cached.or(cached);
+        u.input_uncached = u.input_uncached.or(input);
+    } else {
+        let cached = token_field(tokens, &["cachedInputTokens"]);
+        u.input_cached = u.input_cached.or(cached);
+        u.input_uncached = u
+            .input_uncached
+            .or_else(|| input?.checked_sub(cached?));
+    }
+    u.output = u.output.or(output);
+    u
+}
+
 fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Res<Receipt> {
     let mut row = row.clone();
     let report = &cp["worker_result"];
@@ -422,17 +452,7 @@ fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -
             *dest = text.to_string();
         }
     }
-    let mut u = u.clone();
-    let tokens = &report["usage"];
-    u.input_cached = u
-        .input_cached
-        .or_else(|| tokens["cachedInputTokens"].as_u64());
-    u.input_uncached = u.input_uncached.or_else(|| {
-        tokens["inputTokens"]
-            .as_u64()?
-            .checked_sub(tokens["cachedInputTokens"].as_u64()?)
-    });
-    u.output = u.output.or_else(|| tokens["outputTokens"].as_u64());
+    let u = recover_usage(&row.claim.model, u, &report["usage"]);
     let usage = price_usage(&row.claim.model, u);
     row.usage = (usage != Usage::default()).then_some(usage);
     row.kind = Kind::Settle;
