@@ -363,7 +363,10 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
         }
     }
     for log in entries_with_suffix(&home.join("logs"), ".jsonl")? {
-        if let Some((session, _)) = scan::log_identity(&log) {
+        let identity = scan::log_identity(&log)
+            .or_else(|| gemini::identity(&log))
+            .or_else(|| gemini::unreadable_identity(&log));
+        if let Some((session, _)) = identity {
             sessions.insert(session);
         }
     }
@@ -373,7 +376,9 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
 fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
     let mut runs = BTreeMap::<String, Run>::new();
     for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
-        let identity = scan::log_identity(&log).or_else(|| gemini::identity(&log));
+        let identity = scan::log_identity(&log)
+            .or_else(|| gemini::identity(&log))
+            .or_else(|| gemini::unreadable_identity(&log));
         let Some((session, cwd)) = identity else {
             continue;
         };
@@ -556,7 +561,10 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
     let mut codex_missing_models = Vec::new();
     let (mut copied_calls, mut compactions, mut skipped_lines) = (0, 0, 0);
     let mut claude_code_usd = None;
-    let (gemini_samples, gemini_unreadable) = gemini::read_all(&run.logs);
+    let (gemini_samples, gemini_unreadable, gemini_skipped) = gemini::read_all(&run.logs);
+    if transcript_source {
+        skipped_lines += gemini_skipped;
+    }
 
     for source in &sources {
         let scanned = match scan::scan(&source.path) {
@@ -777,6 +785,13 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
         history.unpriced_calls += gemini_samples.len() as u64;
         history.usd = None;
     }
+    if !gemini_unreadable.is_empty() {
+        totals.usd = None;
+        totals.missing[0] = true;
+        totals.missing[1] = true;
+        totals.missing[3] = true;
+        history.usd = None;
+    }
     Ok(Built {
         history,
         history_last_ms,
@@ -944,7 +959,10 @@ fn period_impl(locations: &Locations, now_ms: i64, since_days: u32, scoped: bool
             priced_usd: built.history.priced_usd,
             unpriced_calls: built.history.unpriced_calls,
         });
-        if built.ledger.totals.calls > 0 || !built.ledger.gemini.is_empty() {
+        if built.ledger.totals.calls > 0
+            || !built.ledger.gemini.is_empty()
+            || !built.ledger.gemini_unreadable.is_empty()
+        {
             result.runs.push(PeriodRun {
                 session,
                 cwd: built.ledger.cwd.clone(),

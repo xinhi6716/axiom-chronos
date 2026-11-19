@@ -57,27 +57,121 @@ const API: [&[&str]; 4] = [
     &["thoughtsTokenCount"],
 ];
 
-pub(super) fn read(path: &Path) -> std::io::Result<Vec<Sample>> {
+pub(super) struct Scanned {
+    pub samples: Vec<Sample>,
+    pub skipped_lines: u64,
+    pub corrupt: bool,
+}
+
+fn unknown_sample(model: String, ms: Option<i64>) -> Sample {
+    Sample {
+        model,
+        source: String::new(),
+        counts: [None; 4],
+        ms,
+    }
+}
+
+fn session_from_stem(stem: &str) -> Option<String> {
+    let mut parts = stem.splitn(4, '-');
+    let candidate = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(d), Some(t), Some(kind), Some(rest))
+            if d.len() == 8
+                && d.bytes().all(|b| b.is_ascii_digit())
+                && t.len() == 6
+                && t.bytes().all(|b| b.is_ascii_digit())
+                && !kind.is_empty()
+                && kind.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !rest.is_empty() =>
+        {
+            rest
+        }
+        _ => stem,
+    };
+    crate::base::require_slug("session", candidate)
+        .ok()
+        .map(|()| candidate.to_owned())
+}
+
+fn has_gemini_hint(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.contains("\"model\":\"gemini-")
+        || text.contains("\"model\": \"gemini-")
+        || text.contains("\"usageMetadata\"")
+        || text.contains("\"conversation_id\"")
+        || text.contains("\"event\":\"init\"")
+        || text.contains("\"event\": \"init\"")
+        || text.contains("\"event\":\"result\"")
+        || text.contains("\"event\": \"result\"")
+        || (text.contains("\"sessionId\"")
+            && (text.contains("\"startTime\"") || text.contains("\"type\":\"gemini\"")))
+}
+
+fn extract_json_string(bytes: &[u8], key: &str) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let needle = format!("\"{key}\"");
+    let after_key = text.split_once(&needle)?.1.trim_start();
+    let after_colon = after_key.strip_prefix(':')?.trim_start();
+    let after_quote = after_colon.strip_prefix('"')?;
+    let end = after_quote.find('"')?;
+    let value = &after_quote[..end];
+    (!value.is_empty() && !value.contains('\\')).then(|| value.to_owned())
+}
+
+pub(super) fn read(path: &Path) -> std::io::Result<Scanned> {
     crate::storage::archive::read(path).map(|bytes| scan(&bytes))
+}
+
+pub(super) fn unreadable_identity(path: &Path) -> Option<(String, Option<String>)> {
+    if crate::storage::archive::read(path).is_ok() {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    Some((session_from_stem(stem)?, None))
 }
 
 pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
     let bytes = crate::storage::archive::read(path).ok()?;
     if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-        if doc["messages"].is_array() && doc["startTime"].is_string() {
+        if doc["sessionId"].is_string()
+            && (doc["messages"].is_array() || doc["startTime"].is_string())
+        {
             return Some((doc["sessionId"].as_str()?.to_owned(), None));
         }
-    }
-    let mut records = lines(&bytes);
-    records.find_map(|line| {
-        if line["type"] != "init" || model(&line["model"]).is_none() {
-            return None;
+        if doc["conversation_id"].is_string()
+            && (doc["usage"].is_object() || model(&doc["model"]).is_some())
+        {
+            let session = doc["session_id"]
+                .as_str()
+                .or_else(|| doc["conversation_id"].as_str())?;
+            return Some((session.to_owned(), doc["cwd"].as_str().map(str::to_owned)));
         }
-        Some((
-            line["session_id"].as_str()?.to_owned(),
-            line["cwd"].as_str().map(str::to_owned),
-        ))
-    })
+    }
+    let found = lines(&bytes).find_map(|line| {
+        if line["type"] == "init" && model(&line["model"]).is_some() {
+            return Some((
+                line["session_id"].as_str()?.to_owned(),
+                line["cwd"].as_str().map(str::to_owned),
+            ));
+        }
+        if line["event"] == "init" && model(&line["init"]["model"]).is_some() {
+            let session = line["session_id"]
+                .as_str()
+                .or_else(|| line["conversation_id"].as_str())?;
+            return Some((session.to_owned(), line["cwd"].as_str().map(str::to_owned)));
+        }
+        None
+    });
+    if found.is_some() {
+        return found;
+    }
+    if has_gemini_hint(&bytes) {
+        let session = extract_json_string(&bytes, "session_id")
+            .or_else(|| extract_json_string(&bytes, "sessionId"))
+            .or_else(|| path.file_stem()?.to_str().and_then(session_from_stem))?;
+        return Some((session, None));
+    }
+    None
 }
 
 fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
@@ -86,41 +180,102 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .filter_map(|line| serde_json::from_slice(line).ok())
 }
 
-fn scan(bytes: &[u8]) -> Vec<Sample> {
+fn scan(bytes: &[u8]) -> Scanned {
     if let Ok(doc) = serde_json::from_slice::<Value>(bytes) {
-        if let Some(messages) = doc["messages"]
-            .as_array()
-            .filter(|_| doc["sessionId"].is_string())
+        if doc["sessionId"].is_string()
+            && (doc["messages"].is_array() || doc["startTime"].is_string())
         {
-            return messages
-                .iter()
-                .filter_map(|msg| {
-                    if msg["type"] != "gemini" {
-                        return None;
-                    }
-                    Some(sample(model(&msg["model"])?, msg, &msg["tokens"], CLI))
-                })
-                .collect();
+            let Some(messages) = doc["messages"].as_array() else {
+                return Scanned {
+                    samples: Vec::new(),
+                    skipped_lines: 0,
+                    corrupt: true,
+                };
+            };
+            let mut corrupt = false;
+            let mut samples = Vec::new();
+            for msg in messages {
+                if msg["type"] != "gemini" {
+                    continue;
+                }
+                if let Some(slug) = model(&msg["model"]) {
+                    samples.push(sample(slug, msg, &msg["tokens"], CLI));
+                } else {
+                    corrupt = true;
+                    samples.push(unknown_sample(
+                        "gemini-unknown".to_owned(),
+                        msg["timestamp"].as_str().and_then(parse_ms),
+                    ));
+                }
+            }
+            return Scanned {
+                samples,
+                skipped_lines: 0,
+                corrupt,
+            };
         }
-        if doc["conversation_id"].is_string() && doc["usage"].is_object() {
-            return model(&doc["model"])
-                .map(|slug| sample(slug, &doc, &doc["usage"], AGY))
-                .into_iter()
-                .collect();
+        if doc["conversation_id"].is_string()
+            && (doc["usage"].is_object() || model(&doc["model"]).is_some())
+        {
+            let mut corrupt = false;
+            let mut samples = Vec::new();
+            if let Some(slug) = model(&doc["model"]) {
+                if doc["usage"].is_object() {
+                    samples.push(sample(slug, &doc, &doc["usage"], AGY));
+                } else {
+                    corrupt = true;
+                    samples.push(unknown_sample(
+                        slug.to_owned(),
+                        doc["timestamp"].as_str().and_then(parse_ms),
+                    ));
+                }
+            }
+            return Scanned {
+                samples,
+                skipped_lines: 0,
+                corrupt,
+            };
         }
     }
 
-    let mut agy = BTreeMap::<String, String>::new();
-    let mut cli = None::<String>;
+    let mut agy = BTreeMap::<String, (String, Option<i64>)>::new();
+    let mut cli = None::<(String, Option<i64>)>;
     let mut samples = Vec::new();
-    for line in lines(bytes) {
+    let mut saw_gemini = false;
+    let mut malformed = 0u64;
+    let mut malformed_gemini = false;
+    let mut corrupt = false;
+
+    for raw in bytes.split(|&b| b == b'\n') {
+        let trimmed = raw.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(line) = serde_json::from_slice::<Value>(trimmed) else {
+            malformed += 1;
+            if has_gemini_hint(trimmed) {
+                malformed_gemini = true;
+            }
+            continue;
+        };
+        let line_ms = line["timestamp"].as_str().and_then(parse_ms);
         match (line["event"].as_str(), line["type"].as_str()) {
             (Some("init"), _) => {
                 if let (Some(id), Some(slug)) = (
                     line["conversation_id"].as_str(),
                     model(&line["init"]["model"]),
                 ) {
-                    agy.insert(id.to_owned(), slug.to_owned());
+                    saw_gemini = true;
+                    let init_ms = line["init"]["timestamp"]
+                        .as_str()
+                        .and_then(parse_ms)
+                        .or(line_ms);
+                    if let Some((prev_slug, prev_ms)) =
+                        agy.insert(id.to_owned(), (slug.to_owned(), init_ms))
+                    {
+                        samples.push(unknown_sample(prev_slug, prev_ms));
+                        corrupt = true;
+                    }
                 }
             }
             (Some("result"), _) => {
@@ -129,30 +284,66 @@ fn scan(bytes: &[u8]) -> Vec<Sample> {
                     .as_str()
                     .or_else(|| line["conversation_id"].as_str())
                     .and_then(|id| agy.remove(id));
-                if let Some(slug) = model(&result["model"]).or(initial.as_deref()) {
+                let initial_slug = initial.as_ref().map(|(s, _)| s.as_str());
+                let initial_ms = initial.as_ref().and_then(|(_, ms)| *ms);
+                if let Some(slug) = model(&result["model"]).or(initial_slug) {
+                    saw_gemini = true;
                     let mut entry = sample(slug, result, &result["usage"], AGY);
-                    entry.ms = entry
-                        .ms
-                        .or_else(|| line["timestamp"].as_str().and_then(parse_ms));
+                    entry.ms = entry.ms.or(line_ms).or(initial_ms);
+                    samples.push(entry);
+                } else if result.is_object() {
+                    saw_gemini = true;
+                    corrupt = true;
+                    let mut entry = sample("gemini-unknown", result, &result["usage"], AGY);
+                    entry.ms = entry.ms.or(line_ms).or(initial_ms);
                     samples.push(entry);
                 }
             }
-            (_, Some("init")) => cli = model(&line["model"]).map(str::to_owned),
+            (_, Some("init")) => {
+                if let Some(slug) = model(&line["model"]) {
+                    saw_gemini = true;
+                    if let Some((prev_slug, prev_ms)) = cli.replace((slug.to_owned(), line_ms)) {
+                        samples.push(unknown_sample(prev_slug, prev_ms));
+                        corrupt = true;
+                    }
+                }
+            }
             (_, Some("result")) => {
-                if let Some(slug) = model(&line["model"]).or(cli.as_deref()) {
+                let prev = cli.take();
+                let prev_slug = prev.as_ref().map(|(s, _)| s.as_str());
+                let prev_ms = prev.as_ref().and_then(|(_, ms)| *ms);
+                if let Some(slug) = model(&line["model"]).or(prev_slug) {
+                    saw_gemini = true;
                     let (usage, keys) = if line["usageMetadata"].is_object() {
                         (&line["usageMetadata"], API)
                     } else {
                         (&line["stats"], CLI)
                     };
-                    samples.push(sample(slug, &line, usage, keys));
+                    let mut entry = sample(slug, &line, usage, keys);
+                    entry.ms = entry.ms.or(prev_ms);
+                    samples.push(entry);
                 }
-                cli = None;
             }
             _ => {}
         }
     }
-    samples
+    for (_, (slug, init_ms)) in agy {
+        samples.push(unknown_sample(slug, init_ms));
+        corrupt = true;
+    }
+    if let Some((slug, init_ms)) = cli {
+        samples.push(unknown_sample(slug, init_ms));
+        corrupt = true;
+    }
+    let gemini_log = saw_gemini || malformed_gemini;
+    if gemini_log && malformed > 0 {
+        corrupt = true;
+    }
+    Scanned {
+        samples,
+        skipped_lines: if gemini_log { malformed } else { 0 },
+        corrupt,
+    }
 }
 
 pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<ModelUsage> {
@@ -190,23 +381,30 @@ pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<Mode
         .collect()
 }
 
-pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>) {
-    let (mut samples, mut unreadable) = (Vec::new(), Vec::new());
+pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>, u64) {
+    let (mut samples, mut unreadable, mut skipped_lines) = (Vec::new(), Vec::new(), 0);
     for path in paths {
         match read(path) {
-            Ok(read) => {
+            Ok(scanned) => {
                 let source = path
                     .file_stem()
                     .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                samples.extend(read.into_iter().map(|sample| Sample {
+                samples.extend(scanned.samples.into_iter().map(|sample| Sample {
                     source: source.clone(),
                     ..sample
                 }));
+                skipped_lines += scanned.skipped_lines;
+                if scanned.corrupt {
+                    unreadable.push(path.display().to_string());
+                }
             }
-            Err(_) => unreadable.push(path.display().to_string()),
+            Err(_) => {
+                unreadable.push(path.display().to_string());
+                skipped_lines += 1;
+            }
         }
     }
-    (samples, unreadable)
+    (samples, unreadable, skipped_lines)
 }
 
 fn tally<'a>(samples: impl Iterator<Item = &'a Sample>) -> Tally {
@@ -283,7 +481,7 @@ mod tests {
     use super::*;
 
     fn one(bytes: &str) -> Sample {
-        let mut samples = scan(bytes.as_bytes());
+        let mut samples = scan(bytes.as_bytes()).samples;
         assert_eq!(samples.len(), 1, "exactly one sample in {bytes}");
         samples.remove(0)
     }
@@ -300,8 +498,9 @@ mod tests {
         )
         .unwrap();
         let missing = dir.path().join("gone.jsonl");
-        let (samples, unreadable) = read_all(&[good, missing.clone()]);
+        let (samples, unreadable, skipped) = read_all(&[good, missing.clone()]);
         assert_eq!(samples.len(), 1, "readable logs still count");
+        assert_eq!(skipped, 1, "unreadable log increments skipped count");
         assert_eq!(
             unreadable,
             vec![missing.display().to_string()],
@@ -350,5 +549,19 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].calls, 1, "only the dated sample inside the window");
         assert_eq!(totals(&samples, None)[0].calls, 3, "no window keeps all");
+    }
+
+    #[test]
+    fn truncated_claude_log_is_not_flagged_as_corrupt_gemini() {
+        let claude = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s1"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10"#,
+            "\n"
+        );
+        let scanned = scan(claude.as_bytes());
+        assert!(scanned.samples.is_empty());
+        assert!(!scanned.corrupt);
+        assert_eq!(scanned.skipped_lines, 0);
     }
 }
