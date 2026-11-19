@@ -26,9 +26,9 @@ use crate::{
     service::launcher::ServiceLauncher,
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -96,34 +96,67 @@ struct Tasks {
 struct PlazaScratch {
     root: PathBuf,
     rooms: HashMap<String, String>,
+    ephemeral: bool,
 }
-
+impl Drop for PlazaScratch {
+    fn drop(&mut self) {
+        if self.ephemeral {
+            let _ = fs::remove_dir_all(&self.root);
+            if let Some(plaza_dir) = self.root.parent() {
+                let _ = fs::remove_dir(plaza_dir);
+                if let Some(app_dir) = plaza_dir.parent() {
+                    let _ = fs::remove_dir(app_dir);
+                }
+            }
+        }
+    }
+}
+struct MemorySnapshot {
+    root: PathBuf,
+}
+impl Drop for MemorySnapshot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        if let Some(parent) = self.root.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+impl MemorySnapshot {
+    fn capture(home: &Path, scratch_root: &Path) -> Res<Self> {
+        let root = scratch_root.join("memory-snapshots").join(base::unique());
+        let src_dir = home.join("memory");
+        let src_db = src_dir.join("memory.db");
+        if src_db.is_file() {
+            let dst_dir = root.join("memory");
+            fs::create_dir_all(&dst_dir).map_err(plaza_io)?;
+            fs::copy(&src_db, dst_dir.join("memory.db")).map_err(plaza_io)?;
+            for sidecar in ["memory.db-wal", "memory.db-journal"] {
+                let src = src_dir.join(sidecar);
+                if src.is_file() {
+                    fs::copy(&src, dst_dir.join(sidecar)).map_err(plaza_io)?;
+                }
+            }
+        }
+        Ok(Self { root })
+    }
+}
 fn plaza_io(error: std::io::Error) -> Failure {
     Failure::new("io", error.to_string())
 }
-
 fn normalize_path(path: &Path) -> Res<PathBuf> {
     let abs = std::path::absolute(path).map_err(plaza_io)?;
     match abs.ancestors().find(|p| p.exists()) {
-        Some(base) => Ok(base
-            .canonicalize()
-            .map_err(plaza_io)?
-            .join(abs.strip_prefix(base).unwrap())),
+        Some(base) => Ok(base.canonicalize().map_err(plaza_io)?.join(abs.strip_prefix(base).unwrap())),
         None => Ok(abs),
     }
 }
-
-fn default_plaza_root(home: &Path) -> Res<PathBuf> {
+fn default_plaza_root(home: &Path) -> Res<(PathBuf, bool)> {
     let norm_home = normalize_path(home)?;
-    let hash = norm_home
-        .to_string_lossy()
-        .bytes()
-        .fold(0xcbf29ce484222325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
-    let suffix = Path::new("axiom-chronos")
-        .join("plaza")
-        .join(format!("{hash:016x}"));
+    let hash = norm_home.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    let suffix = Path::new("axiom-chronos").join("plaza").join(format!("{hash:016x}"));
     let outside_home = |base: &Path| -> Res<bool> {
         let norm_base = normalize_path(base)?;
         Ok(!norm_base.starts_with(&norm_home) && !norm_base.join(&suffix).starts_with(&norm_home))
@@ -131,13 +164,14 @@ fn default_plaza_root(home: &Path) -> Res<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     if let Some(data_home) = var("AXIOM_DATA_HOME").map(PathBuf::from) {
         if outside_home(&data_home)? {
-            return Ok(data_home.join(&suffix));
+            return Ok((data_home.join(&suffix), false));
         }
     }
     let temp = std::env::temp_dir();
     if let Ok(norm_temp) = normalize_path(&temp) {
         if norm_home.starts_with(&norm_temp) && norm_home != norm_temp && outside_home(&temp)? {
-            return Ok(temp.join(&suffix));
+            let unique = Path::new("axiom-chronos").join("plaza").join(format!("{hash:016x}-{}", base::unique()));
+            return Ok((temp.join(unique), true));
         }
     }
     let base = if cfg!(windows) {
@@ -147,27 +181,19 @@ fn default_plaza_root(home: &Path) -> Res<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
     }
-    .ok_or_else(|| {
-        Failure::new(
-            "config",
-            "Plaza needs AXIOM_DATA_HOME, LOCALAPPDATA (Windows) or XDG_DATA_HOME or HOME to keep its rooms outside home",
-        )
-    })?;
-    Ok(base.join(&suffix))
+    .ok_or_else(|| Failure::new("config", "Plaza needs AXIOM_DATA_HOME, LOCALAPPDATA (Windows) or XDG_DATA_HOME or HOME to keep its rooms outside home"))?;
+    Ok((base.join(&suffix), false))
 }
-
 impl PlazaScratch {
     fn aliases_file(root: &Path) -> PathBuf {
         root.join("aliases.json")
     }
-
     fn session(&self, id: &str, legacy: Option<&str>) -> Option<&str> {
         self.rooms
             .get(id)
             .or_else(|| self.rooms.values().find(|sid| Some(sid.as_str()) == legacy))
             .map(String::as_str)
     }
-
     fn read_rooms(root: &Path) -> Res<HashMap<String, String>> {
         match fs::read(Self::aliases_file(root)) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -176,68 +202,39 @@ impl PlazaScratch {
             Err(e) => Err(plaza_io(e)),
         }
     }
-
     fn existing(root: &Path) -> Res<Option<Self>> {
         if !Self::aliases_file(root).exists() {
             return Ok(None);
         }
-        Ok(Some(Self {
-            root: root.to_path_buf(),
-            rooms: Self::read_rooms(root)?,
-        }))
+        Ok(Some(Self { root: root.to_path_buf(), rooms: Self::read_rooms(root)?, ephemeral: false }))
     }
-
     fn persist(&self) -> Res<()> {
-        base::atomic_write(
-            &Self::aliases_file(&self.root),
-            &serde_json::to_vec(&self.rooms).map_err(|e| Failure::new("io", e.to_string()))?,
-        )
-        .map_err(plaza_io)
+        let bytes = serde_json::to_vec(&self.rooms).map_err(|e| Failure::new("io", e.to_string()))?;
+        base::atomic_write(&Self::aliases_file(&self.root), &bytes).map_err(plaza_io)
     }
-
-    fn new(root: &Path, home: &Path, project: Option<&Path>) -> Res<Self> {
+    fn new(root: &Path, home: &Path, project: Option<&Path>, ephemeral: bool) -> Res<Self> {
         let norm_root = normalize_path(root)?;
         let norm_home = normalize_path(home)?;
         let norm_project = project.map(normalize_path).transpose()?;
-        if norm_root.starts_with(&norm_home)
-            || norm_project.as_ref().is_some_and(|p| norm_root.starts_with(p))
-        {
-            return Err(Failure::new(
-                "io",
-                "Plaza store must be outside home and project",
-            ));
+        if norm_root.starts_with(&norm_home) || norm_project.as_ref().is_some_and(|p| norm_root.starts_with(p)) {
+            return Err(Failure::new("io", "Plaza store must be outside home and project"));
         }
         fs::create_dir_all(root).map_err(plaza_io)?;
         let root = root.canonicalize().map_err(plaza_io)?;
         let rooms = Self::read_rooms(&root)?;
-        Ok(Self { root, rooms })
+        Ok(Self { root, rooms, ephemeral })
     }
-
     fn copy_room(&self, room: plaza::Room) -> Res<plaza::Room> {
-        if room
-            .session
-            .project
-            .as_ref()
-            .and_then(|p| p.canonicalize().ok())
-            .is_some_and(|project| self.root.starts_with(project))
-        {
+        if room.session.project.as_ref().and_then(|p| p.canonicalize().ok()).is_some_and(|p| self.root.starts_with(p)) {
             return Err(Failure::new("io", "Plaza store must be outside the project"));
         }
         let session_dir = Path::new("modes/sessions").join(&room.session.id);
         fs::create_dir_all(self.root.join(&session_dir)).map_err(plaza_io)?;
-        for name in [
-            "session.json",
-            "budgets.json",
-            "spend.json",
-            "transcript.jsonl",
-            "pins.jsonl",
-        ] {
+        for name in ["session.json", "budgets.json", "spend.json", "transcript.jsonl", "pins.jsonl"] {
             let relative = session_dir.join(name);
             match fs::copy(room.home.join(&relative), self.root.join(&relative)) {
                 Ok(_) => {}
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && !matches!(name, "session.json" | "budgets.json") => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !matches!(name, "session.json" | "budgets.json") => {}
                 Err(e) => return Err(plaza_io(e)),
             }
         }
@@ -374,9 +371,9 @@ impl ModesEngine {
                 .id)
         })
     }
-    fn plaza_root(&self) -> Res<PathBuf> {
+    fn plaza_root(&self) -> Res<(PathBuf, bool)> {
         match &self.plaza_root {
-            Some(root) => Ok(root.clone()),
+            Some(root) => Ok((root.clone(), false)),
             None => default_plaza_root(&self.home),
         }
     }
@@ -387,7 +384,10 @@ impl ModesEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if scratch.is_none() {
-            *scratch = PlazaScratch::existing(&self.plaza_root()?)?;
+            let (root, ephemeral) = self.plaza_root()?;
+            if !ephemeral {
+                *scratch = PlazaScratch::existing(&root)?;
+            }
         }
         if let Some(scratch) = scratch.as_ref() {
             if let Some(sid) = scratch.session(id, legacy.as_deref()) {
@@ -402,8 +402,13 @@ impl ModesEngine {
             .plaza_scratch
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let mut resolved = None;
         if scratch.is_none() {
-            *scratch = PlazaScratch::existing(&self.plaza_root()?)?;
+            let (root, ephemeral) = self.plaza_root()?;
+            if !ephemeral {
+                *scratch = PlazaScratch::existing(&root)?;
+            }
+            resolved = Some((root, ephemeral));
         }
         if let Some(scratch) = scratch.as_ref() {
             if let Some(sid) = scratch.session(id, legacy.as_deref()) {
@@ -413,11 +418,18 @@ impl ModesEngine {
         let legacy = legacy.map(|sid| plaza::resume(&self.home, &sid)).transpose()?;
         let scratch = match &mut *scratch {
             Some(scratch) => scratch,
-            slot @ None => slot.insert(PlazaScratch::new(
-                &self.plaza_root()?,
-                &self.home,
-                legacy.as_ref().and_then(|room| room.session.project.as_deref()),
-            )?),
+            slot @ None => {
+                let (root, ephemeral) = match resolved {
+                    Some(pair) => pair,
+                    None => self.plaza_root()?,
+                };
+                slot.insert(PlazaScratch::new(
+                    &root,
+                    &self.home,
+                    legacy.as_ref().and_then(|room| room.session.project.as_deref()),
+                    ephemeral,
+                )?)
+            }
         };
         let room = if let Some(legacy) = legacy {
             scratch.copy_room(legacy)?
@@ -462,56 +474,99 @@ impl ModesEngine {
             .join("sessions")
             .join(session)
             .join("transcript.jsonl");
-        let Ok(file) = std::fs::File::open(path) else {
+        let Ok(mut file) = std::fs::File::open(path) else {
             return (vec![], false, None);
         };
-        let mut messages = VecDeque::new();
+        let Ok(mut pos) = file.seek(SeekFrom::End(0)) else {
+            return (vec![], false, None);
+        };
+        const CHUNK: u64 = 64 * 1024;
+        let need_route = kinds.contains(&"text");
+        let mut messages = Vec::with_capacity(limit.min(256));
         let mut older = false;
         let mut route = None;
-        for line in BufReader::new(file).split(b'\n') {
-            let Ok(line) = line else { break };
-            let Ok(m) = serde_json::from_slice::<modes::Message>(&line) else {
-                continue;
+        let mut carry = Vec::new();
+        while pos > 0 {
+            let take = pos.min(CHUNK);
+            pos -= take;
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+            let mut buf = vec![0u8; take as usize];
+            if file.read_exact(&mut buf).is_err() {
+                break;
+            }
+            buf.extend_from_slice(&carry);
+            carry.clear();
+            let slice = if pos > 0 {
+                match buf.iter().position(|&b| b == b'\n') {
+                    Some(split) => {
+                        carry.extend_from_slice(&buf[..split]);
+                        &buf[split + 1..]
+                    }
+                    None => {
+                        carry = buf;
+                        continue;
+                    }
+                }
+            } else {
+                &buf[..]
             };
-            if m.kind == "router" {
-                route = Some(m);
-                continue;
-            }
-            if !kinds.contains(&m.kind.as_str()) {
-                continue;
-            }
-            let Some(from) = author(&m.author) else {
-                continue;
-            };
-            if messages.len() == limit {
-                older = true;
-                messages.pop_front();
-            }
-            if limit > 0 {
-                messages.push_back(Message {
-                    id: m.seq,
-                    from,
-                    text: m.text,
-                    at_ms: 0,
-                });
+            for line in slice.rsplit(|&b| b == b'\n') {
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(m) = serde_json::from_slice::<modes::Message>(line) else {
+                    continue;
+                };
+                if m.kind == "router" {
+                    if route.is_none() {
+                        route = Some(m);
+                    }
+                    continue;
+                }
+                if !kinds.contains(&m.kind.as_str()) {
+                    continue;
+                }
+                let Some(from) = author(&m.author) else {
+                    continue;
+                };
+                if messages.len() < limit {
+                    messages.push(Message {
+                        id: m.seq,
+                        from,
+                        text: m.text,
+                        at_ms: 0,
+                    });
+                } else {
+                    older = true;
+                }
+                if older && (!need_route || route.is_some()) {
+                    messages.reverse();
+                    return (messages, older, route);
+                }
             }
         }
-        (messages.into_iter().collect(), older, route)
+        messages.reverse();
+        (messages, older, route)
     }
     fn snapshot_text(home: &Path, session: &str) -> Res<String> {
         runs::load_session(home, session)?;
         let file = std::fs::File::open(
-            home
-                .join("modes/sessions")
+            home.join("modes/sessions")
                 .join(session)
                 .join("transcript.jsonl"),
         )
-        .map_err(|e| Failure::new("io", e.to_string()))?;
-        let msgs: Vec<modes::Message> = BufReader::new(file)
-            .split(b'\n')
-            .filter_map(|line| serde_json::from_slice::<modes::Message>(&line.ok()?).ok())
-            .filter(|m| matches!(m.kind.as_str(), "message" | "reply" | "text" | "vote"))
-            .collect();
+        .map_err(plaza_io)?;
+        let mut msgs = Vec::new();
+        for line in BufReader::new(file).split(b'\n') {
+            let line = line.map_err(plaza_io)?;
+            if let Ok(m) = serde_json::from_slice::<modes::Message>(&line) {
+                if matches!(m.kind.as_str(), "message" | "reply" | "text" | "vote") {
+                    msgs.push(m);
+                }
+            }
+        }
         Ok(context::bounded(&msgs, context::DEFAULT_CONTEXT_BYTES))
     }
     /// Promote a mode to a wish through the 2a service; returns the service handle.
@@ -763,7 +818,8 @@ impl ModeEngine for ModesEngine {
     }
     fn plaza_send(&self, room: &str, ask: &PlazaAsk) -> Res<RouteDecision> {
         let r = self.plaza_room(room)?;
-        let tools = ReadOnly::new(r.session.project.as_deref(), &r.home);
+        let memory = MemorySnapshot::capture(&self.home, &r.home)?;
+        let tools = ReadOnly::new(r.session.project.as_deref(), &memory.root);
         let (provider, router) = (&*self.provider, &*self.router);
         let person = |text: &str| -> Res<()> {
             Transcript::open(&r.home, &r.session.id)?.append(

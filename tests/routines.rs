@@ -457,9 +457,3 @@ fn concurrent_ticks_claim_once() {
     assert_eq!(launcher.launched().len(), 2);
     assert_eq!(store.state().unwrap().log.len(), 2);
 }
-
-#[test]
-#[ignore = "GD-70 (pstack-adoption.md): owned by modes-followup, which builds the dormant triage-repro-fix routine template"]
-fn triage_routine_cannot_dispatch_fix_without_red() {
-    panic!("GD-70 open: the triage routine template and its RED gate belong to modes-followup");
-}

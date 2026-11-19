@@ -77,16 +77,21 @@ fn routine_page_shows_refusals_failures_and_scheduler_retry(cx: &mut TestAppCont
             "Routine page must show the refusal or failure reason");
         click(cx, window, "action:routine.retry:audit");
         let deadline = Instant::now() + Duration::from_secs(3);
+        let mut launched = false;
         while Instant::now() < deadline {
+            cx.executor().advance_clock(Duration::from_millis(60));
             let lines = ux_support::capture(cx, window);
-            if lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched")) { break; }
-            std::thread::yield_now();
+            launched = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched"));
+            if launched { break; }
+            std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(launched, "Routine page must settle to launched after retry");
         assert_eq!(launcher.launched().len(), 1, "one Routine retry click must use the scheduler once");
         assert_eq!(store.state().unwrap().log.len(), 2);
         click(cx, window, "action:routine.retry:audit");
         let settle_deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < settle_deadline {
+            cx.executor().advance_clock(Duration::from_millis(60));
             ux_support::capture(cx, window);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -150,11 +155,12 @@ fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut Te
     let mut refused = false;
     let mut launched = false;
     while Instant::now() < deadline {
+        cx.executor().advance_clock(Duration::from_millis(60));
         let lines = ux_support::capture(cx, window);
         refused = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-error") && line.text.contains("already retried"));
         launched = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched"));
         if refused && launched { break; }
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(refused, "second retry click on an already-retried slot must surface a visible already_retried refusal");
     assert!(launched, "Routine status must settle to launched after refusal");

@@ -38,7 +38,18 @@ fn mode_pages_use_the_background_adapter_and_feed() {
             source.contains("feed.observe(cx)"),
             "{name} page must observe later replies"
         );
-        for direct in [".chat_send(", ".quick_start(", ".plaza_send("] {
+        for direct in [
+            ".chat_send(",
+            ".quick_start(",
+            ".plaza_send(",
+            ".pin(",
+            ".handoff(",
+            ".quick(",
+            ".plaza(",
+            ".chat(",
+            ".chat_recent(",
+            ".plaza_recent(",
+        ] {
             assert!(
                 !source.contains(direct),
                 "{name} page must not call model work inline: {direct}"
