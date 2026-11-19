@@ -167,56 +167,134 @@ fn vendor_origin(path: &str) -> String {
     }
 }
 
+fn verify_engine_vs_vendor(
+    engine_dir: &Path,
+    vendor_dir: &Path,
+    manifest: &Value,
+) -> Result<(), String> {
+    let listed = manifest["adaptations"]
+        .as_array()
+        .ok_or_else(|| "SOURCE.json lists the adapted engine files".to_owned())?;
+    let mut adapted = std::collections::BTreeMap::new();
+    for entry in listed {
+        let path = entry["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix("engine/pstack/"))
+            .ok_or_else(|| format!("invalid adaptation path: {entry}"))?;
+        if !entry["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+        {
+            return Err(format!("adaptation records why: {path}"));
+        }
+        if adapted
+            .insert(path.to_owned(), entry["source"].clone())
+            .is_some()
+        {
+            return Err(format!("duplicate adaptation: {path}"));
+        }
+    }
+    let engine = paths(engine_dir);
+    for listed in adapted.keys() {
+        if !engine.contains(listed) {
+            return Err(format!("stale adapted entry: {listed}"));
+        }
+    }
+    for path in &engine {
+        let installed = fs::read(engine_dir.join(path))
+            .map_err(|err| format!("read engine file {path}: {err}"))?;
+        match adapted.get(path) {
+            Some(Value::String(origin)) => {
+                let original = fs::read(vendor_dir.join(origin))
+                    .map_err(|_| format!("adapted origin missing: {path} <- {origin}"))?;
+                if original == installed {
+                    return Err(format!(
+                        "listed adapted file is identical to its original: {path}"
+                    ));
+                }
+            }
+            Some(Value::Null) => {
+                if vendor_dir.join(vendor_origin(path)).exists() {
+                    return Err(format!(
+                        "engine-original file shadows a vendored file: {path}"
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "adapted entry must name an origin or null: {path}: {other}"
+                ));
+            }
+            None => {
+                let original = fs::read(vendor_dir.join(vendor_origin(path))).ok();
+                if original.as_ref() != Some(&installed) {
+                    return Err(format!(
+                        "unlisted engine file differs from its vendored original: {path}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn engine_files_are_vendored_bytes_unless_listed_as_adapted() {
     let vendor = root().join("third_party/pstack");
     let manifest: Value =
         serde_json::from_slice(&fs::read(vendor.join("SOURCE.json")).unwrap()).unwrap();
-    let listed = manifest["adaptations"].as_array();
-    assert!(listed.is_some(), "SOURCE.json lists the adapted engine files");
-    let mut adapted = std::collections::BTreeMap::new();
-    for entry in listed.unwrap() {
-        let path = entry["path"].as_str().unwrap();
-        let path = path.strip_prefix("engine/pstack/").unwrap();
-        assert!(
-            entry["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
-            "adaptation records why: {path}"
-        );
-        assert!(
-            adapted.insert(path.to_owned(), entry["source"].clone()).is_none(),
-            "duplicate adaptation: {path}"
-        );
-    }
-    let engine = paths(&root().join("engine/pstack"));
-    for listed in adapted.keys() {
-        assert!(engine.contains(listed), "stale adapted entry: {listed}");
-    }
-    for path in &engine {
-        let installed = fs::read(root().join("engine/pstack").join(path)).unwrap();
-        match adapted.get(path) {
-            Some(Value::String(origin)) => {
-                let original = fs::read(vendor.join(origin));
-                assert!(original.is_ok(), "adapted origin missing: {path} <- {origin}");
-                assert_ne!(
-                    original.unwrap(),
-                    installed,
-                    "listed adapted file is identical to its original: {path}"
-                );
-            }
-            Some(Value::Null) => {
-                assert!(
-                    !vendor.join(vendor_origin(path)).exists(),
-                    "engine-original file shadows a vendored file: {path}"
-                );
-            }
-            Some(other) => panic!("adapted entry must name an origin or null: {path}: {other}"),
-            None => assert_eq!(
-                fs::read(vendor.join(vendor_origin(path))).ok(),
-                Some(installed),
-                "unlisted engine file differs from its vendored original: {path}"
-            ),
-        }
-    }
+    let result = verify_engine_vs_vendor(&root().join("engine/pstack"), &vendor, &manifest);
+    assert!(result.is_ok(), "{}", result.unwrap_err());
+}
+
+#[test]
+fn engine_adaptation_check_normalizes_crlf_and_lf() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine_dir = temp.path().join("engine/pstack");
+    let vendor_dir = temp.path().join("third_party/pstack");
+    fs::create_dir_all(engine_dir.join("skills/unslop")).unwrap();
+    fs::create_dir_all(engine_dir.join("skills/why")).unwrap();
+    fs::create_dir_all(vendor_dir.join("skills/unslop")).unwrap();
+    fs::create_dir_all(vendor_dir.join("skills/why")).unwrap();
+    fs::write(engine_dir.join("skills/unslop/SKILL.md"), "# unslop\nbody\n").unwrap();
+    fs::write(vendor_dir.join("skills/unslop/SKILL.md"), "# unslop\r\nbody\r\n").unwrap();
+    fs::write(engine_dir.join("skills/why/SKILL.md"), "# why\nchronos\n").unwrap();
+    fs::write(vendor_dir.join("skills/why/SKILL.md"), "# why\r\nupstream\r\n").unwrap();
+    let manifest = serde_json::json!({
+        "adaptations": [{
+            "path": "engine/pstack/skills/why/SKILL.md",
+            "source": "skills/why/SKILL.md",
+            "reason": "adapted for Chronos"
+        }]
+    });
+    let linux_parity = verify_engine_vs_vendor(&engine_dir, &vendor_dir, &manifest);
+    assert!(
+        linux_parity.is_ok(),
+        "LF engine file matches CRLF vendored original (Linux checkout parity): {linux_parity:?}"
+    );
+    fs::write(engine_dir.join("skills/why/SKILL.md"), "# why\nupstream\n").unwrap();
+    let eol_only = verify_engine_vs_vendor(&engine_dir, &vendor_dir, &manifest);
+    assert!(
+        eol_only
+            .as_ref()
+            .is_err_and(|msg| msg.contains("listed adapted file is identical to its original")),
+        "line-ending-only difference does not count as an adaptation: {eol_only:?}"
+    );
+    fs::write(engine_dir.join("skills/why/SKILL.md"), "# why\nchronos\n").unwrap();
+    fs::write(engine_dir.join("skills/unslop/SKILL.md"), "# unslop\nchanged\n").unwrap();
+    let real_drift = verify_engine_vs_vendor(&engine_dir, &vendor_dir, &manifest);
+    assert!(
+        real_drift
+            .as_ref()
+            .is_err_and(|msg| msg.contains("unlisted engine file differs from its vendored original")),
+        "real content difference on an unlisted file still fails: {real_drift:?}"
+    );
+}
+
+fn normalize_license_text(text: &str) -> String {
+    text.replace("
+", "
+")
 }
 
 #[test]
@@ -238,9 +316,7 @@ fn vendored_license_matches_licenses_dir() {
     let text = |path: &str| {
         fs::read_to_string(root().join(path))
             .ok()
-            .map(|text| text.replace("
-", "
-"))
+            .map(|text| normalize_license_text(&text))
     };
     let license = text("third_party/pstack/LICENSE");
     assert!(license.is_some(), "vendored MIT notice is present");
@@ -248,6 +324,23 @@ fn vendored_license_matches_licenses_dir() {
         license,
         text("licenses/pstack-MIT.txt"),
         "vendored MIT notice matches the first-party license text, whatever the checkout line endings"
+    );
+}
+
+#[test]
+fn vendored_license_comparison_normalizes_crlf_and_lf() {
+    let crlf = "MIT License\r\n\r\nCopyright (c) 2026 Lauren Tan\r\n";
+    let lf = "MIT License\n\nCopyright (c) 2026 Lauren Tan\n";
+    let different = "MIT License\n\nCopyright (c) 2026 Someone Else\n";
+    assert_eq!(
+        normalize_license_text(crlf),
+        normalize_license_text(lf),
+        "CRLF vendored license must match LF first-party license"
+    );
+    assert_ne!(
+        normalize_license_text(crlf),
+        normalize_license_text(different),
+        "license comparison still rejects content changes"
     );
 }
 
@@ -717,6 +810,18 @@ fn sharpen_output_without_prototype_and_owner_lists_refused() {
     );
     let (_, invalid) = command("sharpen", "  ");
     assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    for (name, template) in [
+        ("missing prototype list", "Wish: {wish}\nOwner choices: c"),
+        ("missing owner list", "Wish: {wish}\nPrototype choices: a"),
+        ("empty prototype list", "Wish: {wish}\nPrototype choices: \nOwner choices: c"),
+        ("empty owner list", "Wish: {wish}\nPrototype choices: a\nOwner choices: "),
+    ] {
+        let refused = pstack::render_sharpen(template, "Clarify reports");
+        assert!(
+            refused.as_ref().is_err_and(|err| err.kind == "invalid_template"),
+            "sharpen output with {name} must be refused: {refused:?}"
+        );
+    }
 }
 
 const TEMPLATE: &str = "Wish: {wish}\nPrototype choices: a, b\nOwner choices: c";
@@ -770,5 +875,101 @@ fn embedded_sharpen_template_renders() {
     assert!(
         rendered.is_ok_and(|text| text.contains("Reduce loading time")),
         "embedded sharpen template passes validation"
+    );
+}
+
+#[test]
+fn pstack_skills_map_satisfies_drift_guard_rules() {
+    let map = fs::read_to_string(root().join("engine/pstack-map/pstack-skills.toml")).unwrap();
+    let field = |block: &str, key: &str| -> Option<String> {
+        let pattern = Regex::new(&format!(r#"(?m)^{key}\s*=\s*"([^"]+)"$"#)).unwrap();
+        pattern.captures(block).map(|cap| cap[1].to_owned())
+    };
+    let quoted = Regex::new(r#""([^"]+)""#).unwrap();
+    let ruling_re = Regex::new(r#"ruling\s*=\s*"([^"]*)""#).unwrap();
+    let reason_re = Regex::new(r#"reason\s*=\s*"([^"]*)""#).unwrap();
+    let test_fn_re = Regex::new(r#"fn\s*=\s*"([^"]+)""#).unwrap();
+    let entries: Vec<_> = map.split("[[entry]]").skip(1).collect();
+    assert!(!entries.is_empty(), "pstack-skills.toml has entries");
+    let mut violations = Vec::new();
+    for block in entries {
+        let id = field(block, "id").expect("entry id");
+        let state = field(block, "state").expect("entry state");
+        let code_line = block
+            .lines()
+            .find(|line| line.trim_start().starts_with("code ="))
+            .unwrap_or_else(|| panic!("{id}: missing code field"));
+        let code_paths: Vec<String> = quoted
+            .captures_iter(code_line)
+            .map(|cap| cap[1].to_owned())
+            .collect();
+        if code_paths.is_empty() {
+            violations.push(format!("{id}: empty code paths"));
+        }
+        for spec in &code_paths {
+            let (rel, symbol) = match spec.split_once("::") {
+                Some((path, sym)) => (path, Some(sym)),
+                None => (spec.as_str(), None),
+            };
+            let full = root().join(rel);
+            if !full.is_file() {
+                violations.push(format!("{id}: missing code path {rel}"));
+                continue;
+            }
+            if let Some(sym) = symbol {
+                let src = fs::read_to_string(&full).unwrap();
+                if !src.contains(&format!("fn {sym}")) && !src.contains(&format!("const {sym}")) {
+                    violations.push(format!("{id}: symbol {sym} not found in {rel}"));
+                }
+            }
+        }
+        let has_rust_code = code_paths.iter().any(|spec| {
+            let path = spec.split("::").next().unwrap_or(spec);
+            path.ends_with(".rs")
+        });
+        let test_fns: Vec<String> = test_fn_re
+            .captures_iter(block)
+            .map(|cap| cap[1].to_owned())
+            .collect();
+        if state == "mechanism" && !has_rust_code {
+            violations.push(format!(
+                "{id}: state=mechanism must name a Rust code path, not markdown/TOML only: {code_paths:?}"
+            ));
+        } else if state == "skill"
+            && !has_rust_code
+            && !test_fns
+                .iter()
+                .any(|f| f.starts_with("tests/pstack_skills.rs::"))
+        {
+            violations.push(format!(
+                "{id}: markdown-only state=skill requires a loader test in tests/pstack_skills.rs: {test_fns:?}"
+            ));
+        }
+        if let Some(dev_line) = block
+            .lines()
+            .find(|line| line.trim_start().starts_with("deviation ="))
+        {
+            let reason = reason_re
+                .captures(dev_line)
+                .map(|cap| cap[1].to_owned())
+                .unwrap_or_default();
+            if reason.trim().is_empty() {
+                violations.push(format!("{id}: deviation reason is empty"));
+            }
+            let ruling = ruling_re
+                .captures(dev_line)
+                .map(|cap| cap[1].to_owned())
+                .unwrap_or_default();
+            if !matches!(ruling.as_str(), "R13" | "R14") {
+                violations.push(format!(
+                    "{id}: deviation ruling must be in approved rulings [R13, R14], got {ruling:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "pstack-skills.toml drift-guard violations:\n{}",
+        violations.join("\n")
     );
 }
