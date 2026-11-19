@@ -124,7 +124,7 @@ fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut Te
     let clock = Arc::new(FakeClock::new(0));
     let launcher = Arc::new(FakeLauncher::new());
     routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
-    let sched = SchedulerConfig {
+    let mk_sched = || SchedulerConfig {
         clock: clock.clone(),
         launcher: Some(launcher.clone()),
         approval: Arc::new(FakeApproval::approving()),
@@ -132,7 +132,7 @@ fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut Te
     };
     let mut app = demo::state();
     app.ux.page = Some(Page::Routine);
-    app.ux.seams.routines = Some(Arc::new(StoreRoutines::with_scheduler(home.path().into(), sched.clone())));
+    app.ux.seams.routines = Some(Arc::new(StoreRoutines::with_scheduler(home.path().into(), mk_sched())));
     let (window, _) = ux_support::open(cx, Lang::En, app, Screen::Run);
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut shown = false;
@@ -143,7 +143,7 @@ fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut Te
         std::thread::yield_now();
     }
     assert!(shown, "Routine page must show the stored failed launch before retry");
-    scheduler::retry_routine(home.path(), &sched, "audit").unwrap();
+    scheduler::retry_routine(home.path(), &mk_sched(), "audit").unwrap();
     assert_eq!(launcher.launched().len(), 1);
     click(cx, window, "action:routine.retry:audit");
     let deadline = Instant::now() + Duration::from_secs(3);
