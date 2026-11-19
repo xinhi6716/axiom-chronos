@@ -37,11 +37,10 @@ fn events(store: &Path) -> Vec<Value> {
 #[test]
 fn receipt_child() {
     if let Some(store) = std::env::var_os("AXIOM_RECEIPT_FIXTURE_STORE") {
-        hooks::on_claim(
-            Path::new(&store),
-            &attempt("lost", "codex", "gpt-6.1-terra"),
-        )
-        .unwrap();
+        let id = std::env::var("AXIOM_RECEIPT_FIXTURE_ID").unwrap_or_else(|_| "lost".into());
+        let mut claim = attempt(&id, "codex", "gpt-6.1-terra");
+        claim.unit = std::env::var("AXIOM_RECEIPT_FIXTURE_UNIT").ok();
+        hooks::on_claim(Path::new(&store), &claim).unwrap();
         std::process::exit(23);
     }
 }
@@ -55,6 +54,20 @@ fn crashed(store: &Path) {
     assert!(
         !result.success(),
         "fixture owner must exit without settling"
+    );
+}
+
+fn crashed_unit(store: &Path, id: &str, unit: &str) {
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "receipt_child"])
+        .env("AXIOM_RECEIPT_FIXTURE_STORE", store)
+        .env("AXIOM_RECEIPT_FIXTURE_ID", id)
+        .env("AXIOM_RECEIPT_FIXTURE_UNIT", unit)
+        .status()
+        .unwrap();
+    assert!(
+        !result.success(),
+        "fixture owner for {id} must exit without settling"
     );
 }
 
@@ -617,4 +630,698 @@ fn settle_prefers_price_table_when_model_and_tokens_are_priced() {
         json!(axiom::usage::price::CODEX_PRICES_AS_OF),
         "price table version must govern when model and token split are priced: {row}"
     );
+}
+
+fn write_checkpoint(store: &Path, unit: &str, cp: &Value) {
+    let dir = store.join("checkpoints");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{unit}.json")), serde_json::to_vec(cp).unwrap()).unwrap();
+}
+
+fn settled_row(store: &Path, id: &str) -> Value {
+    events(store)
+        .into_iter()
+        .find(|row| row["kind"] == "settle" && row["attempt_id"] == id)
+        .unwrap_or_else(|| panic!("missing settle row for {id}"))
+}
+
+#[test]
+fn codex_worker_result_recovers_metadata_usage_and_missing_cache_policy() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
+
+    let mut full = attempt("codex-full", "codex", "unknown");
+    full.unit = Some("u-codex".into());
+    full.effort = "unknown".into();
+    full.reason = "unknown".into();
+    hooks::on_claim(store, &full).unwrap();
+    write_checkpoint(
+        store,
+        "u-codex",
+        &json!({
+            "unit": "u-codex",
+            "attempt_id": "codex-full",
+            "routing": { "reason": "escalated to terra" },
+            "worker_result": {
+                "status": "completed",
+                "resolved_model": "gpt-6.1-terra",
+                "resolved_effort": "xhigh",
+                "usage": {
+                    "inputTokens": 1_000_000,
+                    "cachedInputTokens": 400_000,
+                    "outputTokens": 100_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(store, "codex-full", AttemptEnd::Completed, &Usage::default()).unwrap();
+    let row = settled_row(store, "codex-full");
+    assert_eq!(
+        row["model"], "gpt-6.1-terra",
+        "settle must take resolved_model from worker_result"
+    );
+    assert_eq!(
+        row["effort"], "xhigh",
+        "settle must take resolved_effort from worker_result"
+    );
+    assert_eq!(
+        row["reason"], "escalated to terra",
+        "settle must take routing reason from checkpoint"
+    );
+    assert_eq!(
+        row["usage"]["input_cached"], 400_000,
+        "Codex settle must recover cachedInputTokens from worker_result.usage"
+    );
+    assert_eq!(
+        row["usage"]["input_uncached"], 600_000,
+        "Codex uncached input must equal inputTokens minus cachedInputTokens"
+    );
+    assert_eq!(row["usage"]["output"], 100_000);
+    assert!(
+        (row["usage"]["usd"].as_f64().unwrap() - 1.12).abs() < 1e-12,
+        "Codex recovered usage must price cleanly: {row}"
+    );
+    assert_eq!(
+        row["usage"]["price_version"],
+        json!(axiom::usage::price::CODEX_PRICES_AS_OF)
+    );
+
+    let mut no_cache = attempt("codex-no-cache", "codex", "gpt-6.1-terra");
+    no_cache.unit = Some("u-codex-nocache".into());
+    hooks::on_claim(store, &no_cache).unwrap();
+    write_checkpoint(
+        store,
+        "u-codex-nocache",
+        &json!({
+            "unit": "u-codex-nocache",
+            "attempt_id": "codex-no-cache",
+            "worker_result": {
+                "status": "completed",
+                "usage": {
+                    "inputTokens": 1_000_000,
+                    "outputTokens": 100_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(
+        store,
+        "codex-no-cache",
+        AttemptEnd::Completed,
+        &Usage::default(),
+    )
+    .unwrap();
+    let row = settled_row(store, "codex-no-cache");
+    assert_eq!(
+        row["usage"]["input_cached"],
+        Value::Null,
+        "Codex missing cachedInputTokens must stay null, never 0"
+    );
+    assert_eq!(
+        row["usage"]["input_uncached"],
+        Value::Null,
+        "Codex missing cachedInputTokens must leave uncached input unknown"
+    );
+    assert_eq!(
+        row["usage"]["output"], 100_000,
+        "Codex missing cachedInputTokens must still keep known output tokens"
+    );
+    assert_eq!(row["usage"]["usd"], Value::Null);
+
+    let mut inverted = attempt("codex-inverted", "codex", "gpt-6.1-terra");
+    inverted.unit = Some("u-codex-inv".into());
+    hooks::on_claim(store, &inverted).unwrap();
+    write_checkpoint(
+        store,
+        "u-codex-inv",
+        &json!({
+            "unit": "u-codex-inv",
+            "attempt_id": "codex-inverted",
+            "worker_result": {
+                "status": "completed",
+                "usage": {
+                    "inputTokens": 100,
+                    "cachedInputTokens": 200,
+                    "outputTokens": 50
+                }
+            }
+        }),
+    );
+    hooks::on_settle(
+        store,
+        "codex-inverted",
+        AttemptEnd::Completed,
+        &Usage::default(),
+    )
+    .unwrap();
+    let row = settled_row(store, "codex-inverted");
+    assert_eq!(row["usage"]["input_cached"], 200);
+    assert_eq!(
+        row["usage"]["input_uncached"],
+        Value::Null,
+        "Codex cachedInputTokens exceeding inputTokens must stay unknown"
+    );
+    assert_eq!(row["usage"]["usd"], Value::Null);
+
+    let r = report(store);
+    assert_eq!(
+        r["attempt_usage"]["unknown_usage"],
+        json!(["codex-no-cache", "codex-inverted"])
+    );
+}
+
+#[test]
+fn claude_worker_result_usage_keeps_uncached_input_and_missing_cache_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
+
+    let mut read_key = attempt("claude-read-key", "review", "unknown");
+    read_key.unit = Some("u-claude-1".into());
+    read_key.effort = "unknown".into();
+    read_key.reason = "unknown".into();
+    hooks::on_claim(store, &read_key).unwrap();
+    write_checkpoint(
+        store,
+        "u-claude-1",
+        &json!({
+            "unit": "u-claude-1",
+            "attempt_id": "claude-read-key",
+            "routing": { "reason": "cross-family review" },
+            "worker_result": {
+                "status": "completed",
+                "resolved_model": "claude-opus-5-5",
+                "resolved_effort": "high",
+                "usage": {
+                    "inputTokens": 10_000,
+                    "cacheReadInputTokens": 50_000,
+                    "outputTokens": 5_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(
+        store,
+        "claude-read-key",
+        AttemptEnd::Completed,
+        &Usage::default(),
+    )
+    .unwrap();
+    let row = settled_row(store, "claude-read-key");
+    assert_eq!(row["model"], "claude-opus-5-5");
+    assert_eq!(row["effort"], "high");
+    assert_eq!(row["reason"], "cross-family review");
+    assert_eq!(
+        row["usage"]["input_cached"], 50_000,
+        "Claude cacheReadInputTokens must populate input_cached"
+    );
+    assert_eq!(
+        row["usage"]["input_uncached"], 10_000,
+        "Claude inputTokens excludes cache and must not subtract cached tokens"
+    );
+    assert_eq!(row["usage"]["output"], 5_000);
+    assert!(
+        (row["usage"]["usd"].as_f64().unwrap() - 0.15).abs() < 1e-12,
+        "Claude recovered usage must price without double-subtracting cache: {row}"
+    );
+    assert_eq!(
+        row["usage"]["price_version"],
+        json!(axiom::usage::price::PRICES_AS_OF)
+    );
+
+    let mut cached_key = attempt("claude-cached-key", "review", "claude-opus-5-5");
+    cached_key.unit = Some("u-claude-2".into());
+    hooks::on_claim(store, &cached_key).unwrap();
+    write_checkpoint(
+        store,
+        "u-claude-2",
+        &json!({
+            "unit": "u-claude-2",
+            "attempt_id": "claude-cached-key",
+            "worker_result": {
+                "status": "completed",
+                "usage": {
+                    "inputTokens": 100_000,
+                    "cachedInputTokens": 50_000,
+                    "outputTokens": 5_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(
+        store,
+        "claude-cached-key",
+        AttemptEnd::Completed,
+        &Usage::default(),
+    )
+    .unwrap();
+    let row = settled_row(store, "claude-cached-key");
+    assert_eq!(row["usage"]["input_cached"], 50_000);
+    assert_eq!(
+        row["usage"]["input_uncached"], 100_000,
+        "Claude inputTokens must stay uncached even when cachedInputTokens is smaller"
+    );
+    assert!(
+        (row["usage"]["usd"].as_f64().unwrap() - 0.51).abs() < 1e-12,
+        "Claude pricing must use uncached input directly: {row}"
+    );
+
+    let mut no_cache = attempt("claude-no-cache", "review", "claude-opus-5-5");
+    no_cache.unit = Some("u-claude-3".into());
+    hooks::on_claim(store, &no_cache).unwrap();
+    write_checkpoint(
+        store,
+        "u-claude-3",
+        &json!({
+            "unit": "u-claude-3",
+            "attempt_id": "claude-no-cache",
+            "worker_result": {
+                "status": "completed",
+                "usage": {
+                    "inputTokens": 10_000,
+                    "outputTokens": 5_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(
+        store,
+        "claude-no-cache",
+        AttemptEnd::Completed,
+        &Usage::default(),
+    )
+    .unwrap();
+    let row = settled_row(store, "claude-no-cache");
+    assert_eq!(
+        row["usage"]["input_uncached"], 10_000,
+        "Claude missing cache count must still keep known uncached input"
+    );
+    assert_eq!(
+        row["usage"]["input_cached"],
+        Value::Null,
+        "Claude missing cache count must stay null, never 0"
+    );
+    assert_eq!(row["usage"]["output"], 5_000);
+    assert_eq!(row["usage"]["usd"], Value::Null);
+
+    let r = report(store);
+    assert_eq!(
+        r["attempt_usage"]["unknown_usage"],
+        json!(["claude-no-cache"])
+    );
+}
+
+#[test]
+fn settle_maps_worker_result_timeout_and_interrupted_from_failed() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    for (id, unit, worker_status, settle_end, expected) in [
+        ("map-timeout", "u-to", "timeout", AttemptEnd::Failed, "timeout"),
+        (
+            "map-interrupted",
+            "u-int",
+            "interrupted",
+            AttemptEnd::Failed,
+            "interrupted",
+        ),
+        (
+            "keep-completed",
+            "u-comp",
+            "timeout",
+            AttemptEnd::Completed,
+            "completed",
+        ),
+        ("keep-failed", "u-fail", "failed", AttemptEnd::Failed, "failed"),
+    ] {
+        let mut claim = attempt(id, "codex", "gpt-6.1-terra");
+        claim.unit = Some(unit.into());
+        hooks::on_claim(store, &claim).unwrap();
+        write_checkpoint(
+            store,
+            unit,
+            &json!({
+                "unit": unit,
+                "attempt_id": id,
+                "worker_result": { "status": worker_status }
+            }),
+        );
+        hooks::on_settle(store, id, settle_end, &Usage::default()).unwrap();
+        let row = settled_row(store, id);
+        assert_eq!(
+            row["end"], expected,
+            "settle({settle_end:?}) with worker_result.status={worker_status} must record {expected}"
+        );
+    }
+}
+
+#[test]
+fn reconcile_classifies_side_effect_in_flight_and_interrupted_as_interrupted() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    crashed_unit(store, "se-dead", "u-se");
+    crashed_unit(store, "int-dead", "u-int");
+    crashed_unit(store, "plain-dead", "u-plain");
+
+    write_checkpoint(
+        store,
+        "u-se",
+        &json!({
+            "unit": "u-se",
+            "attempt_id": "se-dead",
+            "side_effect_in_flight": true,
+            "worker_result": {
+                "resolved_model": "gpt-6.1-terra",
+                "resolved_effort": "xhigh",
+                "usage": {
+                    "inputTokens": 500_000,
+                    "cachedInputTokens": 100_000,
+                    "outputTokens": 10_000
+                }
+            }
+        }),
+    );
+    write_checkpoint(
+        store,
+        "u-int",
+        &json!({
+            "unit": "u-int",
+            "attempt_id": "int-dead",
+            "worker_result": { "status": "interrupted" }
+        }),
+    );
+    write_checkpoint(
+        store,
+        "u-plain",
+        &json!({
+            "unit": "u-plain",
+            "attempt_id": "plain-dead",
+            "side_effect_in_flight": false,
+            "worker_result": { "status": "running" }
+        }),
+    );
+
+    let reconciled = attempts::reconcile(store).unwrap();
+    assert_eq!(reconciled, ["se-dead", "int-dead", "plain-dead"]);
+    let se = settled_row(store, "se-dead");
+    assert_eq!(
+        se["end"], "interrupted",
+        "reconcile must classify side_effect_in_flight as interrupted"
+    );
+    assert_eq!(se["effort"], "xhigh");
+    assert_eq!(se["usage"]["input_cached"], 100_000);
+    assert_eq!(se["usage"]["input_uncached"], 400_000);
+    assert_eq!(
+        settled_row(store, "int-dead")["end"],
+        "interrupted",
+        "reconcile must classify interrupted worker_result as interrupted"
+    );
+    assert_eq!(
+        settled_row(store, "plain-dead")["end"],
+        "crashed",
+        "reconcile must classify dead attempt without interruption marker as crashed"
+    );
+    assert!(attempts::reconcile(store).unwrap().is_empty());
+}
+
+#[test]
+fn checkpoint_filter_ignores_mismatched_attempt_id_and_unit() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+
+    let mut wrong_id = attempt("att-actual", "codex", "gpt-6.1-terra");
+    wrong_id.unit = Some("u-filter".into());
+    hooks::on_claim(store, &wrong_id).unwrap();
+    write_checkpoint(
+        store,
+        "u-filter",
+        &json!({
+            "unit": "u-filter",
+            "attempt_id": "att-other",
+            "worker_result": {
+                "status": "timeout",
+                "resolved_model": "gpt-6-astra",
+                "resolved_effort": "xhigh",
+                "usage": {
+                    "inputTokens": 1000,
+                    "cachedInputTokens": 200,
+                    "outputTokens": 50
+                }
+            }
+        }),
+    );
+    hooks::on_settle(store, "att-actual", AttemptEnd::Failed, &Usage::default()).unwrap();
+    let row = settled_row(store, "att-actual");
+    assert_eq!(
+        row["end"], "failed",
+        "checkpoint with mismatched attempt_id must be ignored"
+    );
+    assert_eq!(row["model"], "gpt-6.1-terra");
+    assert_eq!(row["effort"], "high");
+    assert_eq!(row["usage"], Value::Null);
+
+    let mut wrong_unit = attempt("att-unit", "codex", "gpt-6.1-terra");
+    wrong_unit.unit = Some("u-filter-2".into());
+    hooks::on_claim(store, &wrong_unit).unwrap();
+    write_checkpoint(
+        store,
+        "u-filter-2",
+        &json!({
+            "unit": "different-unit",
+            "attempt_id": "att-unit",
+            "worker_result": {
+                "status": "timeout",
+                "resolved_model": "gpt-6-astra"
+            }
+        }),
+    );
+    hooks::on_settle(store, "att-unit", AttemptEnd::Failed, &Usage::default()).unwrap();
+    let row = settled_row(store, "att-unit");
+    assert_eq!(
+        row["end"], "failed",
+        "checkpoint with mismatched unit must be ignored"
+    );
+    assert_eq!(row["model"], "gpt-6.1-terra");
+
+    fs::create_dir_all(store.join("checkpoints")).unwrap();
+    fs::write(
+        store.join("escape.json"),
+        serde_json::to_vec(&json!({
+            "unit": "../escape",
+            "attempt_id": "att-trav",
+            "worker_result": { "status": "timeout", "resolved_model": "gpt-6-astra" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut traversal = attempt("att-trav", "codex", "gpt-6.1-terra");
+    traversal.unit = Some("../escape".into());
+    hooks::on_claim(store, &traversal).unwrap();
+    hooks::on_settle(store, "att-trav", AttemptEnd::Failed, &Usage::default()).unwrap();
+    let row = settled_row(store, "att-trav");
+    assert_eq!(
+        row["end"], "failed",
+        "checkpoint lookup must reject path traversal unit names"
+    );
+    assert_eq!(row["model"], "gpt-6.1-terra");
+
+    crashed_unit(store, "dead-mm", "u-dead-mm");
+    write_checkpoint(
+        store,
+        "u-dead-mm",
+        &json!({
+            "unit": "u-dead-mm",
+            "attempt_id": "other-attempt",
+            "side_effect_in_flight": true
+        }),
+    );
+    assert_eq!(attempts::reconcile(store).unwrap(), ["dead-mm"]);
+    assert_eq!(
+        settled_row(store, "dead-mm")["end"],
+        "crashed",
+        "reconcile must ignore side_effect_in_flight from a different attempt checkpoint"
+    );
+}
+
+#[test]
+fn journal_recovers_torn_tail_and_unterminated_final_line() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    let journal = store.join("receipts/attempts.jsonl");
+    hooks::on_claim(store, &attempt("first", "codex", "gpt-6.1-terra")).unwrap();
+    hooks::on_settle(store, "first", AttemptEnd::Completed, &Usage::default()).unwrap();
+    hooks::on_claim(store, &attempt("second", "codex", "gpt-6.1-terra")).unwrap();
+
+    let mut torn = fs::read(&journal).unwrap();
+    torn.extend_from_slice(br#"{"v":1,"kind":"open","attempt_id":"torn"#);
+    fs::write(&journal, torn).unwrap();
+
+    hooks::on_claim(store, &attempt("third", "codex", "gpt-6.1-terra")).expect(
+        "open must recover by truncating a torn final line without losing committed rows",
+    );
+    hooks::on_settle(store, "second", AttemptEnd::Completed, &Usage::default())
+        .expect("settle must succeed after torn tail recovery");
+    let raw = fs::read_to_string(&journal).unwrap();
+    assert!(
+        !raw.contains("\"torn"),
+        "set_len(committed) must truncate the torn tail from attempts.jsonl: {raw}"
+    );
+    let parsed: Vec<Value> = raw
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("journal line must parse after torn recovery: {e}: {line}"))
+        })
+        .collect();
+    assert_eq!(
+        parsed.len(),
+        5,
+        "torn tail recovery must preserve all committed rows and append new ones"
+    );
+    assert_eq!(parsed[0]["attempt_id"], "first");
+    assert_eq!(parsed[1]["attempt_id"], "first");
+    assert_eq!(parsed[2]["attempt_id"], "second");
+    assert_eq!(parsed[3]["attempt_id"], "third");
+    assert_eq!(parsed[4]["attempt_id"], "second");
+
+    let unterminated = raw.trim_end_matches('\n');
+    fs::write(&journal, unterminated).unwrap();
+    hooks::on_settle(store, "third", AttemptEnd::Completed, &Usage::default())
+        .expect("settle must insert a newline after a complete unterminated final line");
+    let raw_after = fs::read_to_string(&journal).unwrap();
+    let rows_after: Vec<Value> = raw_after
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|e| {
+                panic!("complete final line without newline must get a separator before append: {e}: {line}")
+            })
+        })
+        .collect();
+    assert_eq!(
+        rows_after.len(),
+        6,
+        "unterminated final line recovery must preserve every row"
+    );
+    assert_eq!(rows_after[5]["attempt_id"], "third");
+    assert_eq!(rows_after[5]["kind"], "settle");
+}
+
+#[test]
+fn journal_rejects_corrupt_middle_line_and_unsupported_version() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    let journal = store.join("receipts/attempts.jsonl");
+    hooks::on_claim(store, &attempt("ok1", "codex", "gpt-6.1-terra")).unwrap();
+    hooks::on_claim(store, &attempt("ok2", "codex", "gpt-6.1-terra")).unwrap();
+    let lines: Vec<String> = fs::read_to_string(&journal)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    fs::write(
+        &journal,
+        format!("{}\n{{corrupt-middle-line\n{}\n", lines[0], lines[1]),
+    )
+    .unwrap();
+    let err = hooks::on_settle(store, "ok1", AttemptEnd::Completed, &Usage::default())
+        .expect_err("corrupt middle line must fail with invalid_attempt_receipt");
+    assert_eq!(
+        err.kind, "invalid_attempt_receipt",
+        "corrupt middle line must return invalid_attempt_receipt: {err}"
+    );
+    assert!(
+        err.message.contains("attempts.jsonl:2:"),
+        "corrupt middle line error must name line 2: {err}"
+    );
+
+    let ver_home = tempfile::tempdir().unwrap();
+    let ver_store = ver_home.path();
+    let ver_journal = ver_store.join("receipts/attempts.jsonl");
+    hooks::on_claim(ver_store, &attempt("ver", "codex", "gpt-6.1-terra")).unwrap();
+    let mut row: Value = serde_json::from_str(
+        fs::read_to_string(&ver_journal)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    row["v"] = json!(2);
+    fs::write(
+        &ver_journal,
+        format!("{}\n", serde_json::to_string(&row).unwrap()),
+    )
+    .unwrap();
+    let err = hooks::on_settle(ver_store, "ver", AttemptEnd::Completed, &Usage::default())
+        .expect_err("unsupported receipt version must fail with invalid_attempt_receipt");
+    assert_eq!(
+        err.kind, "invalid_attempt_receipt",
+        "unsupported receipt version must return invalid_attempt_receipt: {err}"
+    );
+    assert!(
+        err.message.contains("unsupported receipt version 2"),
+        "unsupported version error must name version 2: {err}"
+    );
+}
+
+fn has_reconcile_production_caller(dir: &Path) -> bool {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if has_reconcile_production_caller(&path) {
+                return true;
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && !path.ends_with(Path::new("orch").join("attempts.rs"))
+        {
+            let text = fs::read_to_string(&path).unwrap();
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            if prod.contains("attempts::reconcile") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn pstack_map_keeps_reconcile_rows_planned_until_production_caller_exists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wired = has_reconcile_production_caller(&root.join("src"));
+    if wired {
+        return;
+    }
+    let map = fs::read_to_string(root.join("engine/pstack-map/receipts.toml")).unwrap();
+    let mut states = std::collections::HashMap::new();
+    for block in map.split("[[entry]]").skip(1) {
+        let mut id = None;
+        let mut state = None;
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("id = \"") {
+                id = rest.strip_suffix('"').map(str::to_owned);
+            } else if let Some(rest) = trimmed.strip_prefix("state = \"") {
+                state = rest.strip_suffix('"').map(str::to_owned);
+            }
+        }
+        if let (Some(id), Some(state)) = (id, state) {
+            states.insert(id, state);
+        }
+    }
+    for id in ["PL-086", "PR-14"] {
+        assert_eq!(
+            states.get(id).map(String::as_str),
+            Some("planned"),
+            "{id} must remain planned in engine/pstack-map/receipts.toml until attempts::reconcile has a production caller"
+        );
+    }
 }

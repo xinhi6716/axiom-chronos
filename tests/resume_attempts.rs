@@ -101,8 +101,9 @@ fn dead_claim(f: &Fixture) -> Value {
         .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo).spawn().unwrap();
     let path = f.store.join("checkpoints/one.json");
     let journal = f.store.join("receipts/attempts.jsonl");
+    let mut opened = false;
     for _ in 0..200 {
-        let opened = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        opened = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|cp| cp["attempt_id"].as_str().map(str::to_owned))
             .is_some_and(|id| fs::read_to_string(&journal).unwrap_or_default().contains(&id));
         if opened { break; }
@@ -111,6 +112,7 @@ fn dead_claim(f: &Fixture) -> Value {
     }
     let checkpoint = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
     child.kill().ok(); child.wait().ok();
+    assert!(opened, "child claim must persist an open receipt before being killed");
     checkpoint.expect("child claim must write checkpoint")
 }
 
