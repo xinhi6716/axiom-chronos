@@ -92,6 +92,37 @@ fn root_layout_store_is_summarised() {
 }
 
 #[test]
+fn read_only_stats_do_not_block_on_or_create_store_lock() {
+    let h = common::temp();
+    let s = sample(h.path(), "project", "w-1234567890123-abcdef", "sol");
+    let lock_file = s.join(".orch.lock");
+    assert!(!lock_file.exists());
+    assert_eq!(collect(std::slice::from_ref(&s)).unwrap().len(), 1);
+    assert_eq!(collect_first_pass(std::slice::from_ref(&s)).unwrap().len(), 1);
+    assert!(astra_summary(h.path(), "project").contains("model=sol"));
+    assert!(!lock_file.exists(), "read-only review_stats must not create .orch.lock");
+
+    let _held = axiom::orch::store::lock_store(&s).unwrap();
+    let reviews = collect(std::slice::from_ref(&s));
+    assert_eq!(
+        reviews.as_ref().map(Vec::len).ok(),
+        Some(1),
+        "read-only collect must not acquire orch store lock while a writer holds it, got {reviews:?}"
+    );
+    let first = collect_first_pass(std::slice::from_ref(&s));
+    assert_eq!(
+        first.as_ref().map(Vec::len).ok(),
+        Some(1),
+        "read-only collect_first_pass must not acquire orch store lock while a writer holds it, got {first:?}"
+    );
+    let summary = astra_summary(h.path(), "project");
+    assert!(
+        summary.contains("model=sol"),
+        "read-only astra_summary must not acquire orch store lock while a writer holds it, got {summary:?}"
+    );
+}
+
+#[test]
 fn caller_owned_snapshots_match_the_file_collectors() {
     use axiom::base::events::read_events;
     use axiom::usage::review_stats::{astra_summary_data, collect_data, collect_first_pass_data, FirstPassInput, ReviewInput};

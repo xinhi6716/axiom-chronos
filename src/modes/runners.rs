@@ -465,6 +465,51 @@ impl Router for ModelRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modes::Mode;
+
+    fn test_python() -> String {
+        std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
+            let names = if cfg!(windows) {
+                ["python", "python3"]
+            } else {
+                ["python3", "python"]
+            };
+            names
+                .into_iter()
+                .find(|p| {
+                    crate::base::proc::cmd(p)
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                })
+                .unwrap()
+                .into()
+        })
+    }
+
+    fn fake_commands(script: &Path) -> MemberCommands {
+        let cmd = Ok(vec![
+            test_python(),
+            "-I".into(),
+            script.to_string_lossy().into_owned(),
+        ]);
+        MemberCommands {
+            claude: cmd.clone(),
+            agy: cmd.clone(),
+            codex: cmd,
+        }
+    }
+
+    fn sample_ask(member: Member) -> Ask {
+        Ask {
+            member,
+            mode: Mode::Chat,
+            session: "a2a-test".into(),
+            prompt: "hello".into(),
+            context: "context".into(),
+            tools: vec![],
+        }
+    }
 
     #[test]
     fn provider_and_router_accept_independent_invocation_paths() {
@@ -492,5 +537,97 @@ mod tests {
             ModelProvider::new(home.path().to_owned()).context,
             InvocationContext::from(home.path().to_owned())
         );
+    }
+
+    #[test]
+    fn split_meter_root_invocation_fails_with_unsupported_without_writing_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let cwd = dir.path().join("cwd");
+        let slots_root = dir.path().join("slots");
+        let meter_root = dir.path().join("meter");
+        std::fs::create_dir_all(&config_home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let marker = dir.path().join("ran.txt");
+        let script = dir.path().join("fake.py");
+        std::fs::write(
+            &script,
+            format!(
+                "import json, pathlib\npathlib.Path({:?}).write_text('ran')\nprint(json.dumps({{'type':'result','result':json.dumps({{'text':'ok','tool_requests':[]}})}}))\n",
+                marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let ctx = InvocationContext {
+            config_home: config_home.clone(),
+            cwd,
+            slots_root,
+            meter_root: meter_root.clone(),
+        };
+        let provider = ModelProvider::with_context_and_commands(ctx.clone(), fake_commands(&script));
+        let err = provider.ask(&sample_ask(Member::Opus)).unwrap_err();
+        assert_eq!(
+            err.kind, "unsupported",
+            "A2a: split meter_root must fail with unsupported until ledger-root budgets land, got {err:?}"
+        );
+        let router = ModelRouter::with_context_and_commands(ctx, fake_commands(&script));
+        let route_err = router.route("hello", "").unwrap_err();
+        assert_eq!(
+            route_err.kind, "unsupported",
+            "A2a: router with split meter_root must fail with unsupported, got {route_err:?}"
+        );
+        assert!(!marker.exists(), "A2a: split meter_root must refuse before spawning CLI");
+        assert!(!config_home.join("modes").exists(), "A2a: split meter_root must not write to config_home");
+        assert!(!meter_root.exists(), "A2a: split meter_root must not write partial state to meter_root");
+    }
+
+    #[test]
+    fn default_and_split_cwd_contexts_invoke_fake_cli_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let ask_script = dir.path().join("ask.py");
+        std::fs::write(
+            &ask_script,
+            "import json, os\nprint(json.dumps({'type':'result','result':json.dumps({'text':os.getcwd(),'tool_requests':[]}),'usage':{'input_tokens':11,'output_tokens':4}}))\n",
+        )
+        .unwrap();
+        let default_reply = ModelProvider::with_commands(home.clone(), fake_commands(&ask_script))
+            .ask(&sample_ask(Member::Opus))
+            .unwrap();
+        assert_eq!(default_reply.tokens, Some(15));
+        assert_eq!(
+            std::fs::canonicalize(&default_reply.text).unwrap(),
+            std::fs::canonicalize(&home).unwrap(),
+            "A2a: default context runs in home"
+        );
+        let split_ctx = InvocationContext {
+            config_home: home.clone(),
+            cwd: work.clone(),
+            slots_root: dir.path().join("slots"),
+            meter_root: home.clone(),
+        };
+        let split_reply = ModelProvider::with_context_and_commands(split_ctx, fake_commands(&ask_script))
+            .ask(&sample_ask(Member::Opus))
+            .unwrap();
+        assert_eq!(split_reply.tokens, Some(15));
+        assert_eq!(
+            std::fs::canonicalize(&split_reply.text).unwrap(),
+            std::fs::canonicalize(&work).unwrap(),
+            "A2a: split cwd context runs subprocess in ctx.cwd"
+        );
+        let route_script = dir.path().join("route.py");
+        std::fs::write(
+            &route_script,
+            "import json\nprint(json.dumps({'type':'result','result':json.dumps({'picks':[{'member':'opus','reason':'default'}]})}))\n",
+        )
+        .unwrap();
+        let routing = ModelRouter::with_commands(home, fake_commands(&route_script))
+            .route("hello", "")
+            .unwrap();
+        assert_eq!(routing.picks.len(), 1);
+        assert_eq!(routing.picks[0].member, Member::Opus);
     }
 }
