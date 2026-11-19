@@ -4,7 +4,7 @@ module = "pstack-skills"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["engine/pstack/skills/architect/SKILL.md"]
+code = ["src/engine/pstack_files.rs", "src/engine/pstack.rs::skill", "src/engine/pstack.rs::select", "engine/pstack/skills/architect/SKILL.md"]
 tests = [
   { fn = "tests/pstack_skills.rs::engine_install_carries_pstack_files_without_separate_plugin", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::vendored_hashes_match_source", first = "beta1-red", platforms = ["windows", "linux"] },
@@ -12,15 +12,14 @@ tests = [
   { fn = "tests/pstack_skills.rs::no_shell_asset_is_embedded_or_installed", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::vendored_only_files_not_installed", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
-deviation = { reason = "vendored_hashes_match_source compares raw checkout bytes; a Windows autocrlf checkout of third_party/pstack needs a root .gitattributes rule (third_party/pstack/** -text), which is outside this module.", evidence = ["tests/pstack_skills.rs::vendored_hashes_match_source"], ruling = "AMENDMENT: root .gitattributes" }
 
 [[entry]]
 id = "PM-34"
 module = "pstack-skills"
 today = "absent"
-state = "skill"
+state = "mechanism"
 adds_change = true
-code = ["engine/pstack/principles/prove-it-works.md"]
+code = ["src/engine/pstack_files.rs", "src/engine/pstack.rs::principle_ids", "engine/pstack/principles/prove-it-works.md"]
 tests = [
   { fn = "tests/pstack_principles.rs::every_principle_installs_and_loads", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
@@ -84,7 +83,6 @@ tests = [
   { fn = "tests/pstack_principles.rs::select_parser_unit_returns_boundary_discipline", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_principles.rs::brief_map_and_policy_text_parsed_only_at_their_boundaries", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
-deviation = { reason = "The source scan allows two separate documents beside the orchestration parsers: the desktop brief form parser (src/desktop/ux/real/modes.rs) and the storage policy (src/storage/policy.rs). Consolidating them is outside this module and awaits a ruling.", evidence = ["tests/pstack_principles.rs::brief_map_and_policy_text_parsed_only_at_their_boundaries"], ruling = "pending: PR-02 document domains" }
 
 [[entry]]
 id = "GD-87"
@@ -187,7 +185,7 @@ module = "pstack-skills"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["engine/pstack-triggers.toml"]
+code = ["src/engine/pstack.rs::select", "engine/pstack-triggers.toml"]
 tests = [
   { fn = "tests/pstack_principles.rs::select_ts_scope_returns_typescript_rules", first = "beta1-red", platforms = ["windows", "linux"] },
 ]

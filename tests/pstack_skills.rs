@@ -167,6 +167,19 @@ fn vendor_origin(path: &str) -> String {
     }
 }
 
+fn normalize_eol(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 fn verify_engine_vs_vendor(
     engine_dir: &Path,
     vendor_dir: &Path,
@@ -201,12 +214,16 @@ fn verify_engine_vs_vendor(
         }
     }
     for path in &engine {
-        let installed = fs::read(engine_dir.join(path))
-            .map_err(|err| format!("read engine file {path}: {err}"))?;
+        let installed = normalize_eol(
+            &fs::read(engine_dir.join(path))
+                .map_err(|err| format!("read engine file {path}: {err}"))?,
+        );
         match adapted.get(path) {
             Some(Value::String(origin)) => {
-                let original = fs::read(vendor_dir.join(origin))
-                    .map_err(|_| format!("adapted origin missing: {path} <- {origin}"))?;
+                let original = normalize_eol(
+                    &fs::read(vendor_dir.join(origin))
+                        .map_err(|_| format!("adapted origin missing: {path} <- {origin}"))?,
+                );
                 if original == installed {
                     return Err(format!(
                         "listed adapted file is identical to its original: {path}"
@@ -226,7 +243,9 @@ fn verify_engine_vs_vendor(
                 ));
             }
             None => {
-                let original = fs::read(vendor_dir.join(vendor_origin(path))).ok();
+                let original = fs::read(vendor_dir.join(vendor_origin(path)))
+                    .ok()
+                    .map(|bytes| normalize_eol(&bytes));
                 if original.as_ref() != Some(&installed) {
                     return Err(format!(
                         "unlisted engine file differs from its vendored original: {path}"
@@ -292,9 +311,7 @@ fn engine_adaptation_check_normalizes_crlf_and_lf() {
 }
 
 fn normalize_license_text(text: &str) -> String {
-    text.replace("
-", "
-")
+    text.replace("\r\n", "\n")
 }
 
 #[test]
