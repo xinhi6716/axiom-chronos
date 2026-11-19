@@ -552,3 +552,8 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         states,
     })
 }
+
+
+pub fn reconcile_releases(_store: &Path) -> Res<usize> {
+    Err(Failure::new("not_implemented", "reconcile_releases"))
+}

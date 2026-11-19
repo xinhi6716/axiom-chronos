@@ -1085,3 +1085,558 @@ fn t10_nested_deadlines_propagate_and_clean_up_guards_on_error() {
     assert!(holder.wait().unwrap().success());
     assert!(orch::lock_store(&store).is_ok());
 }
+
+
+fn python_exe() -> String {
+    if let Ok(p) = std::env::var("AXIOM_TEST_PYTHON") {
+        return p;
+    }
+    let names = if cfg!(windows) { ["python", "python3"] } else { ["python3", "python"] };
+    names
+        .into_iter()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
+        .expect("Python not found")
+        .into()
+}
+
+fn write_stall_script(path: &Path, entered: &Path, proceed: &Path) {
+    let script = format!(
+        "import pathlib, time\npathlib.Path({:?}).write_text('in')\nfor _ in range(400):\n    if pathlib.Path({:?}).exists():\n        break\n    time.sleep(0.05)\n",
+        entered.to_string_lossy(),
+        proceed.to_string_lossy()
+    );
+    fs::write(path, script).unwrap();
+}
+
+#[test]
+fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_accept() {
+    const DEAD_OWNER: &str = "T3_DEAD_OWNER_STORE";
+    const DEAD_REPO: &str = "T3_DEAD_OWNER_REPO";
+    if let (Some(store), Some(repo)) = (std::env::var_os(DEAD_OWNER), std::env::var_os(DEAD_REPO)) {
+        assert!(matches!(
+            orch::begin_unit(Path::new(&store), "u0", "sol", Path::new(&repo), false),
+            Ok(Begin::Run { .. })
+        ));
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("home/orchestrate/t3");
+    let fast_repo = t.path().join("fast");
+    let slow_repo = t.path().join("slow");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::create_dir_all(store.join("inbox")).unwrap();
+    fs::create_dir_all(&fast_repo).unwrap();
+    fs::create_dir_all(&slow_repo).unwrap();
+    for repo in [&fast_repo, &slow_repo] {
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    }
+    assert!(Command::new("git")
+        .args(["config", "core.fsmonitor", ".git/slow-monitor"])
+        .current_dir(&slow_repo)
+        .status()
+        .unwrap()
+        .success());
+    let hook = slow_repo.join(".git/slow-monitor");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then while ! test -f .git/proceed; do sleep .05; done; fi\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
+    let accept_entered = t.path().join("accept.entered");
+    let accept_proceed = t.path().join("accept.proceed");
+    let accept_script = t.path().join("accept_stall.py");
+    write_stall_script(&accept_script, &accept_entered, &accept_proceed);
+    let accept_cmd = format!("\"{}\" \"{}\"", python_exe(), accept_script.display());
+    fs::write(
+        store.join("modules.md"),
+        format!(
+            "## m0\nPURPOSE p\nPATHS a.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `{accept_cmd}`\n\n## m1\nPURPOSE p\nPATHS b.txt c.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n"
+        ),
+    )
+    .unwrap();
+    let b0 = store.join("u0.brief");
+    let b1 = store.join("u1.brief");
+    let b2 = store.join("u2.brief");
+    fs::write(&b0, "GOAL g\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(&b1, "GOAL g\nSCOPE b.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(&b2, "GOAL g\nSCOPE c.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!(
+            "{HEADER}u0\tm0\tpending\t\t\t\t{}\nu1\tm1\tpending\t\t\t\t{}\nu2\tm1\tpending\t\t\t\t{}\n",
+            b0.display(),
+            b1.display(),
+            b2.display()
+        ),
+    )
+    .unwrap();
+
+    // Dead owner claims u0 and exits.
+    assert!(Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_accept",
+        ])
+        .env(DEAD_OWNER, &store)
+        .env(DEAD_REPO, &fast_repo)
+        .status()
+        .unwrap()
+        .success());
+
+    // Part A: slow git during resumed begin.
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let store = store.clone();
+        let slow_repo = slow_repo.clone();
+        move || {
+            let _ = res_tx.send(orch::begin_unit(&store, "u0", "sol", &slow_repo, false));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !slow_repo.join(".git/entered").exists() {
+        assert!(Instant::now() < deadline, "resumed begin did not enter slow git");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    assert!(!store.join(".orch.lock").exists(), "store lock must be free during resumed git");
+    assert_eq!(orch::run(&store, &["status".into()], false, false).exit_code, 0);
+    let _ = orch::ready_units(&store).unwrap();
+    let _ = orch::waiting_units(&store).unwrap();
+    let Begin::Run { attempt_id: u1_id, .. } =
+        orch::begin_unit(&store, "u1", "sol", &fast_repo, false).unwrap()
+    else {
+        panic!("expected disjoint begin")
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "readers and disjoint begin must finish within 2s during resumed git: {:?}",
+        started.elapsed()
+    );
+    fs::write(slow_repo.join(".git/proceed"), "go").unwrap();
+    let Begin::Run { attempt_id: u0_id, .. } = res_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("resumed begin must finish")
+        .expect("resumed begin must succeed")
+    else {
+        panic!("expected resumed run")
+    };
+    orch::release_claim(&store, "u1", &u1_id).unwrap();
+
+    // Build u0 so ACCEPT is ready for m0.
+    let finished = orch::finish_unit(
+        &store,
+        "u0",
+        &u0_id,
+        &fast_repo,
+        "sol",
+        "fake",
+        &serde_json::json!({"status":"completed"}),
+    )
+    .unwrap();
+    assert_eq!(finished.state, "built");
+
+    // Part B: slow ACCEPT + immediate accept_running single-flight.
+    let (acc_tx, acc_rx) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let store = store.clone();
+        let fast_repo = fast_repo.clone();
+        move || {
+            let _ = acc_tx.send(orch::accept_if_ready(&store, "u0", &fast_repo));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !accept_entered.is_file() {
+        assert!(Instant::now() < deadline, "ACCEPT did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    assert_eq!(orch::run(&store, &["status".into()], false, false).exit_code, 0);
+    let _ = orch::ready_units(&store).unwrap();
+    let _ = orch::waiting_units(&store).unwrap();
+    let Begin::Run { attempt_id: u2_id, .. } =
+        orch::begin_unit(&store, "u2", "sol", &fast_repo, false).unwrap()
+    else {
+        panic!("expected disjoint begin during ACCEPT")
+    };
+    let (second_tx, second_rx) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let store = store.clone();
+        let fast_repo = fast_repo.clone();
+        move || {
+            let _ = second_tx.send(orch::accept_if_ready(&store, "u0", &fast_repo));
+        }
+    });
+    let second = second_rx.recv_timeout(Duration::from_secs(2));
+    let readers_elapsed = started.elapsed();
+    fs::write(&accept_proceed, "go").unwrap();
+    let first = acc_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first ACCEPT must finish")
+        .expect("first ACCEPT must succeed");
+    orch::release_claim(&store, "u2", &u2_id).unwrap();
+    assert!(
+        readers_elapsed < Duration::from_secs(2),
+        "readers and disjoint begin must finish within 2s during ACCEPT: {readers_elapsed:?}"
+    );
+    assert!(
+        matches!(second, Ok(Ok(orch::AutoAccept::Skipped { ref reason, ref detail })) if reason == "accept_running" && detail.contains("u0") && detail.contains(&std::process::id().to_string())),
+        "second concurrent accept_if_ready must return Skipped(accept_running) immediately without waiting: {second:?}"
+    );
+    assert!(matches!(first, orch::AutoAccept::Ran { exit_code: 0, .. }), "{first:?}");
+}
+
+#[test]
+fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("home/orchestrate/w-1794742052141-a1b2c3");
+    let store_b = t.path().join("home/orchestrate/w-1794742052141-d4e5f6");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::create_dir_all(store.join("inbox")).unwrap();
+    fs::create_dir_all(store_b.join("reports")).unwrap();
+    fs::create_dir_all(store_b.join("inbox")).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+
+    // Part A: lease replaced while finish_unit is in unlocked VERIFY must not overwrite successor files.
+    let v_entered = t.path().join("v.entered");
+    let v_proceed = t.path().join("v.proceed");
+    let v_script = t.path().join("v_stall.py");
+    write_stall_script(&v_script, &v_entered, &v_proceed);
+    let verify_cmd = format!("\"{}\" \"{}\"", python_exe(), v_script.display());
+    let brief = store.join("u1.brief");
+    fs::write(&brief, format!("GOAL g\nSCOPE a.txt\nVERIFY {verify_cmd}\n")).unwrap();
+    let brief2 = store.join("u2.brief");
+    fs::write(&brief2, "GOAL g\nSCOPE b.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!("{HEADER}u1\tm\tpending\t\t\t\t{}\nu2\tm\tpending\t\t\t\t{}\n", brief.display(), brief2.display()),
+    )
+    .unwrap();
+    let Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "u1", "sol", &repo, false).unwrap() else {
+        panic!("expected run")
+    };
+    let (fin_tx, fin_rx) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let store = store.clone();
+        let repo = repo.clone();
+        let attempt_id = attempt_id.clone();
+        move || {
+            let _ = fin_tx.send(orch::finish_unit(
+                &store,
+                "u1",
+                &attempt_id,
+                &repo,
+                "sol",
+                "fake",
+                &serde_json::json!({"status":"completed","final_message":"stale-worker"}),
+            ));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !v_entered.is_file() {
+        assert!(Instant::now() < deadline, "finish_unit did not reach VERIFY");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replaced_claims = fs::read_to_string(store.join("claims.tsv"))
+        .unwrap()
+        .replace(&attempt_id, "2-successor");
+    fs::write(store.join("claims.tsv"), &replaced_claims).unwrap();
+    fs::write(store.join("reports/u1.verify.txt"), "successor-verify").unwrap();
+    fs::write(store.join("reports/u1.md"), "successor-report").unwrap();
+    fs::write(&v_proceed, "go").unwrap();
+    let fin_err = fin_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("finish_unit must return")
+        .err()
+        .expect("stale finish must fail with conflict");
+    assert_eq!(fin_err.kind, "conflict", "{fin_err:?}");
+    assert_eq!(
+        fs::read_to_string(store.join("reports/u1.verify.txt")).unwrap(),
+        "successor-verify",
+        "stale finish must not overwrite successor's verify output or report"
+    );
+    assert_eq!(
+        fs::read_to_string(store.join("reports/u1.md")).unwrap(),
+        "successor-report",
+        "stale finish must not overwrite successor's verify output or report"
+    );
+    assert_eq!(fs::read_to_string(store.join("claims.tsv")).unwrap(), replaced_claims);
+
+    // Part B: overlapping begins produce exactly one owner.
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let outcomes: Vec<_> = std::thread::scope(|s| {
+        (0..8)
+            .map(|_| {
+                let barrier = barrier.clone();
+                let store = &store;
+                let repo = &repo;
+                s.spawn(move || {
+                    barrier.wait();
+                    orch::begin_unit(store, "u2", "sol", repo, false)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    let winners: Vec<_> = outcomes
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(Begin::Run { attempt_id, .. }) => Some(attempt_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(winners.len(), 1, "overlapping begins must produce one owner: {winners:?}");
+    orch::release_claim(&store, "u2", &winners[0]).unwrap();
+
+    // Part C: disjoint wishes proceed independently while wish A holds its store lock.
+    let brief_b = store_b.join("wb.brief");
+    fs::write(&brief_b, "GOAL g\nSCOPE wb.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store_b.join("units.tsv"),
+        format!("{HEADER}wb\tm\tpending\t\t\t\t{}\n", brief_b.display()),
+    )
+    .unwrap();
+    let _hold_a = orch::lock_store(&store).unwrap();
+    let started = Instant::now();
+    let Begin::Run { attempt_id: wb_id, .. } =
+        orch::begin_unit(&store_b, "wb", "sol", &repo, false).unwrap()
+    else {
+        panic!("disjoint wish must begin")
+    };
+    assert!(started.elapsed() < Duration::from_secs(2));
+    orch::release_claim(&store_b, "wb", &wb_id).unwrap();
+}
+
+#[test]
+fn t8_crash_at_begin_and_release_points_reclaims_and_replays_once() {
+    const MODE: &str = "T8_CRASH_MODE";
+    const STORE_ENV: &str = "T8_CRASH_STORE";
+    const REPO_ENV: &str = "T8_CRASH_REPO";
+    if let (Some(mode), Some(store), Some(repo)) = (
+        std::env::var_os(MODE),
+        std::env::var_os(STORE_ENV),
+        std::env::var_os(REPO_ENV),
+    ) {
+        let store = std::path::PathBuf::from(store);
+        let repo = std::path::PathBuf::from(repo);
+        match mode.to_string_lossy().as_ref() {
+            "reserve" => {
+                let _ = orch::begin_unit(&store, "u0", "sol", &repo, false);
+                return;
+            }
+            "commit" => {
+                let Begin::Run { .. } = orch::begin_unit(&store, "u1", "sol", &repo, false).unwrap() else {
+                    panic!()
+                };
+                std::process::exit(99);
+            }
+            _ => return,
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("home/orchestrate/t8");
+    let fast_repo = t.path().join("fast");
+    let slow_repo = t.path().join("slow");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::create_dir_all(store.join("inbox")).unwrap();
+    fs::create_dir_all(&fast_repo).unwrap();
+    fs::create_dir_all(&slow_repo).unwrap();
+    for repo in [&fast_repo, &slow_repo] {
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    }
+    assert!(Command::new("git")
+        .args(["config", "core.fsmonitor", ".git/slow-monitor"])
+        .current_dir(&slow_repo)
+        .status()
+        .unwrap()
+        .success());
+    let hook = slow_repo.join(".git/slow-monitor");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then sleep 30; fi\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        store.join("modules.md"),
+        "## m0\nPURPOSE p\nPATHS a.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n\n## m1\nPURPOSE p\nPATHS b.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n",
+    )
+    .unwrap();
+    let b0 = store.join("u0.brief");
+    let b1 = store.join("u1.brief");
+    fs::write(&b0, "GOAL g\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(&b1, "GOAL g\nSCOPE b.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!("{HEADER}u0\tm0\tpending\t\t\t\t{}\nu1\tm1\tpending\t\t\t\t{}\n", b0.display(), b1.display()),
+    )
+    .unwrap();
+
+    // Crash point 1: killed mid-begin after phase (a) reservation, before checkpoint exists.
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t8_crash_at_begin_and_release_points_reclaims_and_replays_once",
+        ])
+        .env(MODE, "reserve")
+        .env(STORE_ENV, &store)
+        .env(REPO_ENV, &slow_repo)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !slow_repo.join(".git/entered").exists() {
+        assert!(Instant::now() < deadline, "reserve child did not stall in git");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        fs::read_to_string(store.join("claims.tsv")).unwrap().contains("-reserve-"),
+        "phase (a) reservation must exist on disk before crash"
+    );
+    assert!(!store.join("checkpoints/u0.json").exists());
+    let Begin::Run { attempt_id: u0_id, .. } =
+        orch::begin_unit(&store, "u0", "sol", &fast_repo, false).expect("new process must reclaim dead reservation")
+    else {
+        panic!()
+    };
+    orch::release_claim(&store, "u0", &u0_id).unwrap();
+
+    // Crash point 2: crashed after phase (c) commit (claim + checkpoint exist).
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "t8_crash_at_begin_and_release_points_reclaims_and_replays_once",
+        ])
+        .env(MODE, "commit")
+        .env(STORE_ENV, &store)
+        .env(REPO_ENV, &fast_repo)
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    let Begin::Run { attempt_id: u1_id, .. } =
+        orch::begin_unit(&store, "u1", "sol", &fast_repo, false).expect("new process must resume committed checkpoint")
+    else {
+        panic!()
+    };
+
+    // Crash point 3: crash during release after claims.tsv removed row, before MODULE_VERIFIED event.
+    fs::write(
+        store.join("reports/u1.evidence.tsv"),
+        format!("{EVIDENCE}run\tworker\t0\t\t1\nverify\techo ok\t0\ttree:t8\t2\naccept\techo ok\t0\ttree:t8\t3\nreview\tclaude\t0\ttree:t8\t4\n"),
+    )
+    .unwrap();
+    let cp_path = store.join("checkpoints/u1.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    cp["stage"] = serde_json::json!("releasing");
+    cp["release_module"] = serde_json::json!("m1");
+    fs::write(&cp_path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\n").unwrap();
+    let replayed = orch::reconcile_releases(&store);
+    assert_eq!(
+        replayed.ok(),
+        Some(1),
+        "reconcile_releases must replay crashed releasing checkpoint exactly once"
+    );
+    assert!(!cp_path.exists(), "reconciled releasing checkpoint must be deleted");
+    assert_eq!(orch::reconcile_releases(&store).unwrap(), 0);
+    let events = orch::events::read_events(&store, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind == orch::events::MODULE_VERIFIED && e.module.as_deref() == Some("m1") && e.data["attempt"] == u1_id)
+            .count(),
+        1,
+        "reconciliation must emit MODULE_VERIFIED exactly once"
+    );
+}
+
+#[test]
+fn finish_unit_surfaces_lock_timeout_on_release() {
+    const HOLD: &str = "FIN_RELEASE_EVENTS_HOLD";
+    if let Some(dir) = std::env::var_os(HOLD) {
+        let dir = std::path::PathBuf::from(dir);
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(dir.join("events.lock"))
+            .unwrap();
+        f.lock().unwrap();
+        fs::write(dir.join("events.holder"), format!("pid={}\nprocess_start={}\ncall=fin-hold\nstarted=2026-11-19T00:00:00.000Z\n", std::process::id(), base::locks::process_start_id())).unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("home/orchestrate/fin-rel");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::create_dir_all(store.join("inbox")).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    fs::write(
+        store.join("modules.md"),
+        "## m\nPURPOSE p\nPATHS a.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n",
+    )
+    .unwrap();
+    let brief = store.join("u.brief");
+    fs::write(&brief, "GOAL g\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(store.join("units.tsv"), format!("{HEADER}u\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    let Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "u", "sol", &repo, false).unwrap() else {
+        panic!()
+    };
+    let tree = orch::snapshot(&repo, &["a.txt".into()]);
+    fs::write(
+        store.join("reports/u.evidence.tsv"),
+        format!("{EVIDENCE}run\tfake\t0\t\t1\nverify\techo ok\t0\t{tree}\t2\naccept\techo ok\t0\t{tree}\t3\nreview\tclaude\t0\t{tree}\t4\n"),
+    )
+    .unwrap();
+    fs::write(store.join("reports/u.verify.txt"), "ok\n").unwrap();
+
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "finish_unit_surfaces_lock_timeout_on_release"])
+        .env(HOLD, &store)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_start = Instant::now();
+    while !store.join("events.holder").is_file() && wait_start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let res = base::locks::with_test_tick(Duration::from_millis(15), || {
+        orch::finish_unit(
+            &store,
+            "u",
+            &attempt_id,
+            &repo,
+            "sol",
+            "fake",
+            &serde_json::json!({"status":"completed"}),
+        )
+    });
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    assert!(
+        matches!(res, Err(ref e) if e.kind == "lock_timeout"),
+        "finish_unit must surface lock_timeout from release instead of swallowing it in Drop: {:?}",
+        res.err()
+    );
+    assert!(
+        fs::read_to_string(store.join("claims.tsv")).unwrap().contains(&attempt_id),
+        "claim must remain on disk when release times out"
+    );
+    orch::release_claim(&store, "u", &attempt_id).unwrap();
+}
