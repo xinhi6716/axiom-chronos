@@ -105,6 +105,39 @@ def analyse(run, logs):
             true_tokens_per_decision=None, causal_wait_rewrite_cost=None,
             unknown_usage_messages=sum(row["tokens"] is None for row in messages)), wait_gaps=waits)
 
+ATTRIBUTION_FLOOR = 0.01
+
+
+def attribute_sessions(logs, wish):
+    counts = defaultdict(lambda: [0, 0])
+    for path in sorted(Path(logs).glob("*.jsonl")):
+        with path.open(encoding="utf-8") as stream:
+            for text in stream:
+                if not text.strip():
+                    continue
+                session = json.loads(text).get("session_id")
+                if session is None:
+                    continue
+                counts[session][0] += 1
+                counts[session][1] += wish in text
+    result = {}
+    for session, (records_seen, with_wish) in sorted(counts.items()):
+        share = with_wish / records_seen
+        label = "attributed" if share >= ATTRIBUTION_FLOOR else ("mention_only" if with_wish else "unrelated")
+        result[session] = dict(attribution=label, records=records_seen, records_with_wish=with_wish, share=share,
+            rule=f"attributed when the wish id is in at least {ATTRIBUTION_FLOOR:.0%} of the session's records; "
+                 "any lower mention is mention_only; none is unrelated")
+    return result
+
+
+def cost_by_attribution(costs, attribution):
+    totals = dict(attributed_usd=0.0, mention_only_usd=0.0, unrelated_usd=0.0)
+    for (session, _), usd in costs.items():
+        totals[attribution[session]["attribution"] + "_usd"] += usd
+    totals["total_usd"] = sum(totals.values())
+    return totals
+
+
 def codex_analysis(run, store):
     total_input = total_output = total_cached = 0
     reports = {r["run_started_ms"]: (source, r) for source, r in run.reports}

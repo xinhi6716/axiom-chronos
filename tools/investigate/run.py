@@ -98,8 +98,12 @@ def run(args):
         by_state={state: dict(Counter(row["class"] for row in p5 if row["state"] == state)) for state in counts},
         lint_observed_transitions=sum(row["pre_review_lint_candidate"] for row in p5),
         lint_distinct_diagnostics=len({tuple(row["diagnostic_sources"]) for row in p5 if row["pre_review_lint_candidate"]}),
+        lint_distinct_matched_gates=len({row["matched_gate"] for row in p5 if row["pre_review_lint_candidate"]}),
         caveat="transitions may share one ACCEPT failure; diagnostic rule classes are hypotheses, not capability labels"))
     write(output, "beta-releases.json", events.release_table(args.beta))
+    wishes = {e.get("wish") for e in fin.events if e.get("wish")}
+    if len(wishes) != 1:
+        raise ValueError("fin evidence must identify exactly one wish")
     claude = sessions.analyse(fin, args.logs)
     message_rows = claude.pop("messages")
     costs = {}
@@ -123,11 +127,24 @@ def run(args):
             max_context=max((r["tokens"]["input"] + r["tokens"]["cached"] + r["tokens"]["write"]
                             for r in rows if r["tokens"] is not None), default=None),
             source=rows[0]["source"]))
+    attribution = sessions.attribute_sessions(args.logs, next(iter(wishes)))
+    session_costs = {}
+    for sid in attribution:
+        subset = replace(fin, messages={k: v for k, v in fin.messages.items() if k[0] == sid}, reports=[], receipts=[], budget={})
+        session_costs[(sid, "*")] = ab.score(subset, tariff)["priced_cost_usd"]
+    claude["summary"]["attribution"] = dict(wish=next(iter(wishes)),
+        sessions=[dict(session=sid, priced_cost_usd=session_costs[(sid, "*")], **row) for sid, row in attribution.items()],
+        cost_usd=sessions.cost_by_attribution(session_costs, attribution))
+    non_claude = fin_score["priced_cost_usd"] - sum(fin_score["claude_usd_by_model"].values())
+    claude["summary"]["attribution"]["non_claude_store_priced_usd"] = non_claude
+    claude["summary"]["attribution"]["fin_attributable_known_usd"] = (
+        claude["summary"]["attribution"]["cost_usd"]["attributed_usd"] + non_claude)
+    claude["summary"]["attribution"]["populations"] = dict(
+        all_supplied_logs_and_store="priced_cost_usd in fin-score.json: fin store plus all supplied logs, multi-wish",
+        claude_all_supplied_logs="cost_usd.total_usd",
+        fin_attributable="attributed sessions plus the non-Claude spend recorded in the fin store itself")
     write(output, "p6-claude.json", claude)
     write(output, "p7-codex.json", sessions.codex_analysis(fin, args.fin))
-    wishes = {e.get("wish") for e in fin.events if e.get("wish")}
-    if len(wishes) != 1:
-        raise ValueError("fin evidence must identify exactly one wish")
     command_inventory = timings.inventory(args.repo)
     samples = observed_timings(log_calls, next(iter(wishes)), command_inventory)
     write(output, "p9-timings.json", dict(samples=samples, commands=timings.summarise(samples, command_inventory),

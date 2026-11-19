@@ -54,6 +54,9 @@ def summarize(calls, holder, frames, platform, injection):
     for frame in frames:
         if frame["thread"] in active or frame["thread"].startswith("p3-"):
             active.setdefault(frame["thread"], {}).update(frame)
+    for name, row in active.items():
+        active[name] = {"thread": name, "call": row.get("call"), "wait": row.get("wait", "unknown"),
+                        "source": row.get("source"), "symbols_absent": bool(row.get("symbols_absent", True))}
     mechanism = "unknown"
     if injection == "events" and "release_claim" in holder and any(
             row["wait"] == "events.lock" for row in active.values()):

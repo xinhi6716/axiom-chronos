@@ -103,7 +103,106 @@
         "max_context": 301688,
         "source": "logs/20261113-001708-wish.jsonl:3"
       }
-    ]
+    ],
+    "attribution": {
+      "wish": "w-1794558470508-534654",
+      "sessions": [
+        {
+          "session": "15f6133c-994a-4113-b801-34b4f7a096c9",
+          "priced_cost_usd": 69.10731070000003,
+          "attribution": "attributed",
+          "records": 16760,
+          "records_with_wish": 3670,
+          "share": 0.21897374701670644,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "3fff2ce0-51f8-4b60-b4bc-41f36dd71eaa",
+          "priced_cost_usd": 20.71165113999999,
+          "attribution": "unrelated",
+          "records": 6837,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "47d5d78d-2484-470b-8fce-772af0c0e77b",
+          "priced_cost_usd": 17.646785199999993,
+          "attribution": "unrelated",
+          "records": 6263,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "57e4c4ce-51c7-459e-a9af-9e5f64b0be01",
+          "priced_cost_usd": 6.6690330399999995,
+          "attribution": "unrelated",
+          "records": 2218,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "6399c19e-eac3-4b18-b611-c8630c278095",
+          "priced_cost_usd": 11.407977110000003,
+          "attribution": "unrelated",
+          "records": 3702,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "7e701352-aa5f-472c-b1df-4cd20952016f",
+          "priced_cost_usd": 4.03598912,
+          "attribution": "unrelated",
+          "records": 1056,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "ad4df526-b934-42bc-98e7-36eb53f6d79c",
+          "priced_cost_usd": 21.82087615000002,
+          "attribution": "mention_only",
+          "records": 6356,
+          "records_with_wish": 1,
+          "share": 0.00015733165512901197,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "aff93378-f362-4777-970a-f78b5b8b026f",
+          "priced_cost_usd": 15.098392200000001,
+          "attribution": "unrelated",
+          "records": 4057,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        },
+        {
+          "session": "ed2616a0-8898-4f23-8918-1abf666a12a5",
+          "priced_cost_usd": 17.342705709999997,
+          "attribution": "unrelated",
+          "records": 5350,
+          "records_with_wish": 0,
+          "share": 0.0,
+          "rule": "attributed when the wish id is in at least 1% of the session's records; any lower mention is mention_only; none is unrelated"
+        }
+      ],
+      "cost_usd": {
+        "attributed_usd": 69.10731070000003,
+        "mention_only_usd": 21.82087615000002,
+        "unrelated_usd": 92.91253351999998,
+        "total_usd": 183.84072037000004
+      },
+      "non_claude_store_priced_usd": 52.98902160000003,
+      "fin_attributable_known_usd": 122.09633230000006,
+      "populations": {
+        "all_supplied_logs_and_store": "priced_cost_usd in fin-score.json: fin store plus all supplied logs, multi-wish",
+        "claude_all_supplied_logs": "cost_usd.total_usd",
+        "fin_attributable": "attributed sessions plus the non-Claude spend recorded in the fin store itself"
+      }
+    }
   },
   "wait_gaps": [
     {
