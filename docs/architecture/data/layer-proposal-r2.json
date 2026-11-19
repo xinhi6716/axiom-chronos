@@ -5,7 +5,7 @@
     "metrics_sha256": "7c684cc9f1b363774e773f59525751cb8bc5733055e15d11c03f2c642c484de1",
     "anchors_sha256": "e52a76175e429ca9dcb15acadda7068f5f2d94e8ea133c289bb5d018a1f06328",
     "owners_sha256": null,
-    "rules_sha256": "c4a2711633fbf2b0f79d91b60d5bea07dd52593a7dd708083953de27cd7a0e69"
+    "rules_sha256": "4026035ea13311706cbfa976c99e8916e929af9209336a88ca08760e96c47f40"
   },
   "provenance": {
     "tested": [
@@ -48581,7 +48581,8 @@
         ],
         "owner_files": {
           "orch-core": [
-            "src/orch/commands.rs"
+            "src/orch/commands.rs",
+            "src/orch/ext.rs"
           ],
           "accept-gate": [
             "src/orch/evidence.rs"
@@ -50525,7 +50526,7 @@
     }
   ],
   "ruling": {
-    "source": "ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; importer owners follow build-plan.md 4",
+    "source": "ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; decisions.md PB-46 src/orch/ext.rs; importer owners follow build-plan.md 4",
     "upward": [
       {
         "from": "storage",
@@ -50664,7 +50665,8 @@
         ],
         "owner_files": {
           "orch-core": [
-            "src/orch/commands.rs"
+            "src/orch/commands.rs",
+            "src/orch/ext.rs"
           ],
           "accept-gate": [
             "src/orch/evidence.rs"

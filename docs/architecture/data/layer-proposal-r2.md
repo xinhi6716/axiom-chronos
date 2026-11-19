@@ -26,7 +26,7 @@ Anchor-dependent directions/counts and ownership are proposed; underlying use ev
 
 ## Council round 2 ruling
 
-ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; importer owners follow build-plan.md 4
+ruling-r2.md R2-1, R2-3, R2-5; ruling-r3.md Edge 13 owners; decisions.md PB-46 src/orch/ext.rs; importer owners follow build-plan.md 4
 
 This table governs owners and methods; heuristic proposal columns below remain diagnostic only.
 
