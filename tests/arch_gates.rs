@@ -230,6 +230,10 @@ fn ruled_metadata_matches_recorded_evidence() {
         proposal["summary"]["upward_edges"], 24,
         "R2 full-symbol proposal upward edge count"
     );
+    assert_eq!(
+        proposal["ruling"]["upward"], rules["upward"],
+        "R2 proposal ruling.upward must match tools/arch/ruled_r2.json"
+    );
     for edge in proposal["upward"].as_array().expect("proposal upward list") {
         assert!(
             edge["symbols"]
@@ -245,12 +249,21 @@ fn ruled_metadata_matches_recorded_evidence() {
 }
 
 fn blocks(stdout: &str) -> Vec<Vec<&str>> {
-    stdout
-        .split("
-
-")
-        .map(|block| block.lines().collect())
-        .collect()
+    let mut out = Vec::new();
+    let mut current = Vec::new();
+    for line in stdout.lines() {
+        if line.is_empty() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 fn merging_check(owner: &str, rule: &str) -> String {
@@ -292,6 +305,12 @@ fn scheduler_merge_is_gated_on_edge_13_file() {
 #[test]
 fn briefs_merge_is_gated_on_edge_13_file() {
     assert_edge_13_blocks("briefs", "src/orch/restore.rs");
+}
+
+#[test]
+fn orch_core_merge_is_gated_on_edge_13_ext_file() {
+    assert_edge_13_blocks("orch-core", "src/orch/commands.rs");
+    assert_edge_13_blocks("orch-core", "src/orch/ext.rs");
 }
 
 #[test]
