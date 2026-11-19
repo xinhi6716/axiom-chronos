@@ -171,43 +171,10 @@ pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::cod
         write_checkpoint(store, &cp)
     })
 }
-#[derive(Clone)]
-struct Claim {
-    dirty: BTreeSet<String>,
-    attempt_id: String,
-    base: String,
-}
-static RUNNING: OnceLock<Mutex<HashMap<String, Claim>>> = OnceLock::new();
-fn key(store: &Path, unit: &str) -> String {
-    format!("{}|{unit}", store.display())
-}
-fn claims() -> &'static Mutex<HashMap<String, Claim>> {
-    RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
-}
-struct Claims(std::sync::MutexGuard<'static, HashMap<String, Claim>>, #[allow(dead_code)] base::locks::Held);
-impl std::ops::Deref for Claims {
-    type Target = HashMap<String, Claim>;
-    fn deref(&self) -> &Self::Target { &self.0 }
-}
-impl std::ops::DerefMut for Claims { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
-fn lock_claims() -> Res<Claims> {
-    let rank = base::locks::Rank::Claims;
-    let deadline = rank.deadline();
-    let held = base::locks::Held::enter(rank, deadline)?;
-    loop {
-        match claims().try_lock() {
-            Ok(guard) => return Ok(Claims(guard, held)),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(Claims(e.into_inner(), held)),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Err(Failure::new("lock_timeout", format!("claims held by pid={}", std::process::id())));
-                }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-        }
-    }
-}
+#[path = "lifecycle/core/claims_leaf.rs"]
+mod claims_leaf;
+#[allow(unused_imports)]
+use claims_leaf::{key, lock_claims, lock_claims_op, AcceptHolder, Claim};
 fn discard_local(store: &Path, unit: &str, attempt: &str) -> Res<()> {
     let k = key(store, unit);
     let mut local = lock_claims()?;
@@ -273,7 +240,7 @@ fn dirty(repo: &Path) -> Res<BTreeSet<String>> {
     dirty_sample(repo, false)
 }
 fn dirty_sample(repo: &Path, required: bool) -> Res<BTreeSet<String>> {
-    let out = base::proc::cmd("git")
+    let out = base::proc::checked_cmd("git")?
         .current_dir(repo)
         .args([
             "status",
@@ -641,7 +608,8 @@ fn ignored_reason(repo: &Path, path: &str) -> Option<&'static str> {
     if scratch {
         return Some("test-scratch");
     }
-    base::proc::cmd("git")
+    base::proc::checked_cmd("git")
+        .ok()?
         .current_dir(repo)
         .args(["check-ignore", "-q", "--", path])
         .output()

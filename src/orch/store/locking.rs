@@ -29,7 +29,7 @@ fn one_line(s: &str) -> String {
         .collect()
 }
 /// The call named by `call_scope`, else this process's command line.
-fn current_call() -> String {
+pub(crate) fn current_call() -> String {
     CALL.with(|c| c.borrow().clone()).unwrap_or_else(|| {
         // args_os: `std::env::args` panics on an argument that is not Unicode.
         let mut args = std::env::args_os();
@@ -48,13 +48,14 @@ fn current_call() -> String {
         one_line(&line)
     })
 }
-/// Who holds a store lock: line one of the lock file is the pid, then `call <name>` and
-/// `started <time>`. A lock file written before the record holds the pid alone.
+/// Who holds a store lock: line one of the lock file is the pid, then `call <name>`,
+/// `started <time>`, and `process_start <id>`. Legacy lock files may record only a pid.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Holder {
     pid: String,
     call: String,
     started: String,
+    process_start: String,
 }
 impl Holder {
     fn me() -> Holder {
@@ -62,6 +63,7 @@ impl Holder {
             pid: std::process::id().to_string(),
             call: current_call(),
             started: base::now_iso(),
+            process_start: base::locks::process_start_id(),
         }
     }
     fn parse(text: &str) -> Holder {
@@ -70,18 +72,38 @@ impl Holder {
             pid: lines.next().unwrap_or("unknown").to_string(),
             call: String::new(),
             started: String::new(),
+            process_start: String::new(),
         };
         for line in lines {
             if let Some(call) = line.strip_prefix("call ") {
                 holder.call = call.trim().to_string();
             } else if let Some(started) = line.strip_prefix("started ") {
                 holder.started = started.trim().to_string();
+            } else if let Some(ps) = line.strip_prefix("process_start ") {
+                holder.process_start = ps.trim().to_string();
             }
         }
         holder
     }
     fn record(&self) -> String {
-        format!("{}\ncall {}\nstarted {}\n", self.pid, self.call, self.started)
+        format!(
+            "{}\ncall {}\nstarted {}\nprocess_start {}\n",
+            self.pid, self.call, self.started, self.process_start
+        )
+    }
+    fn known(&self) -> bool {
+        !dead(&self.pid) && !self.process_start.is_empty()
+    }
+    fn timeout_detail(&self, path: &Path, operation: &str, started: Instant, suffix: &str) -> String {
+        let ps = if self.process_start.is_empty() { "unknown" } else { &self.process_start };
+        let st = if self.started.is_empty() { "unknown" } else { &self.started };
+        let label = if self.known() { "" } else { " holder unknown" };
+        let base = format!(
+            "store lock held by {self}{label} [lock={} process_start={ps} operation={operation} started={st} waited_ms={}]",
+            path.display(),
+            started.elapsed().as_millis()
+        );
+        if suffix.is_empty() { base } else { format!("{base} {suffix}") }
     }
     /// The call and start time, or empty for a lock file that records only a pid.
     fn about(&self) -> String {
@@ -116,7 +138,14 @@ impl Drop for GateGuard {
 }
 /// Waits for the other threads of this process until `deadline`, like a wait on another process.
 /// A thread that already holds the lock is refused at once, as it would wait for itself.
-fn enter(gate: &'static Gate, me: &Holder, deadline: Instant) -> Res<GateGuard> {
+fn enter(
+    gate: &'static Gate,
+    me: &Holder,
+    path: &Path,
+    operation: &str,
+    started: Instant,
+    deadline: Instant,
+) -> Res<GateGuard> {
     let thread = std::thread::current().id();
     let mut holder = gate.holder.lock().unwrap_or_else(|e| e.into_inner());
     while let Some((other, owner)) = holder.as_ref() {
@@ -127,8 +156,11 @@ fn enter(gate: &'static Gate, me: &Holder, deadline: Instant) -> Res<GateGuard> 
         }
         let now = Instant::now();
         if now >= deadline {
-            return Err(locked_out(format!(
-                "store lock held by {other} in another thread of this process"
+            return Err(locked_out(other.timeout_detail(
+                path,
+                operation,
+                started,
+                "in another thread of this process",
             )));
         }
         holder = gate
@@ -235,8 +267,12 @@ fn locked_out(message: String) -> Failure {
 /// One wait with one deadline: the other threads of this process first, then the lock file
 /// with what is left of the time.
 pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
+    acquire_until(store, force, note, Instant::now() + wait)
+}
+fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -> Res<StoreLock> {
+    let started = Instant::now();
     let rank = base::locks::Rank::Store;
-    let deadline = rank.deadline().min(Instant::now() + wait);
+    let deadline = rank.deadline().min(until);
     let held = base::locks::Held::enter(rank, deadline)?;
     let key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
     let gate: &'static Gate = *LOCKS
@@ -246,8 +282,9 @@ pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Durati
         .entry(key)
         .or_insert_with(|| Box::leak(Box::new(Gate::default())));
     let me = Holder::me();
-    let threads = enter(gate, &me, deadline)?;
     let path = store.join(".orch.lock");
+    let op = if me.call.is_empty() { "store_lock" } else { me.call.as_str() };
+    let threads = enter(gate, &me, &path, op, started, deadline)?;
     let record = me.record();
     let create = || -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -287,10 +324,10 @@ pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Durati
             continue;
         }
         if holder.pid == me.pid {
-            return Err(fail(format!("store lock held by {holder}")));
+            return Err(locked_out(holder.timeout_detail(&path, op, started, "")));
         }
         if Instant::now() >= deadline {
-            return Err(locked_out(format!("store lock held by {holder}")));
+            return Err(locked_out(holder.timeout_detail(&path, op, started, "")));
         }
         std::thread::sleep(Duration::from_millis(pause));
         pause = (pause * 2).min(50);
@@ -307,6 +344,10 @@ pub(super) fn locked<T>(store: &Path, force: bool, note: &mut String, f: impl Fn
 }
 pub fn with_lock<T>(store: &Path, force: bool, f: impl FnOnce() -> Res<T>) -> Res<T> {
     locked(store, force, &mut String::new(), f)
+}
+pub(crate) fn with_lock_until<T>(store: &Path, deadline: Instant, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    let _lock = acquire_until(store, false, &mut String::new(), deadline)?;
+    f()
 }
 pub fn lock_store(store: &Path) -> Res<StoreLock> {
     acquire(store, false, &mut String::new(), LOCK_WAIT)

@@ -27,8 +27,9 @@ fn has_console() -> bool {
 fn no_window(has_console: bool) -> bool {
     !has_console
 }
-pub fn checked_cmd(_program: impl AsRef<std::ffi::OsStr>) -> Res<Command> {
-    Err(Failure::new("not_implemented", "checked_cmd"))
+pub fn checked_cmd(program: impl AsRef<std::ffi::OsStr>) -> Res<Command> {
+    super::locks::child_allowed()?;
+    Ok(cmd(program))
 }
 pub fn command(argv: &[String]) -> Command {
     let mut c = cmd(argv.first().map(String::as_str).unwrap_or(""));

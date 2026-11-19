@@ -83,6 +83,9 @@ pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<Fil
     let deadline = rank.deadline().min(until);
     let held = Held::enter(rank, deadline)?;
     let io = |e: std::io::Error| Failure::new("io", format!("{}: {e}", path.display()));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io)?;
+    }
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(io)?;
     let holder = path.with_extension("holder");
     loop {
@@ -96,7 +99,9 @@ pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<Fil
                     let pid = record.lines().find_map(|l| l.strip_prefix("pid=").and_then(|s| s.parse().ok()));
                     let known = pid.is_some_and(super::proc::pid_alive) && record.lines().any(|l| l.starts_with("process_start="));
                     let label = if known { "holder" } else { "holder unknown" };
-                    return Err(Failure::new("lock_timeout", format!("lock={} operation={operation} waited_ms={} {label}: {}",path.display(),started.elapsed().as_millis(),record.trim())));
+                    let summary = record.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+                    let summary = if summary.is_empty() { "pid=unknown process_start=unknown call=unknown started=unknown".into() } else { summary };
+                    return Err(Failure::new("lock_timeout", format!("lock={} operation={operation} waited_ms={} {label}: {summary}", path.display(), started.elapsed().as_millis())));
                 }
                 std::thread::sleep(left.min(Duration::from_millis(5)));
             }
@@ -107,20 +112,20 @@ pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<Fil
     Ok(FileGuard { holder, _file:file, _held:held })
 }
 
-pub fn lock_runs(_store: &Path, _operation: &str) -> Res<FileGuard> {
-    Err(Failure::new("not_implemented", "lock_runs"))
+pub fn lock_runs(store: &Path, operation: &str) -> Res<FileGuard> {
+    lock_runs_within(store, operation, Rank::Runs.deadline())
 }
 
-pub fn lock_runs_within(_store: &Path, _operation: &str, _until: Instant) -> Res<FileGuard> {
-    Err(Failure::new("not_implemented", "lock_runs_within"))
+pub fn lock_runs_within(store: &Path, operation: &str, until: Instant) -> Res<FileGuard> {
+    file(&store.join("receipts").join("runs.lock"), Rank::Runs, operation, until)
 }
 
-pub fn lock_routing(_store: &Path, _operation: &str) -> Res<FileGuard> {
-    Err(Failure::new("not_implemented", "lock_routing"))
+pub fn lock_routing(store: &Path, operation: &str) -> Res<FileGuard> {
+    lock_routing_within(store, operation, Rank::Routing.deadline())
 }
 
-pub fn lock_routing_within(_store: &Path, _operation: &str, _until: Instant) -> Res<FileGuard> {
-    Err(Failure::new("not_implemented", "lock_routing_within"))
+pub fn lock_routing_within(store: &Path, operation: &str, until: Instant) -> Res<FileGuard> {
+    file(&store.join("receipts").join("routing.lock"), Rank::Routing, operation, until)
 }
 
 fn process_start() -> String {
