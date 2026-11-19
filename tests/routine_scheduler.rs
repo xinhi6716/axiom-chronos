@@ -460,7 +460,7 @@ fn retry_claim_is_persisted_before_launch_and_blocks_concurrent_retry() {
 }
 
 #[test]
-fn retry_claim_without_a_launch_record_is_never_launched_twice() {
+fn interrupted_retry_claim_is_reconciled_and_retryable_once() {
     struct Crash;
     impl WishLauncher for Crash {
         fn launch(&self, _: &LaunchRequest) -> Res<String> {
@@ -480,21 +480,79 @@ fn retry_claim_without_a_launch_record_is_never_launched_twice() {
     }));
     assert!(crashed.is_err(), "the launcher must have been reached");
     let state = store.state().unwrap();
-    assert_eq!(state.log.len(), 1, "the interrupted retry left no launch record");
     assert_eq!(
-        state.retried.into_iter().collect::<Vec<_>>(),
-        vec!["test/0"],
-        "the claim stays persisted after the interruption"
+        state.log.len(),
+        2,
+        "an interrupted retry must record a failed entry in the log instead of leaving the claim orphaned"
     );
+    assert!(
+        matches!(state.log[1].outcome, Outcome::Failed { .. }),
+        "interrupted retry log entry must be Failed: {:?}",
+        state.log[1]
+    );
+    let statuses = routines::runner::status(&store, &*clock).unwrap();
+    assert_eq!(statuses[0].last_outcome.as_deref(), Some("failed"));
+    assert!(statuses[0]
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase().contains("interrupt")));
     let launcher = Arc::new(routines::FakeLauncher::new());
     let after = config(clock, launcher.clone(), approval);
-    let again = retry_routine(temp.path(), &after, &r.id);
-    assert_eq!(
-        again.unwrap_err().kind,
-        "already_retried",
-        "an interrupted claim is at-most-once: it must not launch a second time"
+    let retried = retry_routine(temp.path(), &after, &r.id);
+    assert!(
+        retried
+            .as_ref()
+            .is_ok_and(|rec| matches!(rec.outcome, Outcome::Launched { .. })),
+        "an interrupted retry must be retryable once: {retried:?}"
     );
-    assert!(launcher.launched().is_empty());
+    assert_eq!(launcher.launched().len(), 1);
+    let duplicate = retry_routine(temp.path(), &after, &r.id);
+    assert_eq!(
+        duplicate.unwrap_err().kind,
+        "already_retried",
+        "a succeeded retry after reconciliation must not launch a second time"
+    );
+    assert_eq!(launcher.launched().len(), 1);
+}
+
+#[test]
+fn orphaned_retry_claim_from_dead_process_is_reconciled_and_retryable_once() {
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let r = routine(true);
+    store.put(&r).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let approval = Arc::new(FakeApproval::approving());
+    routines::runner::tick(&store, &*clock, &[], &Fail, &*approval).unwrap();
+    let mut state = store.state().unwrap();
+    state.retried.insert("test/0".into());
+    store.save_state(&state).unwrap();
+    let statuses = routines::runner::status(&store, &*clock).unwrap();
+    assert_eq!(statuses[0].last_outcome.as_deref(), Some("failed"));
+    assert!(
+        statuses[0]
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.to_lowercase().contains("interrupt")),
+        "status must surface an orphaned retry claim as interrupted: {:?}",
+        statuses[0].last_error
+    );
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    let cfg = config(clock, launcher.clone(), approval);
+    let retried = retry_routine(temp.path(), &cfg, &r.id);
+    assert!(
+        retried
+            .as_ref()
+            .is_ok_and(|rec| matches!(rec.outcome, Outcome::Launched { .. })),
+        "an orphaned retry claim from a dead process must reconcile and launch once: {retried:?}"
+    );
+    assert_eq!(launcher.launched().len(), 1);
+    assert_eq!(store.state().unwrap().log.len(), 3);
+    assert_eq!(
+        retry_routine(temp.path(), &cfg, &r.id).unwrap_err().kind,
+        "already_retried"
+    );
+    assert_eq!(launcher.launched().len(), 1);
 }
 #[test]
 fn ipc_remains_responsive_during_launch_and_shutdown_joins() {

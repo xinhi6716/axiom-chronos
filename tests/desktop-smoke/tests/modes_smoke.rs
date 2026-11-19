@@ -85,6 +85,79 @@ fn routine_page_shows_refusals_failures_and_scheduler_retry(cx: &mut TestAppCont
         assert_eq!(launcher.launched().len(), 1, "one Routine retry click must use the scheduler once");
         assert_eq!(store.state().unwrap().log.len(), 2);
         click(cx, window, "action:routine.retry:audit");
-        assert_eq!(launcher.launched().len(), 1, "a completed retry must not relaunch");
+        let settle_deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < settle_deadline {
+            ux_support::capture(cx, window);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(launcher.launched().len(), 1, "a completed retry must not relaunch after settling");
+        assert_eq!(store.state().unwrap().log.len(), 2);
     }
+}
+
+#[gpui_kit::test]
+fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut TestAppContext) {
+    use axiom::{
+        base::{Failure, Res},
+        desktop::ux::real::routines::StoreRoutines,
+        routines::{self, store::Store, FakeLauncher, LaunchRequest, Routine, Schedule, WishLauncher},
+        seams::{FakeApproval, FakeClock},
+        service::scheduler::{self, SchedulerConfig},
+    };
+    use std::{sync::Arc, time::{Duration, Instant}};
+    struct Fail;
+    impl WishLauncher for Fail {
+        fn launch(&self, _: &LaunchRequest) -> Res<String> {
+            Err(Failure::new("fixture_failure", "fixture launch failed"))
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    store.put(&Routine {
+        id: "audit".into(),
+        project_dir: home.path().into(),
+        wish: "Review changes".into(),
+        enabled: true,
+        schedule: Some(Schedule { every_minutes: 10, start_ms: 0 }),
+        triggers: vec![],
+    }).unwrap();
+    let clock = Arc::new(FakeClock::new(0));
+    let launcher = Arc::new(FakeLauncher::new());
+    routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
+    let sched = SchedulerConfig {
+        clock: clock.clone(),
+        launcher: Some(launcher.clone()),
+        approval: Arc::new(FakeApproval::approving()),
+        interval: Duration::from_secs(60),
+    };
+    let mut app = demo::state();
+    app.ux.page = Some(Page::Routine);
+    app.ux.seams.routines = Some(Arc::new(StoreRoutines::with_scheduler(home.path().into(), sched.clone())));
+    let (window, _) = ux_support::open(cx, Lang::En, app, Screen::Run);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut shown = false;
+    while Instant::now() < deadline {
+        let lines = ux_support::capture(cx, window);
+        shown = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("failed"));
+        if shown { break; }
+        std::thread::yield_now();
+    }
+    assert!(shown, "Routine page must show the stored failed launch before retry");
+    scheduler::retry_routine(home.path(), &sched, "audit").unwrap();
+    assert_eq!(launcher.launched().len(), 1);
+    click(cx, window, "action:routine.retry:audit");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut refused = false;
+    let mut launched = false;
+    while Instant::now() < deadline {
+        let lines = ux_support::capture(cx, window);
+        refused = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-error") && line.text.contains("already retried"));
+        launched = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched"));
+        if refused && launched { break; }
+        std::thread::yield_now();
+    }
+    assert!(refused, "second retry click on an already-retried slot must surface a visible already_retried refusal");
+    assert!(launched, "Routine status must settle to launched after refusal");
+    assert_eq!(launcher.launched().len(), 1, "already-retried click must not relaunch");
+    assert_eq!(store.state().unwrap().log.len(), 2);
 }

@@ -796,6 +796,8 @@ fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
                 assert!(tree(&root.join("host-data")).is_empty(), "default Plaza root for a temp home must stay under temp_dir, not host OS data dir");
                 assert!(!files_named(&root.join("tmp"), "aliases.json").is_empty(), "default Plaza root for a temp home must write under temp_dir");
                 assert!(tree(&home).is_empty(), "default Plaza root for a temp home must stay outside home");
+                drop(engine);
+                assert!(files_named(&root.join("tmp"), "aliases.json").is_empty(), "temp-home fallback Plaza root must clean up on drop and leave no unattended temp-dir files");
             }
             "axiom_data_home" => {
                 engine.plaza_send("room", &say("hi", vec![])).unwrap();
@@ -920,18 +922,32 @@ fn plaza_astra_and_argon_calls_leave_home_unchanged() {
 }
 
 #[test]
-#[ignore = "A2d: needs src/modes/readonly.rs and src/memory owners (desk-gates follow-up) for a read-only memory API"]
 fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     struct MemoryToolProvider {
-        found: std::sync::atomic::AtomicBool,
+        found_search: std::sync::atomic::AtomicBool,
+        found_get: std::sync::atomic::AtomicBool,
     }
     impl Provider for MemoryToolProvider {
         fn ask(&self, ask: &Ask) -> Res<Reply> {
-            if ask.context.contains("Tool memory_search:") {
-                if ask.context.contains("Seeded UNIQUE_MEMORY_TOKEN_A2D") {
-                    self.found.store(true, Ordering::SeqCst);
+            if ask.context.contains("Tool memory_get:") {
+                if ask.context.contains("Existing memory") && ask.context.contains("UNIQUE_MEMORY_TOKEN_A2D") {
+                    self.found_get.store(true, Ordering::SeqCst);
                 }
                 return Ok(Reply { text: "checked".into(), tool_requests: vec![], cost_usd: Some(0.01), tokens: None });
+            }
+            if ask.context.contains("Tool memory_search:") {
+                if ask.context.contains("Seeded UNIQUE_MEMORY_TOKEN_A2D") {
+                    self.found_search.store(true, Ordering::SeqCst);
+                }
+                return Ok(Reply {
+                    text: "fetching".into(),
+                    tool_requests: vec![crate::modes::readonly::ToolRequest {
+                        tool: "memory_get".into(),
+                        args: serde_json::json!({"id": 1}),
+                    }],
+                    cost_usd: Some(0.01),
+                    tokens: None,
+                });
             }
             Ok(Reply {
                 text: "searching".into(),
@@ -953,27 +969,19 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     )
     .unwrap();
     drop(db);
-    assert!(
-        crate::memory::Memory::open(r._home.path())
-            .unwrap()
-            .search("UNIQUE_MEMORY_TOKEN_A2D", None, 5)
-            .unwrap()
-            .to_string()
-            .contains("Seeded UNIQUE_MEMORY_TOKEN_A2D"),
-        "fixture must seed searchable memory under home"
-    );
+    assert!(crate::memory::Memory::open(r._home.path()).unwrap().search("UNIQUE_MEMORY_TOKEN_A2D", None, 5).unwrap().to_string().contains("Seeded UNIQUE_MEMORY_TOKEN_A2D"));
     let before = tree(r._home.path());
-    let provider = Arc::new(MemoryToolProvider { found: std::sync::atomic::AtomicBool::new(false) });
-    let engine = ModesEngine::new(
-        r._home.path(),
-        provider.clone(),
-        Arc::new(FakeRouter),
-        r.engine.wish.clone(),
-        r.quick.clone(),
-    )
-    .with_plaza_root(r.plaza.path().join("memory-plaza"));
+    let provider = Arc::new(MemoryToolProvider {
+        found_search: std::sync::atomic::AtomicBool::new(false),
+        found_get: std::sync::atomic::AtomicBool::new(false),
+    });
+    let plaza_root = r.plaza.path().join("memory-plaza");
+    let engine = ModesEngine::new(r._home.path(), provider.clone(), Arc::new(FakeRouter), r.engine.wish.clone(), r.quick.clone())
+        .with_plaza_root(plaza_root.clone());
     engine.plaza_send("memory", &say("find memory", vec![Speaker::Core])).unwrap();
     let changed = changed_paths(&before, &tree(r._home.path()));
-    assert!(provider.found.load(Ordering::SeqCst), "A2d open: Plaza memory_search must find existing memory under home");
-    assert!(changed.is_empty(), "A2d open: Plaza memory_search must not write under home: {changed:?}");
+    assert!(provider.found_search.load(Ordering::SeqCst), "Plaza memory_search must find existing memory under home");
+    assert!(provider.found_get.load(Ordering::SeqCst), "Plaza memory_get must read existing memory under home");
+    assert!(changed.is_empty(), "Plaza memory tools must not write under home: {changed:?}");
+    assert!(files_named(&plaza_root, "memory.db").is_empty(), "Plaza memory snapshot must be cleaned up after send");
 }
