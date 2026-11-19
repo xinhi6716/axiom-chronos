@@ -593,6 +593,9 @@ pub fn settle_writer(
 
 pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     base::require_slug("unit", unit)?;
+    if worktree::common_dir(repo)?.is_none() {
+        return Ok(());
+    }
     let ctx = Context::new(store, repo)?;
     let path = ctx.path(store, unit);
     let local = held()?.remove(&path);
