@@ -164,6 +164,7 @@ mod production {
     struct Run {
         temp: tempfile::TempDir,
         audit: Value,
+        revision: Option<(String, Value)>,
         planning_prompt: Mutex<String>,
         judgments: AtomicUsize,
         complexity: bool,
@@ -182,7 +183,7 @@ mod production {
     impl Run {
         fn new(audit: Value) -> Self {
             Self {
-                temp: tempfile::tempdir().unwrap(), audit,
+                temp: tempfile::tempdir().unwrap(), audit, revision: None,
                 planning_prompt: Mutex::default(), judgments: AtomicUsize::new(0),
                 complexity: false, drop_change: AtomicBool::new(false),
             }
@@ -210,7 +211,9 @@ mod production {
                 "pre_mortem" => json!({"failures":[]}),
                 "synthesis" => {
                     self.planning_prompt.lock().unwrap().clone_from(&call.prompt);
-                    json!({"summary":"s","conclusions":[],"open_questions":[],"priority_checks":[],"plan":self.audit})
+                    let plan = self.revision.as_ref().filter(|(commit, _)| call.prompt.contains(commit))
+                        .map_or(&self.audit, |(_, plan)| plan);
+                    json!({"summary":"s","conclusions":[],"open_questions":[],"priority_checks":[],"plan":plan})
                 }
                 other => panic!("unexpected fixture stage {other}"),
             };
@@ -344,6 +347,28 @@ mod production {
         assert!(prompt.contains(&origin) && prompt.contains("Keep parity with v1 records."),
             "the planning packet must cite the commit and rationale for src/a:2");
         assert!(!prompt.contains("Unrelated header edit"));
+    }
+
+    #[test]
+    fn synthesis_revisits_locations_first_named_in_its_draft() {
+        let mut audit = plan();
+        audit["changes"][0]["location"] = json!("src/later:2");
+        audit["changes"][0]["evidence"] = json!("no record");
+        let mut case = Run::new(audit);
+        let root = case.temp.path();
+        git(root, &["init", "-q"]);
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/later"), "header\nfirst implementation\n").unwrap();
+        git(root, &["add", "src/later"]);
+        git(root, &["commit", "-qm", "Reason for the later change"]);
+        let commit = git(root, &["rev-parse", "HEAD"]);
+        let mut revised = case.audit.clone();
+        revised["changes"][0]["evidence"] = json!(format!("commit:{commit}"));
+        case.revision = Some((commit, revised.clone()));
+        case.run().unwrap();
+        let published: Value = serde_json::from_slice(&fs::read(root.join("store/astra/plan.json")).unwrap()).unwrap();
+        assert_eq!(published["changes"][0]["evidence"], revised["changes"][0]["evidence"],
+            "the published plan must use the history returned for a location first named by its synthesizer");
     }
 
     #[test]
