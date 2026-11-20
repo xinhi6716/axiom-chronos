@@ -150,7 +150,7 @@ pub(crate) fn tests_first(
         .collect::<Vec<_>>()
         .join("\n");
     let contract = brief.contract.join("\n");
-    let skill = pstack::skill("tdd").unwrap_or_default();
+    let skill = pstack::skill("tdd")?;
     let instruction = format!("TESTS-FIRST\n{skill}\nWrite only these matrix test files: {files}. Use stubbed signatures so tests fail on assertions, not compile errors. Do not implement production code.\nCONTRACT\n");
     let matrix_heading = "\nTEST_MATRIX\n";
     preflight(&[
@@ -179,6 +179,12 @@ pub(crate) fn tests_first(
         Some(unit),
         json!({"attempt_id":attempt,"usage":report["usage"]}),
     )?;
+    if report["error"]["kind"] == "codex_exited" {
+        return Err(Failure::new(
+            "codex_exited",
+            "Codex exited during the tests-first turn",
+        ));
+    }
     if report["status"] == "interrupted" {
         return Err(Failure::new("interrupted", "tests-first turn interrupted"));
     }
@@ -328,4 +334,47 @@ pub(crate) fn protected_unavailable(
         "sandbox_unavailable",
         format!("{step} for {unit} was not run: {reason}"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lint_correction_uses_the_existing_codex_thread() {
+        let home = tempfile::tempdir().unwrap();
+        let log = home.path().join("calls.jsonl");
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/fake_codex.py");
+        let server = AppServer::new(vec![
+            std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into()),
+            "-I".into(),fake.display().to_string(), format!("--fake-log={}",log.display()),
+        ]).with_slots_home(home.path().into());
+        let req = RunRequest {brief:"implement".into(), cwd:home.path().display().to_string(), model:"gpt-6.2-sol".into(),
+            sandbox:"workspace-write".into(),effort:None,output_schema:None,developer_instructions:None,
+            timeout_s:30,lean:false,keep_plugins:vec![],web_search:false};
+        let mut checks = 0;
+        let result = implementation_with_lint(&server,&req,home.path(),None,&[],&[],&mut || {
+            checks+=1;
+            Ok(if checks==1 { vec![json!({"for_worker":"remove the unused branch"})] } else {vec![]})
+        }).unwrap();
+        assert_eq!(result["status"],"completed");
+        let records=std::fs::read_to_string(&log).unwrap();
+        let calls:Vec<Value>=records.lines().map(|s|serde_json::from_str(s).unwrap()).collect();
+        let turns:Vec<_>=calls.iter().filter(|r|r["method"]=="turn/start").collect();
+        assert_eq!(turns.len(),2,"a lint violation must produce a correction turn before VERIFY");
+        assert_eq!(turns[0]["params"]["threadId"], turns[1]["params"]["threadId"]);
+        assert_eq!(turns[1]["params"]["input"][0]["text"],"remove the unused branch");
+        assert_eq!(calls.iter().filter(|r|r["method"]=="thread/start").count(),1);
+    }
+
+    #[test]
+    fn overflowing_or_missing_provider_fields_remain_unknown() {
+        let temp=tempfile::tempdir().unwrap();
+        orch::events::append_event(temp.path(),"tests_first_usage",None,Some("one"),
+            json!({"attempt_id":"a","usage":{"outputTokens":u64::MAX,"inputTokens":4}})).unwrap();
+        let result=worker_usage(temp.path(),"one","a",&json!({"usage":{"outputTokens":1,"inputTokens":3,"cachedInputTokens":2}})).unwrap();
+        assert!(result["outputTokens"].is_null(),"overflow is an unknown total");
+        assert!(result["cachedInputTokens"].is_null(),"missing provider fields remain unknown");
+        assert_eq!(result["inputTokens"],7);
+    }
 }

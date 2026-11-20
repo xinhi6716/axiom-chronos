@@ -91,6 +91,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
         let mut renew = Instant::now();
         let mut prepared = BTreeMap::new();
         let mut event_cursor = 0;
+        let mut reported_cuts = HashSet::new();
         let mut decisions = super::decisions::Queue::default();
         let mut deciding = 0usize;
         loop {
@@ -116,6 +117,11 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                 ));
             }
             let journal = state::load(store)?;
+            for (unit, entry) in &journal.entries {
+                if entry.stage == Stage::Interrupted && reported_cuts.insert(entry.lease.fence) {
+                    adjudicate_cut(store, unit, &entry.lease, entry.message.as_deref())?;
+                }
+            }
             if journal.held || journal.stopped {
                 for task in tasks.0.values() {
                     task.stop.store(true, Ordering::Release);
@@ -517,14 +523,44 @@ fn settle(
     {
         n.release_writer(store, repo, unit)?;
     }
+    if target == Stage::Interrupted {
+        adjudicate_cut(store, unit, lease, message.as_deref())?;
+    }
     state::transition(store, unit, lease, Stage::Settling, target, message)?;
     if let Err(e) = result {
         if e.kind == "security_403" {
+            state::set_stopped(store, true)?;
             orch::events::append_event(store, "supervisor_alert", None, Some(unit), e.to_json())?;
             return Err(e);
         }
     }
     Ok(())
+}
+
+fn adjudicate_cut(store: &Path, unit: &str, lease: &Lease, message: Option<&str>) -> Res<()> {
+    let id = format!("interrupted/{}", lease.attempt_id);
+    let event = json!({"id":id,"role":"adjudicator","attempt":lease.attempt_id,"fence":lease.fence,"reason":message});
+    match orch::events::append_if(
+        store,
+        "adjudication_pending",
+        None,
+        Some(unit),
+        event,
+        |rows| {
+            if rows
+                .iter()
+                .any(|r| r.kind == "adjudication_pending" && r.data["id"] == id)
+            {
+                Err(Failure::new("already_pending", "interruption was reported"))
+            } else {
+                Ok(())
+            }
+        },
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == "already_pending" => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn worker(
@@ -626,6 +662,13 @@ fn worker(
     let mut report = cycle::implement(&server, &req, store, unit, repo, Some(stop), &env, &roots)?;
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
     *usage = meter(&req.model, &report);
+    if report["error"]["kind"] == "codex_exited" {
+        lifecycle::suspend_claim(store, unit, &attempt)?;
+        return Err(Failure::new(
+            "codex_exited",
+            "Codex exited during a submitted turn; outcome requires adjudication",
+        ));
+    }
     if report["status"] == "interrupted" || stop.load(Ordering::Acquire) {
         lifecycle::suspend_claim(store, unit, &attempt)?;
         return Err(Failure::new("interrupted", "Codex worker was interrupted"));
