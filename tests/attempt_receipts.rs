@@ -317,7 +317,11 @@ fn provider_totals_match_fixture_without_allocating_non_unit_attempts() {
             "c",
             "council",
             "claude-opus-5-5",
-            usage(50_000, 10_000, 5_000),
+            Usage {
+                usd: Some(0.15),
+                price_version: Some("fixture-tariff".into()),
+                ..usage(50_000, 10_000, 5_000)
+            },
         ),
     ] {
         hooks::on_claim(store, &attempt(id, stage, model)).unwrap();
@@ -920,6 +924,7 @@ fn claude_worker_result_usage_keeps_uncached_input_and_missing_cache_unknown() {
                 "usage": {
                     "inputTokens": 10_000,
                     "cacheReadInputTokens": 50_000,
+                    "cacheCreationInputTokens": 0,
                     "outputTokens": 5_000
                 }
             }
@@ -968,6 +973,7 @@ fn claude_worker_result_usage_keeps_uncached_input_and_missing_cache_unknown() {
                 "usage": {
                     "inputTokens": 100_000,
                     "cachedInputTokens": 50_000,
+                    "cache_creation_input_tokens": 0,
                     "outputTokens": 5_000
                 }
             }
@@ -1034,6 +1040,121 @@ fn claude_worker_result_usage_keeps_uncached_input_and_missing_cache_unknown() {
         r["attempt_usage"]["unknown_usage"],
         json!(["claude-no-cache"])
     );
+}
+
+#[test]
+fn claude_cache_write_uses_reported_tariff_and_preserves_token_counts() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
+
+    for (id, tokens, one_hour, expected_usd) in [
+        (
+            "mixed-ttl",
+            json!({
+                "inputTokens": 10_000,
+                "cacheReadInputTokens": 50_000,
+                "cacheCreationInputTokens": 20_000,
+                "cacheCreation": { "ephemeral1hInputTokens": 10_000 },
+                "outputTokens": 5_000
+            }),
+            json!(10_000),
+            0.28,
+        ),
+        (
+            "default-ttl",
+            json!({
+                "input_tokens": 10_000,
+                "cache_read_input_tokens": 50_000,
+                "cache_creation_input_tokens": 20_000,
+                "output_tokens": 5_000
+            }),
+            Value::Null,
+            0.25,
+        ),
+    ] {
+        let mut claim = attempt(id, "review", "claude-opus-5-5");
+        claim.unit = Some(id.into());
+        hooks::on_claim(store, &claim).unwrap();
+        write_checkpoint(
+            store,
+            id,
+            &json!({"unit": id, "attempt_id": id, "worker_result": {"usage": tokens}}),
+        );
+        hooks::on_settle(store, id, AttemptEnd::Completed, &Usage::default()).unwrap();
+        let row = settled_row(store, id);
+        let usage = &row["usage"];
+        assert!(
+            usage["usd"].as_f64().is_some_and(|usd| (usd - expected_usd).abs() < 1e-12),
+            "Claude tariff must include reported cache-write tokens at their TTL rates for {id}: {row}"
+        );
+        assert_eq!(usage["cache_write"], 20_000, "{id}");
+        assert_eq!(usage["cache_write_1h"], one_hour, "{id}");
+        assert_eq!(usage["input_uncached"], 10_000, "{id}");
+        assert_eq!(usage["price_version"], axiom::usage::price::PRICES_AS_OF, "{id}");
+    }
+
+    let report = report(store);
+    let summary = &report["attempt_usage"];
+    assert_eq!(summary["unknown_usage"], json!([]));
+    let total = &summary["by_model"]["claude"]["claude-opus-5-5"]["usd"];
+    assert!((total.as_f64().unwrap() - 0.53).abs() < 1e-12);
+    assert_eq!(report["attempts"][0]["usage"]["cache_write"], 20_000);
+}
+
+#[test]
+fn claude_cache_write_missing_keeps_other_tokens_and_marks_cost_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
+    let id = "no-cache-write";
+    let mut claim = attempt(id, "review", "claude-opus-5-5");
+    claim.unit = Some(id.into());
+    hooks::on_claim(store, &claim).unwrap();
+    write_checkpoint(
+        store,
+        id,
+        &json!({
+            "unit": id,
+            "attempt_id": id,
+            "worker_result": {
+                "usage": {
+                    "inputTokens": 10_000,
+                    "cacheReadInputTokens": 50_000,
+                    "outputTokens": 5_000
+                }
+            }
+        }),
+    );
+    hooks::on_settle(store, id, AttemptEnd::Completed, &Usage::default()).unwrap();
+
+    let row = settled_row(store, id);
+    let usage = &row["usage"];
+    assert_eq!(
+        usage["usd"],
+        Value::Null,
+        "missing Claude cache-write counts must leave computed USD unknown"
+    );
+    assert_eq!(usage["price_version"], Value::Null);
+    assert_eq!(usage["cache_write"], Value::Null);
+    assert_eq!(usage["input_uncached"], 10_000);
+    assert_eq!(usage["input_cached"], 50_000);
+    assert_eq!(usage["output"], 5_000);
+
+    let report = report(store);
+    let summary = &report["attempt_usage"];
+    assert_eq!(summary["unknown_usage"], json!([id]));
+    let totals = &summary["by_model"]["claude"]["claude-opus-5-5"];
+    assert_eq!(totals["unknown_count"], 1);
+    assert_eq!(totals["usd"], Value::Null);
 }
 
 #[test]
