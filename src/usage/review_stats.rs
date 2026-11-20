@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    convert::Infallible,
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -127,7 +128,9 @@ pub(crate) fn self_check_fixes(
         .collect()
 }
 
-fn collect_first_pass_impl(stores: impl IntoIterator<Item = Res<FirstPassInput>>) -> Res<(Vec<FirstPassRow>, Option<String>)> {
+fn collect_first_pass_impl<E>(
+    stores: impl IntoIterator<Item = Result<FirstPassInput, E>>,
+) -> Result<(Vec<FirstPassRow>, Option<String>), E> {
     let mut rows = BTreeMap::<Key, FirstPassRow>::new();
     let mut cutoff: Option<(i64, String)> = None;
     for store in stores {
@@ -206,7 +209,8 @@ pub fn collect_first_pass(stores: &[PathBuf]) -> Res<Vec<FirstPassRow>> {
 }
 
 pub fn collect_first_pass_data(stores: impl IntoIterator<Item = FirstPassInput>) -> Vec<FirstPassRow> {
-    collect_first_pass_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller").0
+    let Ok((rows, _)) = collect_first_pass_impl(stores.into_iter().map(Ok::<_, Infallible>));
+    rows
 }
 fn display_key(value: &str) -> String {
     let value = regex::Regex::new("(?i)unknown").unwrap().replace_all(value, "-").into_owned();
@@ -232,7 +236,7 @@ fn load_astra_summary(home: &Path, project: &str) -> Res<String> {
 }
 
 pub fn astra_summary_data(project: &str, stores: impl IntoIterator<Item = FirstPassInput>) -> String {
-    let (rows, cutoff) = collect_first_pass_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller");
+    let Ok((rows, cutoff)) = collect_first_pass_impl(stores.into_iter().map(Ok::<_, Infallible>));
     render_astra_summary(project, &rows, cutoff.as_deref())
 }
 
@@ -341,7 +345,7 @@ pub struct ReviewInput {
     pub fixes: Vec<FixInput>,
 }
 
-fn collect_impl(stores: impl IntoIterator<Item = Res<ReviewInput>>) -> Res<Vec<Row>> {
+fn collect_impl<E>(stores: impl IntoIterator<Item = Result<ReviewInput, E>>) -> Result<Vec<Row>, E> {
     let mut counts = BTreeMap::<Key, Counts>::new();
     for store in stores {
         let ReviewInput { events, fixes } = store?;
@@ -449,7 +453,8 @@ pub fn collect(stores: &[PathBuf]) -> Res<Vec<Row>> {
 }
 
 pub fn collect_data(stores: impl IntoIterator<Item = ReviewInput>) -> Vec<Row> {
-    collect_impl(stores.into_iter().map(Ok)).expect("all snapshots were loaded by the caller")
+    let Ok(rows) = collect_impl(stores.into_iter().map(Ok::<_, Infallible>));
+    rows
 }
 fn format_rate(rate: &Rate) -> String {
     let mut text = format!("{}/{}", rate.num, rate.den);
