@@ -664,6 +664,173 @@ fn desktop_smoke_manifest_cannot_disable_unskippable_cargo_target() {
     );
 }
 
+fn cargo_selection_fixture(suite: &str) -> TempDir {
+    let source = format!("{suite}tests/check.rs");
+    let mut gate = entry(
+        "cargo-selection", "gate", &source, json!("Run the registered test."), Value::Null,
+    );
+    gate["source"]["file"] = json!(source);
+    gate["unskippable"] = json!(true);
+    let manifest = format!("{suite}Cargo.toml");
+    let mut ruling = entry(
+        "cargo-selection-ruling", "ruling", &manifest,
+        json!("Allow ordinary test settings to change."), Value::Null,
+    );
+    ruling["resolves"] = json!([["Cargo test targets", manifest]]);
+    let repo = fixture(&[gate, ruling]);
+    write(repo.path(), &source, "#[test]\nfn rejects_example() {}\n");
+    write(repo.path(), &format!("{suite}stub/Cargo.toml"), &PACKAGE.replace("fixture", "stub"));
+    write(repo.path(), &format!("{suite}stub/src/lib.rs"), "");
+    repo
+}
+
+#[test]
+fn root_workspace_selection_cannot_skip_unskippable_tests() {
+    let repo = cargo_selection_fixture("");
+    let manifest = "Cargo.toml";
+    write(repo.path(), manifest, &format!("{PACKAGE}\n[workspace]\n"));
+    let base = commit(repo.path(), "root Cargo suite");
+    for candidate in [
+        format!("{PACKAGE}\n[workspace]\nmembers = ['stub']\ndefault-members = ['stub']\n"),
+        format!("{PACKAGE}\n[workspace]\nmembers = ['stub']\n"),
+        format!("{PACKAGE}\n[workspace]\n'exclude' = ['stub']\n"),
+        format!("{PACKAGE}\nworkspace = 'stub'\n"),
+        format!("workspace.\"default-members\" = ['stub']\nworkspace.members = ['stub']\n{PACKAGE}"),
+        format!("workspace = {{ members = ['stub'], 'default-members' = ['stub'] }}\n{PACKAGE}"),
+        PACKAGE.to_owned(),
+    ] {
+        write(repo.path(), manifest, &candidate);
+        outcome(
+            check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+            "registry_conflict",
+            &format!("root workspace selection cannot skip unskippable tests {candidate:?}"),
+            &[manifest, "unskippable"],
+        );
+    }
+}
+
+#[test]
+fn desktop_smoke_workspace_selection_cannot_skip_unskippable_tests() {
+    let suite = "tests/desktop-smoke/";
+    let repo = cargo_selection_fixture(suite);
+    let manifest = "tests/desktop-smoke/Cargo.toml";
+    let workspace = format!("{PACKAGE}\n[workspace]\n");
+    write(repo.path(), manifest, &workspace);
+    let base = commit(repo.path(), "desktop-smoke Cargo suite");
+    write(
+        repo.path(),
+        manifest,
+        &format!("{workspace}members = ['stub']\ndefault-members = ['stub']\n"),
+    );
+    commit(repo.path(), "change desktop-smoke workspace selection");
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "desktop-smoke default-members cannot replace its unskippable suite",
+        &[manifest, "unskippable"],
+    );
+}
+
+#[test]
+fn inherited_edition_cannot_hide_unskippable_auto_discovered_tests() {
+    let repo = cargo_selection_fixture("");
+    let manifest = "Cargo.toml";
+    let base_manifest = "workspace = { package = { edition = '2015' } }\n[package]\nname = 'fixture'\nversion = '0.1.0'\nedition.workspace = true\n";
+    write(repo.path(), manifest, base_manifest);
+    let base = commit(repo.path(), "suite inherits edition with automatic test discovery");
+    write(repo.path(), "tests/other.rs", "#[test]\nfn another_check() {}\n");
+    write(
+        repo.path(),
+        manifest,
+        &format!("{base_manifest}\n[[test]]\nname = 'other'\n"),
+    );
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "edition 2015 implicit discovery cannot be disabled by an unrelated explicit test",
+        &[manifest, "unskippable"],
+    );
+}
+
+#[test]
+fn cargo_configs_at_suite_roots_and_ancestors_cannot_skip_unskippable_tests() {
+    let runner = "[target.'cfg(all())']\nrunner = ['./test-runner']\n";
+    for (suite, dirs) in [
+        ("", &[".cargo"][..]),
+        ("tests/desktop-smoke/", &[".cargo", "tests/.cargo", "tests/desktop-smoke/.cargo"][..]),
+    ] {
+        for dir in dirs {
+            for filename in ["config", "config.toml"] {
+                let path = format!("{dir}/{filename}");
+                let mut gate = entry(
+                    "cargo-runner", "gate", "tests/check.rs", json!("Run the registered test."), Value::Null,
+                );
+                let source = format!("{suite}tests/check.rs");
+                gate["source"]["file"] = json!(source);
+                gate["unskippable"] = json!(true);
+                let mut ruling = entry(
+                    "runner-ruling", "ruling", &path, json!("Allow ordinary Cargo config edits."), Value::Null,
+                );
+                ruling["resolves"] = json!([["Cargo test targets", path]]);
+                let repo = fixture(&[gate, ruling]);
+                write(repo.path(), &source, "#[test]\nfn rejects_example() {}\n");
+                let base = commit(repo.path(), "Cargo suite without a runner override");
+                write(repo.path(), &path, runner);
+                outcome(
+                    check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+                    "registry_conflict",
+                    &format!("Cargo config {path} cannot override execution of {suite}unskippable tests"),
+                    &[&path, "unskippable"],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ignored_cargo_config_cannot_skip_unskippable_tests() {
+    let repo = cargo_selection_fixture("");
+    let path = ".cargo/config.toml";
+    write(repo.path(), ".gitignore", &format!("/{path}\n"));
+    let base = commit(repo.path(), "root suite ignores local Cargo config");
+    write(repo.path(), path, "[target.'cfg(all())']\nrunner = ['./test-runner']\n");
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "Cargo can load a local runner even when Git ignores it",
+        &[path, "unskippable"],
+    );
+}
+
+#[test]
+fn ordinary_cargo_config_changes_follow_the_scoped_base_ruling() {
+    let path = ".cargo/config";
+    let rejected = fixture(&[]);
+    let base = commit_with_cargo_config(rejected.path(), path);
+    fs::remove_file(rejected.path().join(path)).unwrap();
+    outcome(
+        check_change_at(rejected.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "removing ordinary Cargo config requires a scoped base ruling",
+        &[path, "scoped ruling"],
+    );
+
+    let mut ruling = entry(
+        "config-ruling", "ruling", path, json!("Allow ordinary Cargo config edits."), Value::Null,
+    );
+    ruling["resolves"] = json!([["Cargo test targets", path]]);
+    let allowed = fixture(&[ruling]);
+    let base = commit_with_cargo_config(allowed.path(), path);
+    write(allowed.path(), path, "[build]\ntarget-dir = 'new-target'\n");
+    let result = check_change_at(allowed.path(), &base, &json!({"op":"diff"}));
+    assert!(result.is_ok(), "a scoped base ruling may govern ordinary Cargo config: {result:?}");
+}
+
+fn commit_with_cargo_config(repo: &Path, path: &str) -> String {
+    write(repo, path, "[build]\ntarget-dir = 'target'\n");
+    commit(repo, "base with ordinary Cargo config")
+}
+
 #[test]
 fn manifest_test_settings_need_a_scoped_base_ruling() {
     let repo = fixture(&[]);
