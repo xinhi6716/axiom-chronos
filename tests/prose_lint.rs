@@ -79,6 +79,25 @@ fn snapshot_fallback_refused_when_vendor_dir_exists() {
 }
 
 #[test]
+fn installed_pstack_requires_the_vendored_unslop_file() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = root.path().join("engine");
+    fs::create_dir(&engine).unwrap();
+    fs::write(engine.join("pstack-triggers.toml"), "").unwrap();
+    let missing = std::panic::catch_unwind(|| upstream_unslop(root.path()));
+    assert!(
+        missing.is_err(),
+        "installed pstack with no vendor tree must refuse the snapshot"
+    );
+    let skill = root.path().join("third_party/pstack/skills/unslop");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "42. **Vendored test rule.**").unwrap();
+    let (source, rules) = upstream_unslop(root.path());
+    assert_eq!(source, "vendored", "the installed skill is the rule source");
+    assert_eq!(rules, "42. **Vendored test rule.**", "read the vendor file");
+}
+
+#[test]
 fn judgment_rules_are_exposed_by_the_library() {
     let rules = axiom::prose::judgment_rules().expect("judgment catalog loads");
     let ids = rules.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
@@ -110,11 +129,57 @@ fn common_tools_and_flags_are_not_code_names() {
 }
 
 #[test]
+fn inline_values_are_distinct_from_repo_names() {
+    let repo = fixture_repo();
+    fs::write(
+        repo.path().join("code.rs"),
+        "struct ImportState;\nfn load() {}\nfn read_file() {}\n",
+    )
+    .unwrap();
+    for profile in ["en", "docs", "pr-body"] {
+        let prefix = if profile == "docs" {
+            "mode: reference\n\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "{prefix}Set `auto`.\nSelect `read-only`.\nUse `HashMap` with `cargo` and `--write`.\n\nSee `read_file`, `ImportState`, `load()` and `code.rs`."
+        );
+        let good = cli(repo.path(), &text, profile);
+        assert!(
+            good.status.success(),
+            "{profile}: inline values, external names and real repo symbols stay clean: {}",
+            diagnostic(&good)
+        );
+        let text = format!(
+            "{prefix}See `missing_file`.\nSee `MissingState`.\nSee `fetch()`.\nSee `src/missing.rs`."
+        );
+        let bad = cli(repo.path(), &text, profile);
+        let output = diagnostic(&bad);
+        assert_eq!(
+            bad.status.code(),
+            Some(1),
+            "{profile}: missing repo names fail lint: {output}"
+        );
+        for name in ["missing_file", "MissingState", "fetch", "src/missing.rs"] {
+            assert!(
+                output.contains(&format!("code-name: {name}")),
+                "{profile}: check {name}: {output}"
+            );
+        }
+    }
+}
+
+#[test]
 fn utf8_bom_does_not_break_digest_first_sentence() {
     let digest = r#"{"waiting_on_owner":[{"kind":"approval","id":"approval-12"}]}"#;
     clean(against_digest(
         "\u{feff}# Status\n\nApproval approval-12 waits on you.",
         digest,
+    ));
+    clean(lint(
+        "\u{feff}mode: reference\n\nThe check passed.",
+        Profile::Docs,
     ));
 }
 
@@ -138,8 +203,7 @@ fn usage_line_lists_project_flag() {
 #[test]
 fn every_vendored_unslop_rule_id_detected_or_judgment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let judgment =
-        fs::read_to_string(root.join("src/prose/unslop_judgment.toml")).unwrap_or_default();
+    let judgment = axiom::prose::judgment_rules().expect("judgment catalog must load");
     let (source, upstream) = upstream_unslop(root);
     eprintln!("unslop rule source: {source}");
     if root.join("third_party/pstack").is_dir() {
@@ -159,14 +223,10 @@ fn every_vendored_unslop_rule_id_detected_or_judgment() {
     for (id, _, _) in fixtures() {
         assert!(accounted.insert(id), "duplicate detector fixture {id}");
     }
-    for line in judgment.lines().filter(|line| line.starts_with('"')) {
-        let (id, reason) = line.split_once(" = ").unwrap();
+    for (id, reason) in &judgment {
+        assert!(reason.trim().len() > 10, "missing judgment reason {id}");
         assert!(
-            reason.trim_matches('"').len() > 10,
-            "missing judgment reason {id}"
-        );
-        assert!(
-            accounted.insert(id.trim_matches('"')),
+            accounted.insert(id.as_str()),
             "detector/judgment overlap {id}"
         );
     }

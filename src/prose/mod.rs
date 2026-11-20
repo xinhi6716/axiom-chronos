@@ -59,8 +59,12 @@ const JUDGMENT: &str = include_str!("unslop_judgment.toml");
 
 /// Unslop rules no detector can decide, each with the reason a rewrite must still apply them.
 pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
+    parse_judgment_rules(JUDGMENT)
+}
+
+fn parse_judgment_rules(catalog: &str) -> Result<Vec<(String, String)>, String> {
     let mut rules = Vec::new();
-    for (n, line) in JUDGMENT.lines().enumerate() {
+    for (n, line) in catalog.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line == "[judgment]" {
             continue;
@@ -75,7 +79,10 @@ pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
             .split_once(" = ")
             .and_then(|(id, reason)| Some((quoted(id)?, quoted(reason)?)))
             .ok_or_else(|| {
-                format!("unslop_judgment.toml line {}: expected \"id\" = \"reason\"", n + 1)
+                format!(
+                    "unslop_judgment.toml line {}: expected \"id\" = \"reason\"",
+                    n + 1
+                )
             })?;
         rules.push((id, reason));
     }
@@ -83,6 +90,49 @@ pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
         return Err("unslop_judgment.toml lists no rules".into());
     }
     Ok(rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_judgment_rules;
+
+    #[test]
+    fn judgment_reason_reaches_the_caller_as_written() {
+        let catalog = r#"[judgment]
+"10" = "The author uses \"a=b#c\" here.""#;
+        assert_eq!(
+            parse_judgment_rules(catalog),
+            Ok(vec![(
+                "10".into(),
+                r#"The author uses "a=b#c" here."#.into()
+            )]),
+            "the caller receives the decoded reason"
+        );
+    }
+
+    #[test]
+    fn malformed_judgment_catalog_fails_explicitly() {
+        for (case, input) in [
+            ("missing section", r#""10" = "some reason""#),
+            (
+                "duplicate section",
+                "[judgment]\n[judgment]\n\"10\" = \"some reason\"",
+            ),
+            (
+                "duplicate id",
+                "[judgment]\n\"10\" = \"one reason\"\n\"10\" = \"another reason\"",
+            ),
+            ("nonnumeric id", "[judgment]\n\"ten\" = \"some reason\""),
+            ("blank reason", "[judgment]\n\"10\" = \"  \""),
+            ("malformed value", "[judgment]\n\"10\" = \"one\" \"two\""),
+        ] {
+            let result = parse_judgment_rules(input);
+            assert!(
+                matches!(&result, Err(message) if message.contains("unslop_judgment.toml")),
+                "{case} must return a catalog error: {result:?}"
+            );
+        }
+    }
 }
 
 pub fn against_digest(text: &str, digest: &str) -> Vec<Hit> {
