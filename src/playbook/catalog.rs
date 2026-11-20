@@ -196,7 +196,7 @@ pub fn reply_fields(p: Playbook) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playbook::effective_mode;
+    use crate::playbook::{check_reply, check_step, effective_mode};
     use std::cell::RefCell;
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -219,11 +219,15 @@ mod tests {
 
     #[test]
     fn corrupt_catalog_is_an_explicit_failure_for_reply_fields_and_mode() {
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(store.path().join("goal.json"), r#"{"playbook":"babysit"}"#).unwrap();
         let bad = corrupted();
         assert!(bad.is_err(), "the fixture must be a failing catalog");
         INSTALLED.with(|slot| *slot.borrow_mut() = Some(bad));
         let fields = try_reply_fields(Playbook::AuthoringASkill);
         let mode = effective_mode(Playbook::BugFix, "change", "fix the counter");
+        let reply = check_reply(store.path());
+        let step = check_step(store.path(), "dispatch");
         let bare = catch_unwind(AssertUnwindSafe(|| reply_fields(Playbook::AuthoringASkill)));
         INSTALLED.with(|slot| *slot.borrow_mut() = None);
         assert_eq!(
@@ -240,5 +244,9 @@ mod tests {
             bare.is_err(),
             "the infallible reply_fields must not return an empty list for a bad catalog"
         );
+        for gate in [reply, step] {
+            assert_eq!(gate.as_ref().err().map(|e| e.kind.as_str()), Some("invalid_playbook_catalog"),
+                "a damaged catalog reaches the caller even on a playbook with no reply fields: {gate:?}");
+        }
     }
 }

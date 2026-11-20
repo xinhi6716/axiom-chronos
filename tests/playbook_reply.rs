@@ -191,6 +191,93 @@ fn narrator_cannot_supply_engine_owned_fields() {
 }
 
 #[test]
+fn investigation_reply_renders_only_a_validated_answer_shape() {
+    let s = reply_store("investigation", "Compare the storage options");
+    let p = s.path();
+    fs::create_dir(p.join("grounding")).unwrap();
+    fs::write(
+        p.join("grounding/how.md"),
+        "Storage formats in src/store.rs",
+    )
+    .unwrap();
+    let mut answer = json!({
+        "recommendation":"Use records",
+        "tradeoffs":[{"alternative":"records","benefit":"compact","cost":"migration"}],
+        "verdict":"supported","reasons":"sample records","premise_check":"formats differ",
+        "entries":[{"location":"src/store.rs:1","proof":"test log"}],
+        "hypotheses":[{"claim":"compact storage","confidence":"moderate"}]
+    });
+    fs::write(p.join("answer.json"), answer.to_string()).unwrap();
+    let reply = playbook::resolved_reply(p);
+    assert_eq!(
+        reply.as_ref().err().map(|e| e.kind.as_str()),
+        Some("answer_shape"),
+        "a single alternative is an incomplete tradeoff table: {reply:?}"
+    );
+    answer["sections"] = json!([
+        "Overview",
+        "Key Concepts",
+        "How It Works",
+        "Where Things Live",
+        "Gotchas"
+    ]
+    .map(|heading| json!({"heading":heading,"text":"Observed on the fixture."})));
+    fs::write(p.join("answer.json"), answer.to_string()).unwrap();
+    let reply = playbook::resolved_reply(p).unwrap();
+    assert!(
+        field(&reply, "answer").starts_with("## Overview\n"),
+        "the reply must render the five sections that passed validation"
+    );
+    answer["sections"] = json!([]);
+    answer["tradeoffs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"alternative":"files","benefit":"simple","cost":"more reads"}));
+    fs::write(p.join("answer.json"), answer.to_string()).unwrap();
+    let reply = playbook::resolved_reply(p).unwrap();
+    let text = field(&reply, "answer");
+    assert!(
+        text.contains("| records | compact | migration |")
+            && text.contains("| files | simple | more reads |"),
+        "the validated comparison renders each alternative, benefit and cost"
+    );
+}
+
+#[test]
+fn perf_reply_requires_the_paired_benchmark_even_with_prefilled_fields() {
+    let s = reply_store("perf-issue", "Reduce latency");
+    let p = s.path();
+    let fields = json!({"baseline":"12 ms","post_fix":"9 ms","delta":"-3 ms","artifact_path":"bench/results.json"});
+    for file in ["reply-evidence.json", "reply-narrator.json"] {
+        fs::write(p.join(file), fields.to_string()).unwrap();
+    }
+    fs::write(p.join("reply-digest.md"), "Recorded results").unwrap();
+    let missing = playbook::check_reply(p);
+    assert_eq!(
+        missing.as_ref().err().map(|e| e.kind.as_str()),
+        Some("missing_reply_field"),
+        "prefilled reply fields cannot supply an absent benchmark: {missing:?}"
+    );
+    fs::create_dir(p.join("bench")).unwrap();
+    let mut bench = json!({"version":1,"method":{"limiter":"cpu","tuning":"warm","repeats":5,"end_to_end":"cli","work_done":10},"errors":[],"metrics":{"baseline":{"samples":[10,11,12,13,14],"p50":12,"unit":"ms"}}});
+    for post in [
+        None,
+        Some(json!({"samples":[7,8,9,10,11],"p50":9,"unit":"s"})),
+    ] {
+        if let Some(metric) = post {
+            bench["metrics"]["post_fix"] = metric;
+        }
+        fs::write(p.join("bench/results.json"), bench.to_string()).unwrap();
+        let result = playbook::check_reply(p);
+        assert_eq!(
+            result.as_ref().err().map(|e| e.kind.as_str()),
+            Some("missing_reply_field"),
+            "prefilled fields cannot complete a missing or incomparable measurement: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn perf_reply_fields_come_from_the_paired_measurement() {
     let s = reply_store("perf-issue", "Speed up startup");
     let p = s.path();

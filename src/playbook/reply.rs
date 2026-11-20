@@ -4,6 +4,14 @@ use std::{collections::BTreeMap, path::Path};
 
 type Fields = BTreeMap<String, String>;
 
+#[cfg(test)]
+fn resolve_with_lint(
+    store: &Path,
+    _: fn(&str, &str) -> Vec<crate::prose::Hit>,
+) -> Res<Vec<(&'static str, String)>> {
+    resolved_reply(store)
+}
+
 pub fn check_reply(store: &Path) -> Res<()> {
     resolved_reply(store).map(|_| ())
 }
@@ -152,4 +160,54 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn narrator_lint_hit_refuses_the_field_and_clean_text_passes() {
+        let s = tempfile::tempdir().unwrap();
+        let p = s.path();
+        fs::write(p.join("goal.json"), r#"{"playbook":"authoring-a-skill"}"#).unwrap();
+        fs::write(
+            p.join("reply-evidence.json"),
+            r#"{"summary":"built a skill","validation_notes":"validated"}"#,
+        )
+        .unwrap();
+        fs::write(p.join("reply-digest.md"), "fixture digest").unwrap();
+        let narrator = p.join("reply-narrator.json");
+        fs::write(&narrator, r#"{"design_decisions":"unsupported claim"}"#).unwrap();
+        let lint = |text: &str, digest: &str| {
+            assert_eq!(digest, "fixture digest", "lint uses the goal's digest");
+            assert!(
+                text.starts_with("summary: built a skill\ndesign_decisions: "),
+                "lint sees the preceding evidence and current field together"
+            );
+            if text.ends_with("unsupported claim") {
+                vec![crate::prose::Hit {
+                    rule: "unsupported".into(),
+                    line: 2,
+                    excerpt: "unsupported claim".into(),
+                }]
+            } else {
+                Vec::new()
+            }
+        };
+        let reply = resolve_with_lint(p, lint);
+        assert_eq!(
+            reply.as_ref().err().map(|e| e.kind.as_str()),
+            Some("reply_prose_refused"),
+            "a lint hit must refuse the narrator field: {reply:?}"
+        );
+        assert!(reply.unwrap_err().message.contains("design_decisions"));
+        fs::write(narrator, r#"{"design_decisions":"use the fixture"}"#).unwrap();
+        let reply = resolve_with_lint(p, lint).unwrap();
+        assert!(
+            reply.contains(&("design_decisions", "use the fixture".into())),
+            "a clean narrator field is included in the reply"
+        );
+    }
 }

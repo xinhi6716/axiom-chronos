@@ -476,6 +476,38 @@ fn forensics_answer_without_artifact_refused() {
 }
 
 #[test]
+fn confirmed_forensics_needs_an_independent_capture_or_fault_injection() {
+    let s = store("trace-forensics");
+    let p = s.path();
+    fs::write(p.join("trace.json"), "captured").unwrap();
+    let mut answer = json!({
+        "artifact":"trace.json", "format":"trace JSON", "finding":"hot counter",
+        "entries":[{"proof":"sample 1", "symbols_absent":true, "status":"confirmed",
+                    "paired_capture":"./trace.json"}]
+    });
+    put(p, "answer.json", answer.clone());
+    denies(
+        playbook::check_step(p, "confirm"),
+        "confirmation_required",
+        "a second spelling of the first capture cannot confirm a diagnosis",
+    );
+    fs::write(p.join("second.json"), "independent capture").unwrap();
+    answer["entries"][0]["paired_capture"] = json!("second.json");
+    put(p, "answer.json", answer.clone());
+    assert!(
+        playbook::check_step(p, "confirm").is_ok(),
+        "a paired capture confirms the finding"
+    );
+    answer["entries"][0]["paired_capture"] = json!("");
+    answer["entries"][0]["fault_injection"] = json!("counter-stall test");
+    put(p, "answer.json", answer);
+    assert!(
+        playbook::check_step(p, "confirm").is_ok(),
+        "a fault injection confirms the finding"
+    );
+}
+
+#[test]
 fn authored_structural_skill_is_validated_before_verify() {
     let s = store("authoring-a-skill");
     put(
@@ -605,10 +637,16 @@ fn perf_baseline_vetting_refuses_each_defect() {
         &mut even,
         &[
             ("/method/repeats", json!(6)),
-            ("/metrics/baseline/samples", json!([10, 11, 12, 14, 15, 16])),
+            ("/metrics/baseline/samples", json!([15, 12, 16, 14, 10, 11])),
         ],
     );
-    for (p50, ok) in [(13, true), (12, true), (14, true), (11, false), (15, false)] {
+    for (p50, ok) in [
+        (12, true),
+        (13, false),
+        (14, false),
+        (11, false),
+        (15, false),
+    ] {
         set(&mut even, &[("/metrics/baseline/p50", json!(p50))]);
         put(p, "bench/results.json", even.clone());
         let result = playbook::check_step(p, "dispatch");
@@ -622,10 +660,26 @@ fn perf_baseline_vetting_refuses_each_defect() {
             denies(
                 result,
                 "baseline_required",
-                "even-count p50 off the middle pair",
+                "p50 must match the benchmark producer's nearest rank",
             );
         }
     }
+    even["method"]["repeats"] = json!(5);
+    even["metrics"]["baseline"]["p50"] = json!(12);
+    put(p, "bench/results.json", even.clone());
+    denies(
+        playbook::check_step(p, "dispatch"),
+        "grounding_required",
+        "the producer can collect more than one sample in a repeat",
+    );
+    even["metrics"]["baseline"]["samples"][0] = json!(-1);
+    even["metrics"]["baseline"]["p50"] = json!(11);
+    put(p, "bench/results.json", even);
+    denies(
+        playbook::check_step(p, "baseline"),
+        "baseline_required",
+        "the benchmark gate rejects negative raw samples",
+    );
 }
 
 #[test]
@@ -958,12 +1012,32 @@ fn design_checkpoint_blocks_implementation_until_approved() {
             "a denied or anonymous approval does not release the checkpoint",
         );
     }
-    put(
-        p,
-        "checkpoint.json",
-        json!({"approved":true,"approved_by":"user"}),
+    let map = "## counter\nPURPOSE counter library\n";
+    let approval = json!({"kind":"design_checkpoint","approved":true,"approved_by":"user",
+        "map_sha256":axiom::seams::sha256_hex(map.as_bytes())});
+    put(p, "checkpoint.json", approval.clone());
+    denies(
+        playbook::check_step(p, "implement"),
+        "checkpoint_required",
+        "an approval cannot release work without its module map",
     );
+    fs::write(p.join("modules.md"), map).unwrap();
+    let mut other = approval.clone();
+    other["kind"] = json!("publish");
+    put(p, "checkpoint.json", other);
+    denies(
+        playbook::check_step(p, "implement"),
+        "checkpoint_required",
+        "an unrelated approval cannot release design work",
+    );
+    put(p, "checkpoint.json", approval);
     assert!(playbook::check_step(p, "dispatch").is_ok());
+    fs::write(p.join("modules.md"), map.replace("library", "binary")).unwrap();
+    denies(
+        playbook::check_step(p, "implement"),
+        "checkpoint_required",
+        "changing the design invalidates its previous sign-off",
+    );
     let plain = tempfile::tempdir().unwrap();
     put(
         plain.path(),

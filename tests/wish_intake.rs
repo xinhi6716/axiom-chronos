@@ -79,6 +79,33 @@ fn explicit_design_checkpoint_parsed_into_goal() {
 }
 
 #[test]
+fn stored_design_checkpoint_holds_implementation_but_allows_the_scaffold() {
+    let s = tempfile::tempdir().unwrap();
+    let p = s.path();
+    fs::write(
+        p.join("goal.json"),
+        r#"{"playbook":"figure-it-out","wish":"Build a counter","design_checkpoint":"requested"}"#,
+    )
+    .unwrap();
+    let result = playbook::check_step(p, "dispatch");
+    assert_eq!(
+        result.as_ref().err().map(|err| err.kind.as_str()),
+        Some("checkpoint_required"),
+        "dispatch honors a recorded checkpoint from a standing order: {result:?}"
+    );
+    fs::write(p.join("unit.json"), r#"{"id":"types","kind":"scaffold"}"#).unwrap();
+    assert!(
+        playbook::check_step(p, "dispatch").is_ok(),
+        "the design scaffold can run before sign-off"
+    );
+    assert_eq!(
+        playbook::done_gate(p).err().map(|err| err.kind).as_deref(),
+        Some("checkpoint_required"),
+        "a scaffold cannot close the whole goal before sign-off"
+    );
+}
+
+#[test]
 fn unattended_wish_requires_done_predicate_and_decision_rows() {
     let s = tempfile::tempdir().unwrap();
     let wish = "I am stepping away; keep going";
@@ -126,6 +153,38 @@ fn read_only_wording_inside_a_build_wish_does_not_force_answer_mode() {
             playbook::effective_mode(Playbook::BugFix, "change", wish).unwrap(),
             "answer",
             "{wish}"
+        );
+    }
+}
+
+#[test]
+fn a_read_only_feature_description_is_not_a_no_change_directive() {
+    for wish in [
+        "Read-only flag: implement support in the CLI",
+        "Add a flag\nCONSTRAINTS: preserve the existing read-only output",
+        "Add a flag\nCONSTRAINTS: keep the diagnosis only label",
+        "Add a message that says 'no code changes'",
+    ] {
+        assert_eq!(
+            playbook::classify(wish, "change"),
+            Some(Playbook::Feature),
+            "feature wording must not switch the route to investigation: {wish}"
+        );
+        assert_eq!(
+            playbook::effective_mode(Playbook::Feature, "change", wish).unwrap(),
+            "change",
+            "the feature stays writable: {wish}"
+        );
+    }
+    for wish in [
+        "Read-only investigation of startup",
+        "Add a flag\nCONSTRAINTS: repro first; read-only",
+        "Fix the counter, please do not change code yet",
+    ] {
+        assert_eq!(
+            playbook::effective_mode(Playbook::BugFix, "change", wish).unwrap(),
+            "answer",
+            "an explicit no-change directive still wins: {wish}"
         );
     }
 }
