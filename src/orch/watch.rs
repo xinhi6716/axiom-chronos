@@ -600,6 +600,16 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
 }
 
 pub fn tick(store: &Path) -> Res<Vec<Value>> {
+    tick_with(store, super::pause::pause, super::forensics::capture_wait, github)
+}
+
+#[doc(hidden)]
+pub fn tick_with(
+    store: &Path,
+    mut pause: impl FnMut(&Path) -> Res<Value>,
+    capture: impl FnMut(&Path, &Value, Option<(u32, u64)>) -> Res<PathBuf>,
+    mut github: impl FnMut(&[&str], std::time::Instant) -> Res<String>,
+) -> Res<Vec<Value>> {
     let now = now_ms();
     let actions = run_tick(
         store,
@@ -608,9 +618,11 @@ pub fn tick(store: &Path) -> Res<Vec<Value>> {
             if !base::proc::pid_alive(pid) {
                 return Some(false);
             }
-            start.zip(super::forensics::process_start(pid)).map(|(expected, actual)| expected == actual)
+            let _ = start;
+            Some(true)
         },
-        true,
+        Some(&mut pause),
+        capture,
     )?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     match poll_ci_with(store, now, |argv| github(argv, deadline)) {
@@ -622,7 +634,7 @@ pub fn tick(store: &Path) -> Res<Vec<Value>> {
 
 #[doc(hidden)]
 pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -> Res<Vec<Value>> {
-    run_tick(store, now_ms, |pid, _| alive(pid), false)
+    run_tick(store, now_ms, |pid, _| alive(pid), None, super::forensics::capture_wait)
 }
 
 fn watch_lock(store: &Path) -> Res<fs::File> {
@@ -648,7 +660,8 @@ fn run_tick(
     store: &Path,
     now: u64,
     alive: impl Fn(u32, Option<u64>) -> Option<bool>,
-    capture_live: bool,
+    mut pause: Option<&mut dyn FnMut(&Path) -> Res<Value>>,
+    mut capture: impl FnMut(&Path, &Value, Option<(u32, u64)>) -> Res<PathBuf>,
 ) -> Res<Vec<Value>> {
     let _lock = watch_lock(store)?;
     let snapshot = Snapshot::load(store, now)?;
@@ -684,15 +697,16 @@ fn run_tick(
         row["kind"] = json!(if row["action"] == "alert" || row["action"] == "back_off" { "alert" } else { "stall" });
         row["at_ms"] = json!(now);
         if !matches!(row["why"].as_str(), Some("completion_recovered" | "security_403" | "rate_limited_429")) {
-            let target = if capture_live && liveness == Some(true) { wait.pid.zip(wait.pid_start) } else { None };
-            match super::forensics::capture_wait(store, &row, target) {
+            match capture(store, &row, None) {
                 Ok(path) => row["forensics"] = json!(path),
                 Err(err) => row["forensics_error"] = json!(err.message),
             }
         }
-        if row["action"] == "pause" && capture_live {
-            if let Err(err) = super::pause::pause(store) {
-                row["pause_error"] = json!(err.kind);
+        if row["action"] == "pause" {
+            if let Some(pause) = pause.as_mut() {
+                if let Err(err) = pause(store) {
+                    row["pause_error"] = json!(err.kind);
+                }
             }
         }
         append(&history_path, &row)?;

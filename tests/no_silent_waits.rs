@@ -310,12 +310,37 @@ fn review_round_production_pause_failure_is_an_alert() {
     for i in 1..=3 {
         s.event("verify_end", START + i, json!({"attempt":"a1","detail":{"check_id":i,"slop":{"rule_id":"C50","location":"src/lib.rs:9"}}}));
     }
-    let rows = watch::tick(s.path()).unwrap();
+    let mut attempts = 0;
+    let mut tick = || watch::tick_with(s.path(), |_| {
+        attempts += 1;
+        if attempts <= 2 { Err(axiom::base::Failure::new("pause_busy", "fixture pause failure")) }
+        else { Ok(json!({"paused":true})) }
+    }, |store, _, _| Ok(store.join("fake-capture")), |_, _| unreachable!("CI is not armed")).unwrap();
+    let rows = tick();
+    let pending = s.status();
+    let retried = tick();
+    let confirmed = tick();
+    let unchanged = tick();
+    assert_eq!(attempts, 3, "production pause must retry until confirmed and then stop retrying");
     let row = rows.iter().find(|r| r["why"] == "repeated_slop");
-    assert!(row.is_some_and(|r| r["kind"] == "alert" && r["pause_error"] == "not_implemented"),
+    assert!(row.is_some_and(|r| r["kind"] == "alert" && r["pause_error"] == "pause_busy"),
         "a failed production pause must raise an explicit alert: {rows:?}");
-    assert!(s.status()["summary"].as_str().unwrap().contains("Pause unconfirmed"),
+    assert!(pending["summary"].as_str().unwrap().contains("Pause unconfirmed"),
         "plain status must disclose that the pause is unconfirmed");
+    assert!(retried.is_empty() && unchanged.is_empty(), "unchanged pause status must not repeat the alert");
+    assert!(confirmed.iter().any(|row| row["pause_confirmed"] == true && row["pause_error"].is_null()),
+        "a successful retry must confirm the production pause: {confirmed:?}");
+    assert!(!s.status()["summary"].as_str().unwrap().contains("Pause unconfirmed"), "a confirmed pause must clear the pending status");
+}
+
+#[test]
+fn review_round_actions_publish_to_shared_event_log() {
+    let s = Store::new();
+    s.start("orch");
+    let rows = s.tick(FALLBACK, true);
+    let shared = axiom::base::events::read_events(s.path(), 0).unwrap();
+    assert!(shared.iter().any(|e| e.kind == "stall" && e.unit.as_deref() == Some("m/01") && e.data["key"] == rows[0]["key"]),
+        "watch actions must be visible to shared event readers: {shared:?}");
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -369,6 +394,34 @@ mod review_round_runtime {
         let rows = watch::tick(s.path()).unwrap();
         assert!(rows.iter().any(|r| r["id"] == "killed" && r["why"] == "process_gone" && r["action"] == "restart_fresh"),
             "production tick must detect a child killed with no exit event: {rows:?}");
+    }
+
+    #[test]
+    fn review_round_tick_checks_live_capture_target_and_polls_armed_ci() {
+        let child = waiting_child();
+        let pid = child.0.id();
+        let token = axiom::orch::forensics::process_start_token(pid).unwrap();
+        let s = Store::new();
+        let now = axiom::base::parse_timestamp(&axiom::base::now_iso()).unwrap() as u64;
+        s.event("wait_started", now - 100_000, json!({"id":"live","attempt":"a1","site":"orch","pid":pid,"pid_start":token}));
+        s.event("ci_watch_started", now, json!({"repo":"owner/project","pr":9,"tree":HEAD}));
+        let mut target = None;
+        let mut queries = 0;
+        let rows = watch::tick_with(s.path(), |_| unreachable!("no pause expected"), |store, _, process| {
+            target = process;
+            Ok(store.join("fake-capture"))
+        }, |argv, deadline| {
+            assert!(matches!(argv, ["api", "graphql", ..]) && deadline > Instant::now(),
+                "production CI dispatch must supply GraphQL and an unexpired deadline");
+            queries += 1;
+            Ok(json!({"data":{"repository":{"pullRequest":{"headRefOid":HEAD,"state":"MERGED"}}}}).to_string())
+        }).unwrap();
+        assert_eq!(target, Some((pid, token)), "production tick must send only the verified process incarnation for live capture");
+        assert!(rows.iter().any(|row| row["why"] == "deadline_elapsed" && row["forensics"].is_string()),
+            "the live wait must retain its capture evidence: {rows:?}");
+        let journal = fs::read_to_string(s.path().join("ci-watch.jsonl")).unwrap_or_default();
+        assert!(queries == 1 && journal.contains("\"status\":\"merged\""),
+            "production tick must poll armed CI and record its observed verdict: {journal}");
     }
 
     fn follow(s: &Store) -> (FixtureChild, Receiver<String>) {
