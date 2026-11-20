@@ -7,6 +7,56 @@ fn call(store: &Path, args: &[&str]) -> orch::Output {
 
 const MAP: &str = "## first\nPURPOSE x\nPATHS src/a\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n\n## second\nPURPOSE y\nPATHS src/b\nDEPENDS first\nCONTRACT y\nACCEPT test `echo ok`\n";
 
+fn unit_fixture(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let store = root.join("orchestrate/demo");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    assert!(init.success());
+    assert_eq!(call(&store, &["init"]).exit_code, 0);
+    let brief = store.join("a.brief");
+    fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo verified\n").unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    (store, repo)
+}
+
+#[test]
+fn fresh_begin_refuses_failed_git_status() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, repo) = unit_fixture(root.path());
+    fs::write(repo.join(".git/index"), b"corrupt index").unwrap();
+    let begun = orch::begin_unit(&store, "a", "sol", &repo, false);
+    assert_eq!(begun.err().map(|err| err.kind).as_deref(), Some("dirty_baseline"),
+        "fresh begin must reject a failed git status before publishing a worker claim");
+    assert!(!store.join("checkpoints/a.json").exists());
+    assert!(!store.join("receipts/attempts.jsonl").exists());
+    assert_eq!(fs::read_to_string(store.join("claims.tsv")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn finish_refuses_failed_git_status_and_can_retry_scope_check() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, repo) = unit_fixture(root.path());
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "a", "sol", &repo, false).unwrap()
+        else { panic!("fixture needs a live attempt") };
+    let index = repo.join(".git/index");
+    let original_index = fs::read(&index).ok();
+    let claim = fs::read(store.join("claims.tsv")).unwrap();
+    let checkpoint = fs::read(store.join("checkpoints/a.json")).unwrap();
+    fs::write(repo.join("outside.txt"), "worker edit").unwrap();
+    fs::write(&index, b"corrupt index").unwrap();
+    let finish = || orch::finish_unit(&store, "a", &attempt_id, &repo, "sol", "fake", &serde_json::json!({"status":"completed"}));
+    assert_eq!(finish().err().map(|err| err.kind).as_deref(), Some("dirty_baseline"),
+        "finish must refuse a failed git status before recording scope or verification");
+    assert_eq!(fs::read(store.join("claims.tsv")).unwrap(), claim);
+    assert_eq!(fs::read(store.join("checkpoints/a.json")).unwrap(), checkpoint);
+    assert!(orch::evidence(&store, "a").unwrap().is_empty());
+    if let Some(bytes) = original_index { fs::write(&index, bytes).unwrap(); } else { fs::remove_file(&index).unwrap(); }
+    let finished = finish().unwrap();
+    assert_eq!(finished.outside_scope, ["outside.txt"]);
+    assert_eq!(finished.verify_exit, None);
+}
+
 #[test]
 fn map_amend_inserts_into_target_module() {
     let dir = tempfile::tempdir().unwrap();
