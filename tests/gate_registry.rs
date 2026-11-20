@@ -1901,6 +1901,7 @@ fn failure_evidence_requires_an_actual_test_declaration() {
         "tests/check.rs",
         "// fn only_in_comment() {}\nfn ordinary_helper() {}\n#[ignore]\nfn ignored_helper() {}\n",
     );
+    commit(repo.path(), "record source without test declarations");
     for name in ["only_in_comment", "ordinary_helper", "ignored_helper"] {
         let mut row = rule();
         row["failed_on"] = json!([{"fixture":name}]);
@@ -1911,6 +1912,22 @@ fn failure_evidence_requires_an_actual_test_declaration() {
             &[name, "failed_on"],
         );
     }
+}
+
+#[test]
+fn failure_fixture_must_exist_in_the_trusted_base() {
+    let repo = fixture(&[]);
+    let base = git(repo.path(), &["rev-parse", "HEAD"]);
+    write(repo.path(), "tests/proposed.rs", "#[test]\nfn proposed_test() {}\n");
+    commit(repo.path(), "add candidate test");
+    let mut row = rule();
+    row["failed_on"] = json!([{"fixture":"proposed_test"}]);
+    outcome(
+        check_change_at(repo.path(), base.trim(), &json!({"op":"add","entry":row})),
+        "registry_invalid",
+        "failed_on fixture must predate the candidate tree",
+        &["proposed_test", "failed_on"],
+    );
 }
 
 #[test]
@@ -1949,6 +1966,31 @@ fn macro_defined_tests_cannot_be_ignored_unseen() {
         "registry_conflict",
         "test attributes inside impl blocks must be flagged",
         &["tests/check.rs", "unseen test definition"],
+    );
+}
+
+#[test]
+fn group_macro_cannot_disable_unskippable_tests() {
+    let path = "tests/desktop_architecture.rs";
+    let mut gate = entry("arch-run", "gate", path, json!("Run the architecture check."), Value::Null);
+    gate["source"] = json!({"file":path,"test":"run::violations"});
+    gate["unskippable"] = json!(true);
+    let mut ruling = entry("macro-ruling", "ruling", path, json!("Permit test macro changes."), Value::Null);
+    ruling["resolves"] = json!([["unseen test definition", path]]);
+    let repo = fixture(&[gate, ruling]);
+    let definition = concat!(
+        "macro_rules! group_tests { ($group:ident) => { ",
+        "mod $group { #[test] fn violations() {} } }; }\n",
+        "group_tests!(run);\n",
+    );
+    write(repo.path(), path, definition);
+    commit(repo.path(), "record architecture gate definition");
+    write(repo.path(), path, &definition.replace("#[test]", "#[test] #[ignore]"));
+    outcome(
+        check_fixture_change(repo.path(), &json!({"op":"diff"})),
+        "registry_conflict",
+        "group macro changes cannot disable an unskippable test",
+        &[path, "unskippable"],
     );
 }
 
