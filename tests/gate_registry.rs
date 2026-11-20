@@ -735,7 +735,7 @@ fn desktop_smoke_workspace_selection_cannot_skip_unskippable_tests() {
 fn inherited_edition_cannot_hide_unskippable_auto_discovered_tests() {
     let repo = cargo_selection_fixture("");
     let manifest = "Cargo.toml";
-    let base_manifest = "workspace = { package = { edition = '2015' } }\n[package]\nname = 'fixture'\nversion = '0.1.0'\nedition.workspace = true\n";
+    let base_manifest = "workspace = { package = { edition = '2015' } }\n[package]\nname = 'fixture'\nversion = '0.1.0'\nedition = { workspace = true }\n";
     write(repo.path(), manifest, base_manifest);
     let base = commit(repo.path(), "suite inherits edition with automatic test discovery");
     write(repo.path(), "tests/other.rs", "#[test]\nfn another_check() {}\n");
@@ -774,6 +774,7 @@ fn cargo_configs_at_suite_roots_and_ancestors_cannot_skip_unskippable_tests() {
                 ruling["resolves"] = json!([["Cargo test targets", path]]);
                 let repo = fixture(&[gate, ruling]);
                 write(repo.path(), &source, "#[test]\nfn rejects_example() {}\n");
+                write(repo.path(), &format!("{suite}Cargo.toml"), PACKAGE);
                 let base = commit(repo.path(), "Cargo suite without a runner override");
                 write(repo.path(), &path, runner);
                 outcome(
