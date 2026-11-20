@@ -99,6 +99,64 @@ const INPUTS: [&str; 4] = [
     "2233393c9c71d9b33524a04c116caa2be82fd42dee8f35652051295e534185fe",
 ];
 
+const CONFIGURED_MODEL: &str = "Configured Plan B seat; archived answer has no model receipt";
+const FABLE_MODEL_RECEIPT: &str = "Claude JSON modelUsage";
+
+#[test]
+fn round_three_retains_astras_followup_and_metering() {
+    let record = data(RECORD);
+    let attempts = list(&record["rounds"][2]["follow_up_attempts"]);
+    assert_eq!(attempts.len(), 1, "record Astra's round 3 follow-up");
+}
+
+#[test]
+fn council_model_labels_distinguish_configuration_from_receipts() {
+    let record = data(RECORD);
+    for round in list(&record["rounds"]) {
+        for member in list(&round["members"]) {
+            let source = if member["name"] == "fable" {
+                FABLE_MODEL_RECEIPT
+            } else {
+                CONFIGURED_MODEL
+            };
+            assert_eq!(
+                member["model_source"], source,
+                "identify the archived model source for round {} seat {}",
+                round["round"], member["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn council_answer_digest_must_match_the_archived_answer() {
+    let mut record = data(RECORD);
+    record["rounds"][0]["members"][0]["answer_sha256"] = json!(INPUTS[0]);
+    assert_eq!(
+        validate_rounds(&record),
+        Err("each successful seat must match its archived answer digest"),
+        "reject a well-formed but wrong answer digest"
+    );
+}
+
+#[test]
+fn approval_digests_must_match_the_archived_review_and_validators() {
+    let record = data(RECORD);
+    for (section, field) in [
+        ("reviewer", "review_sha256"),
+        ("validator", "windows_sha256"),
+        ("validator", "wsl_sha256"),
+    ] {
+        let mut bad = record.clone();
+        bad["approval"][section][field] = json!(INPUTS[0]);
+        assert_eq!(
+            validate_approval(&bad),
+            Err("round 4 approval requires core, cross-family and two-platform confirmation of R1–R9"),
+            "reject a well-formed but wrong approval digest in {section}.{field}"
+        );
+    }
+}
+
 fn validate_usage(member: &Value) -> Result<(), &'static str> {
     let tokens = &member["tokens"];
     if !(tokens.is_object() || tokens.is_null()) || member.get("tokens").is_none() {
