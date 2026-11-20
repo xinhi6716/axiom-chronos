@@ -1,5 +1,5 @@
-use super::store::Store;
-use super::{Event, EventKind, Routine, Schedule, Trigger};
+use super::store::{LaunchRecord, Outcome, Store};
+use super::{Cause, Event, EventKind, Routine, Schedule, Trigger};
 use crate::{
     base::{Failure, Res},
     seams::{sha256_hex, ApprovalRequest, Clock, Decision, PersonApproval},
@@ -321,6 +321,29 @@ pub(super) struct FollowupState {
     repro: BTreeMap<String, issues::ReproRun>,
     maintenance: BTreeMap<String, scheduled::MaintenanceRun>,
     distill: BTreeMap<String, Option<Ece>>,
+}
+
+impl FollowupState {
+    pub(super) fn outcome(&self, record: &LaunchRecord) -> Option<&'static str> {
+        match (record.routine.as_str(), &record.cause, &record.outcome) {
+            ("repro", Cause::Event { id, .. }, _) => match self.repro.get(id)?.status {
+                Repro::Waiting => Some("waiting_for_verdict"),
+                Repro::NoVerdict => Some("no_verdict"),
+                Repro::QualifiedForRepro => None,
+                Repro::NotABug => Some("not_a_bug"),
+                Repro::Owned => Some("owned"),
+                Repro::Blocked => Some("blocked"),
+            },
+            ("maintain-verify", _, Outcome::Launched { id }) => {
+                Some(match self.maintenance.get(id)?.outcome? {
+                    Maintenance::Clean => "clean",
+                    Maintenance::Changed => "changed",
+                    Maintenance::Blocked => "blocked",
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Run<'_> {

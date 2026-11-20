@@ -6,7 +6,7 @@ use std::fs;
 pub(super) struct MaintenanceRun {
     project: PathBuf,
     verify: PathBuf,
-    outcome: Option<Maintenance>,
+    pub(super) outcome: Option<Maintenance>,
 }
 
 fn link(metadata: &fs::Metadata) -> bool {
@@ -156,8 +156,11 @@ impl Run<'_> {
             let file = target(&project, verify, path).ok_or_else(|| {
                 Failure::new("wrong_scope", "verification path changed before write")
             })?;
-            if fs::read(&file).is_ok_and(|old| old == *bytes) {
-                continue;
+            match fs::read(&file) {
+                Ok(old) if old == *bytes => continue,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Failure::new("io", e.to_string())),
             }
             atomic_write(&file, bytes).map_err(|e| Failure::new("io", e.to_string()))?;
             changed = true;

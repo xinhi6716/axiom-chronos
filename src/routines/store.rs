@@ -108,6 +108,10 @@ impl Store {
         self.write("followup.json", &state)?;
         Ok(result)
     }
+    pub(super) fn followup(&self) -> Res<FollowupState> {
+        let _lock = self.lock()?;
+        self.read("followup.json")
+    }
     pub fn put(&self, routine: &Routine) -> Res<()> {
         validate(routine)?;
         let _lock = self.lock()?;

@@ -42,7 +42,7 @@ module = "desk-modes"
 today = "absent"
 state = "planned"
 adds_change = true
-code = ["src/routines/followup/issues.rs::poll_repro", "src/routines/followup/issues.rs::check_fix", "src/routines/followup/issues.rs::open_draft"]
+code = ["src/routines/followup/issues.rs::poll_repro", "src/routines/followup/issues.rs::check_fix", "src/routines/followup/issues.rs::open_draft", "src/routines/runner.rs::status"]
 tests = [
   { fn = "tests/routines_pstack.rs::repro_expires_with_no_verdict_without_posting", first = "beta1-red" },
   { fn = "tests/routines_pstack.rs::routine_pr_always_draft_with_evidence_body", first = "beta1-red" },
@@ -53,9 +53,9 @@ deviation = { reason = "Run records replace the Slack operations thread", eviden
 id = "AU-07"
 module = "desk-modes"
 today = "absent"
-state = "mechanism"
+state = "planned"
 adds_change = true
-code = ["src/routines/benny_config.rs::key_disposition", "src/routines/followup.rs::render_template"]
+code = ["src/routines/benny_config.rs::key_disposition", "src/routines/followup.rs::render_template", "src/routines/followup/issues.rs::issue_wish"]
 tests = [
   { fn = "tests/routines_pstack.rs::every_vendored_benny_config_key_mapped", first = "beta1-red" },
   { fn = "tests/routines_pstack.rs::template_with_unfilled_placeholder_refused", first = "beta1-red" },

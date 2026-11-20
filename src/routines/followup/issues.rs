@@ -17,7 +17,7 @@ pub(super) struct ReproRun {
     source: Source,
     started: i64,
     deadline: i64,
-    status: Repro,
+    pub(super) status: Repro,
     draft_claimed: bool,
     identity: String,
     bots: Vec<String>,
@@ -572,7 +572,10 @@ impl Run<'_> {
                 Ok(Some(handle)) => Some(Ok((source, Ok(handle)))),
                 Ok(None) => None,
                 Err(error) => Some(self.store.update_followup(|state| {
-                    repro_record(state, &source)?.status = Repro::Blocked;
+                    let run = repro_record(state, &source)?;
+                    if run.status != Repro::Owned {
+                        run.status = Repro::Blocked;
+                    }
                     Ok((source, Err(error)))
                 })),
             })

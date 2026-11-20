@@ -146,8 +146,13 @@ impl Drop for RetryGuard<'_> {
 pub fn status(store: &Store, clock: &dyn Clock) -> Res<Vec<RoutineStatus>> {
     let now = clock.now_ms();
     let state = store.state()?;
-    Ok(store
-        .routines()?
+    let routines = store.routines()?;
+    let followup = routines
+        .iter()
+        .any(|routine| followup::builtin(&routine.id))
+        .then(|| store.followup())
+        .transpose()?;
+    Ok(routines
         .into_iter()
         .map(|routine| {
             let last = state
@@ -177,7 +182,8 @@ pub fn status(store: &Store, clock: &dyn Clock) -> Res<Vec<RoutineStatus>> {
                             (Some("failed".into()), Some(message.clone()))
                         }
                     };
-                    (Some(record.at_ms), outcome, error)
+                    let saved = followup.as_ref().and_then(|state| state.outcome(record));
+                    (Some(record.at_ms), saved.map(str::to_owned).or(outcome), error)
                 }
                 None => (None, None, None),
             };
