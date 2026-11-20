@@ -3,11 +3,7 @@ use super::{
     retention::{self, AuditRecord},
     Class, Entry, EntryState, Ledger, Owner, Policy,
 };
-use crate::{
-    base::{self, Failure, Res},
-    goal::Goal,
-    orch::{events, store},
-};
+use crate::base::{self, events, goal::Goal, Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -75,9 +71,14 @@ where
             "git timed out after 20 seconds",
         ));
     }
+    let stdout = if out.stdout.ends_with(&[0]) {
+        String::from_utf8(out.stdout).map_err(io)?
+    } else {
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
     Ok((
         out.exit_code == 0,
-        String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        stdout,
         String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     ))
 }
@@ -142,11 +143,66 @@ fn branch_head(path: &Path) -> Res<(Option<String>, String)> {
     let (ok, branch, _) = git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     Ok((ok.then_some(branch), required(path, ["rev-parse", "HEAD"])?))
 }
+
+pub(crate) fn checkpoint(path: &Path, attempt: &str) -> Res<()> {
+    if !required(path, ["ls-files", "-u"])?.is_empty() {
+        return Err(Failure::new(
+            "unmerged_index",
+            "resolve the index before checkpointing",
+        ));
+    }
+    if required(path, ["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Ok(());
+    }
+    let files = |args: &[&str]| -> Res<Vec<u8>> {
+        let output = base::proc::cmd("git")
+            .current_dir(path)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(io)?;
+        if !output.status.success() {
+            return Err(Failure::new("git", String::from_utf8_lossy(&output.stderr)));
+        }
+        Ok(output.stdout)
+    };
+    let staged = files(&["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
+    let changed = files(&["diff", "--name-only", "--no-renames", "-z"])?;
+    let staged: std::collections::HashSet<_> = staged
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if changed.split(|&b| b == 0).any(|p| staged.contains(p)) {
+        return Err(Failure::new(
+            "mixed_index",
+            "checkpoint would overwrite a staged version; reconcile the index first",
+        ));
+    }
+    required(path, ["add", "-A", "--", "."])?;
+    required(
+        path,
+        [
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Chronos writer",
+            "-c",
+            "user.email=chronos@localhost",
+            "commit",
+            "-m",
+            &format!("wip: {attempt}"),
+            "-m",
+            "Paused checkpoint; not verified.",
+        ],
+    )?;
+    Ok(())
+}
 fn register_inner(
     home: &Path,
     path: &Path,
     owner: &Owner,
     record_head: bool,
+    engine_created: bool,
 ) -> Res<Option<Entry>> {
     if !is_linked_worktree(path)? || !same(path, &root(path)?) {
         return Ok(None);
@@ -156,13 +212,20 @@ fn register_inner(
     let ledger = Ledger::open(home)?;
     let existing = ledger.get(path)?;
     let mut meta = json!({"repo": path_string(&repo), "branch": branch, "head": head});
-    if existing.is_none() {
+    if existing
+        .as_ref()
+        .is_none_or(|e| e.state == EntryState::Deleted)
+    {
         meta["worktree_state"] = json!("active");
+        meta["engine_created"] = json!(engine_created);
         if record_head {
             meta["registered_head"] = json!(head);
         }
     }
-    let entry = ledger.register(path, Class::Worktree, owner, meta)?;
+    if engine_created {
+        meta["engine_created"] = json!(true);
+    }
+    let entry = ledger.take_over(path, Class::Worktree, owner, meta)?;
     register_caches(&ledger, path, owner, true)?;
     Ok(Some(entry))
 }
@@ -182,7 +245,7 @@ fn register_caches(ledger: &Ledger, path: &Path, owner: &Owner, touch: bool) -> 
                         .is_some_and(|p| same(Path::new(p), path))
             })
         {
-            ledger.register(
+            ledger.take_over(
                 &target,
                 Class::BuildCache,
                 owner,
@@ -193,7 +256,10 @@ fn register_caches(ledger: &Ledger, path: &Path, owner: &Owner, touch: bool) -> 
     Ok(())
 }
 pub fn register(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
-    register_inner(home, path, owner, true)
+    register_inner(home, path, owner, true, false)
+}
+pub fn register_engine(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
+    register_inner(home, path, owner, true, true)
 }
 fn main_dir(common: &Path, repo: &Path) -> Res<PathBuf> {
     if common.file_name().is_some_and(|n| n == ".git") {
@@ -252,6 +318,28 @@ pub fn worker_env(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Vec<(Stri
     Ok(shared_target(home, repo_path, owner)?
         .map(|p| vec![("CARGO_TARGET_DIR".into(), p.to_string_lossy().into_owned())])
         .unwrap_or_default())
+}
+pub fn writer_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option<PathBuf>> {
+    if !repo_path.join("Cargo.toml").is_file()
+        || common_dir(repo_path)?.is_none()
+        || !same(repo_path, &root(repo_path)?)
+    {
+        return Ok(None);
+    }
+    let mut identity = path_string(repo_path);
+    if cfg!(windows) {
+        identity.make_ascii_lowercase();
+    }
+    let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let target = ledger::normalize(&home.join("build-cache").join(format!("writer-{hash}")));
+    fs::create_dir_all(&target).map_err(io)?;
+    Ledger::open(home)?.take_over(
+        &target,
+        Class::BuildCache,
+        owner,
+        json!({"worktree": path_string(repo_path), "worktree_state": "active"}),
+    )?;
+    Ok(Some(target))
 }
 fn listed(repo: &Path) -> Res<Vec<PathBuf>> {
     let output = required(repo, ["worktree", "list", "--porcelain"])?;
@@ -324,11 +412,16 @@ fn scan_inner(home: &Path, now_ms: i64, persist: bool) -> Res<Vec<Worktree>> {
                 State::Dirty
             } else {
                 let mut tip = None;
-                for name in [
+                let integration = e
+                    .owner
+                    .wish
+                    .as_deref()
+                    .map(|wish| format!("refs/heads/integration/{wish}"));
+                for name in integration.as_deref().into_iter().chain([
                     "refs/remotes/origin/HEAD",
                     "refs/heads/main",
                     "refs/heads/master",
-                ] {
+                ]) {
                     let (ok, output, _) = git(&e.path, ["rev-parse", "--verify", name])?;
                     if ok {
                         tip = Some(output);
@@ -431,7 +524,7 @@ pub fn adopt(home: &Path, repo: &Path) -> Res<Vec<Worktree>> {
         if !same(&path, &main) && is_linked_worktree(&path)? {
             let ledger = Ledger::open(home)?;
             if ledger.get(&path)?.is_none() {
-                register_inner(home, &path, &owner, false)?;
+                register_inner(home, &path, &owner, false, false)?;
             }
             paths.push(path);
         }
@@ -460,7 +553,7 @@ pub fn announce_merged(home: &Path, now_ms: i64) -> Res<Vec<Worktree>> {
         }
         let data = json!({"path": w.path, "branch": w.branch, "build_caches": w.build_caches});
         if let Some(wish) = &w.owner.wish {
-            let store = store::wish_store(home, &w.owner.project, Some(wish))?;
+            let store = base::wish_store(home, &w.owner.project, Some(wish))?;
             if store.is_dir() {
                 events::append_event(&store, EVENT_CLEANUP_AVAILABLE, None, None, data.clone())?;
             }
@@ -487,23 +580,239 @@ pub enum Removal {
         records: Vec<AuditRecord>,
     },
 }
+#[derive(Debug, Serialize)]
+pub struct SpaceChange {
+    pub volume: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub reclaimed_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CleanupReport {
+    pub space: Vec<SpaceChange>,
+    pub pruned: Vec<PathBuf>,
+    pub held_back: Vec<(PathBuf, String)>,
+}
+
+pub fn cleanup(home: &Path, confirmed: &[PathBuf], now_ms: i64) -> Res<CleanupReport> {
+    let trees = scan_inner(home, now_ms, false)?;
+    for path in confirmed {
+        if !trees.iter().any(|w| same(&w.path, path)) {
+            return Err(Failure::new(
+                "not_found",
+                format!("not a registered worktree: {}", path.display()),
+            ));
+        }
+    }
+    let probe = super::preflight::os_probe();
+    let mut volumes = std::collections::BTreeMap::new();
+    for path in std::iter::once(home).chain(
+        trees
+            .iter()
+            .flat_map(|w| std::iter::once(&w.path).chain(&w.build_caches))
+            .map(PathBuf::as_path),
+    ) {
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            volumes.entry(probe.volume(path)?)
+        {
+            entry.insert((path.to_owned(), probe.free_bytes(path)?));
+        }
+    }
+    let mut report = CleanupReport {
+        space: vec![],
+        pruned: vec![],
+        held_back: vec![],
+    };
+    for w in trees {
+        if !confirmed.iter().any(|p| same(p, &w.path)) {
+            report.held_back.push((w.path, "not confirmed".into()));
+            continue;
+        }
+        match remove_inner(home, &w.path, true, now_ms) {
+            Ok((Removal::Removed { records }, root)) => {
+                for record in root.into_iter().chain(records) {
+                    let path = PathBuf::from(record.path);
+                    if record.outcome == "done" {
+                        report.pruned.push(path);
+                    } else if record.outcome.starts_with("skipped:") {
+                        report.held_back.push((path, record.outcome));
+                    } else {
+                        return Err(Failure::new(
+                            "cleanup_failed",
+                            format!("{}: {}", path.display(), record.outcome),
+                        ));
+                    }
+                }
+            }
+            Err(err) if matches!(err.kind.as_str(), "worktree_busy" | "not_engine_worktree") => {
+                report.held_back.push((w.path, err.message));
+            }
+            Err(err) => return Err(err),
+            Ok(_) => {
+                return Err(Failure::new(
+                    "cleanup_failed",
+                    "confirmed removal was not executed",
+                ))
+            }
+        }
+    }
+    for (volume, (path, before_bytes)) in volumes {
+        if probe.volume(&path)? != volume {
+            return Err(Failure::new("volume_changed", path.display().to_string()));
+        }
+        let after_bytes = probe.free_bytes(&path)?;
+        report.space.push(SpaceChange {
+            volume,
+            before_bytes,
+            after_bytes,
+            reclaimed_bytes: after_bytes.saturating_sub(before_bytes),
+        });
+    }
+    Ok(report)
+}
+
 pub fn remove(home: &Path, path: &Path, confirmed: bool, now_ms: i64) -> Res<Removal> {
+    remove_inner(home, path, confirmed, now_ms).map(|(out, _)| out)
+}
+
+fn deletion(home: &Path, entry: &Entry, outcome: &str) -> Res<AuditRecord> {
+    let record = AuditRecord {
+        ts: base::now_iso(),
+        path: entry.path.to_string_lossy().into_owned(),
+        class: entry.class,
+        size_bytes: entry.size_bytes,
+        action: retention::Action::Delete,
+        reason: "user_confirmed".into(),
+        outcome: outcome.into(),
+        project: entry.owner.project.clone(),
+        wish: entry.owner.wish.clone(),
+    };
+    let mut line = serde_json::to_vec(&record).map_err(io)?;
+    line.push(b'\n');
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(retention::audit_log(home))
+        .map_err(io)?;
+    file.lock().map_err(io)?;
+    file.write_all(&line)
+        .and_then(|()| file.sync_data())
+        .map_err(io)?;
+    Ok(record)
+}
+
+fn remove_inner(
+    home: &Path,
+    path: &Path,
+    confirmed: bool,
+    now_ms: i64,
+) -> Res<(Removal, Option<AuditRecord>)> {
     let ledger = Ledger::open(home)?;
+    let original = ledger
+        .get(path)?
+        .ok_or_else(|| Failure::new("not_found", "worktree not found"))?;
+    let _slot = original.meta["writer_lock"]
+        .as_str()
+        .map(|p| -> Res<fs::File> {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(p)
+                .map_err(io)?;
+            file.try_lock().map_err(|e| match e {
+                fs::TryLockError::WouldBlock => Failure::new("worktree_busy", "leased writer slot"),
+                fs::TryLockError::Error(e) => io(e),
+            })?;
+            Ok(file)
+        })
+        .transpose()?;
     let worktree = scan_inner(home, now_ms, false)?
         .into_iter()
         .find(|w| same(&w.path, path))
         .ok_or_else(|| Failure::new("not_found", "worktree not found"))?;
-    if matches!(worktree.state, State::Dirty | State::Active) || ledger.in_use(&worktree.path)? {
+    if matches!(
+        worktree.state,
+        State::Dirty | State::Active | State::Abandoned
+    ) {
         return Err(Failure::new(
             "worktree_busy",
-            "worktree is active, dirty or leased",
+            format!("{} worktree", worktree.state.as_str()),
+        ));
+    }
+    if ledger.kept(&worktree.path)? {
+        return Err(Failure::new("worktree_busy", "keep policy"));
+    }
+    if ledger.in_use(&worktree.path)? {
+        return Err(Failure::new("worktree_busy", "leased worktree"));
+    }
+    let entry = ledger
+        .get(&worktree.path)?
+        .ok_or_else(|| Failure::new("not_found", "worktree disappeared"))?;
+    if entry.meta["engine_created"] != true {
+        return Err(Failure::new(
+            "not_engine_worktree",
+            "discovered worktrees are audit-only",
         ));
     }
     let caches = worktree.build_caches.clone();
     if !confirmed {
-        return Ok(Removal::Planned { worktree, caches });
+        let mut eligible = Vec::new();
+        for path in caches {
+            if !ledger.in_use(&path)? {
+                eligible.push(path);
+            }
+        }
+        return Ok((
+            Removal::Planned {
+                worktree,
+                caches: eligible,
+            },
+            None,
+        ));
     }
+    let mut nested = Vec::new();
+    for cache in &caches {
+        if cache.starts_with(&worktree.path) && cache.try_exists().map_err(io)? {
+            nested.push(
+                ledger
+                    .get(cache)?
+                    .ok_or_else(|| Failure::new("conflict", "cache registration changed"))?,
+            );
+        }
+    }
+    let mut root_record = None;
     if worktree.state != State::Gone {
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ];
+        for (dir, exclude) in [
+            ("target", ":(exclude,top)target"),
+            (
+                "tests/desktop-smoke/target",
+                ":(exclude,top)tests/desktop-smoke/target",
+            ),
+        ] {
+            if nested
+                .iter()
+                .any(|e| e.owner == entry.owner && e.path == worktree.path.join(dir))
+            {
+                args.push(exclude);
+            }
+        }
+        if !required(&worktree.path, args)?.is_empty() {
+            return Err(Failure::new(
+                "worktree_busy",
+                "ignored files outside registered build caches",
+            ));
+        }
         let args: [&OsStr; 3] = [
             OsStr::new("worktree"),
             OsStr::new("remove"),
@@ -516,14 +825,36 @@ pub fn remove(home: &Path, path: &Path, confirmed: bool, now_ms: i64) -> Res<Rem
                 if err.is_empty() { out } else { err },
             ));
         }
+        root_record = Some(deletion(home, &entry, "done")?);
+    } else if worktree.path.try_exists().map_err(io)? {
+        return Err(Failure::new(
+            "worktree_busy",
+            "unlisted worktree path still exists",
+        ));
     }
     let mut records = Vec::new();
     for cache in &caches {
-        let record = retention::remove_entry(home, cache, "user_confirmed", now_ms);
-        if !cache.exists() && record.outcome.starts_with("failed:") {
+        let Some(cache_entry) = ledger.get(cache)? else {
+            return Err(Failure::new("conflict", "cache registration changed"));
+        };
+        if !own_cache(&cache_entry, &worktree.path) || cache_entry.owner != entry.owner {
+            return Err(Failure::new("conflict", "cache ownership changed"));
+        }
+        if nested.iter().any(|e| e.path == *cache) && !cache.try_exists().map_err(io)? {
+            ledger.mark_deleted(cache, now_ms)?;
+            records.push(deletion(home, &cache_entry, "done")?);
+        } else if ledger.kept(cache)? {
+            records.push(deletion(home, &cache_entry, "skipped: keep policy")?);
+        } else if cache.try_exists().map_err(io)? {
+            records.push(retention::remove_entry(
+                home,
+                cache,
+                "user_confirmed",
+                now_ms,
+            ));
+        } else {
             ledger.mark_deleted(cache, now_ms)?;
         }
-        records.push(record);
     }
     for cache in ledger
         .entries()?
@@ -545,5 +876,5 @@ pub fn remove(home: &Path, path: &Path, confirmed: bool, now_ms: i64) -> Res<Rem
         }
     }
     ledger.mark_deleted(&worktree.path, now_ms)?;
-    Ok(Removal::Removed { records })
+    Ok((Removal::Removed { records }, root_record))
 }

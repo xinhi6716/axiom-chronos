@@ -1,0 +1,61 @@
+{
+  "metrics": {
+    "orch_accept_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "ready_to_start_p95_s": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "codex_busy_share": {
+      "min_ratio": 0.95,
+      "direction": "higher"
+    },
+    "orch_ready_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "orch_map_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "end_to_end_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "orch_status_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "codex_tokens_per_verified_unit": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "orch_unit_list_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "codex_mean_concurrency": {
+      "min_ratio": 0.95,
+      "direction": "higher"
+    },
+    "orch_unit_counts_ms": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "accept_throughput": {
+      "min_ratio": 0.95,
+      "direction": "higher"
+    },
+    "claude_tokens_per_verified_unit": {
+      "max_ratio": 1.05,
+      "direction": "lower"
+    },
+    "ready_to_start_s": {
+      "direction": "lower",
+      "max_ratio": 1.05
+    }
+  },
+  "version": 1
+}

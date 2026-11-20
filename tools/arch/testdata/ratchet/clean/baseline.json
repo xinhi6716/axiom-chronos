@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "commit": "1234567890abcdef1234567890abcdef12345678",
+  "cycles": [],
+  "sccs": [],
+  "domain_edges": [],
+  "big_files": [],
+  "fan_out": {
+    "a": [
+      "b"
+    ]
+  }
+}

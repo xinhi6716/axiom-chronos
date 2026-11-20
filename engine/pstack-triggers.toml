@@ -1,0 +1,108 @@
+[[trigger]]
+skill = "show-me-your-work"
+
+[[trigger]]
+skill = "figure-it-out"
+unattended = true
+
+[[trigger]]
+skill = "architect"
+risk = ["cross_module", "function_boundary"]
+
+[[trigger]]
+skill = "arena"
+risk = ["cross_module", "fan_out", "contested_design"]
+
+[[trigger]]
+skill = "interrogate"
+risk = ["state_machine", "parser", "security", "privacy", "cross_module", "contested_design", "concurrency", "public_api", "data_loss"]
+lanes = ["adversary"]
+
+[[trigger]]
+skill = "benchmark-checklist"
+area = ["performance", "perf", "perf-issue"]
+
+[[trigger]]
+skill = "benchmark-checklist"
+mode = ["perf", "perf-issue", "hillclimb"]
+
+[[trigger]]
+skill = "typescript-best-practices"
+scope = ["**/*.ts", "**/*.tsx"]
+
+[[trigger]]
+skill = "boundary-discipline"
+risk = ["parser", "security", "privacy", "cross_module"]
+
+[[trigger]]
+skill = "type-system-discipline"
+risk = ["parser", "security", "cross_module"]
+
+[[trigger]]
+skill = "minimize-reader-load"
+risk = ["cross_module"]
+
+[[trigger]]
+skill = "minimize-reader-load"
+area = ["refactor", "refactoring"]
+
+[[trigger]]
+skill = "minimize-reader-load"
+mode = ["refactor", "refactoring"]
+
+[[trigger]]
+skill = "migrate-callers-then-delete-legacy-apis"
+risk = ["cross_module", "migration"]
+
+[[trigger]]
+skill = "model-the-domain"
+risk = ["state_machine"]
+
+[[trigger]]
+skill = "statechart"
+risk = ["state_machine"]
+
+[[trigger]]
+skill = "unslop"
+role = ["narrator"]
+
+[[trigger]]
+skill = "unslop"
+area = ["docs", "prose", "writing", "pr"]
+
+[[trigger]]
+skill = "technical-writing"
+area = ["docs", "writing", "pr"]
+
+[[trigger]]
+skill = "no-comments"
+role = ["reviewer", "pm-qa"]
+
+[[trigger]]
+skill = "no-comments"
+risk = ["adding_comments"]
+lanes = ["comment-sicko"]
+
+[[trigger]]
+skill = "visual-parity"
+area = ["ui", "desktop"]
+
+[[trigger]]
+skill = "poteto-mode"
+role = ["core", "astra", "architect", "dispatcher"]
+
+[[trigger]]
+skill = "how"
+role = ["core", "architect", "dispatcher"]
+
+[[trigger]]
+skill = "how"
+mode = ["chat"]
+
+[[trigger]]
+skill = "why"
+mode = ["chat"]
+
+[[trigger]]
+skill = "teach"
+mode = ["chat"]

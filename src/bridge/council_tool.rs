@@ -76,12 +76,11 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
     let mut readable = council::evidence_dirs(std::path::Path::new(cwd), home, Some(store), &request.prompt);
     for dir in extra_readable { if dir.is_dir() && !readable.contains(dir) { readable.push(dir.clone()); } }
     let program = crate::research_program::program_dir(store);
-    let mut denied = Vec::new();
+    let mut denied = super::paper_tool::private_member_dirs(store).to_vec();
     for member in ["fable", "argon"] {
             denied.push(council::plain_path(&program.join(crate::research_program::Stage::Investigation.artifact()).join(member)));
             denied.push(council::plain_path(&program.join(crate::research_program::Stage::Council.artifact()).join("council").join(member)));
             denied.push(council::plain_path(&store.join("astra/council").join(member)));
-            denied.push(council::plain_path(&crate::paper::paper_dir(store).join(member)));
     }
     let mut report =
         match server.run_reading(&run, Some(b.council_flags().1), &readable, &denied) {

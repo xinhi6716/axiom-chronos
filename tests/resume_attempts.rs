@@ -309,6 +309,7 @@ fn resume_idempotent_for_verified() {
 
 // Isolated caller processes keep provider flags out of concurrent tests.
 fn usage_child(store: &str, repo: &str, mode: &str) {
+    axiom::cli::compose::compose();
     let home = PathBuf::from(std::env::var("RESUME_BRIDGE_HOME").unwrap());
     let _ = fs::remove_file(home.join("codex.log"));
     let wrapper = home.join("usage-wrapper.py");

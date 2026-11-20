@@ -145,32 +145,18 @@ fn empty_status_has_both_pools_in_order() {
 }
 
 #[test]
-fn model_budgets_check_role_first_and_record_both() {
+fn role_and_pool_thresholds_allow_work_and_record_both() {
     let home = common::temp();
     let store = common::temp();
     let h = home.path();
     let p = store.path();
     policy::set(p, "budget.reviewer", "0.5").unwrap();
     budgets::record(p, Role::Reviewer, "other", Some(0.5), 0, 0, "old").unwrap();
-    assert_eq!(
-        budgets::check_model(p, h, Role::Reviewer, "call", HYDROGEN_XHIGH)
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
+    budgets::check_model(p, h, Role::Reviewer, "call", HYDROGEN_XHIGH).unwrap();
     pools::mark_exhausted(h, Pool::Argon, i64::MAX, "provider").unwrap();
-    assert_eq!(
-        budgets::check_model(p, h, Role::Reviewer, "call", "gemini-4-argon")
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
-    assert_eq!(
-        budgets::check_model(p, h, Role::Core, "call", "gemini-4-argon")
-            .unwrap_err()
-            .kind,
-        "pool_exhausted"
-    );
+    budgets::check_model(p, h, Role::Reviewer, "call", "gemini-4-argon").unwrap();
+    budgets::check_model(p, h, Role::Core, "call", "gemini-4-argon").unwrap();
+    assert_eq!(pools::status(h, 0).unwrap()[1].exhausted_until_ms, Some(i64::MAX));
     let event =
         budgets::record_model(p, h, Role::Core, HYDROGEN_XHIGH, Some(0.25), 12, 8, "call").unwrap();
     assert_eq!(event.data["role"], "core");
