@@ -57,6 +57,7 @@ fn curated(home: &Path, spec: &CurateSpec) -> Res<curate::Curated> {
     let source = VerifiedOutcomeSource { home: home.into() };
     curate::curate(&records, &[&source], spec)
 }
+
 fn summary(report: &EvalReport) -> String {
     report
         .metrics
@@ -134,6 +135,9 @@ pub fn run(
         "train",
         (|| -> Res<_> {
             let output = trainer.train(&spec.train, &AtomicBool::new(false))?;
+            let dir = crate::laya::laya_dir(&spec.home);
+            fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
+            let _guard = crate::orch::store::lock_store(&dir)?;
             crate::usage::laya::record(&spec.home, &output.usage)?;
             Ok((output, "training complete".to_string()))
         })()
@@ -451,5 +455,59 @@ pub fn cli(args: &[String]) -> i32 {
             eprintln!("axiom: laya: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::{base::laya_dir, orch::store::lock_store, usage::laya::{summarize, UsageEvent}};
+    use std::cell::RefCell;
+
+    struct Probe<'a> {
+        home: &'a Path,
+        available: RefCell<Vec<bool>>,
+    }
+
+    impl Trainer for Probe<'_> {
+        fn train(&self, spec: &TrainSpec, _: &AtomicBool) -> Res<TrainOutput> {
+            self.available.borrow_mut().push(lock_store(&laya_dir(self.home)).is_ok());
+            Ok(TrainOutput {
+                checkpoint: PathBuf::new(), onnx_dir: spec.out_dir.clone(),
+                tokenizer: PathBuf::new(), calibration: PathBuf::new(),
+                usage: UsageEvent {
+                    id: "train".into(), ts_ms: 1, model_version: "probe".into(),
+                    kind: "train".into(), backend: "local".into(),
+                    tokens: Some(0), gpu_hours: None, compute_units: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn training_precedes_the_usage_lock_and_lock_failure_fails_the_train_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let dir = laya_dir(home);
+        fs::create_dir_all(&dir).unwrap();
+        let spec = PipelineSpec {
+            home: home.into(), repo: home.into(), work_dir: home.into(),
+            curate: CurateSpec::new(0), train: default_train(home.join("dataset"), home.join("out")),
+            date: "2026-11-20".into(), dry_run: false,
+        };
+        let trainer = Probe { home, available: RefCell::default() };
+        let run_train = || run(&spec, &trainer, &|_| unreachable!(), None).unwrap().steps;
+
+        let held = lock_store(&dir).unwrap();
+        let blocked = run_train();
+        assert_eq!(blocked[1].status, "failed", "usage lock failure must be reported by the train step");
+        assert!(blocked[2..].iter().all(|step| step.status == "skipped"));
+        assert!(summarize(home).unwrap().models.is_empty());
+        drop(held);
+
+        assert_eq!(run_train()[1].status, "ok");
+        assert_eq!(*trainer.available.borrow(), [false, true], "training must run before acquiring the usage lock");
+        let models = summarize(home).unwrap().models;
+        assert_eq!((models[0].events, models[0].tokens_unknown), (1, 0));
     }
 }

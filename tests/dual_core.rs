@@ -55,6 +55,7 @@ fn write_script(path: &Path, choice: &str, uphold: &str) {
 // The only test in this process that sets AXIOM_CLAUDE_CMD.
 #[test]
 fn dual_core_contract() {
+    axiom::cli::compose::compose();
     let previous = std::env::var_os("AXIOM_CLAUDE_CMD");
     let temp = common::temp();
     let store = temp.path();
