@@ -45,7 +45,11 @@ state = "planned"
 owner = "pstack-gates"
 adds_change = true
 code = ["src/session/recall.rs::sweep", "src/orch/packet.rs::module_tag"]
-tests = [{ fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and_lists_skips", first = "beta1-red" }, { fn = "tests/core_packet.rs::waiting_tags_follow_live_dependencies_and_claims", first = "beta1-red" }]
+tests = [
+  { fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and_lists_skips", first = "beta1-red" },
+  { fn = "tests/core_packet.rs::named_target_uses_shipped_roster_and_probes_github", first = "b612714d" },
+  { fn = "tests/core_packet.rs::waiting_tags_follow_live_dependencies_and_claims", first = "beta1-red" },
+]
 
 [[entry]]
 id = "GD-22"
