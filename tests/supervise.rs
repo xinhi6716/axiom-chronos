@@ -31,6 +31,18 @@ fn pause_emits_no_git_operation() {
 }
 
 #[test]
+fn pause_leaves_an_engine_handoff_for_resume() {
+    let temp=common::temp();
+    pause::pause(temp.path()).unwrap();
+    let note=axiom::orch::read_handoff(temp.path(),None).unwrap();
+    assert!(note.as_ref().is_some_and(|n|!n.taken && n.next.contains("supervise-steps.json")),
+        "holding must leave the recorded supervisor journal for the next dispatcher");
+    pause::resume(temp.path()).unwrap();
+    assert!(axiom::orch::read_handoff(temp.path(),None).unwrap().unwrap().taken,
+        "resuming must consume the supervisor's own handoff");
+}
+
+#[test]
 fn stopping_an_absent_supervisor_is_idempotent() {
     let temp = common::temp();
     assert!(supervise::stop(temp.path()).is_ok(), "no live supervisor is a successful stop");
@@ -440,6 +452,16 @@ fn slot_refilled_on_settle_within_target() {
     result.unwrap();
     assert_eq!(state["steps"]["u1"]["stage"], "done", "the second worker must start while first ACCEPT is waiting");
     assert_eq!(f.calls.lock().unwrap().starts.len(),2);
+}
+
+#[test]
+fn refill_uses_a_fresh_thread_on_an_idle_transport() {
+    let f=PoolFixture::new(2,1,"refill");
+    let (_,result)=f.run_until(|s|f.units.iter().all(|id|s["steps"][id]["stage"]=="done"));
+    result.unwrap();
+    let rows=f.rpc();
+    assert_eq!(rows.iter().filter(|r|r["method"]=="initialize").count(),1,"refill must reuse the idle transport without a second subprocess handshake");
+    assert_eq!(rows.iter().filter(|r|r["method"]=="thread/start").count(),2,"every unit still needs a fresh Codex thread");
 }
 
 #[test]
