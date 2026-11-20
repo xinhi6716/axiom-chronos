@@ -1,31 +1,52 @@
 use crate::base::{Failure, Res};
-use crate::seams::contracts::{InputTooLarge, INPUT_TOO_LARGE};
+use crate::seams::contracts::{InputTooLarge, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, time::{SystemTime, UNIX_EPOCH}};
+
+mod pool;
+mod process;
+mod state;
+pub(crate) mod cycle;
+
+const LEASE_MS: u64 = 30_000;
+
 pub fn start(store: &Path, repo: &Path) -> Res<u32> {
-    let _ = (store, repo);
-    Err(Failure::new("not_implemented", "not_implemented: start"))
+    process::start(store, repo)
 }
 pub fn run(store: &Path, repo: &Path) -> Res<()> {
-    let _ = (store, repo);
-    Err(Failure::new("not_implemented", "not_implemented: run"))
+    run_with(store, repo, &super::hooks::RealNeighbours)
 }
 pub fn run_with(store: &Path, repo: &Path, n: &dyn crate::orch::hooks::Neighbours) -> Res<()> {
-    let _ = (store, repo, n);
-    Err(Failure::new("not_implemented", "not_implemented: run_with"))
+    pool::run(store, repo, n)
 }
 pub fn status(store: &Path) -> Res<Value> {
-    let _ = store;
-    Err(Failure::new("not_implemented", "not_implemented: status"))
+    process::status(store)
 }
 pub fn stop(store: &Path) -> Res<()> {
-    let _ = store;
-    Err(Failure::new("not_implemented", "not_implemented: stop"))
+    state::set_stopped(store, true)
+}
+
+pub(crate) fn set_hold(store: &Path, held: bool) -> Res<Value> {
+    state::hold(store, held)
 }
 
 pub fn preflight(sections: &[(&str, &str)]) -> Result<(), InputTooLarge> {
-    let _ = sections;
+    let mut chars = 0usize;
+    for &(section, text) in sections {
+        chars = chars.saturating_add(text.chars().count());
+        if chars > CODEX_INPUT_LIMIT {
+            return Err(InputTooLarge { section: section.to_owned(), chars, limit: CODEX_INPUT_LIMIT });
+        }
+    }
     Ok(())
+}
+
+fn io(err: impl std::fmt::Display) -> Failure {
+    Failure::new("io", err.to_string())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 impl From<InputTooLarge> for Failure {

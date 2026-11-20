@@ -24,17 +24,36 @@ pub struct RunRequest {
     pub web_search: bool,
 }
 
+pub struct IsolatedSlotRun {
+    server: AppServer,
+    root: PathBuf,
+}
+
+impl IsolatedSlotRun {
+    pub fn run(&self, req: &RunRequest) -> Res<Value> {
+        self.server.run_internal(req, None, None, &[], false, &[], None, Some(&self.root), None)
+    }
+
+    pub fn run_with_env(&self, req: &RunRequest, env: &[(String, String)]) -> Res<Value> {
+        self.run_with_scratch(req, env, &[])
+    }
+
+    pub fn run_with_scratch(&self, req: &RunRequest, env: &[(String, String)], writable_roots: &[PathBuf]) -> Res<Value> {
+        self.server.run_internal(req, None, None, env, true, writable_roots, None, Some(&self.root), None)
+    }
+}
+
 impl AppServer {
-    pub fn with_slots_root(self, root: PathBuf) -> Self {
-        let _ = root;
-        self
+    /// Use the given shared slot coordinator without enabling or metering extreme mode.
+    pub fn with_slots_root(self, root: PathBuf) -> IsolatedSlotRun {
+        IsolatedSlotRun { server: self, root }
     }
 
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
         self.run_capped(req, None)
     }
     pub fn run_with_env(&self, req: &RunRequest, env: &[(String, String)]) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, &[], None)
+        self.run_internal(req, None, None, env, true, &[], None, None, None)
     }
     pub fn run_with_scratch(
         &self,
@@ -42,7 +61,7 @@ impl AppServer {
         env: &[(String, String)],
         writable_roots: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, writable_roots, None)
+        self.run_internal(req, None, None, env, true, writable_roots, None, None, None)
     }
     /// A run that is interrupted, with status `token_cap`, once its total tokens reach the cap.
     pub fn run_capped(&self, req: &RunRequest, token_cap: Option<u64>) -> Res<Value> {
@@ -54,7 +73,18 @@ impl AppServer {
         token_cap: Option<u64>,
         stop: Option<&AtomicBool>,
     ) -> Res<Value> {
-        self.run_internal(req, token_cap, stop, &[], false, &[], None)
+        self.run_internal(req, token_cap, stop, &[], false, &[], None, None, None)
+    }
+
+    pub(crate) fn run_unit_turns(
+        &self,
+        req: &RunRequest,
+        stop: Option<&AtomicBool>,
+        env: &[(String, String)],
+        writable_roots: &[PathBuf],
+        next: &mut dyn FnMut(&Value) -> Res<Option<String>>,
+    ) -> Res<Value> {
+        self.run_internal(req, None, stop, env, !env.is_empty(), writable_roots, None, None, Some(next))
     }
     /// Restricted, read-only evidence access. The named profile is selected on
     /// turn/start, so it cannot be replaced by thread/start's legacy sandbox mode.
@@ -65,7 +95,7 @@ impl AppServer {
         readable: &[PathBuf],
         denied: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)))
+        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)), None, None)
     }
     fn run_internal(
         &self,
@@ -76,6 +106,8 @@ impl AppServer {
         set_env: bool,
         writable_roots: &[PathBuf],
         read_access: Option<(&[PathBuf], &[PathBuf])>,
+        slots_root: Option<&Path>,
+        mut next: Option<&mut dyn FnMut(&Value) -> Res<Option<String>>>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -87,7 +119,7 @@ impl AppServer {
                 "invalid sandbox, empty brief, or empty model",
             ));
         }
-        let limit = slots::from_env()?;
+        let limit = slots::cap(&self.slots_home)?;
         let cancellation = self.cancellation.load(Ordering::Acquire);
         let cancelled = || {
             self.cancellation.load(Ordering::Acquire) != cancellation
@@ -110,7 +142,7 @@ impl AppServer {
                 Ok(())
             }
         };
-        let slot = slots::acquire(&self.slots_home, limit, &mut wait, || stopped());
+        let slot = slots::acquire(slots_root.unwrap_or(&self.slots_home), limit, &mut wait, || stopped());
         let _slot = match slot {
             Ok(slot) => slot,
             Err(e) if matches!(e.kind.as_str(), "interrupted" | "timeout") => {
@@ -221,7 +253,10 @@ impl AppServer {
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
         let events = self.subscribe(&thread_id);
-        let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":req.brief}]});
+        let mut input = req.brief.clone();
+        let mut usage = Vec::new();
+        loop {
+        let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
         if read_access.is_some() { turn["permissions"] = json!("axiom-evidence"); }
         if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
             turn["effort"] = json!(s);
@@ -241,7 +276,7 @@ impl AppServer {
             return Ok(report);
         }
         // extreme-mode begin
-        let extreme = super::extreme::load(&self.slots_home).on;
+        let extreme = slots_root.is_none() && super::extreme::load(&self.slots_home).on;
         let mark = if extreme {
             turn["serviceTier"] = json!(super::extreme::TIER);
             self.stderr_mark()
@@ -485,7 +520,6 @@ impl AppServer {
         }
         run_times(&mut report, run_started_ms);
         self.unregister_turn(&thread_id, turn_id);
-        self.unsubscribe(&thread_id);
         // extreme-mode begin
         if extreme && turn_completed {
             let usage = &report["usage"];
@@ -505,7 +539,23 @@ impl AppServer {
             )?;
         }
         // extreme-mode end
-        Ok(report)
+        usage.push(report["usage"].clone());
+        if report["status"] == "completed" && !cancelled() {
+            if let Some(next) = next.as_deref_mut() {
+                match next(&report) {
+                    Ok(Some(text)) => {
+                        input = text;
+                        continue;
+                    }
+                    Ok(None) => (),
+                    Err(e) => { self.unsubscribe(&thread_id); return Err(e); }
+                }
+            }
+        }
+        self.unsubscribe(&thread_id);
+        if usage.len() > 1 { report["turn_usage"] = json!(usage); }
+        return Ok(report);
+        }
     }
 }
 

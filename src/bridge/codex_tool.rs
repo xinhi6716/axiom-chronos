@@ -1,5 +1,6 @@
 use super::server::Bridge;
 use crate::orch::summary::{self, Next, Outcome, ReviewItem};
+use crate::orch::supervise::cycle as unit_cycle;
 use crate::{
     base::{self, Failure, Res},
     codex::{self, RunRequest},
@@ -12,44 +13,21 @@ use crate::{
     usage::price::{self, CodexUsage},
 };
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+mod paths;
+use paths::{brief_has_luna_tier, register};
+pub(super) use paths::destination;
+
+#[cfg(test)]
+#[path = "codex_tool/reply_cap.rs"]
+mod reply_cap;
 
 fn invalid(message: &str) -> Failure {
     Failure::new("invalid_argument", message)
 }
 fn string<'a>(a: &'a Value, key: &str) -> Option<&'a str> {
     a.get(key).and_then(Value::as_str)
-}
-// The shared brief parser rejects luna with a textual error. Classify the
-// worker refusal from the brief itself, without depending on that wording.
-fn brief_has_luna_tier(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let mut in_settings = false;
-    let mut past_context = false;
-    let mut found = false;
-    let mut normalized = String::new();
-    for line in text.lines() {
-        let field = |name: &str| {
-            line.strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        };
-        if !in_settings && !past_context && field("GOAL") {
-            in_settings = true;
-        } else if in_settings && field("CONTEXT") {
-            in_settings = false;
-            past_context = true;
-        }
-        if in_settings && field("TIER") && line["TIER".len()..].trim() == "luna" {
-            found = true;
-            normalized.push_str("TIER terra");
-        } else {
-            normalized.push_str(line);
-        }
-        normalized.push('\n');
-    }
-    found && orch::parse_brief(&normalized).is_ok()
 }
 pub fn codex_run(b: &Bridge, a: &Value) -> Value {
     let cycle = a.get("cycle") == Some(&Value::Bool(true)) && string(a, "unit").is_some();
@@ -68,72 +46,6 @@ pub fn codex_run(b: &Bridge, a: &Value) -> Value {
         result["handoff"] = json!(summary::cycle_handoff(&result));
     }
     result
-}
-pub(super) fn destination(root: &Path, path: &str) -> Res<PathBuf> {
-    let dest = Path::new(path);
-    if !dest.is_absolute() {
-        return Err(invalid("save_to must be absolute and inside store"));
-    }
-    let relative = dest
-        .strip_prefix(root)
-        .map_err(|_| invalid("save_to must be inside store"))?;
-    if relative.as_os_str().is_empty()
-        || relative
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(invalid("save_to must be inside store"));
-    }
-    std::fs::create_dir_all(root).map_err(|e| Failure::new("io", e.to_string()))?;
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|e| Failure::new("io", e.to_string()))?;
-    let mut parent = root.to_path_buf();
-    let components: Vec<_> = relative.components().collect();
-    for c in &components[..components.len() - 1] {
-        parent.push(c.as_os_str());
-        std::fs::create_dir_all(&parent).map_err(|e| Failure::new("io", e.to_string()))?;
-        if !std::fs::canonicalize(&parent)
-            .map_err(|e| Failure::new("io", e.to_string()))?
-            .starts_with(&canonical_root)
-        {
-            return Err(invalid("save_to must be inside store"));
-        }
-    }
-    if dest.is_symlink() {
-        return Err(invalid("save_to must be inside store"));
-    }
-    Ok(dest.to_path_buf())
-}
-/// Registers `unit` under `track` from the brief at `brief_file`, so the
-/// dispatcher's register-then-dispatch pair is one `codex_run` call.
-/// Returns false when the unit is already registered under that track.
-fn register(store: &Path, unit: &str, track: &str, brief_file: &str) -> Res<bool> {
-    if let Some(existing) = orch::read_units(store)?.iter().find(|u| u.id == unit) {
-        if existing.track != track {
-            return Err(invalid(&format!(
-                "unit {unit} is registered under track {}, not {track}",
-                existing.track
-            )));
-        }
-        return Ok(false);
-    }
-    let args: Vec<String> = ["unit", "add", unit, "--track", track, "--brief", brief_file]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let out = orch::run(store, &args, false, false);
-    if out.exit_code != 0 {
-        if brief_has_luna_tier(Path::new(brief_file)) {
-            codex::routing::check_floor(Some(codex::routing::Tier::Luna), "")?;
-        }
-        let text = if out.stderr.is_empty() {
-            out.stdout
-        } else {
-            out.stderr
-        };
-        return Err(Failure::new("orch_failed", text.trim().to_string()));
-    }
-    Ok(true)
 }
 
 fn ensure_review_requirements(root: &Path, unit: &str) -> Res<()> {
@@ -218,7 +130,7 @@ fn unit_reply(
             let id = attempt_id.as_str().map(str::to_owned)
                 .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
-            orch::lifecycle::final_matrix(root, unit, repo, &id)?;
+            unit_cycle::final_matrix(root, unit, repo, &id)?;
         }
     }
     if !reused
@@ -477,6 +389,8 @@ fn unit_reply(
     Ok(result)
 }
 fn run(b: &Bridge, a: &Value) -> Res<Value> {
+    orch::supervise::preflight(&[("brief", string(a, "brief").unwrap_or_default()),
+        ("developer_instructions", string(a, "developer_instructions").unwrap_or_default())])?;
     let role = string(a, "role");
     let cycle = a.get("cycle") == Some(&Value::Bool(true));
     if cycle && string(a, "unit").is_none() {
@@ -648,7 +562,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                             .and_then(|m| m.modified())
                             .ok()
                 {
-                    match orch::review_pack(root, u, Path::new(cwd)) {
+                    match unit_cycle::review_pack(root, u, Path::new(cwd)) {
                         Ok(info) => pack = Some(info.path),
                         Err(e) => {
                             pack = None;
@@ -802,8 +716,6 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             (Some(root), Some(u)) => orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?,
             _ => None,
         };
-        // The unit's module lane: its workers build where the engine's VERIFY, TEST_MATRIX,
-        // ACCEPT and self-check of the module build, never in another module's target.
         let lane = match (&store, unit) {
             (Some(root), Some(u)) => orch::unit_lane(root, u, Path::new(cwd))?,
             _ => None,
@@ -812,23 +724,17 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         let lane_roots: Vec<PathBuf> = lane.iter().map(|l| l.dir.clone()).collect();
         if let (Some(root), Some(u)) = (&store, unit) {
             let matrix = orch::unit_brief(root, u)?;
-            if !matrix.test_matrix.is_empty() && !orch::lifecycle::validate_red(root, u, &attempt_id, Path::new(cwd))? {
-                let implement_brief = std::mem::take(&mut req.brief);
-                let implement_schema = req.output_schema.take();
-                req.brief = format!("TESTS-FIRST\nWrite only these matrix test files: {}. Use stubbed signatures so tests fail on assertions, not compile errors. Do not implement production code.\nCONTRACT\n{}\nTEST_MATRIX\n{}",
-                    matrix.test_matrix.iter().map(|r|r.file.as_str()).collect::<Vec<_>>().join(", "),
-                    matrix.contract.join("\n"),
-                    matrix.test_matrix.iter().map(|r|format!("{} | {} | {}::{} | {} | {}",r.id,r.kind,r.file,r.case,r.assertion,r.command)).collect::<Vec<_>>().join("\n"));
-                let red_worker = if lane.is_some() {
-                    server.run_with_scratch(&req, &lane_env, &lane_roots)?
+            unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false);
+            unit_cycle::request_preflight(&req)?;
+            unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
+                if lane.is_some() {
+                    server.run_with_scratch(req, &lane_env, &lane_roots)
                 } else {
-                    server.run(&req)?
-                };
-                req.brief = implement_brief;
-                req.output_schema = implement_schema;
-                if red_worker["status"] != "completed" { return Err(Failure::new("red_invalid", "matrix tests-first worker did not complete")); }
-                orch::lifecycle::record_red(root, u, &attempt_id, Path::new(cwd))?;
-            }
+                    server.run(req)
+                }
+            })?;
+        } else {
+            unit_cycle::request_preflight(&req)?;
         }
         let report = if let Some(report) = saved_worker {
             report
@@ -860,7 +766,10 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     roots.extend(lane_roots.iter().cloned());
                     env.extend(lane_env.iter().cloned());
                 }
-                server.run_with_scratch(&req, &env, &roots)
+                match unit {
+                    Some(u) => unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots),
+                    None => server.run_with_scratch(&req, &env, &roots),
+                }
             })();
             drop(lease);
             if unit.is_none() || result.is_err() {
@@ -977,7 +886,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     && e.data["attempt_id"] == attempt_id && e.data["call"] == "codex_run");
             if !recorded {
                 orch::events::append_event(root, crate::engine::kinds::ROLE_SPEND, None, unit,
-                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input.unwrap_or(0),"output_tokens":output.unwrap_or(0),"call":"codex_run","attempt_id":attempt_id}))?;
+                     json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}))?;
             }
             Ok(())
         })?;
@@ -1001,7 +910,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             );
             }
         }
-        let finished = match orch::lifecycle::finish_checkpointed(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
+        let finished = match unit_cycle::finish(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
             Ok(finished) => finished,
             Err(e) if resumable_cut(&e.kind) => {
                 orch::lifecycle::suspend_claim(root, u, &attempt_id)?;

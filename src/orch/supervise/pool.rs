@@ -1,0 +1,258 @@
+use super::{cycle, io, now_ms, process, state::{self, Lease, Stage}};
+use crate::{
+    base::{self, Failure, Res},
+    codex::{self, AppServer, RunRequest},
+    orch::{self, attempts::{AttemptEnd, AttemptOpen, Usage}, hooks::Neighbours, lifecycle, worktrees::Writer, Begin},
+    usage::price::{self, CodexUsage},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Task {
+    stop: AtomicBool,
+    codex_running: AtomicBool,
+}
+
+struct Running(BTreeMap<String, Arc<Task>>);
+impl Drop for Running {
+    fn drop(&mut self) {
+        for task in self.0.values() { task.stop.store(true, Ordering::Release); }
+    }
+}
+
+enum Wake { Slot, Finished(String, Res<()>) }
+
+pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
+    if !store.is_dir() || !repo.is_dir() { return Err(Failure::new("invalid_argument", "store and repo must be directories")); }
+    let owner = process::Owner::current()?;
+    let _run = process::register(store, &owner)?;
+    let home = orch::store::storage_context(store).0;
+    let paths = Mutex::new(HashSet::new());
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let mut tasks = Running(BTreeMap::new());
+        let mut renew = Instant::now();
+        loop {
+            let refresh = Instant::now() >= renew;
+            if refresh { renew = Instant::now() + Duration::from_secs(10); }
+            for (_, abandoned) in state::maintain(store, &owner, refresh)? {
+                n.settle(store, &abandoned.lease.attempt_id, AttemptEnd::Crashed, &Usage::default())?;
+            }
+            n.tick(store)?;
+            let journal = state::load(store)?;
+            if journal.held || journal.stopped {
+                for task in tasks.0.values() { task.stop.store(true, Ordering::Release); }
+                if journal.stopped && tasks.0.is_empty() { return Ok(()); }
+            } else {
+                let cap = codex::slots::cap(&home)?.min(usize::MAX as u64) as usize;
+                let used = tasks.0.values().filter(|task| task.codex_running.load(Ordering::Acquire)).count();
+                let free = cap.saturating_sub(used);
+                if free != 0 {
+                    let unavailable = journal.entries.values().filter(|entry| entry.stage != Stage::Released).count();
+                    let units = n.ready_units(store, free.saturating_add(unavailable))?;
+                    let mut launched = 0;
+                    for unit in units {
+                        if launched == free { break; }
+                        if journal.entries.get(&unit).is_some_and(|entry| entry.stage != Stage::Released) || tasks.0.contains_key(&unit) { continue; }
+                        if unit.is_empty() || !unit.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) || matches!(unit.as_str(), "." | "..") {
+                            return Err(Failure::new("invalid_argument", format!("invalid unit: {unit}")));
+                        }
+                        let brief = n.brief(store, &unit)?;
+                        let Some(lease) = state::claim(store, &unit, &owner, now_ms())? else { continue; };
+                        let task = Arc::new(Task { stop: AtomicBool::new(false), codex_running: AtomicBool::new(true) });
+                        tasks.0.insert(unit.clone(), task.clone());
+                        let tx = tx.clone();
+                        let (home, paths) = (&home, &paths);
+                        scope.spawn(move || {
+                            let free = || {
+                                if task.codex_running.swap(false, Ordering::AcqRel) { let _ = tx.send(Wake::Slot); }
+                            };
+                            let result = unit_cycle(store, repo, n, home, paths, &unit, &brief, &lease, &task.stop, free);
+                            free();
+                            let _ = tx.send(Wake::Finished(unit, result));
+                        });
+                        launched += 1;
+                    }
+                }
+            }
+            if let Ok(event) = rx.recv_timeout(Duration::from_millis(250)) {
+                if let Wake::Finished(unit, result) = event {
+                    tasks.0.remove(&unit);
+                    result?;
+                }
+            }
+        }
+    })
+}
+
+struct WriterSeat<'a> { paths: &'a Mutex<HashSet<PathBuf>>, path: PathBuf }
+impl<'a> WriterSeat<'a> {
+    fn new(paths: &'a Mutex<HashSet<PathBuf>>, path: &Path) -> Res<Self> {
+        let path = path.canonicalize().map_err(io)?;
+        if !paths.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone()) {
+            return Err(Failure::new("writer_busy", "another unit owns this writer worktree"));
+        }
+        Ok(Self { paths, path })
+    }
+}
+impl Drop for WriterSeat<'_> {
+    fn drop(&mut self) { self.paths.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.path); }
+}
+
+fn unit_cycle(
+    store: &Path, repo: &Path, n: &dyn Neighbours, home: &Path, paths: &Mutex<HashSet<PathBuf>>,
+    unit: &str, input: &str, lease: &Lease, stop: &AtomicBool, free: impl Fn(),
+) -> Res<()> {
+    let mut stage = Stage::Claimed;
+    let mut usage = Usage::default();
+    let mut opened = false;
+    let mut writer = None;
+    let result = (|| {
+        super::preflight(&[("brief", input)])?;
+        let w = n.writer_for(store, repo, unit)?;
+        writer = Some(w.clone());
+        let _seat = WriterSeat::new(paths, &w.path)?;
+        n.check_brief(store, &w.module, input)?;
+        let events = store.to_path_buf();
+        let id = unit.to_owned();
+        let progress = base::progress::Progress::new(json!(lease.attempt_id), move |event| {
+            let _ = orch::events::append_event(&events, "supervisor_progress", None, Some(&id), event["params"].clone());
+        });
+        let mut step = |to| -> Res<()> {
+            state::transition(store, unit, lease, stage, to, None)?;
+            stage = to;
+            Ok(())
+        };
+        base::progress::scope(Some(progress), || {
+            step(Stage::Worker)?;
+            let report = worker(store, unit, home, &w, input, stop, &mut |model, effort, reason| {
+                n.open(store, &AttemptOpen {
+                    unit: Some(unit.into()), attempt_id: lease.attempt_id.clone(), stage: "worker".into(), role: "engineer".into(),
+                    model, effort, reason, claimed_ms: lease.expires_ms.saturating_sub(super::LEASE_MS),
+                })?;
+                opened = true;
+                Ok(())
+            }, &mut usage, &mut || {
+                free();
+                step(Stage::Verify)
+            })?;
+            free();
+            step(Stage::ReadyAccept)?;
+            step(Stage::Accept)?;
+            cycle::progress("ACCEPT start");
+            let accept = n.accept(store, &w.path, unit);
+            cycle::progress("ACCEPT end");
+            let accept = accept?;
+            let ran = accept.get("Ran").unwrap_or(&accept);
+            if ran["exit_code"].as_i64().is_some_and(|code| code != 0) || accept["status"] == "failed" {
+                return Err(Failure::new("accept_failed", format!("ACCEPT failed for {unit}")));
+            }
+            if accept.get("Skipped").and_then(|v| v["reason"].as_str())
+                .is_some_and(|reason| !matches!(reason, "already_accepted" | "already_passed" | "not_module" | "units_pending" | "units_running" | "claimed")) {
+                return Err(Failure::new("accept_blocked", accept.to_string()));
+            }
+            Ok(report)
+        })
+    })();
+    free();
+    let (target, end) = match &result {
+        Ok(_) => (Stage::Done, AttemptEnd::Completed),
+        Err(e) if e.kind == "writer_busy" => (Stage::Released, AttemptEnd::Interrupted),
+        Err(e) if e.kind == "interrupted" && stage == Stage::Claimed => (Stage::Held, AttemptEnd::Interrupted),
+        Err(e) if matches!(e.kind.as_str(), "interrupted" | "codex_exited") => (Stage::Interrupted, AttemptEnd::Interrupted),
+        Err(e) if e.kind == "timeout" => (Stage::Interrupted, AttemptEnd::Timeout),
+        Err(_) => (Stage::Failed, AttemptEnd::Failed),
+    };
+    if opened { n.settle(store, &lease.attempt_id, end, &usage)?; }
+    if writer.is_some() && matches!(target, Stage::Done | Stage::Failed | Stage::Released) { n.release_writer(store, repo, unit)?; }
+    state::transition(store, unit, lease, stage, target, result.as_ref().err().map(|e| e.message.clone()))?;
+    if let Err(e) = result {
+        if e.kind == "security_403" {
+            orch::events::append_event(store, "supervisor_alert", None, Some(unit), e.to_json())?;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn worker(
+    store: &Path, unit: &str, home: &Path, writer: &Writer, input: &str, stop: &AtomicBool,
+    open: &mut dyn FnMut(String, String, String) -> Res<()>, usage: &mut Usage,
+    verifying: &mut dyn FnMut() -> Res<()>,
+) -> Res<Value> {
+    let role = "sol";
+    let repo = &writer.path;
+    let Some(Begin::Run { brief, attempt_id: attempt, .. }) = lifecycle::begin_unit_cycle(store, unit, role, repo, false)? else {
+        verifying()?;
+        return Ok(json!({"status":"resumed"}));
+    };
+    struct Release<'a>(&'a Path, &'a str, &'a str);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) { let _ = orch::abort_unit(self.0, self.1, self.2); }
+    }
+    let _release = Release(store, unit, &attempt);
+    let command = match codex::slots::load_runtime(home)? {
+        Some((settings, _)) if std::env::var_os("AXIOM_CODEX_CMD").is_none() && !settings.codex_command.is_empty() => settings.codex_command,
+        _ => base::resolve_command("AXIOM_CODEX_CMD", "codex")?,
+    };
+    let server = AppServer::new(command).with_slots_home(home.into());
+    let routing = codex::routing::for_attempt(&server, Some(home), store, unit, &attempt, role, &brief, None)?;
+    lifecycle::checkpoint_routing(store, unit, &routing)?;
+    let effort = routing.effort.map(|v| format!("{v:?}").to_lowercase());
+    open(routing.model.clone(), effort.clone().unwrap_or_else(|| "unknown".into()), routing.reason.clone())?;
+    let mut req = RunRequest {
+        brief: input.into(), cwd: repo.to_string_lossy().into_owned(), model: routing.model, sandbox: "workspace-write".into(),
+        effort, output_schema: None, developer_instructions: None, timeout_s: 1800, lean: true, keep_plugins: vec![], web_search: false,
+    };
+    cycle::add_skills(&mut req, &brief, role, true);
+    cycle::request_preflight(&req)?;
+    let scratch = orch::scratch_dir(store, &[unit, &attempt]);
+    let mut roots = vec![scratch.clone()];
+    let mut env = base::proc::scratch_env(&scratch).map_err(io)?;
+    if let Some(lane) = orch::unit_lane(store, unit, repo)? {
+        env.extend(lane.env());
+        roots.push(lane.dir.clone());
+    }
+    cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
+        let report = server.run_unit_turns(req, Some(stop), &env, &roots, &mut |_| Ok(None))?;
+        *usage = meter(&req.model, &report);
+        Ok(report)
+    })?;
+    let report = cycle::implement(&server, &req, store, unit, repo, Some(stop), &env, &roots)?;
+    *usage = meter(&req.model, &report);
+    if report["status"] == "interrupted" || stop.load(Ordering::Acquire) {
+        lifecycle::suspend_claim(store, unit, &attempt)?;
+        return Err(Failure::new("interrupted", "Codex worker was interrupted"));
+    }
+    if report["error"]["code"] == 403 || report["error"]["message"].as_str().is_some_and(|s| s.contains("403 Forbidden")) {
+        return Err(Failure::new("security_403", "Codex reported security 403; supervisor stopped"));
+    }
+    lifecycle::checkpoint_worker(store, unit, &attempt, Some(&report))?;
+    verifying()?;
+    let finished = cycle::finish(store, unit, &attempt, repo, role, &req.model, &report)?;
+    if finished.verify_exit != Some(0) || !finished.outside_scope.is_empty() {
+        return Err(Failure::new("verify_failed", format!("VERIFY did not pass for {unit}")));
+    }
+    cycle::final_matrix(store, unit, repo, &attempt)?;
+    lifecycle::release_claim(store, unit, &attempt)?;
+    Ok(report)
+}
+
+fn meter(model: &str, report: &Value) -> Usage {
+    let read = |key: &str| -> Option<u64> {
+        if let Some(turns) = report["turn_usage"].as_array() {
+            turns.iter().try_fold(0u64, |total, turn| total.checked_add(turn[key].as_u64()?))
+        } else { report["usage"][key].as_u64() }
+    };
+    let input = read("inputTokens");
+    let cached_input = read("cachedInputTokens");
+    let output = read("outputTokens");
+    let usd = input.zip(cached_input).zip(output).and_then(|((input, cached_input), output)| price::codex_usd(model, &CodexUsage { input, cached_input, output }));
+    Usage { input_cached: cached_input, input_uncached: input.zip(cached_input).and_then(|(input, cached)| input.checked_sub(cached)), output, usd, price_version: None }
+}
