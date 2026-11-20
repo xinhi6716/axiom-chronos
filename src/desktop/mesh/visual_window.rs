@@ -64,6 +64,37 @@ fn graph_draws_the_dual_core_it_measured(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn shift_f10_opens_the_graph_unit_popup(cx: &mut TestAppContext) {
+    let handle = open_graph(cx, 1100., 700., Arc::default());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("mesh-chip-node", 0_usize), cx);
+        window.render_frame(cx);
+        window.press("f10", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_none(), "F10 alone must leave the graph menu closed");
+        window.press("shift-f10", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let popup = window.try_find("popup-menu");
+        assert!(popup.as_ref().is_some_and(|menu| menu.visible()
+            && menu.role() == Some(gpui_kit::Role::Menu)
+            && menu.path().contains(&ElementId::from("mesh-graph"))),
+            "Shift+F10 on the graph unit must paint the graph's PopupMenu");
+        let copy = ("mesh-menu-item", 1_usize);
+        assert_eq!(window.find(copy).label(), Some("Copy"));
+        window.click(copy, cx);
+    }).unwrap();
+    let run = demo::sample_run();
+    let unit = &run.units[run.modules[0].units[0]];
+    let expected = format!("{} — {}", unit.id, unit.title);
+    assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())), Some(expected),
+        "Copy must act on the graph unit that received Shift+F10");
+}
+
+#[gpui_kit::test]
 fn fitted_graph_paints_caption_and_status(cx: &mut TestAppContext) {
     let window = open_graph(cx, 520., 420., Arc::default());
     let mut below_sixty = false;
