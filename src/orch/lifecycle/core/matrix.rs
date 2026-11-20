@@ -129,6 +129,14 @@ fn named_failure(output: &str, code: i32, row: &TestRow) -> bool {
     code != 0 && !compile_or_missing(output, code, &row.case) && failing_case(output, &row.case)
 }
 
+fn baseline(_store: &Path, _repo: &Path, _cp: &Checkpoint, _row: &TestRow) -> Res<(RowProof, String)> {
+    Err(Failure::new("not_implemented", "typed row baseline"))
+}
+
+#[cfg(test)]
+#[path = "matrix_kind_tests.rs"]
+mod matrix_kind_tests;
+
 pub fn record_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res<()> {
     if validate_red(store, unit, attempt, repo)? { return Ok(()); }
     let (cp, brief) = with_lock(store, false, || Ok((owned_checkpoint(store, unit, attempt)?, unit_brief(store, unit)?)))?;

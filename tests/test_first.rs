@@ -179,6 +179,19 @@ fn rerun_does_not_wedge_red() {
     assert_eq!(f.rows().len(), count, "retrying unchanged RED must reuse its row evidence");
 }
 
+#[test]
+fn rerun_does_not_trigger_red_tampered_when_content_unchanged() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join("checkpoints/u1.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cp["red_tree"] = serde_json::json!("tree:historical-aggregate");
+    std::fs::write(path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(matches!(result, Ok(true)), "unchanged per-row test bytes and evidence must survive aggregate tree drift: {result:?}");
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {

@@ -1,0 +1,117 @@
+use super::*;
+use crate::seams::contracts::RowKind;
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    repo: PathBuf,
+    store: PathBuf,
+    command: String,
+}
+
+impl Fixture {
+    fn new(mode: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let store = temp.path().join("home/orchestrate/matrix");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("state"), "base").unwrap();
+        fs::write(repo.join("probe.py"), r#"import pathlib, sys, unittest
+mode = sys.argv.pop()
+value = pathlib.Path("state").read_text()
+if mode == "check":
+    print("observed=" + value)
+    sys.exit(0)
+if mode == "command":
+    print("FAIL: test_value" if value == "base" else "available")
+    sys.exit(int(value == "base"))
+class Probe(unittest.TestCase):
+    def test_value(self):
+        self.assertEqual(value, "base" if mode == "pin" else "fixed")
+unittest.main(verbosity=2)
+"#).unwrap();
+        for args in [
+            vec!["init", "-q"], vec!["add", "state", "probe.py"],
+            vec!["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base"],
+        ] {
+            assert!(std::process::Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+        }
+        let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+        let command = format!("\"{python}\" probe.py {mode}");
+        let brief = store.join("u.brief");
+        fs::write(&brief, format!("GOAL probe\nSCOPE probe.py state\nVERIFY echo ok\nCONTRACT check state\nTEST_MATRIX\na | behaviour | probe.py::test_value | observe state | {command}\n")).unwrap();
+        fs::write(store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+        Self { _temp: temp, repo, store, command }
+    }
+
+    fn claim(&self) -> Checkpoint {
+        match begin_unit(&self.store, "u", "sol", &self.repo, false).unwrap() {
+            Begin::Run { .. } => read_checkpoint(&self.store, "u").unwrap(),
+            Begin::Reused => panic!("expected a fresh fixture claim"),
+        }
+    }
+
+    fn row(&self, kind: RowKind) -> TestRow {
+        TestRow { id: "a".into(), kind, class: kind.as_str().into(), file: "probe.py".into(),
+            case: "test_value".into(), assertion: "observe state".into(), command: self.command.clone() }
+    }
+}
+
+#[test]
+fn pin_row_passing_on_base_accepted() {
+    let f = Fixture::new("pin");
+    let cp = f.claim();
+    fs::write(f.repo.join("state"), "changed after claim").unwrap();
+    let result = baseline(&f.store, &f.repo, &cp, &f.row(RowKind::Pin));
+    assert!(result.is_ok_and(|(proof, output)| proof.exit_code == 0 && passing_tests(&output)),
+        "a characterization pin must pass on the original tree even if head changed");
+}
+
+#[test]
+fn check_row_records_base_output() {
+    let f = Fixture::new("check");
+    let cp = f.claim();
+    fs::write(f.repo.join("state"), "changed after claim").unwrap();
+    let mut row = f.row(RowKind::Check);
+    row.assertion = "observe state; reason: clock-dependent setup requires a process probe".into();
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_ok_and(|(proof, output)|
+        output.contains("observed=base") && proof.output_sha256 == sha256_hex(output.as_bytes())),
+        "an explained executable check must retain the actual original-base output");
+    row.assertion = "observe state".into();
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_err_and(|e| e.kind == "red_invalid"),
+        "a check without its reason cannot substitute for a test");
+}
+
+#[test]
+fn command_row_red_recorded_and_required() {
+    let f = Fixture::new("command");
+    let cp = f.claim();
+    let row = f.row(RowKind::Command);
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_ok_and(|(proof, output)|
+        proof.exit_code == 1 && output.contains("FAIL: test_value")),
+        "the engine must retain a real failing command on the original base");
+    fs::write(f.repo.join("state"), "fixed").unwrap();
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_err_and(|e| e.kind == "red_invalid"),
+        "a first command sample taken after the repair cannot claim RED");
+}
+
+#[test]
+fn existing_row_proven_by_earlier_red_accepted() {
+    let f = Fixture::new("new");
+    let original = f.claim();
+    record_red(&f.store, "u", &original.attempt_id, &f.repo).unwrap();
+    release_claim(&f.store, "u", &original.attempt_id).unwrap();
+    fs::write(f.repo.join("state"), "fixed").unwrap();
+    let cp = f.claim();
+    let mut row = f.row(RowKind::Existing);
+    let result = baseline(&f.store, &f.repo, &cp, &row);
+    assert!(result.is_ok_and(|(proof, output)| proof.exit_code != 0 && failing_case(&output, &row.case)),
+        "the same obligation must reuse the earlier original-base RED on a passing head");
+    row.assertion.push_str(" different");
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_err_and(|e| e.kind == "red_invalid"),
+        "a matching id cannot transfer an earlier RED to a different obligation");
+    row.assertion = "observe state".into();
+    fs::write(transcript(&f.store, "u", &original.attempt_id, &row, "red"), "FAIL: test_value -- replacement").unwrap();
+    assert!(baseline(&f.store, &f.repo, &cp, &row).is_err(), "a continuation must reject a substituted source transcript");
+}
