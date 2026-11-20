@@ -221,6 +221,8 @@ fn scan(bytes: &[u8], known_gemini: bool) -> Scanned {
                         doc["timestamp"].as_str().and_then(parse_ms),
                     ));
                 }
+            } else {
+                corrupt = true;
             }
             return Scanned {
                 samples,
@@ -328,7 +330,7 @@ fn scan(bytes: &[u8], known_gemini: bool) -> Scanned {
         corrupt = true;
     }
     let gemini_log = known_gemini || saw_gemini || malformed_gemini;
-    if gemini_log && malformed > 0 {
+    if gemini_log && (malformed > 0 || !saw_gemini) {
         corrupt = true;
     }
     Scanned {

@@ -301,13 +301,11 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
     std::env::remove_var("FAKE_CLAUDE_SCENARIO");
     std::env::remove_var("FAKE_CLAUDE_RECORD");
     assert_eq!(
-        new_owner,
-        "ok",
+        new_owner, "ok",
         "a resumed wish starts with fresh steering ownership"
     );
     assert_eq!(
-        previous_owner,
-        "attached_elsewhere",
+        previous_owner, "attached_elsewhere",
         "the previous owner no longer holds the resumed wish"
     );
 }
