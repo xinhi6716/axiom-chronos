@@ -89,6 +89,92 @@ fn agent_row<'a>(ledger: &'a Value, model: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("by_agent joins a row for {model}: {}", ledger["by_agent"]))
 }
 
+fn assert_joined_reasoning(
+    ledger: &Value,
+    total: Option<u64>,
+    models: &[(&str, Option<u64>)],
+    sources: &[(&str, Option<u64>)],
+) {
+    assert_eq!(
+        ledger["totals"].get("reasoning"),
+        Some(&serde_json::json!(total)),
+        "run totals report the exact reasoning sum or an explicit null"
+    );
+    for (collection, key, expected) in [("by_agent", "model", models), ("instances", "id", sources)]
+    {
+        let rows = ledger[collection].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len(), "{collection} row count");
+        for &(id, count) in expected {
+            let row = rows.iter().find(|row| row[key] == id);
+            assert_eq!(
+                row.and_then(|row| row.get("reasoning")),
+                Some(&serde_json::json!(count)),
+                "{collection} row {id} reports the exact reasoning sum or an explicit null"
+            );
+        }
+    }
+}
+
+#[test]
+fn joined_reasoning_sums_across_calls_models_and_logs() {
+    let two_calls = format!("{GEMINI}\n{API}");
+    let (_home, loc) = fixture(&[&two_calls, GEMINI, AGY]);
+    assert_joined_reasoning(
+        &ledger(&loc),
+        Some(1034),
+        &[
+            ("gemini-3-pro", Some(24)),
+            ("gemini-2.5-pro", Some(7)),
+            ("gemini-4-argon-high", Some(1003)),
+        ],
+        &[
+            ("fixture-0", Some(19)),
+            ("fixture-1", Some(12)),
+            ("fixture-2", Some(1003)),
+        ],
+    );
+}
+
+#[test]
+fn joined_reasoning_preserves_reported_zero() {
+    let (_home, loc) = fixture(&[OLD]);
+    assert_joined_reasoning(
+        &ledger(&loc),
+        Some(0),
+        &[("gemini-1.0-pro", Some(0))],
+        &[("fixture-0", Some(0))],
+    );
+}
+
+#[test]
+fn joined_reasoning_keeps_a_partial_sum_unknown() {
+    let partial_then_known = format!("{PARTIAL}\n{GEMINI}");
+    let (_home, loc) = fixture(&[&partial_then_known, AGY]);
+    assert_joined_reasoning(
+        &ledger(&loc),
+        None,
+        &[("gemini-3-pro", None), ("gemini-4-argon-high", Some(1003))],
+        &[("fixture-0", None), ("fixture-1", Some(1003))],
+    );
+}
+
+#[test]
+fn joined_reasoning_filters_before_summing_each_period_row() {
+    let earlier_missing = PARTIAL.replace("2026-11-16", "2026-11-01");
+    let mixed_dates = format!("{earlier_missing}\n{GEMINI}\n{UNDATED}");
+    let (_home, loc) = fixture(&[&mixed_dates, API, OLD]);
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_eq!(period.undated_calls, 1);
+    assert_eq!(period.runs.len(), 1);
+    let ledger = serde_json::to_value(&period.runs[0].ledger).unwrap();
+    assert_joined_reasoning(
+        &ledger,
+        Some(19),
+        &[("gemini-3-pro", Some(12)), ("gemini-2.5-pro", Some(7))],
+        &[("fixture-0", Some(12)), ("fixture-1", Some(7))],
+    );
+}
+
 #[test]
 fn gemini_calls_join_the_run_totals_and_per_model_rows() {
     let (_home, loc) = fixture(&[AGY, GEMINI]);
