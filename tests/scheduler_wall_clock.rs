@@ -293,7 +293,8 @@ fn check_barrier(f: &Fixture, receipt: &Receipts) {
         .map(|u| (u.id.as_str(), u.track.as_str()))
         .collect();
     for pair in f.levels.windows(2) {
-        let mut verified_max = 0;
+        let mut event_max = 0;
+        let mut receipt_max = 0;
         let mut verified_seq = 0;
         for module in &pair[0] {
             let event = events
@@ -301,23 +302,31 @@ fn check_barrier(f: &Fixture, receipt: &Receipts) {
                 .find(|e| e.kind == events::MODULE_VERIFIED && e.module.as_deref() == Some(module))
                 .expect("module verified event");
             verified_seq = verified_seq.max(event.seq);
-            verified_max = verified_max.max(event.ts_ms);
+            event_max = event_max.max(event.ts_ms);
             for clock in receipt
                 .units
                 .iter()
                 .filter(|u| tracks[u.unit.as_str()] == module)
             {
-                verified_max = verified_max.max(clock.verified_ms);
+                receipt_max = receipt_max.max(clock.verified_ms);
             }
         }
+        let verified_max = event_max.max(receipt_max);
         for module in &pair[1] {
             let claim = events
                 .iter()
                 .find(|e| e.kind == events::MODULE_CLAIMED && e.module.as_deref() == Some(module))
                 .unwrap();
             assert!(
-                claim.seq > verified_seq && claim.ts_ms >= verified_max,
-                "{module} claimed before previous wave verified"
+                claim.seq > verified_seq,
+                "{module} claimed before previous wave verified: claim seq {}, verified seq {verified_seq}",
+                claim.seq
+            );
+            assert!(
+                claim.ts_ms >= verified_max,
+                "{module} claim time {} precedes verification: claim seq {}, verified seq {verified_seq}, \
+                 event {event_max}, receipt {receipt_max}",
+                claim.ts_ms, claim.seq
             );
             let first = receipt
                 .units
