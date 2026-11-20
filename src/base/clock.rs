@@ -1,8 +1,113 @@
-use super::Res;
-use std::path::Path;
+use super::{events, Failure, Res};
+use std::{
+    cell::RefCell,
+    fs,
+    io::{self, BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicI64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-pub(crate) fn issue(_store: &Path, sampled_ms: i64) -> Res<i64> {
-    Ok(sampled_ms)
+pub(crate) fn wall_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+pub(crate) fn unbound_ms() -> i64 {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = wall_ms();
+    LAST.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+fn io_failure(e: io::Error) -> Failure {
+    Failure::new("io", e.to_string())
+}
+
+pub(crate) fn now_ms(store: Option<&Path>) -> Res<i64> {
+    match store {
+        Some(store) => issue(store, wall_ms()),
+        None => Ok(unbound_ms()),
+    }
+}
+
+fn evidence_max(store: &Path) -> io::Result<i64> {
+    let entries = match fs::read_dir(store.join("reports")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut latest = 0;
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        let reader: Box<dyn Read> = if name.ends_with(b".evidence.tsv") {
+            Box::new(fs::File::open(&path)?)
+        } else if name.ends_with(b".evidence.tsv.gz") {
+            Box::new(flate2::read::GzDecoder::new(fs::File::open(&path)?))
+        } else {
+            continue;
+        };
+        for line in BufReader::new(reader).lines() {
+            if let Some((_, ts)) = line?.rsplit_once('\t') {
+                if let Some(ms) = super::parse_timestamp(ts) {
+                    latest = latest.max(ms);
+                }
+            }
+        }
+    }
+    Ok(latest)
+}
+
+thread_local! {
+    static SEEDED_STORE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn issue(store: &Path, sampled_ms: i64) -> Res<i64> {
+    let _lock = events::lock(store)?;
+    issue_locked(store, sampled_ms, None)
+}
+
+/// The caller holds events.lock. Issued times include samples not yet written to a receipt.
+pub(super) fn issue_locked(
+    store: &Path,
+    sampled_ms: i64,
+    history: Option<&[events::Event]>,
+) -> Res<i64> {
+    let path = store.join("timestamp.ms");
+    let previous = match fs::read_to_string(&path) {
+        Ok(text) => Some(
+            text.trim()
+                .parse::<i64>()
+                .map_err(|_| Failure::new("invalid_argument", "invalid store timestamp.ms"))?,
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_failure(e)),
+    };
+    let cold = previous.is_none() || SEEDED_STORE.with(|s| s.borrow().as_deref() != Some(store));
+    let mut ms = sampled_ms.max(previous.unwrap_or(0));
+    let persisted;
+    let events = if cold && history.is_none() {
+        persisted = events::read_events(store, 0)?;
+        &persisted
+    } else {
+        history.unwrap_or_default()
+    };
+    if let Some(latest) = events.iter().map(|e| e.ts_ms).max() {
+        ms = ms.max(latest);
+    }
+    if cold {
+        ms = ms.max(evidence_max(store).map_err(io_failure)?);
+    }
+    if Some(ms) != previous {
+        super::atomic_write(&path, ms.to_string().as_bytes()).map_err(io_failure)?;
+    }
+    if cold {
+        SEEDED_STORE.with(|s| *s.borrow_mut() = Some(store.to_owned()));
+    }
+    Ok(ms)
 }
 
 #[cfg(test)]
@@ -14,21 +119,44 @@ mod tests {
     fn concurrent_issuers_share_the_floor_and_forward_samples_are_exact() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path();
-        assert_eq!(issue(store, 10).unwrap(), 10, "first forward sample changed");
+        assert_eq!(
+            issue(store, 10).unwrap(),
+            10,
+            "first forward sample changed"
+        );
         let ready = Barrier::new(2);
         thread::scope(|scope| {
             for sample in [20, 30] {
                 let ready = &ready;
                 scope.spawn(move || {
                     ready.wait();
-                    assert!(issue(store, sample).unwrap() >= sample);
+                    let issued = issue(store, sample);
                     ready.wait();
-                    assert_eq!(issue(store, 15).unwrap(), 30, "concurrent issuers lost the maximum");
+                    assert!(issued.unwrap() >= sample);
+                    assert_eq!(
+                        issue(store, 15).unwrap(),
+                        30,
+                        "concurrent issuers lost the maximum"
+                    );
                 });
             }
         });
-        assert_eq!(issue(store, 30).unwrap(), 30, "equal samples must stay equal");
-        assert_eq!(issue(store, 41).unwrap(), 41, "later forward sample changed");
+        assert_eq!(
+            issue(store, 30).unwrap(),
+            30,
+            "equal samples must stay equal"
+        );
+        assert_eq!(
+            issue(store, 41).unwrap(),
+            41,
+            "later forward sample changed"
+        );
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            issue(other.path(), 12).unwrap(),
+            12,
+            "an independent store inherited another clock"
+        );
     }
 
     #[test]
@@ -36,7 +164,11 @@ mod tests {
         const STORE: &str = "AXIOM_TEST_RESTART_CLOCK_STORE";
         if let Some(path) = std::env::var_os(STORE) {
             let store = Path::new(&path);
-            assert_eq!(issue(store, 10).unwrap(), 80, "restart lost the previous issuer's time");
+            assert_eq!(
+                issue(store, 10).unwrap(),
+                80,
+                "restart lost the previous issuer's time"
+            );
             assert_eq!(issue(store, 93).unwrap(), 93);
             return;
         }
@@ -48,13 +180,25 @@ mod tests {
             reports.join("u.evidence.tsv"),
             "kind\tcommand\texit_code\tcommit\tts\nreview\tr\t0\tc\t1970-01-01T00:00:00.060Z\nverify\tv\t0\tc\t1970-01-01T00:00:00.040Z\n",
         ).unwrap();
-        assert_eq!(issue(store, 10).unwrap(), 60, "cold clock missed the latest persisted evidence");
+        assert_eq!(
+            issue(store, 10).unwrap(),
+            60,
+            "cold clock missed the latest persisted evidence"
+        );
         assert_eq!(issue(store, 80).unwrap(), 80);
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "base::clock::tests::restart_seeds_from_evidence_and_retains_unrecorded_samples_across_processes", "--nocapture"])
             .env(STORE, store)
             .output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-        assert_eq!(issue(store, 70).unwrap(), 93, "parent missed the peer's later issue");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            issue(store, 70).unwrap(),
+            93,
+            "parent missed the peer's later issue"
+        );
     }
 }

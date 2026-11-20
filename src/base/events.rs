@@ -35,7 +35,7 @@ fn io(e: std::io::Error) -> Failure {
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
-fn lock(store: &Path) -> Res<File> {
+pub(super) fn lock(store: &Path) -> Res<File> {
     fs::create_dir_all(store).map_err(io)?;
     let f = OpenOptions::new()
         .read(true)
@@ -86,9 +86,8 @@ fn append_locked(
             .checked_add(1)
             .ok_or_else(|| invalid("event sequence overflow"))
     })?;
-    let ts = base::now_iso();
-    let ts_ms = super::parse_timestamp(&ts)
-        .ok_or_else(|| invalid("invalid current timestamp"))?;
+    let ts_ms = super::clock::issue_locked(store, super::clock::wall_ms(), Some(events))?;
+    let ts = super::iso_ms(ts_ms);
     let event = Event {
         seq,
         ts,
