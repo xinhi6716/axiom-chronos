@@ -159,24 +159,13 @@ pub fn init(home: &Path, cx: &mut App) {
         .and_then(|s| s.settings.columns);
     cx.set_global(init_state(home, legacy));
 }
-fn default_home() -> PathBuf {
-    std::env::var_os("AXIOM_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(
-                std::env::var_os("USERPROFILE")
-                    .or_else(|| std::env::var_os("HOME"))
-                    .unwrap_or_default(),
-            )
-            .join(".axiom")
-        })
-}
-pub fn remember(id: &'static str, sizes: Vec<f32>, cx: &mut App) {
+#[track_caller]
+pub fn remember(id: &'static str, sizes: Vec<f32>, cx: &mut App) -> crate::base::Res<()> {
     if cx.try_global::<LayoutState>().is_none() {
-        init(&default_home(), cx);
+        init(&crate::base::axiom_home()?, cx);
     }
     remember_state(cx.global_mut::<LayoutState>(), id, sizes);
+    Ok(())
 }
 pub fn sizes(id: &str, cx: &App) -> Option<Vec<f32>> {
     cx.try_global::<LayoutState>()

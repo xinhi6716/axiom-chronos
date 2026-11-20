@@ -15,7 +15,7 @@ fn every_screen_renders_on_the_demo_state(cx: &mut TestAppContext) {
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::En);
         // Ephemeral, as in --demo: nothing is read from or written to ~/.axiom.
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     // The demo state has no backend, so nothing reads ~/.axiom or starts a process.
     let state = cx.new(|_| demo::state());

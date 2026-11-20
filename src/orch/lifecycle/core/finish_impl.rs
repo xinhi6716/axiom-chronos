@@ -202,7 +202,7 @@ fn finish_body(
             }
         }
     }
-    let (home, owner) = super::store::storage_context(store);
+    let (home, owner) = super::store::storage_context(store)?;
     let status = report
         .get("status")
         .and_then(Value::as_str)

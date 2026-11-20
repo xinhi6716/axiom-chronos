@@ -133,7 +133,7 @@ pub fn probe(
             let (mut env, _) = validation::scratch_environment(
                 &home,
                 dir,
-                &crate::orch::store::storage_context(store).0,
+                &crate::orch::store::storage_context(store)?.0,
                 std::env::var_os("AXIOM_LAYA_ORT_LIB"),
             )?;
             let target = dir.with_extension("target").to_string_lossy().into_owned();

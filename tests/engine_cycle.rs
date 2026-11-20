@@ -41,8 +41,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut fake = common::fake("fake_codex");
         fake.push(format!("--fake-log={}", temp.path().join("codex.log").display()));
         config.codex = Ok(fake);

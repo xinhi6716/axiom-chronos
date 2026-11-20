@@ -33,7 +33,7 @@ struct Connection {
 pub struct AppServer {
     command: Vec<String>,
     guard: Option<Box<SpawnGuard>>,
-    pub(super) slots_home: std::path::PathBuf,
+    pub(super) slots_home: Res<std::path::PathBuf>,
     connection: Mutex<Option<Arc<Connection>>>,
     start: Mutex<()>,
     ids: AtomicU64,
@@ -110,7 +110,7 @@ impl AppServer {
         self.close_connection();
     }
     pub fn with_slots_home(mut self, home: std::path::PathBuf) -> Self {
-        self.slots_home = home;
+        self.slots_home = Ok(home);
         self
     }
     pub(crate) fn with_spawn_guard(mut self, guard: Box<SpawnGuard>) -> Self {
@@ -127,6 +127,7 @@ impl AppServer {
         self.turns.lock().unwrap().clear();
     }
     fn ensure_started(&self) -> Res<Arc<Connection>> {
+        self.slots_home.as_ref().map_err(Clone::clone)?;
         let _guard = self.start.lock().unwrap();
         if self.alive() {
             return self

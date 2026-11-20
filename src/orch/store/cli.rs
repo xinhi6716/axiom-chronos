@@ -76,7 +76,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
         let sub = args.get(1).map(String::as_str).unwrap_or("");
         match (cmd, sub) {
             ("init", _) => {
-                let (home, owner) = storage_context(store);
+                let (home, owner) = storage_context(store)?;
                 crate::storage::ensure_dir(&home, store, crate::storage::Class::UnitStore, &owner)?;
                 for name in ["reports", "receipts"] {
                     crate::storage::ensure_dir(

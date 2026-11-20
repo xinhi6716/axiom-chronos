@@ -777,7 +777,7 @@ fn flag_value(argv: &[Value], flag: &str) -> String {
 fn case_uses_an_isolated_home() {
     if crate::isolated_home(concat!(module_path!(), "::case_uses_an_isolated_home")) { return; }
     let case = Case::new();
-    assert_eq!(base::axiom_home(), case.home, "council ledger must resolve the Case temp home");
+    assert_eq!(base::axiom_home().unwrap(), case.home, "council ledger must resolve the Case temp home");
     assert_eq!(std::env::var_os("AXIOM_DATA_HOME").unwrap(), case.home.as_os_str(), "Case data home must be isolated");
 }
 

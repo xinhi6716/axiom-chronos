@@ -46,14 +46,15 @@ pub struct Config {
     pub schema_dir: PathBuf,
 }
 impl Config {
-    pub fn from_env() -> Self {
-        Self {
+    #[track_caller]
+    pub fn from_env() -> Res<Self> {
+        Ok(Self {
             codex: council::commands::resolve("AXIOM_CODEX_CMD", "codex"),
             agy: council::commands::resolve("AXIOM_AGY_CMD", "agy"),
             codex_timeout: Duration::from_secs(900),
             agy_timeout: Duration::from_secs(600),
-            schema_dir: base::axiom_home().join("review"),
-        }
+            schema_dir: base::axiom_home()?.join("review"),
+        })
     }
 }
 
@@ -498,7 +499,7 @@ pub fn command(args: &[String]) -> i32 {
         Err(e) => return usage(e),
     };
     let stop = AtomicBool::new(false);
-    match run(&Config::from_env(), &repo, &range, &stop) {
+    match Config::from_env().and_then(|config| run(&config, &repo, &range, &stop)) {
         Ok(outcome) => {
             if json {
                 println!(

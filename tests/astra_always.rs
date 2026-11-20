@@ -33,8 +33,7 @@ impl Fixture {
             Self::write_goal(temp.path(), &repo, wish, status, project);
         }
         let store = Self::setup_store(temp.path());
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(common::fake("fake_codex"));
         config.wsl = None;
         config.on_windows = false;

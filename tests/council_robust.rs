@@ -1349,7 +1349,7 @@ fn reading_member_started_through_readonly_sandbox() {
 #[test]
 fn second_sandbox_degraded_round_alerts_owner() {
     if crate::isolated_home(concat!(module_path!(), "::second_sandbox_degraded_round_alerts_owner")) { return; }
-    council::sandbox_guard::set_opt_out(&base::axiom_home(), false).unwrap();
+    council::sandbox_guard::set_opt_out(&base::axiom_home().unwrap(), false).unwrap();
     use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
     let case = Case::new();
     let hook_hits = Arc::new(AtomicUsize::new(0));

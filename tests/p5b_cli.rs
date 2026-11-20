@@ -151,7 +151,7 @@ fn estimates() {
         &RunSummary {
             run_id: "run".into(),
             program_type: PROGRAM_TYPE.into(),
-            models: research_budget::default_models(),
+            models: research_budget::default_models_for(home).unwrap(),
             per_provider: BTreeMap::new(),
             completed: true,
             at: "now".into(),

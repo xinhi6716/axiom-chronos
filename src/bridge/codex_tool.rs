@@ -236,7 +236,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
     }
     if let Some(r) = role {
         crate::laya::router::observe_routing(
-            crate::laya::home_from_env().as_deref(),
+            b.config.data_home.as_deref(),
             None,
             string(a, "unit"),
             r,
@@ -560,7 +560,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             } else {
                 orch::scratch_dir(root, &["astra", &base::unique()])
             };
-            let (home, owner) = orch::store::storage_context(root);
+            let (home, owner) = orch::store::storage_context(root)?;
             crate::storage::ensure_dir(&home, &path, crate::storage::Class::Scratch, &owner)?;
             let _ = crate::storage::ensure_dir(
                 &home,

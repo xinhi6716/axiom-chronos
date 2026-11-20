@@ -17,7 +17,7 @@ pub fn module_lane(
     module: &str,
     repo: &Path,
 ) -> Res<Option<crate::storage::lane::Lane>> {
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::lane::acquire(&home, repo, &owner, module)
 }
 
@@ -53,7 +53,7 @@ pub(super) fn run_scratch(
     dir: &Path,
     build: Build,
 ) -> Res<(ShellRun, Option<usize>)> {
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
     let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
     let result = (|| {
@@ -135,11 +135,12 @@ pub(in crate::orch) fn record_accept_with_lane(
     if result.exit_code == 0 {
         crate::orch::validation::check_legacy_symbols(store, module, repo)?;
     }
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::ensure_dir(
-        &crate::orch::store::storage_context(store).0,
+        &home,
         &store.join("reports"),
         crate::storage::Class::Evidence,
-        &crate::orch::store::storage_context(store).1,
+        &owner,
     )?;
     base::atomic_write(&accept_output_path(store, module), result.output.as_bytes()).map_err(io)?;
     for (u, scope) in units.into_iter().zip(scopes) {
@@ -158,7 +159,7 @@ pub(in crate::orch) fn record_accept_with_lane(
     Ok((result, lane))
 }
 pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     let mut matching = Vec::new();
     if !base::wish_store(&home, &owner.project, owner.wish.as_deref()).is_ok_and(|p| p == store) {
         return Ok(matching);
@@ -198,7 +199,7 @@ pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> 
 pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
     use crate::storage::{preflight, Policy};
 
-    let (home, _) = crate::orch::store::storage_context(store);
+    let (home, _) = crate::orch::store::storage_context(store)?;
     let mut session_goal = None;
     for (session, goal) in store_goals(store)? {
         if !(goal.status == "active"
@@ -414,11 +415,12 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
         ));
     }
     let dir = store.join("reports");
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::ensure_dir(
-        &crate::orch::store::storage_context(store).0,
+        &home,
         &dir,
         crate::storage::Class::Evidence,
-        &crate::orch::store::storage_context(store).1,
+        &owner,
     )?;
     base::atomic_write(
         &dir.join(format!("{unit}.verify.txt")),

@@ -74,7 +74,7 @@ pub fn run_with_events(
             });
     let real_store = layout_store.filter(|p| p.join("units.tsv").is_file() || p.join("reports").is_dir());
     let store = layout_store.unwrap_or(&dir);
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::ensure_dir(&home, &work, crate::storage::Class::ResearchCache, &owner)?;
     for name in MEMBERS {
         std::fs::create_dir_all(work.join(name)).map_err(io)?;
@@ -90,7 +90,7 @@ pub fn run_with_events(
     }
     let key = sha256(identity.as_bytes());
     let previous = sandbox_guard::record(&work)?.filter(|record| record.key == key);
-    let opt_out = sandbox_guard::owner_opt_out(&base::axiom_home())?;
+    let opt_out = sandbox_guard::owner_opt_out(&base::axiom_home()?)?;
     if let Some(halted) = previous.as_ref().filter(|c| c.owner_alert.is_some() && !opt_out) {
         events(&sandbox_guard::alert_event(halted.owner_alert.as_ref().unwrap()));
         save_council(&council_path, halted)?;

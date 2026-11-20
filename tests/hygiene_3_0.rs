@@ -143,7 +143,7 @@ fn tectonic_resolution_order() {
     const EXPECTED: &str = "HYGIENE_TECTONIC_EXPECTED";
     if let Ok(raw) = std::env::var(EXPECTED) {
         let expected: Vec<String> = serde_json::from_str(&raw).unwrap();
-        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home());
+        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home().unwrap());
         if expected.is_empty() {
             assert_eq!(result.unwrap_err().kind, "not_installed");
             assert!(axiom::paper::tectonic::find_for_tests().is_none());

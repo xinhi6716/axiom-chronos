@@ -270,7 +270,7 @@ impl Setup {
             settings::ARGON_EVERY_ROUND_ENV,
         ))? {
             Some(value) => value,
-            None => settings::load(&base::axiom_home())?.argon_every_round,
+            None => settings::load(&base::axiom_home()?)?.argon_every_round,
         };
         Ok(Some(setup))
     }

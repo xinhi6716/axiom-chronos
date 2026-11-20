@@ -632,13 +632,19 @@ pub fn main_stdin() -> i32 {
         eprintln!("Unknown hook event");
         return 0;
     }
-    let home = base::data_home().ok();
+    let home = match base::data_home() {
+        Ok(home) => home,
+        Err(error) => {
+            eprintln!("axiom: {error}");
+            return 2;
+        }
+    };
     let headless = std::env::var_os("AXIOM_HEADLESS").is_some_and(|v| !v.is_empty());
     let plugin_root = std::env::var_os("CLAUDE_PLUGIN_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     if let Some(reply) =
-        handle_from_plugin(&event, home.as_deref(), headless, plugin_root.as_deref())
+        handle_from_plugin(&event, Some(&home), headless, plugin_root.as_deref())
     {
         let _ = write!(std::io::stdout(), "{reply}");
     }

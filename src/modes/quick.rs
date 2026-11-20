@@ -126,7 +126,7 @@ impl Reviewer for CodeReviewer {
             }
         }
         let result = crate::review::run(
-            &crate::review::Config::from_env(),
+            &crate::review::Config::from_env()?,
             project,
             &base,
             &AtomicBool::new(false),
@@ -153,12 +153,13 @@ pub struct QuickConfig {
 impl QuickConfig {
     pub fn from_env(project: &Path) -> Res<Self> {
         let codex = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
-        let slots_home = codex::slots::home();
+        let home = base::axiom_home()?;
+        let slots_home = codex::slots::home()?;
         let server = AppServer::new(codex.clone()).with_slots_home(slots_home.clone());
         let model = server.resolve_model("terra")?;
         server.close();
         Ok(Self {
-            home: base::axiom_home(),
+            home,
             project: project.to_path_buf(),
             codex,
             model,

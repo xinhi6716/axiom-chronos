@@ -60,7 +60,7 @@ pub fn find(data_home: &Path) -> Res<Tectonic> {
 }
 
 pub fn find_for_tests() -> Option<Tectonic> {
-    match find(&base::axiom_home()) {
+    match base::axiom_home().and_then(|home| find(&home)) {
         Ok(tectonic) => Some(tectonic),
         Err(error) => {
             eprintln!("Tectonic unavailable: {}", error.message);

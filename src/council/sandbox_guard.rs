@@ -141,7 +141,7 @@ pub(crate) fn attach(
     match applied {
         Ok(guard) => Ok(Some(guard)),
         Err(e) if e.kind == SANDBOX_UNAVAILABLE => {
-            let opted_out = owner_opt_out(&base::axiom_home())?;
+            let opted_out = owner_opt_out(&base::axiom_home()?)?;
             OBSERVATION.with_borrow_mut(|slot| {
                 if let Some(observed) = slot {
                     if opted_out {

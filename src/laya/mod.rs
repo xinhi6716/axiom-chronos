@@ -10,8 +10,9 @@ mod distill;
 
 use std::path::PathBuf;
 
-pub fn home_from_env() -> Option<PathBuf> {
-    crate::base::data_home().ok()
+#[track_caller]
+pub fn home_from_env() -> crate::base::Res<PathBuf> {
+    crate::base::data_home()
 }
 
 pub use crate::base::laya_dir;

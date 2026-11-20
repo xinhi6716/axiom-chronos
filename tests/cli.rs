@@ -164,4 +164,3 @@ fn default_home_guard_refuses_storage_before_creating_state() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-

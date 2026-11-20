@@ -70,8 +70,7 @@ impl Fixture {
             {"match":"AXIOM-ENGINE adjudicator needs_check", "reply":{"decision":"pass","reason":"capture confirms the check", "evidence":["E1"]}},
             {"match":"AXIOM-ENGINE verifier", "reply":{"findings":[{"finding":1,"status":"rejected","reason":"the contract is already satisfied"}]}}
         ]).to_string()).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut cmd = common::fake("fake_codex");
         cmd.push(format!("--fake-script={}", script.display()));
         cmd.push(format!("--fake-log={}", log.display()));

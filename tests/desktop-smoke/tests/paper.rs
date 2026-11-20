@@ -347,7 +347,7 @@ fn every_paper_target_prepares_and_opens_each_declared_state(cx: &mut TestAppCon
         gpui_kit::init(cx);
         theme::apply(gpui_kit::component::ThemeMode::Dark, None, cx);
         axiom::desktop::i18n::set(Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let fake = Arc::new(FakePaper::new());
     let (initial, _) = state(&fake, false);

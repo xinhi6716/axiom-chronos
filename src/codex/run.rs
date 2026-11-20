@@ -115,7 +115,8 @@ impl AppServer {
                 Ok(())
             }
         };
-        let slot = slots::acquire(&self.slots_home, limit, &mut wait, || stopped());
+        let slots_home = self.slots_home.as_ref().map_err(Clone::clone)?;
+        let slot = slots::acquire(slots_home, limit, &mut wait, || stopped());
         let _slot = match slot {
             Ok(slot) => slot,
             Err(e) if matches!(e.kind.as_str(), "interrupted" | "timeout") => {
@@ -246,7 +247,7 @@ impl AppServer {
             return Ok(report);
         }
         // extreme-mode begin
-        let extreme = super::extreme::load(&self.slots_home).on;
+        let extreme = super::extreme::load(slots_home).on;
         let mark = if extreme {
             turn["serviceTier"] = json!(super::extreme::TIER);
             self.stderr_mark()
@@ -270,7 +271,7 @@ impl AppServer {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             };
-            if let Err(e) = super::extreme::record_check(&self.slots_home, &check) {
+            if let Err(e) = super::extreme::record_check(slots_home, &check) {
                 self.unsubscribe(&thread_id);
                 self.close();
                 return Err(e);
@@ -496,7 +497,7 @@ impl AppServer {
         if extreme && turn_completed {
             let usage = &report["usage"];
             crate::usage::extensions::append(
-                &self.slots_home,
+                slots_home,
                 &crate::usage::extensions::ExtRecord {
                     ts_ms: base::clock::system_ms(),
                     provider: "codex".into(),

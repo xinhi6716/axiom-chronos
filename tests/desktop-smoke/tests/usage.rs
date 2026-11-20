@@ -15,7 +15,7 @@ fn open_with(cx: &mut TestAppContext, width: f32, height: f32, clear_warnings: b
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     let current = initial.current.expect("demo current run");

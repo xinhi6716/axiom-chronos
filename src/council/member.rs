@@ -458,6 +458,7 @@ fn run_process(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let home = crate::base::data_home().map_err(std::io::Error::other)?;
     let mut child = command.spawn().map_err(|e| {
         std::io::Error::new(
             e.kind(),
@@ -468,7 +469,7 @@ fn run_process(
         )
     })?;
     // Reporting failure must not abort a paid call or invent an occupancy.
-    let _running = super::running::Member::start(&crate::base::data_home().unwrap_or_else(|_| crate::base::axiom_home()), member).ok();
+    let _running = super::running::Member::start(&home, member).ok();
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());

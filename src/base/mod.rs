@@ -125,21 +125,33 @@ pub fn on_path(executable: &str) -> Option<String> {
     }
     None
 }
-pub fn axiom_home() -> PathBuf {
-    std::env::var_os("AXIOM_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(
-                std::env::var_os("USERPROFILE")
-                    .or_else(|| std::env::var_os("HOME"))
-                    .unwrap_or_default(),
-            )
-            .join(".axiom")
-        })
+#[track_caller]
+pub fn axiom_home() -> Res<PathBuf> {
+    if let Some(home) = std::env::var_os("AXIOM_HOME").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(home));
+    }
+    if std::env::var_os("AXIOM_TEST_FORBID_DEFAULT_HOME").is_some_and(|value| value == "1") {
+        return Err(Failure::new(
+            "default_home_forbidden",
+            format!(
+                "AXIOM_TEST_FORBID_DEFAULT_HOME blocked the default Axiom home at {}. Set AXIOM_HOME to a temporary directory.",
+                std::panic::Location::caller()
+            ),
+        ));
+    }
+    Ok(PathBuf::from(
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .unwrap_or_default(),
+    )
+    .join(".axiom"))
 }
+#[track_caller]
 pub fn data_home() -> Res<PathBuf> {
-    Ok(configured_data_home().unwrap_or_else(axiom_home))
+    match configured_data_home() {
+        Some(home) => Ok(home),
+        None => axiom_home(),
+    }
 }
 pub(crate) fn configured_data_home() -> Option<PathBuf> {
     std::env::var_os("AXIOM_DATA_HOME")

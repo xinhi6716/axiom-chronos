@@ -45,8 +45,7 @@ impl Fixture {
         let mut member = common::fake("fake_member");
         member.push(format!("--fake-script={}", script.display()));
         member.push(format!("--fake-log={}", member_log.display()));
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(codex);
         config.wsl = None;
         config.on_windows = false;

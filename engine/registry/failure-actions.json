@@ -132,6 +132,7 @@
     "csv": "Repair the CSV header or record named in the parser detail.",
     "dangling": "Restore or remove the reference to the missing object.",
     "decision_rows_required": "Record the missing decision rows and the evidence behind them.",
+    "default_home_forbidden": "Set AXIOM_HOME to a temporary directory for the test.",
     "desktop": "Inspect the desktop diagnostic and correct the named app dependency.",
     "dest_in_source": "Choose an output directory outside the source tree.",
     "dirty_baseline": "Select a clean committed baseline before capturing the source tree.",

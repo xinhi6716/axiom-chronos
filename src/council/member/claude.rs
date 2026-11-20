@@ -315,8 +315,13 @@ fn ask_claude(
         child.env_remove(name);
     }
     let _guard = if tools == Tools::ReadOnly {
-        let stage = ask.raw_path.and_then(Path::parent).map(|p| p.join("fable"))
-            .unwrap_or_else(|| crate::base::axiom_home().join("scratch/council/fable"));
+        let stage = match ask.raw_path.and_then(Path::parent) {
+            Some(parent) => parent.join("fable"),
+            None => match crate::base::axiom_home() {
+                Ok(home) => home.join("scratch/council/fable"),
+                Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
+            },
+        };
         match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, &stage) {
             Ok(guard) => guard,
             Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),

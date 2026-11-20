@@ -188,7 +188,6 @@ fn validation_signatures() {
         "pub struct ValidationKey{pub tree:String, pub command:String, pub toolchain:String, pub contract_rev:String, pub platform:String",
         "pub fn lookup(store:&Path, k:&ValidationKey)->Res<Option<Value>>",
         "pub fn lanes()->usize",
-        "pub fn lane_target(lane:usize)->PathBuf",
         "pub fn run_once(store:&Path, k:&ValidationKey, run:&mut dyn FnMut()->Res<Value>)->Res<Value>",
         "pub fn key_for(store:&Path, module:&str, repo:&Path)->Res<ValidationKey>",
         "pub struct PortableCommand{pub text:String, pub steps:Vec<Vec<String>>",
@@ -853,7 +852,7 @@ fn compile_time_table() {
     let _: fn(&Path, &str) -> Res<Vec<String>> = axiom::orch::dag::unit_inputs;
     let _: fn(&Path, &ValidationKey) -> Res<Option<Value>> = axiom::orch::validation::lookup;
     let _: fn() -> usize = axiom::orch::validation::lanes;
-    let _: fn(usize) -> PathBuf = axiom::orch::validation::lane_target;
+    let _: fn(usize) -> Res<PathBuf> = axiom::orch::validation::lane_target;
     let _: fn(&Path, &Path, &str) -> Res<()> = axiom::orch::validation::integration_gate;
     let _: fn(&Path, &ValidationKey, &mut dyn FnMut() -> Res<Value>) -> Res<Value> =
         axiom::orch::validation::run_once;
@@ -1109,7 +1108,7 @@ fn stubs_behave() {
     assert_eq!(key.platform, std::env::consts::OS);
     assert_eq!(lanes(), 2);
     assert_eq!(
-        lane_target(3),
+        lane_target(3).unwrap(),
         axiom::base::data_home().unwrap().join("build-lanes/3")
     );
     assert!(lookup(path, &key).unwrap().is_none());
@@ -1414,8 +1413,8 @@ fn fix_preflight_defaults_to_fix_and_registration_stays_pass_through() {
 fn lane_target_reports_config_home_fallback() {
     if std::env::var_os("AXIOM_TEST_LANE_FALLBACK").is_some() {
         assert_eq!(
-            axiom::orch::validation::lane_target(3),
-            axiom::base::axiom_home().join("build-lanes/3")
+            axiom::orch::validation::lane_target(3).unwrap(),
+            axiom::base::axiom_home().unwrap().join("build-lanes/3")
         );
         return;
     }

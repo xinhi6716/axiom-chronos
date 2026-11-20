@@ -56,8 +56,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![common::python(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned(), format!("--fake-log={}", temp.path().join("codex.log").display())]);
         config.wsl = None;
         config.on_windows = false;
@@ -130,8 +129,7 @@ fn claim_child() {
         let log = std::path::Path::new(&home).join("codex.log");
         let wrapper = std::path::Path::new(&home).join("wrapper.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(PathBuf::from(&home));
+        let mut config = Config::from_home(Some(PathBuf::from(&home)));
         config.codex = Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]);
         config.wsl = None; config.on_windows = false;
         let bridge = Bridge::new(config);
@@ -330,8 +328,7 @@ fn usage_child(store: &str, repo: &str, mode: &str) {
     let _ = fs::remove_file(home.join("codex.log"));
     let wrapper = home.join("usage-wrapper.py");
     fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-    let mut config = Config::from_env();
-    config.data_home = Some(home.clone());
+    let mut config = Config::from_home(Some(home.clone()));
     config.codex = Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), home.join("codex.log").to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]);
     config.wsl = None;
     config.on_windows = false;
