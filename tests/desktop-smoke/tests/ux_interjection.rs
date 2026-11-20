@@ -9,7 +9,7 @@ use axiom::desktop::{
     },
     Store,
 };
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 use std::{
     sync::{
@@ -107,6 +107,11 @@ fn panel_receipts_pause_replan_and_recovery(cx: &mut TestAppContext) {
         std::env::set_var("AXIOM_HOME", &settings_dir);
         cx.update(|cx| cx.set_global(Store::open(false)));
         click(cx, window, "open-interjection");
+        cx.update_window(window, |_, window, _| {
+            let send = window.try_find("action:dialog.interjection.send");
+            assert!(send.is_some_and(|button| button.path().contains(&"dialog.interjection.prompt".into())),
+                "the interjection opener must render the registered send action inside its dialog");
+        }).unwrap();
         for (id, en, zh) in [
             (
                 "interject-pause-first",

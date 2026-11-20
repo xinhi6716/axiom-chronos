@@ -162,10 +162,10 @@ fn contract_virtual_list_and_bounded_snapshot_state() {
 
 #[test]
 fn contract_wishes_fault_panel_and_actions() {
-    let source = include_str!("../wishes.rs");
-    for needle in ["Panel::new(\"wishes.list\"", "action:wishes.make-wish", "action:wishes.mark-all-read", "faults::active(\"wishes.list\""] {
-        assert!(source.contains(needle), "wishes must register its panel, actions and fault handling: {needle}");
-    }
+    let target = crate::desktop::targets::find("wishes").unwrap();
+    assert_eq!(target.panels, ["wishes.list"], "the wishes fault matrix must exercise the list panel");
+    assert_eq!(target.actions, ["action:wishes.make-wish", "action:wishes.mark-all-read"],
+        "the wishes matrix must exercise both registered actions");
 }
 
 #[test]
@@ -178,6 +178,9 @@ fn contract_session_view_stays_in_its_group() {
 
 #[test]
 fn contract_control_exposes_overlay_openers() {
+    use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
+    let _: [fn(&Entity<AppState>, &mut Window, &mut App); 2] =
+        [open_control_dialog, open_interjection_dialog];
     let source = include_str!("../control.rs");
     for name in ["open_control_dialog", "open_interjection_dialog"] {
         assert!(source.contains(&format!("pub(crate) fn {name}(")), "R5 overlay opener must exist: {name}");
@@ -186,23 +189,35 @@ fn contract_control_exposes_overlay_openers() {
 
 #[test]
 fn wishes_target_prepares_supported_states_and_rejects_the_rest() {
-    use crate::desktop::{demo, model::Screen, targets::{self, CaptureState}};
+    use crate::desktop::{demo, model::{panel_state, PanelState, Screen}, targets::{self, CaptureState, Opening, Unregistered}};
     let wishes = targets::find("wishes").expect("wishes target must be registered");
     for state in [CaptureState::Live, CaptureState::Empty, CaptureState::Error] {
         let mut app = demo::state();
+        app.view = Screen::Run;
+        let live_runs = app.runs.len();
         assert!(targets::prepare(&wishes, state, &mut app).is_ok(), "wishes must prepare {state:?}");
-    }
-    for state in [CaptureState::Action] {
-        let mut app = demo::state();
-        let refused = targets::prepare(&wishes, state, &mut app);
-        assert_eq!(refused.as_ref().err().map(|e| e.state), Some(state), "wishes must reject unsupported state {state:?}");
+        assert_eq!(app.view, Screen::Wishes, "{state:?} must select the wishes screen");
+        let panel = panel_state(&app.feeds.runs, app.runs.is_empty());
+        match state {
+            CaptureState::Live => assert_eq!(app.runs.len(), live_runs, "live capture must retain the snapshot"),
+            CaptureState::Empty => assert_eq!(panel, PanelState::Empty, "empty capture must prepare an empty list"),
+            CaptureState::Error => assert!(matches!(panel, PanelState::Failed(_)), "error capture must prepare a failed list"),
+            CaptureState::Action => unreachable!(),
+        }
     }
     let mut foreign = wishes.clone();
     foreign.id = "wishes.unknown";
-    let mut app = demo::state();
-    let refused = targets::prepare(&foreign, CaptureState::Live, &mut app);
-    assert_eq!(refused.as_ref().err().map(|e| e.target.as_str()), Some("wishes.unknown"), "wishes must reject a registration it does not own");
-    assert_eq!(wishes.opening, targets::Opening::Screen(Screen::Wishes));
+    let mut wrong_screen = wishes.clone();
+    wrong_screen.opening = Opening::Screen(Screen::Memory);
+    for (target, state) in [(&wishes, CaptureState::Action), (&foreign, CaptureState::Live), (&wrong_screen, CaptureState::Empty)] {
+        let mut app = demo::state();
+        app.view = Screen::Run;
+        let before = app.runs.len();
+        assert_eq!(targets::prepare(target, state, &mut app), Err(Unregistered { target: target.id.into(), state }),
+            "prepare must refuse an unregistered wishes target/state before changing its snapshot: {:?} {state:?}", target.opening);
+        assert_eq!((app.view, app.runs.len()), (Screen::Run, before), "refused capture must preserve the current screen and rows");
+    }
+    assert_eq!(wishes.opening, Opening::Screen(Screen::Wishes));
 }
 
 #[test]

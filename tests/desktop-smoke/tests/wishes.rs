@@ -380,6 +380,51 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     assert_rows(cx, &[(0, "Updated wish 0"), (1, "Updated wish 1"), (2, "Updated wish 2")], &[3, 999]);
 }
 
+#[gpui_kit::test]
+fn wishes_target_opens_prepared_states_and_refuses_foreign_openings(cx: &mut TestAppContext) {
+    use axiom::desktop::targets::{self, CaptureState, Opening, Target, Unregistered};
+
+    let target = targets::find("wishes").unwrap();
+    let state = cx.new(|_| demo::state());
+    let shell_state = state.clone();
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true));
+        gpui_kit::open_window(Default::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(shell_state, false, window, cx))
+        })
+    }).unwrap();
+    let open = |cx: &mut TestAppContext, target: &Target, capture: CaptureState| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_target(target, capture, window, cx))
+        }).unwrap()
+    };
+
+    for capture in [CaptureState::Live, CaptureState::Empty, CaptureState::Error] {
+        state.update(cx, |state, cx| {
+            targets::prepare(&target, capture, state).unwrap();
+            cx.notify();
+        });
+        assert_eq!(open(cx, &target, capture), Ok(()), "the shell must open prepared wishes {capture:?}");
+        ux_support::capture(cx, window);
+        cx.update_window(window, |_, window, _| {
+            assert!(window.try_find("wishes.list").is_some(), "prepared wishes {capture:?} must render its panel");
+        }).unwrap();
+    }
+
+    state.update(cx, |state, cx| state.set_view(Screen::Run, cx));
+    let mut foreign = target.clone();
+    foreign.opening = Opening::Dialog("unregistered");
+    for (candidate, capture) in [(&target, CaptureState::Action), (&foreign, CaptureState::Live)] {
+        assert_eq!(open(cx, candidate, capture), Err(Unregistered { target: candidate.id.into(), state: capture }),
+            "open must reject an unregistered wishes opening or state: {:?} {capture:?}", candidate.opening);
+        assert_eq!(state.read_with(cx, |state, _| state.view), Screen::Run,
+            "a refused wishes opening must preserve the current screen");
+    }
+}
+
 mod approval_submit {
     use super::*;
     use axiom::base::{Failure, Res};
