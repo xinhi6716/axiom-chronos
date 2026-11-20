@@ -23,14 +23,7 @@ pub fn compose() {
         crate::orch::ext::install_setup(super::orch_upper);
         crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
-        crate::install_accept_gates!(
-            crate::engine::policy,
-            crate::engine::pstack,
-            crate::playbook,
-            crate::prose,
-            crate::linux::run_validation
-        )
-        .expect("install the CLI evidence gates");
+        crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
         for installed in [
             crate::council::MemberUsage::install_claude_call(),

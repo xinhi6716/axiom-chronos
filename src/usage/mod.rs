@@ -6,7 +6,7 @@
 
 pub mod gemini;
 pub mod laya;
-pub mod price;
+pub use crate::base::price;
 // r9-p5b begin
 pub mod extensions;
 // r9-p5b end

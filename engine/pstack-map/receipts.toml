@@ -17,7 +17,7 @@ module = "receipts"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/attempts.rs::price_usage", "src/usage/report.rs::attempt_summary"]
+code = ["src/orch/attempts.rs::price_usage", "src/base/metering.rs::attempt_summary"]
 tests = [
   { fn = "tests/attempt_receipts.rs::unpriced_model_reported_unknown_not_zero", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/attempt_receipts.rs::provider_totals_match_fixture_without_allocating_non_unit_attempts", first = "ccc84306", platforms = ["windows", "linux"] },

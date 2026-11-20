@@ -10,6 +10,8 @@ pub mod events;
 pub mod goal;
 pub mod ipc;
 pub mod locks;
+pub mod price;
+pub(crate) mod metering;
 pub mod proc;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]

@@ -1,5 +1,5 @@
 use crate::base::{self, Failure, Res};
-use crate::usage::price;
+use crate::base::price;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
