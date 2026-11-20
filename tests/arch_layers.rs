@@ -278,39 +278,51 @@ fn claude_adapter_belongs_to_the_council_member_module() {
     );
 }
 
+fn claude_stream_usage(
+    home: &Path,
+    model: &str,
+    messages: &[(&str, serde_json::Value)],
+    closing: serde_json::Value,
+) -> axiom::seams::CallUsage {
+    use serde_json::json;
+
+    axiom::cli::compose::compose();
+    let mut events: Vec<_> = messages.iter().map(|(id, usage)| {
+        json!({"type": "assistant", "message": {"id": id, "usage": usage}})
+    }).collect();
+    events.push(json!({"type": "result", "is_error": false, "result": "{\"ok\":true}", "usage": closing}));
+    let stream = events.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    let request = axiom::seams::ClaudeRequest {
+        command: vec![common::python(), "-I".into(), "-c".into(),
+            "import sys; sys.stdin.read(); print(sys.argv[1])".into(), stream],
+        model: model.into(),
+        prompt: "test".into(),
+        cwd: home.into(),
+        schema: json!({"type": "object", "required": ["ok"]}),
+        timeout: std::time::Duration::from_secs(15),
+    };
+    let (answer, usage) = axiom::seams::claude_call().unwrap().call(&request).unwrap();
+    assert_eq!(answer, json!({"ok": true}));
+    usage
+}
+
 #[test]
 fn claude_stream_deduplicates_cache_and_settles_reported_output() {
-    use axiom::seams::{claude_call, ClaudeRequest};
     use serde_json::json;
 
     if !common::in_isolated_member_home() {
         return;
     }
-    axiom::cli::compose::compose();
     let home = common::temp();
-    let adapter = claude_call().unwrap();
     let invoke = |closing_output: u64| {
-        let assistant = |id: &str, usage| json!({
-            "type": "assistant", "message": {"id": id, "usage": usage}
-        });
-        let stream = [
-            assistant("a", json!({"input_tokens": 10, "cache_read_input_tokens": 4})),
-            assistant("a", json!({"input_tokens": 10, "cache_creation_input_tokens": 3})),
-            assistant("b", json!({"input_tokens": 2})),
-            json!({"type": "result", "is_error": false, "result": "{\"ok\":true}",
-                "usage": {"input_tokens": 19, "output_tokens": closing_output}}),
-        ].map(|event| event.to_string()).join("\n");
-        let request = ClaudeRequest {
-            command: vec![common::python(), "-I".into(), "-c".into(),
-                "import sys; sys.stdin.read(); print(sys.argv[1])".into(), stream],
-            model: "claude-experimental-x".into(),
-            prompt: "test".into(),
-            cwd: home.path().into(),
-            schema: json!({"type": "object", "required": ["ok"]}),
-            timeout: std::time::Duration::from_secs(15),
-        };
-        let (answer, usage) = adapter.call(&request).unwrap();
-        assert_eq!(answer, json!({"ok": true}));
+        let usage = claude_stream_usage(
+            home.path(), "claude-experimental-x", &[
+                ("a", json!({"input_tokens": 10, "cache_read_input_tokens": 4})),
+                ("a", json!({"input_tokens": 10, "cache_creation_input_tokens": 3})),
+                ("b", json!({"input_tokens": 2})),
+            ],
+            json!({"input_tokens": 19, "output_tokens": closing_output}),
+        );
         (usage.input_tokens, usage.output_tokens)
     };
     assert_eq!(invoke(7), (Some(19), Some(7)), "deduplicated input includes cache reads and writes");
@@ -318,6 +330,46 @@ fn claude_stream_deduplicates_cache_and_settles_reported_output() {
         invoke(0), (Some(19), Some(0)),
         "a closing result reporting zero output must settle that field even when every assistant omitted it"
     );
+}
+
+#[test]
+fn claude_stream_preserves_partial_message_usage_until_settled() {
+    use axiom::{council::FABLE_MODEL, usage::price};
+    use serde_json::{json, Value};
+
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let home = common::temp();
+    let counts = |messages: &[(&str, Value)], closing| {
+        let usage = claude_stream_usage(home.path(), FABLE_MODEL, messages, closing);
+        (usage.input_tokens, usage.output_tokens, usage.usd)
+    };
+    let split = [("a", json!({"cache_read_input_tokens": 0})), ("a", json!({"output_tokens": 0}))];
+    assert_eq!(
+        counts(&split, Value::Null), (Some(0), Some(0), Some(0.0)),
+        "separate blocks of one message must retain each explicitly reported zero"
+    );
+    let partial = [
+        ("a", json!({"input_tokens": 10, "output_tokens": 3})),
+        ("b", json!({"output_tokens": 1})),
+    ];
+    assert_eq!(
+        counts(&partial, Value::Null), (None, Some(4), None),
+        "a missing message input must leave the input total and price unknown"
+    );
+    let unreported = [("a", json!({"input_tokens": 9, "output_tokens": 2})), ("b", Value::Null)];
+    assert_eq!(
+        counts(&unreported, Value::Null), (None, None, None),
+        "an unreported message must not turn partial sums into a complete call"
+    );
+    let settled = counts(&partial, json!({"input_tokens": 15}));
+    assert_eq!(
+        (settled.0, settled.1), (Some(15), Some(4)),
+        "closing input must settle missing message input without double counting"
+    );
+    let expected = price::usd(FABLE_MODEL, &price::CallUsage { input: 15, output: 4, ..Default::default() }).unwrap();
+    assert!(settled.2.is_some_and(|usd| (usd - expected).abs() < 1e-12), "price must use the settled input once");
 }
 
 #[test]

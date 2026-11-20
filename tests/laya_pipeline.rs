@@ -351,6 +351,10 @@ fn status_text_reports_state_runtime_and_usage() {
         },
     )
     .unwrap();
+    assert!(
+        axiom::base::laya_dir(&spec.home).join(".orch.lock").is_file(),
+        "the status fixture must hold the Laya store lock through the usage append"
+    );
     assert_eq!(pipeline::status_text(&spec.home).unwrap(), format!(
         "mode: shadow\nkill: yes\nruntime: found {}\npromotion needs: laya\npromotion triage: laya\nLaya:\n  v1: tokens 12, GPU hours 1, compute units unknown\n",
         runtime.display()
