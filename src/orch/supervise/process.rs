@@ -3,6 +3,7 @@ use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    ffi::OsStr,
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     process,
@@ -142,7 +143,17 @@ pub(super) fn start(store: &Path, repo: &Path) -> Res<u32> {
     }
     state::set_stopped(&store, false)?;
     let exe = std::env::current_exe().map_err(io)?;
-    let child = detached(&exe, &store, &repo).map_err(io)?;
+    let child = crate::base::proc::spawn_detached(
+        &exe,
+        &[
+            OsStr::new("supervise"),
+            OsStr::new("--store"),
+            store.as_os_str(),
+            OsStr::new("--repo"),
+            repo.as_os_str(),
+        ],
+        &store.join("supervise.log"),
+    ).map_err(io)?;
     let identity = process_start(child);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -165,98 +176,6 @@ pub(super) fn start(store: &Path, repo: &Path) -> Res<u32> {
             ));
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[cfg(unix)]
-fn detached(exe: &Path, store: &Path, repo: &Path) -> std::io::Result<u32> {
-    use std::{os::unix::process::CommandExt, process::Stdio};
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(store.join("supervise.log"))?;
-    let mut cmd = crate::base::proc::cmd(exe);
-    cmd.arg("supervise")
-        .arg("--store")
-        .arg(store)
-        .arg("--repo")
-        .arg(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log);
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn()?;
-    let pid = child.id();
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(pid)
-}
-
-#[cfg(windows)]
-fn detached(exe: &Path, store: &Path, repo: &Path) -> std::io::Result<u32> {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{
-            CreateProcessW, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION,
-            STARTUPINFOW,
-        },
-    };
-    let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
-    let mut line = Vec::new();
-    for arg in [
-        exe.as_os_str(),
-        OsStr::new("supervise"),
-        OsStr::new("--store"),
-        store.as_os_str(),
-        OsStr::new("--repo"),
-        repo.as_os_str(),
-    ] {
-        if !line.is_empty() {
-            line.push(u16::from(b' '));
-        }
-        line.push(u16::from(b'"'));
-        let start = line.len();
-        line.extend(arg.encode_wide());
-        let trailing = line[start..]
-            .iter()
-            .rev()
-            .take_while(|c| **c == u16::from(b'\\'))
-            .count();
-        line.extend(std::iter::repeat_n(u16::from(b'\\'), trailing));
-        line.push(u16::from(b'"'));
-    }
-    line.push(0);
-    unsafe {
-        let mut startup: STARTUPINFOW = std::mem::zeroed();
-        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut child: PROCESS_INFORMATION = std::mem::zeroed();
-        if CreateProcessW(
-            application.as_ptr(),
-            line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-            ptr::null(),
-            ptr::null(),
-            &startup,
-            &mut child,
-        ) == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        CloseHandle(child.hThread);
-        CloseHandle(child.hProcess);
-        Ok(child.dwProcessId)
     }
 }
 

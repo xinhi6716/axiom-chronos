@@ -55,6 +55,97 @@ pub fn spawn_group(command: &mut Command) -> std::io::Result<Child> {
     }
     command.spawn()
 }
+
+#[cfg(unix)]
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[&std::ffi::OsStr],
+    stderr: &Path,
+) -> std::io::Result<u32> {
+    use std::os::unix::process::CommandExt;
+    let mut command = checked_cmd(exe).map_err(std::io::Error::other)?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(stderr)?;
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[&std::ffi::OsStr],
+    _stderr: &Path,
+) -> std::io::Result<u32> {
+    use std::{io, os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            CreateProcessW, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION,
+            STARTUPINFOW,
+        },
+    };
+    super::locks::child_allowed().map_err(io::Error::other)?;
+    let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut line = Vec::new();
+    let slash = u16::from(b'\\');
+    let quote = u16::from(b'"');
+    for arg in std::iter::once(exe.as_os_str()).chain(args.iter().copied()) {
+        if !line.is_empty() {
+            line.push(u16::from(b' '));
+        }
+        line.push(quote);
+        let mut trailing = 0;
+        for code in arg.encode_wide() {
+            if code == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "nul in process argument"));
+            }
+            if code == quote {
+                line.extend(std::iter::repeat_n(slash, trailing + 1));
+            }
+            line.push(code);
+            trailing = if code == slash { trailing + 1 } else { 0 };
+        }
+        line.extend(std::iter::repeat_n(slash, trailing));
+        line.push(quote);
+    }
+    line.push(0);
+    unsafe {
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut child: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut child,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+        Ok(child.dwProcessId)
+    }
+}
+
 pub fn kill_pid_tree(pid: u32) -> Res<()> {
     #[cfg(unix)]
     if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
