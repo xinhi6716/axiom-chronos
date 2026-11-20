@@ -187,27 +187,29 @@ fn held_worktree_refuses_second_writer() {
 #[test]
 fn release_writer_retries_after_repo_is_restored() {
     let f = Fixture::new();
-    let writer = f.writer("a");
+    let repo = f.repo.with_file_name("repo-view");
+    git(&f.repo, &["worktree", "add", "--detach", repo.to_str().unwrap()]);
+    let writer = wt::writer_for_with(&f.store, &repo, "a", &pass).unwrap();
     let ledger = Ledger::open(&f.home).unwrap();
-    let moved = f.repo.with_file_name("repo-away");
-    fs::rename(&f.repo, &moved).unwrap();
-    let release = wt::release_writer(&f.store, &f.repo, "a");
-    fs::rename(&moved, &f.repo).unwrap();
+    let moved = repo.with_file_name("repo-away");
+    fs::rename(&repo, &moved).unwrap();
+    let release = wt::release_writer(&f.store, &repo, "a");
+    fs::rename(&moved, &repo).unwrap();
     assert!(
         matches!(&release, Err(e) if e.kind == "writer_held"),
         "release must report a retryable held writer while its repo is missing: {release:?}"
     );
     assert!(ledger.in_use(&writer.path).unwrap(), "failed release lost the ledger lease");
     assert!(
-        matches!(wt::writer_for_with(&f.store, &f.repo, "a", &pass), Err(e) if e.kind == "writer_held"),
+        matches!(wt::writer_for_with(&f.store, &repo, "a", &pass), Err(e) if e.kind == "writer_held"),
         "failed release lost the writer lock"
     );
-    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    wt::release_writer(&f.store, &repo, "a").unwrap();
     assert!(!ledger.in_use(&writer.path).unwrap(), "successful retry kept the ledger lease");
     assert!(!writer.path.exists(), "successful retry kept the disposable worktree");
-    let next = f.writer("a");
+    let next = wt::writer_for_with(&f.store, &repo, "a", &pass).unwrap();
     assert_eq!(next.path, writer.path);
-    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    wt::release_writer(&f.store, &repo, "a").unwrap();
 }
 
 #[test]
