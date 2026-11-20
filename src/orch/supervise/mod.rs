@@ -1,10 +1,7 @@
 use crate::base::{Failure, Res};
 use crate::seams::contracts::{InputTooLarge, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
 use serde_json::Value;
-use std::{
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::Path;
 
 pub(crate) mod cycle;
 mod decisions;
@@ -85,12 +82,9 @@ fn io(err: impl std::fmt::Display) -> Failure {
     Failure::new("io", err.to_string())
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
+fn now_ms(store: &Path) -> Res<u64> {
+    u64::try_from(crate::base::clock::now_ms(Some(store))?)
+        .map_err(|_| Failure::new("invalid_clock", "negative supervisor clock"))
 }
 
 impl From<InputTooLarge> for Failure {

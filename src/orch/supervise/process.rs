@@ -120,7 +120,7 @@ pub(super) fn register(store: &Path, owner: &Owner) -> Res<Registration> {
     }
     let record = Record {
         owner: owner.clone(),
-        started_ms: now_ms(),
+        started_ms: now_ms(store)?,
         exe: std::env::current_exe().map_err(io)?,
         lease_ms: super::LEASE_MS,
         active: true,

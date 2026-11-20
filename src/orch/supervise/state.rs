@@ -202,6 +202,7 @@ pub(super) fn checkpoint(
     change: impl FnOnce(&mut Entry),
 ) -> Res<()> {
     update(store, |j| {
+        let now = now_ms(store)?;
         let entry = j
             .entries
             .get_mut(unit)
@@ -209,7 +210,7 @@ pub(super) fn checkpoint(
                 e.lease.fence == lease.fence
                     && e.lease.owner == lease.owner
                     && e.lease.attempt_id == lease.attempt_id
-                    && e.lease.expires_ms > now_ms()
+                    && e.lease.expires_ms > now
                     && e.stage == from
             })
             .ok_or_else(|| {
@@ -251,13 +252,17 @@ pub(super) fn transition(
 }
 
 pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(String, Entry)>> {
-    maintain_at(store, owner, renew, now_ms())
-}
-
-fn maintain_at(store: &Path, owner: &Owner, renew: bool, now: u64) -> Res<Vec<(String, Entry)>> {
     update(store, |j| {
         let mut changed = false;
         let mut lost = vec![];
+        if !j
+            .entries
+            .values()
+            .any(|e| e.stage.active() || e.stage == Stage::WaitingExpiry)
+        {
+            return Ok((lost, false));
+        }
+        let now = now_ms(store)?;
         for (unit, entry) in &mut j.entries {
             if entry.stage == Stage::WaitingExpiry && entry.lease.expires_ms <= now {
                 entry.stage = Stage::Released;

@@ -230,7 +230,8 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                             .remove(&unit)
                             .filter(|cached| cached == &brief)
                             .unwrap_or(brief);
-                        let Some(lease) = state::claim(store, &unit, &owner, now_ms())? else {
+                        let Some(lease) = state::claim(store, &unit, &owner, now_ms(store)?)?
+                        else {
                             continue;
                         };
                         let task = Arc::new(Task {
