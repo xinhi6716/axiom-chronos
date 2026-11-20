@@ -208,6 +208,11 @@ pub fn write_full(store: &Path, repo: &Path, timestamp: impl FnOnce() -> String)
     }
 }
 
+#[allow(dead_code)]
+pub fn full_passes_after(store: &Path, repo: &Path, previous: &str) {
+    write_full(store, repo, || observed_after(previous, base::now_iso));
+}
+
 pub fn assert_current_evidence(store: &Path, repo: &Path) {
     let path = store.join("evidence/full.jsonl");
     let text = fs::read_to_string(path).unwrap_or_default();

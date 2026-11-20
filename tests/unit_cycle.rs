@@ -270,13 +270,6 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
     let f = Fixture::new(&[("one", "echo ok")], "echo accepted");
     assert_eq!(f.cycle("one")["next"], "review");
     orch::record_review(&f.store, &["one".into()], "claude-review", true, &f.repo).unwrap();
-    let verify = orch::evidence(&f.store, "one")
-        .unwrap()
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-        .unwrap();
-    orch::append_evidence(&f.store, "one", &verify).unwrap();
     let brief = f.store.join("two.brief");
     fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
     let mut units = fs::read_to_string(f.store.join("units.tsv")).unwrap();
@@ -287,6 +280,7 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
     else {
         panic!()
     };
+    fs::write(f.repo.join("src/mod.py"), "peer edit\n").unwrap();
     orch::finish_unit(
         &f.store,
         "two",
@@ -297,6 +291,12 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
         &json!({"status":"completed"}),
     )
     .unwrap();
+    let revision = proof_fixture::git_head(&f.repo);
+    proof_fixture::proof_for_verify(&f.store, "two", &revision);
+    assert_eq!(orch::record_verify(&f.store, "one", &f.repo).unwrap().exit_code, 0);
+    proof_fixture::proof_for_verify(&f.store, "one", &revision);
+    let evidence = orch::evidence(&f.store, "one").unwrap();
+    assert_eq!(evidence.last().and_then(orch::evidence::carried_by), Some(vec!["two".into()]));
     let r = f.cycle("one");
     assert_eq!(r["accept"]["ran"], true, "{r}");
     assert_eq!(r["next"], "done", "{r}");

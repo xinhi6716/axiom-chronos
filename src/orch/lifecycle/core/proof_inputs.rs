@@ -14,6 +14,12 @@ struct Verify {
     output_sha256: String,
 }
 
+impl Verify {
+    fn matches(&self, row: &Evidence) -> bool {
+        self.command == row.command && self.tree == row.commit && self.exit == row.exit_code
+    }
+}
+
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -53,7 +59,7 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
     }
     let runs = rows.get(verify.evidence_start..).ok_or_else(|| invalid("missing attempt evidence"))?;
     let latest = runs.iter().rfind(|r| r.kind == "verify").ok_or_else(|| invalid("missing VERIFY row"))?;
-    if latest.command != verify.command || latest.commit != verify.tree || latest.exit_code != verify.exit {
+    if !verify.matches(latest) {
         return Err(Failure::new("conflict", "VERIFY changed while preparing proof"));
     }
     let status = |exit: i32| if exit == 0 { "PASS" } else { "FAIL" };
@@ -109,10 +115,14 @@ pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
         };
         let verify: Verify = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
         if verify.tree.is_empty() { return Ok(None); }
+        let rows = evidence(store, unit)?;
+        if rows.iter().rfind(|row| row.kind == "verify").is_some_and(|latest| !verify.matches(latest)) {
+            return Ok(None);
+        }
         if read_claims(store)?.iter().any(|c| c.unit == unit && c.attempt != verify.attempt_id) {
             return Err(Failure::new("conflict", "proof observation belongs to a previous claim"));
         }
-        let receipt = observed_rows(store, unit, &verify, &evidence(store, unit)?)?;
+        let receipt = observed_rows(store, unit, &verify, &rows)?;
         let history = match fs::read_to_string(store.join("evidence/proof.jsonl")) {
             Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
             result => result.map_err(io)?,
