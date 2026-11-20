@@ -474,6 +474,36 @@ fn experiment(hypothesis: Value) -> Value {
 }
 
 #[test]
+fn partial_token_totals_are_null_only_for_the_incomplete_field() {
+    let known = usage(0, 5, 3);
+    for (missing, partial) in [
+        ("input_cached", Usage { input_cached: None, ..known.clone() }),
+        ("input_uncached", Usage { input_uncached: None, ..known.clone() }),
+        ("output", Usage { output: None, ..known.clone() }),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let store = home.path();
+        module_store(store);
+        for (id, measured) in [("before", &known), ("partial", &partial), ("after", &known)] {
+            let mut claim = attempt(id, "codex", "gpt-6.1-terra");
+            claim.unit = Some("done".into());
+            hooks::on_claim(store, &claim).unwrap();
+            hooks::on_settle(store, id, AttemptEnd::Completed, measured).unwrap();
+        }
+        let summary = &report(store)["attempt_usage"];
+        for group in [&summary["by_model"], &summary["by_verified_module"]["finished"]] {
+            let total = &group["codex"]["gpt-6.1-terra"];
+            for (field, sum) in [("input_cached", 0), ("input_uncached", 15), ("output", 9)] {
+                let expected = if field == missing { Value::Null } else { json!(sum) };
+                assert_eq!(total.get(field), Some(&expected),
+                    "a partial {missing} must leave its total null and preserve complete {field} counts");
+            }
+            assert_eq!(total["unknown_count"], 1);
+        }
+    }
+}
+
+#[test]
 fn hillclimb_attempt_records_delta() {
     let home = tempfile::tempdir().unwrap();
     let store = home.path();
@@ -643,6 +673,72 @@ fn settled_row(store: &Path, id: &str) -> Value {
         .into_iter()
         .find(|row| row["kind"] == "settle" && row["attempt_id"] == id)
         .unwrap_or_else(|| panic!("missing settle row for {id}"))
+}
+
+fn experiment_file(store: &Path, id: &str) -> std::path::PathBuf {
+    let hash = axiom::seams::sha256_hex(id.as_bytes());
+    store.join("receipts/experiments").join(format!("{hash}.json"))
+}
+
+#[test]
+fn reconcile_recovers_the_whole_batch_with_a_corrupt_experiment() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    crashed_unit(store, "damaged", "first");
+    crashed_unit(store, "healthy", "second");
+    attempts::record_experiment(store, "healthy", store, &experiment(Value::Null)).unwrap();
+    fs::write(experiment_file(store, "damaged"), b"{").unwrap();
+    write_checkpoint(store, "first", &json!({
+        "unit": "first", "attempt_id": "damaged", "side_effect_in_flight": true
+    }));
+
+    let recovered = attempts::reconcile(store);
+    assert!(recovered.is_ok(),
+        "a corrupt experiment must allow reconciliation of every dead attempt: {recovered:?}");
+    assert_eq!(recovered.unwrap(), ["damaged", "healthy"]);
+    let damaged = settled_row(store, "damaged");
+    assert_eq!(damaged["end"], "interrupted");
+    assert!(damaged["evidence_errors"]["experiment"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(damaged.get("metric").is_none());
+    let healthy = settled_row(store, "healthy");
+    assert_eq!(healthy["end"], "crashed");
+    assert_eq!(healthy["delta"], -2.0);
+    assert!(healthy.get("evidence_errors").is_none());
+    assert!(attempts::reconcile(store).unwrap().is_empty());
+    assert_eq!(events(store).len(), 4, "replaying recovery must keep one terminal row per attempt");
+}
+
+#[test]
+fn settle_records_unreadable_optional_evidence_and_keeps_reported_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::create_dir(store.join("checkpoints")).unwrap();
+    for unit in ["directory", "malformed"] {
+        let mut claim = attempt(unit, "codex", "gpt-6.1-terra");
+        claim.unit = Some(unit.into());
+        hooks::on_claim(store, &claim).unwrap();
+        let path = store.join("checkpoints").join(format!("{unit}.json"));
+        if unit == "directory" {
+            fs::create_dir(path).unwrap();
+            fs::create_dir_all(experiment_file(store, unit)).unwrap();
+        } else {
+            fs::write(path, b"{").unwrap();
+        }
+        let result = hooks::on_settle(store, unit, AttemptEnd::Failed, &usage(1, 2, 3));
+        assert!(result.is_ok(), "checkpoint read errors must allow a terminal receipt: {result:?}");
+        let row = settled_row(store, unit);
+        assert_eq!(row["end"], "failed");
+        assert_eq!(row["usage"]["output"], 3);
+        let errors = &row["evidence_errors"];
+        assert!(errors["checkpoint"].as_str().is_some_and(|s| !s.is_empty()),
+            "unreadable checkpoints must be diagnosed on the receipt");
+        if unit == "directory" {
+            assert!(errors["experiment"].as_str().is_some_and(|s| !s.is_empty()),
+                "both unreadable evidence files must be diagnosed");
+        } else {
+            assert!(errors.get("experiment").is_none());
+        }
+    }
 }
 
 #[test]
@@ -1291,6 +1387,24 @@ fn has_reconcile_production_caller(dir: &Path) -> bool {
         }
     }
     false
+}
+
+#[test]
+fn pstack_source_probe_rejects_a_mention_without_a_call() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("recovery.rs"),
+        "/// See attempts::reconcile(store).\nfn message() -> &'static str { \"attempts::reconcile(store)\" }").unwrap();
+    assert!(!has_reconcile_production_caller(source.path()),
+        "a comment or string must not count as production recovery wiring");
+}
+
+#[test]
+fn receipts_pstack_map_installs_with_the_engine() {
+    let home = tempfile::tempdir().unwrap();
+    let installed = axiom::engine::plugin_dir(home.path()).unwrap();
+    let map = fs::read(installed.join("pstack-map/receipts.toml"));
+    assert!(map.is_ok(), "the installed engine must contain the receipts Pstack map: {map:?}");
+    assert_eq!(map.unwrap(), include_bytes!("../engine/pstack-map/receipts.toml").as_slice());
 }
 
 #[test]

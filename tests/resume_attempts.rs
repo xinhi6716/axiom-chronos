@@ -439,6 +439,30 @@ fn release_without_open_receipt_keeps_claim() {
 }
 
 #[test]
+fn release_with_a_corrupt_experiment_settles_and_clears_the_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected claim") };
+    let dir = f.store.join("receipts/experiments");
+    fs::create_dir_all(&dir).unwrap();
+    let hash = axiom::seams::sha256_hex(attempt_id.as_bytes());
+    fs::write(dir.join(format!("{hash}.json")), b"{").unwrap();
+
+    let result = orch::release_claim(&f.store, "one", &attempt_id);
+    assert!(result.is_ok(), "a corrupt experiment must allow release to settle its claim: {result:?}");
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&attempt_id));
+    assert!(!f.store.join("checkpoints/one.json").exists());
+    orch::attempts::settle(&f.store, &attempt_id, orch::attempts::AttemptEnd::Failed,
+        &orch::attempts::Usage::default()).unwrap();
+    let journal = fs::read_to_string(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let rows: Vec<Value> = journal.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "a settlement retry must preserve the first terminal receipt");
+    assert_eq!(rows[1]["attempt_id"], attempt_id);
+    assert_eq!(rows[1]["end"], "interrupted");
+    assert!(rows[1]["evidence_errors"]["experiment"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
 fn finish_without_open_receipt_keeps_claim_and_checkpoint() {
     let f = Fixture::new(&[("one", "echo ok")], "echo ok");
     let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
