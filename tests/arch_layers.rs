@@ -142,6 +142,22 @@ fn review_stats_does_not_name_orch() {
 }
 
 #[test]
+fn review_stats_data_collectors_have_no_loader_panic() {
+    let source = include_str!("../src/usage/review_stats.rs");
+    for name in ["collect_first_pass_data", "astra_summary_data", "collect_data"] {
+        let body = source
+            .split_once(&format!("pub fn {name}("))
+            .and_then(|(_, body)| body.split_once("\n}"))
+            .unwrap_or_else(|| panic!("review stats is missing the data entry point {name}"))
+            .0;
+        assert!(
+            ![".expect(", ".unwrap(", "panic!("].iter().any(|pattern| body.contains(pattern)),
+            "{name} must not use a panicking assertion for already-loaded snapshots"
+        );
+    }
+}
+
+#[test]
 fn engine_calls_do_not_name_council() {
     assert_no_uses(
         "R2-3 #19: engine calls must not depend on council",
