@@ -464,8 +464,13 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
                 .unwrap();
             Ok(json!({"entry": title, "input": typed}))
         }
-        fn lint(&self, _: &Path, _: &Path) -> axiom::base::Res<Vec<serde_json::Value>> {
-            Ok(vec![])
+        fn lint(&self, _: &Path, project: &Path) -> axiom::base::Res<Vec<serde_json::Value>> {
+            let finding = if project.ends_with("broken-report") {
+                json!({"kind":"bad_kind_pair"})
+            } else {
+                json!({"kind":"bad_kind_pair","message":"fixture edge has the wrong kind"})
+            };
+            Ok(vec![finding])
         }
     }
 
@@ -503,6 +508,18 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
         ),
         (true, &report, &report, &json!(true)),
         "the CLI migration and both typed writes must use the installed graph transaction"
+    );
+    let findings = memory.lint("p", &project);
+    assert!(
+        findings.is_ok_and(|items| items.iter().any(|item| {
+            item.kind == "bad_kind_pair" && item.message == "fixture edge has the wrong kind"
+        })),
+        "memory lint must preserve the installed adapter's finding kind and message"
+    );
+    let malformed = memory.lint("p", &project.join("broken-report"));
+    assert!(
+        malformed.err().is_some_and(|e| e.kind == "invalid_graph_lint"),
+        "memory lint must reject an incomplete graph finding"
     );
 }
 
