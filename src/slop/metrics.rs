@@ -1,6 +1,6 @@
 use super::{
     ast::{self, Edge},
-    git::{error, io, Git},
+    git::{error, Git},
     rules,
 };
 use crate::base::Res;
@@ -8,20 +8,22 @@ use proc_macro2::TokenTree;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
 };
 use syn::visit::{self, Visit};
 
 pub fn edges(repo: &Path) -> Res<Value> {
-    let commit = Git(repo).revision("HEAD")?;
+    let git = Git(repo);
+    let commit = git.revision("HEAD")?;
+    let paths = git.paths(&commit, "src")?;
+    if !paths.iter().any(|path| path.starts_with("src/")) {
+        return Err(error("slop_io", "no src/ directory in the selected commit"));
+    }
     let mut sources = BTreeMap::new();
-    collect(repo, &repo.join("src"), &mut sources)?;
-    let tests = repo.join("tests");
-    match fs::metadata(&tests) {
-        Ok(_) => collect(repo, &tests, &mut sources)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io(&tests, e)),
+    for path in paths.into_iter().chain(git.paths(&commit, "tests")?) {
+        if path.ends_with(".rs") && !rules::S03.exempts(&path) {
+            sources.insert(path.clone(), git.blob(&commit, &path)?);
+        }
     }
     let parsed = sources
         .iter()
@@ -172,40 +174,6 @@ fn reachable<'a>(node: &'a str, links: &BTreeMap<&'a str, Vec<&'a str>>) -> BTre
         }
     }
     seen
-}
-
-fn collect(root: &Path, directory: &Path, files: &mut BTreeMap<String, String>) -> Res<()> {
-    for entry in fs::read_dir(directory).map_err(|e| io(directory, e))? {
-        let entry = entry.map_err(|e| io(directory, e))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|e| io(&path, e))?;
-        if kind.is_dir() {
-            collect(root, &path, files)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            if !kind.is_file() {
-                return Err(error(
-                    "slop_io",
-                    format!("{}: expected regular Rust file", path.display()),
-                ));
-            }
-            let name = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(Path::to_str)
-                .ok_or_else(|| {
-                    error(
-                        "slop_io",
-                        format!("invalid UTF-8 Rust path: {}", path.display()),
-                    )
-                })?;
-            if rules::S03.exempts(&name.replace('\\', "/")) {
-                continue;
-            }
-            let text = fs::read_to_string(&path).map_err(|e| io(&path, e))?;
-            files.insert(name.replace('\\', "/"), text);
-        }
-    }
-    Ok(())
 }
 
 #[derive(Default)]

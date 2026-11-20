@@ -91,32 +91,33 @@ impl Git<'_> {
             "--find-renames",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            "--diff-filter=AMRT",
             base,
             head,
             "--",
             "*.rs",
         ])?;
-        let mut changes: Vec<Change> = Vec::new();
+        let mut changes = Vec::new();
+        let mut change = Change::default();
         let mut in_header = false;
         for line in diff.lines() {
             if line.starts_with("diff --git ") {
+                if change.before.is_some() || change.after.is_some() {
+                    changes.push(std::mem::take(&mut change));
+                }
                 in_header = true;
+            } else if let Some(path) = line.strip_prefix("rename from ").filter(|_| in_header) {
+                change.before = Some(unquote(path)?);
+            } else if let Some(path) = line.strip_prefix("rename to ").filter(|_| in_header) {
+                change.after = Some(unquote(path)?);
+            } else if let Some(path) = line.strip_prefix("--- ").filter(|_| in_header) {
+                change.before = patch_path(path, "a/")?;
             } else if let Some(path) = line.strip_prefix("+++ ").filter(|_| in_header) {
-                let path = unquote(path.trim_end_matches('\t'))?;
-                let path = path
-                    .strip_prefix("b/")
-                    .ok_or_else(|| bad_diff("missing head path"))?;
-                changes.push(Change {
-                    path: path.to_owned(),
-                    added: Vec::new(),
-                });
+                change.after = patch_path(path, "b/")?;
                 in_header = false;
             } else if let Some(hunk) = line.strip_prefix("@@ -") {
-                let change = changes
-                    .last_mut()
-                    .filter(|_| !in_header)
-                    .ok_or_else(|| bad_diff("hunk before a head path"))?;
+                if in_header || change.before.is_none() && change.after.is_none() {
+                    return Err(bad_diff("hunk before a path"));
+                }
                 let (_, to) = hunk.split_once(" +").ok_or_else(|| bad_diff(hunk))?;
                 let (to, _) = to.split_once(" @@").ok_or_else(|| bad_diff(hunk))?;
                 let (start, count) = to.split_once(',').unwrap_or((to, "1"));
@@ -131,12 +132,25 @@ impl Git<'_> {
                 }
             }
         }
+        if change.before.is_some() || change.after.is_some() {
+            changes.push(change);
+        }
         Ok(changes)
     }
 }
 
 fn bad_diff(detail: &str) -> Failure {
     error("slop_diff", format!("invalid Git patch: {detail}"))
+}
+
+fn patch_path(path: &str, prefix: &str) -> Res<Option<String>> {
+    let path = unquote(path.trim_end_matches('\t'))?;
+    if path == "/dev/null" {
+        return Ok(None);
+    }
+    path.strip_prefix(prefix)
+        .map(|path| Some(path.to_owned()))
+        .ok_or_else(|| bad_diff("missing path prefix"))
 }
 
 fn unquote(path: &str) -> Res<String> {
@@ -177,8 +191,10 @@ fn unquote(path: &str) -> Res<String> {
     String::from_utf8(output).map_err(|_| bad_diff(path))
 }
 
+#[derive(Default)]
 pub(super) struct Change {
-    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
     pub added: Vec<Range<usize>>,
 }
 

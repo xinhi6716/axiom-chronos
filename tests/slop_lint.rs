@@ -1,77 +1,16 @@
-use axiom::{
-    base::proc::cmd,
-    slop::{edges, lint_diff, Violation},
-};
+use axiom::slop::{edges, lint_diff, Violation, ViolationKind};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path, process::Output, time::Instant};
-use tempfile::TempDir;
+use std::{collections::BTreeSet, fs, path::Path, time::Instant};
+
+#[path = "fixtures/slop/regressions.rs"]
+mod regressions;
+#[path = "fixtures/slop/repo.rs"]
+mod repo;
+
+use repo::Repo;
 
 const INV: &str = "engine/slop/s05-inventory.json";
-
-struct Repo(TempDir);
-
-impl Repo {
-    fn new() -> Self {
-        let repo = Self(tempfile::tempdir().unwrap());
-        repo.git(&["init", "-q"]);
-        repo.git(&["config", "user.name", "Slop fixture"]);
-        repo.git(&["config", "user.email", "slop@example.invalid"]);
-        repo.git(&["config", "core.autocrlf", "false"]);
-        repo
-    }
-
-    fn path(&self) -> &Path {
-        self.0.path()
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        let path = self.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let output = cmd("git")
-            .args(args)
-            .current_dir(self.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "fixture git {args:?}: {:?}",
-            output
-        );
-        String::from_utf8(output.stdout).unwrap().trim().into()
-    }
-
-    fn commit(&self) -> String {
-        self.git(&["add", "--all"]);
-        self.git(&["commit", "-qm", "fixture", "--allow-empty"]);
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    fn cli(&self, args: &[&str]) -> Output {
-        let home = tempfile::tempdir().unwrap();
-        let fake = home.path().join("fake-model");
-        cmd(env!("CARGO_BIN_EXE_axiom"))
-            .args(["lint", "--code"])
-            .args(args)
-            .current_dir(self.path())
-            .env("AXIOM_HOME", home.path())
-            .env("AXIOM_CLAUDE_CMD", &fake)
-            .env("AXIOM_AGY_CMD", &fake)
-            .env("AXIOM_CODEX_CMD", &fake)
-            .output()
-            .unwrap()
-    }
-
-    fn diff(&self, file: &str, before: &str, after: &str) -> (String, String) {
-        self.write(file, before);
-        let base = self.commit();
-        self.write(file, after);
-        (base, self.commit())
-    }
-}
+const LISTED_SLEEP: &str = "std::thread::sleep(delay())";
 
 fn layers() -> Value {
     json!([
@@ -153,20 +92,6 @@ fn s02_file_over_800_lines_flagged() {
         lint(&repo, &oversized, &repo.commit(), None).is_empty(),
         "unchanged large file is allowed"
     );
-}
-
-#[test]
-fn s02_allows_edits_and_shrinkage_above_800_lines() {
-    let repo = Repo::new();
-    repo.write("src/a.rs", &format!("{}fn old() {{}}\n", "\n".repeat(802)));
-    let base = repo.commit();
-    for blank_lines in [802, 801] {
-        repo.write("src/a.rs", &format!("{}fn new() {{}}\n", "\n".repeat(blank_lines)));
-        assert!(
-            !ids(&lint(&repo, &base, &repo.commit(), None)).contains("S02"),
-            "same-size edits and partial shrinkage do not trigger S02 ({blank_lines})"
-        );
-    }
 }
 
 #[test]
@@ -276,7 +201,11 @@ fn external_constraint_without_link_routed_to_lane() {
     assert!(
         found
             .iter()
-            .any(|v| v.rule_id == "S01" && v.kind == "comment" && v.how.contains("comment lane")),
+            .any(|v| {
+                v.rule_id == "S01"
+                    && v.kind == ViolationKind::Comment
+                    && v.how.contains("comment lane")
+            }),
         "unlinked external constraint is an S01 comment lane finding"
     );
 }
@@ -363,25 +292,6 @@ fn unresolved_path_is_error() {
     assert!(
         result.is_err_and(|e| e.kind == "unresolved_path" && e.message.contains("misspelled")),
         "a missing crate module produces an unresolved path error with the symbol"
-    );
-}
-
-#[test]
-fn edges_measure_the_reported_commit() {
-    let repo = Repo::new();
-    repo.write("src/lib.rs", "pub mod a; pub mod b;\n");
-    repo.write("src/a.rs", "fn call() { crate::b::run(); }\n");
-    repo.write("src/b.rs", "pub fn run() {}\n");
-    let commit = repo.commit();
-    let before = edges(repo.path()).unwrap();
-    assert_eq!(before["commit"], commit);
-    assert!(!before["edges"].as_array().unwrap().is_empty());
-    repo.write("src/a.rs", "fn call() {}\n");
-    repo.write("src/untracked.rs", "fn unexpected() {}\n");
-    assert_eq!(
-        edges(repo.path()).unwrap(),
-        before,
-        "working-tree edits must not change metrics for the reported commit"
     );
 }
 
@@ -500,34 +410,6 @@ fn s04_accepts_a_registered_ignore() {
 }
 
 #[test]
-fn s04_checks_nested_conditional_ignores() {
-    let repo = Repo::new();
-    let ignored = concat!(
-        "#[test]\n#[cfg_attr(unix, cfg_attr(debug_assertions, ignore = \"manual\"))]\n",
-        "fn checked() {}\n",
-    );
-    let (base, head) = repo.diff("tests/example.rs", "", ignored);
-    assert!(
-        lint(&repo, &base, &head, None)
-            .iter()
-            .any(|v| v.rule_id == "S04" && v.line == 2),
-        "unregistered conditional ignore triggers S04 on its attribute"
-    );
-    repo.write(
-        "engine/arch/ignored.toml",
-        concat!(
-            "[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
-            "reason = \"manual\"\nowner = \"release\"\n",
-            "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
-        ),
-    );
-    assert!(
-        lint(&repo, &base, &repo.commit(), None).is_empty(),
-        "conditional ignores honor the same registry and reason"
-    );
-}
-
-#[test]
 fn s05_new_fixed_delay_flagged() {
     let repo = Repo::new();
     let after = concat!(
@@ -585,133 +467,6 @@ fn normal_lint_rejects_an_inventory_expansion_without_code_changes() {
     assert!(
         lint_diff(repo.path(), &base, &head, None).is_err_and(|e| e.kind == "slop_inventory"),
         "a committed candidate cannot expand the inventory with an unchanged Rust tree"
-    );
-}
-
-const LISTED_SLEEP: &str = "std::thread::sleep(delay())";
-
-fn listed_delay(repo: &Repo) {
-    repo.write(
-        INV,
-        &json!([
-            {"file": "src/a.rs", "line": 2, "snippet": LISTED_SLEEP, "class": "retry_backoff"}
-        ])
-        .to_string(),
-    );
-    repo.write(
-        "src/a.rs",
-        &format!("fn stays() {{}}\nfn wait() {{ {LISTED_SLEEP}; }}\n"),
-    );
-}
-
-#[test]
-fn s05_split_moves_one_site_without_grandfathering_copies() {
-    let repo = Repo::new();
-    listed_delay(&repo);
-    let base = repo.commit();
-    repo.write("src/a.rs", "fn stays() {}\n");
-    repo.write("src/b.rs", &format!("fn moved() {{ {LISTED_SLEEP}; }}\n"));
-    let moved = repo.commit();
-    assert!(
-        lint(&repo, &base, &moved, None).is_empty(),
-        "a split preserves a listed snippet across files"
-    );
-    let run = repo.cli(&["--ratchet", "--base", &base, "--head", &moved]);
-    assert!(run.status.success(), "real ratchet accepts the split: {run:?}");
-    let inventory = fs::read_to_string(repo.path().join(INV)).unwrap();
-    let rows: Value = serde_json::from_str(&inventory).unwrap();
-    assert_eq!(
-        rows,
-        json!([{"file":"src/b.rs","line":1,"snippet":LISTED_SLEEP,"class":"retry_backoff"}]),
-        "ratchet moves the unique entry and preserves its audited class"
-    );
-    let committed = repo.commit();
-    assert!(
-        lint(&repo, &base, &committed, None).is_empty(),
-        "normal lint accepts the committed ratchet output"
-    );
-    repo.write("src/c.rs", &format!("fn copied() {{ {LISTED_SLEEP}; }}\n"));
-    let copied = repo.commit();
-    assert_eq!(
-        lint(&repo, &committed, &copied, None)
-            .into_iter()
-            .map(|v| (v.rule_id, v.file))
-            .collect::<Vec<_>>(),
-        [("S05".into(), "src/c.rs".into())],
-        "a retained snippet cannot also exempt a copy"
-    );
-    assert_eq!(
-        lint(&repo, &base, &copied, None)
-            .into_iter()
-            .map(|v| (v.rule_id, v.file))
-            .collect::<Vec<_>>(),
-        [("S05".into(), "src/c.rs".into())],
-        "one moved inventory entry cannot exempt two new occurrences"
-    );
-}
-
-#[test]
-fn normal_lint_refuses_to_retire_a_live_wait() {
-    let repo = Repo::new();
-    listed_delay(&repo);
-    let base = repo.commit();
-    repo.write(INV, "[]");
-    let hidden = repo.commit();
-    assert!(
-        lint_diff(repo.path(), &base, &hidden, None)
-            .is_err_and(|e| e.kind == "slop_inventory"),
-        "removing an inventory row cannot hide a live wait in an unchanged source file"
-    );
-    repo.write("src/a.rs", "fn stays() {}\n");
-    repo.write("src/b.rs", &format!("fn moved() {{ {LISTED_SLEEP}; }}\n"));
-    assert!(
-        lint_diff(repo.path(), &base, &repo.commit(), None)
-            .is_err_and(|e| e.kind == "slop_inventory"),
-        "removing an inventory row cannot hide a wait moved to another file"
-    );
-}
-
-#[test]
-fn s05_initial_inventory_is_checked_against_the_base_tree() {
-    let repo = Repo::new();
-    repo.write("src/a.rs", &format!("fn wait() {{ {LISTED_SLEEP}; }}\n"));
-    let base = repo.commit();
-    repo.write(
-        INV,
-        &json!([{"file":"src/a.rs","line":1,"snippet":LISTED_SLEEP,"class":"retry_backoff"}])
-            .to_string(),
-    );
-    let head = repo.commit();
-    assert!(
-        lint_diff(repo.path(), &base, &head, None).is_ok_and(|found| found.is_empty()),
-        "one-off inventory can list an existing wait on a repository's actual base"
-    );
-    repo.write("src/a.rs", &format!("fn wait() {{ {LISTED_SLEEP}; }}\nfn extra() {{ {LISTED_SLEEP}; }}\n"));
-    repo.write(
-        INV,
-        &json!([
-            {"file":"src/a.rs","line":1,"snippet":LISTED_SLEEP,"class":"retry_backoff"},
-            {"file":"src/a.rs","line":2,"snippet":LISTED_SLEEP,"class":"retry_backoff"}
-        ])
-        .to_string(),
-    );
-    assert!(
-        lint_diff(repo.path(), &base, &repo.commit(), None)
-            .is_err_and(|e| e.kind == "slop_inventory"),
-        "the initial inventory cannot seed a wait introduced by the candidate"
-    );
-}
-
-#[test]
-fn s05_stale_rows_do_not_exempt_new_waits() {
-    let repo = Repo::new();
-    listed_delay(&repo);
-    repo.write("src/a.rs", "fn stays() {}\n");
-    let base = repo.commit();
-    repo.write("src/a.rs", &format!("fn new() {{ {LISTED_SLEEP}; }}\n"));
-    assert!(
-        ids(&lint(&repo, &base, &repo.commit(), None)).contains("S05"),
-        "an inventory row whose snippet is absent at base grants no exemption"
     );
 }
 
@@ -885,7 +640,7 @@ fn for_worker_has_why_how_example() {
         why: "narration drifts".into(),
         how: "rename the function".into(),
         example: "tests/fixtures/slop/examples.rs".into(),
-        kind: "slop",
+        kind: ViolationKind::Slop,
     };
     assert_eq!(violation.for_worker(),
         "[RULE S01] at src/a.rs:42\nWHY: narration drifts\nHOW TO FIX: rename the function\nEXAMPLE: tests/fixtures/slop/examples.rs\n",
@@ -902,9 +657,14 @@ fn cli_reports_violations_and_propagates_git_failure() {
         Some(1),
         "real lint entry must fail for a violation: {run:?}"
     );
+    let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains("[RULE S01] at src/a.rs:1"),
+        stderr.contains("[RULE S01] at src/a.rs:1"),
         "real lint entry prints the worker finding"
+    );
+    assert!(
+        stderr.contains("S03 disabled (no architecture layers)"),
+        "the CLI records that the architecture rule was disabled"
     );
     let run = repo.cli(&["--base", "--help", "--head", &head]);
     assert_eq!(
@@ -943,19 +703,47 @@ fn cli_uses_baseline_when_no_record_exists() {
 #[test]
 fn a_two_thousand_line_diff_takes_under_one_second() {
     let repo = Repo::new();
-    let source: String = (0..2_000)
-        .map(|line| format!("fn symbol_{line}() {{}}\n"))
-        .collect();
-    let (base, head) = repo.diff("src/a.rs", "", &source);
+    repo.write("src/lib.rs", "pub mod a; pub mod b; pub mod z;\n");
+    repo.write("src/b.rs", "pub fn run() {}\n");
+    repo.write("src/z.rs", &format!("fn previous() {{ {LISTED_SLEEP}; }}\n"));
+    repo.write(
+        INV,
+        &json!([{"file":"src/z.rs","line":1,"snippet":LISTED_SLEEP,"class":"retry_backoff"}])
+            .to_string(),
+    );
+    repo.write(
+        "engine/arch/ignored.toml",
+        concat!(
+            "[[ignore]]\nfile = \"src/a.rs\"\ntest = \"registered\"\n",
+            "reason = \"manual\"\nowner = \"release\"\n",
+            "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
+        ),
+    );
+    let base = repo.commit();
+    let source = format!(
+        "use crate::b::run;\n#[test]\n#[ignore = \"manual\"]\nfn registered() {{}}\n\
+         #[test]\n#[ignore]\nfn unregistered() {{}}\n\
+         fn moved() {{ {LISTED_SLEEP}; }}\nfn new_wait() {{ std::thread::sleep(other_delay()); }}\n{}",
+        (9..2_000)
+            .map(|line| format!("fn symbol_{line}() {{}}\n"))
+            .collect::<String>()
+    );
+    repo.write("src/a.rs", &source);
+    repo.write("src/z.rs", "");
+    let head = repo.commit();
+    let layers = layers();
     let start = Instant::now();
-    let violations = lint(&repo, &base, &head, None);
-    assert!(
-        ids(&violations).contains("S02"),
-        "timed lint must evaluate the added Rust file"
+    let violations = lint(&repo, &base, &head, Some(&layers));
+    let elapsed = start.elapsed();
+    let rules: Vec<_> = violations.iter().map(|v| (v.rule_id.as_str(), v.line)).collect();
+    assert_eq!(
+        rules,
+        [("S02", 1), ("S03", 1), ("S04", 6), ("S05", 9)],
+        "timed lint applies layers and reads the ignore and delay registries"
     );
     assert!(
-        start.elapsed().as_secs_f64() < 1.0,
+        elapsed.as_secs_f64() < 1.0,
         "2,000-line lint exceeded one second: {:?}",
-        start.elapsed()
+        elapsed
     );
 }

@@ -1,34 +1,37 @@
 use super::{
-    ast::{self, Class, Delay, Index},
+    ast::{self, Delay},
     git::{error, io, Change, Git},
     rules::S05,
 };
 use crate::base::{atomic_write, Res};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
-    io::ErrorKind,
     path::Path,
 };
 
 const INVENTORY: &str = "engine/slop/s05-inventory.json";
-const INITIAL_REVISION: &str = "8322aab3a865d4c3bc61103a429b7a81d1e6f445";
-const INITIAL_BACKOFFS: &[(&str, usize)] = &[
-    ("src/base/mod.rs", 252),
-    ("src/desktop/data/outbox.rs", 81),
-    ("src/orch/store.rs", 666),
-    ("src/orch/store.rs", 1255),
-    ("src/orch/store.rs", 1268),
-    ("src/paper/http.rs", 191),
-    ("src/setup/mod.rs", 216),
-    ("src/setup/mod.rs", 563),
-    ("src/storage/archive.rs", 143),
-    ("src/storage/ledger.rs", 248),
-    ("src/storage/preflight.rs", 384),
-];
 
-fn decode(text: &str) -> Res<Vec<Delay>> {
-    let rows: Vec<Delay> = serde_json::from_str(text)
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    file: String,
+    line: usize,
+    snippet: String,
+    class: Class,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Class {
+    EventPoll,
+    RetryBackoff,
+    TestOnly,
+}
+
+fn decode(text: &str) -> Res<Vec<Entry>> {
+    let rows: Vec<Entry> = serde_json::from_str(text)
         .map_err(|e| error("slop_inventory", format!("{INVENTORY}: {e}")))?;
     if rows.iter().any(|row| {
         !row.file.ends_with(".rs")
@@ -48,15 +51,30 @@ fn decode(text: &str) -> Res<Vec<Delay>> {
     Ok(rows)
 }
 
-pub(super) fn at(git: &Git<'_>, rev: &str) -> Res<Option<Vec<Delay>>> {
+fn at(git: &Git<'_>, rev: &str) -> Res<Option<Vec<Entry>>> {
     git.optional_blob(rev, INVENTORY)?
         .map(|text| decode(&text))
         .transpose()
 }
 
-pub(super) fn validate_change(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
-    if base == head
-        || git
+fn tracked(rows: &[Entry]) -> Vec<(&str, &str, Class)> {
+    let mut tracked: Vec<_> = rows
+        .iter()
+        .map(|row| (row.file.as_str(), row.snippet.as_str(), row.class))
+        .collect();
+    tracked.sort_unstable();
+    tracked
+}
+
+pub(super) fn check(
+    git: &Git<'_>,
+    base: &str,
+    head: &str,
+    changes: &[Change],
+    scanned: BTreeMap<String, Vec<Delay>>,
+) -> Res<Vec<Delay>> {
+    let edited = base != head
+        && !git
             .text(&[
                 "diff",
                 "--name-only",
@@ -66,50 +84,50 @@ pub(super) fn validate_change(git: &Git<'_>, base: &str, head: &str) -> Res<()> 
                 "--",
                 INVENTORY,
             ])?
-            .is_empty()
-    {
-        return Ok(());
+            .is_empty();
+    let added_wait = changes.iter().any(|change| {
+        change
+            .after
+            .as_ref()
+            .and_then(|file| scanned.get(file))
+            .is_some_and(|sites| {
+                sites
+                    .iter()
+                    .any(|site| change.intersects(site.line, site.last))
+            })
+    });
+    if !edited && !added_wait {
+        return Ok(Vec::new());
     }
-    let next = at(git, head)?.ok_or_else(|| {
-        error(
-            "slop_inventory",
-            format!("{INVENTORY}: retain an empty inventory when all sites are removed"),
-        )
-    })?;
-    let previous = match at(git, base)? {
-        Some(rows) => rows,
-        None if base == INITIAL_REVISION => initial_sites(git, base)?,
-        None => {
+    let next = if edited {
+        let rows = at(git, head)?.ok_or_else(|| {
+            error(
+                "slop_inventory",
+                format!("{INVENTORY}: retain an empty inventory when all sites are removed"),
+            )
+        })?;
+        Some(rows)
+    } else {
+        None
+    };
+    let baseline = at(git, base)?;
+    let initial = baseline.is_none();
+    let previous = baseline.or_else(|| next.clone()).unwrap_or_default();
+    let (kept, added) = project(git, base, head, changes, previous, scanned, edited)?;
+    if let Some(mut next) = next {
+        let valid = if initial {
+            next.sort_unstable();
+            next == kept
+        } else {
+            tracked(&next) == tracked(&kept)
+        };
+        if !valid {
             return Err(error(
                 "slop_inventory",
-                format!("{INVENTORY}: missing trusted inventory"),
-            ))
-        }
-    };
-    retired(previous, &next).map(|_| ())
-}
-
-pub(super) fn added<'a>(
-    current: &'a [Delay],
-    old: &[Delay],
-    change: &Change,
-) -> Res<Vec<&'a Delay>> {
-    let mut available = BTreeMap::<&str, usize>::new();
-    for row in old.iter().filter(|row| row.file == change.path) {
-        let count = available.entry(&row.snippet).or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or_else(|| error("slop_inventory", "inventory count overflow"))?;
-    }
-    let mut ordered: Vec<_> = current.iter().collect();
-    ordered.sort_by_key(|row| change.intersects(row.line, row.last));
-    let mut added = Vec::new();
-    for row in ordered {
-        let remaining = available.entry(&row.snippet).or_default();
-        if let Some(left) = remaining.checked_sub(1) {
-            *remaining = left;
-        } else if change.intersects(row.line, row.last) {
-            added.push(row);
+                format!(
+                    "{INVENTORY}: inventory must match surviving waits; retired entries must be absent at head"
+                ),
+            ));
         }
     }
     Ok(added)
@@ -124,79 +142,97 @@ fn sites(git: &Git<'_>, rev: &str, file: &str) -> Res<Vec<Delay>> {
     Ok(ast::scan(file, &source, &parsed, None)?.delays)
 }
 
-fn preserve(current: Vec<Delay>, mut old: Vec<Delay>, retired: &[Delay]) -> Res<Vec<Delay>> {
+fn take_match(rows: &mut Vec<Entry>, site: &Delay) -> Option<Entry> {
+    let same = |row: &Entry| row.snippet == site.snippet;
+    let index = rows
+        .iter()
+        .position(|row| same(row) && row.line == site.line)
+        .or_else(|| rows.iter().position(same))?;
+    Some(rows.remove(index))
+}
+
+fn locate(mut row: Entry, site: Delay) -> Entry {
+    row.file = site.file;
+    row.line = site.line;
+    row
+}
+
+fn project(
+    git: &Git<'_>,
+    base: &str,
+    head: &str,
+    changes: &[Change],
+    previous: Vec<Entry>,
+    mut scanned: BTreeMap<String, Vec<Delay>>,
+    verify_all: bool,
+) -> Res<(Vec<Entry>, Vec<Delay>)> {
+    let changed: BTreeSet<_> = changes.iter().filter_map(|c| c.before.as_deref()).collect();
+    let present = if verify_all {
+        git.paths(base, "")?.into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut by_file = BTreeMap::<String, Vec<Entry>>::new();
+    for row in previous {
+        by_file.entry(row.file.clone()).or_default().push(row);
+    }
     let mut kept = Vec::new();
-    for site in current {
-        if let Some(index) = old
-            .iter()
-            .position(|row| row.file == site.file && row.snippet == site.snippet)
-        {
-            let mut row = old.swap_remove(index);
-            row.line = site.line;
-            kept.push(row);
-        } else if retired
-            .iter()
-            .any(|row| row.file == site.file && row.snippet == site.snippet)
-        {
-            return Err(error(
-                "slop_inventory",
-                format!(
-                    "{}:{}: retired fixed delay has returned",
-                    site.file, site.line
-                ),
-            ));
-        }
-    }
-    Ok(kept)
-}
-
-fn same_site(a: &Delay, b: &Delay) -> bool {
-    a.file == b.file && a.snippet == b.snippet && a.class == b.class
-}
-
-fn retired(mut previous: Vec<Delay>, next: &[Delay]) -> Res<Vec<Delay>> {
-    for row in next {
-        let Some(index) = previous.iter().position(|old| same_site(old, row)) else {
-            return Err(error(
-                "slop_inventory",
-                format!("{INVENTORY}: inventory cannot grow"),
-            ));
-        };
-        previous.swap_remove(index);
-    }
-    Ok(previous)
-}
-
-fn initial_sites(git: &Git<'_>, rev: &str) -> Res<Vec<Delay>> {
-    let mut sources = BTreeMap::new();
-    let mut parsed = BTreeMap::new();
-    for file in git
-        .paths(rev, "src")?
-        .into_iter()
-        .filter(|p| p.ends_with(".rs"))
-    {
-        let source = git.blob(rev, &file)?;
-        parsed.insert(file.clone(), ast::parse(&file, &source)?);
-        sources.insert(file, source);
-    }
-    let mut index = Index::new(parsed.keys().map(String::as_str), parsed.get("src/lib.rs"));
-    index.resolve_files(&parsed);
-    let mut rows = Vec::new();
-    for (file, ast) in &parsed {
-        if S05.exempts(file) {
-            continue;
-        }
-        let mut delays = ast::scan(file, &sources[file], ast, None)?.delays;
-        for site in &mut delays {
-            if index.is_test_file(file) {
-                site.class = Class::TestOnly;
-            } else if INITIAL_BACKOFFS.contains(&(file.as_str(), site.line)) {
-                site.class = Class::RetryBackoff;
+    let mut active = BTreeMap::<_, Vec<_>>::new();
+    for (file, mut rows) in by_file {
+        if changed.contains(file.as_str()) || (verify_all && present.contains(&file)) {
+            let matches = sites(git, base, &file)?
+                .into_iter()
+                .filter_map(|site| take_match(&mut rows, &site).map(|row| locate(row, site)));
+            if changed.contains(file.as_str()) {
+                active.insert(file, matches.collect());
+            } else {
+                kept.extend(matches);
             }
         }
-        rows.extend(delays);
     }
-    Ok(rows)
+
+    let mut pending = Vec::new();
+    let mut moved = Vec::new();
+    for change in changes {
+        let Some(file) = &change.after else {
+            continue;
+        };
+        let mut local = change
+            .before
+            .as_ref()
+            .and_then(|before| active.remove(before))
+            .unwrap_or_default();
+        if S05.exempts(file) || (local.is_empty() && change.added.is_empty()) {
+            moved.extend(local);
+            continue;
+        }
+        let mut current = match scanned.remove(file) {
+            Some(sites) => sites,
+            None => sites(git, head, file)?,
+        };
+        current.sort_by_key(|site| change.intersects(site.line, site.last));
+        for site in current {
+            let added = change.intersects(site.line, site.last);
+            if let Some(row) = take_match(&mut local, &site) {
+                kept.push(locate(row, site));
+            } else if added {
+                pending.push(site);
+            }
+        }
+        moved.extend(local);
+    }
+    moved.extend(active.into_values().flatten());
+    moved.sort_unstable();
+    let mut added = Vec::new();
+    for site in pending {
+        if let Some(index) = moved.iter().position(|row| row.snippet == site.snippet) {
+            kept.push(locate(moved.remove(index), site));
+        } else {
+            added.push(site);
+        }
+    }
+    kept.sort_unstable();
+    Ok((kept, added))
 }
 
 pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
@@ -216,48 +252,41 @@ pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
         .map_err(|e| io(lock_path, e))?;
     lock.lock().map_err(|e| io(lock_path, e))?;
 
+    if git.revision("HEAD")? != head {
+        return Err(error(
+            "slop_inventory",
+            "--ratchet requires the checked-out HEAD",
+        ));
+    }
+    let baseline = at(git, base)?.ok_or_else(|| {
+        error(
+            "slop_inventory",
+            format!("{INVENTORY}: missing trusted inventory"),
+        )
+    })?;
     let path = git.0.join(INVENTORY);
-    let baseline = at(git, base)?;
-    let working = match fs::read_to_string(&path) {
-        Ok(text) => Some(decode(&text)?),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(io(&path, e)),
-    };
-    let mut rows = match (baseline, working) {
-        (None, None) if base == INITIAL_REVISION && head == INITIAL_REVISION => {
-            initial_sites(git, head)?
-        }
-        (Some(baseline), Some(working)) => {
-            if git.revision("HEAD")? != head {
-                return Err(error(
-                    "slop_inventory",
-                    "--ratchet requires the checked-out HEAD",
-                ));
-            }
-            let retired = retired(baseline, &working)?;
-            let present: BTreeSet<_> = git.paths(head, "")?.into_iter().collect();
-            let paths: BTreeSet<_> = working
-                .iter()
-                .chain(&retired)
-                .map(|row| row.file.as_str())
-                .collect();
-            let mut all = Vec::new();
-            for file in paths.into_iter().filter(|file| present.contains(*file)) {
-                all.extend(sites(git, head, file)?);
-            }
-            preserve(all, working, &retired)?
-        }
-        _ => {
+    let mut working = decode(&fs::read_to_string(&path).map_err(|e| io(&path, e))?)?;
+    let same_wait = |a: &Entry, b: &Entry| a.snippet == b.snippet && a.class == b.class;
+    let mut trusted = baseline.clone();
+    for row in &working {
+        let Some(index) = trusted.iter().position(|old| same_wait(old, row)) else {
+            return Err(error("slop_inventory", "inventory cannot grow"));
+        };
+        trusted.swap_remove(index);
+    }
+    let changes = git.changes(base, head)?;
+    let (rows, _) = project(git, base, head, &changes, baseline, BTreeMap::new(), true)?;
+    for row in &rows {
+        let Some(index) = working.iter().position(|old| same_wait(old, row)) else {
             return Err(error(
                 "slop_inventory",
-                format!("{INVENTORY}: missing trusted inventory"),
-            ))
-        }
-    };
-    rows.sort_by(|a, b| (&a.file, a.line, &a.snippet).cmp(&(&b.file, b.line, &b.snippet)));
+                format!("{}:{}: retired fixed delay has returned", row.file, row.line),
+            ));
+        };
+        working.swap_remove(index);
+    }
     let mut bytes =
         serde_json::to_vec_pretty(&rows).map_err(|e| error("slop_inventory", e.to_string()))?;
     bytes.push(b'\n');
-    fs::create_dir_all(git.0.join("engine/slop")).map_err(|e| io(&path, e))?;
     atomic_write(&path, &bytes).map_err(|e| io(&path, e))
 }

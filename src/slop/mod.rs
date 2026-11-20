@@ -26,7 +26,13 @@ pub struct Violation {
     pub why: String,
     pub how: String,
     pub example: String,
-    pub kind: &'static str,
+    pub kind: ViolationKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ViolationKind {
+    Slop,
+    Comment,
 }
 
 impl Violation {
@@ -60,19 +66,26 @@ fn lint(
     layers: Option<&BTreeMap<String, u64>>,
 ) -> Res<Vec<Violation>> {
     let mut violations = Vec::new();
-    inventory::validate_change(git, base, head)?;
     let changes = git.changes(base, head)?;
     let mut parsed = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    for change in changes.iter().filter(|change| !S01.exempts(&change.path)) {
-        let file = &change.path;
+    for change in &changes {
+        let Some(file) = change.after.as_ref().filter(|file| !S01.exempts(file)) else {
+            continue;
+        };
+        if change.added.is_empty() {
+            continue;
+        }
         let source = git.blob(head, file)?;
         let lines = source.lines().count();
         if lines > 800 && !S02.exempts(file) {
-            violations.push(S02.finding(file, change.added.first().map_or(1, |range| range.start)));
-        }
-        if change.added.is_empty() {
-            continue;
+            let grew = match &change.before {
+                Some(before) => lines > git.blob(base, before)?.lines().count(),
+                None => true,
+            };
+            if grew {
+                violations.push(S02.finding(file, change.added[0].start));
+            }
         }
         for comment in rules::comments(file, &source)? {
             if change.includes(comment.line) {
@@ -104,9 +117,11 @@ fn lint(
         None
     };
     let mut registry = None;
-    let mut inventory = None;
-    for change in changes {
-        let file = &change.path;
+    let mut waits = BTreeMap::new();
+    for change in &changes {
+        let Some(file) = &change.after else {
+            continue;
+        };
         let Some(ast) = parsed.get(file) else {
             continue;
         };
@@ -149,12 +164,10 @@ fn lint(
                 );
             }
             let bare = entry.test.rsplit("::").next();
-            let unique = scan
+            let unique = !scan
                 .ignores
                 .iter()
-                .filter(|other| other.test.rsplit("::").next() == bare)
-                .count()
-                == 1;
+                .any(|other| other.test != entry.test && other.test.rsplit("::").next() == bare);
             if !registry
                 .as_ref()
                 .is_some_and(|reg| reg.contains(file, &entry.test, &entry.reason, unique))
@@ -162,18 +175,12 @@ fn lint(
                 violations.push(S04.finding(file, entry.first));
             }
         }
-        if !scan.delays.is_empty() && !S05.exempts(file) {
-            if inventory.is_none() {
-                inventory = Some(inventory::at(git, base)?.unwrap_or_default());
-            }
-            for site in inventory::added(
-                &scan.delays,
-                inventory.as_deref().unwrap_or_default(),
-                &change,
-            )? {
-                violations.push(S05.finding(file, site.line));
-            }
+        if !S05.exempts(file) {
+            waits.insert(file.clone(), scan.delays);
         }
+    }
+    for site in inventory::check(git, base, head, &changes, waits)? {
+        violations.push(S05.finding(&site.file, site.line));
     }
     violations.sort_by(|a, b| (&a.file, a.line, &a.rule_id).cmp(&(&b.file, b.line, &b.rule_id)));
     violations.dedup_by(|a, b| a.file == b.file && a.line == b.line && a.rule_id == b.rule_id);

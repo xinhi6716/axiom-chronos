@@ -131,6 +131,32 @@ fn test_only(attrs: &[Attribute]) -> bool {
     })
 }
 
+fn ignore_reasons(meta: &Meta, reasons: &mut Vec<String>) -> syn::Result<()> {
+    if meta.path().is_ident("ignore") {
+        let reason = match meta {
+            Meta::NameValue(value) => match &value.value {
+                Expr::Lit(expr) => match &expr.lit {
+                    syn::Lit::Str(reason) => reason.value(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        reasons.push(reason);
+    } else if let Meta::List(list) = meta {
+        if list.path.is_ident("cfg_attr") {
+            let args = list.parse_args_with(
+                syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,
+            )?;
+            for meta in args.iter().skip(1) {
+                ignore_reasons(meta, reasons)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Index {
     pub top: BTreeSet<String>,
     root_items: BTreeSet<String>,
@@ -286,10 +312,6 @@ impl Index {
         }
     }
 
-    pub fn is_test_file(&self, file: &str) -> bool {
-        self.paths.get(file).is_some_and(|(_, test)| *test)
-    }
-
     fn location(&self, file: &str) -> (Names, bool) {
         self.paths
             .get(file)
@@ -339,25 +361,11 @@ pub(super) struct Ignore {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Delay {
     pub file: String,
     pub line: usize,
     pub snippet: String,
-    pub class: Class,
-    #[serde(skip)]
     pub last: usize,
-}
-
-use serde::Deserialize;
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Class {
-    EventPoll,
-    RetryBackoff,
-    TestOnly,
 }
 
 pub(super) struct Scan {
@@ -378,7 +386,6 @@ pub(super) fn scan(file: &str, text: &str, ast: &syn::File, index: Option<&Index
         scopes: vec![bindings(&ast.items)],
         executors: Executors::default(),
         is_test: inherited_test || file.starts_with("tests/") || test_only(&ast.attrs),
-        function: String::new(),
         result: Scan {
             edges: Vec::new(),
             ignores: Vec::new(),
@@ -407,7 +414,6 @@ struct Scanner<'a> {
     executors: Executors,
     binary: bool,
     is_test: bool,
-    function: String,
     result: Scan,
     failure: Option<Failure>,
 }
@@ -554,22 +560,11 @@ impl Scanner<'_> {
             ));
             return;
         };
-        let class = if self.is_test {
-            Class::TestOnly
-        } else if self.function.contains("retry")
-            || self.function.contains("backoff")
-            || snippet.contains("backoff")
-        {
-            Class::RetryBackoff
-        } else {
-            Class::EventPoll
-        };
         self.result.delays.push(Delay {
             file: self.file.to_owned(),
             line,
             last: span.end().line,
             snippet: snippet.split_whitespace().collect::<Vec<_>>().join(" "),
-            class,
         });
     }
 }
@@ -603,48 +598,46 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         let name = ident(&node.sig.ident);
-        let function = std::mem::replace(&mut self.function, name.clone());
         let test = self.is_test;
         self.is_test |= test_only(&node.attrs);
-        for attr in node.attrs.iter().filter(|a| a.path().is_ident("ignore")) {
-            let reason = match &attr.meta {
-                Meta::NameValue(value) => match &value.value {
-                    Expr::Lit(expr) => match &expr.lit {
-                        syn::Lit::Str(reason) => reason.value(),
-                        _ => String::new(),
-                    },
-                    _ => String::new(),
-                },
-                _ => String::new(),
-            };
+        for attr in &node.attrs {
+            let mut reasons = Vec::new();
+            if let Err(e) = ignore_reasons(&attr.meta, &mut reasons) {
+                self.failure = Some(error(
+                    "slop_parse",
+                    format!("{}:{}: {e}", self.file, e.span().start().line),
+                ));
+                return;
+            }
+            if reasons.is_empty() {
+                continue;
+            }
             let qualified = self
                 .module
                 .iter()
                 .chain(std::iter::once(&name))
                 .cloned()
                 .collect::<Vec<_>>();
-            self.result.ignores.push(Ignore {
+            let qualified = qualified.join("::");
+            self.result.ignores.extend(reasons.into_iter().map(|reason| Ignore {
                 first: attr.span().start().line,
                 last: attr.span().end().line,
-                test: qualified.join("::"),
+                test: qualified.clone(),
                 reason,
-            });
+            }));
         }
         let executors = std::mem::replace(&mut self.executors, Executors::function(&node.sig));
         visit::visit_item_fn(self, node);
         self.executors = executors;
         self.is_test = test;
-        self.function = function;
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
         let test = self.is_test;
         self.is_test |= test_only(&node.attrs);
-        let function = std::mem::replace(&mut self.function, ident(&node.sig.ident));
         let executors = std::mem::replace(&mut self.executors, Executors::function(&node.sig));
         visit::visit_impl_item_fn(self, node);
         self.executors = executors;
-        self.function = function;
         self.is_test = test;
     }
 

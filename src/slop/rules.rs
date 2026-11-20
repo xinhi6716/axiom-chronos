@@ -1,4 +1,4 @@
-use super::{git::error, Violation};
+use super::{git::error, Violation, ViolationKind};
 use crate::base::Res;
 use proc_macro2::{TokenStream, TokenTree};
 use regex::Regex;
@@ -31,7 +31,7 @@ impl Rule {
             why: self.why.into(),
             how: self.how.into(),
             example: self.example.into(),
-            kind: "slop",
+            kind: ViolationKind::Slop,
         }
     }
 }
@@ -175,16 +175,14 @@ pub(super) fn comment_finding(file: &str, comment: Comment<'_>) -> Option<Violat
         && (text.starts_with("SPDX-License-Identifier:")
             || text.starts_with("Copyright ")
             || text.starts_with("Licensed under ")))
-        || ["rustfmt:", "clippy:", "lint:", "SAFETY:"]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
+        || text.starts_with("SAFETY:")
         || ISSUE.is_match(text)
     {
         return None;
     }
     let mut finding = S01.finding(file, comment.line);
     if EXTERNAL.is_match(text) {
-        finding.kind = "comment";
+        finding.kind = ViolationKind::Comment;
         finding.how = "Submit the external constraint to the comment lane with a why trail or link its issue/RFC.".into();
     }
     Some(finding)
