@@ -622,12 +622,12 @@ fn confidence_word_without_citation_flagged() {
     ));
 }
 
-const DIGEST: &str = r#"{"units":[{"id":"U-012","state":"verified","confidence":"direct"},{"id":"U-008","state":"blocked","confidence":"inferred"}],"paths":["src/lib.rs"],"url":"https://github.com/owner/project/pull/10","tests":19}"#;
+const DIGEST: &str = r#"{"waiting_on_owner":[],"units":[{"id":"U-012","state":"verified","confidence":"direct"},{"id":"U-008","state":"blocked","confidence":"inferred"}],"paths":["src/lib.rs"],"url":"https://github.com/owner/project/pull/10","tests":19}"#;
 
 #[test]
 fn narrator_unit_not_in_digest_fails() {
     expect(against_digest("U-019 shipped.", DIGEST), "digest-unit");
-    clean(against_digest("U-012 is verified.", DIGEST));
+    clean(against_digest("Nothing waits on you. U-012 is verified.", DIGEST));
 }
 
 #[test]
@@ -638,7 +638,7 @@ fn narrator_link_not_in_digest_fails() {
     );
     expect(against_digest("Read `src/lib.r`.", DIGEST), "digest-path");
     clean(against_digest(
-        "Read `src/lib.rs` and [the change](https://github.com/owner/project/pull/10).",
+        "Nothing waits on you. Read `src/lib.rs` and [the change](https://github.com/owner/project/pull/10).",
         DIGEST,
     ));
 }
@@ -654,7 +654,7 @@ fn number_not_in_digest_fails() {
         "digest-number",
     );
     clean(against_digest(
-        "The suite ran 19 tests. Inferred from the logs, it skipped 9 tests.",
+        "Nothing waits on you. The suite ran 19 tests. Inferred from the logs, it skipped 9 tests.",
         DIGEST,
     ));
 }
@@ -666,7 +666,7 @@ fn narrator_preserves_confidence_tier() {
         "digest-confidence",
     );
     clean(against_digest(
-        "U-012 has direct confidence. U-008 has inferred confidence.",
+        "Nothing waits on you. U-012 has direct confidence. U-008 has inferred confidence.",
         DIGEST,
     ));
 }
@@ -679,11 +679,14 @@ fn narrator_states_match_digest() {
         "digest-state",
     );
     clean(against_digest(
-        "U-012 is verified. U-008 is blocked.",
+        "Nothing waits on you. U-012 is verified. U-008 is blocked.",
         DIGEST,
     ));
     expect(
-        against_digest("U-012 is verified.", "not verified:\n  U-012  blocked\n"),
+        against_digest(
+            "Nothing waits on you. U-012 is verified.",
+            "not verified:\n  U-012  blocked\nwaiting_on_owner: []\n",
+        ),
         "digest-state",
     );
 }
@@ -783,7 +786,7 @@ fn diagram_label_repeating_text_flagged() {
 
 #[test]
 fn visible_unit_without_capture_needs_no_screenshot_yet() {
-    let digest = r#"{"units":[{"id":"U-012","visible_surface":true,"captures":[]},{"id":"U-008","visible_surface":true,"captures":["artifacts/status.png"]}]}"#;
+    let digest = r#"{"waiting_on_owner":[],"units":[{"id":"U-012","visible_surface":true,"captures":[]},{"id":"U-008","visible_surface":true,"captures":["artifacts/status.png"]}]}"#;
     expect(
         against_digest("U-012 adds a button. U-008 changes the menu.", digest),
         "digest-screenshot",
@@ -796,5 +799,5 @@ fn visible_unit_without_capture_needs_no_screenshot_yet() {
         against_digest("![menu](artifacts/other.png)", digest),
         "digest-image",
     );
-    clean(against_digest("U-012 adds a button. No screenshot yet.\n\nU-008 changes the menu. ![menu](artifacts/status.png)", digest));
+    clean(against_digest("Nothing waits on you.\n\nU-012 adds a button. No screenshot yet.\n\nU-008 changes the menu. ![menu](artifacts/status.png)", digest));
 }

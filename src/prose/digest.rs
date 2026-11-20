@@ -20,7 +20,7 @@ struct Digest {
     urls: BTreeSet<String>,
     numbers: BTreeSet<String>,
     captures: BTreeSet<String>,
-    waiting: Option<Vec<String>>,
+    waiting: Option<Result<Vec<String>, ()>>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -123,6 +123,26 @@ impl Digest {
         }
     }
 
+    fn record_waiting(&mut self, items: &Value) {
+        let waiting = self.waiting.get_or_insert_with(|| Ok(Vec::new()));
+        let Ok(ids) = waiting else {
+            return;
+        };
+        let parsed: Option<Vec<_>> = items.as_array().and_then(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    let id = item.as_str().or_else(|| field(item, "id"))?.trim();
+                    (!id.is_empty()).then(|| id.to_owned())
+                })
+                .collect()
+        });
+        match parsed {
+            Some(parsed) => ids.extend(parsed),
+            None => *waiting = Err(()),
+        }
+    }
+
     fn record_json(&mut self, value: &Value) {
         match value {
             Value::Object(entries) => {
@@ -175,14 +195,8 @@ impl Digest {
                         unit.needs_capture_note |= visible && !has_capture;
                     }
                 }
-                if let Some(items) = value.get("waiting_on_owner").and_then(Value::as_array) {
-                    self.waiting
-                        .get_or_insert_with(Vec::new)
-                        .extend(items.iter().filter_map(|item| {
-                            item.as_str()
-                                .or_else(|| field(item, "id"))
-                                .map(str::to_owned)
-                        }));
+                if let Some(items) = value.get("waiting_on_owner") {
+                    self.record_waiting(items);
                 }
                 for child in entries.values() {
                     self.record_json(child);
@@ -192,6 +206,10 @@ impl Digest {
             Value::String(text) => self.record_text(text),
             Value::Number(n) => {
                 self.numbers.insert(n.to_string());
+                if let Some(number) = n.as_f64().filter(|v| n.is_f64() && v.fract() == 0.0) {
+                    let integer = if number == 0.0 { 0.0 } else { number };
+                    self.numbers.insert(integer.to_string());
+                }
             }
             _ => {}
         }
@@ -203,6 +221,12 @@ impl Digest {
             snapshot.record_json(&data);
         } else {
             for line in text.lines() {
+                if let Some(items) = line.trim_start().strip_prefix("waiting_on_owner:") {
+                    let items = serde_json::from_str(items).unwrap_or(Value::Null);
+                    snapshot.record_waiting(&items);
+                    snapshot.record_json(&items);
+                    continue;
+                }
                 if let Ok(json) = serde_json::from_str::<Value>(line.trim()) {
                     if json.is_object() {
                         snapshot.record_json(&json);
@@ -342,7 +366,7 @@ pub(super) fn run(doc: &Markdown<'_>, digest: &str, out: &mut Vec<Hit>) {
             snapshot.check_refs(label, line, true, out);
         }
     }
-    if let Some(waiting) = &snapshot.waiting {
+    if let Some(Ok(waiting)) = &snapshot.waiting {
         let (line, lead) = first
             .as_ref()
             .map_or((1, ""), |(line, text)| (*line, text.as_str()));
@@ -359,6 +383,13 @@ pub(super) fn run(doc: &Markdown<'_>, digest: &str, out: &mut Vec<Hit>) {
                 hit(out, "digest-wait-item", 1, id);
             }
         }
+    } else {
+        hit(
+            out,
+            "digest-wait-unknown",
+            1,
+            "waiting_on_owner must be an array of item IDs",
+        );
     }
     for (id, _) in snapshot
         .units
