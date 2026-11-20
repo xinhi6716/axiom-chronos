@@ -251,6 +251,19 @@ fn adoption_map_names_mechanisms_tests_and_pending_owners() {
     let mut sections = map.split("[[entry]]");
     let related = sections.next().unwrap().lines().map(str::trim).filter(|l| l.starts_with("{ id = "));
     let records: Vec<_> = related.chain(sections).collect();
+    for (id, owners) in [("PR-14", &["supervise", "receipts", "accept-gate"][..]),
+        ("PL-107", &["playbook-router", "investigate"][..])] {
+        let key = format!("id = \"{id}\"");
+        let row = records.iter().find(|row| row.contains(&key)).expect("shared adoption row");
+        assert!(owners.iter().all(|owner| row.contains(owner)) && row.contains("scope = "),
+            "{id} must name its adoption-matrix owners and identify the mechanism exercised by orch-core");
+    }
+    for id in ["SK-22", "GD-51"] {
+        let key = format!("id = \"{id}\"");
+        let row = records.iter().find(|row| row.contains(&key)).expect("primary adoption row");
+        assert!(row.contains("scope = ") && row.contains("remaining = "),
+            "{id} must distinguish the tested mechanism from the rest of its shared adoption row");
+    }
     let landed = ["SK-15", "SK-16", "SK-22", "GD-40", "GD-51", "GD-62", "PL-031",
         "PL-101", "PL-104", "principle-separate-before-serializing-shared-state",
         "principle-make-operations-idempotent", "runtime-forensics", "PR-10", "PR-22",
