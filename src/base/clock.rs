@@ -121,7 +121,8 @@ fn issue_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, process::Command, sync::Barrier, thread};
+    use crate::base::proc::cmd;
+    use std::{fs, sync::Barrier, thread};
 
     #[test]
     fn heartbeat_times_respect_archived_evidence_after_restart() {
@@ -157,7 +158,7 @@ mod tests {
         const CHILD: &str = "AXIOM_TEST_CLOCK_ROLLBACK_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let current = thread::current();
-            let output = Command::new(std::env::current_exe().unwrap())
+            let output = cmd(std::env::current_exe().unwrap())
                 .args(["--exact", current.name().unwrap(), "--nocapture"])
                 .env(CHILD, "1")
                 .output()
@@ -264,7 +265,7 @@ mod tests {
             "cold clock missed the latest persisted evidence"
         );
         assert_eq!(issue(store, 80).unwrap(), 80);
-        let result = Command::new(std::env::current_exe().unwrap())
+        let result = cmd(std::env::current_exe().unwrap())
             .args(["--exact", "base::clock::tests::restart_seeds_from_evidence_and_retains_unrecorded_samples_across_processes", "--nocapture"])
             .env(STORE, store)
             .output().unwrap();
