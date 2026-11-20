@@ -156,6 +156,11 @@ fn fake_cli() {
             let mut byte = [0];
             let _ = io::stdin().read(&mut byte);
         }
+        #[cfg(target_os = "linux")]
+        "signal_exit" => {
+            unsafe { libc::raise(libc::SIGTERM) };
+            panic!("SIGTERM must terminate the fake CLI");
+        }
         #[cfg(windows)]
         "packet" => {
             let declared = std::env::var_os("AXIOM_TEST_SANDBOX_PACKET").unwrap();
@@ -546,6 +551,31 @@ fn sandbox_child_can_signal_its_process_group() {
 #[test]
 fn sandbox_process_signals_respect_pid_boundary() {
     check_pid_boundary(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_preserves_exec_failure_and_role_signal_status() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let fixture = Fixture::new(false);
+    let mut missing = proc::cmd(fixture.policy.read[0].join("missing fake cli"));
+    missing.env("AXIOM_HOME", fixture.home.path());
+    let failed = sandbox::spawn_in(missing, &fixture.policy, fixture.home.path());
+    assert_eq!(
+        failed.err().map(|err| err.kind).as_deref(),
+        Some("sandbox_unavailable"),
+        "the exec failure reaches the caller"
+    );
+    let (mut child, _guard) =
+        fixture.spawn(fixture.command("signal_exit"), "signal status sandbox starts");
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "the managed child preserves the role's terminating signal: {status}"
+    );
+    assert_eq!(child.try_wait().unwrap(), Some(status));
 }
 
 #[cfg(target_os = "linux")]

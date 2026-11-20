@@ -210,15 +210,7 @@ fn wait_as_watcher(init: libc::pid_t, rx: libc::c_int) -> ! {
     }
     if libc::WIFSIGNALED(status) {
         let signal = libc::WTERMSIG(status);
-        unsafe {
-            let mut mask = std::mem::zeroed();
-            libc::sigemptyset(&mut mask);
-            libc::sigaddset(&mut mask, signal);
-            libc::signal(signal, libc::SIG_DFL);
-            libc::sigprocmask(libc::SIG_UNBLOCK, &mask, ptr::null_mut());
-            libc::kill(libc::getpid(), signal);
-            libc::_exit(128 + signal);
-        }
+        unsafe { libc::_exit(128 + signal) }
     }
     unsafe { libc::_exit(libc::WEXITSTATUS(status)) }
 }
