@@ -368,19 +368,38 @@ type CargoFields<'a> = BTreeMap<String, Vec<&'a str>>;
 #[derive(Default)]
 struct CargoTests<'a> {
     package: CargoFields<'a>,
+    workspace: CargoFields<'a>,
     workspace_package: CargoFields<'a>,
+    workspace_root: bool,
     targets: Vec<CargoFields<'a>>,
 }
 
 impl CargoTests<'_> {
+    fn workspace_selection_changed(&self, candidate: &Self) -> bool {
+        self.workspace_root != candidate.workspace_root
+            || self.package.contains_key("name") != candidate.package.contains_key("name")
+            || self.package.get("workspace") != candidate.package.get("workspace")
+            || ["members", "default-members", "exclude"]
+                .iter()
+                .any(|key| self.workspace.get(*key) != candidate.workspace.get(*key))
+    }
+
     fn legacy_auto_discovery_disabled(&self) -> bool {
-        self.package.get("autotests").is_none()
-            && self.package.get("edition")
-                .or_else(|| self.workspace_package.get("edition"))
-                .and_then(|edition| edition.first())
-                .and_then(|edition| cargo_word(edition))
-                .is_none_or(|edition| edition == "2015")
-            && !self.targets.is_empty()
+        if self.targets.is_empty() || self.package.contains_key("autotests") {
+            return false;
+        }
+        let workspace_edition = || {
+            self.workspace_package.get("edition")
+                .or_else(|| self.workspace.get("package.edition"))
+                .and_then(|edition| edition.first().copied())
+        };
+        let edition = match self.package.get("edition").map(Vec::as_slice) {
+            Some([edition]) => Some(*edition),
+            Some(["{", .., "}"]) | None if self.package.contains_key("edition")
+                || self.package.contains_key("edition.workspace") => workspace_edition(),
+            _ => None,
+        };
+        edition.and_then(cargo_word).is_none_or(|edition| edition == "2015")
     }
 }
 
@@ -435,7 +454,9 @@ fn cargo_items<'a>(
 
 fn cargo_assignment<'a>(fields: &mut CargoFields<'a>, item: &[&'a str]) -> Option<()> {
     let mut parts = item.splitn(2, |token| *token == "=");
-    let key = parts.next()?.iter().map(|token| cargo_word(token)).collect::<Option<Vec<_>>>()?;
+    let key = parts.next()?.iter().map(|token| {
+        if *token == "." { Some(".".into()) } else { Some(cargo_word(token)?.replace('.', "\\.")) }
+    }).collect::<Option<Vec<_>>>()?;
     fields.insert(key.join(""), parts.next()?.to_vec());
     Some(())
 }
@@ -471,14 +492,24 @@ fn cargo_test_settings(source: &str) -> Option<CargoTests<'_>> {
             ["[", key, "]"] if matches!(cargo_word(key)?.as_str(), "package" | "project") => {
                 table = "package";
             }
+            ["[", key, "]"] if cargo_word(key)? == "workspace" => {
+                table = "workspace";
+                result.workspace_root = true;
+            }
             ["[", parent, ".", key, "]"]
                 if cargo_word(parent)? == "workspace" && cargo_word(key)? == "package" =>
             {
                 table = "workspace.package";
+                result.workspace_root = true;
+            }
+            ["[", parent, ".", ..] if cargo_word(parent)? == "workspace" => {
+                table = "other";
+                result.workspace_root = true;
             }
             ["[", ..] => table = "other",
             _ if table == "test" => cargo_assignment(result.targets.last_mut()?, &item)?,
             _ if table == "package" => cargo_assignment(&mut result.package, &item)?,
+            _ if table == "workspace" => cargo_assignment(&mut result.workspace, &item)?,
             _ if table == "workspace.package" => cargo_assignment(&mut result.workspace_package, &item)?,
             [package, ".", rest @ ..] if table.is_empty()
                 && matches!(cargo_word(package)?.as_str(), "package" | "project") =>
@@ -488,7 +519,23 @@ fn cargo_test_settings(source: &str) -> Option<CargoTests<'_>> {
             [workspace, ".", package, ".", rest @ ..] if table.is_empty()
                 && cargo_word(workspace)? == "workspace" && cargo_word(package)? == "package" =>
             {
+                result.workspace_root = true;
                 cargo_assignment(&mut result.workspace_package, rest)?;
+            }
+            [workspace, ".", rest @ ..] if table.is_empty()
+                && cargo_word(workspace)? == "workspace" =>
+            {
+                result.workspace_root = true;
+                cargo_assignment(&mut result.workspace, rest)?;
+            }
+            [workspace, "=", "{", fields @ .., "}"]
+                if table.is_empty() && cargo_word(workspace)? == "workspace" =>
+            {
+                result.workspace_root = true;
+                result.workspace = cargo_inline_fields(fields)?;
+                if let Some(["{", package @ .., "}"]) = result.workspace.get("package").map(Vec::as_slice) {
+                    result.workspace_package = cargo_inline_fields(package)?;
+                }
             }
             [package, "=", "{", fields @ .., "}"]
                 if table.is_empty() && matches!(cargo_word(package)?.as_str(), "package" | "project") =>
@@ -533,29 +580,31 @@ fn cargo_test_path(package: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn check_cargo_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) -> Res<()> {
-    let package = path.strip_suffix("Cargo.toml").unwrap_or_default();
-    let unskippable: Vec<_> = registry.entries.iter()
+fn unskippable_sources(registry: &Registry) -> impl Iterator<Item = &str> {
+    registry.entries.iter()
         .filter(|row| row.meta("unskippable") == true)
         .filter_map(|row| row.source["file"].as_str())
-        .collect();
-    let contains_unskippable = unskippable.iter().any(|source| {
-        source.strip_prefix(package).and_then(auto_test_name).is_some()
-    });
+}
+
+fn check_cargo_test_changes(repo: &Path, base: &str, registry: &Registry, path: &str) -> Res<()> {
+    let package = path.strip_suffix("Cargo.toml").unwrap_or_default();
     let old = base_source_file(repo, base, path)?;
     let new = source_file(repo, path)?;
     let removal = old.is_some() && new.is_none();
     let malformed = || invalid(format!("Cannot inspect Cargo test targets in {path}"));
     let old = cargo_test_settings(old.as_deref().unwrap_or_default()).ok_or_else(malformed)?;
     let new = cargo_test_settings(new.as_deref().unwrap_or_default()).ok_or_else(malformed)?;
-    let auto_changed = removal || old.package.get("autotests") != new.package.get("autotests")
+    let selection_changed = removal || old.workspace_selection_changed(&new)
+        || old.package.get("autotests") != new.package.get("autotests")
         || old.legacy_auto_discovery_disabled() != new.legacy_auto_discovery_disabled();
     let cannot_disable = || conflict(format!("Cannot change unskippable Cargo test targets in {path}"));
-    if auto_changed && contains_unskippable {
+    if selection_changed && unskippable_sources(registry).any(|source| {
+        source.strip_prefix(package).and_then(auto_test_name).is_some()
+    }) {
         return Err(cannot_disable());
     }
     let mut target_changed = false;
-    for target in old.targets.iter().filter(|t| !new.targets.contains(t))
+    for target in old.targets.iter().filter(|t| selection_changed || !new.targets.contains(t))
         .chain(new.targets.iter().filter(|t| !old.targets.contains(t)))
     {
         target_changed = true;
@@ -567,7 +616,7 @@ fn check_cargo_test_changes(repo: &Path, base: &str, registry: &Registry, path: 
         };
         let name = word("name")?;
         let source = word("path")?.as_deref().and_then(|source| cargo_test_path(package, source));
-        if unskippable.iter().any(|entry| {
+        if unskippable_sources(registry).any(|entry| {
             source.as_deref().is_some_and(|source| entry.eq_ignore_ascii_case(source))
                 || entry.strip_prefix(package).and_then(auto_test_name).is_some_and(|entry| {
                     name.as_deref() == Some(entry) || (target.contains_key("path") && source.is_none())
@@ -576,8 +625,40 @@ fn check_cargo_test_changes(repo: &Path, base: &str, registry: &Registry, path: 
             return Err(cannot_disable());
         }
     }
-    if target_changed || auto_changed {
+    if target_changed || selection_changed {
         registry.protects("Cargo test targets", path)?;
+    }
+    Ok(())
+}
+
+fn check_cargo_configs(repo: &Path, base: &str, registry: &Registry, paths: &BTreeSet<&str>) -> Res<()> {
+    for directory in [".cargo", "tests/.cargo", "tests/desktop-smoke/.cargo"] {
+        for filename in ["config", "config.toml"] {
+            let path = format!("{directory}/{filename}");
+            let listed = paths.contains(path.as_str()) || (cfg!(windows)
+                && paths.iter().any(|changed| changed.eq_ignore_ascii_case(&path)));
+            if !listed {
+                match fs::symlink_metadata(repo.join(&path)) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(invalid(format!("Inspect {path}: {err}"))),
+                    Ok(metadata) if !metadata.is_file() => {
+                        return Err(invalid(format!("Cargo config is not a regular file: {path}")));
+                    }
+                    Ok(_) => {}
+                }
+                let candidate = source_file(repo, &path)?.map(|text| text.replace("\r\n", "\n"));
+                let trusted = base_source_file(repo, base, &path)?.map(|text| text.replace("\r\n", "\n"));
+                if candidate == trusted {
+                    continue;
+                }
+            }
+            if unskippable_sources(registry).any(|source| {
+                directory == ".cargo" || source.starts_with("tests/desktop-smoke/")
+            }) {
+                return Err(conflict(format!("Cannot change unskippable Cargo test targets via {path}")));
+            }
+            registry.protects("Cargo test targets", &path)?;
+        }
     }
     Ok(())
 }
@@ -590,6 +671,7 @@ pub(super) fn check_diff(repo: &Path, base: &str, registry: &Registry, evidence:
         .chain(untracked.split('\0'))
         .filter(|p| !p.is_empty())
         .collect();
+    check_cargo_configs(repo, base, registry, &paths)?;
     for path in paths {
         if !plain_path(path) {
             return Err(invalid(format!("Invalid changed path: {path}")));
