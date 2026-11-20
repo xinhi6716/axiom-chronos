@@ -1,4 +1,4 @@
-use crate::base::Res;
+use crate::base::{Failure, Res};
 use serde_json::Value;
 use std::path::Path;
 
@@ -8,6 +8,7 @@ pub struct Violation {
     pub rule_id: String,
     pub why: String,
     pub how: String,
+    pub example: String,
 }
 
 impl Violation {
@@ -17,6 +18,10 @@ impl Violation {
             self.rule_id, self.file, self.line, self.why, self.how
         )
     }
+}
+
+pub fn edges(_repo: &Path) -> Res<Value> {
+    Err(Failure::new("not_implemented", "slop::edges"))
 }
 
 pub fn lint_diff(
