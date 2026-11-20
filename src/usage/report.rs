@@ -1,6 +1,6 @@
-use super::{Instance, Ledger, Tally, Warning};
+use super::{tally::known_total, Instance, Ledger, Tally, Warning};
 use crate::session::render::comma;
-use std::fmt::Write;
+use std::{collections::BTreeSet, fmt::Write};
 
 const INSTANCE_LINES: usize = 10;
 const WARNING_LINES: usize = 15;
@@ -9,18 +9,23 @@ fn dollars(usd: Option<f64>) -> String {
     usd.map_or_else(|| "unpriced".to_owned(), |v| format!("${v:.2}"))
 }
 
+fn count(overflowed: &BTreeSet<&'static str>, field: &str, value: u64) -> String {
+    known_total(overflowed, field, value).map_or_else(|| "unknown".to_owned(), comma)
+}
+
 fn row(out: &mut String, agent: &str, model: &str, t: &Tally) {
+    let tokens = |field, value| count(&t.overflowed, field, value);
     let _ = writeln!(
         out,
         "{agent:<26} {model:<20} {:>6} {:>10} {:>13} {:>13} {:>14} {:>11} {:>10} {:>10} {:>5}",
         comma(t.calls),
-        comma(t.input),
-        comma(t.cache_write),
-        comma(t.cache_write_1h),
-        comma(t.cache_read),
-        comma(t.output),
+        tokens("input", t.input),
+        tokens("cache_write", t.cache_write),
+        tokens("cache_write_1h", t.cache_write_1h),
+        tokens("cache_read", t.cache_read),
+        tokens("output", t.output),
         dollars(t.usd),
-        comma(t.peak_context),
+        tokens("peak_context", t.peak_context),
         comma(t.gap_rewrites),
     );
 }
@@ -29,7 +34,7 @@ fn instance_line(out: &mut String, i: &Instance) {
     let _ = writeln!(
         out,
         "  {:>10}  {:<26} {:<20} {}{}",
-        comma(i.tally.peak_context),
+        count(&i.tally.overflowed, "peak_context", i.tally.peak_context),
         i.agent_type,
         i.id,
         i.description.as_deref().unwrap_or(""),
@@ -141,28 +146,36 @@ pub fn render(ledger: &Ledger) -> String {
     }
 
     if ledger.totals.gap_rewrites > 0 {
-        let _ = writeln!(
+        let totals = &ledger.totals;
+        let gap_usd = known_total(
+            &totals.overflowed,
+            "gap_rewrite_usd",
+            totals.gap_rewrite_usd,
+        )
+        .map_or_else(|| "unknown cost".to_owned(), |usd| format!("${usd:.2}"));
+        let _ =
+            writeln!(
             out,
-            "\nLarge cache writes after a gap over {} minutes: {} ({} tokens, ${:.2} of writes)",
+            "\nLarge cache writes after a gap over {} minutes: {} ({} tokens, {gap_usd} of writes)",
             ledger.thresholds.cache_gap_seconds / 60,
-            comma(ledger.totals.gap_rewrites),
-            comma(ledger.totals.gap_rewrite_tokens),
-            ledger.totals.gap_rewrite_usd
+            comma(totals.gap_rewrites),
+            count(&totals.overflowed, "gap_rewrite_tokens", totals.gap_rewrite_tokens),
         );
     }
 
     if !ledger.codex.is_empty() || ledger.codex_runs_without_usage > 0 {
         let _ = writeln!(out, "\nCodex:");
         for c in &ledger.codex {
+            let tokens = |field, value| count(&c.overflowed, field, value);
             let _ = writeln!(
                 out,
                 "  {}: {} runs, {} input ({} cached), {} output ({} reasoning)",
                 c.model,
                 comma(c.runs),
-                comma(c.tokens.input),
-                comma(c.tokens.cached_input),
-                comma(c.tokens.output),
-                comma(c.tokens.reasoning_output)
+                tokens("input", c.tokens.input),
+                tokens("cached_input", c.tokens.cached_input),
+                tokens("output", c.tokens.output),
+                tokens("reasoning_output", c.tokens.reasoning_output)
             );
         }
         if ledger.codex_runs_without_usage > 0 {

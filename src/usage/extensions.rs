@@ -1,8 +1,9 @@
+use super::tally::{add_count, add_measurement, known_total};
 use crate::base::{Failure, Res};
 use crate::usage::price::{self, CodexUsage};
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeMap, Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -104,7 +105,7 @@ pub fn read(home: &Path) -> Res<(Vec<ExtRecord>, usize)> {
     Ok((records, skipped))
 }
 
-#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Totals {
     pub records: u64,
     pub input_tokens: u64,
@@ -114,6 +115,33 @@ pub struct Totals {
     pub compute_units: f64,
     pub priced_usd: f64,
     pub unpriced_records: u64,
+    overflowed: BTreeSet<&'static str>,
+}
+
+impl Serialize for Totals {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_map(None)?;
+        row.serialize_entry("records", &self.records)?;
+        for (field, value) in [
+            ("input_tokens", self.input_tokens),
+            ("cached_input_tokens", self.cached_input_tokens),
+            ("output_tokens", self.output_tokens),
+        ] {
+            row.serialize_entry(field, &known_total(&self.overflowed, field, value))?;
+        }
+        for (field, value) in [
+            ("gpu_seconds", self.gpu_seconds),
+            ("compute_units", self.compute_units),
+            ("priced_usd", self.priced_usd),
+        ] {
+            row.serialize_entry(field, &known_total(&self.overflowed, field, value))?;
+        }
+        row.serialize_entry("unpriced_records", &self.unpriced_records)?;
+        if !self.overflowed.is_empty() {
+            row.serialize_entry("unknown", &self.overflowed)?;
+        }
+        row.end()
+    }
 }
 
 impl Totals {
@@ -123,13 +151,40 @@ impl Totals {
 
     fn add(&mut self, record: &ExtRecord) {
         self.records += 1;
-        self.input_tokens += record.input_tokens;
-        self.cached_input_tokens += record.cached_input_tokens;
-        self.output_tokens += record.output_tokens;
-        self.gpu_seconds += record.gpu_seconds;
-        self.compute_units += record.compute_units;
+        for (field, total, value) in [
+            ("input_tokens", &mut self.input_tokens, record.input_tokens),
+            (
+                "cached_input_tokens",
+                &mut self.cached_input_tokens,
+                record.cached_input_tokens,
+            ),
+            (
+                "output_tokens",
+                &mut self.output_tokens,
+                record.output_tokens,
+            ),
+        ] {
+            add_count(total, value, field, &mut self.overflowed);
+        }
+        add_measurement(
+            &mut self.gpu_seconds,
+            record.gpu_seconds,
+            "gpu_seconds",
+            &mut self.overflowed,
+        );
+        add_measurement(
+            &mut self.compute_units,
+            record.compute_units,
+            "compute_units",
+            &mut self.overflowed,
+        );
         match record.usd {
-            Some(usd) => self.priced_usd += usd,
+            Some(usd) => add_measurement(
+                &mut self.priced_usd,
+                usd,
+                "priced_usd",
+                &mut self.overflowed,
+            ),
             None => self.unpriced_records += 1,
         }
     }

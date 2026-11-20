@@ -54,11 +54,11 @@ impl Serialize for Tally {
         let mut row = serializer.serialize_map(None)?;
         let mut unknown = Vec::new();
         let mut count = |row: &mut S::SerializeMap, name, value, missing| {
-            let overflow = self.overflowed.contains(name);
-            if overflow || missing {
+            let value = known_total(&self.overflowed, name, value);
+            if value.is_none() || missing {
                 unknown.push(name);
             }
-            row.serialize_entry(name, &(!overflow).then_some(value))
+            row.serialize_entry(name, &value)
         };
         row.serialize_entry("calls", &self.calls)?;
         count(&mut row, "input", self.input, self.missing[0])?;
@@ -68,11 +68,11 @@ impl Serialize for Tally {
         count(&mut row, "cache_read", self.cache_read, self.missing[1])?;
         count(&mut row, "output", self.output, self.missing[3])?;
         row.serialize_entry("reasoning", &self.reasoning)?;
-        row.serialize_entry("web_searches", &self.web_searches)?;
+        count(&mut row, "web_searches", self.web_searches, false)?;
         row.serialize_entry("usd", &self.usd)?;
         row.serialize_entry("priced_usd", &self.priced_usd)?;
         row.serialize_entry("unpriced_calls", &self.unpriced_calls)?;
-        row.serialize_entry("peak_context", &self.peak_context)?;
+        count(&mut row, "peak_context", self.peak_context, false)?;
         row.serialize_entry("gap_rewrites", &self.gap_rewrites)?;
         count(
             &mut row,
@@ -80,7 +80,11 @@ impl Serialize for Tally {
             self.gap_rewrite_tokens,
             false,
         )?;
-        row.serialize_entry("gap_rewrite_usd", &self.gap_rewrite_usd)?;
+        let gap_usd = known_total(&self.overflowed, "gap_rewrite_usd", self.gap_rewrite_usd);
+        row.serialize_entry("gap_rewrite_usd", &gap_usd)?;
+        if gap_usd.is_none() {
+            unknown.push("gap_rewrite_usd");
+        }
         if !unknown.is_empty() {
             row.serialize_entry("unknown", &unknown)?;
         }
@@ -88,7 +92,15 @@ impl Serialize for Tally {
     }
 }
 
-fn add_tokens(
+pub(super) fn known_total<T>(
+    overflowed: &BTreeSet<&'static str>,
+    field: &str,
+    value: T,
+) -> Option<T> {
+    (!overflowed.contains(field)).then_some(value)
+}
+
+pub(super) fn add_count(
     total: &mut u64,
     count: u64,
     field: &'static str,
@@ -107,6 +119,21 @@ fn add_tokens(
     }
 }
 
+pub(super) fn add_measurement(
+    total: &mut f64,
+    value: f64,
+    field: &'static str,
+    overflowed: &mut BTreeSet<&'static str>,
+) {
+    let sum = *total + value;
+    if sum.is_finite() {
+        *total = sum;
+    } else {
+        *total = f64::NAN;
+        overflowed.insert(field);
+    }
+}
+
 impl Tally {
     fn add_counts(&mut self, counts: [u64; 4]) {
         let fields = [
@@ -116,47 +143,72 @@ impl Tally {
             ("output", &mut self.output),
         ];
         for (i, (name, total)) in fields.into_iter().enumerate() {
-            self.missing[i] |= add_tokens(total, counts[i], name, &mut self.overflowed);
+            self.missing[i] |= add_count(total, counts[i], name, &mut self.overflowed);
         }
     }
 
-    pub(super) fn add(&mut self, call: &Call) {
+    pub(super) fn add(&mut self, call: &Call) -> bool {
         let u = &call.usage;
         self.calls += 1;
         for (missing, reported) in self.missing.iter_mut().zip(call.reported) {
             *missing |= !reported;
         }
         self.add_counts([u.input, u.cache_read, u.cache_write, u.output]);
-        add_tokens(
-            &mut self.cache_write_5m,
-            u.cache_write_5m(),
-            "cache_write_5m",
-            &mut self.overflowed,
-        );
-        add_tokens(
+        let cache_write_5m = u.cache_write_5m();
+        if let Some(value) = cache_write_5m {
+            add_count(
+                &mut self.cache_write_5m,
+                value,
+                "cache_write_5m",
+                &mut self.overflowed,
+            );
+        } else {
+            self.overflowed.insert("cache_write_5m");
+        }
+        add_count(
             &mut self.cache_write_1h,
             u.cache_write_1h,
             "cache_write_1h",
             &mut self.overflowed,
         );
         self.reasoning = None;
-        self.web_searches += u.web_searches;
+        add_count(
+            &mut self.web_searches,
+            u.web_searches,
+            "web_searches",
+            &mut self.overflowed,
+        );
         match price::usd(&call.model, u) {
             Some(usd) => self.priced_usd += usd,
             None => self.unpriced_calls += 1,
         }
         self.usd = (self.unpriced_calls == 0).then_some(self.priced_usd);
-        self.peak_context = self.peak_context.max(u.context());
+        let new_peak = match u.checked_context() {
+            Some(context) if context > self.peak_context => {
+                self.peak_context = context;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.peak_context = u64::MAX;
+                self.overflowed.insert("peak_context")
+            }
+        };
         if call.gap_rewrite {
             self.gap_rewrites += 1;
-            add_tokens(
+            add_count(
                 &mut self.gap_rewrite_tokens,
                 u.cache_write,
                 "gap_rewrite_tokens",
                 &mut self.overflowed,
             );
-            self.gap_rewrite_usd += price::cache_write_usd(&call.model, u).unwrap_or(0.0);
+            if cache_write_5m.is_none() {
+                self.overflowed.insert("gap_rewrite_usd");
+            } else {
+                self.gap_rewrite_usd += price::cache_write_usd(&call.model, u).unwrap_or(0.0);
+            }
         }
+        new_peak
     }
 
     pub(super) fn add_gemini(&mut self, counts: [Option<u64>; 4]) {
@@ -233,12 +285,75 @@ impl CodexTokens {
     }
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Debug)]
 pub struct CodexRow {
     pub model: String,
     pub runs: u64,
-    #[serde(flatten)]
     pub tokens: CodexTokens,
+    pub(super) overflowed: BTreeSet<&'static str>,
+}
+
+impl CodexRow {
+    pub(super) fn new(model: String) -> Self {
+        Self {
+            model,
+            runs: 0,
+            tokens: CodexTokens::default(),
+            overflowed: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn add(&mut self, tokens: CodexTokens) {
+        self.runs += 1;
+        let fields = [
+            ("input", &mut self.tokens.input, tokens.input),
+            (
+                "cached_input",
+                &mut self.tokens.cached_input,
+                tokens.cached_input,
+            ),
+            ("output", &mut self.tokens.output, tokens.output),
+            (
+                "reasoning_output",
+                &mut self.tokens.reasoning_output,
+                tokens.reasoning_output,
+            ),
+            ("total", &mut self.tokens.total, tokens.total),
+        ];
+        for (i, (field, total, value)) in fields.into_iter().enumerate() {
+            let overflowed = add_count(total, value, field, &mut self.overflowed);
+            if let Some(missing) = self.tokens.missing.get_mut(i) {
+                *missing |= overflowed || tokens.missing[i];
+            }
+        }
+    }
+}
+
+impl Serialize for CodexRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_map(None)?;
+        row.serialize_entry("model", &self.model)?;
+        row.serialize_entry("runs", &self.runs)?;
+        let fields = [
+            ("input", self.tokens.input),
+            ("cached_input", self.tokens.cached_input),
+            ("output", self.tokens.output),
+            ("reasoning_output", self.tokens.reasoning_output),
+            ("total", self.tokens.total),
+        ];
+        let mut unknown = Vec::new();
+        for (i, (name, value)) in fields.into_iter().enumerate() {
+            let value = known_total(&self.overflowed, name, value);
+            if value.is_none() || self.tokens.missing.get(i) == Some(&true) {
+                unknown.push(name);
+            }
+            row.serialize_entry(name, &value)?;
+        }
+        if !unknown.is_empty() {
+            row.serialize_entry("unknown", &unknown)?;
+        }
+        row.end()
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq)]

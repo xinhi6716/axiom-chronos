@@ -433,20 +433,10 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
                 continue;
             };
             let model = run.model.unwrap_or_else(|| UNKNOWN_AGENT.to_owned());
-            let row = codex.entry(model.clone()).or_insert_with(|| CodexRow {
-                model,
-                runs: 0,
-                tokens: CodexTokens::default(),
-            });
-            row.runs += 1;
-            row.tokens.input += tokens.input;
-            row.tokens.cached_input += tokens.cached_input;
-            row.tokens.output += tokens.output;
-            row.tokens.reasoning_output += tokens.reasoning_output;
-            row.tokens.total += tokens.total;
-            for (missing, part) in row.tokens.missing.iter_mut().zip(tokens.missing) {
-                *missing |= part;
-            }
+            codex
+                .entry(model.clone())
+                .or_insert_with(|| CodexRow::new(model))
+                .add(tokens);
         }
     }
 
@@ -485,16 +475,15 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
                 first_ms = Some(first_ms.map_or(ms, |first| first.min(ms)));
             }
             last_ms = last_ms.max(call.last_ms);
-            if call.usage.context() > instance.peak_context {
+            if instance.add(call) {
                 peak_model = &call.model;
             }
-            instance.add(call);
             totals.add(call);
             rows.entry((agent.agent_type.clone(), call.model.clone()))
                 .or_default()
                 .add(call);
         }
-        if instance.peak_context > CONTEXT_WARN {
+        if instance.peak_context > CONTEXT_WARN && !instance.overflowed.contains("peak_context") {
             warnings.push(Warning::ContextHigh {
                 agent_type: agent.agent_type.clone(),
                 instance: agent.id.clone(),
@@ -502,7 +491,10 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
                 peak_context: instance.peak_context,
             });
         }
-        if instance.gap_rewrites > 0 {
+        if instance.gap_rewrites > 0
+            && !instance.overflowed.contains("gap_rewrite_tokens")
+            && !instance.overflowed.contains("gap_rewrite_usd")
+        {
             warnings.push(Warning::CacheRewritesAfterGap {
                 agent_type: agent.agent_type.clone(),
                 instance: agent.id.clone(),
