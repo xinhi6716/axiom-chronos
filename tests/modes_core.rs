@@ -200,10 +200,11 @@ fn read_only_tools_confine_and_cap() {
         .unwrap();
     assert_eq!(result.len(), 15_999);
     assert_eq!(result, "漢".repeat(5333));
-    assert!(tools
-        .call(&request("memory_search", json!({"query":"anything"})))
-        .unwrap()
-        .contains("entries"));
+    assert!(
+        tools.call(&request("memory_search", json!({"query":"anything"})))
+            .is_ok_and(|reply| reply.contains("entries")),
+        "an initialized memory search must return entries"
+    );
     assert_eq!(
         tools
             .call(&request("memory_get", json!({"id":999})))

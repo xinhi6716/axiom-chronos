@@ -126,7 +126,11 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
     seams::observe_verdict(root.path(), &Value::Null);
     assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     assert!(seams::conflict_oracle().is_none(), "scheduler decides the fallback");
-    for error in [seams::claude_call().err(), seams::repo_ops().err(), seams::graph_tx().err()] {
+    assert!(
+        seams::graph_tx().err().is_some_and(|e| e.kind == "seam_not_installed"),
+        "an uncomposed graph transaction must report seam_not_installed"
+    );
+    for error in [seams::claude_call().err(), seams::repo_ops().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
 

@@ -237,11 +237,11 @@ fn citation_files_fit_line_budget() {
                 .expect("citation source is readable")
                 .lines()
                 .count();
-            (lines > 1000).then(|| (path.strip_prefix(&root).unwrap(), lines))
+            (lines >= 800).then(|| (path.strip_prefix(&root).unwrap(), lines))
         })
         .collect();
     assert!(
         oversized.is_empty(),
-        "citation sources must be at most 1000 lines: {oversized:?}"
+        "citation sources must be below 800 lines: {oversized:?}"
     );
 }
