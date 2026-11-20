@@ -854,7 +854,7 @@ fn killed_launcher_leaves_real_units_progressing() {
             .iter()
             .any(|e| e.kind == "verify" && e.exit_code == 0);
         if !registered
-            || verified
+            || (verified && last["steps"]["u0"]["stage"] == "done")
             || last["running"] != true
             || last["steps"]["u0"]["stage"] == "failed"
             || Instant::now() >= deadline
@@ -869,6 +869,24 @@ fn killed_launcher_leaves_real_units_progressing() {
         thread::sleep(Duration::from_millis(15));
     }
     assert!(registered && verified,"a ready unit created after its launcher is killed must produce passing VERIFY evidence: {last}");
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "{last}");
+    let receipts: Vec<Value> = fs::read_to_string(f.store.join("receipts/attempts.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["unit"] == "u0")
+        .collect();
+    let attempt = &last["steps"]["u0"]["lease"]["attempt_id"];
+    assert_eq!(receipts.len(), 2, "one real claim and one settlement: {receipts:?}");
+    assert_eq!(receipts[0]["kind"], "open");
+    assert_eq!(receipts[1]["kind"], "settle");
+    assert_eq!(&receipts[0]["attempt_id"], attempt);
+    assert_eq!(&receipts[1]["attempt_id"], attempt);
+    let routing = axiom::codex::routing::read_snapshot(&f.store, "u0").unwrap().unwrap();
+    assert_eq!(
+        receipts[1]["model"], routing.model,
+        "the settled receipt must retain the model from the worker's routing"
+    );
     assert!(
         !home.join("claude.json").exists(),
         "routine work must not launch a Claude session"
