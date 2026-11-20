@@ -760,7 +760,8 @@ fn valid_council(case: &Case) {
             .unwrap(),
     )
     .unwrap();
-    base::schema::validate(&schema, &case.stored()).unwrap();
+    let result = base::schema::validate(&schema, &case.stored());
+    assert!(result.is_ok(), "saved council must validate against its published schema: {result:?}");
 }
 
 fn claims(case: &Case) -> Vec<Value> {
