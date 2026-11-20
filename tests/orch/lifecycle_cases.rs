@@ -1100,6 +1100,12 @@ fn review_is_bound_to_unit_and_reviewer() {
 
 #[test]
 fn tracks_dependencies_and_auto_accept() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
     let (store, repo) = setup();
     assert!(
         matches!(accept_if_ready(&store, "a", &repo).unwrap(), AutoAccept::Skipped { reason, .. } if reason == "not_module")
@@ -1107,7 +1113,14 @@ fn tracks_dependencies_and_auto_accept() {
     add_unit(&store, "fix", "m", "fix.txt");
     add_unit(&store, "dependent", "n", "dependent.txt");
     add_unit(&store, "unknown", "other", "unknown.txt");
-    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS a.txt fix.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## z\nPURPOSE x\nPATHS z.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS dependent.txt\nDEPENDS m z\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    fs::write(
+        repo.join(".git/accept.py"),
+        "from pathlib import Path\nimport time\nPath('.git/accept.entered').touch()\nfor _ in range(400):\n    if Path('.git/accept.proceed').exists():\n        break\n    time.sleep(0.05)\nelse:\n    raise SystemExit('ACCEPT was not released')\n",
+    )
+    .unwrap();
+    fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS a.txt fix.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `\"{python}\" .git/accept.py`\n## z\nPURPOSE x\nPATHS z.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS dependent.txt\nDEPENDS m z\nCONTRACT x\nACCEPT test `echo ok`\n")).unwrap();
     let err = begin_unit(&store, "unknown", "worker", &repo, false)
         .err()
         .unwrap();
@@ -1155,20 +1168,25 @@ fn tracks_dependencies_and_auto_accept() {
         &json!({"status":"completed"}),
     )
     .unwrap();
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let threads: Vec<_> = ["a", "fix"]
-        .into_iter()
-        .map(|id| {
-            let store = store.clone();
-            let repo = repo.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                barrier.wait();
-                accept_if_ready(&store, id, &repo).unwrap()
-            })
-        })
-        .collect();
-    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    let results = thread::scope(|scope| {
+        let (store, repo) = (&store, &repo);
+        let first = scope.spawn(move || accept_if_ready(store, "a", repo).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !repo.join(".git/accept.entered").is_file() {
+            assert!(Instant::now() < deadline, "the first ACCEPT must start");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (tx, rx) = mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(accept_if_ready(store, "fix", repo));
+        });
+        let second = rx.recv_timeout(Duration::from_secs(5));
+        fs::write(repo.join(".git/accept.proceed"), "go").unwrap();
+        [
+            first.join().unwrap(),
+            second.expect("the second ACCEPT must return before the first finishes").unwrap(),
+        ]
+    });
     assert_eq!(
         results
             .iter()
@@ -1176,14 +1194,11 @@ fn tracks_dependencies_and_auto_accept() {
             .count(),
         1
     );
-    assert_eq!(
-        results
-            .iter()
-            .filter(
-                |r| matches!(r, AutoAccept::Skipped { reason, .. } if reason == "already_accepted")
-            )
-            .count(),
-        1
+    let holder = format!("unit=a pid={} ", std::process::id());
+    assert!(
+        matches!(&results[1], AutoAccept::Skipped { reason, detail } if reason == "accept_running" && detail.starts_with(&holder)),
+        "the second ACCEPT must return accept_running with the current holder: {:?}",
+        results[1]
     );
     assert!(
         matches!(accept_if_ready(&store, "a", &repo).unwrap(), AutoAccept::Skipped { reason, .. } if reason == "already_accepted")

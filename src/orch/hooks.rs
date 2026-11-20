@@ -318,11 +318,22 @@ mod review_fixes {
     #[test]
     fn dead_claim_is_not_opened_twice() {
         let f = Fixture::new();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&f.repo)
+            .status()
+            .unwrap()
+            .success());
         let id = f.begin();
         lifecycle::suspend_claim(&f.store, "a", &id).unwrap();
         assert_eq!(f.begin(), id);
+        let checkpoint: Value = serde_json::from_slice(&fs::read(f.checkpoint()).unwrap()).unwrap();
+        let resumed_id = checkpoint["receipt_id"].as_str().expect("resumed accounting ID");
+        assert_ne!(resumed_id, id, "each ownership period must have a distinct accounting ID");
         orch::release_claim(&f.store, "a", &id).unwrap();
-        assert_eq!(OPENED.take().len(), 1, "re-begin must not re-open the same attempt");
+        let opened = OPENED.take();
+        let opened_ids: Vec<_> = opened.iter().map(|row| row.attempt_id.as_str()).collect();
+        assert_eq!(opened_ids, [id.as_str(), resumed_id], "each accounting ID must open exactly once");
     }
 
     #[test]
