@@ -291,6 +291,18 @@ impl Fixture {
         dag::ready_units(&self.store, free).unwrap()
     }
 
+    fn repo(&self) -> PathBuf {
+        let repo = self._home.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let result = axiom::base::proc::cmd("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        repo
+    }
+
     fn claim(&self, unit: &str, track: &str, scope: &str) {
         fs::write(self.store.join("claims.tsv"), format!(
             "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\n{unit}\ta1\t{scope}\tt\t{track}\tdemo\t0\t\n"
@@ -322,6 +334,62 @@ fn unit_ready_when_only_input_unit_verified() {
         f.ready(2).is_empty(),
         "a failed re-review withdraws the dependant"
     );
+}
+
+#[test]
+fn claim_uses_the_ready_units_own_inputs() {
+    let f = Fixture::new(&[("a", "a/", "none"), ("b", "b/", "a")]);
+    f.unit("a1", "a", "a/first", "");
+    f.unit("a2", "a", "a/second", "");
+    f.unit("b1", "b", "b/first", "DEPENDS a1\n");
+    f.verify("a1", false);
+    f.claim("a2", "a", "a/second");
+    let repo = f.repo();
+    let offer = f.schedule(&["schedule", "next", "--timeout", "0"]);
+    let ready = f.schedule(&["ready"]);
+    assert_eq!(offer["units_ready"], json!(["b1"]));
+    let result = orch::begin_unit(&f.store, "b1", "worker", &repo, false);
+    assert!(
+        matches!(&result, Ok(orch::Begin::Run { .. })),
+        "the real claim must accept the offered b1: {:?}", result.as_ref().err()
+    );
+    let Ok(orch::Begin::Run { attempt_id, .. }) = result else {
+        unreachable!();
+    };
+    assert_eq!(ready["ready"], offer["units_ready"], "ready agrees with the offer");
+    assert_eq!(
+        orch::begin_unit(&f.store, "b1", "worker", &repo, false).err().unwrap().kind,
+        "already_running",
+        "the same offer cannot start a second attempt"
+    );
+    orch::release_claim(&f.store, "b1", &attempt_id).unwrap();
+}
+
+#[test]
+fn claim_rechecks_a_withdrawn_offer() {
+    let f = Fixture::new(&[("a", "a/", "none"), ("b", "b/", "none")]);
+    f.unit("a1", "a", "a/first", "");
+    f.unit("b1", "b", "b/first", "DEPENDS a1\n");
+    f.verify("a1", false);
+    let repo = f.repo();
+    assert_eq!(f.schedule(&["schedule", "next", "--timeout", "0"])["units_ready"], json!(["b1"]));
+    f.record("a1", "review", 1);
+    let result = orch::begin_unit(&f.store, "b1", "worker", &repo, false);
+    assert!(
+        matches!(&result, Err(err) if err.kind == "not_ready" && err.message.contains("a1")),
+        "the real claim must reject b1 after a1 loses verification: {:?}", result.as_ref().err()
+    );
+    assert!(!f.store.join("checkpoints/b1.json").exists());
+    let claims = f.store.join("claims.tsv");
+    assert!(!claims.exists() || !fs::read_to_string(claims).unwrap().contains("b1\t"));
+    assert!(!f.store.join("receipts/attempts.jsonl").exists());
+    f.record("a1", "review", 0);
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "b1", "worker", &repo, false).unwrap()
+    else {
+        panic!("restoring verification must allow a fresh claim");
+    };
+    orch::release_claim(&f.store, "b1", &attempt_id).unwrap();
 }
 
 #[test]
