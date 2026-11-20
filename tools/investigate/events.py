@@ -170,7 +170,7 @@ def load_review(path=None):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def release_table(store, review=None):
+def release_table(store, review=None, classes=None):
     review = load_review() if review is None else review
     reader_rows = review.get("rows", {})
     result = []
