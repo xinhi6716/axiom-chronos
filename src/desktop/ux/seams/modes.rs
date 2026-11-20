@@ -1,5 +1,15 @@
 use crate::base::{Failure, Res};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+/// The most transcript turns a mode page holds in view; earlier turns load on scroll.
+pub const TRANSCRIPT_CAP: usize = 200;
+/// Keeps the newest `limit` items and reports whether earlier ones were dropped.
+pub fn keep_recent<T>(items: &mut Vec<T>, limit: usize) -> bool {
+    let older = items.len() > limit;
+    if older {
+        items.drain(..items.len() - limit);
+    }
+    older
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModeKind {
     #[default]
@@ -28,6 +38,8 @@ pub struct ChatThread {
     pub id: String,
     pub messages: Vec<Message>,
     pub busy: bool,
+    /// Earlier turns exist beyond `messages`.
+    pub older: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuickRequest {
@@ -95,6 +107,8 @@ pub struct PlazaRoom {
     pub speaker: Option<Speaker>,
     pub last_route: Option<RouteDecision>,
     pub pins: Vec<Pin>,
+    /// Earlier turns exist beyond `messages`.
+    pub older: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModeRef {
@@ -111,6 +125,36 @@ pub trait ModeEngine: Send + Sync + 'static {
     fn plaza(&self, room: &str) -> PlazaRoom;
     fn pin(&self, room: &str, message: u64) -> Res<()>;
     fn handoff(&self, from: &ModeRef) -> Res<String>;
+    /// The newest `limit` turns of a chat thread.
+    fn chat_recent(&self, thread: &str, limit: usize) -> ChatThread {
+        let mut t = self.chat(thread);
+        t.older |= keep_recent(&mut t.messages, limit);
+        t
+    }
+    /// A plaza room with only its newest `limit` turns.
+    fn plaza_recent(&self, room: &str, limit: usize) -> PlazaRoom {
+        let mut r = self.plaza(room);
+        r.older |= keep_recent(&mut r.messages, limit);
+        r
+    }
+    fn chat_page(&self, thread: &str, before: Option<u64>, limit: usize) -> Res<ChatThread> {
+        let Some(before) = before else {
+            return Ok(self.chat_recent(thread, limit));
+        };
+        let mut page = self.chat(thread);
+        page.messages.retain(|m| m.id < before);
+        page.older |= keep_recent(&mut page.messages, limit);
+        Ok(page)
+    }
+    fn plaza_page(&self, room: &str, before: Option<u64>, limit: usize) -> Res<PlazaRoom> {
+        let Some(before) = before else {
+            return Ok(self.plaza_recent(room, limit));
+        };
+        let mut page = self.plaza(room);
+        page.messages.retain(|m| m.id < before);
+        page.older |= keep_recent(&mut page.messages, limit);
+        Ok(page)
+    }
 }
 #[derive(Default)]
 struct State {

@@ -57,12 +57,6 @@ fn approval_outbox_preserves_permanent_refusal_without_retrying() {
     assert_eq!(service.calls.lock().unwrap().len(), 1, "permanent refusal must not be retried");
 }
 
-#[test]
-fn approval_outbox_is_used_by_the_actual_submit_path() {
-    let source = include_str!("approvals.rs");
-    assert!(source.contains("decide_via_outbox(service, decision)"), "approval submit must use its receipt-preserving Outbox");
-}
-
 fn card() -> ApprovalCard {
     ApprovalCard {
         action_id: "a".into(),

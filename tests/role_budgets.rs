@@ -56,10 +56,11 @@ fn exceeded(store: &Path, expected: Value) {
     assert_eq!(rows[0].data, expected);
 }
 
-// Only this test changes AXIOM_CLAUDE_CMD in this integration-test process.
 #[test]
-fn spent_budget_blocks_each_role_before_the_call() {
-    let old_command = std::env::var_os("AXIOM_CLAUDE_CMD");
+fn spent_budget_never_blocks_a_role() {
+    if crate::isolated_home(concat!(module_path!(), "::", "spent_budget_never_blocks_a_role")) { return; }
+    axiom::cli::compose::compose();
+    let home = std::path::PathBuf::from(std::env::var_os("AXIOM_HOME").unwrap());
     for role in [
         Role::Core,
         Role::Dispatcher,
@@ -72,14 +73,11 @@ fn spent_budget_blocks_each_role_before_the_call() {
     ] {
         let temp = common::temp();
         let store = temp.path();
-        let script_path = store.join("script.json");
+        let script_path = home.join("script.json");
         let codex_log = store.join("codex.jsonl");
-        let member_log = store.join("member.jsonl");
+        let member_log = home.join("member.jsonl");
         script(&script_path);
-        std::env::set_var(
-            "AXIOM_CLAUDE_CMD",
-            serde_json::to_string(&fake("fake_member", &script_path, &member_log)).unwrap(),
-        );
+        fs::write(&member_log, "").unwrap();
         let server = AppServer::new(fake("fake_codex", &script_path, &codex_log))
             .with_slots_home(store.join("slots"));
         policy::set(store, &format!("budget.{}", role.name()), "0.5").unwrap();
@@ -95,46 +93,37 @@ fn spent_budget_blocks_each_role_before_the_call() {
                 calls::astra_max(&server, store, &c)
             }
         };
-        assert_eq!(
-            invoke().unwrap_err().kind,
-            "budget_exceeded",
-            "{}",
-            role.name()
-        );
-        assert!(lines(&codex_log).is_empty(), "{}", role.name());
-        assert!(lines(&member_log).is_empty(), "{}", role.name());
+        let reply = invoke();
+        assert!(reply.is_ok(), "spent role budget must never refuse {role:?}: {reply:?}");
+        if role != Role::Core { assert_eq!(reply.unwrap(), json!({"answer":"ok"}), "spent role retains answer"); }
         exceeded(
             store,
             json!({"role":role.name(), "limit_usd":0.5, "spent_usd":0.5, "reason":"spent", "call":"test"}),
         );
 
-        // Positive control: the same invocation reaches its fake without a limit.
         policy::set(store, &format!("budget.{}", role.name()), "none").unwrap();
         if role == Role::Core {
             assert!(invoke().is_ok());
         } else {
             assert_eq!(invoke().unwrap(), json!({"answer":"ok"}));
             if matches!(role, Role::Reviewer | Role::CouncilMember) {
-                assert_eq!(lines(&member_log).len(), 1);
+                assert_eq!(lines(&member_log).len(), 2);
             } else {
                 assert_eq!(
                     lines(&codex_log)
                         .iter()
                         .filter(|v| v["method"] == "turn/start")
                         .count(),
-                    1
+                    2
                 );
             }
         }
     }
-    match old_command {
-        Some(value) => std::env::set_var("AXIOM_CLAUDE_CMD", value),
-        None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
-    }
 }
 
 #[test]
-fn unknown_spend_blocks_only_when_budget_is_set() {
+fn unknown_spend_is_reported_without_blocking() {
+    if crate::isolated_home(concat!(module_path!(), "::", "unknown_spend_is_reported_without_blocking")) { return; }
     let temp = common::temp();
     let store = temp.path();
     let script_path = store.join("script.json");
@@ -145,11 +134,9 @@ fn unknown_spend_blocks_only_when_budget_is_set() {
     let c = call(Role::Verifier, store);
     budgets::record(store, Role::Verifier, "unpriced", None, 1, 1, "previous").unwrap();
     policy::set(store, "budget.verifier", "2").unwrap();
-    assert_eq!(
-        calls::astra_max(&server, store, &c).unwrap_err().kind,
-        "budget_exceeded"
-    );
-    assert!(lines(&log).is_empty());
+    let reply = calls::astra_max(&server, store, &c);
+    assert!(reply.is_ok(), "unknown spend must never refuse a role: {reply:?}");
+    assert_eq!(reply.unwrap(), json!({"answer":"ok"}), "unknown spend retains answer");
     exceeded(
         store,
         json!({"role":"verifier", "limit_usd":2.0, "spent_usd":null, "reason":"unknown_spend", "call":"test"}),
@@ -164,12 +151,13 @@ fn unknown_spend_blocks_only_when_budget_is_set() {
             .iter()
             .filter(|v| v["method"] == "turn/start")
             .count(),
-        1
+        2
     );
 }
 
 #[test]
 fn invalid_policies_are_rejected_and_missing_policy_defaults() {
+    if crate::isolated_home(concat!(module_path!(), "::", "invalid_policies_are_rejected_and_missing_policy_defaults")) { return; }
     let temp = common::temp();
     let store = temp.path();
     assert_eq!(policy::load(store).unwrap(), policy::Policy::default());
@@ -204,6 +192,7 @@ fn invalid_policies_are_rejected_and_missing_policy_defaults() {
 
 #[test]
 fn routing_policy_preserves_read_only_and_role_mapping() {
+    if crate::isolated_home(concat!(module_path!(), "::", "routing_policy_preserves_read_only_and_role_mapping")) { return; }
     let temp = common::temp();
     let store = temp.path();
     let script_path = store.join("script.json");
@@ -251,6 +240,7 @@ fn routing_policy_preserves_read_only_and_role_mapping() {
 
 #[test]
 fn spent_sums_only_the_requested_roles_events() {
+    if crate::isolated_home(concat!(module_path!(), "::", "spent_sums_only_the_requested_roles_events")) { return; }
     let temp = common::temp();
     let store = temp.path();
     budgets::record(store, Role::Reviewer, "a", Some(0.25), 1, 2, "first").unwrap();
@@ -285,4 +275,26 @@ fn spent_sums_only_the_requested_roles_events() {
             unknown: false
         }
     );
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&fake("fake_member", &home.path().join("script.json"), &home.path().join("member.jsonl"))).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }

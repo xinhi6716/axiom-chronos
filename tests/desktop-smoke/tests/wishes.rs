@@ -300,6 +300,10 @@ fn long_wish_titles_end_in_ellipsis(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
+    use axiom::desktop::settings::ReadMark;
+    use std::collections::BTreeMap;
+
+    const SESSION_COUNT: usize = 1000;
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
@@ -307,9 +311,16 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
         cx.set_global(Store::open(true));
     });
     let mut initial = demo::state();
-    initial.runs = (0..1000).map(|index|
+    initial.runs = (0..SESSION_COUNT).map(|index|
         wish_run(&format!("demo-session-{index}"), &format!("Demo wish {index}"))
     ).collect();
+    let current_marks: BTreeMap<_, _> = initial.runs.iter().enumerate().map(|(index, run)| {
+        (run.session.to_string(), ReadMark { key: index as u64, archived: false })
+    }).collect();
+    cx.update(|cx| Store::edit(cx, |settings| {
+        settings.ux.read = current_marks.clone();
+        settings.ux.read.insert("stale-session".into(), ReadMark { key: 23, archived: true });
+    }));
     initial.view = Screen::Wishes;
     let state = cx.new(|_| initial);
     let options = WindowOptions {
@@ -324,6 +335,12 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     }).expect("open the real Wishes list in-process");
     cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
     cx.run_until_parked();
+    cx.update(|cx| {
+        let loaded_marks = &Store::current(cx).ux.read;
+        assert!(loaded_marks == &current_marks,
+            "loading a snapshot must retain exactly the read marks for its sessions (retained {}, expected {})",
+            loaded_marks.len(), current_marks.len());
+    });
     cx.update_window(window, |_, window, _| {
         for id in ["wishes.list", "action:wishes.make-wish", "action:wishes.mark-all-read"] {
             assert!(window.try_find(id).is_some(), "missing required ElementId {id}");
@@ -364,11 +381,22 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     press(cx, "end");
     assert_rows(cx, &[(999, "Demo wish 999")], &[0]);
 
+    let next_marks = BTreeMap::from([
+        ("updated-demo-session-2".to_string(), ReadMark { key: 42, archived: false }),
+    ]);
+    cx.update(|cx| Store::edit(cx, |settings| settings.ux.read.extend(next_marks.clone())));
     state.update(cx, |state, cx| {
-        state.runs = (0..1000).map(|index|
+        state.runs = (0..SESSION_COUNT).map(|index|
             wish_run(&format!("updated-demo-session-{index}"), &format!("Updated wish {index}"))
         ).collect();
         cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let loaded_marks = &Store::current(cx).ux.read;
+        assert!(loaded_marks == &next_marks,
+            "replacing the snapshot must evict read marks for removed sessions (retained {}, expected {})",
+            loaded_marks.len(), next_marks.len());
     });
     press(cx, "home");
     assert_rows(cx, &[(0, "Updated wish 0")], &[999]);
@@ -378,4 +406,227 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     state.update(cx, |state, cx| { state.runs.truncate(3); cx.notify(); });
     press(cx, "home");
     assert_rows(cx, &[(0, "Updated wish 0"), (1, "Updated wish 1"), (2, "Updated wish 2")], &[3, 999]);
+}
+
+#[gpui_kit::test]
+fn wishes_target_opens_prepared_states_and_refuses_foreign_openings(cx: &mut TestAppContext) {
+    use axiom::desktop::targets::{self, CaptureState, Opening, Target, Unregistered};
+
+    let target = targets::find("wishes").unwrap();
+    let state = cx.new(|_| demo::state());
+    let shell_state = state.clone();
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true));
+        gpui_kit::open_window(Default::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(shell_state, false, window, cx))
+        })
+    }).unwrap();
+    let open = |cx: &mut TestAppContext, target: &Target, capture: CaptureState| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_target(target, capture, window, cx))
+        }).unwrap()
+    };
+
+    for capture in [CaptureState::Live, CaptureState::Empty, CaptureState::Error] {
+        state.update(cx, |state, cx| {
+            targets::prepare(&target, capture, state).unwrap();
+            cx.notify();
+        });
+        assert_eq!(open(cx, &target, capture), Ok(()), "the shell must open prepared wishes {capture:?}");
+        ux_support::capture(cx, window);
+        cx.update_window(window, |_, window, _| {
+            assert!(window.try_find("wishes.list").is_some(), "prepared wishes {capture:?} must render its panel");
+        }).unwrap();
+    }
+
+    state.update(cx, |state, cx| state.set_view(Screen::Run, cx));
+    let mut foreign = target.clone();
+    foreign.opening = Opening::Dialog("unregistered");
+    for (candidate, capture) in [(&target, CaptureState::Action), (&foreign, CaptureState::Live)] {
+        assert_eq!(open(cx, candidate, capture), Err(Unregistered { target: candidate.id.into(), state: capture }),
+            "open must reject an unregistered wishes opening or state: {:?} {capture:?}", candidate.opening);
+        assert_eq!(state.read_with(cx, |state, _| state.view), Screen::Run,
+            "a refused wishes opening must preserve the current screen");
+    }
+}
+
+mod approval_submit {
+    use super::*;
+    use axiom::base::{Failure, Res};
+    use axiom::desktop::model::{AppState, Selection};
+    use axiom::desktop::ux::seams::{
+        ApprovalCard, ApprovalOutcome, ApprovalReceipt, ApprovalService, Decision, FakeApprovals,
+    };
+    use gpui_kit::AnyWindowHandle;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Success,
+        OfflineOnce,
+        Stale,
+        LoseReceipt,
+    }
+
+    struct Flaky {
+        inner: FakeApprovals,
+        calls: Mutex<Vec<Decision>>,
+        reply: Mutex<Reply>,
+    }
+    impl ApprovalService for Flaky {
+        fn pending(&self) -> Vec<ApprovalCard> { self.inner.pending() }
+        fn decide(&self, decision: &Decision) -> Res<ApprovalReceipt> {
+            let attempt = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(decision.clone());
+                calls.len()
+            };
+            match *self.reply.lock().unwrap() {
+                Reply::Stale => Err(Failure::new("stale", "approval changed")),
+                Reply::OfflineOnce if attempt == 1 => {
+                    Err(Failure::new("offline", "temporarily unavailable"))
+                }
+                Reply::LoseReceipt => {
+                    self.inner.decide(decision)?;
+                    Err(Failure::new("offline", "reply lost"))
+                }
+                _ => self.inner.decide(decision),
+            }
+        }
+    }
+
+    fn setup(cx: &mut TestAppContext, reply: Reply) -> (Arc<Flaky>, AnyWindowHandle, gpui_kit::Entity<AppState>) {
+        let mut initial = demo::state();
+        let run = initial.runs[initial.current.unwrap()].clone();
+        initial.runs = vec![run];
+        initial.current = Some(0);
+        initial.selection = Selection::None;
+        initial.ux.seams.interjections = None;
+        let card = ApprovalCard {
+            action_id: "a".into(), version: 1, session: initial.run().unwrap().session.to_string(),
+            action: "Publish".into(), target: "Report".into(), scope: "Report only".into(), cost_usd: Some(1.0),
+        };
+        let service = Arc::new(Flaky {
+            inner: FakeApprovals::new(vec![card]),
+            calls: Mutex::default(),
+            reply: Mutex::new(reply),
+        });
+        initial.ux.seams.approvals = Some(service.clone());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(ThemeMode::Dark, None, cx);
+            i18n::set(i18n::Lang::En, cx);
+            cx.set_global(Store::open(true));
+        });
+        initial.view = Screen::Run;
+        let state = cx.new(|_| initial);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(), size: size(px(1440.), px(4000.)),
+            })), ..Default::default()
+        };
+        let shell_state = state.clone();
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(shell_state, false, window, cx)))
+        }).unwrap();
+        ux_support::capture(cx, window);
+        (service, window, state)
+    }
+
+    fn click_approve(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.update_window(window, |_, window, cx| window.click("approval-approve", cx)).unwrap();
+        ux_support::capture(cx, window);
+    }
+
+    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle, state: &gpui_kit::Entity<AppState>) {
+        cx.executor().allow_parking();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            ux_support::capture(cx, window);
+            if state.read_with(cx, |state, _| state.ux.approvals.in_flight.is_empty()) { return; }
+            assert!(Instant::now() < deadline, "approval submission must leave the in-flight state");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn visible_receipt(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+        ux_support::capture(cx, window).into_iter().find(|line| {
+            line.path.iter().any(|id| id == "approval-card")
+                && line.path.iter().any(|id| id == "approval-receipt")
+        }).map(|line| line.text)
+    }
+
+    #[gpui_kit::test]
+    fn submit_records_receipt_after_transient_failure(cx: &mut TestAppContext) {
+        let (service, window, state) = setup(cx, Reply::OfflineOnce);
+        click_approve(cx, window);
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Done: Publish: Report"),
+            "the approval card must display the original service receipt after a transient failure");
+        state.read_with(cx, |state, _| {
+            let receipt = state.ux.approvals.receipts.values().next().unwrap();
+            assert_eq!(receipt.outcome, ApprovalOutcome::Executed { summary: "Publish: Report".into() },
+                "submit must show the original receipt after the Outbox retried");
+            assert!(state.ux.approvals.errors.is_empty(), "a retried success must leave no error on the card");
+            assert!(state.ux.approvals.in_flight.is_empty(), "a settled submit must not stay in flight");
+        });
+        let calls = service.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "submit must retry the transient failure once");
+        assert_eq!(calls[0], calls[1], "the retry must carry the identical decision and key");
+    }
+
+    #[gpui_kit::test]
+    fn submit_surfaces_permanent_refusal_kind(cx: &mut TestAppContext) {
+        let (service, window, state) = setup(cx, Reply::Stale);
+        click_approve(cx, window);
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Changed since you looked. Review it again."),
+            "the approval card must display the stale refusal after a permanent failure");
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.ux.approvals.errors.values().next().map(String::as_str), Some("stale"),
+                "submit must surface the permanent refusal kind to the card");
+            assert!(state.ux.approvals.receipts.is_empty(), "a refusal must not record a receipt");
+        });
+        assert_eq!(service.calls.lock().unwrap().len(), 1, "a permanent refusal must not be retried");
+    }
+
+    #[gpui_kit::test]
+    fn repeated_submits_produce_a_single_service_effect(cx: &mut TestAppContext) {
+        let (service, window, state) = setup(cx, Reply::Success);
+        click_approve(cx, window);
+        click_approve(cx, window);
+        settle(cx, window, &state);
+        click_approve(cx, window);
+        cx.run_until_parked();
+        assert_eq!(service.calls.lock().unwrap().len(), 1, "duplicate submits must not reach the service again");
+        assert_eq!(service.inner.executions("a"), 1, "exactly one approval effect");
+    }
+
+    #[gpui_kit::test]
+    fn ui_retry_after_a_failed_submit_reuses_the_key_for_one_effect(cx: &mut TestAppContext) {
+        let (service, window, state) = setup(cx, Reply::LoseReceipt);
+        click_approve(cx, window);
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Failed: reply lost"),
+            "a lost acknowledgement must leave a visible failure on the approval card");
+        assert_eq!(service.inner.executions("a"), 1, "the first submit already executed the action");
+        let first_submit = service.calls.lock().unwrap().clone();
+        assert!(first_submit.len() > 1, "the first submit must retry the lost acknowledgement");
+
+        *service.reply.lock().unwrap() = Reply::Success;
+        click_approve(cx, window);
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Done: Publish: Report"),
+            "the second submit must display the original receipt");
+        let calls = service.calls.lock().unwrap();
+        assert_eq!(calls.len(), first_submit.len() + 1, "the UI retry must reach the service once more");
+        assert!(calls.iter().all(|call| call == &first_submit[0]),
+            "both submits must send the identical decision and idempotency key");
+        assert_eq!(service.inner.executions("a"), 1, "a UI retry must produce exactly one service effect");
+    }
 }

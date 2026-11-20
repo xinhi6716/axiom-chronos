@@ -295,13 +295,14 @@ pub fn promote(
             "matching confirmation required",
         ));
     }
-    let mut info = crate::evolve::repo::check(repo, date)?;
+    let repos = crate::seams::repo_ops()?;
+    let mut info = repos.check(repo, date)?;
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
     let _lock = crate::orch::store::lock_store(&dir)?;
     let mut state = load_state(home)?;
     info.branch = format!("laya/{}-{date}", kind.as_str());
-    crate::evolve::repo::create_branch(&info)?;
+    repos.create_branch(&info)?;
     let old = state.types.remove(&kind);
     let mut history = old.as_ref().map_or_else(Vec::new, |s| s.history.clone());
     if let Some(hash) = old.and_then(|s| s.model_hash) {

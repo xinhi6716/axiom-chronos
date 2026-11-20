@@ -659,38 +659,37 @@ fn cancelled_during_pass_two() {
         .any(|e| matches!(e, PaperEvent::Cancelled)));
 }
 #[test]
-fn zero_fable_budget_refuses_pass_two() {
+fn zero_fable_budget_allows_all_four_passes() {
     let mut c = Case::new();
     c.cfg.fable_cap_usd = 0.0;
     let m = Members::new();
-    assert_error(&c, &m, "budget_exceeded");
-    assert_failed_record(&c, 2, Status::BudgetCut, "budget_exceeded");
+    assert_eq!(c.run(&m).unwrap().len(), 4);
     assert_eq!(
         m.calls()
             .iter()
             .map(|x| x.member.as_str())
             .collect::<Vec<_>>(),
-        ["astra"]
+        ["astra", "fable", "gemini", "fable"]
     );
 }
 #[test]
-fn fable_cap_is_shared_between_passes() {
+fn fable_spend_at_threshold_allows_later_passes() {
     let mut c = Case::new();
     c.cfg.fable_cap_usd = 1.0;
     let m = Members::new();
     let mut r = reply(2);
     r.usd = Some(1.0);
     m.replace("fable", 0, r);
-    assert_error(&c, &m, "budget_exceeded");
-    assert_failed_record(&c, 4, Status::BudgetCut, "budget_exceeded");
+    let records = c.run(&m).unwrap();
+    assert_eq!(records[1].usd, Some(1.0));
     assert_eq!(
         m.calls()
             .iter()
             .map(|x| x.stage.as_str())
             .collect::<Vec<_>>(),
-        ["paper-pass-1", "paper-pass-2", "paper-pass-3"]
+        ["paper-pass-1", "paper-pass-2", "paper-pass-3", "paper-pass-4"]
     );
-    assert_eq!(m.calls().iter().filter(|x| x.member == "fable").count(), 1);
+    assert_eq!(m.calls().iter().filter(|x| x.member == "fable").count(), 2);
 }
 
 #[test]

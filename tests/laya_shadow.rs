@@ -171,6 +171,7 @@ fn boundaries_cutoff_and_threshold_hash() {
 }
 #[test]
 fn reports_and_promotion_error_order() {
+    axiom::cli::compose::compose();
     let home = common::temp();
     let (t, _) = load_thresholds(None).unwrap();
     let r = report(&t, "hash");
@@ -239,6 +240,7 @@ fn reports_and_promotion_error_order() {
 }
 #[test]
 fn promotion_and_drift_survive_reload() {
+    axiom::cli::compose::compose();
     let home = common::temp();
     let repo = common::temp();
     init(repo.path());
