@@ -1,4 +1,4 @@
-use axiom::playbook::{check_step, done_gate};
+use axiom::playbook::{check_reply, check_step, done_gate};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -7,7 +7,7 @@ fn put(s: &Path, file: &str, value: Value) {
     fs::write(s.join(file), value.to_string()).unwrap();
 }
 
-fn store() -> tempfile::TempDir {
+fn unfrozen_store() -> tempfile::TempDir {
     let s = tempfile::tempdir().unwrap();
     let p = s.path();
     put(
@@ -27,6 +27,12 @@ fn store() -> tempfile::TempDir {
         "hillclimb.json",
         json!({"metric":"elapsed_ms","direction":"lower","target":9,"min_attempts":2,"baseline":12,"harness":{"measure":format!("{:x}",Sha256::digest(b"stable harness"))}}),
     );
+    s
+}
+
+fn store() -> tempfile::TempDir {
+    let s = unfrozen_store();
+    check_step(s.path(), "freeze").unwrap();
     s
 }
 
@@ -123,7 +129,7 @@ fn non_improving_unit_reverted() {
 }
 
 fn higher_store(baseline: u32, target: u32) -> tempfile::TempDir {
-    let s = store();
+    let s = unfrozen_store();
     put(
         s.path(),
         "hillclimb.json",
@@ -134,11 +140,157 @@ fn higher_store(baseline: u32, target: u32) -> tempfile::TempDir {
         "unit.json",
         json!({"hypothesis":{"mechanism":"src/main.rs:7","prediction":"more cache hits"}}),
     );
+    check_step(s.path(), "freeze").unwrap();
     s
 }
 
 fn kind(result: axiom::base::Res<()>) -> Option<String> {
     result.err().map(|e| e.kind)
+}
+
+fn config(p: &Path) -> Value {
+    serde_json::from_slice(&fs::read(p.join("hillclimb.json")).unwrap()).unwrap()
+}
+
+fn close_records(p: &Path, rows: &[Value]) {
+    let steps = [
+        "model",
+        "freeze",
+        "decision-log",
+        "hypothesis",
+        "iterate",
+        "plateau",
+        "stop",
+        "open-pr",
+    ];
+    put(
+        p,
+        "step-journal.json",
+        json!(steps.map(|step| json!({"step":step,"state":"done"}))),
+    );
+    put(
+        p,
+        "decisions.jsonl",
+        json!({"id":"workload","reason":"Measure the cache workload"}),
+    );
+    let mut log = String::from("id\tafter\toutcome\n");
+    for row in rows {
+        log.push_str(&format!(
+            "{}\t{}\t{}\n",
+            row["id"].as_str().unwrap(),
+            row["after"],
+            row["outcome"].as_str().unwrap()
+        ));
+    }
+    fs::write(p.join("decision.tsv"), log).unwrap();
+    put(
+        p,
+        "reply-evidence.json",
+        json!({"next_idea":"Measure cache misses"}),
+    );
+}
+
+#[test]
+fn frozen_predicate_rejects_each_field_edit_after_attempts() {
+    let plateau = [
+        attempt("one", 10, "reverted"),
+        attempt("two", 10, "reverted"),
+    ];
+    let early_win = [attempt("one", 20, "kept")];
+    let met = [attempt("one", 20, "kept"), attempt("two", 20, "reverted")];
+    let mut mismatches = Vec::new();
+    for (field, replacement, rows, prior) in [
+        ("metric", json!("frames"), &met[..], None),
+        (
+            "direction",
+            json!("lower"),
+            &plateau[..],
+            Some("target_not_met"),
+        ),
+        ("target", json!(10), &plateau[..], Some("target_not_met")),
+        (
+            "min_attempts",
+            json!(1),
+            &early_win[..],
+            Some("attempt_floor"),
+        ),
+        ("baseline", json!(20), &plateau[..], Some("target_not_met")),
+    ] {
+        let s = higher_store(10, 20);
+        let p = s.path();
+        attempts(p, rows);
+        close_records(p, rows);
+        check_step(p, "freeze").expect("an unchanged freeze can be replayed after attempts");
+        assert_eq!(kind(done_gate(p)).as_deref(), prior, "{field} control");
+        let mut edited = config(p);
+        edited[field] = replacement;
+        put(p, "hillclimb.json", edited);
+        for (gate, result) in [
+            ("dispatch", check_step(p, "dispatch")),
+            ("stop", check_step(p, "stop")),
+            ("close", done_gate(p)),
+            ("reply", check_reply(p)),
+            ("freeze", check_step(p, "freeze")),
+        ] {
+            let observed = kind(result);
+            if observed.as_deref() != Some("predicate_changed") {
+                mismatches.push((field, gate, observed));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "post-attempt edits must return predicate_changed; mismatches: {mismatches:?}"
+    );
+}
+
+#[test]
+fn only_freeze_can_establish_the_predicate() {
+    let s = unfrozen_store();
+    let p = s.path();
+    assert_eq!(
+        kind(check_step(p, "iterate")).as_deref(),
+        Some("predicate_not_frozen"),
+        "an ordinary audit cannot establish the predicate"
+    );
+    check_step(p, "freeze").unwrap();
+    check_step(p, "iterate").unwrap();
+}
+
+#[test]
+fn freeze_cannot_backfill_an_existing_attempt() {
+    let s = unfrozen_store();
+    attempts(s.path(), &[attempt("one", 11, "kept")]);
+    assert_eq!(
+        kind(check_step(s.path(), "freeze")).as_deref(),
+        Some("predicate_not_frozen"),
+        "the first freeze must precede every recorded attempt"
+    );
+}
+
+#[test]
+fn retrying_freeze_compares_the_original_manifest() {
+    let s = store();
+    let p = s.path();
+    let mut edited = config(p);
+    fs::write(
+        p.join("hillclimb.json"),
+        serde_json::to_vec_pretty(&edited).unwrap(),
+    )
+    .unwrap();
+    check_step(p, "freeze").expect("formatting alone preserves the frozen configuration");
+    fs::write(p.join("measure"), "different harness").unwrap();
+    edited["harness"]["measure"] = json!(format!("{:x}", Sha256::digest(b"different harness")));
+    put(p, "hillclimb.json", edited);
+    assert_eq!(
+        kind(check_step(p, "freeze")).as_deref(),
+        Some("predicate_changed"),
+        "replaying freeze cannot bless a replacement harness and manifest"
+    );
+    assert_eq!(
+        kind(check_step(p, "iterate")).as_deref(),
+        Some("predicate_changed")
+    );
 }
 
 #[test]
