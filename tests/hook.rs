@@ -525,7 +525,8 @@ fn dispatcher_agent_prompt_gets_selected_skill_text() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("data");
     let plugin = plugin_at(dir.path(), None);
-    hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
     goal::set_mode(&home, "s", "change").unwrap();
 
     let text = |path: &str| std::fs::read_to_string(plugin.join(path)).unwrap();
@@ -543,7 +544,7 @@ fn dispatcher_agent_prompt_gets_selected_skill_text() {
         let input = json!({"subagent_type":agent,"description":"Inspect the evidence","prompt":original});
         let output = hook_process(&home, Some(&plugin), &tool("Agent", input.clone()));
         let hook_output = &output["hookSpecificOutput"];
-        assert_eq!(hook_output["permissionDecision"], "allow", "missing contract delivery for {agent}");
+        assert_eq!(hook_output["permissionDecision"], "allow", "missing contract delivery for {agent}: {output}");
         let updated = &hook_output["updatedInput"];
         let prompt = updated["prompt"].as_str().unwrap();
         let role_text = text(&format!("pstack/roles/{role}.md"));

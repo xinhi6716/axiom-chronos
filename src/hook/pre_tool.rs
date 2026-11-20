@@ -135,6 +135,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
     let reviewer = agent
         && matches!(event.get("agent_type").and_then(Value::as_str), Some("chronos:reviewer" | "chronos:pm-qa"));
     let is_dispatcher = agent && context::in_dispatcher(event);
+    let is_architect = agent && event.get("agent_type").and_then(Value::as_str) == Some("chronos:architect");
     let cwd = event.get("cwd").and_then(Value::as_str);
     if policy::status_message(tool, input) {
         return deny("A status-only message does not advance work; use the engine's recorded state.");
@@ -269,8 +270,21 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             if !own_brief {
                 return deny("A dispatcher may write only its own store briefs with Write or Edit.");
             }
-        } else if !reviewer && policy::store_path(home, path, cwd) {
-            return deny("Store files change only through orch.");
+        } else if !reviewer && (is_architect || policy::store_path(home, path, cwd)) {
+            let artifacts: &[&str] = match (agent, is_architect, mode) {
+                (false, _, _) => &["astra/review.json", "astra/plan-final.md", "astra/ruling.md"],
+                (true, true, Some("change")) => &["modules.md"],
+                _ => &[],
+            };
+            let planning_write = g.status == "active"
+                && tool == "Write"
+                && inside(home, path, cwd)
+                && store_of_goal(home, &g).is_some_and(|store| {
+                    artifacts.iter().any(|file| policy::planning_artifact(&store, file, path, cwd))
+                });
+            if !planning_write {
+                return deny("Store files change only through orch. An architect may only publish the active change map.");
+            }
         }
         if restricted && !reviewer && !inside(home, path, cwd) {
             return deny("Writes outside the data home are not allowed for this caller or goal mode.");

@@ -67,6 +67,10 @@ fn shell_reads_can_search_for_poll_and_mutation_words() {
         denied(call(h.path(), true, "Bash", json!({"command":command})), "poll");
     }
     denied(call(h.path(), true, "Bash", json!({"command":"echo start && git push origin topic"})), "approval");
+    for command in ["cargo fetch --locked", "cargo test --locked --offline"] {
+        denied(call(h.path(), true, "Bash", json!({"command":command})), "read-only Bash");
+    }
+    assert!(call(h.path(), true, ORCH, json!({"args":["verify","unit"]})).is_null(), "dispatcher can use engine VERIFY");
     let out = call(h.path(), true, "PowerShell", json!({"command":"Get-Content src/orch/watch.rs"}));
     denied(out, "cannot be checked as read-only");
 }
@@ -98,13 +102,20 @@ fn architect_can_publish_the_active_change_map_for_dispatch() {
     let store = axiom::orch::store_for_goal(home.path(), &wish).unwrap();
     let path = store.join("modules.md");
     let role = Some("chronos:architect");
-    let map = "## sample\nPURPOSE sample\nPATHS src/\nDEPENDS none\nCONTRACT sample\nACCEPT `echo validate`\nFULL TEST echo suite\n";
+    let map = "## sample\nPURPOSE sample\nPATHS src/\nDEPENDS none\nCONTRACT sample\nACCEPT test, `echo validate`\nFULL TEST echo suite\n";
     let write = || call_as(home.path(), role, "Write", json!({"file_path":path,"content":map}));
     denied(write(), "through orch");
     goal::set_mode(home.path(), "s", "change").unwrap();
     let out = write();
     assert!(out.is_null(), "architect must be able to publish the active change map: {out}");
+    let init = axiom::orch::run(&store, &["init".into()], false, false);
+    assert_eq!(init.exit_code, 0, "fixture store must initialize: {}", init.stderr);
     fs::write(&path, map).unwrap();
+    fs::create_dir(repo.path().join("src")).unwrap();
+    let args = vec!["map".into(), "--repo".into(), repo.path().to_str().unwrap().into()];
+    assert!(call_as(home.path(), role, ORCH, json!({"args":args})).is_null(), "architect can invoke engine map validation");
+    let result = axiom::orch::run(&store, &args, false, false);
+    assert_eq!(result.exit_code, 0, "engine must validate the published map: {}", result.stderr);
     let dispatch = call(home.path(), false, "Agent", json!({"subagent_type":"chronos:dispatcher","prompt":"Build the sample module."}));
     assert_eq!(dispatch["permissionDecision"], "allow", "the core can start a foreground dispatcher: {dispatch}");
     denied(call_as(home.path(), role, "Write", json!({"file_path":home.path().join("orchestrate/other/modules.md")})), "through orch");

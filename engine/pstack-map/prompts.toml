@@ -87,7 +87,7 @@ today = "absent"
 state = "planned"
 adds_change = true
 code = ["tests/pstack_mechanisms.rs::literal_prompt_pins"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::prose_pinned_prompt_test_count_at_most_half_of_beta", first = "beta1-red" }]
+tests = [{ fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing" }]
 
 [[entry]]
 id = "GD-07"

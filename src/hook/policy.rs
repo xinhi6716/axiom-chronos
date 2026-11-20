@@ -1,4 +1,4 @@
-use super::{absolute, normalize, real, same_path};
+use super::{absolute, normalize, real, resolved_path, same_path};
 use crate::{base, goal::Goal};
 use serde_json::Value;
 use std::{
@@ -50,18 +50,47 @@ fn steers_execution(name: &str) -> bool {
         || ["GIT_", "LD_", "DYLD_"].iter().any(|p| name.starts_with(p))
 }
 
+fn shell_separator(escape: char) -> impl FnMut(char) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    move |c| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        if c == escape && quote != Some('\'') {
+            escaped = true;
+            return false;
+        }
+        if let Some(open) = quote {
+            if c == open {
+                quote = None;
+            }
+            return false;
+        }
+        if matches!(c, '\'' | '"') {
+            quote = Some(c);
+            return false;
+        }
+        matches!(c, '&' | '|' | ';' | '\n' | '\r')
+    }
+}
+
+fn strip_discard_redirects(command: &str) -> std::borrow::Cow<'_, str> {
+    static REDIR: OnceLock<regex::Regex> = OnceLock::new();
+    let redir =
+        REDIR.get_or_init(|| regex::Regex::new(r"2>&1|[12]?>/dev/null(\s|$|[;&|])").unwrap());
+    redir.replace_all(command, "$1")
+}
+
 pub fn read_only_bash(command: &str) -> bool {
     if command.contains("$(") || command.contains('`') {
         return false;
     }
-    static REDIR: OnceLock<regex::Regex> = OnceLock::new();
-    let redir =
-        REDIR.get_or_init(|| regex::Regex::new(r"2>&1|[12]?>/dev/null(\s|$|[;&|])").unwrap());
-    let cleaned = redir.replace_all(command, "$1");
+    let cleaned = strip_discard_redirects(command);
     if cleaned.contains('>') || cleaned.contains('<') {
         return false;
     }
-    for segment in cleaned.split(['&', '|', ';', '\n', '\r']) {
+    for segment in cleaned.split(shell_separator('\\')) {
         let mut words = segment.split_whitespace().peekable();
         while words.peek().is_some_and(|w| {
             w.split_once('=').is_some_and(|(k, _)| {
@@ -137,6 +166,12 @@ pub(super) fn store_path(home: &Path, path: &str, cwd: Option<&str>) -> bool {
     })
 }
 
+pub(super) fn planning_artifact(store: &Path, file: &str, path: &str, cwd: Option<&str>) -> bool {
+    let relative = normalize(Path::new(file));
+    absolute(path, cwd).is_some_and(|path| same_path(&path, &normalize(store).join(&relative)))
+        && resolved_path(path, cwd).is_some_and(|path| same_path(&path, &real(store).join(&relative)))
+}
+
 pub(super) fn dispatcher_brief(store: &Path, path: &str, cwd: Option<&str>) -> bool {
     let briefs = store.join("briefs");
     let resolved_briefs = real(&briefs);
@@ -167,8 +202,14 @@ pub(super) fn shell_reason(tool: &str, input: &Value) -> Option<&'static str> {
         return None;
     }
     let command = input.get("command").and_then(Value::as_str).unwrap_or("");
+    let escape = if tool == "Bash" { '\\' } else { '`' };
+    let has_command = |pattern: &regex::Regex| {
+        command.split(shell_separator(escape)).any(|segment| pattern.is_match(segment.trim_start()))
+    };
     static WAIT: OnceLock<regex::Regex> = OnceLock::new();
-    if WAIT.get_or_init(|| regex::Regex::new(r"(?i)\b(?:sleep|wait-(?:process|job|event)|watch)\b|\borch\s+(?:--json\s+)?(?:schedule\s+next|status)\b").unwrap()).is_match(command) {
+    if has_command(WAIT.get_or_init(|| regex::Regex::new(
+        r"(?i)^(?:(?:do|then|else)\s+)?(?:(?:start-)?sleep|wait-(?:process|job|event)|watch|(?:axiom\s+)?orch\s+(?:--json\s+)?(?:schedule\s+next|status))(?:\s|$)"
+    ).unwrap())) {
         return Some("Do not sleep or poll; hand control back to the engine watcher.");
     }
     if input.get("run_in_background").is_some_and(|v| v != &Value::Bool(false))
@@ -178,7 +219,9 @@ pub(super) fn shell_reason(tool: &str, input: &Value) -> Option<&'static str> {
         return Some("Background shell commands require an engine wake-up; use the supervisor.");
     }
     static MUTATION: OnceLock<regex::Regex> = OnceLock::new();
-    if MUTATION.get_or_init(|| regex::Regex::new(r"(?i)\bgit\s+(?:push|branch\s+(?:-d|--delete)|tag\s+(?:-d|--delete))\b|\b(?:deploy|publish)\b|\brm\s+-[rf]*r[rf]*\b").unwrap()).is_match(command) {
+    if has_command(MUTATION.get_or_init(|| regex::Regex::new(
+        r"(?i)^(?:(?:do|then|else)\s+)?(?:git\s+(?:push|(?:branch|tag)\s+(?:-d|--delete))|deploy|publish|rm\s+-[rf]*r[rf]*)(?:\s|$)"
+    ).unwrap())) {
         return Some("Branch or irreversible changes require engine authorization; use the approval execution path, not a shell replay.");
     }
     if tool == "PowerShell" {
@@ -191,9 +234,14 @@ pub(super) fn shell_reason(tool: &str, input: &Value) -> Option<&'static str> {
 }
 
 fn untracked_background(command: &str) -> bool {
-    static AMP: OnceLock<regex::Regex> = OnceLock::new();
-    let stripped = AMP.get_or_init(|| regex::Regex::new(r"&&|2>&1").unwrap()).replace_all(command, "");
-    stripped.contains('&')
+    let cleaned = strip_discard_redirects(command);
+    let mut amps = cleaned.match_indices(shell_separator('\\')).filter(|(_, token)| *token == "&").peekable();
+    while let Some((position, _)) = amps.next() {
+        if amps.next_if(|(next, _)| *next == position + 1).is_none() {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn poll_reason(

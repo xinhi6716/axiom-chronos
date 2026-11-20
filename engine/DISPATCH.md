@@ -1,6 +1,6 @@
 # Dispatch policy
 
-The supervisor runs the queue. A model session takes one decision and returns its result with evidence. Workers see their unit brief, not a skill catalog.
+The supervisor runs the queue and hands each session one decision. Return its result with evidence. For a standalone wish, the core schedules dispatchers through orch. Workers see their unit brief, not a skill catalog.
 
 ## The brief
 
