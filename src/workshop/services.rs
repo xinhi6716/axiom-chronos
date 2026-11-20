@@ -195,6 +195,20 @@ impl ModelBackend for CodexBackend {
 pub struct ClaudeBackend {
     pub command: Vec<String>,
 }
+#[cfg(test)]
+impl ClaudeBackend {
+    fn call_with_sandbox(
+        &self,
+        call: &ModelCall,
+        cancel: &AtomicBool,
+        _launch: impl FnOnce(
+            &mut std::process::Command,
+            &crate::sandbox::Policy,
+        ) -> Res<(crate::sandbox::SandboxChild, crate::sandbox::Guard)>,
+    ) -> Res<ModelReply> {
+        self.call(call, cancel)
+    }
+}
 impl ModelBackend for ClaudeBackend {
     fn call(&self, call: &ModelCall, cancel: &AtomicBool) -> Res<ModelReply> {
         if self.command.is_empty() {
@@ -224,6 +238,29 @@ impl ModelBackend for ClaudeBackend {
             output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
             usd: v["total_cost_usd"].as_f64(),
         })
+    }
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn workshop_role_refuses_to_start_when_sandbox_unavailable() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = home.path().join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+        let backend = ClaudeBackend { command: vec![fake.to_string_lossy().into_owned()] };
+        let call = ModelCall {
+            provider: Provider::Claude,
+            model: "fake".into(),
+            prompt: "test".into(),
+            timeout_s: 1,
+            cwd: home.path().to_owned(),
+        };
+        let err = backend.call_with_sandbox(&call, &AtomicBool::new(false), |_, _| {
+            Err(Failure::new("sandbox_unavailable", "fake host has no sandbox"))
+        }).unwrap_err();
+        assert_eq!(err.kind, "sandbox_unavailable", "workshop propagates unavailable sandbox before starting its role");
     }
 }
 pub struct Services {

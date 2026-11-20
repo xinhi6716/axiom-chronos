@@ -4,6 +4,8 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
+mod opt_out;
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 
