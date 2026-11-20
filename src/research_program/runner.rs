@@ -2,7 +2,7 @@
 use super::{
     adjudication::{Adjudication, Adjudicator, Finding},
     budget::Budget,
-    dossier, history,
+    dossier, history, location_history,
     investigation::{self, InvestigationRequest, MemberCall, MemberReply, ResearchMember},
     program_dir,
     state::{self, ProgramState, StageEntry, StageStatus},
@@ -16,7 +16,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -234,7 +234,7 @@ fn investigator_note(o: &investigation::MemberOutcome) -> Option<String> {
 /// The prompt for a red-team, pre-mortem or synthesis turn. It names the stage's task and
 /// carries the stage's schema itself, so every member is asked for exactly the JSON that is
 /// checked, whether or not its transport also passes the schema.
-fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) -> Res<String> {
+fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) -> Res<(String, BTreeSet<String>)> {
     let task = match stage {
         Stage::RedTeam => "Red team the council's result. Give a verdict (pass, revise or reject) and one finding per problem: its check (out_of_scope, overclaim, unfalsifiable or complexity), the item it concerns and the reason.",
         Stage::PreMortem => "Pre-mortem: assume the plan was carried out and failed. Return {\"failures\":[{\"scenario\":\"...\",\"item\":\"...\",\"likelihood\":\"low|medium|high\",\"mitigation\":\"...\"}]} with one entry per likely failure: scenario is how it failed, item the claim or change it concerns, likelihood low, medium or high, and mitigation what would prevent it.",
@@ -246,8 +246,11 @@ fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) ->
         cfg.question,
         read_json(&dir.join(Stage::Council.artifact()).join("digest.json"))?
     );
+    let mut sources = BTreeSet::new();
     if stage == Stage::Synthesis {
-        let history = super::location_history::for_dossier(&cfg.cwd, &dossier)?;
+        sources = location_history::locations(dossier["items"].as_array().into_iter().flatten()
+            .flat_map(|item| item["sources"].as_array().into_iter().flatten()).map(|reference| &reference["source"]));
+        let history = location_history::for_locations(&cfg.cwd, &sources)?;
         prompt.push_str(&format!("Source history (evidence): {history}\n"));
         prompt.push_str(&format!(
             "Red team: {}\nPre-mortem: {}\n",
@@ -265,7 +268,7 @@ fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) ->
     prompt.push_str(&format!(
         "{task}\nAnswer with one JSON object matching this schema exactly:\n{shape}\n"
     ));
-    Ok(prompt)
+    Ok((prompt, sources))
 }
 fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -608,20 +611,26 @@ pub fn run(
                             json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":super::plan_schema::new_audit_schema()?}}),
                         ),
                     };
-                    let context = stage_prompt(stage, cfg, &dir, &shape)?;
-                    let (value, reported) = call_member(
-                        member,
-                        stage.as_str(),
-                        context,
-                        shape,
-                        &dir.join("scratch").join(stage.as_str()),
-                        &budget,
-                        &failure,
-                        stop,
-                    )?;
-                    if stage == Stage::Synthesis {
-                        super::plan_schema::validate_audit(&value["plan"], &cfg.cwd, None)?;
-                    }
+                    let (mut context, mut seen) = stage_prompt(stage, cfg, &dir, &shape)?;
+                    let scratch = dir.join("scratch").join(stage.as_str());
+                    let mut call_dir = scratch.clone();
+                    let mut prompt = context.clone();
+                    let (value, reported) = loop {
+                        if stop.load(Ordering::Relaxed) { return Err(Failure::new("interrupted", "research interrupted")); }
+                        let reply = call_member(member, stage.as_str(), prompt, shape.clone(), &call_dir, &budget, &failure, stop)?;
+                        if stage != Stage::Synthesis { break reply; }
+                        let plan = &reply.0["plan"];
+                        super::plan_schema::validate_audit(plan, &cfg.cwd, None)?;
+                        let named = location_history::locations(plan["changes"].as_array().into_iter().flatten()
+                            .map(|change| &change["location"]));
+                        let new: BTreeSet<_> = named.difference(&seen).cloned().collect();
+                        if new.is_empty() { break reply; }
+                        let evidence = location_history::for_locations(&cfg.cwd, &new)?;
+                        seen.extend(new);
+                        context.push_str(&format!("\nAdditional source history (evidence): {evidence}\n"));
+                        prompt = format!("{context}Reassess your draft against the collected history and return the complete synthesis.\nDraft: {plan}");
+                        call_dir = scratch.join(sha256_hex(prompt.as_bytes()));
+                    };
                     stage_detail =
                         reported.map(|detail| format!("{}: ok; {detail}", member.name()));
                     member_status.insert(member.name().into(), "ok".into());

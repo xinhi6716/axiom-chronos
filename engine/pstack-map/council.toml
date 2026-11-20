@@ -1,5 +1,6 @@
 [[entry]]
 id = "PM-08"
+# Council and pstack-gates own contested-review dispatch and the decision defaults.
 module = "council"
 today = "partial"
 state = "planned"
@@ -9,15 +10,19 @@ tests = [{ fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default
 
 [[entry]]
 id = "PR-06"
+# The research ruling is enforced in production::upheld_complexity_requires_a_changed_plan_before_publication.
+# Briefs owns the wish UI capture and error-state review gate.
 module = "council"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs", "src/research_program/adjudication.rs", "src/research_program/runner.rs"]
 tests = [{ fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" }]
 
 [[entry]]
 id = "SK-14"
+# Council validates the fresh audit. Core-session, orch-core and scheduler own the
+# shipped core packet, setup baseline receipt, inconclusive close and ready-unit ordering.
 module = "council"
 today = "partial"
 state = "planned"
@@ -30,11 +35,13 @@ tests = [
 
 [[entry]]
 id = "SK-30"
+# The research plan opens with restated_goal (production::published_plan_opens_with_intent_and_only_asks_owner_choices).
+# Orch-core owns the general report opening and core-session owns the wish brief.
 module = "council"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["engine/research/audit.schema.json", "engine/research/review.schema.json"]
+code = ["engine/research/audit.schema.json", "engine/research/review.schema.json", "src/research_program/runner.rs"]
 tests = [
   { fn = "tests/plan_schema.rs::plan_without_restated_goal_rejected", first = "beta1-red" },
   { fn = "tests/plan_schema.rs::critic_goal_mismatch_check_accepted", first = "beta1-red" },
@@ -51,6 +58,8 @@ tests = [{ fn = "tests/plan_schema.rs::perf_items_out_of_mantra_order_flagged", 
 
 [[entry]]
 id = "SK-31"
+# The engine checks raw material before adjudication and filters questions in the
+# published plan. Core-session still owns delivery of sharpen in the wish brief.
 module = "council"
 today = "partial"
 state = "planned"
@@ -64,6 +73,8 @@ tests = [
 
 [[entry]]
 id = "GD-10"
+# Council validates the research plan and critic. Core-session owns the review
+# or answer goal's first recorded restatement before dispatch.
 module = "council"
 today = "absent"
 state = "planned"
@@ -75,9 +86,12 @@ tests = [{ fn = "tests/plan_schema.rs::plan_without_restated_problem_refused", f
 id = "GD-19"
 module = "council"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/research_program/plan_schema.rs"]
+code = ["src/research_program/plan_schema.rs", "src/research_program/location_history.rs", "src/research_program/runner.rs"]
+# Additional fail-first checks in tests/plan_schema.rs cover line history,
+# broken Git and synthesis_revisits_locations_first_named_in_its_draft.
+# location_history::tests::attaches_each_named_pull_request_discussion_once covers PR references.
 tests = [{ fn = "tests/plan_schema.rs::change_evidence_must_cite_commit_pr_memory_or_no_record", first = "beta1-red" }]
 
 [[entry]]

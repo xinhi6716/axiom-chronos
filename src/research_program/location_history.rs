@@ -97,12 +97,14 @@ fn pull_request(project: &Path, number: u64) -> Res<Value> {
     }))
 }
 
-pub(super) fn for_dossier(project: &Path, dossier: &Value) -> Res<Value> {
-    let sources: BTreeSet<_> = dossier["items"].as_array().into_iter().flatten()
-        .flat_map(|item| item["sources"].as_array().into_iter().flatten())
-        .filter_map(|reference| reference["source"].as_str())
+pub(super) fn locations<'a>(values: impl Iterator<Item = &'a Value>) -> BTreeSet<String> {
+    values.filter_map(Value::as_str)
         .map(|source| source.replace('\\', "/"))
-        .collect();
+        .filter(|source| location(source).is_some())
+        .collect()
+}
+
+pub(super) fn for_locations(project: &Path, sources: &BTreeSet<String>) -> Res<Value> {
     let checkout = project.join(".git").try_exists().map_err(unavailable)?;
     let has_head = if checkout && !sources.is_empty() {
         let head = git(project).args(["rev-parse", "--verify", "--quiet", "HEAD"]).output().map_err(unavailable)?;
@@ -115,7 +117,7 @@ pub(super) fn for_dossier(project: &Path, dossier: &Value) -> Res<Value> {
     let mut locations = Vec::new();
     let mut commits = String::new();
     for source in sources {
-        let Some((path, range)) = location(&source) else { continue; };
+        let Some((path, range)) = location(source) else { continue; };
         let records = if has_head { history(project, path, range)? } else { String::new() };
         commits.push_str(&records);
         commits.push('\n');
