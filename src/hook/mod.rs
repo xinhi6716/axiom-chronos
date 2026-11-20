@@ -208,8 +208,12 @@ pub fn stop_reason(session: &str, goal: &Goal) -> String {
 }
 
 pub fn stop_reason_in(home: &Path, session: &str, goal: &Goal) -> String {
+    let reason = |result: base::Res<()>| match result {
+        Ok(()) => stop_reason(session, goal),
+        Err(e) => format!("{} Completion blocker: {e}.", stop_reason(session, goal)),
+    };
     let Some(store) = store_of_goal(home, goal) else {
-        return stop_reason(session, goal);
+        return reason(crate::orch::require_change_project(goal));
     };
     match crate::orch::pending_handoffs(&store) {
         Ok(pending) if !pending.is_empty() => {
@@ -224,13 +228,7 @@ pub fn stop_reason_in(home: &Path, session: &str, goal: &Goal) -> String {
             text
         }
         Err(e) => format!("Chronos goal {session} is still active. Cannot read handoffs in {}: {e}. Report this blocker with the bridge goal tool.", store.display()),
-        _ => {
-            let mut text = stop_reason(session, goal);
-            if let Err(e) = crate::orch::done_gate(&store, goal.mode.as_deref() == Some("change")) {
-                text.push_str(&format!(" Completion blocker: {e}."));
-            }
-            text
-        }
+        _ => reason(crate::orch::done_gate(&store, goal.mode.as_deref() == Some("change"))),
     }
 }
 

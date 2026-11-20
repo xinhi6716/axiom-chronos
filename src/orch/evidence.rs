@@ -669,6 +669,13 @@ fn review_event(
 mod completion;
 pub use completion::{astra_gate, done_gate, record_stage};
 
+pub(crate) fn require_change_project(goal: &base::goal::Goal) -> Res<()> {
+    if goal.project.is_none() && goal.mode.as_deref() == Some("change") {
+        return Err(Failure::new("not_done", "change goal has no project"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfCheckState {
     NotRequired,
