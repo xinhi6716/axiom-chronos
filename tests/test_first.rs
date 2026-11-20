@@ -112,6 +112,25 @@ fn checkpointed_worker_keeps_its_lease_through_automatic_accept() {
     assert_eq!(f.rows().iter().filter(|r| r.kind == "accept").count(), 1);
 }
 
+#[test]
+fn pb48_verify_records_engine_observations_before_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["accept"]["ran"], true, "{result}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(f.store.join("reports/u1.json")).unwrap()).unwrap();
+    let observation = &report["engine_verify"];
+    assert_eq!(observation["attempt_id"], result["attempt_id"], "automatic ACCEPT needs the engine's attempt-bound VERIFY observation");
+    let rows = f.rows();
+    let verify = rows.iter().find(|r| r.kind == "verify").unwrap();
+    assert_eq!(observation["tree"], verify.commit);
+    assert_eq!(observation["command"], verify.command);
+    assert_eq!(observation["exit"], verify.exit_code);
+    let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&f.repo).output().unwrap();
+    assert_eq!(observation["revision"], String::from_utf8(head.stdout).unwrap().trim());
+    let bytes = std::fs::read(f.store.join("reports/u1.verify.txt")).unwrap();
+    assert_eq!(observation["output_sha256"], axiom::seams::sha256_hex(&bytes));
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
