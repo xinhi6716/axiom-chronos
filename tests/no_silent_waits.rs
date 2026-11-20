@@ -350,7 +350,7 @@ mod review_round_runtime {
         io::{BufRead, BufReader},
         process::{Child, Stdio},
         sync::mpsc::{self, Receiver},
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
     struct FixtureChild(Child);
@@ -402,7 +402,7 @@ mod review_round_runtime {
         let pid = child.0.id();
         let token = axiom::orch::forensics::process_start_token(pid).unwrap();
         let s = Store::new();
-        let now = axiom::base::parse_timestamp(&axiom::base::now_iso()).unwrap() as u64;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         s.event("wait_started", now - 100_000, json!({"id":"live","attempt":"a1","site":"orch","pid":pid,"pid_start":token}));
         s.event("ci_watch_started", now, json!({"repo":"owner/project","pr":9,"tree":HEAD}));
         let mut target = None;
