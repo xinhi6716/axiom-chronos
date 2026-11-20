@@ -1262,6 +1262,75 @@ fn scans_desktop_architecture_and_prompt_caps() {
 
 #[test]
 fn ci_suites_equal_workflow_steps() {
+    let suites = section8_commands();
+    let ci = include_str!("../.github/workflows/ci.yml").replace("\r\n", "\n");
+    let jobs = regex::Regex::new(r"(?m)^  [\w-]+:[ \t]*$").unwrap();
+    let steps = regex::Regex::new(r"(?m)^      - ").unwrap();
+    let mut actual = BTreeMap::<_, BTreeSet<_>>::new();
+    for job in jobs.split(&ci).skip(1) {
+        let (header, body) = job.split_once("\n    steps:").expect("CI job has steps");
+        let field = |prefix| {
+            header
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(prefix))
+        };
+        let runner = field("runs-on: ").expect("CI job has runs-on");
+        let matrix = field("os: ").unwrap_or_default();
+        let job_condition = field("if: ");
+        for step in steps.split(body).skip(1) {
+            let field = |prefix| {
+                step.lines()
+                    .find_map(|line| line.trim().strip_prefix(prefix))
+            };
+            let Some(run) = field("run: ") else { continue };
+            if run == "python tools/laya/fetch.py --runtime" || run.starts_with("echo 'CARGO_HOME=")
+            {
+                continue;
+            }
+            let dir = field("working-directory: ").unwrap_or(".");
+            for (platform, label, os) in [
+                ("windows", "windows-latest", "Windows"),
+                ("linux", "ubuntu-latest", "Linux"),
+            ] {
+                let scheduled =
+                    runner == label || (runner == "${{ matrix.os }}" && matrix.contains(label));
+                let condition = format!("runner.os == '{os}'");
+                if scheduled
+                    && job_condition.is_none_or(|value| value == condition)
+                    && field("if: ").is_none_or(|value| value == condition)
+                {
+                    actual
+                        .entry(platform)
+                        .or_default()
+                        .insert(suite_command(run, dir));
+                }
+            }
+        }
+    }
+    let mut differences = Vec::new();
+    for (platform, expected) in suites {
+        let actual = actual.remove(platform).unwrap_or_default();
+        if expected != actual {
+            differences.push(format!(
+                "{platform}: missing {:?}; unexpected {:?}",
+                expected.difference(&actual).collect::<Vec<_>>(),
+                actual.difference(&expected).collect::<Vec<_>>()
+            ));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "D7 full workflow parity NOT PASSED\n{}",
+        differences.join("\n")
+    );
+}
+
+#[test]
+fn ci_suites_match_section8_on_both_platforms() {
+    section8_commands();
+}
+
+fn section8_commands() -> BTreeMap<&'static str, BTreeSet<String>> {
     let data = manifest();
     let suites = data["ci_suites"].as_array().unwrap();
     let ct = "cargo test --locked --offline --no-fail-fast";
@@ -1313,6 +1382,11 @@ fn ci_suites_equal_workflow_steps() {
             Some("formal-verify"),
         ),
         ("statechart", "--test statechart", Some("formal-verify")),
+        (
+            "formal-virtual-list",
+            "--features app --test formal_virtual_list",
+            Some("formal-verify"),
+        ),
     ] {
         section8.insert(
             id.to_owned(),
@@ -1330,51 +1404,7 @@ fn ci_suites_equal_workflow_steps() {
             ),
         );
     }
-    let ci = include_str!("../.github/workflows/ci.yml").replace("\r\n", "\n");
-    let jobs = regex::Regex::new(r"(?m)^  [\w-]+:[ \t]*$").unwrap();
-    let steps = regex::Regex::new(r"(?m)^      - ").unwrap();
-    let mut actual = BTreeMap::<_, BTreeSet<_>>::new();
-    for job in jobs.split(&ci).skip(1) {
-        let (header, body) = job.split_once("\n    steps:").expect("CI job has steps");
-        let field = |prefix| {
-            header
-                .lines()
-                .find_map(|line| line.trim().strip_prefix(prefix))
-        };
-        let runner = field("runs-on: ").expect("CI job has runs-on");
-        let matrix = field("os: ").unwrap_or_default();
-        let job_condition = field("if: ");
-        for step in steps.split(body).skip(1) {
-            let field = |prefix| {
-                step.lines()
-                    .find_map(|line| line.trim().strip_prefix(prefix))
-            };
-            let Some(run) = field("run: ") else { continue };
-            if run == "python tools/laya/fetch.py --runtime" || run.starts_with("echo 'CARGO_HOME=")
-            {
-                continue;
-            }
-            let dir = field("working-directory: ").unwrap_or(".");
-            for (platform, label, os) in [
-                ("windows", "windows-latest", "Windows"),
-                ("linux", "ubuntu-latest", "Linux"),
-            ] {
-                let scheduled =
-                    runner == label || (runner == "${{ matrix.os }}" && matrix.contains(label));
-                let condition = format!("runner.os == '{os}'");
-                if scheduled
-                    && job_condition.is_none_or(|value| value == condition)
-                    && field("if: ").is_none_or(|value| value == condition)
-                {
-                    actual
-                        .entry(platform)
-                        .or_default()
-                        .insert(suite_command(run, dir));
-                }
-            }
-        }
-    }
-    let mut differences = Vec::new();
+    let mut expected = BTreeMap::new();
     for platform in ["windows", "linux"] {
         let mut registered = BTreeMap::new();
         for row in suites {
@@ -1400,24 +1430,12 @@ fn ci_suites_equal_workflow_steps() {
             registered, section8,
             "registry must match every §8 suite on {platform}"
         );
-        let expected: BTreeSet<_> = registered
-            .values()
-            .map(|(run, _, _)| suite_command(run, "."))
-            .collect();
-        let actual = actual.remove(platform).unwrap_or_default();
-        if expected != actual {
-            differences.push(format!(
-                "{platform}: missing {:?}; unexpected {:?}",
-                expected.difference(&actual).collect::<Vec<_>>(),
-                actual.difference(&expected).collect::<Vec<_>>()
-            ));
-        }
+        expected.insert(
+            platform,
+            registered.values().map(|(run, _, _)| suite_command(run, ".")).collect(),
+        );
     }
-    assert!(
-        differences.is_empty(),
-        "D7 full workflow parity NOT PASSED\n{}",
-        differences.join("\n")
-    );
+    expected
 }
 
 fn suite_command(run: &str, mut dir: &str) -> String {
@@ -1439,6 +1457,49 @@ fn suite_command(run: &str, mut dir: &str) -> String {
         words.insert(0, dir);
     }
     words.join(" ")
+}
+
+#[test]
+fn windows_only_roster_names_individual_tests() {
+    let manifest = manifest();
+    let rows = manifest["windows_only"].as_array().unwrap();
+    let mut ids = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    for row in rows {
+        let id = row["id"].as_str().expect("exception has an ID");
+        assert!(ids.insert(id), "duplicate Windows-only exception {id}");
+        assert!(row["why"].as_str().is_some_and(|why| !why.trim().is_empty()), "reason for {id}");
+        if matches!(id, "F2" | "F3") {
+            continue;
+        }
+        let (path, name) = row["path"].as_str().zip(row["test"].as_str()).unwrap_or_else(|| {
+            panic!("D7 Windows-only exception {id} must name an individual test")
+        });
+        assert!(tests.insert((path, name)), "duplicate D7 exception {path}::{name}");
+        let source = fs::read_to_string(root().join(path)).expect("D7 test source");
+        let file = syn::parse_file(&source).expect("D7 Rust test source");
+        assert!(declared_test(&file.items, name), "D7 exception must name a real test: {path}::{name}");
+        if id.starts_with("win32-") {
+            assert!(
+                row["win32_api"].as_array().is_some_and(|apis| {
+                    !apis.is_empty() && apis.iter().all(|api| api.as_str().is_some_and(|s| !s.trim().is_empty()))
+                }),
+                "D7 exception {id} must name its Win32 API"
+            );
+        }
+    }
+    assert!(!tests.is_empty(), "D7 records individual Windows-only tests");
+}
+
+fn declared_test(items: &[syn::Item], name: &str) -> bool {
+    if let Some((module, tail)) = name.split_once("::") {
+        return items.iter().any(|item| match item {
+            syn::Item::Mod(m) if m.ident == module => m.content.as_ref().is_some_and(|(_, items)| declared_test(items, tail)),
+            _ => false,
+        });
+    }
+    items.iter().any(|item| matches!(item, syn::Item::Fn(f)
+        if f.sig.ident == name && f.attrs.iter().any(|attr| attr.path().is_ident("test"))))
 }
 
 #[test]
@@ -1631,32 +1692,34 @@ fn every_ask_by_default_class_never_auto_dismissed() {
 
 #[test]
 fn vendored_bugbot_patterns_seeded_with_vendored_confidence() {
-    let source = root().join("engine/registry/bugbot-patterns.toml");
-    let patterns = fs::read_to_string(source);
-    assert!(
-        patterns.is_ok(),
-        "vendored triage patterns must be seeded: {patterns:?}"
-    );
-    let patterns = patterns.unwrap();
-    let counts = |text: &str| {
-        text.lines()
-            .filter(|line| line.starts_with("[[pattern]]"))
-            .count()
-    };
+    let vendored = fs::read_to_string(root().join(
+        "third_party/pstack/skills/poteto-mode/references/bugbot-triage.md",
+    )).expect("vendored Bugbot reference");
+    let mut expected: Vec<_> = vendored.split("\n### ").skip(1).filter_map(|section| {
+        let (name, body) = section.split_once('\n').expect("Bugbot pattern heading");
+        let name = name.trim();
+        if name == "<short pattern name>" {
+            return None;
+        }
+        let confidence = body.lines().find_map(|line| line.strip_prefix("- Confidence: "))
+            .expect("vendored pattern has a confidence");
+        Some((name, confidence))
+    }).collect();
+    assert!(!expected.is_empty(), "vendored Bugbot pattern headings are present");
+
+    let patterns = fs::read_to_string(root().join("engine/registry/bugbot-patterns.toml"))
+        .expect("vendored triage patterns must be seeded");
+    let mut actual: Vec<_> = patterns.split("[[pattern]]").skip(1).map(|row| {
+        let field = |prefix| row.lines()
+            .find_map(|line| line.strip_prefix(prefix).and_then(|value| value.strip_suffix('"')))
+            .expect("pattern record has a quoted name and confidence");
+        (field("name = \""), field("confidence = \""))
+    }).collect();
+    expected.sort_unstable();
+    actual.sort_unstable();
     assert_eq!(
-        counts(&patterns),
-        10,
-        "one record for each reference pattern (not the template)"
-    );
-    assert_eq!(
-        patterns.matches("confidence = \"recurring\"").count(),
-        1,
-        "only the self-withdrawn pattern is recurring upstream"
-    );
-    assert_eq!(
-        patterns.matches("confidence = \"candidate\"").count(),
-        9,
-        "do not promote upstream candidate confidence"
+        actual, expected,
+        "seeded Bugbot headings and confidences must match the vendored reference"
     );
 }
 
@@ -1826,6 +1889,26 @@ fn fabricated_failure_evidence_refused() {
             "registry_invalid",
             &format!("failed_on {name} must name existing evidence"),
             &["example", "failed_on"],
+        );
+    }
+}
+
+#[test]
+fn failure_evidence_requires_an_actual_test_declaration() {
+    let repo = fixture(&[]);
+    write(
+        repo.path(),
+        "tests/check.rs",
+        "// fn only_in_comment() {}\nfn ordinary_helper() {}\n#[ignore]\nfn ignored_helper() {}\n",
+    );
+    for name in ["only_in_comment", "ordinary_helper", "ignored_helper"] {
+        let mut row = rule();
+        row["failed_on"] = json!([{"fixture":name}]);
+        outcome(
+            check_fixture_change(repo.path(), &json!({"op":"add","entry":row})),
+            "registry_invalid",
+            "failed_on fixture must identify a Rust test declaration",
+            &[name, "failed_on"],
         );
     }
 }
