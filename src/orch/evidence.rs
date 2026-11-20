@@ -2,6 +2,7 @@ use crate::base;
 use serde::{Deserialize, Serialize};
 
 pub mod mutation;
+pub mod installation;
 
 pub const WAIVE_KIND: &str = "waive";
 pub const FIXES_KIND: &str = "fixes";
