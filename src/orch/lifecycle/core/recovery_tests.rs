@@ -53,7 +53,9 @@ impl Fixture {
             cmd.env("ORCH_TEST_PREOPEN_CRASH", &self.store);
         }
         let status = cmd.status().unwrap();
-        assert_eq!(status.code(), Some(if mode == "preopen" { 86 } else { 0 }));
+        let crash = matches!(mode, "preopen" | "opened" | "release_settled" | "finish_settled");
+        assert_eq!(status.code(), Some(if crash { 86 } else { 0 }),
+            "the real {mode} boundary must stop the owner so the parent can inspect durable state");
     }
 
     fn begin(&self, unit: &str) -> Res<String> {
@@ -112,7 +114,42 @@ fn owner_child() {
             lifecycle::checkpoint_worker(&store, "a", &attempt_id, Some(&result)).unwrap();
         }
         "suspended" => lifecycle::suspend_claim(&store, "a", &attempt_id).unwrap(),
+        "release_settled" => orch::release_claim(&store, "a", &attempt_id).unwrap(),
+        "finish_settled" => {
+            orch::finish_unit(&store, "a", &attempt_id, &repo, "sol", "fake", &json!({"status":"completed"})).unwrap();
+        }
         _ => {}
+    }
+}
+
+#[test]
+fn receipt_boundaries_precede_publication_and_cleanup() {
+    for mode in ["opened", "release_settled", "finish_settled"] {
+        let f = Fixture::new();
+        f.child(mode);
+        let claims = orch::read_claims(&f.store).unwrap();
+        assert_eq!(claims.len(), 1, "the {mode} crash must leave one claim");
+        let claim = &claims[0].attempt;
+        if mode == "opened" {
+            let id = claim.replacen("-reserve-", "-", 1);
+            assert_ne!(&id, claim, "only the reservation may precede the durable open");
+            assert!(!f.store.join("checkpoints/a.json").exists());
+            let rows = f.journal(&id);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["kind"], "open");
+            assert_eq!(f.begin("a").unwrap(), id);
+            orch::release_claim(&f.store, "a", &id).unwrap();
+        } else {
+            let cp = f.checkpoint("a");
+            assert_eq!(cp["attempt_id"], claim.as_str());
+            assert!(cp["finished"].is_null() && cp["stage"] == "claimed",
+                "settle must precede finished and releasing checkpoint publication");
+            let rows = f.journal(claim);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1]["kind"], "settle");
+            orch::release_claim(&f.store, "a", claim).unwrap();
+            assert_eq!(f.journal(claim).len(), 2);
+        }
     }
 }
 

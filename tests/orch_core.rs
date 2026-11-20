@@ -113,17 +113,79 @@ fn sixteen_thread_appends_lose_no_event() {
 
 #[test]
 fn orch_does_not_import_bridge_or_goal() {
-    let summary = include_str!("../src/orch/summary.rs");
-    let store = include_str!("../src/orch/store.rs");
-    assert!(!summary.contains("crate::bridge") && !store.contains("crate::goal"), "bridge tests and Goal data belong outside the orch upward edges");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orch");
+    let errors = upper_edges(&root);
+    assert!(errors.is_empty(), "orch contains upward edges: {errors:?}");
+}
+
+fn upper_edges(root: &Path) -> Vec<String> {
+    let mut found = vec![];
+    for (file, edge) in [("summary.rs", "crate::bridge"), ("store.rs", "crate::goal")] {
+        if fs::read_to_string(root.join(file)).unwrap().contains(edge) {
+            found.push(format!("{file} {edge}"));
+        }
+    }
+    found
 }
 
 #[test]
-fn orch_dispatch_has_no_upper_layer_dependencies() {
-    let commands = include_str!("../src/orch/commands.rs");
-    for edge in ["crate::laya", "crate::engine::policy", "crate::setup"] {
-        assert!(!commands.contains(edge), "CLI composition owns {edge}");
+fn layer_scan_detects_nested_references_and_grouped_imports() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for file in ["summary.rs", "store.rs", "commands.rs"] {
+        fs::write(root.join(file), "").unwrap();
     }
+    fs::create_dir_all(root.join("lifecycle/core")).unwrap();
+    fs::create_dir(root.join("store")).unwrap();
+    fs::write(root.join("lifecycle/core/nested.rs"), "use crate::{goal as g, engine::{policy, other}};").unwrap();
+    fs::write(root.join("store/reader.rs"), "fn f() { crate::bridge::call(); } use crate::{laya, setup};").unwrap();
+    fs::write(root.join("literal.rs"), r#"const S: &str = "crate::goal"; // crate::bridge"#).unwrap();
+    let found = upper_edges(root);
+    assert_eq!(found, ["lifecycle/core/nested.rs crate::engine::policy", "lifecycle/core/nested.rs crate::goal",
+        "store/reader.rs crate::bridge", "store/reader.rs crate::laya", "store/reader.rs crate::setup"],
+        "the whole-tree gate must find nested direct and grouped imports without matching text");
+}
+
+#[test]
+fn adoption_map_names_mechanisms_tests_and_pending_owners() {
+    let map = include_str!("../engine/pstack-map/orch-core.toml");
+    let roots = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let test_ref = regex::Regex::new(r#"fn\s*=\s*"([^"]+)::(\w+)""#).unwrap();
+    let code_ref = regex::Regex::new(r#""(src/[^"]+\.rs)::(\w+)""#).unwrap();
+    let landed = ["SK-15", "SK-16", "SK-22", "GD-40", "GD-51", "GD-62", "PL-031",
+        "PL-101", "PL-104", "principle-separate-before-serializing-shared-state",
+        "principle-make-operations-idempotent", "runtime-forensics", "PR-10", "PR-22",
+        "PO-71", "PO-87", "PO-109", "PO-112"];
+    let mut errors = Vec::new();
+    for id in landed.into_iter().chain(["PL-168"]) {
+        let wanted = format!("id = \"{id}\"");
+        let entries: Vec<_> = map.split("[[entry]]").filter(|s| s.lines().any(|l| l.trim() == wanted)).collect();
+        if entries.len() != 1 {
+            errors.push(format!("{id}: expected one row, found {}", entries.len()));
+            continue;
+        }
+        let row = entries[0];
+        if id == "PL-168" && row.lines().any(|l| l == "state = \"planned\"") {
+            if !row.lines().any(|l| l.starts_with("owner = \"") && l.len() > 10) {
+                errors.push(format!("{id}: planned work needs an owner"));
+            }
+            continue;
+        }
+        if !row.lines().any(|l| l == "state = \"mechanism\"") {
+            errors.push(format!("{id}: landed work must be a mechanism"));
+        }
+        for (pattern, label) in [(&test_ref, "test"), (&code_ref, "code")] {
+            if !pattern.is_match(row) { errors.push(format!("{id}: missing {label} link")); }
+            for found in pattern.captures_iter(row) {
+                let (path, name) = (&found[1], &found[2]);
+                let source = fs::read_to_string(roots.join(path)).unwrap_or_default();
+                if !source.contains(&format!("fn {name}(")) && !source.contains(&format!("fn {name}<")) {
+                    errors.push(format!("{id}: unresolved {label} {path}::{name}"));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "adoption rows must identify their real mechanisms or outstanding owners:\n{}", errors.join("\n"));
 }
 
 #[test]
@@ -178,10 +240,18 @@ fn production_review_packs_pass_through_proof_gate() {
 #[test]
 fn default_fulltest_uses_platform_runner() {
     let dir = tempfile::tempdir().unwrap();
-    let args = ["fulltest", "--repo", dir.path().to_str().unwrap()];
-    let explicit = call(dir.path(), &[args[0],args[1],args[2],"--platform",std::env::consts::OS]);
-    let implicit = call(dir.path(), &args);
-    assert_eq!((implicit.exit_code,implicit.stderr),(explicit.exit_code,explicit.stderr), "implicit platform must reach the same validation runner");
+    let (store, repo) = unit_fixture(dir.path());
+    let host = std::env::consts::OS;
+    let run = |args: &[&str]| call(&store, args);
+    let observed = |a: &orch::Output, b: &orch::Output| (a.exit_code, &a.stderr) == (b.exit_code, &b.stderr);
+    let no_repo = run(&["fulltest"]);
+    let explicit_no_repo = run(&["fulltest", "--platform", host]);
+    assert!(!observed(&no_repo, &explicit_no_repo),
+        "two identical argument errors must not count as reaching the platform validation runner");
+    let path = repo.to_str().unwrap();
+    let explicit = run(&["fulltest", "--repo", path, "--platform", host]);
+    let implicit = run(&["fulltest", "--repo", path]);
+    assert!(observed(&implicit, &explicit), "default fulltest must reach the platform runner");
 }
 
 #[test]
@@ -536,62 +606,47 @@ fn departure8_runs_and_routing_locks_pin_shared_jsonl_framing() {
 
 #[test]
 fn pb40_open_before_dispatch_and_settle_before_remove_order() {
-    let claims = include_str!("../src/orch/lifecycle/core/claims_impl.rs");
-    let finish = include_str!("../src/orch/lifecycle/core/finish_impl.rs");
+    let root = tempfile::tempdir().unwrap();
+    let (store, repo) = unit_fixture(root.path());
+    let lock = store.join("receipts/attempts.lock");
+    fs::create_dir(&lock).unwrap();
+    let begin = || orch::begin_unit(&store, "a", "sol", &repo, false);
+    assert!(begin().is_err(), "a refused receipt open must prevent dispatch");
+    let claims = store.join("claims.tsv");
+    let checkpoint = store.join("checkpoints/a.json");
+    let journal = store.join("receipts/attempts.jsonl");
+    assert_eq!(fs::read_to_string(&claims).unwrap().lines().count(), 1);
+    assert!(!checkpoint.exists() && !journal.exists());
+    fs::remove_dir(lock).unwrap();
 
-    let begin_section = claims
-        .split("fn begin_inner(")
-        .nth(1)
-        .expect("begin_inner must exist")
-        .split("pub fn resume_built(")
-        .next()
-        .unwrap();
-    let on_claim_pos = begin_section
-        .find("open_attempt_receipt(")
-        .or_else(|| begin_section.find("hooks::on_claim("))
-        .expect("begin_inner must open attempt receipt");
-    let write_cp_pos = begin_section
-        .rfind("write_checkpoint(store, &cp)")
-        .expect("begin_inner must write checkpoint");
-    let save_claims_pos = begin_section
-        .rfind("save_claims(store, &disk)")
-        .expect("begin_inner must save claims");
-    assert!(
-        on_claim_pos < write_cp_pos && on_claim_pos < save_claims_pos,
-        "PB-41: attempt receipt must open BEFORE checkpoint and claims.tsv are persisted (on_claim={on_claim_pos}, write_cp={write_cp_pos}, save_claims={save_claims_pos})"
-    );
-
-    let clear_section = claims
-        .split("fn clear_claim(")
-        .nth(1)
-        .expect("clear_claim must exist")
-        .split("fn complete_release(")
-        .next()
-        .unwrap();
-    let clear_settle_pos = clear_section
-        .find("settle_attempt_receipt(")
-        .or_else(|| clear_section.find("hooks::on_settle("));
-    let clear_save_pos = clear_section
-        .find("save_claims(store, &disk)")
-        .expect("clear_claim must save claims");
-    assert!(
-        clear_settle_pos.is_some_and(|p| p < clear_save_pos),
-        "PB-40: clear_claim must settle the attempt BEFORE removing it from claims.tsv (settle={clear_settle_pos:?}, save_claims={clear_save_pos})"
-    );
-
-    let finish_tail = finish
-        .split("let finished = Finished {")
-        .nth(1)
-        .expect("finish_body commit section must exist");
-    let fin_settle_pos = finish_tail
-        .find("settle_attempt_receipt(")
-        .or_else(|| finish_tail.find("hooks::on_settle("))
-        .expect("finish_body must settle attempt");
-    let fin_cp_pos = finish_tail
-        .find("write_checkpoint(store, &cp)")
-        .expect("finish_body must write checkpoint");
-    assert!(
-        fin_settle_pos < fin_cp_pos,
-        "PB-40: finish must settle the attempt BEFORE persisting cp.finished to the checkpoint (settle={fin_settle_pos}, write_cp={fin_cp_pos})"
-    );
+    for finish in [false, true] {
+        let orch::Begin::Run { attempt_id, .. } = begin().unwrap() else { panic!("fixture needs a claim") };
+        let receipt = fs::read(&journal).unwrap();
+        let rows = |bytes: &[u8]| -> Vec<serde_json::Value> {
+            String::from_utf8_lossy(bytes).lines().map(|s| serde_json::from_str(s).unwrap())
+                .filter(|r: &serde_json::Value| r["attempt_id"] == attempt_id).collect()
+        };
+        let open = rows(&receipt);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0]["kind"], "open");
+        let original = (fs::read(&claims).unwrap(), fs::read(&checkpoint).unwrap());
+        fs::write(&journal, []).unwrap();
+        let end = || {
+            if finish {
+                orch::finish_unit(&store, "a", &attempt_id, &repo, "sol", "fake", &serde_json::json!({"status":"failed"})).map(|_| ())
+            } else {
+                orch::release_claim(&store, "a", &attempt_id)
+            }
+        };
+        assert_eq!(end().unwrap_err().kind, "attempt_not_open");
+        assert_eq!((fs::read(&claims).unwrap(), fs::read(&checkpoint).unwrap()), original,
+            "settlement failure must preserve the committed claim and unfinished checkpoint");
+        fs::write(&journal, receipt).unwrap();
+        end().unwrap();
+        let settled = rows(&fs::read(&journal).unwrap());
+        assert_eq!(settled.len(), 2);
+        assert_eq!(settled[1]["kind"], "settle");
+        assert!(!checkpoint.exists());
+        assert_eq!(fs::read_to_string(&claims).unwrap().lines().count(), 1);
+    }
 }
