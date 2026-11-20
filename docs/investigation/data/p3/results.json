@@ -1,0 +1,848 @@
+[
+  {
+    "injection": "none",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "6d648f8c0f886ab4b6af2ee3e90dec7ee3f3676acc7924bd047e35901a0e096e"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-02",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-04",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-05",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-06",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-07",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-08",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-09",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-10",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-11",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-12",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-13",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-14",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-15",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "windows",
+    "mechanism": "unknown",
+    "holder_call": "p3-00 begin",
+    "gdb": "NOT_RUN",
+    "loaded_threads": 16,
+    "injection_held_at_capture": false,
+    "recovered_after_release": true,
+    "recovery_seconds": 2.11,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "windows-2/none",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  },
+  {
+    "injection": "slow_git",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "6d648f8c0f886ab4b6af2ee3e90dec7ee3f3676acc7924bd047e35901a0e096e"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-02",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-04",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-05",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-06",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-07",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-08",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-09",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-10",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-11",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-12",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-13",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-14",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-15",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "windows",
+    "mechanism": "unknown",
+    "holder_call": "p3-00 begin",
+    "gdb": "NOT_RUN",
+    "loaded_threads": 16,
+    "injection_held_at_capture": true,
+    "recovered_after_release": true,
+    "recovery_seconds": 2.031,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "windows-2/slow_git",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  },
+  {
+    "injection": "events",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "6d648f8c0f886ab4b6af2ee3e90dec7ee3f3676acc7924bd047e35901a0e096e"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "release_claim",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-02",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-04",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-05",
+        "call": "begin",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-06",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-07",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-08",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-09",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-10",
+        "call": "finish",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-11",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-12",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-13",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-14",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-15",
+        "call": "unit add --fixes",
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "windows",
+    "mechanism": "unknown",
+    "holder_call": "p3-00 release_claim",
+    "gdb": "NOT_RUN",
+    "loaded_threads": 16,
+    "injection_held_at_capture": true,
+    "recovered_after_release": true,
+    "recovery_seconds": 2.266,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "windows-2/events",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  },
+  {
+    "injection": "none",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "02f07758ea275e4402f6873fdaf3e7c261cc976965ca77af81b7c513db9e8c25"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "begin",
+        "wait": "unknown",
+        "source": "src/orch/parse.rs:350",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-02",
+        "call": null,
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-04",
+        "call": null,
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-05",
+        "call": null,
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-06",
+        "call": null,
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-07",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-08",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-09",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-10",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-11",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-12",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-13",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-14",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      },
+      {
+        "thread": "p3-15",
+        "call": null,
+        "wait": "unknown",
+        "source": null,
+        "symbols_absent": true
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "linux",
+    "mechanism": "unknown",
+    "holder_call": "p3-00 begin",
+    "gdb": "captured",
+    "loaded_threads": 16,
+    "injection_held_at_capture": false,
+    "recovered_after_release": true,
+    "recovery_seconds": 1.368,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "wsl-2/none",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  },
+  {
+    "injection": "slow_git",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "02f07758ea275e4402f6873fdaf3e7c261cc976965ca77af81b7c513db9e8c25"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "begin",
+        "wait": "fake git child",
+        "source": "src/orch/lifecycle.rs:235",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-02",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-04",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-05",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-06",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-07",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-08",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-09",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-10",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-11",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-12",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-13",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-14",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-15",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "linux",
+    "mechanism": "confirmed injected git wait",
+    "holder_call": "p3-00 begin",
+    "gdb": "captured",
+    "loaded_threads": 16,
+    "injection_held_at_capture": true,
+    "recovered_after_release": true,
+    "recovery_seconds": 1.568,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "wsl-2/slow_git",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  },
+  {
+    "injection": "events",
+    "copy": {
+      "status": "copied",
+      "units": 170,
+      "rebound_briefs": 169,
+      "missing_briefs": 1,
+      "input_sha256": "02f07758ea275e4402f6873fdaf3e7c261cc976965ca77af81b7c513db9e8c25"
+    },
+    "fin_trigger": "unknown",
+    "status": "captured",
+    "threads": [
+      {
+        "thread": "p3-00",
+        "call": "release_claim",
+        "wait": "events.lock",
+        "source": "src/orch/events.rs:46",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-01",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-02",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-03",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-04",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-05",
+        "call": "begin",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:597",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-06",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-07",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-08",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-09",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-10",
+        "call": "finish",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:1092",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-11",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-12",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-13",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-14",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      },
+      {
+        "thread": "p3-15",
+        "call": "unit add --fixes",
+        "wait": "claims mutex",
+        "source": "src/orch/lifecycle.rs:471",
+        "symbols_absent": false
+      }
+    ],
+    "windows_dump": "NOT_RUN",
+    "platform": "linux",
+    "mechanism": "confirmed injected events wait",
+    "holder_call": "p3-00 release_claim",
+    "gdb": "captured",
+    "loaded_threads": 16,
+    "injection_held_at_capture": true,
+    "recovered_after_release": true,
+    "recovery_seconds": 1.519,
+    "completed_calls": 16,
+    "errors": [],
+    "outcome": "completed",
+    "source_unchanged": true,
+    "capture_id": "wsl-2/events",
+    "workload_commit": "8a5337a1878115789d1684454fc3e7ce7d16d816"
+  }
+]

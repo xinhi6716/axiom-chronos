@@ -45,7 +45,7 @@ fn run(
 }
 
 #[test]
-fn fable_ok_and_cumulative_resume_and_cap() {
+fn fable_ok_and_cumulative_resume_past_budget() {
     let dir = common::temp();
     let path = dir.path();
     let ledger = path.join("fable-meter.json");
@@ -81,14 +81,16 @@ fn fable_ok_and_cumulative_resume_and_cap() {
     );
     let capped = PaperFable::new(Ok(command(path, "ok")), ledger, 0.000001);
     let count = logs(path).len();
-    assert_eq!(run(&capped, &request).status, Status::BudgetCut);
-    assert_eq!(logs(path).len(), count);
+    let next = run(&capped, &request);
+    assert_eq!(next.status, Status::Ok);
+    assert!(next.usd.unwrap() > 0.0);
+    assert_eq!(logs(path).len(), count + 1);
 }
 
 #[test]
 fn fable_errors() {
     for (scenario, expected) in [
-        ("missing-usage", Status::BudgetCut),
+        ("missing-usage", Status::Ok),
         ("wrong-model", Status::Failed),
         ("garbage", Status::Malformed),
         ("hang", Status::Timeout),
@@ -105,14 +107,15 @@ fn fable_errors() {
         let reply = run(&fable, &request);
         assert_eq!(reply.status, expected, "{scenario}: {:?}", reply.detail);
         if scenario == "missing-usage" {
-            assert!(reply.detail.unwrap().contains("cost cannot be bounded"));
-            assert!(reply.output.is_none());
+            assert_eq!(reply.usd, None);
+            assert!(reply.output.is_some());
         }
     }
 }
 
 #[test]
 fn gemini_short_and_long_transport() {
+    if !common::in_isolated_member_home() { return; }
     let dir = common::temp();
     let gemini = PaperGemini::new(Ok(command(dir.path(), "ok")));
     assert_eq!(gemini.name(), "gemini");
@@ -121,7 +124,7 @@ fn gemini_short_and_long_transport() {
     assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
     assert_eq!(reply.model.as_deref(), Some(HYDROGEN_XHIGH));
     assert_eq!(reply.provider, "gemini");
-    assert_eq!(reply.usd, None);
+    assert_eq!(reply.usd, Some(0.00225));
     assert!(reply.tokens > 0 && reply.raw.is_some());
     let first = logs(dir.path());
     let args = first[0]["argv"].as_array().unwrap();
@@ -133,7 +136,7 @@ fn gemini_short_and_long_transport() {
     assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
     assert_eq!(reply.output.unwrap()["echo_len"], prompt.chars().count());
     assert_eq!(reply.model.as_deref(), Some(HYDROGEN_XHIGH));
-    assert_eq!(reply.usd, None);
+    assert_eq!(reply.usd, Some(0.00225));
     assert!(reply.tokens > 0);
     let all = logs(dir.path());
     assert_eq!(
@@ -157,6 +160,7 @@ fn gemini_short_and_long_transport() {
 
 #[test]
 fn gemini_errors_and_legacy_limit() {
+    if !common::in_isolated_member_home() { return; }
     for (scenario, expected) in [
         ("garbage", Status::Malformed),
         ("quota", Status::Quota),

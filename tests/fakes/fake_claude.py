@@ -99,6 +99,15 @@ emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'mcp_servers':
 if scenario == 'background-budget':
     emit({'type': 'system', 'subtype': 'task_started', 'task_id': 'budget-task', 'is_backgrounded': True})
     emit({'type': 'result', 'is_error': False, 'result': 'in progress', 'total_cost_usd': .1})
+    emit({'type': 'system', 'subtype': 'task_notification', 'task_id': 'budget-task', 'status': 'completed'})
+    emit({'type': 'result', 'is_error': False, 'result': 'background done', 'total_cost_usd': .3})
+    if incoming.get(timeout=10) is None:
+        sys.exit(5)
+    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    goal = json.loads(path.read_text(encoding='utf-8'))
+    goal['status'] = 'done'
+    path.write_text(json.dumps(goal), encoding='utf-8')
+    emit({'type': 'result', 'is_error': False, 'result': 'done', 'total_cost_usd': .5})
     while incoming.get(timeout=5) is not None:
         pass
     sys.exit(0)

@@ -52,17 +52,14 @@ fn role(member: &str) -> Role {
 #[derive(Debug)]
 pub struct PaperBudget {
     budget: Budget,
-    fable_cap_usd: f64,
     latched: bool,
 }
 
 impl PaperBudget {
     pub fn open(store: &Path, run_id: &str, fable_cap_usd: f64) -> Res<Self> {
         let budget = Budget::open(&paper_dir(store).join("budget.json"), run_id, fable_cap_usd)?;
-        let fable_cap_usd = budget.cap_usd();
         Ok(Self {
             budget,
-            fable_cap_usd,
             latched: false,
         })
     }
@@ -70,19 +67,6 @@ impl PaperBudget {
     pub fn before_call(&self, store: &Path, home: &Path, member: &str, model: &str) -> Res<()> {
         if self.latched {
             return Err(Failure::new("budget_exceeded", "budget recording failed"));
-        }
-        if member == "fable" {
-            let summary = self.budget.summary(PAPER_PROGRAM_TYPE, &[], false);
-            let unpriced = summary
-                .per_provider
-                .get("fable")
-                .is_some_and(|spend| spend.unpriced_tokens > 0);
-            if self.fable_cap_usd - self.fable_spent() <= 0.0 || unpriced {
-                return Err(Failure::new(
-                    "budget_exceeded",
-                    "fable budget exceeded or unpriced",
-                ));
-            }
         }
         budgets::check_model(store, home, role(member), "paper", model)
     }

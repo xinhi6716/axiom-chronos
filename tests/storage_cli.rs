@@ -105,6 +105,19 @@ fn storage_worktrees_remove_requires_yes() {
         &["worktree", "add", "-b", "feature", wt.to_str().unwrap()],
     );
     fs::create_dir(wt.join("target")).unwrap();
+    let marker = wt.join("target/preview-marker");
+    let contents = b"cached build output";
+    fs::write(&marker, contents).unwrap();
+    axiom::storage::worktree::register_engine(
+        &home,
+        &wt,
+        &Owner {
+            project: "test".into(),
+            wish: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
     fs::write(wt.join("change"), "x").unwrap();
     git(&wt, &["add", "."]);
     git(&wt, &["commit", "-m", "change"]);
@@ -130,7 +143,12 @@ fn storage_worktrees_remove_requires_yes() {
     );
     assert!(out.status.success(), "{:?}", out);
     assert!(text(&out).contains("target"));
-    assert!(wt.exists());
+    assert!(wt.is_dir());
+    assert_eq!(
+        fs::read(&marker).ok().as_deref(),
+        Some(contents.as_slice()),
+        "remove preview must preserve the target marker and its contents"
+    );
     let out = command(
         &home,
         &[
@@ -142,7 +160,7 @@ fn storage_worktrees_remove_requires_yes() {
         ],
     );
     assert!(out.status.success(), "{:?}", out);
-    assert!(!wt.exists());
+    assert!(!wt.try_exists().unwrap(), "--yes must remove the whole worktree");
 }
 fn disk_command(home: &Path, free: u64, args: &[&str]) -> Output {
     let disk = home.join("disk.json");

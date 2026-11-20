@@ -1,4 +1,4 @@
-use super::{validate, Cause, Routine};
+use super::{validate, Cause, LaunchRequest, Routine};
 use crate::base::{atomic_write, Failure, Res};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -7,11 +7,26 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PendingRetry {
+    pub key: String,
+    pub request: LaunchRequest,
+    pub at_ms: i64,
+    pub pid: u32,
+    #[serde(default)]
+    pub token: String,
+}
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub last_due_ms: BTreeMap<String, i64>,
     pub seen: BTreeSet<String>,
     pub log: Vec<LaunchRecord>,
+    #[serde(default)]
+    pub retried: BTreeSet<String>,
+    #[serde(default)]
+    pub launch_requests: BTreeMap<usize, LaunchRequest>,
+    #[serde(default)]
+    pub pending_retries: BTreeMap<String, PendingRetry>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRecord {
@@ -84,6 +99,16 @@ impl Store {
         let _lock = self.lock()?;
         let mut routines: Vec<Routine> = self.read("routines.json")?;
         routines.retain(|routine| routine.id != id);
+        self.write("routines.json", &routines)
+    }
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Res<()> {
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        let routine = routines
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| Failure::new("not_found", "routine not found"))?;
+        routine.enabled = enabled;
         self.write("routines.json", &routines)
     }
     pub fn state(&self) -> Res<State> {

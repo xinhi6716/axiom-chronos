@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "source": "Hand-written eight-module layer contract fixture",
+  "layers": [
+    {"layer": 0, "name": "foundation", "modules": ["base", "seams"]},
+    {"layer": 1, "name": "infrastructure", "modules": ["alpha", "beta"]},
+    {"layer": 2, "name": "services", "modules": ["gamma", "delta"]},
+    {"layer": 3, "name": "hosts", "modules": ["omega", "zeta"]}
+  ]
+}
