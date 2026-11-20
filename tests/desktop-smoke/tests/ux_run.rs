@@ -394,6 +394,45 @@ fn notices_and_actions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn run_timelines_show_activity_and_keep_recent_notices(cx: &mut TestAppContext) {
+    let s = seed();
+    let session = s.run().unwrap().session.clone();
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    assert!(
+        shows(cx, w, "run-activity-timeline", "Core · reviewing"),
+        "active work must paint in the Run timeline"
+    );
+
+    let notices = (0..=64)
+        .map(|index| Notice {
+            key: format!("window-{index}"),
+            kind: NoticeKind::DegradedCouncil {
+                member: format!("timeline-member-{index:02}"),
+                phase: "review".into(),
+                round: 1,
+                status: "failed".into(),
+                reason: "offline".into(),
+            },
+            at_ms: Some(NOW - 64 + index),
+        })
+        .collect();
+    state.update(cx, |s, cx| {
+        s.ux.activity.clear();
+        s.ux.notices.insert(session, notices);
+        cx.notify();
+    });
+    let lines = ux_support::capture(cx, w);
+    assert!(
+        !ux_support::shows(&lines, "run-notice-timeline", "timeline-member-00"),
+        "the oldest notice must leave the rendered 64-notice window"
+    );
+    assert!(
+        ux_support::shows(&lines, "run-notice-timeline", "timeline-member-01"),
+        "the first retained notice must paint in the Run timeline"
+    );
+}
+
+#[gpui_kit::test]
 fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppContext) {
     use axiom::desktop::{i18n, theme, Shell, Store};
     use gpui_kit::component::ThemeMode;

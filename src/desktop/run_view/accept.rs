@@ -621,12 +621,3 @@ fn needs_counts_statuses_and_empty_layout() {
     let values = [None, Some("1 wish needs you: a"), Some("2 wishes need you: a, b"), Some("1 wish needs you: a"), Some("1 wish needs you: a"), Some("1 wish needs you: a"), None, Some("1 wish needs you: a"), None, Some("1 個願望需要你：a"), Some("2 個願望需要你：a、b"), Some("1 個願望需要你：a"), Some("1 個願望需要你：a"), Some("1 個願望需要你：a"), None, Some("1 個願望需要你：a"), Some("true")];
     assert_eq!(actual, values.into_iter().map(|v| v.map(str::to_owned)).collect::<Vec<_>>());
 }
-
-#[test]
-fn activity_and_notices_use_bounded_timeline_components() {
-    let activity = include_str!("activity.rs");
-    let notices = include_str!("notices.rs");
-    assert!(activity.contains("viz::timeline("), "activity cards must render the shared timeline");
-    assert!(activity.contains("viz::Bounded::new(TIMELINE_WINDOW)"), "timeline display data must have a bounded window");
-    assert!(notices.contains("activity::timeline("), "notice cards must render the same bounded timeline");
-}
