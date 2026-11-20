@@ -419,6 +419,94 @@ fn typed_record_is_atomic() {
 }
 
 #[test]
+fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
+    const CHILD_HOME: &str = "AXIOM_GRAPH_TX_FIXTURE_HOME";
+    let Some(home) = std::env::var_os(CHILD_HOME) else {
+        let (_temp, home, _) = fixture();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli_migration_and_both_typed_writes_use_the_registered_transaction",
+                "--nocapture",
+            ])
+            .env(CHILD_HOME, &home)
+            .env("AXIOM_HOME", &home)
+            .env("AXIOM_DATA_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    struct Probe;
+    impl axiom::seams::GraphTx for Probe {
+        fn migrate(&self, tx: &rusqlite::Transaction<'_>) -> axiom::base::Res<()> {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS graph_tx_probe(id INTEGER)")
+                .unwrap();
+            Ok(())
+        }
+        fn apply_typed(
+            &self,
+            tx: &rusqlite::Transaction<'_>,
+            _: &Path,
+            id: i64,
+            typed: &serde_json::Value,
+        ) -> axiom::base::Res<serde_json::Value> {
+            let title: String = tx
+                .query_row("SELECT title FROM entries WHERE id=?", [id], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            Ok(json!({"entry": title, "input": typed}))
+        }
+        fn lint(&self, _: &Path, _: &Path) -> axiom::base::Res<Vec<serde_json::Value>> {
+            Ok(vec![])
+        }
+    }
+
+    axiom::seams::install_graph_tx(Box::new(Probe)).unwrap();
+    let args = ["axiom", "memory", "search", "fixture"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    assert_eq!(axiom::cli::main(args), 0);
+    let home = PathBuf::from(home);
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let migrated: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='graph_tx_probe')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let project = home.parent().unwrap().join("project");
+    let entry = record_setup(&home, &project);
+    let memory = Memory::open(&home).unwrap();
+    let typed = TypedWrite {
+        nodes: vec![],
+        links: vec![],
+    };
+    let first = memory.record_typed(&entry, &typed).unwrap();
+    let again = memory.record_typed(&entry, &typed).unwrap();
+    let report = json!({"entry":"title","input":{"nodes":[], "links":[]}});
+    assert_eq!(
+        (
+            migrated,
+            &first["graph"],
+            &again["graph"],
+            &again["duplicate"]
+        ),
+        (true, &report, &report, &json!(true)),
+        "the CLI migration and both typed writes must use the installed graph transaction"
+    );
+}
+
+#[test]
 fn composed_graph_transaction_keeps_write_report_and_rollback() {
     axiom::cli::compose::compose();
     let seam = axiom::seams::graph_tx();

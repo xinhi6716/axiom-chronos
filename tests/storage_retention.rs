@@ -42,6 +42,32 @@ fn records(home: &Path) -> Vec<retention::AuditRecord> {
 }
 
 #[test]
+fn planner_keeps_the_callers_engine_and_newest_previous_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let supplied = "fixture-active";
+    let copy = |build: &str, last_used| {
+        let name = format!("engine/{}-{build}", env!("CARGO_PKG_VERSION"));
+        let path = register(home, &name, Class::EngineCopy, json!({}));
+        ledger.touch(&path, last_used).unwrap();
+        ledger::normalize(&path)
+    };
+    copy(supplied, 10);
+    let obsolete = copy("obsolete", 20);
+    copy("newest-previous", 30);
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100).unwrap();
+        let deletions: Vec<_> = plan.items.iter().map(|item| &item.path).collect();
+        assert_eq!(
+            deletions,
+            [&obsolete],
+            "retain the caller's build even when it is the oldest copy"
+        );
+    }
+}
+
+#[test]
 fn pressure_cleanup_only_removes_safe_classes() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path();
