@@ -76,7 +76,7 @@ fn begin_inner(
     _cycle: bool,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
-    hooks::reconcile_attempts(store)?;
+    attempts::reconcile(store)?;
     let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
     #[cfg(test)]
     hooks::recovery_tests::after_reservation(store);

@@ -1,26 +1,6 @@
 use super::*;
 use crate::orch::{self, Begin};
-use std::{cell::{Cell, RefCell}, fs, path::PathBuf, process::Command};
-
-thread_local! {
-    static FAIL_RECONCILE: Cell<bool> = const { Cell::new(false) };
-    static MISSING: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(crate) fn before_reconcile() -> Res<()> {
-    if FAIL_RECONCILE.replace(false) {
-        return Err(Failure::new("reconcile_fault", "fixture journal unavailable"));
-    }
-    Ok(())
-}
-
-pub(super) fn settle_fault(attempt: &str) -> Res<()> {
-    if MISSING.with_borrow(|id| id.as_deref() == Some(attempt)) {
-        MISSING.take();
-        return Err(Failure::new("attempt_not_open", "fixture has no open receipt"));
-    }
-    Ok(())
-}
+use std::{fs, path::PathBuf, process::Command};
 
 pub(crate) fn after_reservation(store: &Path) {
     if std::env::var_os("ORCH_TEST_PREOPEN_CRASH").as_deref() == Some(store.as_os_str()) {
@@ -105,11 +85,14 @@ fn restart_fails_closed_before_taking_the_dead_lease() {
     f.child("worker_done");
     let claims = f.store.join("claims.tsv");
     let before = (fs::read(&claims).unwrap(), f.checkpoint("a"));
-    FAIL_RECONCILE.set(true);
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let original = fs::read(&journal).unwrap();
+    fs::write(&journal, b"broken complete line\n").unwrap();
     let result = f.begin("a");
-    assert!(result.is_err_and(|e| e.kind == "reconcile_fault"),
+    assert!(result.is_err_and(|e| e.kind == "invalid_attempt_receipt"),
         "production restart must propagate receipt reconciliation failure before taking a dead lease");
     assert_eq!((fs::read(claims).unwrap(), f.checkpoint("a")), before);
+    fs::write(journal, original).unwrap();
     let id = f.begin("a").unwrap();
     assert_eq!(before.1["attempt_id"], id);
     assert_ne!(f.checkpoint("a")["receipt_id"], id);
@@ -180,8 +163,7 @@ fn legacy_preopen_checkpoint_can_restart_without_repeating_completed_work() {
         let cp = f.checkpoint("a");
         let logical = cp["attempt_id"].as_str().unwrap();
         let journal = f.store.join("receipts/attempts.jsonl");
-        if journal.is_file() { fs::remove_file(journal).unwrap(); }
-        MISSING.set(Some(logical.into()));
+        fs::remove_file(journal).unwrap();
         let result = f.begin("a");
         if stage == "claimed" {
             assert_eq!(result.as_deref().ok(), Some(logical),
