@@ -40,8 +40,10 @@ pub fn unit_lane(store: &Path, unit: &str, repo: &Path) -> Res<Option<crate::sto
 pub(super) enum Build<'a> {
     /// The repository's shared warm target: FULL TEST.
     Shared,
-    /// The lane of a module: its units' VERIFY, TEST_MATRIX and the module ACCEPT.
+    /// The lane of a module for unit VERIFY and TEST_MATRIX.
     Lane(&'a str),
+    /// Module ACCEPT uses the portable language in the module's lane.
+    Accept(&'a str),
 }
 
 pub(super) fn run_scratch(
@@ -71,13 +73,17 @@ pub(super) fn run_scratch(
                 env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
                 None
             }
-            Build::Lane(module) => {
+            Build::Lane(module) | Build::Accept(module) => {
                 let lane = module_lane(store, module, repo)?;
                 env.extend(lane.iter().flat_map(|l| l.env()));
                 lane
             }
         };
-        base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &env)
+        let run = match build {
+            Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
+            Build::Lane(_) => base::proc::run_shell_env,
+        };
+        run(command, repo, Duration::from_secs(1800), &env)
     })();
     drop(lease);
     let cleanup =
@@ -100,16 +106,18 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
         .collect();
     let scopes = units
         .iter()
-        .map(|u| unit_brief(store, &u.id).map(|b| b.scope))
+        .map(|u| {
+            crate::orch::validation::gates::check_unit_ceiling(store, repo, &u.id)?;
+            unit_brief(store, &u.id).map(|b| b.scope)
+        })
         .collect::<Res<Vec<_>>>()?;
-    crate::orch::validation::parse_portable(&m.accept_command)?;
     let candidate = snapshot(repo, &m.paths);
     let result = run_scratch(
         store,
         &m.accept_command,
         repo,
         &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
-        Build::Lane(module),
+        Build::Accept(module),
     )?;
     if snapshot(repo, &m.paths) != candidate {
         return Err(Failure::new(

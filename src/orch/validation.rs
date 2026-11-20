@@ -204,6 +204,14 @@ pub fn run_once_checked(
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
     let m = module_spec(store, module)?;
+    if store.join("units.tsv").try_exists().map_err(io)? {
+        for unit in super::read_units(store)?
+            .iter()
+            .filter(|u| u.track == module && u.superseded_by().is_none())
+        {
+            gates::check_unit_ceiling(store, repo, &unit.id)?;
+        }
+    }
     Ok(ValidationKey {
         tree: tree_for(repo, &m.paths)?,
         command: m.accept_command,
@@ -471,8 +479,73 @@ pub fn run_portable(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Res<ShellRun> {
-    parse_portable(&cmd.text)?;
-    crate::base::proc::run_shell_env(&cmd.text, cwd, timeout, env)
+    run_portable_text(&cmd.text, cwd, timeout, env)
+}
+
+fn posix_shell() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH") {
+        for bin in std::env::split_paths(&path).filter(|dir| dir.join("git.exe").is_file()) {
+            for root in bin.ancestors().skip(1).take(2) {
+                let shell = root.join("usr/bin/sh.exe");
+                if shell.is_file() {
+                    return shell;
+                }
+            }
+        }
+    }
+    PathBuf::from("sh")
+}
+
+pub(crate) fn run_portable_text(
+    text: &str,
+    cwd: &Path,
+    timeout: Duration,
+    env: &[(String, String)],
+) -> Res<ShellRun> {
+    use std::process::Stdio;
+    let command = parse_portable(text)?;
+    let script = command
+        .steps
+        .iter()
+        .map(|step| {
+            step.iter()
+                .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let mut shell = base::proc::cmd(posix_shell());
+    shell
+        .args(["-c", &script])
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = base::proc::spawn_group(&mut shell).map_err(|e| {
+        Failure::new(
+            "process",
+            format!("could not start the portable sh runner: {e}"),
+        )
+    })?;
+    let run = base::proc::capture(child, timeout)?;
+    let mut bytes = run.stdout;
+    bytes.extend(run.stderr);
+    let mut output = String::from_utf8_lossy(&bytes).replace('\0', "");
+    if run.holders_ended {
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(base::proc::HOLDERS_ENDED_NOTE);
+        output.push('\n');
+    }
+    Ok(ShellRun {
+        exit_code: run.exit_code,
+        output,
+        timed_out: run.timed_out,
+    })
 }
 
 pub fn runtime_lookup_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {

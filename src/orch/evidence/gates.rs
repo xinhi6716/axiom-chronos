@@ -69,9 +69,9 @@ pub fn record_requirement(store: &Path, req: &Requirement) -> Res<()> {
     append_row(&store.join("evidence/requirements.jsonl"), &value)
 }
 
-pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> {
+fn claims_perf_ceiling(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    let claims_ceiling = [
+    [
         "no further gain",
         "hardware ceiling",
         "perf ceiling",
@@ -82,8 +82,11 @@ pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> 
         "no further speedup",
     ]
     .iter()
-    .any(|phrase| lower.contains(phrase));
-    if !claims_ceiling {
+    .any(|phrase| lower.contains(phrase))
+}
+
+pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> {
+    if !claims_perf_ceiling(text) {
         return Ok(());
     }
     let Some(path) = artifact else {
@@ -114,6 +117,47 @@ pub fn check_perf_ceiling_claim(text: &str, artifact: Option<&Path>) -> Res<()> 
         })?;
     }
     Ok(())
+}
+
+pub(crate) fn check_unit_ceiling(store: &Path, repo: &Path, unit: &str) -> Res<()> {
+    base::require_slug("unit", unit)?;
+    let report = store.join("reports").join(format!("{unit}.md"));
+    let message = match crate::storage::archive::read_to_string(&report) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io(err)),
+    };
+    if !claims_perf_ceiling(&message) {
+        return Ok(());
+    }
+    let scope = super::super::unit_brief(store, unit)?.scope;
+    let tree = super::tree_for(repo, &scope)?;
+    let attempt = super::super::evidence::current_attempt(store, unit)?;
+    let receipt = load_rows(&store.join("evidence/proof.jsonl"))?
+        .into_iter()
+        .rfind(|r| r["unit"] == unit)
+        .filter(|r| {
+            r["v"] == 1
+                && r["tree"] == tree
+                && attempt
+                    .as_ref()
+                    .is_none_or(|id| r["attempt_id"].as_str() == Some(id.as_str()))
+                && r["e04_proof"]["status"] == "PASS"
+                && r["e04_proof"]["kind"] == "profile_pair"
+        });
+    let artifact = receipt
+        .as_ref()
+        .and_then(|r| r["e04_proof"]["artifact"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|reference| {
+            let evidence = store.join(reference);
+            if evidence.is_file() {
+                evidence
+            } else {
+                repo.join(reference)
+            }
+        });
+    check_perf_ceiling_claim(&message, artifact.as_deref())
 }
 
 fn extract_error_paths(output: &str) -> Vec<String> {

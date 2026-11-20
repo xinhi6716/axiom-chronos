@@ -190,7 +190,7 @@ pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value>
     let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
     let (env, _) = super::isolated_env(&home, repo)?;
     let result = run_fulltest(store, repo, platform, &|dir, text, timeout| {
-        super::run_portable(&parse_portable(text)?, dir, timeout, &env)
+        super::run_portable_text(text, dir, timeout, &env)
     });
     let _ = fs::remove_dir_all(home);
     result
@@ -362,6 +362,7 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
         .iter()
         .filter(|u| u.superseded_by().is_none() && u.state == "verified")
     {
+        super::gates::check_unit_ceiling(store, repo, &unit.id)?;
         if unit.brief.trim().is_empty() {
             return Err(Failure::new(
                 "integration_gate",

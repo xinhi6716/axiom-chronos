@@ -1826,7 +1826,12 @@ fn cached_accept_requires_current_measurement_for_a_worker_ceiling_claim() {
     let accept = || {
         orch::run(
             &store,
-            &["accept".into(), "m".into(), "--repo".into(), work.path().display().to_string()],
+            &[
+                "accept".into(),
+                "m".into(),
+                "--repo".into(),
+                work.path().display().to_string(),
+            ],
             false,
             false,
         )
@@ -1866,16 +1871,24 @@ fn accept_and_fulltest_produce_the_same_portable_quoted_words() {
     let store = report_store(home.path());
     repo(work.path());
     let command = r#"echo "first & second" && echo "third word""#;
-    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
     fs::write(
         store.join("modules.md"),
         format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\nFULL TEST {command}\n"),
     ).unwrap();
     let accepted = orch::record_accept(&store, "m", work.path()).unwrap();
     let full = orch::record_full(&store, work.path(), None).unwrap();
-    let portable = |output: &str| output.lines().collect::<Vec<_>>() == ["first & second", "third word"];
+    let portable =
+        |output: &str| output.lines().collect::<Vec<_>>() == ["first & second", "third word"];
     assert!(
-        accepted.exit_code == 0 && full.exit_code == 0 && portable(&accepted.output) && portable(&full.output),
+        accepted.exit_code == 0
+            && full.exit_code == 0
+            && portable(&accepted.output)
+            && portable(&full.output),
         "ACCEPT and FULL TEST must pass parsed words literally and identically on every host"
     );
 }
