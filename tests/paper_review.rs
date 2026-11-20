@@ -43,6 +43,9 @@ use std::{
 };
 use tempfile::{tempdir, TempDir};
 
+#[path = "paper_review/venue.rs"]
+mod venue;
+
 const PASSES: [&str; 4] = [
     include_str!("fixtures/paper/runner/pass1.json"),
     include_str!("fixtures/paper/runner/pass2.json"),

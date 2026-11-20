@@ -69,6 +69,19 @@ pub fn current_input_hash(store: &Path) -> Res<String> {
     }
     Ok(sha256_hex(material.as_bytes()))
 }
+pub fn review_with_venue(
+    cfg: &RunConfig,
+    reviewer: &dyn ResearchMember,
+    budget: &mut PaperBudget,
+    stop: &AtomicBool,
+    venue: Option<&str>,
+) -> Res<ReviewRecord> {
+    match venue {
+        None => review(cfg, reviewer, budget, stop),
+        Some(_) => Err(Failure::new("not_implemented", "venue review")),
+    }
+}
+
 pub fn review(
     cfg: &RunConfig,
     reviewer: &dyn ResearchMember,
