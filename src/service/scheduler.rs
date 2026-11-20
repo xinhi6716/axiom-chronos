@@ -2,6 +2,8 @@ use super::{
     launcher::{ServiceLauncher, StartPath},
     Client, StartRequest,
 };
+#[cfg(feature = "app")]
+pub(crate) mod controls;
 use crate::{
     base::Res,
     routines::{
