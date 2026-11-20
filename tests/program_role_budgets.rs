@@ -229,6 +229,7 @@ fn isolated_home(full_name: &str) -> bool {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)

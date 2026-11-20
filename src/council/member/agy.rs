@@ -24,7 +24,7 @@ fn token_count(value: &Value) -> Option<u64> {
     let input = find(&["promptTokenCount", "input_tokens", "inputTokens"]);
     let output = find(&["candidatesTokenCount", "output_tokens", "outputTokens"]);
     if input.is_some() || output.is_some() {
-        return Some(input.unwrap_or(0) + output.unwrap_or(0));
+        return input.unwrap_or(0).checked_add(output.unwrap_or(0));
     }
     match value {
         Value::Object(map) => map.values().find_map(token_count),
@@ -157,24 +157,26 @@ pub(in crate::council) fn ask_agy(
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    match agy_evidence(&ask, schema_path) {
-        Err(e) => Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
-        Ok(None) => ask_agy_direct(command, ask.cwd, ask, schema_path, model),
-        Ok(Some(view)) => ask_agy_direct(
-            command,
-            ask.cwd,
-            Ask {
-                prompt: view.prompt.clone(),
-                cwd: &view.cwd,
-                readable: &view.readable,
-                schema: ask.schema,
-                timeout: ask.timeout,
-                stop: ask.stop,
-                raw_path: ask.raw_path,
-            },
-            schema_path,
-            model,
-        ),
+    ask_with_leaves(command, ask, schema_path, model, "")
+}
+
+pub(in crate::council) fn ask_argon_with_leaves(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, leaves: &str) -> Answer {
+    ask_with_leaves(command, ask, schema_path, ARGON_MODEL, leaves)
+}
+
+fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path, model: &str, leaves: &str) -> Answer {
+    let project = ask.cwd;
+    let mut view = match agy_evidence(&ask, schema_path) {
+        Ok(view) => view,
+        Err(e) => return Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
+    };
+    if let Some(view) = &mut view {
+        view.prompt.push_str(leaves);
+        let isolated = Ask { prompt: std::mem::take(&mut view.prompt), cwd: &view.cwd, readable: &view.readable, ..ask };
+        ask_agy_direct(command, project, isolated, schema_path, model)
+    } else {
+        ask.prompt.push_str(leaves);
+        ask_agy_direct(command, project, ask, schema_path, model)
     }
 }
 fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_path: &Path, model: &str) -> Answer {
@@ -215,6 +217,10 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
     let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
+    };
+    let _guard = match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, _temp.path()) {
+        Ok(guard) => guard,
+        Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
     };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
@@ -329,6 +335,10 @@ fn ask_agy_stdin_direct(
     let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
+    };
+    let _guard = match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, _temp.path()) {
+        Ok(guard) => guard,
+        Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
     };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(

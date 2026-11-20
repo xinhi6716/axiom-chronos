@@ -17,7 +17,9 @@ use std::{
 };
 
 pub const SANDBOXES: [&str; 2] = ["read-only", "workspace-write"];
+type SpawnGuard = dyn Fn(&mut std::process::Command) -> Res<Option<crate::sandbox::Guard>> + Send + Sync;
 struct Connection {
+    _guard: Option<crate::sandbox::Guard>,
     // extreme-mode begin
     stderr: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
     // extreme-mode end
@@ -30,6 +32,7 @@ struct Connection {
 }
 pub struct AppServer {
     command: Vec<String>,
+    guard: Option<Box<SpawnGuard>>,
     pub(super) slots_home: std::path::PathBuf,
     connection: Mutex<Option<Arc<Connection>>>,
     start: Mutex<()>,
@@ -73,6 +76,7 @@ impl AppServer {
     pub fn with_request_timeout(command: Vec<String>, timeout: Option<Duration>) -> Self {
         Self {
             command,
+            guard: None,
             slots_home: super::slots::home(),
             connection: Mutex::new(None),
             start: Mutex::new(()),
@@ -109,6 +113,10 @@ impl AppServer {
         self.slots_home = home;
         self
     }
+    pub(crate) fn with_spawn_guard(mut self, guard: Box<SpawnGuard>) -> Self {
+        self.guard = Some(guard);
+        self
+    }
     fn close_connection(&self) {
         if let Some(c) = self.connection.lock().unwrap().take() {
             c.alive.store(false, Ordering::Release);
@@ -133,17 +141,22 @@ impl AppServer {
             return Err(Failure::new("not_installed", "empty codex command"));
         }
         let mut cmd = proc::command(&self.command);
-        let mut child = cmd
+        cmd
             .args(["app-server", "--listen", "stdio://"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let guard = match &self.guard {
+            Some(prepare) => prepare(&mut cmd)?,
+            None => None,
+        };
+        let mut child = cmd.spawn()
             .map_err(|e| Failure::new("codex_exited", e.to_string()))?;
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let c = Arc::new(Connection {
+            _guard: guard,
             // extreme-mode begin
             stderr: Mutex::new((0, std::collections::VecDeque::new())),
             // extreme-mode end

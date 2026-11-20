@@ -918,13 +918,15 @@ fn codex_cycle_review_modes_route_and_name_reviewers() {
 
 #[test]
 fn zero_council_budget_calls_members_and_records_spend() {
+    if !common::in_isolated_member_home() { return; }
     let f = WireFixture::new(json!([]));
     axiom::engine::policy::set(&f.store, "budget.council_member", "0").unwrap();
     fs::write(f.temp.path().join("schema.json"), r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
     fs::write(f.store.join("plan.json"), r#"{"changes":[]}"#).unwrap();
     let result = f.call("council", json!({"project":"demo","plan_path":f.store.join("plan.json"),"schema_path":f.temp.path().join("schema.json"),"cwd":f.repo,"brief":"test"}));
     assert_eq!(result["status"], "completed", "{result}");
-    assert!(!fs::read_to_string(f.temp.path().join("member.jsonl")).unwrap().is_empty());
+    assert!(fs::read_to_string(f.temp.path().join("member.jsonl")).is_ok_and(|calls| !calls.is_empty()),
+        "the zero-budget council must actually call its fake members");
     assert!(events::read_events(&f.store, 0).unwrap().iter().any(|e|
         e.kind == kinds::ROLE_SPEND && e.data["role"] == "council_member"));
 }

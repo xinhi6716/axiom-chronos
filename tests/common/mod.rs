@@ -54,10 +54,14 @@ pub fn in_isolated_member_home() -> bool {
     let name = thread.name().unwrap();
     if std::env::var("AXIOM_MEMBER_TEST_CHILD").as_deref() == Ok(name) { return true; }
     let home = temp();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_MEMBER_TEST_CHILD", name)
         .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&fake("fake_codex")).unwrap())
         .output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("1 passed"), "{name}: {stdout}{}", String::from_utf8_lossy(&output.stderr));

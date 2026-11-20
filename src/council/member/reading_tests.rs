@@ -5,6 +5,22 @@ use super::*;
 
 const EVIDENCE: &str = "P1 is confirmed by units.tsv line 12";
 
+#[test]
+fn overflowing_provider_counts_are_unknown_in_the_turn_receipt() {
+    let result = std::panic::catch_unwind(|| {
+        let mut meter = Meter::single_call();
+        meter.runs = 1;
+        meter.observe(Some("1:message"), FABLE_MODEL, price::CallUsage {
+            input: u64::MAX, output: 1, ..Default::default()
+        });
+        meter.run_receipt()
+    });
+    assert!(result.is_ok(), "overflowing provider counts must leave a readable receipt");
+    let receipt = result.unwrap();
+    assert_eq!(receipt["usage_unknown"], true);
+    assert!(receipt["usd"].is_null() && receipt["input_tokens"].is_null());
+}
+
 struct Dirs {
     _root: tempfile::TempDir,
     cwd: PathBuf,

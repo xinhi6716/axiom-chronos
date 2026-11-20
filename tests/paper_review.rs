@@ -947,12 +947,8 @@ fn failed_charge_leaves_no_review() {
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     let f = Fake::new("ready", json!([]));
-    assert_eq!(
-        review::review(&c.cfg, &f, &mut budget, &c.stop)
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
+    let error = review::review(&c.cfg, &f, &mut budget, &c.stop).unwrap_err();
+    assert!(error.message.starts_with("io: "), "failed charge must preserve the I/O cause: {error}");
     assert_eq!(f.calls.lock().unwrap().len(), 1);
     c.no_review();
 }

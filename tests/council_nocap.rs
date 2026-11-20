@@ -27,6 +27,7 @@ const CAPS: [&str; 3] = [
 
 fn child(name: &str, nan: bool, snapshot: Option<&Path>) -> Output {
     let temp = common::temp();
+    council::sandbox_guard::set_opt_out(temp.path(), true).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--nocapture"])
@@ -1502,6 +1503,24 @@ fn astra_turn_without_usage_is_unknown_not_zero() {
 }
 
 #[test]
+fn council_cost_is_the_sum_of_every_seat() {
+    if isolated("council_cost_is_the_sum_of_every_seat") { return; }
+    let f = Fixture::new(false, false);
+    let saved = f.debate();
+    let seats = saved["members"].as_array().unwrap();
+    let mut sum = 0.0;
+    for name in ["astra", "fable", "argon"] {
+        let seat = seats.iter().find(|m| m["name"] == name).unwrap();
+        let usd = seat["usd"].as_f64().unwrap_or(0.0);
+        assert!(usd > 0.0, "{name} must be priced in this fixture: {seat}");
+        sum += usd;
+    }
+    let total = saved["cost"]["usd"].as_f64().expect("known seats give a known total");
+    assert!((total - sum).abs() < 1e-9,
+        "council cost.usd must be the sum of every seat's usd: total {total} vs seats {sum}");
+}
+
+#[test]
 fn an_unknown_turn_makes_every_total_unknown() {
     if isolated("an_unknown_turn_makes_every_total_unknown") { return; }
     for (missing, ledger_name) in [("astra", "council-astra-spend.json"),
@@ -1743,4 +1762,180 @@ fn no_test_can_launch_a_real_member_cli() {
             }
         }
     }
+}
+
+fn budget_refusal_violations(source: &str) -> Vec<String> {
+    use syn::{parse::Parser, punctuated::Punctuated, spanned::Spanned, visit::Visit, Expr, Token};
+
+    fn operands(mac: &syn::Macro) -> Vec<Expr> {
+        Punctuated::<Expr, Token![,]>::parse_terminated
+            .parse2(mac.tokens.clone())
+            .map(|items| items.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn literal(expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+            _ => None,
+        }
+    }
+
+    fn decoded_record(expr: &Expr) -> bool {
+        match expr {
+            Expr::MethodCall(m) if m.method == "unwrap" || m.method == "expect" => decoded_record(&m.receiver),
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last()
+                .is_some_and(|s| matches!(s.ident.to_string().as_str(), "decode" | "from_str" | "from_slice" | "from_value"))),
+            _ => false,
+        }
+    }
+
+    #[derive(Default)]
+    struct Scan {
+        errors: std::collections::HashSet<String>,
+        hits: Vec<String>,
+    }
+    impl Scan {
+        fn from_error(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::MethodCall(m) => m.method == "unwrap_err" || m.method == "expect_err" || self.from_error(&m.receiver),
+                Expr::Field(f) => self.from_error(&f.base),
+                Expr::Path(p) => p.path.get_ident().is_some_and(|id| self.errors.contains(&id.to_string())),
+                _ => false,
+            }
+        }
+
+        fn expects_cut(&self, actual: &Expr, expected: &Expr) -> bool {
+            match literal(expected).as_deref() {
+                Some("BudgetCut" | "budget_cut") => !decoded_record(actual),
+                Some("budget_exceeded" | "BUDGET_EXCEEDED") => self.from_error(actual),
+                _ => false,
+            }
+        }
+
+        fn compare(&self, a: &Expr, b: &Expr) -> bool {
+            self.expects_cut(a, b) || self.expects_cut(b, a)
+        }
+
+        fn expects_refusal(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::Binary(b) if matches!(b.op, syn::BinOp::Eq(_)) => self.compare(&b.left, &b.right),
+                Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) =>
+                    self.expects_refusal(&b.left) || self.expects_refusal(&b.right),
+                Expr::Paren(p) => self.expects_refusal(&p.expr),
+                Expr::MethodCall(m) if m.method == "any" || m.method == "all" =>
+                    m.args.iter().any(|a| matches!(a, Expr::Closure(c) if self.expects_refusal(&c.body))),
+                Expr::MethodCall(m) if m.method == "contains" => m.args.first().is_some_and(|v| self.expects_cut(&m.receiver, v)),
+                Expr::Macro(m) if m.mac.path.is_ident("matches") => {
+                    let args = operands(&m.mac);
+                    matches!(args.as_slice(), [a, b, ..] if self.expects_cut(a, b))
+                }
+                _ => false,
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Scan {
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            let outer = self.errors.clone();
+            syn::visit::visit_block(self, block);
+            self.errors = outer;
+        }
+
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let syn::Pat::Ident(p) = &local.pat {
+                let name = p.ident.to_string();
+                if local.init.as_ref().is_some_and(|i| self.from_error(&i.expr)) {
+                    self.errors.insert(name);
+                } else {
+                    self.errors.remove(&name);
+                }
+            }
+            syn::visit::visit_local(self, local);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let name = mac.path.segments.last().map(|s| s.ident.to_string());
+            let bad = match name.as_deref() {
+                Some("assert_eq" | "debug_assert_eq") => matches!(operands(mac).as_slice(), [a, b, ..] if self.compare(a, b)),
+                Some("assert" | "debug_assert") => operands(mac).first().is_some_and(|e| self.expects_refusal(e)),
+                _ => false,
+            };
+            if bad {
+                self.hits.push(format!("{}: assertion expects a budget refusal", mac.span().start().line));
+            }
+        }
+    }
+    let mut scan = Scan::default();
+    scan.visit_file(&syn::parse_file(source).expect("budget guard input must be Rust"));
+    scan.hits
+}
+
+#[test]
+fn council_entry_stays_within_the_source_file_limit() {
+    if isolated("council_entry_stays_within_the_source_file_limit") { return; }
+    let lines = include_str!("../src/council/mod.rs").lines().count();
+    assert!(lines < 800, "council entry must be below 800 lines, found {lines}");
+}
+
+#[test]
+fn budget_refusal_guard_catches_legacy_assertions() {
+    if isolated("budget_refusal_guard_catches_legacy_assertions") { return; }
+    for (label, snippet) in [
+        ("Status::BudgetCut", r#"#[test] fn t() { assert_eq!(reply.status, Status::BudgetCut); }"#),
+        ("budget_cut literal", r#"#[test] fn t() { assert_eq!(turn["status"], "budget_cut"); }"#),
+        ("budget_exceeded error", r#"#[test] fn t() { assert_eq!(call().unwrap_err().kind, "budget_exceeded"); }"#),
+        ("stored error", r#"#[test] fn t() { let e = call().unwrap_err(); assert_eq!("budget_exceeded", e.kind); }"#),
+        ("matches", r#"#[test] fn t() { assert!(matches!(turn.status, Status::BudgetCut)); }"#),
+        ("assert equality", r#"#[test] fn t() { assert!(turn["status"] == "budget_cut"); }"#),
+    ] {
+        let hits = budget_refusal_violations(snippet);
+        assert!(
+            !hits.is_empty(),
+            "Departure 15: budget refusal guard must catch {label} assertion"
+        );
+    }
+    for clean in [
+        r#"#[test] fn t() { assert!(!saved.to_string().contains("budget_cut")); }"#,
+        r#"#[test] fn t() { assert!(events.iter().any(|e| e.kind == kinds::BUDGET_EXCEEDED)); }"#,
+        r#"#[test] fn t() { assert_ne!(reply.status, Status::BudgetCut); }"#,
+        r#"#[test] fn t() { assert!(turn["status"] != "budget_cut"); }"#,
+        r#"#[test] fn t() { assert_eq!(event.kind, "budget_exceeded"); }"#,
+        r#"#[test] fn t() { assert_eq!(decode("budget_cut").unwrap(), Status::BudgetCut); }"#,
+    ] {
+        let hits = budget_refusal_violations(clean);
+        assert!(hits.is_empty(), "Departure 15: guard must allow no-caps assertion: {clean} -> {hits:?}");
+    }
+}
+
+#[test]
+fn no_test_asserts_budget_refusal() {
+    if isolated("no_test_asserts_budget_refusal") { return; }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    files.sort();
+    let mut violations = Vec::new();
+    for file in files {
+        let source = fs::read_to_string(&file).unwrap();
+        let rel = file.strip_prefix(&root).unwrap().display().to_string();
+        for hit in budget_refusal_violations(&source) {
+            violations.push(format!("{rel}:{hit}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Departure 15: tests/ must not assert a budget refusal or BudgetCut:\n{}",
+        violations.join("\n")
+    );
 }

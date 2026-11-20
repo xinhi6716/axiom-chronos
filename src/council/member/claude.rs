@@ -314,6 +314,14 @@ fn ask_claude(
     for name in FABLE_ENV_CLEARED {
         child.env_remove(name);
     }
+    let _guard = if tools == Tools::ReadOnly {
+        let stage = ask.raw_path.and_then(Path::parent).map(|p| p.join("fable"))
+            .unwrap_or_else(|| crate::base::axiom_home().join("scratch/council/fable"));
+        match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, &stage) {
+            Ok(guard) => guard,
+            Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
+        }
+    } else { None };
     let mut result: Option<Value> = None;
     let mut usage_in_this_run = false;
     let finished = run_process(

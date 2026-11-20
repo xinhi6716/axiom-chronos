@@ -760,7 +760,8 @@ fn valid_council(case: &Case) {
             .unwrap(),
     )
     .unwrap();
-    base::schema::validate(&schema, &case.stored()).unwrap();
+    let result = base::schema::validate(&schema, &case.stored());
+    assert!(result.is_ok(), "saved council must validate against its published schema: {result:?}");
 }
 
 fn claims(case: &Case) -> Vec<Value> {
@@ -1096,9 +1097,13 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
         .unwrap()
         .contains("SECRET-RAW"));
     let stored = case.stored();
-    let usd = stored["cost"]["usd"].as_f64().unwrap();
+    let members = stored["members"].as_array().unwrap();
+    let seat = |name: &str| members.iter().find(|m| m["name"] == name).unwrap()["usd"].as_f64().unwrap();
     let expected = 2.0 * (1000.0 * 8.0 + 2000.0 * 0.20 + 4000.0 * 10.0 + 500.0 * 40.0) / 1e6;
-    assert!((usd - expected).abs() < 1e-9, "{usd}");
+    assert!((seat("fable") - expected).abs() < 1e-9, "{}", seat("fable"));
+    let usd = stored["cost"]["usd"].as_f64().unwrap();
+    let sum: f64 = members.iter().filter_map(|m| m["usd"].as_f64()).sum();
+    assert!((usd - sum).abs() < 1e-9, "{usd} vs {sum}");
 }
 
 /// A wish store under a temp data home, with evidence the brief names under that home.
@@ -1301,21 +1306,21 @@ fn streaming_usage_never_cuts_later_turns_or_retries() {
         );
         assert!(case.stored()["cost"]["cut"].as_array().unwrap().is_empty());
         let expected = match scenario {
-            "no-usage" => 0,
-            "r1-near-cap" => 129_500,
-            "result-only" => 150_000,
-            _ => 15_000,
+            "no-usage" => None,
+            "r1-near-cap" => Some(129_500u64),
+            "result-only" => Some(150_000),
+            _ => Some(15_000),
         };
         let stored = case.stored();
         assert_eq!(
-            stored["members"][1]["tokens"], expected,
-            "{scenario}: invocation IDs must not collide"
+            stored["members"][1]["tokens"], json!(expected),
+            "{scenario}: recorded tokens must count distinct calls and stay null for missing usage"
         );
         fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
         let before = case.calls().len();
         case.run(&setup, &Astra::ok()).unwrap();
         assert!(case.calls()[before..].iter().any(|c| c["role"] == "fable"));
-        if expected > 0 {
+        if let Some(expected) = expected {
             let ledger: Value = serde_json::from_slice(
                 &fs::read(case.plan.with_file_name("council-spend.json")).unwrap(),
             )
@@ -1769,7 +1774,6 @@ fn the_bridge_process_serves_the_tool_only_with_the_switch() {
 }
 
 #[test]
-#[ignore = "needs the scaffold S1 cap-flag hunk in src/cli/mod.rs (D14)"]
 fn cli_rejects_removed_cap_flags() {
     if crate::isolated_home(concat!(module_path!(), "::", "cli_rejects_removed_cap_flags")) { return; }
     for flag in ["--fable-cap", "--astra-cap", "--argon-cap"] {
@@ -2104,6 +2108,7 @@ fn isolated_home(full_name: &str) -> bool {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)
