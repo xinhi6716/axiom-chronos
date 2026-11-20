@@ -560,6 +560,20 @@ fn interrupted_commit_marked_interrupted_not_retried() {
 }
 
 #[test]
+fn lost_active_turn_requires_adjudication_without_verify() {
+    let f = PoolFixture::new(1, 1, "");
+    let path=f.store.join("u0.brief");
+    let brief=fs::read_to_string(&path).unwrap();
+    fs::write(path,brief.replace("CONTEXT\n","CONTEXT\nCRASH\n")).unwrap();
+    let (status,result)=f.run_until(|s|matches!(s["steps"]["u0"]["stage"].as_str(),Some("failed"|"interrupted"|"done")));
+    result.unwrap();
+    assert_eq!(status["steps"]["u0"]["stage"],"interrupted","a lost acknowledged turn cannot be verified or marked failed as if its writes were known");
+    let events=axiom::orch::events::read_events(&f.store,0).unwrap();
+    assert!(events.iter().any(|e|e.kind=="adjudication_pending" && e.unit.as_deref()==Some("u0")));
+    assert!(axiom::orch::evidence(&f.store,"u0").unwrap().iter().all(|r|r.kind!="verify"));
+}
+
+#[test]
 fn completed_verify_resumes_at_accept_only() {
     let f = PoolFixture::new(1, 1, "");
     f.expired("ready_accept");
