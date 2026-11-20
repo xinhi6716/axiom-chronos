@@ -318,7 +318,7 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     let base_cmd = vec![
         python.clone(),
         "-I".into(),
-        fake_member.clone(),
+        fake_member,
         format!("--fake-script={}", script.display()),
         format!("--fake-log={}", log.display()),
     ];
@@ -332,13 +332,30 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     };
     policy::set(store, "budget.reviewer", "0").unwrap();
     let previous = std::env::var_os("AXIOM_CLAUDE_CMD");
-    std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::to_string(&base_cmd).unwrap());
-    let first = claude_quick(store, &call, "claude-experimental-x");
+    let invoke = |command: &[String]| {
+        std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::to_string(command).unwrap());
+        claude_quick(store, &call, "claude-experimental-x")
+    };
+    let first = invoke(&base_cmd);
 
-    let mut no_usage_cmd = base_cmd.clone();
+    let mut no_usage_cmd = base_cmd;
     no_usage_cmd.push("--fake-scenario=no-usage".into());
-    std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::to_string(&no_usage_cmd).unwrap());
-    let second = claude_quick(store, &call, "claude-experimental-x");
+    let second = invoke(&no_usage_cmd);
+
+    let answer = json!({"answer":"ok"});
+    let input_only = json!({
+        "type": "result",
+        "is_error": false,
+        "result": answer.to_string(),
+        "usage": {"input_tokens": 7000},
+    });
+    let third = invoke(&[
+        python,
+        "-I".into(),
+        "-c".into(),
+        "import sys; print(sys.argv[1])".into(),
+        input_only.to_string(),
+    ]);
 
     match previous {
         Some(v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
@@ -355,6 +372,11 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
         Some(&json!({"answer":"ok"})),
         "compose() ClaudeCall adapter must succeed when usage is unobserved, got {second:?}"
     );
+    assert_eq!(
+        third.as_ref().ok(),
+        Some(&answer),
+        "compose() ClaudeCall adapter must succeed with only input usage, got {third:?}"
+    );
     let logged: Vec<Value> = std::fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
@@ -367,7 +389,7 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
         .into_iter()
         .filter(|e| e.kind == kinds::ROLE_SPEND)
         .collect();
-    assert_eq!(spends.len(), 2);
+    assert_eq!(spends.len(), 3);
     assert!(spends[0].data["usd"].is_null());
     assert_eq!(spends[0].data["input_tokens"], 7000);
     assert_eq!(spends[0].data["output_tokens"], 500);
@@ -382,4 +404,12 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     assert_eq!(receipt["model"], "claude-experimental-x");
     assert_eq!(receipt["role"], "reviewer");
     assert_eq!(receipt["call"], "compose-check");
+    let receipt = &spends[2].data;
+    assert_eq!(
+        receipt.get("output_tokens"),
+        Some(&Value::Null),
+        "the composed Claude receipt must keep an omitted output token count null"
+    );
+    assert_eq!(receipt["usage_unknown"], true);
+    assert_eq!(receipt["input_tokens"], 7000);
 }
