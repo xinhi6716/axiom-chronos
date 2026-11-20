@@ -24,7 +24,7 @@ fn graph_labels_do_not_collide() {
         assert_eq!(scene.labels.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
             ["CHRONOS caption and status", "research emblem", "Astra/Argon dual", "Write paper"]);
         for ((name, rect), expected_size) in scene.labels.iter().zip(LABEL_SIZES) {
-            assert_eq!((rect.w, rect.h), expected_size, "{name} must retain its measured size");
+            assert_eq!((rect.w, rect.h), expected_size, "{name} must retain its supplied size");
         }
         assert!(!scene.nodes.is_empty(), "collision assertions need the demo nodes");
         assert_eq!(scene.nodes.iter().filter(|(name, _)| name.starts_with("module:")).count(),
@@ -97,9 +97,7 @@ fn tooltip_stays_off_nodes_and_labels() {
             }
         }
     }
-    assert!(failures.is_empty(), "H3 place_tip:
-{}", failures.join("
-"));
+    assert!(failures.is_empty(), "H3 place_tip:\n{}", failures.join("\n"));
 }
 
 #[test]
@@ -174,7 +172,6 @@ fn demo_source_strings_are_neutral() {
         ["ml_hfo2", "hfo₂", "chronos-r5", "experiments", "open_design"].iter().any(|x| s.to_lowercase().contains(x))).collect();
     assert!(bad.is_empty(), "H5 demo literals must be neutral: {bad:?}");
 }
-
 
 #[test]
 fn caption_is_not_hidden_at_fitted_zoom() {
