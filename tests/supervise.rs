@@ -640,6 +640,9 @@ fn decision_dispatch_failure_does_not_stop_an_unrelated_worker() {
 #[test]
 fn implementation_error_does_not_settle_partial_tests_first_usage() {
     let f = PoolFixture::new(1, 1, "");
+    fs::write(f.writer("u0").path.join("u0.txt"), "base\n").unwrap();
+    assert!(Command::new("git").current_dir(f.writer("u0").path).args(["add", "u0.txt"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(f.writer("u0").path).args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "seed base"]).status().unwrap().success());
     let wrapper = f.temp.path().join("fake_request_failure.py");
     fs::write(&wrapper, r#"import json, runpy, sys
 class Requests:
