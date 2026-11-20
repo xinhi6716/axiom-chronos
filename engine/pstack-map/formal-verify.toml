@@ -75,3 +75,107 @@ upstream = "skills/maintain-formal-verification-skill/SKILL.md"
 sha256 = "0c96f54293542d3818b68754562b338073958781a9684454611dca37592e2d2c"
 rust = "tests/formal/sync.rs"
 decision = "adopt"
+
+# orch-core and release own the claims seam and dependency pins. Model sync follows landed code.
+[[entry]]
+id = "SK-35"
+module = "formal-verify"
+today = "prompt only"
+state = "planned"
+adds_change = true
+code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_unit_lease_holds_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_lock_order_follows_d1_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-36"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/sync.rs::check_sync", "tests/formal/sync.rs::validate", "tests/formal/sync.toml"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_covered_file_changed_after_sync_fails", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_sync_move_without_rerun_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-37"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/statechart.rs::compile", "tests/formal/statechart.rs::check_labels"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_statechart_report_names_broken_rule_path", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_statechart_labels_use_reader_words", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "PB-8 runs the checked Rust graph and emits Mermaid text and counterexample reports.", evidence = ["tests/formal/charts/UnitLeaseNoFencing.report.md"], ruling = "R13" }
+
+# playbook-router owns invoking the skill validator from generated units.
+[[entry]]
+id = "SK-46"
+module = "formal-verify"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["tests/formal/skill_check.rs::check_skill", "tests/formal_verify.rs::generated_unit_skill_accept"]
+tests = [
+  { fn = "tests/formal_verify.rs::skill_without_frontmatter_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_verify.rs::skill_missing_broken_change_run_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-49"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/sync.rs::validate", "tests/formal/sync.toml"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_resync_outcome_outside_enum_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_updated_and_bug_outcome_accepted", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_updated_without_broken_variant_rerun_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_property_weakened_to_pass_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_resync_touching_product_code_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-52"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/statechart.rs", "tests/formal/known.rs"]
+tests = [
+  { fn = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::corpus_firstrule_chart_and_report_match_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::corpus_counter_chart_matches_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::pstack_map_records_each_port_with_its_upstream_hash", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "PB-8 ports tool-independent chart, pipeline and corpus assertions. The TLC frontend and render suites apply to the upstream toolchain.", evidence = ["tests/statechart.rs", "tests/formal/golden/statechart/Counter.report.md"], ruling = "R13" }
+
+# engine-integration and playbook-router own the generated unit and its production gate.
+[[entry]]
+id = "GD-53"
+module = "formal-verify"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["tests/formal/gate.rs::gate", "tests/formal/gate.rs::needs_rerun"]
+tests = [
+  { fn = "tests/formal_verify.rs::property_check_must_fail_on_broken_variant_before_gating", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_verify.rs::stale_coverage_forces_rerun", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+# Proposed desktop run-view integration owner: desk-run.
+[[entry]]
+id = "GD-54"
+module = "formal-verify"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["tests/formal/statechart.rs::compile", "tests/formal/charts/UnitLease.chart.mmd"]
+tests = [{ fn = "tests/formal_verify.rs::statechart_regenerated_from_model_matches_committed", first = "beta1-red", platforms = ["windows", "linux"] }]

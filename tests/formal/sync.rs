@@ -96,13 +96,10 @@ pub fn parse_tables(text: &str, name: &str) -> Result<Vec<Table>, String> {
                     section = None;
                 }
             }
-        } else {
+        } else if inside {
             let (key, value) = line.split_once('=').ok_or_else(|| at(format!("expected key = value, found {line:?}")))?;
             let key = key.trim().trim_matches('"').to_string();
             let value = parse_value(value.trim()).map_err(at)?;
-            if !inside {
-                continue;
-            }
             let table = tables.last_mut().ok_or_else(|| at("a key before its table".into()))?;
             match (&section, table.subtables.last_mut()) {
                 (Some(_), Some((_, fields))) => fields.push((key, value)),
