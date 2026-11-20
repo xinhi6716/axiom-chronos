@@ -52,20 +52,51 @@ fn exists(repo: &Path, reference: &str) -> bool {
     }
 }
 
-fn mappings(maps: &Path, findings: &mut Vec<String>) -> Vec<(String, Mapping)> {
-    let Ok(dir) = fs::read_dir(maps) else {
-        findings.push(format!("missing map fragments {}", maps.display()));
-        return Vec::new();
-    };
-    let mut paths: Vec<_> = dir
+fn fragment_paths(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+    _findings: &mut Vec<String>,
+) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = entries
         .filter_map(Result::ok)
-        .map(|e| e.path())
         .filter(|p| {
             p.extension().is_some_and(|e| e == "toml")
                 && !p.file_name().is_some_and(|name| name == "potato.toml")
         })
         .collect();
     paths.sort();
+    paths
+}
+
+#[test]
+fn fixture_fragment_listing_errors_fail_closed() {
+    let entries = [
+        Ok(PathBuf::from("owner.toml")),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "fixture fragment unreadable",
+        )),
+    ];
+    let mut findings = Vec::new();
+    let paths = fragment_paths(entries.into_iter(), &mut findings);
+    assert_eq!(
+        paths,
+        [PathBuf::from("owner.toml")],
+        "readable owner fragments stay visible"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("fixture fragment unreadable")),
+        "a failed directory entry must block the drift guard"
+    );
+}
+
+fn mappings(maps: &Path, findings: &mut Vec<String>) -> Vec<(String, Mapping)> {
+    let Ok(dir) = fs::read_dir(maps) else {
+        findings.push(format!("missing map fragments {}", maps.display()));
+        return Vec::new();
+    };
+    let paths = fragment_paths(dir.map(|entry| entry.map(|entry| entry.path())), findings);
     let mut out = Vec::new();
     for path in paths {
         match fs::read_to_string(&path)
