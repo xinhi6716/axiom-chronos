@@ -88,6 +88,44 @@ const KNOWN_TOOLS: &[&str] = &[
     "rustup", "clippy", "rustfmt", "gh", "curl", "bash", "sh", "make", "docker", "sed", "grep",
 ];
 
+fn repo_name<'a>(span: &'a str, before: &str) -> Option<&'a str> {
+    let name = span.strip_suffix("()").unwrap_or(span);
+    if name.starts_with('-') || KNOWN_TOOLS.contains(&name) {
+        return None;
+    }
+    if path_pattern()
+        .find(span)
+        .is_some_and(|m| m.as_str() == span)
+        || rx!(r"^(?:[\w-][\w.-]*)?\.[A-Za-z][\w-]*$").is_match(span)
+    {
+        return Some(span);
+    }
+    if !rx!(r"^(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*$").is_match(name) {
+        return None;
+    }
+    if span != name || rx!(r"(?i)\b(?:exports?|defines?|declares?)\s+$").is_match(before) {
+        return Some(name);
+    }
+    if name.starts_with("std::")
+        || matches!(
+            name,
+            "BTreeMap"
+                | "BTreeSet"
+                | "BinaryHeap"
+                | "HashMap"
+                | "HashSet"
+                | "LinkedList"
+                | "VecDeque"
+        )
+    {
+        return None;
+    }
+    (name.contains('_')
+        || name.contains("::")
+        || rx!(r"[a-z0-9][A-Z]|[A-Z]{2}[a-z]").is_match(name))
+    .then_some(name)
+}
+
 pub(super) fn check_code_names(
     doc: &Markdown<'_>,
     root: &Path,
@@ -96,13 +134,10 @@ pub(super) fn check_code_names(
 ) {
     let mut seen = BTreeMap::new();
     for &(line, raw) in &doc.prose {
-        for (_, code) in inline_code(raw) {
-            let code = code.trim_end_matches("()");
-            if KNOWN_TOOLS.contains(&code)
-                || !rx!(r"^\.?[A-Za-z_./][\w.:/\\-]*$").is_match(code)
-            {
+        for (range, span) in inline_code(raw) {
+            let Some(code) = repo_name(span, &raw[..range.start]) else {
                 continue;
-            }
+            };
             match seen
                 .entry(code)
                 .or_insert_with(|| name_exists(code, root, source))

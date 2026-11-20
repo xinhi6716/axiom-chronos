@@ -1,7 +1,9 @@
 use axiom::prose::{against_digest, lint, Hit, Profile};
 use std::{fs, process::Command};
 
-const UNSLOP: &str = include_str!("fixtures/prose/unslop.tsv");
+#[path = "fixtures/prose/unslop.rs"]
+mod unslop;
+use unslop::{fixtures, upstream_unslop};
 
 fn expect(hits: Vec<Hit>, rule: &str) {
     assert!(
@@ -21,17 +23,6 @@ fn clean(hits: Vec<Hit>) {
             .map(|hit| (&hit.rule, hit.line, &hit.excerpt))
             .collect::<Vec<_>>()
     );
-}
-
-fn fixtures() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
-    UNSLOP.lines().map(|line| {
-        let mut fields = line.split('\t');
-        (
-            fields.next().unwrap(),
-            fields.next().unwrap(),
-            fields.next().unwrap(),
-        )
-    })
 }
 
 #[test]
@@ -59,31 +50,6 @@ fn sk55_maps_detector_fixtures_with_documented_evidence() {
         runs_fixtures && unsupported.is_empty(),
         "SK-55 must cite detector fixtures with documented evidence: linked={runs_fixtures}, unsupported={unsupported:?}"
     );
-}
-
-fn upstream_unslop(root: &std::path::Path) -> (&'static str, String) {
-    let vendor_dir = root.join("third_party/pstack");
-    let vendored = vendor_dir.join("skills/unslop/SKILL.md");
-    match fs::read_to_string(&vendored) {
-        Ok(text) => ("vendored", text),
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound
-                && !vendor_dir.try_exists().expect("inspect vendor directory")
-                && !root
-                    .join("engine/pstack-triggers.toml")
-                    .try_exists()
-                    .expect("inspect pstack-skills manifest") =>
-        {
-            (
-                "snapshot",
-                include_str!("fixtures/prose/unslop-0.15.42-headings.md").to_owned(),
-            )
-        }
-        Err(err) => panic!(
-            "vendored unslop rules unreadable: {}: {err}",
-            vendored.display()
-        ),
-    }
 }
 
 #[test]
@@ -167,7 +133,7 @@ fn inline_values_are_distinct_from_repo_names() {
             ""
         };
         let text = format!(
-            "{prefix}Set `auto`.\nSelect `read-only`.\nUse `HashMap` with `cargo` and `--write`.\nUse `std::collections::VecDeque`.\n\nSee `read_file`, `ImportState`, `load()` and `code.rs`."
+            "{prefix}Set `auto`.\nSelect `read-only`.\n\nUse `HashMap` with `cargo` and `--write`.\nUse `std::collections::VecDeque`.\n\nSee `read_file`, `ImportState`, `load()` and `code.rs`."
         );
         let good = cli(repo.path(), &text, profile);
         assert!(
@@ -176,7 +142,7 @@ fn inline_values_are_distinct_from_repo_names() {
             diagnostic(&good)
         );
         let text = format!(
-            "{prefix}See `missing_file`.\nSee `MissingState`.\nSee `fetch()`.\nSee `src/missing.rs`."
+            "{prefix}See `missing_file`.\nSee `MissingState`.\n\nSee `fetch()`.\nSee `src/missing.rs`."
         );
         let bad = cli(repo.path(), &text, profile);
         let output = diagnostic(&bad);
