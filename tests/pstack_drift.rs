@@ -1,6 +1,8 @@
 #[path = "../tools/pstack/guard.rs"]
 mod guard;
 
+include!("fixtures/pstack_drift/resume.rs");
+
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
