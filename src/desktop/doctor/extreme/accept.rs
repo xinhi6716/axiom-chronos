@@ -11,8 +11,8 @@ use crate::{
 use gpui_kit::{App, AppContext};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 // Windows' message loop belongs to the thread that creates the platform. Always quit it,
@@ -20,7 +20,8 @@ use std::{
 fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
     static APP_LOCK: Mutex<()> = Mutex::new(());
     let _lock = APP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::thread::spawn(move || {
+    let (completed, completion) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
         let result = Arc::new(Mutex::new(None));
         let outcome = result.clone();
         gpui_kit::platform::headless().run(move |cx| {
@@ -32,6 +33,7 @@ fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
             *outcome.lock().unwrap() = Some(result);
             cx.quit();
         });
+        let _ = completed.send(());
         if let Err(panic) = result
             .lock()
             .unwrap()
@@ -40,9 +42,13 @@ fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
         {
             std::panic::resume_unwind(panic);
         };
-    })
-    .join()
-    .unwrap();
+    });
+    assert_ne!(
+        completion.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "the headless extreme-policy test loop must exit after its callback",
+    );
+    worker.join().unwrap();
 }
 
 #[test]
