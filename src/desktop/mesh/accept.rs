@@ -292,7 +292,10 @@ fn context_menu_shortcuts_respect_modifiers() {
 
 #[test]
 fn title_source_supplies_chip_and_tooltip() {
-    std::thread::spawn(|| {
+    use std::sync::mpsc;
+
+    let (exited, exit) = mpsc::channel();
+    let app = std::thread::spawn(move || {
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let outcome = result.clone();
         gpui_kit::platform::headless().run(move |cx| {
@@ -310,10 +313,16 @@ fn title_source_supplies_chip_and_tooltip() {
             *outcome.lock().unwrap() = Some(check);
             cx.quit();
         });
+        exited.send(()).unwrap();
         if let Err(error) = result.lock().unwrap().take().expect("app callback did not run") {
             std::panic::resume_unwind(error);
         };
-    }).join().unwrap();
+    });
+    assert_ne!(
+        exit.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Timeout),
+        "the title-source headless event loop must return after checking the chip and tooltip"
+    );
+    app.join().unwrap();
 }
 
 #[test]

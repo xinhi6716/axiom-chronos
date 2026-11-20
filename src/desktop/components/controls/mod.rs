@@ -107,7 +107,10 @@ mod interaction_tests {
     // so the same Interaction and composed Button/Toolbar used by render can be driven.
     #[test]
     fn composed_controls_snap_and_show_focus_ring() {
-        std::thread::spawn(|| {
+        use std::{sync::mpsc, time::Duration};
+
+        let (exited, exit) = mpsc::channel();
+        let app = std::thread::spawn(move || {
             let result = Arc::new(Mutex::new(None));
             let outcome = result.clone();
             gpui_kit::platform::headless().run(move |cx: &mut App| {
@@ -176,6 +179,7 @@ mod interaction_tests {
                 *outcome.lock().unwrap() = Some(checked);
                 cx.quit();
             });
+            exited.send(()).unwrap();
             if let Err(panic) = result
                 .lock()
                 .unwrap()
@@ -184,9 +188,12 @@ mod interaction_tests {
             {
                 std::panic::resume_unwind(panic);
             };
-        })
-        .join()
-        .unwrap();
+        });
+        assert_ne!(
+            exit.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Timeout),
+            "the composed-controls headless event loop must return after checking the focus ring"
+        );
+        app.join().unwrap();
     }
 
     fn assert_style(
