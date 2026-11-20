@@ -135,6 +135,27 @@ fn review_round_goal_refuses_full_test_without_candidate_and_platform() {
 }
 
 #[test]
+fn review_round_3_change_without_a_project_cannot_bypass_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    goal::open(home, "answer", "question", None).unwrap();
+    goal::set_mode(home, "answer", "answer").unwrap();
+    assert_eq!(
+        goal::set_status(home, "answer", "done", None).unwrap()["status"],
+        "completed"
+    );
+
+    goal::open(home, "change", "change", None).unwrap();
+    let goal = goal::set_mode(home, "change", "change").unwrap();
+    let stop = hook::stop_reason_in(home, "change", &goal);
+    let result = goal::set_status(home, "change", "done", None);
+    assert!(
+        result.as_ref().is_err_and(|e| e.kind == "not_done") && stop.contains("Completion blocker:"),
+        "a change goal without a project must report a completion blocker and stay open: {result:?}, {stop}"
+    );
+}
+
+#[test]
 fn review_round_3_hook_reports_the_missing_platform() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(temp.path());
