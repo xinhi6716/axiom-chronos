@@ -1,5 +1,6 @@
 mod access;
 mod command;
+mod staging;
 
 use super::{unavailable, Guard, Policy, SandboxChild};
 use crate::base::{Failure, Res};
@@ -25,9 +26,10 @@ use windows_sys::Win32::{
     },
     System::{
         JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Pipes::CreatePipe,
         Threading::{
@@ -54,8 +56,8 @@ fn step<T>(operation: &str, result: io::Result<T>) -> io::Result<T> {
     result.map_err(|err| io::Error::new(err.kind(), format!("{operation}: {err}")))
 }
 
-fn job() -> io::Result<OwnedHandle> {
-    let handle = unsafe { CreateJobObjectW(null(), null()) };
+fn job(name: Option<&[u16]>) -> io::Result<OwnedHandle> {
+    let handle = unsafe { CreateJobObjectW(null(), name.map_or(null(), <[u16]>::as_ptr)) };
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
@@ -71,6 +73,25 @@ fn job() -> io::Result<OwnedHandle> {
         )
     })?;
     Ok(handle)
+}
+
+fn wait_for_job(job: &OwnedHandle) -> io::Result<()> {
+    loop {
+        let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
+        check(unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&accounting) as u32,
+                null_mut(),
+            )
+        })?;
+        if accounting.ActiveProcesses == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 struct Attributes {
@@ -165,11 +186,30 @@ fn token(restricting_sid: access::SidRef) -> io::Result<OwnedHandle> {
 }
 
 pub(super) fn available() -> Result<String, String> {
-    step("job object", job())
-        .and_then(|_| access::restricting_sid())
-        .and_then(|sid| token(sid.raw()))
-        .map_err(|err| err.to_string())?;
-    Ok("AppContainer + write-restricted token + job object".into())
+    support(false)
+        .map(|offline| format!("network on unavailable: {CONNECTED_UNAVAILABLE}; network off: {offline}"))
+        .map_err(|offline| format!("network on unavailable: {CONNECTED_UNAVAILABLE}; network off unavailable: {offline}"))
+}
+
+const CONNECTED_UNAVAILABLE: &str =
+    "write-restricted token does not enforce the file deletion boundary";
+
+pub(super) fn support(network: bool) -> Result<String, String> {
+    if network {
+        return Err(CONNECTED_UNAVAILABLE.into());
+    }
+    (|| {
+        step("job object", job(None))?;
+        let sid = access::restricting_sid()?;
+        token(sid.raw())?;
+        let name = access::profile_name(&access::package_name()?)?;
+        let profile = access::create_profile(&name)?;
+        drop(profile);
+        access::delete_profile(&name)?;
+        access::Sid::capability("registryRead")?;
+        Ok::<_, io::Error>("staged AppContainer + write-restricted token + job object".into())
+    })()
+    .map_err(|err| err.to_string())
 }
 
 pub(super) fn readonly(_cmd: &mut Command, _policy: &Policy) -> Res<Guard> {
@@ -178,13 +218,14 @@ pub(super) fn readonly(_cmd: &mut Command, _policy: &Policy) -> Res<Guard> {
 
 pub(super) struct Lifetime {
     job: OwnedHandle,
-    _scope: Option<(OwnedHandle, access::Grants)>,
+    staging: Option<staging::Staging>,
 }
 
 pub(super) struct Child {
     process: OwnedHandle,
     id: u32,
     lifetime: Arc<Mutex<Option<Lifetime>>>,
+    completion_error: Option<(io::ErrorKind, String)>,
 }
 
 impl Child {
@@ -201,6 +242,9 @@ impl Child {
     }
 
     fn collect(&mut self, timeout: u32) -> io::Result<Option<ExitStatus>> {
+        if let Some((kind, message)) = &self.completion_error {
+            return Err(io::Error::new(*kind, message.clone()));
+        }
         let process = self.process.as_raw_handle();
         match unsafe { WaitForSingleObject(process, timeout) } {
             WAIT_TIMEOUT => Ok(None),
@@ -208,7 +252,19 @@ impl Child {
                 let mut code = 0;
                 check(unsafe { GetExitCodeProcess(process, &mut code) })?;
                 self.kill()?;
-                self.lifetime.lock().unwrap().take();
+                let scope = self.lifetime.lock().unwrap().take();
+                if let Some(mut scope) = scope {
+                    let result = wait_for_job(&scope.job).and_then(|_| {
+                        scope
+                            .staging
+                            .as_mut()
+                            .map_or(Ok(()), |stage| stage.finish(code == 0))
+                    });
+                    if let Err(err) = result {
+                        self.completion_error = Some((err.kind(), err.to_string()));
+                        return Err(err);
+                    }
+                }
                 Ok(Some(ExitStatus::from_raw(code)))
             }
             _ => Err(io::Error::last_os_error()),
@@ -227,52 +283,54 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        let _ = self.kill();
-        let scope = self.lifetime.lock().unwrap().take().and_then(|lifetime| {
-            let Lifetime { job, _scope } = lifetime;
-            drop(job);
-            _scope
-        });
+        let terminated = self.kill().is_ok();
+        let scope = self.lifetime.lock().unwrap().take();
+        let (job, staging) = match scope {
+            Some(Lifetime { job, staging }) if terminated => (Some(job), staging),
+            Some(Lifetime { staging, .. }) => (None, staging),
+            None => (None, None),
+        };
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), INFINITE) };
-        drop(scope);
+        if let Some(job) = job {
+            let _ = wait_for_job(&job);
+        }
+        drop(staging);
     }
-}
-
-fn prepare(
-    policy: &Policy,
-    home: &Path,
-) -> io::Result<(OwnedHandle, access::Grants, Vec<access::Sid>)> {
-    let grants = access::Grants::new(home, policy)?;
-    let token = token(grants.restricted())?;
-    let mut capabilities = access::Sid::capability("registryRead")?;
-    if policy.network {
-        capabilities.push(access::Sid::from_string("S-1-15-3-1")?);
-        capabilities.push(access::Sid::from_string("S-1-15-3-3")?);
-    }
-    Ok((token, grants, capabilities))
 }
 
 fn launch(
     cmd: &Command,
     protection: Option<(&Policy, &Path)>,
 ) -> io::Result<(SandboxChild, Guard)> {
-    let mut command = command::NativeCommand::new(cmd)?;
-    let job = job()?;
-    let scope = protection
-        .map(|(policy, home)| prepare(policy, home))
-        .transpose()?;
-    let mut capabilities = Vec::new();
-    let container = scope.as_ref().map(|(_, grants, sids)| {
-        capabilities.extend(sids.iter().map(|sid| SID_AND_ATTRIBUTES {
+    let mut offline = None;
+    let mut restricted = None;
+    if let Some((policy, home)) = protection {
+        if policy.network {
+            return Err(io::Error::other(CONNECTED_UNAVAILABLE));
+        }
+        let sid = access::restricting_sid()?;
+        restricted = Some(token(sid.raw())?);
+        offline = Some(staging::Staging::new(home, policy, &sid)?);
+    }
+    let mut command = command::NativeCommand::new(cmd, offline.as_ref())?;
+    let job = job(offline.as_ref().map(staging::Staging::name))?;
+    let sids = if offline.is_some() {
+        access::Sid::capability("registryRead")?
+    } else {
+        Vec::new()
+    };
+    let mut capabilities: Vec<_> = sids
+        .iter()
+        .map(|sid| SID_AND_ATTRIBUTES {
             Sid: sid.raw(),
             Attributes: 4,
-        }));
-        SECURITY_CAPABILITIES {
-            AppContainerSid: grants.sid(),
-            Capabilities: capabilities.as_mut_ptr(),
-            CapabilityCount: capabilities.len() as u32,
-            Reserved: 0,
-        }
+        })
+        .collect();
+    let container = offline.as_ref().map(|stage| SECURITY_CAPABILITIES {
+        AppContainerSid: stage.profile(),
+        Capabilities: capabilities.as_mut_ptr(),
+        CapabilityCount: capabilities.len() as u32,
+        Reserved: 0,
     });
     let (child_in, stdin) = pipe()?;
     let (stdout, child_out) = pipe()?;
@@ -306,9 +364,9 @@ fn launch(
         "CreateProcessAsUserW",
         check(unsafe {
             CreateProcessAsUserW(
-                scope
+                restricted
                     .as_ref()
-                    .map_or(null_mut(), |(token, _, _)| token.as_raw_handle()),
+                    .map_or(null_mut(), AsRawHandle::as_raw_handle),
                 command.program.as_ptr(),
                 command.args.as_mut_ptr(),
                 null(),
@@ -327,7 +385,7 @@ fn launch(
     )?;
     let lifetime = Arc::new(Mutex::new(Some(Lifetime {
         job,
-        _scope: scope.map(|(token, grants, _)| (token, grants)),
+        staging: offline,
     })));
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
@@ -335,6 +393,7 @@ fn launch(
         process,
         id: info.dwProcessId,
         lifetime: Arc::clone(&lifetime),
+        completion_error: None,
     };
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error());
@@ -355,8 +414,12 @@ fn launch(
 }
 
 pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
-    launch(cmd, Some((policy, home)))
-        .map_err(|err| Failure::new("sandbox_unavailable", format!("AppContainer launch: {err}")))
+    launch(cmd, Some((policy, home))).map_err(|err| {
+        Failure::new(
+            "sandbox_unavailable",
+            format!("Windows sandbox launch: {err}"),
+        )
+    })
 }
 
 pub(super) fn spawn_unrestricted(cmd: &mut Command) -> Res<(SandboxChild, Guard)> {

@@ -55,7 +55,10 @@ fn configured(home: &Path) -> io::Result<bool> {
 }
 
 fn invalid_config() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "malformed or ambiguous sandbox configuration")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "malformed or ambiguous sandbox configuration",
+    )
 }
 
 fn key_path(mut text: &str) -> io::Result<(Vec<String>, &str)> {
@@ -73,7 +76,10 @@ fn key_path(mut text: &str) -> io::Result<(Vec<String>, &str)> {
         }
         let (key, tail) = text.split_at(end);
         let value = if let Some(literal) = key.strip_prefix('\'') {
-            literal.strip_suffix('\'').ok_or_else(invalid_config)?.to_owned()
+            literal
+                .strip_suffix('\'')
+                .ok_or_else(invalid_config)?
+                .to_owned()
         } else if key.starts_with('"') {
             serde_json::from_str(key).map_err(io::Error::other)?
         } else {
@@ -97,8 +103,16 @@ fn string_end(bytes: &[u8], start: usize, allow_multiline: bool) -> io::Result<u
             b'\n' | b'\r' if !multiline => return Err(invalid_config()),
             byte if byte == quote && !multiline => return Ok(at + 1),
             byte if byte == quote && bytes.get(at..at + 3) == Some(&[quote; 3]) => {
-                let end = at + bytes[at..].iter().take_while(|&&byte| byte == quote).count();
-                return if end - at <= 5 { Ok(end) } else { Err(invalid_config()) };
+                let end = at
+                    + bytes[at..]
+                        .iter()
+                        .take_while(|&&byte| byte == quote)
+                        .count();
+                return if end - at <= 5 {
+                    Ok(end)
+                } else {
+                    Err(invalid_config())
+                };
             }
             _ => at += 1,
         }
@@ -126,13 +140,17 @@ fn statements(text: &str) -> io::Result<Vec<&str>> {
                     statements.push(statement);
                 }
                 if byte == b'#' {
-                    at += bytes[at..].iter().position(|&byte| byte == b'\n')
+                    at += bytes[at..]
+                        .iter()
+                        .position(|&byte| byte == b'\n')
                         .unwrap_or(bytes.len() - at);
                 }
                 start = (at + 1).min(bytes.len());
             }
             b'#' => {
-                at += bytes[at..].iter().position(|&byte| byte == b'\n')
+                at += bytes[at..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
                     .unwrap_or(bytes.len() - at);
             }
             _ => {}

@@ -1,3 +1,4 @@
+use super::staging::Staging;
 use std::{
     collections::BTreeMap,
     env,
@@ -16,20 +17,26 @@ pub(super) struct NativeCommand {
 }
 
 impl NativeCommand {
-    pub(super) fn new(command: &Command) -> io::Result<Self> {
+    pub(super) fn new(command: &Command, staging: Option<&Staging>) -> io::Result<Self> {
         let path = executable(command.get_program())?;
         let cwd = match command.get_current_dir() {
             Some(path) => std::path::absolute(path)?,
             None => env::current_dir()?,
         };
-        let program = terminated(path.as_os_str())?;
-        let cwd = terminated(cwd.as_os_str())?;
+        let remap = |value: &OsStr| {
+            staging
+                .and_then(|stage| stage.map(value))
+                .map_or_else(|| value.to_owned(), PathBuf::into_os_string)
+        };
+        let program_path = remap(path.as_os_str());
+        let program = terminated(&program_path)?;
+        let cwd = terminated(&remap(cwd.as_os_str()))?;
         let mut args = Vec::new();
         for argument in std::iter::once(path.as_os_str()).chain(command.get_args()) {
             if !args.is_empty() {
                 args.push(b' ' as u16);
             }
-            quote(&mut args, argument)?;
+            quote(&mut args, &remap(argument))?;
         }
         args.push(0);
         let mut vars = BTreeMap::new();
@@ -48,7 +55,7 @@ impl NativeCommand {
             }
             match value {
                 Some(value) => {
-                    vars.insert(lookup, (key.to_owned(), value.to_owned()));
+                    vars.insert(lookup, (key.to_owned(), remap(value)));
                 }
                 None => {
                     vars.remove(&lookup);
@@ -91,7 +98,7 @@ fn executable(program: &OsStr) -> io::Result<PathBuf> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "AppContainer requires an .exe",
+            "Windows sandbox requires an .exe",
         ));
     }
     fs::metadata(path)?;

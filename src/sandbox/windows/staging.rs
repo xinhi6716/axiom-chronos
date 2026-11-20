@@ -1,0 +1,345 @@
+use super::{access, wait_for_job, Policy};
+use std::{
+    ffi::OsStr,
+    fs::{self, File, TryLockError},
+    io,
+    os::windows::{
+        fs::MetadataExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+};
+use windows_sys::Win32::{
+    Foundation::ERROR_FILE_NOT_FOUND,
+    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+    System::JobObjects::{OpenJobObjectW, TerminateJobObject},
+};
+
+const JOB_OBJECT_QUERY: u32 = 0x0004;
+const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn plain(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid(format!(
+            "sandbox rejects a reparse point: {}",
+            path.display()
+        )));
+    }
+    Ok(metadata)
+}
+
+fn directory(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = plain(path)?;
+    if !metadata.is_dir() {
+        return Err(invalid(format!(
+            "expected a sandbox directory: {}",
+            path.display()
+        )));
+    }
+    Ok(metadata)
+}
+
+fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    io::copy(&mut input, &mut output)?;
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path, copy_back: bool) -> io::Result<()> {
+    let mut directories = vec![(source.to_owned(), destination.to_owned())];
+    while let Some((source, destination)) = directories.pop() {
+        for entry in source.read_dir()? {
+            let entry = entry?;
+            let path = entry.path();
+            let target = destination.join(entry.file_name());
+            let metadata = plain(&path)?;
+            if metadata.is_dir() {
+                make_directory(&target)?;
+                directories.push((path, target));
+            } else if metadata.is_file() {
+                if copy_back {
+                    publish_file(&path, &target)?;
+                } else {
+                    copy_file(&path, &target)?;
+                }
+            } else {
+                return Err(invalid(
+                    "sandbox can only copy regular files and directories",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn make_directory(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => directory(path).map(|_| ()),
+        Err(err) => Err(err),
+    }
+}
+
+fn publish_file(source: &Path, target: &Path) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        directory(parent)?;
+    }
+    match plain(target) {
+        Ok(metadata) if !metadata.is_file() => return Err(invalid("output target is not a file")),
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let temporary = target.with_file_name(access::package_name()?);
+    let mut input = File::open(source)?;
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let copied = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    drop(output);
+    let published = copied.and_then(|_| fs::rename(&temporary, target));
+    if published.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    published
+}
+
+fn remove_stage(path: &Path, name: &[u16]) -> io::Result<()> {
+    access::delete_profile(name)?;
+    fs::remove_dir_all(path)
+}
+
+fn recover(stages: &Path) -> io::Result<()> {
+    for entry in stages.read_dir()? {
+        let entry = entry?;
+        let filename = entry.file_name();
+        let Some(name) = filename
+            .to_str()
+            .and_then(|name| access::profile_name(name).ok())
+        else {
+            continue;
+        };
+        let path = entry.path();
+        directory(&path)?;
+        let lock = path.join("lease");
+        match plain(&lock) {
+            Ok(metadata) if metadata.is_file() => {
+                let lease = File::options().read(true).write(true).open(lock)?;
+                match lease.try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Error(err)) => return Err(err),
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(invalid("invalid sandbox staging lease")),
+            Err(err) => return Err(err),
+        }
+        let job =
+            unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
+        if job.is_null() {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32) {
+                return Err(err);
+            }
+        } else {
+            let job = unsafe { OwnedHandle::from_raw_handle(job) };
+            super::check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })?;
+            wait_for_job(&job)?;
+        }
+        remove_stage(&path, &name)?;
+    }
+    Ok(())
+}
+
+fn root_lock(parent: &Path) -> io::Result<File> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join("windows-staging.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn roots(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    paths.iter().map(std::path::absolute).collect()
+}
+
+fn validate_roots(read: &[PathBuf], write: &[PathBuf]) -> io::Result<()> {
+    for (index, output) in write.iter().enumerate() {
+        let parent = output
+            .parent()
+            .ok_or_else(|| invalid("expected a write root below a directory"))?;
+        directory(parent)?;
+        for other in read.iter().chain(&write[..index]) {
+            if output.starts_with(other) || other.starts_with(output) {
+                return Err(invalid("sandbox input and output scopes overlap"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Staging {
+    path: PathBuf,
+    lease: Option<File>,
+    name: Vec<u16>,
+    profile: Option<access::Sid>,
+    reads: Vec<(PathBuf, PathBuf)>,
+    writes: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Staging {
+    pub(super) fn new(home: &Path, policy: &Policy, restricting: &access::Sid) -> io::Result<Self> {
+        let read = roots(&policy.read)?;
+        let write = roots(&policy.write)?;
+        validate_roots(&read, &write)?;
+        let parent = std::path::absolute(home)?.join("sandbox");
+        let stages = parent.join("windows-staging");
+        if read
+            .iter()
+            .chain(&write)
+            .any(|root| stages.starts_with(root) || root.starts_with(&stages))
+        {
+            return Err(invalid("sandbox input or output overlaps its staging area"));
+        }
+        fs::create_dir_all(&parent)?;
+        let name = access::package_name()?;
+        let identity = access::profile_name(&name)?;
+        let path = stages.join(name);
+        let mut staging = {
+            let _lock = root_lock(&parent)?;
+            make_directory(&stages)?;
+            recover(&stages)?;
+            fs::create_dir(&path)?;
+            let lease = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path.join("lease"))
+                .and_then(|file| {
+                    file.lock()?;
+                    Ok(file)
+                });
+            match lease {
+                Ok(lease) => Self {
+                    path,
+                    name: identity,
+                    lease: Some(lease),
+                    profile: None,
+                    reads: Vec::new(),
+                    writes: Vec::new(),
+                },
+                Err(err) => {
+                    let _ = fs::remove_dir_all(path);
+                    return Err(err);
+                }
+            }
+        };
+        staging.profile = Some(access::create_profile(&staging.name)?);
+        for (index, input) in read.into_iter().enumerate() {
+            let destination = staging.path.join(format!("input-{index}"));
+            access::create_directory(&destination, staging.profile.as_ref(), None)?;
+            let metadata = plain(&input)?;
+            if metadata.is_dir() {
+                copy_tree(&input, &destination, false)?;
+                staging.reads.push((input, destination));
+            } else {
+                let destination = destination.join(
+                    input
+                        .file_name()
+                        .ok_or_else(|| invalid("input filename missing"))?,
+                );
+                copy_file(&input, &destination)?;
+                staging.reads.push((input, destination));
+            }
+        }
+        for (index, output) in write.into_iter().enumerate() {
+            let destination = staging.path.join(format!("output-{index}"));
+            access::create_directory(&destination, staging.profile.as_ref(), Some(restricting))?;
+            staging.writes.push((output, destination));
+        }
+        Ok(staging)
+    }
+
+    pub(super) fn profile(&self) -> access::SidRef {
+        self.profile
+            .as_ref()
+            .expect("prepared staging profile")
+            .raw()
+    }
+
+    pub(super) fn name(&self) -> &[u16] {
+        &self.name
+    }
+
+    pub(super) fn map(&self, path: &OsStr) -> Option<PathBuf> {
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return None;
+        }
+        let path = std::path::absolute(path).ok()?;
+        self.reads
+            .iter()
+            .chain(&self.writes)
+            .filter_map(|(original, staged)| {
+                let relative = path.strip_prefix(original).ok()?;
+                Some((
+                    original.as_os_str().len(),
+                    if relative.as_os_str().is_empty() {
+                        staged.to_owned()
+                    } else {
+                        staged.join(relative)
+                    },
+                ))
+            })
+            .max_by_key(|(length, _)| *length)
+            .map(|(_, path)| path)
+    }
+
+    pub(super) fn finish(&mut self, publish: bool) -> io::Result<()> {
+        let result = if publish {
+            self.writes.iter().try_for_each(|(target, staged)| {
+                directory(staged)?;
+                make_directory(target)?;
+                copy_tree(staged, target, true)
+            })
+        } else {
+            Ok(())
+        };
+        result.and(self.cleanup())
+    }
+
+    fn cleanup(&mut self) -> io::Result<()> {
+        if self.lease.is_some() {
+            let stages = self.path.parent().expect("staging directory has a parent");
+            let _lock = root_lock(stages.parent().expect("staging root has a parent"))?;
+            self.lease.take();
+            remove_stage(&self.path, &self.name)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if let Err(err) = self.cleanup() {
+            eprintln!(
+                "sandbox: could not clean staging {} ({err})",
+                self.path.display()
+            );
+        }
+    }
+}

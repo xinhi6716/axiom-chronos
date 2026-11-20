@@ -108,11 +108,19 @@ impl SandboxChild {
 /// Starts a child under the platform policy with stdin, stdout, and stderr piped.
 /// On Windows, the child receives Windows runtime variables and explicit command environment entries.
 pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
-    spawn_with_probe(cmd, policy, available(), &crate::base::axiom_home())
+    spawn_in(cmd, policy, &crate::base::axiom_home())
 }
 
-pub fn spawn_in(cmd: Command, policy: &Policy, _home: &Path) -> Res<(SandboxChild, Guard)> {
-    spawn(cmd, policy)
+/// Starts a managed child using the supplied Axiom home for staging and opt-out evidence.
+/// Windows offline launches stage input and output roots, rewriting the
+/// executable, working directory and standalone
+/// absolute argument or environment paths under those roots. Successful waits publish output.
+pub fn spawn_in(cmd: Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
+    #[cfg(windows)]
+    let support = platform::support(policy.network);
+    #[cfg(not(windows))]
+    let support = available();
+    spawn_with_probe(cmd, policy, support, home)
 }
 
 fn spawn_with_probe(

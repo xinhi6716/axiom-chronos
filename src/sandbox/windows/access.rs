@@ -1,40 +1,34 @@
-use super::{check, Policy};
-use serde::{Deserialize, Serialize};
+use super::check;
 use std::{
-    ffi::{c_void, OsString},
-    fs::{self, File, TryLockError},
-    io::{self, Read},
+    ffi::c_void,
+    io,
     os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
+        ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::{Path, PathBuf},
+    path::Path,
     ptr::null_mut,
 };
 use windows_sys::Win32::{
-    Foundation::{LocalFree, ERROR_SUCCESS, WAIT_ABANDONED, WAIT_OBJECT_0},
+    Foundation::LocalFree,
     Security::{
         Authorization::{
-            ConvertStringSidToSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo,
-            EXPLICIT_ACCESS_W, GRANT_ACCESS, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
-            TRUSTEE_IS_UNKNOWN,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            ConvertStringSidToSidW,
         },
-        DeriveCapabilitySidsFromName, FreeSid, ACL, CONTAINER_INHERIT_ACE,
-        DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, SID_AND_ATTRIBUTES,
+        DeriveCapabilitySidsFromName, FreeSid, GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES,
+        SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        READ_CONTROL, WRITE_DAC,
+        CreateDirectoryW, DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE,
     },
-    System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject, INFINITE},
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 #[link(name = "userenv")]
 extern "system" {
-    fn DeriveAppContainerSidFromAppContainerName(name: *const u16, sid: *mut SidRef) -> i32;
+
     fn CreateAppContainerProfile(
         name: *const u16,
         display: *const u16,
@@ -149,12 +143,12 @@ fn restricting_name() -> io::Result<String> {
     Ok(format!("S-1-0-{a}-{b}-{c}-{d}"))
 }
 
-fn package_name() -> io::Result<String> {
+pub(super) fn package_name() -> io::Result<String> {
     let [a, b, c, d] = entropy()?;
     Ok(format!("Axiom.Readonly.{a:08x}{b:08x}{c:08x}{d:08x}"))
 }
 
-fn profile_name(raw: &str) -> io::Result<Vec<u16>> {
+pub(super) fn profile_name(raw: &str) -> io::Result<Vec<u16>> {
     if !raw
         .strip_prefix("Axiom.Readonly.")
         .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -164,7 +158,7 @@ fn profile_name(raw: &str) -> io::Result<Vec<u16>> {
     Ok(raw.encode_utf16().chain([0]).collect())
 }
 
-fn create_profile(name: &[u16]) -> io::Result<Sid> {
+pub(super) fn create_profile(name: &[u16]) -> io::Result<Sid> {
     let mut ptr = null_mut();
     let label: Vec<_> = "Axiom read-only sandbox"
         .encode_utf16()
@@ -188,7 +182,7 @@ fn create_profile(name: &[u16]) -> io::Result<Sid> {
     Ok(Sid { ptr, derived: true })
 }
 
-fn delete_profile(name: &[u16]) -> io::Result<()> {
+pub(super) fn delete_profile(name: &[u16]) -> io::Result<()> {
     let result = unsafe { DeleteAppContainerProfile(name.as_ptr()) };
     match result as u32 {
         0x80070002 | 0x80070490 => Ok(()),
@@ -199,334 +193,75 @@ fn delete_profile(name: &[u16]) -> io::Result<()> {
     }
 }
 
-struct AclLock(OwnedHandle);
-
-impl AclLock {
-    fn acquire() -> io::Result<Self> {
-        let name: Vec<_> = "Local\\AxiomChronosSandboxAcl"
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        let native = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        if native.is_null() {
-            return Err(io::Error::last_os_error());
+fn sid_text(sid: SidRef) -> io::Result<String> {
+    let mut text = null_mut();
+    check(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
+    let _text = Local(text.cast());
+    let units = unsafe {
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
         }
-        let handle = unsafe { OwnedHandle::from_raw_handle(native) };
-        match unsafe { WaitForSingleObject(native, INFINITE) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
+        std::slice::from_raw_parts(text, len)
+    };
+    String::from_utf16(units).map_err(io::Error::other)
 }
 
-impl Drop for AclLock {
-    fn drop(&mut self) {
-        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
+fn current_user() -> io::Result<String> {
+    let mut handle = null_mut();
+    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) })?;
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut size = 0;
+    unsafe { GetTokenInformation(handle.as_raw_handle(), TokenUser, null_mut(), 0, &mut size) };
+    if (size as usize) < std::mem::size_of::<TOKEN_USER>() {
+        return Err(io::Error::last_os_error());
     }
-}
-
-pub(super) struct Grants {
-    profile: Sid,
-    restricted: Sid,
-    name: Vec<u16>,
-    files: Vec<Scope>,
-    journal: (PathBuf, Option<File>),
-}
-
-#[derive(Serialize, Deserialize)]
-struct ScopeRecord {
-    path: Vec<u16>,
-    identity: [u32; 3],
-    writable: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Record {
-    profile: String,
-    restricted: String,
-    scope: Vec<ScopeRecord>,
-}
-
-struct Scope {
-    file: File,
-    directory: bool,
-    writable: bool,
-}
-
-impl Scope {
-    fn open(path: &Path, writable: bool) -> io::Result<Self> {
-        let file = File::options()
-            .access_mode(READ_CONTROL | WRITE_DAC)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)?;
-        let metadata = file.metadata()?;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "policy root is a reparse point",
-            ));
-        }
-        Ok(Self {
-            file,
-            directory: metadata.is_dir(),
-            writable,
-        })
-    }
-
-    fn identity(&self) -> io::Result<[u32; 3]> {
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        check(unsafe { GetFileInformationByHandle(self.file.as_raw_handle(), &mut info) })?;
-        Ok([
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ])
-    }
-}
-
-fn recover(directory: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        if !path.extension().is_some_and(|part| part == "json") {
-            continue;
-        }
-        let mut file = File::options().read(true).write(true).open(&path)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => continue,
-            Err(TryLockError::Error(err)) => return Err(err),
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let record: Record = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let name = profile_name(&record.profile)?;
-        let mut ptr = null_mut();
-        let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut ptr) };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "could not derive abandoned profile SID: {result:#x}"
-            )));
-        }
-        let profile = Sid { ptr, derived: true };
-        let restricted = Sid::from_string(&record.restricted)?;
-        let mut scopes = Vec::new();
-        for scope in record.scope {
-            let path = PathBuf::from(OsString::from_wide(&scope.path));
-            match Scope::open(&path, scope.writable) {
-                Ok(open) if open.identity()? == scope.identity => scopes.push(open),
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
-            }
-        }
-        revoke(&scopes, profile.raw(), restricted.raw())?;
-        delete_profile(&name)?;
-        drop(file);
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-impl Grants {
-    pub(super) fn new(home: &Path, policy: &Policy) -> io::Result<Self> {
-        let mut record = Record {
-            profile: package_name()?,
-            restricted: restricting_name()?,
-            scope: Vec::new(),
-        };
-        let mut files = Vec::new();
-        for (paths, writable) in [(&policy.read, false), (&policy.write, true)] {
-            for path in paths {
-                let file = Scope::open(path, writable)?;
-                let absolute = fs::canonicalize(path)?;
-                record.scope.push(ScopeRecord {
-                    path: absolute.as_os_str().encode_wide().collect(),
-                    identity: file.identity()?,
-                    writable,
-                });
-                files.push(file);
-            }
-        }
-        let name = profile_name(&record.profile)?;
-        let restricted = Sid::from_string(&record.restricted)?;
-        let directory = home.join("sandbox").join("windows-launches");
-        let _guard = AclLock::acquire()?;
-        fs::create_dir_all(&directory)?;
-        recover(&directory)?;
-        let path = directory.join(format!("{}.json", record.profile));
-        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-        crate::base::atomic_write(&path, &bytes)?;
-        let journal = File::options().read(true).write(true).open(&path)?;
-        journal.lock()?;
-        journal.sync_all()?;
-        let profile = create_profile(&name)?;
-        let grants = Self {
-            profile,
-            restricted,
-            name,
-            files,
-            journal: (path, Some(journal)),
-        };
-        for scope in &grants.files {
-            grants.add(scope)?;
-        }
-        Ok(grants)
-    }
-
-    pub(super) fn sid(&self) -> SidRef {
-        self.profile.raw()
-    }
-
-    pub(super) fn restricted(&self) -> SidRef {
-        self.restricted.raw()
-    }
-
-    fn add(&self, scope: &Scope) -> io::Result<()> {
-        let mut rights = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-        if scope.writable {
-            rights |= FILE_GENERIC_WRITE | DELETE;
-            if scope.directory {
-                rights |= FILE_DELETE_CHILD;
-            }
-        }
-        change(&scope.file, self.sid(), scope.directory, Some(rights))?;
-        if scope.writable {
-            change(
-                &scope.file,
-                self.restricted(),
-                scope.directory,
-                Some(rights),
-            )?;
-        }
-        Ok(())
-    }
-}
-
-fn revoke(scopes: &[Scope], profile: SidRef, restricted: SidRef) -> io::Result<()> {
-    let mut result = Ok(());
-    for scope in scopes.iter().rev() {
-        for sid in [Some(profile), scope.writable.then_some(restricted)]
-            .into_iter()
-            .flatten()
-        {
-            if let Err(err) = change(&scope.file, sid, scope.directory, None) {
-                result = Err(err);
-            }
-        }
-    }
-    result
-}
-
-impl Drop for Grants {
-    fn drop(&mut self) {
-        if self.journal.1.is_none() {
-            return;
-        }
-        let result = (|| {
-            let _guard = AclLock::acquire()?;
-            revoke(&self.files, self.sid(), self.restricted())?;
-            delete_profile(&self.name)?;
-            self.journal.1.take();
-            fs::remove_file(&self.journal.0)
-        })();
-        if let Err(err) = result {
-            eprintln!("sandbox Windows cleanup will be retried: {err}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn next_launch_recovers_an_abandoned_windows_scope() {
-        let home = tempfile::tempdir().unwrap();
-        let write = home.path().join("write");
-        fs::create_dir(&write).unwrap();
-        let policy = Policy {
-            read: vec![],
-            write: vec![write],
-            network: false,
-        };
-        let mut first = Grants::new(home.path(), &policy).unwrap();
-        let journal = first.journal.0.clone();
-        let profile = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap()
-            .join("Packages")
-            .join(journal.file_stem().unwrap());
-        assert!(profile.is_dir(), "Win32 created a temporary profile");
-        let second = Grants::new(home.path(), &policy).unwrap();
-        assert!(journal.exists(), "another launch preserves a live scope");
-        drop(second);
-        first.journal.1.take();
-        let restarted = Grants::new(home.path(), &policy).unwrap();
-        let recovered = !journal.exists() && !profile.exists();
-        if !recovered {
-            let _ = revoke(&first.files, first.sid(), first.restricted());
-            let _ = delete_profile(&first.name);
-            let _ = fs::remove_file(&journal);
-        }
-        assert!(
-            recovered,
-            "restart releases the abandoned ACL journal and AppContainer profile"
-        );
-        drop(restarted);
-    }
-}
-
-fn status(code: u32) -> io::Result<()> {
-    if code == ERROR_SUCCESS {
-        return Ok(());
-    }
-    Err(io::Error::from_raw_os_error(code as i32))
-}
-
-fn change(file: &File, sid: SidRef, directory: bool, rights: Option<u32>) -> io::Result<()> {
-    let _guard = AclLock::acquire()?;
-    let handle = file.as_raw_handle();
-    let mut old: *mut ACL = null_mut();
-    let mut descriptor = Local(null_mut());
-    status(unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            &mut old,
-            null_mut(),
-            &mut descriptor.0,
+    let mut aligned = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+    check(unsafe {
+        GetTokenInformation(
+            handle.as_raw_handle(),
+            TokenUser,
+            aligned.as_mut_ptr().cast(),
+            size,
+            &mut size,
         )
     })?;
-    if old.is_null() {
-        return Err(io::Error::other("policy root has no discretionary ACL"));
+    let user = unsafe { &*aligned.as_ptr().cast::<TOKEN_USER>() };
+    sid_text(user.User.Sid)
+}
+
+pub(super) fn create_directory(
+    path: &Path,
+    app_container: Option<&Sid>,
+    restricting: Option<&Sid>,
+) -> io::Result<()> {
+    let read = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    let write = read | FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE;
+    let user = current_user()?;
+    let mut sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})");
+    if let Some(sid) = app_container {
+        let rights = if restricting.is_some() { write } else { read };
+        sddl.push_str(&format!("(A;OICI;{rights:#x};;;{})", sid_text(sid.raw())?));
     }
-    let mut entry: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
-    entry.grfAccessPermissions = rights.unwrap_or_default();
-    entry.grfAccessMode = if rights.is_some() {
-        GRANT_ACCESS
-    } else {
-        REVOKE_ACCESS
-    };
-    if directory {
-        entry.grfInheritance = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    if let Some(sid) = restricting {
+        sddl.push_str(&format!("(A;OICI;{write:#x};;;{})", sid_text(sid.raw())?));
     }
-    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-    entry.Trustee.ptstrName = sid.cast();
-    let mut new = Local(null_mut());
-    status(unsafe { SetEntriesInAclW(1, &entry, old, (&mut new.0 as *mut SidRef).cast()) })?;
-    status(unsafe {
-        SetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            new.0.cast(),
+    let sddl: Vec<_> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
             null_mut(),
         )
-    })
+    })?;
+    let _descriptor = Local(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    check(unsafe { CreateDirectoryW(path.as_ptr(), &attributes) })
 }

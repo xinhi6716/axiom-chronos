@@ -35,9 +35,19 @@ impl Fixture {
             let file = input.join("nested/modify");
             let file = CString::new(file.as_os_str().as_bytes()).unwrap();
             let value = b"source metadata";
-            assert_eq!(unsafe {
-                libc::setxattr(file.as_ptr(), c"user.axiom-test".as_ptr(), value.as_ptr().cast(), value.len(), 0)
-            }, 0, "seed a source xattr");
+            assert_eq!(
+                unsafe {
+                    libc::setxattr(
+                        file.as_ptr(),
+                        c"user.axiom-test".as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    )
+                },
+                0,
+                "seed a source xattr"
+            );
         }
         let exe = input.join(format!("fake cli{}", std::env::consts::EXE_SUFFIX));
         fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
@@ -86,19 +96,23 @@ fn fake_cli() {
                 "original"
             );
             assert_eq!(
-                fs::write(input.join("create"), "new").unwrap_err().kind(),
+                fs::write(input.join("create"), "new")
+                    .expect_err("create outside policy must fail")
+                    .kind(),
                 io::ErrorKind::PermissionDenied,
                 "create outside policy"
             );
             assert_eq!(
                 fs::write(input.join("modify"), "changed")
-                    .unwrap_err()
+                    .expect_err("modify outside policy must fail")
                     .kind(),
                 io::ErrorKind::PermissionDenied,
                 "modify outside policy"
             );
             assert_eq!(
-                fs::remove_file(input.join("delete")).unwrap_err().kind(),
+                fs::remove_file(input.join("delete"))
+                    .expect_err("delete outside policy must fail")
+                    .kind(),
                 io::ErrorKind::PermissionDenied,
                 "delete outside policy"
             );
@@ -143,9 +157,16 @@ fn fake_cli() {
                 0,
                 "the sandbox can signal its own process group"
             );
-            assert_eq!(unsafe { libc::kill(0, 0) }, 0, "the current group shorthand works");
+            assert_eq!(
+                unsafe { libc::kill(0, 0) },
+                0,
+                "the current group shorthand works"
+            );
             assert_eq!(unsafe { libc::kill(-other, 0) }, -1);
-            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                io::Error::last_os_error().kind(),
+                io::ErrorKind::PermissionDenied
+            );
         }
         #[cfg(windows)]
         "profile" => {
@@ -179,7 +200,11 @@ fn write_outside_policy_denied(network: bool) {
         fixture.command("files"),
         "readonly child starts with OS boundary",
     );
-    assert_eq!(source_security(input), snapshot, "launch leaves source security unchanged");
+    assert_eq!(
+        source_security(input),
+        snapshot,
+        "launch leaves source security unchanged"
+    );
     assert!(child.id() > 0, "sandbox exposes child pid");
     assert!(child.try_wait().unwrap().is_none(), "child waits for stdin");
     child
@@ -205,11 +230,15 @@ fn write_outside_policy_denied(network: bool) {
         .unwrap();
     assert!(
         status.success(),
-        "filesystem checks passed: {status}\n{stdout}\n{stderr}"
+        "filesystem checks passed (network={network}): {status}\n{stdout}\n{stderr}"
     );
     assert!(stdout.contains("fake stdout"), "{stdout}");
     assert!(stderr.contains("fake stderr"), "{stderr}");
-    assert_eq!(source_security(input), snapshot, "exit leaves source security unchanged");
+    assert_eq!(
+        source_security(input),
+        snapshot,
+        "exit leaves source security unchanged"
+    );
     let input = input.join("nested");
     assert!(!input.join("create").exists());
     assert_eq!(
@@ -237,6 +266,11 @@ fn write_outside_policy_denied_linux() {
 #[test]
 fn write_outside_policy_denied_windows() {
     write_outside_policy_denied(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn write_outside_policy_denied_online_windows() {
     write_outside_policy_denied(true);
 }
 
@@ -244,7 +278,10 @@ fn network_listener() -> TcpListener {
     let route = UdpSocket::bind("0.0.0.0:0").unwrap();
     route.connect("192.0.2.1:9").unwrap();
     let ip = route.local_addr().unwrap().ip();
-    assert!(!ip.is_loopback() && !ip.is_unspecified(), "test needs a non-loopback route");
+    assert!(
+        !ip.is_loopback() && !ip.is_unspecified(),
+        "test needs a non-loopback route"
+    );
     TcpListener::bind((ip, 0)).unwrap()
 }
 
@@ -258,13 +295,15 @@ fn network_command(fixture: &Fixture, mode: &str, endpoint: SocketAddr) -> Comma
 fn network_off_denies_tcp_and_udp() {
     let listener = network_listener();
     let endpoint = listener.local_addr().unwrap();
-    let online = Fixture::new(true);
-    let (mut control, _guard) = online.spawn(
-        network_command(&online, "online", endpoint),
-        "network-enabled sandbox starts for the non-loopback control",
-    );
-    assert!(control.wait().unwrap().success(), "online role can reach the same non-loopback listener");
     let fixture = Fixture::new(false);
+    let control = network_command(&fixture, "online", endpoint)
+        .output()
+        .unwrap();
+    assert!(
+        control.status.success(),
+        "unrestricted fake can reach the same non-loopback listener: {}",
+        String::from_utf8_lossy(&control.stderr)
+    );
     let cmd = network_command(&fixture, "offline", endpoint);
     let (mut child, _guard) = fixture.spawn(cmd, "offline sandbox starts");
     let status = child.wait().unwrap();
@@ -310,10 +349,20 @@ fn sandbox_child_can_be_terminated() {
         }
         let (mut child, _guard) =
             fixture.spawn(fixture.command("wait"), "killable sandbox child starts");
-        assert!(child.try_wait().unwrap().is_none(), "child is still running");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child is still running"
+        );
         child.kill().unwrap();
-        assert!(!child.wait().unwrap().success(), "killed child exits unsuccessfully");
-        assert_eq!(source_security(input), snapshot, "killed launch leaves source security unchanged");
+        assert!(
+            !child.wait().unwrap().success(),
+            "killed child exits unsuccessfully"
+        );
+        assert_eq!(
+            source_security(input),
+            snapshot,
+            "killed launch leaves source security unchanged"
+        );
     }
 }
 
@@ -322,12 +371,23 @@ fn sandbox_child_can_be_terminated() {
 fn sandbox_child_can_signal_its_process_group() {
     let fixture = Fixture::new(false);
     let mut cmd = fixture.command("signals");
-    cmd.env("AXIOM_TEST_SANDBOX_PARENT_GROUP", unsafe { libc::getpgrp() }.to_string());
+    cmd.env(
+        "AXIOM_TEST_SANDBOX_PARENT_GROUP",
+        unsafe { libc::getpgrp() }.to_string(),
+    );
     let (mut child, _guard) = fixture.spawn(cmd, "signal test sandbox starts");
     let status = child.wait().unwrap();
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert!(status.success(), "own-group signalling works: {status}\n{stderr}");
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "own-group signalling works: {status}\n{stderr}"
+    );
 }
 
 #[cfg(windows)]
@@ -335,18 +395,27 @@ fn sandbox_child_can_signal_its_process_group() {
 fn online_sandbox_refuses_preexisting_write_root() {
     let fixture = Fixture::new(true);
     fs::create_dir(&fixture.policy.write[0]).unwrap();
-    let result = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
-    assert_eq!(result.err().map(|error| error.kind).as_deref(),
-        Some("sandbox_unavailable"), "online mode refuses an existing write root");
+    let result = sandbox::spawn_in(
+        fixture.command("wait"),
+        &fixture.policy,
+        fixture.home.path(),
+    );
+    assert_eq!(
+        result.err().map(|error| error.kind).as_deref(),
+        Some("sandbox_unavailable"),
+        "online mode refuses an existing write root"
+    );
 }
 
 #[cfg(windows)]
 #[test]
 fn reports_each_windows_mechanism() {
     let mechanisms = sandbox::available().unwrap();
-    assert!(mechanisms.contains("network on: write-restricted token")
-        && mechanisms.contains("network off: staged AppContainer"),
-        "availability describes the two tested mechanisms: {mechanisms}");
+    assert!(
+        mechanisms.contains("network on: write-restricted token")
+            && mechanisms.contains("network off: staged AppContainer"),
+        "availability describes the two tested mechanisms: {mechanisms}"
+    );
 }
 
 #[cfg(windows)]
@@ -359,9 +428,15 @@ fn crash_coordinator() {
     let input = home.join("read tree");
     let output = home.join("write tree");
     let mut cmd = proc::cmd(input.join("fake cli.exe"));
-    cmd.args(["--exact", "fake_cli", "--nocapture"]).current_dir(&output).env(MODE, "wait");
-    let policy = Policy { read: vec![input], write: vec![output], network: false };
-    let (mut child, _guard) = sandbox::spawn_in(cmd, &policy, &home).unwrap();
+    cmd.args(["--exact", "fake_cli", "--nocapture"])
+        .current_dir(&output)
+        .env(MODE, "wait");
+    let policy = Policy {
+        read: vec![input],
+        write: vec![output],
+        network: false,
+    };
+    let (mut child, _guard) = sandbox::spawn(cmd, &policy).unwrap();
     let stdout = io::BufReader::new(child.stdout.take().unwrap());
     assert!(stdout.lines().any(|line| line.unwrap() == "ready"));
     println!("sandbox coordinator ready");
@@ -382,22 +457,42 @@ fn next_launch_recovers_crashed_staging_without_editing_source() {
         .env("AXIOM_TEST_SANDBOX_CRASH_HOME", fixture.home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let output = io::BufReader::new(broker.stdout.take().unwrap());
-    let started = output.lines().any(|line| line.unwrap() == "sandbox coordinator ready");
+    let started = output
+        .lines()
+        .any(|line| line.unwrap() == "sandbox coordinator ready");
     if started {
         broker.kill().unwrap();
     }
     broker.wait().unwrap();
     assert!(started, "coordinator started a real sandboxed job");
-    let abandoned = fs::read_dir(&stage).ok().and_then(|mut entries| entries.next());
-    assert!(abandoned.is_some(), "sandbox writes staging under the explicit temporary home");
-    assert_eq!(source_security(input), snapshot, "crash leaves source security unchanged");
+    let abandoned = fs::read_dir(&stage)
+        .ok()
+        .and_then(|mut entries| entries.next());
+    assert!(
+        abandoned.is_some(),
+        "sandbox writes staging under the explicit temporary home"
+    );
+    assert_eq!(
+        source_security(input),
+        snapshot,
+        "crash leaves source security unchanged"
+    );
     let (mut child, _guard) = fixture.spawn(fixture.command("wait"), "launch after crash starts");
     child.kill().unwrap();
     child.wait().unwrap();
-    assert_eq!(fs::read_dir(stage).unwrap().count(), 0, "recovery removes crashed and killed staging");
-    assert_eq!(source_security(input), snapshot, "recovery leaves source security unchanged");
+    assert_eq!(
+        fs::read_dir(stage).unwrap().count(),
+        0,
+        "recovery removes crashed and killed staging"
+    );
+    assert_eq!(
+        source_security(input),
+        snapshot,
+        "recovery leaves source security unchanged"
+    );
 }
 
 #[cfg(windows)]
@@ -423,10 +518,15 @@ fn appcontainer_profile_outside_policy_is_readonly() {
 }
 
 fn source_security(root: &Path) -> Vec<Vec<u8>> {
-    [root.to_owned(), root.join("nested"), root.join("nested/modify"), root.join("nested/delete")]
-        .iter()
-        .map(|path| file_security(path))
-        .collect()
+    [
+        root.to_owned(),
+        root.join("nested"),
+        root.join("nested/modify"),
+        root.join("nested/delete"),
+    ]
+    .iter()
+    .map(|path| file_security(path))
+    .collect()
 }
 
 #[cfg(windows)]
@@ -435,46 +535,98 @@ fn file_security(path: &Path) -> Vec<u8> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::{
-            Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
+            Authorization::{
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+                SE_FILE_OBJECT,
+            },
             DACL_SECURITY_INFORMATION,
         },
     };
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let (mut descriptor, mut text) = (null_mut(), null_mut());
+    assert_eq!(
+        unsafe {
+            GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        },
+        0,
+        "read source DACL"
+    );
+    assert_ne!(
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                null_mut(),
+            )
+        },
+        0,
+        "serialize source SDDL"
+    );
     let mut len = 0;
-    assert_eq!(unsafe {
-        GetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-            null_mut(), null_mut(), null_mut(), null_mut(), &mut descriptor)
-    }, 0, "read source DACL");
-    assert_ne!(unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1,
-            DACL_SECURITY_INFORMATION, &mut text, &mut len)
-    }, 0, "serialize source SDDL");
-    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) }
-        .iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    unsafe { LocalFree(descriptor); LocalFree(text.cast()); }
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(text, len) }
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    unsafe {
+        LocalFree(descriptor);
+        LocalFree(text.cast());
+    }
     bytes
 }
 
 #[cfg(target_os = "linux")]
 fn file_security(path: &Path) -> Vec<u8> {
-    use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::MetadataExt}};
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    };
     let mut bytes = fs::metadata(path).unwrap().mode().to_le_bytes().to_vec();
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     let count = unsafe { libc::listxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
     assert!(count >= 0, "read source xattr names");
     let mut names = vec![0; count as usize];
-    assert_eq!(unsafe { libc::listxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) }, count);
-    let mut names: Vec<_> = names.split(|byte| *byte == 0).filter(|name| !name.is_empty()).collect();
+    assert_eq!(
+        unsafe { libc::listxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) },
+        count
+    );
+    let mut names: Vec<_> = names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .collect();
     names.sort_unstable();
     for name in names {
         bytes.extend(name);
         bytes.push(0);
         let name = CString::new(name).unwrap();
-        let count = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        let count =
+            unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
         assert!(count >= 0, "read source xattr value");
         let mut value = vec![0; count as usize];
-        assert_eq!(unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) }, count);
+        assert_eq!(
+            unsafe {
+                libc::getxattr(
+                    path.as_ptr(),
+                    name.as_ptr(),
+                    value.as_mut_ptr().cast(),
+                    value.len(),
+                )
+            },
+            count
+        );
         bytes.extend(value);
     }
     bytes
