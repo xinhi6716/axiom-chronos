@@ -266,51 +266,92 @@ fn blocks(stdout: &str) -> Vec<Vec<&str>> {
     out
 }
 
-fn merging_check(owner: &str, rule: &str) -> String {
-    let repo = common::repo_root();
-    let baseline = repo.join("engine/arch/baseline.json");
+fn edge_13_fixture() -> tempfile::TempDir {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src/orch/lifecycle")).unwrap();
+    for (path, source) in [
+        ("src/lib.rs", "mod engine; mod orch;"),
+        ("src/engine.rs", ""),
+        ("src/orch/mod.rs", "mod commands; mod evidence; mod ext; mod lifecycle; mod restore;"),
+        ("src/orch/lifecycle/mod.rs", "mod scheduler;"),
+        ("src/orch/commands.rs", "use crate::engine;"),
+        ("src/orch/evidence.rs", "use crate::engine;"),
+        ("src/orch/ext.rs", "use crate::engine;"),
+        ("src/orch/lifecycle/scheduler.rs", "use crate::engine;"),
+        ("src/orch/restore.rs", "use crate::engine;"),
+    ] {
+        fs::write(repo.join(path), source).unwrap();
+    }
+    let rules: Value = serde_json::from_str(include_str!("../tools/arch/ruled_r2.json")).unwrap();
+    let edge = rules["upward"]
+        .as_array().expect("ruled upward edges")
+        .iter().find(|edge| edge["from"] == "orch" && edge["to"] == "engine")
+        .expect("R2-3 edge 13 must record the orch -> engine ruling");
+    let baseline = serde_json::json!({
+        "version": 1, "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [],
+        "fan_out": {"orch": ["engine"]},
+        "layers": [
+            {"layer": 0, "name": "orch", "modules": ["orch"]},
+            {"layer": 1, "name": "engine", "modules": ["engine"]}
+        ],
+        "upward": [edge], "fan_out_targets": {"orch": [], "engine": []}
+    });
+    fs::write(repo.join("baseline.json"), baseline.to_string()).unwrap();
+    dir
+}
+
+fn merging_check(repo: &Path, owner: &str) -> Output {
     let mut command = Command::new(common::python());
     command
-        .arg(repo.join("tools/arch/measure.py"))
+        .arg(common::repo_root().join("tools/arch/measure.py"))
         .arg("--check")
-        .arg(&baseline)
+        .arg(repo.join("baseline.json"))
         .arg("--repo")
-        .arg(&repo)
+        .arg(repo)
         .arg("--merging")
         .arg(owner);
     let output = command.output().expect("measure.py must launch");
-    assert_exit(&output, 1, owner, rule);
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    assert_exit(&output, 1, owner, "edge 13 owner merge");
+    output
 }
 
-fn assert_edge_13_blocks(owner: &str, file: &str) {
-    let stdout = merging_check(owner, "edge 13 owner merge");
-    let found = blocks(&stdout).iter().any(|block| {
-        block.contains(&"rule: assigned_upward_edge")
-            && block.contains(&"modules: engine, orch")
-            && block.contains(&format!("file: {file}").as_str())
-    });
-    assert!(
-        found,
-        "ruling-r3 item 9: merging {owner} must fail on orch->engine file {file} while it still imports engine
-{stdout}"
-    );
+fn assert_edge_13_gate(owner: &str, files: &[&str]) {
+    let fixture = edge_13_fixture();
+    let repo = fixture.path();
+    let check_owner = || merging_check(repo, owner);
+    for (index, file) in files.iter().enumerate() {
+        let output = check_owner();
+        assert_exit(&output, 1, owner, "edge 13 with an assigned import");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut reported: Vec<_> = blocks(&stdout)
+            .into_iter()
+            .filter(|block| block.contains(&"rule: assigned_upward_edge")
+                && block.contains(&"modules: engine, orch"))
+            .flatten()
+            .filter_map(|line| line.strip_prefix("file: "))
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(reported, files[index..], "{owner}: report exactly its remaining edge 13 files\n{stdout}");
+        fs::write(repo.join(file), "").unwrap();
+    }
+    assert_exit(&check_owner(), 0, owner, "edge 13 cleared while co-owners still import engine");
 }
 
 #[test]
 fn scheduler_merge_is_gated_on_edge_13_file() {
-    assert_edge_13_blocks("scheduler", "src/orch/lifecycle/scheduler.rs");
+    assert_edge_13_gate("scheduler", &["src/orch/lifecycle/scheduler.rs"]);
 }
 
 #[test]
 fn briefs_merge_is_gated_on_edge_13_file() {
-    assert_edge_13_blocks("briefs", "src/orch/restore.rs");
+    assert_edge_13_gate("briefs", &["src/orch/restore.rs"]);
 }
 
 #[test]
 fn orch_core_merge_is_gated_on_edge_13_ext_file() {
-    assert_edge_13_blocks("orch-core", "src/orch/commands.rs");
-    assert_edge_13_blocks("orch-core", "src/orch/ext.rs");
+    assert_edge_13_gate("orch-core", &["src/orch/commands.rs", "src/orch/ext.rs"]);
 }
 
 #[test]
