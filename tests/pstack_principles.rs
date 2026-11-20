@@ -94,6 +94,8 @@ fn principle_names_resolve_without_substring_matches() {
 
 const BRIEF_MAP_BOUNDARY: &str = "src/orch/parse.rs";
 const POLICY_BOUNDARY: &str = "src/engine/policy.rs";
+const STORAGE_POLICY_BOUNDARY: &str = "src/storage/policy.rs";
+const DESK_BRIEF_BOUNDARY: &str = "src/desktop/ux/real/modes.rs";
 
 #[derive(Default)]
 struct DocumentUse {
@@ -255,8 +257,8 @@ fn write_source(root: &Path, path: &str, source: &str) {
 }
 
 const BRIEF_DECODER: &str =
-    "fn decode(text: &str) -> Brief { Brief { goal: text.lines().collect() } }";
-const MAP_DECODER: &str = "fn decode_map(text: &str) -> Map { text.lines().filter_map(|line| line.split_once('=')).collect() }";
+    "use crate::orch::Brief; fn decode(text: &str) -> Brief { Brief { goal: text.lines().collect() } }";
+const MAP_DECODER: &str = "use crate::orch::Map; fn decode_map(text: &str) -> Map { text.lines().filter_map(|line| line.split_once('=')).collect() }";
 const POLICY_DECODER: &str = r#"
     fn load(root: &Path) -> serde_json::Result<serde_json::Value> {
         let path = root.join("policy.json");
@@ -279,7 +281,7 @@ fn boundary_scan_detects_renamed_and_multiline_decoders() {
     write_source(
         root,
         "src/typed_policy.rs",
-        "fn unpack(raw: &[u8]) -> Result<Policy, Error> { serde_json::from_slice(raw) }",
+        "use crate::engine::policy::Policy; fn unpack(raw: &[u8]) -> Result<Policy, Error> { serde_json::from_slice(raw) }",
     );
     assert_eq!(
         misplaced_parsers(root),
@@ -300,7 +302,7 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
     write_source(
         root,
         BRIEF_MAP_BOUNDARY,
-        &format!("{BRIEF_DECODER}\n{MAP_DECODER}"),
+        include_str!("../src/orch/parse.rs"),
     );
     write_source(root, POLICY_BOUNDARY, POLICY_DECODER);
     write_source(
@@ -325,5 +327,93 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
     assert!(
         violations.is_empty(),
         "forwarding a document or building a brief from CLI options must pass PR-02: {violations:?}"
+    );
+}
+
+#[test]
+fn boundary_scan_rejects_second_storage_policy_parser() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let other_impl = r#"
+        impl Mirror {
+            fn load(home: &Path) -> serde_json::Value {
+                let path = home.join("storage").join("policy.json");
+                serde_json::from_reader(File::open(path).unwrap()).unwrap()
+            }
+        }
+    "#;
+    write_source(
+        root,
+        STORAGE_POLICY_BOUNDARY,
+        &format!("{}\n{other_impl}", include_str!("../src/storage/policy.rs")),
+    );
+    write_source(
+        root,
+        POLICY_BOUNDARY,
+        r#"fn load(home: &Path) -> serde_json::Value {
+            let bytes = fs::read(home.join("storage/policy.json")).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }"#,
+    );
+    assert_eq!(
+        misplaced_parsers(root),
+        [
+            (POLICY_BOUNDARY.to_owned(), STORAGE_POLICY_BOUNDARY),
+            (STORAGE_POLICY_BOUNDARY.to_owned(), STORAGE_POLICY_BOUNDARY),
+        ],
+        "only storage::Policy::load may decode storage/policy.json, including inside either policy file"
+    );
+}
+
+#[test]
+fn boundary_scan_rejects_second_desk_brief_parser() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let copied_parser = r#"
+        use crate::modes::quick::Brief as Form;
+        fn parse_brief(text: &str) -> Form {
+            Form { goal: text.lines().collect(), ..Default::default() }
+        }
+    "#;
+    write_source(
+        root,
+        DESK_BRIEF_BOUNDARY,
+        &format!(
+            "{}\nmod duplicate {{ {copied_parser} }}",
+            include_str!("../src/desktop/ux/real/modes.rs")
+        ),
+    );
+    write_source(root, BRIEF_MAP_BOUNDARY, copied_parser);
+    assert_eq!(
+        misplaced_parsers(root),
+        [
+            (DESK_BRIEF_BOUNDARY.to_owned(), DESK_BRIEF_BOUNDARY),
+            (BRIEF_MAP_BOUNDARY.to_owned(), DESK_BRIEF_BOUNDARY),
+        ],
+        "only the desktop parse_brief may decode a Quick form, including inside either brief file"
+    );
+}
+
+#[test]
+fn boundary_scan_ignores_unrelated_policy_documents() {
+    let temp = tempfile::tempdir().unwrap();
+    write_source(
+        temp.path(),
+        "src/unrelated.rs",
+        r#"
+            use crate::sandbox::Policy;
+            fn read_sandbox(home: &Path) -> Policy {
+                serde_json::from_slice(&fs::read(home.join("sandbox/policy.json")).unwrap()).unwrap()
+            }
+            fn read_theme(home: &Path) -> serde_json::Value {
+                let path = home.join("theme").join("policy.json");
+                serde_json::from_reader(File::open(path).unwrap()).unwrap()
+            }
+        "#,
+    );
+    let violations = misplaced_parsers(temp.path());
+    assert!(
+        violations.is_empty(),
+        "unrelated documents with the same filename or type name have their own identity: {violations:?}"
     );
 }
