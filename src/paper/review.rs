@@ -15,6 +15,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod venue;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ReviewRecord {
     pub verdict: String,
@@ -24,6 +26,10 @@ pub struct ReviewRecord {
     pub usd: Option<f64>,
     pub tokens: u64,
     pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<serde_json::Value>,
 }
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
@@ -75,6 +81,58 @@ pub fn review(
     budget: &mut PaperBudget,
     stop: &AtomicBool,
 ) -> Res<ReviewRecord> {
+    review_with_venue(cfg, reviewer, budget, stop, None)
+}
+
+pub(super) fn check_venue(venue: Option<&str>) -> Res<()> {
+    venue::lookup(venue).map(|_| ())
+}
+
+pub(super) fn run_for_session(
+    cfg: &RunConfig,
+    reviewer: &dyn ResearchMember,
+    stop: &AtomicBool,
+    venue: Option<&str>,
+) -> Res<ReviewRecord> {
+    let run_id = state::load(&cfg.store)?
+        .ok_or_else(|| Failure::new("not_ready", "state missing"))?
+        .run_id;
+    let mut budget = PaperBudget::open(&cfg.store, &run_id, cfg.fable_cap_usd)?;
+    review_with_venue(cfg, reviewer, &mut budget, stop, venue)
+}
+
+#[cfg(feature = "app")]
+pub(crate) use venue::ReviewScore;
+
+#[cfg(feature = "app")]
+pub(crate) fn current_scores(store: &Path) -> Option<Vec<ReviewScore>> {
+    let state = state::load(store).ok()??;
+    if !state::current(&state, Step::Review) {
+        return None;
+    }
+    let path = super::paper_dir(store).join("review/review.json");
+    let record: ReviewRecord = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let scores = record.scores.as_ref()?;
+    let rubric = venue::lookup(record.venue.as_deref()).ok()??;
+    if state.steps.get(&Step::Review)?.output != record.input_hash
+        || current_input_hash(store).ok()? != record.input_hash
+    {
+        return None;
+    }
+    let files = input_files(store).ok()?;
+    let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+    rubric.validate_scores(scores, &record.findings, &names).ok()?;
+    rubric.score_rows(scores, &record.findings)
+}
+
+pub fn review_with_venue(
+    cfg: &RunConfig,
+    reviewer: &dyn ResearchMember,
+    budget: &mut PaperBudget,
+    stop: &AtomicBool,
+    venue_id: Option<&str>,
+) -> Res<ReviewRecord> {
+    let rubric = venue::lookup(venue_id)?;
     let dir = super::paper_dir(&cfg.store).join("review");
     let result_path = dir.join("review.json");
     let st = state::load(&cfg.store)?;
@@ -111,15 +169,20 @@ pub fn review(
         Err(e) => return Err(io(e)),
     }
     fs::create_dir_all(&input).map_err(io)?;
-    let mut prompt = format!(
-        "{}\n\n",
-        crate::engine::asset("paper/prompts/review.md")
-            .ok_or_else(|| Failure::new("not_ready", "review instructions missing"))?
-    );
+    let instructions = crate::engine::asset("paper/prompts/review.md")
+        .and_then(|asset| asset.split_once("<!-- venue review -->"))
+        .ok_or_else(|| Failure::new("not_ready", "review instructions missing"))?;
+    let mut prompt = format!("{}\n\n", instructions.0);
+    if let Some(rubric) = &rubric {
+        let description = serde_json::to_string_pretty(rubric)
+            .map_err(|e| Failure::new("invalid_rubric", e.to_string()))?;
+        prompt.push_str(&format!("{}\n{description}\n\n", instructions.1.trim()));
+    }
+    let files = input_files(&cfg.store)?;
     let mut material = String::new();
-    for (name, path) in input_files(&cfg.store)? {
+    for (name, path) in &files {
         let bytes = fs::read(path).map_err(io)?;
-        atomic_write(&input.join(&name), &bytes).map_err(io)?;
+        atomic_write(&input.join(name), &bytes).map_err(io)?;
         let hash = sha256_hex(&bytes);
         material.push_str(&format!("{name}\0{hash}\n"));
         if name == "manuscript.pdf" {
@@ -133,9 +196,10 @@ pub fn review(
         }
     }
     budget.before_call(&cfg.store, &cfg.home, "reviewer", DEFAULT_ASTRA_MODEL)?;
-    let schema: serde_json::Value =
+    let mut schema: serde_json::Value =
         serde_json::from_str(include_str!("../../engine/paper/reviewer.schema.json"))
             .expect("valid reviewer schema");
+    venue::specialize_schema(&mut schema, rubric.as_ref());
     let call = MemberCall {
         member: "reviewer".into(),
         stage: "paper-review".into(),
@@ -170,6 +234,12 @@ pub fn review(
         .output
         .ok_or_else(|| Failure::new("malformed", "missing output"))?;
     schema::validate(&schema, &output).map_err(|e| Failure::new("malformed", e))?;
+    let findings = output["findings"].as_array().unwrap();
+    let scores = output.get("scores");
+    if let (Some(rubric), Some(scores)) = (&rubric, scores) {
+        let input_names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+        rubric.validate_scores(scores, findings, &input_names)?;
+    }
     charged.map_err(|e| Failure::new("budget_exceeded", e.to_string()))?;
     let input_hash = current_input_hash(&cfg.store)?;
     if input_hash != sha256_hex(material.as_bytes()) {
@@ -180,12 +250,14 @@ pub fn review(
     }
     let record = ReviewRecord {
         verdict: output["verdict"].as_str().unwrap().to_owned(),
-        findings: output["findings"].as_array().unwrap().clone(),
+        findings: findings.clone(),
         input_hash,
         model: reply.model,
         usd: reply.usd,
         tokens: reply.tokens,
         at: now_iso(),
+        venue: venue_id.filter(|_| rubric.is_some()).map(str::to_owned),
+        scores: scores.cloned(),
     };
     let bytes =
         serde_json::to_vec_pretty(&record).map_err(|e| Failure::new("json", e.to_string()))?;

@@ -1,5 +1,5 @@
 use axiom::usage::laya::{self, UsageEvent};
-use std::{fs::OpenOptions, io::Write, sync::Arc, thread};
+use std::{fs::OpenOptions, io::Write, path::Path, sync::Arc, thread};
 
 fn event(id: &str, model: &str) -> UsageEvent {
     UsageEvent {
@@ -12,6 +12,14 @@ fn event(id: &str, model: &str) -> UsageEvent {
         gpu_hours: None,
         compute_units: None,
     }
+}
+
+fn record(home: &Path, event: &UsageEvent) {
+    let dir = axiom::base::laya_dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = axiom::orch::store::lock_store(&dir).unwrap();
+    let result = laya::record(home, event);
+    assert!(result.is_ok(), "a caller-locked write must persist the usage event: {result:?}");
 }
 
 #[test]
@@ -31,28 +39,28 @@ fn sums_deduplicates_sorts_and_skips_corrupt_lines() {
     first.tokens = Some(120);
     first.gpu_hours = Some(1.5);
     first.compute_units = Some(2.0);
-    laya::record(home.path(), &first).unwrap();
+    record(home.path(), &first);
     let mut duplicate = first.clone();
     duplicate.model_version = "a-model".into();
     duplicate.tokens = Some(999);
-    laya::record(home.path(), &duplicate).unwrap();
-    laya::record(home.path(), &event("two", "z-model")).unwrap();
-    laya::record(home.path(), &event("three", "z-model")).unwrap();
+    record(home.path(), &duplicate);
+    record(home.path(), &event("two", "z-model"));
+    record(home.path(), &event("three", "z-model"));
     let mut other = event("four", "a-model");
     other.tokens = Some(5);
     other.gpu_hours = Some(0.5);
     other.compute_units = Some(3.0);
-    laya::record(home.path(), &other).unwrap();
+    record(home.path(), &other);
     let mut extra_z = event("five", "z-model");
     extra_z.tokens = Some(30);
     extra_z.gpu_hours = Some(0.25);
     extra_z.compute_units = Some(1.0);
-    laya::record(home.path(), &extra_z).unwrap();
+    record(home.path(), &extra_z);
     let mut extra_a = event("six", "a-model");
     extra_a.tokens = Some(7);
     extra_a.gpu_hours = Some(0.25);
     extra_a.compute_units = Some(4.0);
-    laya::record(home.path(), &extra_a).unwrap();
+    record(home.path(), &extra_a);
     let mut file = OpenOptions::new()
         .append(true)
         .open(home.path().join("laya/usage.jsonl"))
@@ -92,8 +100,8 @@ fn unknown_is_not_known_zero_negative_control() {
     zero.tokens = Some(0);
     zero.gpu_hours = Some(0.0);
     zero.compute_units = Some(0.0);
-    laya::record(unknown_home.path(), &unknown).unwrap();
-    laya::record(zero_home.path(), &zero).unwrap();
+    record(unknown_home.path(), &unknown);
+    record(zero_home.path(), &zero);
     let unknown_usage = laya::summarize(unknown_home.path()).unwrap();
     let zero_usage = laya::summarize(zero_home.path()).unwrap();
     assert_ne!(unknown_usage, zero_usage);
@@ -131,7 +139,7 @@ fn concurrent_records_preserve_all_lines() {
             let path = Arc::clone(&path);
             thread::spawn(move || {
                 for index in 0..25 {
-                    laya::record(&path, &event(&format!("{worker}-{index}"), "model")).unwrap();
+                    record(&path, &event(&format!("{worker}-{index}"), "model"));
                 }
             })
         })

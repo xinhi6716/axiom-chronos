@@ -1,0 +1,214 @@
+[[entry]]
+id = "XC-01"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_files.rs", "src/engine/pstack.rs::skill", "src/engine/pstack.rs::select", "engine/pstack/skills/architect/SKILL.md"]
+tests = [
+  { fn = "tests/pstack_skills.rs::engine_install_carries_pstack_files_without_separate_plugin", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::vendored_hashes_match_source", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::engine_files_are_vendored_bytes_unless_listed_as_adapted", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::no_shell_asset_is_embedded_or_installed", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::vendored_only_files_not_installed", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PM-34"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_files.rs", "src/engine/pstack.rs::principle_ids", "engine/pstack/principles/prove-it-works.md"]
+tests = [
+  { fn = "tests/pstack_principles.rs::every_principle_installs_and_loads", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PM-35"
+module = "pstack-skills"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select"]
+tests = [
+  { fn = "tests/pstack_skills.rs::trigger_table_targets_exist", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::perf_area_unit_gets_benchmark_text", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::state_machine_unit_gets_adversary_lane", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-001"
+module = "pstack-skills"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["tests/pstack_skills.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::skill_frontmatter_complete", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-72"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::principle_ids"]
+tests = [
+  { fn = "tests/pstack_principles.rs::every_principle_installs_and_loads", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/installed_assets.rs::binary_installs_all_referenced_files", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PK-09"
+module = "pstack-skills"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_files.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::mit_notice_shipped_with_vendored_copy", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::vendored_license_matches_licenses_dir", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-02"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select"]
+tests = [
+  { fn = "tests/pstack_principles.rs::select_parser_unit_returns_boundary_discipline", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_principles.rs::policy_json_parsed_only_in_policy_rs", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-87"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_files.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::engine_install_carries_pstack_files_without_separate_plugin", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "Chronos installs Pstack with the engine; there is no marketplace or model-rule setup.", evidence = ["tests/pstack_skills.rs::engine_install_carries_pstack_files_without_separate_plugin"], ruling = "R13" }
+
+[[entry]]
+id = "PK-01"
+module = "pstack-skills"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::skill"]
+tests = [
+  { fn = "tests/pstack_skills.rs::skill_text_loads_without_skill_tool", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PK-05"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_files.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::cross_skill_links_resolve_locally", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::no_runtime_fetch_of_pstack", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-16"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select"]
+tests = [
+  { fn = "tests/pstack_principles.rs::select_refactor_unit_returns_minimize_reader_load", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-28"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select"]
+tests = [
+  { fn = "tests/pstack_principles.rs::select_parser_unit_returns_type_system_discipline", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-32"
+module = "pstack-skills"
+today = "absent"
+state = "skill"
+adds_change = true
+code = ["engine/pstack/skills/teach/SKILL.md"]
+tests = [
+  { fn = "tests/pstack_skills.rs::chat_mode_can_load_teach", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "Batch wishes have no live learner; teach is selectable in chat only.", evidence = ["tests/pstack_skills.rs::chat_mode_can_load_teach"], ruling = "R13" }
+
+[[entry]]
+id = "SK-41"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::help_command"]
+tests = [
+  { fn = "tests/pstack_skills.rs::poteto_help_text_drives_axiom_help", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::help_answers_without_opening_goal", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-11"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::sharpen_command"]
+tests = [
+  { fn = "tests/pstack_skills.rs::sharpen_skill_installed_and_runs_in_answer_mode_without_dispatch", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::sharpen_output_without_prototype_and_owner_lists_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::embedded_sharpen_template_renders", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-41"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select", "engine/pstack-triggers.toml"]
+tests = [
+  { fn = "tests/pstack_principles.rs::select_ts_scope_returns_typescript_rules", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-86"
+module = "pstack-skills"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::help_command"]
+tests = [
+  { fn = "tests/pstack_skills.rs::help_answers_without_opening_goal", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PK-15"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::select"]
+tests = [
+  { fn = "tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::skill_and_select_are_the_only_paths_to_non_help_skills", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "No user-invoked upstream slash commands; direct use is help, sharpen, and chat teach.", evidence = ["tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable"], ruling = "R13" }

@@ -152,3 +152,78 @@ fn glow_levels_keep_focus_immediate_and_reduce_motion_snaps() {
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../wishes.rs")));
 }
+
+#[test]
+fn contract_wishes_fault_panel_and_actions() {
+    let target = crate::desktop::targets::find("wishes").unwrap();
+    assert_eq!(target.panels, ["wishes.list"], "the wishes fault matrix must exercise the list panel");
+    assert_eq!(target.actions, ["action:wishes.make-wish", "action:wishes.mark-all-read"],
+        "the wishes matrix must exercise both registered actions");
+}
+
+#[test]
+fn contract_session_view_stays_in_its_group() {
+    use crate::desktop::detail::sessions::SessionPage;
+
+    let _: fn(Entity<AppState>, SharedString, &mut Window, &mut Context<SessionPage>) -> SessionPage =
+        SessionPage::new;
+    let detail = include_str!("../detail.rs");
+    assert!(detail.contains("pub(crate) mod sessions;"), "R5 requires crate visibility for the sessions module");
+    assert!(!detail.contains("pub use sessions::SessionPage"), "detail must not re-export a different view group");
+    assert!(include_str!("../targets/sessions_settings.rs").contains("detail::sessions::SessionPage::new"), "session builder must use the sessions module path");
+}
+
+#[test]
+fn contract_control_exposes_overlay_openers() {
+    use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
+
+    let _: [fn(&Entity<AppState>, &mut Window, &mut App); 2] =
+        [open_control_dialog, open_interjection_dialog];
+    let source = include_str!("../control.rs");
+    for name in ["open_control_dialog", "open_interjection_dialog"] {
+        assert!(source.contains(&format!("pub(crate) fn {name}(")), "R5 requires crate visibility for {name}");
+    }
+}
+
+#[test]
+fn wishes_target_prepares_supported_states_and_rejects_the_rest() {
+    use crate::desktop::{demo, model::{panel_state, PanelState, Screen}, targets::{self, CaptureState, Opening, Unregistered}};
+    let wishes = targets::find("wishes").expect("wishes target must be registered");
+    for state in [CaptureState::Live, CaptureState::Empty, CaptureState::Error] {
+        let mut app = demo::state();
+        app.view = Screen::Run;
+        let live_runs = app.runs.len();
+        assert!(targets::prepare(&wishes, state, &mut app).is_ok(), "wishes must prepare {state:?}");
+        assert_eq!(app.view, Screen::Wishes, "{state:?} must select the wishes screen");
+        let panel = panel_state(&app.feeds.runs, app.runs.is_empty());
+        match state {
+            CaptureState::Live => assert_eq!(app.runs.len(), live_runs, "live capture must retain the snapshot"),
+            CaptureState::Empty => assert_eq!(panel, PanelState::Empty, "empty capture must prepare an empty list"),
+            CaptureState::Error => assert!(matches!(panel, PanelState::Failed(_)), "error capture must prepare a failed list"),
+            CaptureState::Action => unreachable!(),
+        }
+    }
+    let mut foreign = wishes.clone();
+    foreign.id = "wishes.unknown";
+    let mut wrong_screen = wishes.clone();
+    wrong_screen.opening = Opening::Screen(Screen::Memory);
+    for (target, state) in [(&wishes, CaptureState::Action), (&foreign, CaptureState::Live), (&wrong_screen, CaptureState::Empty)] {
+        let mut app = demo::state();
+        app.view = Screen::Run;
+        let before = app.runs.len();
+        assert_eq!(targets::prepare(target, state, &mut app), Err(Unregistered { target: target.id.into(), state }),
+            "prepare must refuse an unregistered wishes target/state before changing its snapshot: {:?} {state:?}", target.opening);
+        assert_eq!((app.view, app.runs.len()), (Screen::Run, before), "refused capture must preserve the current screen and rows");
+    }
+    assert_eq!(wishes.opening, Opening::Screen(Screen::Wishes));
+}
+
+#[test]
+fn contract_demo_literals_are_neutral() {
+    let source = include_str!("../wishes.rs");
+    for name in [concat!("ml_", "hfo2"), concat!("ML_", "HfO2"), concat!("OPEN_", "DESIGN"), concat!("chronos", "-r5")] {
+        assert!(!source.contains(name), "wishes demo literals must be neutral: {name}");
+    }
+    let drive = regex::Regex::new(r"(?i)\b[a-z]:[/\\]").unwrap();
+    assert!(!drive.is_match(source), "wishes source must contain no local drive paths");
+}
