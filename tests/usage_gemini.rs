@@ -1,5 +1,5 @@
 use axiom::usage::{self, Locations};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 
 const AGY: &str = include_str!("fixtures/gemini_usage/agy.jsonl");
@@ -257,6 +257,144 @@ fn joined_reasoning_overflow_keeps_representable_instance_counts() {
         &[("gemini-3-pro", None)],
         &[("fixture-0", Some(u64::MAX)), ("fixture-1", Some(12))],
     );
+}
+
+fn ledger_with_overflow(loc: &Locations, field: &str) -> Value {
+    let run = std::panic::catch_unwind(|| usage::ledger(loc, Some("usage-test")));
+    assert!(
+        run.is_ok(),
+        "summing individually valid {field} counts must return a ledger"
+    );
+    serde_json::to_value(run.unwrap().unwrap()).unwrap()
+}
+
+#[test]
+fn gemini_tally_overflow_preserves_other_fields_and_instances() {
+    let fields = [
+        ("input", "input_tokens", 200),
+        ("cache_read", "cache_read_tokens", 70),
+        ("output", "output_tokens", 35),
+    ];
+    for (field, key, _) in fields {
+        let mut large = json!({
+            "conversation_id": "usage-test", "model": "gemini-3-pro",
+            "usage": {"input_tokens": 200, "cache_read_tokens": 70,
+                      "output_tokens": 35, "thinking_tokens": 12}
+        });
+        large["usage"][key] = json!(u64::MAX);
+        let (_home, loc) = fixture(&[&large.to_string(), GEMINI]);
+        let run = ledger_with_overflow(&loc, field);
+        for row in [&run["totals"], agent_row(&run, "gemini-3-pro")] {
+            assert_eq!(row["unknown"], json!([field]), "only {field} overflowed");
+            assert_eq!(row["calls"], 2);
+            assert_eq!(row["reasoning"], 24);
+            for (name, _, count) in fields {
+                if name != field {
+                    assert_eq!(row[name], 2 * count, "{name} stays exact");
+                }
+            }
+        }
+        let instances = run["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 2);
+        for id in ["fixture-0", "fixture-1"] {
+            let row = instances.iter().find(|row| row["id"] == id).unwrap();
+            assert!(row.get("unknown").is_none(), "{id} fits in u64");
+            for (name, _, count) in fields {
+                let expected = if id == "fixture-0" && name == field {
+                    u64::MAX
+                } else {
+                    count
+                };
+                assert_eq!(row[name], expected, "{id} retains its own {name}");
+            }
+        }
+    }
+}
+
+fn claude_log(calls: &[Value]) -> String {
+    let mut lines = vec![CLAUDE.lines().next().unwrap().to_owned()];
+    for (i, usage) in calls.iter().enumerate() {
+        lines.push(
+            json!({
+                "type": "assistant", "timestamp": format!("2026-11-16T0{i}:00:00Z"),
+                "message": {"id": i.to_string(), "model": "claude-opus-5-5",
+                            "content": [], "usage": usage}
+            })
+            .to_string(),
+        );
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn claude_tally_overflow_marks_only_the_unrepresentable_count() {
+    let fields = [
+        ("input", "input_tokens", 3),
+        ("cache_read", "cache_read_input_tokens", 0),
+        ("cache_write", "cache_creation_input_tokens", 0),
+        ("output", "output_tokens", 7),
+    ];
+    let half = u64::MAX / 2 + 1;
+    for (field, key, _) in fields {
+        let mut first = json!({"input_tokens": 3, "cache_creation_input_tokens": 0,
+                               "cache_read_input_tokens": 0, "output_tokens": 7});
+        first[key] = json!(half);
+        let second = first.clone();
+        if field == "cache_write" {
+            first["cache_creation"] = json!({"ephemeral_1h_input_tokens": half});
+        }
+        let (_home, loc) = fixture(&[&claude_log(&[first, second])]);
+        let run = ledger_with_overflow(&loc, field);
+        for row in [
+            &run["totals"],
+            agent_row(&run, "claude-opus-5-5"),
+            &run["instances"][0],
+        ] {
+            assert_eq!(row["unknown"], json!([field]), "only {field} overflowed");
+            assert_eq!(row["calls"], 2);
+            for (name, _, count) in fields {
+                if name != field {
+                    assert_eq!(row[name], 2 * count, "{name} stays exact");
+                }
+            }
+            if field == "cache_write" {
+                assert_eq!(row["cache_write_5m"], half);
+                assert_eq!(row["cache_write_1h"], half);
+            }
+        }
+    }
+}
+
+#[test]
+fn cache_write_tally_overflow_identifies_the_affected_subtotals() {
+    let half = u64::MAX / 2 + 1;
+    let initial = json!({"input_tokens": 0, "cache_read_input_tokens": 0,
+                         "cache_creation_input_tokens": 0, "output_tokens": 1});
+    for (hour, overflow, exact) in [
+        (0, "cache_write_5m", "cache_write_1h"),
+        (half, "cache_write_1h", "cache_write_5m"),
+    ] {
+        let mut large = initial.clone();
+        large["cache_creation_input_tokens"] = json!(half);
+        large["cache_creation"] = json!({"ephemeral_1h_input_tokens": hour});
+        let log = claude_log(&[initial.clone(), large.clone(), large]);
+        let (_home, loc) = fixture(&[&log]);
+        let run = ledger_with_overflow(&loc, overflow);
+        for row in [
+            &run["totals"],
+            agent_row(&run, "claude-opus-5-5"),
+            &run["instances"][0],
+        ] {
+            let unknown = row["unknown"].as_array().unwrap();
+            assert_eq!(unknown.len(), 3);
+            for field in ["cache_write", overflow, "gap_rewrite_tokens"] {
+                assert!(unknown.contains(&json!(field)), "{field} overflowed");
+            }
+            assert_eq!(row[exact], 0);
+            assert_eq!(row["output"], 3);
+            assert_eq!(row["gap_rewrites"], 2);
+        }
+    }
 }
 
 #[test]
