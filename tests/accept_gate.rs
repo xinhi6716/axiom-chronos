@@ -1825,10 +1825,10 @@ while not (root / peer).exists():
 "#,
     )
     .unwrap();
-    let invoke = |action: &str, peer: &str| {
-        let home = root.join(format!("{action}-home"));
+    let invoke = |action: &str, label: &str, peer: &str| {
+        let home = root.join(format!("{label}-home"));
         let store = report_store(&home);
-        let command = format!("python lane.py {action} {peer}");
+        let command = format!("python lane.py {label} {peer}");
         let tree = orch::snapshot(&work, &["candidate.txt".into()]);
         unit_with_run(&store, "candidate.txt", &command, &tree);
         fs::write(
@@ -1844,10 +1844,10 @@ while not (root / peer).exists():
             .env("LANE_TEST_DIR", root)
             .arg("orch")
             .arg("--store")
-            .arg(store)
+            .arg(&store)
             .args([action, if action == "verify" { "u" } else { "m" }, "--repo"])
             .arg(&work);
-        cli
+        (cli, store)
     };
     let run = |cli: &mut Command| {
         let output = cli.output().unwrap();
@@ -1856,12 +1856,15 @@ while not (root / peer).exists():
             "validation command failed: {output:?}"
         );
     };
-    let mut verify = invoke("verify", "accept");
-    let mut accept = invoke("accept", "verify");
-    std::thread::scope(|scope| {
-        scope.spawn(|| run(&mut verify));
-        run(&mut accept);
-    });
+    let run_pair = |first: &mut Command, second: &mut Command| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(first));
+            run(second);
+        });
+    };
+    let (mut verify, _) = invoke("verify", "verify", "accept");
+    let (mut accept, _) = invoke("accept", "accept", "verify");
+    run_pair(&mut verify, &mut accept);
     let observed = |label: &str| -> (PathBuf, bool) {
         serde_json::from_slice(&fs::read(root.join(label)).unwrap()).unwrap()
     };
@@ -1878,6 +1881,28 @@ while not (root / peer).exists():
         warm && targets.contains(&reused),
         "a later validation must reuse an existing warm target"
     );
+
+    let (mut left, left_store) = invoke("accept", "left", "right");
+    let (mut right, right_store) = invoke("accept", "right", "left");
+    run_pair(&mut left, &mut right);
+    let (left_target, _) = observed("left");
+    let (right_target, _) = observed("right");
+    assert!(
+        left_target != right_target
+            && targets.contains(&left_target)
+            && targets.contains(&right_target),
+        "concurrent ACCEPTs of the same module must use both numbered targets"
+    );
+    for (store, target) in [(left_store, left_target), (right_store, right_target)] {
+        let receipt = fs::read_to_string(store.join("evidence/accept.jsonl")).unwrap();
+        let row: Value = serde_json::from_str(&receipt).unwrap();
+        let expected = if target == lanes.join("0") { 0 } else { 1 };
+        assert_eq!(
+            row["lane"].as_u64(),
+            Some(expected),
+            "ACCEPT receipt must record the numbered target used by the child: {target:?}"
+        );
+    }
 }
 
 #[test]
