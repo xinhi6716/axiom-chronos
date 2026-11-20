@@ -47,6 +47,7 @@ fn baseline() -> (String, Value) {
 }
 
 const DEFAULT_BASE_REF: &str = "r13/official";
+const LOCAL_REFERENCE_LIMIT: &str = "The local check is weaker because the merge-base fallback can retain debt already removed by the integrator.";
 
 struct ReferencePath {
     path: PathBuf,
@@ -59,15 +60,19 @@ impl ReferencePath {
     }
 }
 
-fn default_reference(_candidate: &Path) -> Option<ReferencePath> {
+fn default_reference(require_integrator_copy: bool) -> Option<ReferencePath> {
     if let Some(path) = std::env::var_os("AXIOM_ARCH_BASELINE") {
         return Some(ReferencePath {
             path: PathBuf::from(path),
             _temp: None,
         });
     }
+    assert!(
+        !require_integrator_copy,
+        "E2: merge and final checks require AXIOM_ARCH_BASELINE pointing to the integrator's current copy. {LOCAL_REFERENCE_LIMIT}"
+    );
     if std::env::var("AXIOM_ARCH_NO_REFERENCE").as_deref() == Ok("1") {
-        eprintln!("arch_gates: AXIOM_ARCH_NO_REFERENCE=1, the integrator baseline comparison did NOT run");
+        eprintln!("arch_gates: AXIOM_ARCH_NO_REFERENCE=1, the baseline comparison did NOT run. {LOCAL_REFERENCE_LIMIT}");
         return None;
     }
     let repo = common::repo_root();
@@ -76,14 +81,15 @@ fn default_reference(_candidate: &Path) -> Option<ReferencePath> {
         let output = Command::new("git").current_dir(&repo).args(args).output();
         assert!(
             output.as_ref().is_ok_and(|out| out.status.success()),
-            "E2: cannot resolve the integrator baseline with `git {}`: {output:?}
-set AXIOM_ARCH_BASELINE to the integrator copy, AXIOM_ARCH_BASE_REF to its ref, or AXIOM_ARCH_NO_REFERENCE=1 to skip knowingly",
+            "E2: cannot resolve the local reference with `git {}`: {output:?}
+{LOCAL_REFERENCE_LIMIT} Set AXIOM_ARCH_BASELINE to the integrator copy, AXIOM_ARCH_BASE_REF to a valid ref, or AXIOM_ARCH_NO_REFERENCE=1 to skip the local comparison.",
             args.join(" ")
         );
         output.expect("git launch was asserted").stdout
     };
     let merge_base = String::from_utf8_lossy(&git(&["merge-base", "HEAD", &base])).trim().to_string();
     let content = git(&["show", &format!("{merge_base}:engine/arch/baseline.json")]);
+    eprintln!("arch_gates: using merge base {merge_base} with {base}. {LOCAL_REFERENCE_LIMIT}");
     let directory = common::temp();
     let path = directory.path().join("baseline.json");
     fs::write(&path, content).expect("write reference baseline");
@@ -110,16 +116,17 @@ fn check(repo: &Path, baseline: &Path, rule: &str, args: &[&str]) -> Output {
         .args(args);
     let mut _reference = None;
     if repo == common::repo_root() {
-        _reference = default_reference(baseline);
+        let merging = std::env::var("AXIOM_ARCH_MERGING_MODULES").unwrap_or_default();
+        let owners: Vec<_> = merging.split(',').filter(|owner| !owner.is_empty()).collect();
+        let final_check = std::env::var("AXIOM_ARCH_FINAL").as_deref() == Ok("1");
+        _reference = default_reference(!owners.is_empty() || final_check);
         if let Some(reference) = &_reference {
             command.arg("--reference").arg(reference.as_path());
         }
-        if let Ok(owners) = std::env::var("AXIOM_ARCH_MERGING_MODULES") {
-            for owner in owners.split(',').filter(|owner| !owner.is_empty()) {
-                command.arg("--merging").arg(owner);
-            }
+        for owner in owners {
+            command.arg("--merging").arg(owner);
         }
-        if std::env::var("AXIOM_ARCH_FINAL").as_deref() == Ok("1") {
+        if final_check {
             command.arg("--final");
         }
     }
@@ -386,7 +393,7 @@ fn candidate_baseline_edit_is_caught_without_integrator_variable() {
     assert_exit(&output, 1, "tampered baseline", "baseline_growth");
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("rule: baseline_growth"),
-        "E2: check() must catch a tampered candidate baseline against the integrator copy\nstdout:\n{}",
+        "E2: check() must catch a tampered candidate baseline against the selected reference\nstdout:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
 }
@@ -398,11 +405,10 @@ fn default_reference_uses_isolated_temp_paths() {
     {
         return;
     }
-    let path = common::repo_root().join("engine/arch/baseline.json");
-    let first = default_reference(&path);
-    let second = default_reference(&path);
+    let first = default_reference(false);
+    let second = default_reference(false);
     let (Some(first), Some(second)) = (first, second) else {
-        panic!("E2: default_reference must resolve the integrator baseline");
+        panic!("E2: default_reference must resolve the local merge-base baseline");
     };
     assert_ne!(
         first.as_path(),
@@ -423,19 +429,31 @@ fn assert_reference_diagnostic(settings: &[(&str, &str)], expected: &str) {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{settings:?}: missing reference must fail");
-    assert!(stderr.contains(expected), "{settings:?}: missing reference diagnostic '{expected}'\n{stderr}");
+    assert!(
+        !output.status.success(),
+        "{settings:?}: missing reference must fail"
+    );
+    assert!(
+        stderr.contains(expected),
+        "{settings:?}: missing reference diagnostic '{expected}'\n{stderr}"
+    );
 }
 
 #[test]
 fn local_reference_diagnostic_explains_merge_base_limit() {
-    assert_reference_diagnostic(&[], "merge-base fallback can retain debt already removed by the integrator");
+    assert_reference_diagnostic(
+        &[],
+        "merge-base fallback can retain debt already removed by the integrator",
+    );
 }
 
 #[test]
 fn merge_reference_diagnostic_requires_integrator_copy() {
     assert_reference_diagnostic(
-        &[("AXIOM_ARCH_MERGING_MODULES", "arch-metrics"), ("AXIOM_ARCH_BASE_REF", "HEAD")],
+        &[
+            ("AXIOM_ARCH_MERGING_MODULES", "arch-metrics"),
+            ("AXIOM_ARCH_BASE_REF", "HEAD"),
+        ],
         "merge and final checks require AXIOM_ARCH_BASELINE",
     );
 }

@@ -393,7 +393,11 @@ Owner rule: 依授權與契約提供唯讀邊界；不把 prompt 限制當成 OS
 
 `docs/architecture/data/layer-proposal-r2.json` 與 `.md` 使用正式 `ruled_anchor.json`，其 SHA256 記在 JSON 的 inputs.anchors_sha256。結果為 24 條向上邊、88 筆向上 uses、12 條同層邊、0 個同層 SCC。每條邊都有完整 uses；每條向上邊另附 symbols 與 ruling（裁定方法、拆邊方向、importer owners）。原 heuristic proposal 欄位只保留作診斷；ruling 欄位才是 R2-3 的責任與方法。這份 E2 輸出取代 X1 所述的歷史 council 輸入，並非新的分層提案。
 
-`engine/arch/baseline.json` 由 `measure.py --ratchet --rules tools/arch/ruled_r2.json` 產生，含正式 layers、24 條 upward 及 owners、所有 34 個模組的 fan_out_targets。後續 `--ratchet` 只刪除已解除的債務，不能重新加入向上邊、提高 targets，owners 與 owner_files 只能經 `--rules` 延伸。`--reference <integrator-baseline>` 另檢查候選 baseline 相對整合器副本只縮小；`--merging <owner>` 要求該 owner 的向上 import 已消失，共同責任邊以 owner_files 分別檢查 importer 檔案，避免不同批次互相卡住；`--final` 要求完整 DAG 及最終 fan-out。`tests/arch_gates.rs` 未設 `AXIOM_ARCH_BASELINE` 時，改以 `git merge-base HEAD <AXIOM_ARCH_BASE_REF，預設 r13/official>` 的 baseline.json 作為整合器副本；無法解析時測試失敗，只有明設 `AXIOM_ARCH_NO_REFERENCE=1` 才跳過並印出說明。同一測試以 `AXIOM_ARCH_BASELINE`、逗號分隔的 `AXIOM_ARCH_MERGING_MODULES`、`AXIOM_ARCH_FINAL=1` 接收整合器的檢查條件。模組單獨 ACCEPT 仍允許清單內的既有債務。
+`engine/arch/baseline.json` 由 `measure.py --ratchet --rules tools/arch/ruled_r2.json` 產生，含正式 layers、24 條 upward 及 owners、所有 34 個模組的 fan_out_targets。後續 `--ratchet` 只刪除已解除的債務，不能重新加入向上邊、提高 targets，owners 與 owner_files 只能經 `--rules` 延伸。`--reference <integrator-baseline>` 檢查候選 baseline 相對整合器副本只縮小。`--merging <owner>` 要求該 owner 的向上 import 已消失，共同責任邊以 owner_files 分別檢查 importer 檔案。`--final` 要求完整 DAG 及最終 fan-out。
+
+整合器執行 `tests/arch_gates.rs` 時，以 `AXIOM_ARCH_BASELINE` 指向目前整合基準的獨立副本。`AXIOM_ARCH_MERGING_MODULES` 以逗號分隔本次合併的 owner，`AXIOM_ARCH_FINAL=1` 啟用最終檢查。指定至少一個 owner 或啟用最終檢查時，缺少副本就會失敗。
+
+本地單獨執行且未提供副本時，測試讀取 HEAD 與 `AXIOM_ARCH_BASE_REF`（預設 `r13/official`）的 Git 共同祖先所保存的 `engine/arch/baseline.json`。共同祖先可能保留整合分支在分岔後已清除的債務，因此本地檢查較弱。無法取得共同祖先的基準時，測試會報錯。只有本地檢查可用 `AXIOM_ARCH_NO_REFERENCE=1` 明確跳過比較，並輸出跳過原因。
 
 Fan-out 投影先移除 24 條裁定向上邊，再加入裁定需要的 sink、trait implementation 與搬移程式碼之目標，最後對目標集合去重，包含 base 與 seams。除了呼叫 seam 的 orch、engine、memory、laya，也計入實作 seam 的 graph、council、evolve；cli 加入 setup，service 加入 doctor 的依賴。依據為 R2-3 第 15、16、18、19、20、23、24 項及 `metrics-r2-deddcbde.json` 中 src/cli/doctor.rs 的 uses：base、codegraph、codex、engine、graph、provenance。只刪舊邊會漏算搬移端與實作端，因此不能作為最終目標。
 
