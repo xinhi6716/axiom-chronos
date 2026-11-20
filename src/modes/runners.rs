@@ -39,17 +39,42 @@ impl MemberCommands {
         }
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvocationContext {
+    pub config_home: PathBuf,
+    pub cwd: PathBuf,
+    pub slots_root: PathBuf,
+    pub meter_root: PathBuf,
+}
+
+impl From<PathBuf> for InvocationContext {
+    fn from(home: PathBuf) -> Self {
+        Self {
+            cwd: home.clone(),
+            slots_root: home.clone(),
+            meter_root: home.clone(),
+            config_home: home,
+        }
+    }
+}
+
 pub struct ModelProvider {
-    home: PathBuf,
+    context: InvocationContext,
     cmds: MemberCommands,
 }
 impl ModelProvider {
     pub fn new(home: PathBuf) -> Self {
-        let cmds = MemberCommands::from_env(&home);
-        Self { home, cmds }
+        Self::with_context(home.into())
+    }
+    pub fn with_context(context: InvocationContext) -> Self {
+        let cmds = MemberCommands::from_env(&context.config_home);
+        Self::with_context_and_commands(context, cmds)
     }
     pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
-        Self { home, cmds }
+        Self::with_context_and_commands(home.into(), cmds)
+    }
+    pub fn with_context_and_commands(context: InvocationContext, cmds: MemberCommands) -> Self {
+        Self { context, cmds }
     }
     fn invoke(
         &self,
@@ -59,6 +84,12 @@ impl ModelProvider {
         role: Role,
         store: &Path,
     ) -> Res<Value> {
+        if self.context.meter_root != self.context.config_home {
+            return Err(Failure::new(
+                "unsupported",
+                "split invocation metering requires the ledger-root budget interface",
+            ));
+        }
         let command = match member {
             Member::Opus | Member::Fable => &self.cmds.claude,
             Member::Argon => &self.cmds.agy,
@@ -78,7 +109,7 @@ impl ModelProvider {
             let path = if executable.is_absolute() {
                 executable.to_path_buf()
             } else {
-                self.home.join(executable)
+                self.context.cwd.join(executable)
             };
             path.is_file()
         } else {
@@ -96,7 +127,8 @@ impl ModelProvider {
             Member::Argon => council::ARGON_MODEL,
             Member::Astra => crate::paper::models::DEFAULT_ASTRA_MODEL,
         };
-        budgets::check_model(store, &self.home, role, "modes", model).map_err(map_error)?;
+        budgets::check_model(store, &self.context.meter_root, role, "modes", model)
+            .map_err(map_error)?;
         let timeout = Duration::from_secs(180);
         let (result, usd, input, output, tokens) = match member {
             Member::Opus | Member::Fable => {
@@ -104,7 +136,7 @@ impl ModelProvider {
                     &Ok(command.clone()),
                     model,
                     prompt,
-                    &self.home,
+                    &self.context.cwd,
                     &json!({"type":"object"}),
                     timeout,
                 )
@@ -126,7 +158,7 @@ impl ModelProvider {
                 let reply = council::ask_agy(
                     &Ok(command.clone()),
                     &prompt,
-                    &self.home,
+                    &self.context.cwd,
                     &schema,
                     &path,
                     timeout,
@@ -152,7 +184,7 @@ impl ModelProvider {
                             .and_then(reset_time)
                             .unwrap_or_else(|| now.saturating_add(3_600_000));
                         pools::mark_exhausted(
-                            &self.home,
+                            &self.context.meter_root,
                             pools::Pool::Argon,
                             until,
                             reply.detail.as_deref().unwrap_or("quota"),
@@ -174,11 +206,12 @@ impl ModelProvider {
                 )
             }
             Member::Astra => {
-                let server = AppServer::new(command.clone()).with_slots_home(self.home.clone());
+                let server = AppServer::new(command.clone())
+                    .with_slots_home(self.context.slots_root.clone());
                 let report = server
                     .run(&RunRequest {
                         brief: prompt,
-                        cwd: self.home.to_string_lossy().into_owned(),
+                        cwd: self.context.cwd.to_string_lossy().into_owned(),
                         model: model.into(),
                         sandbox: "read-only".into(),
                         effort: None,
@@ -236,10 +269,15 @@ impl ModelProvider {
         tokens: Option<u64>,
     ) -> Res<()> {
         if tokens.is_some() {
-            budgets::record_model(store, &self.home, role, model, usd, input, output, "modes")?;
+            budgets::record_model(
+                store, &self.context.meter_root, role, model, usd, input, output, "modes",
+            )?;
         } else {
-            budgets::record(store, role, model, usd, input, output, "modes")?;
-            pools::charge(&self.home, model, None, usd, "modes")?;
+            let receipt = json!({"model": model, "usd": usd, "usage_unknown": true,
+                "input_tokens": null, "cached_input_tokens": null, "uncached_input_tokens": null,
+                "output_tokens": null, "unpriced_tokens": null});
+            budgets::record_receipt(store, role, &receipt, "modes")?;
+            pools::charge(&self.context.meter_root, model, None, usd, "modes")?;
         }
         Ok(())
     }
@@ -353,12 +391,13 @@ impl Provider for ModelProvider {
             .cloned()
             .collect();
         let prompt = format!("Reply as {}. Return JSON with text and tool_requests. Request only these read-only tools: {}. Never execute tools yourself.\nContext:\n{}\nUser:\n{}", ask.member.name(), allowed.join(", "), truncate_utf8(&ask.context, DEFAULT_CONTEXT_BYTES), ask.prompt);
-        let store = match crate::modes::runs::load_session(&self.home, &ask.session) {
+        let config_home = &self.context.config_home;
+        let store = match crate::modes::runs::load_session(config_home, &ask.session) {
             Ok(session) => match session.project {
-                Some(project) => crate::orch::store_for(&self.home, &base::slug_for_dir(&project))?,
-                None => self.home.join("modes"),
+                Some(project) => crate::orch::store_for(config_home, &base::slug_for_dir(&project))?,
+                None => config_home.join("modes"),
             },
-            Err(e) if e.kind == "not_found" => self.home.join("modes"),
+            Err(e) if e.kind == "not_found" => config_home.join("modes"),
             Err(e) => return Err(e),
         };
         let role = if ask.member == Member::Opus {
@@ -391,13 +430,19 @@ pub struct ModelRouter {
 }
 impl ModelRouter {
     pub fn new(home: PathBuf) -> Self {
+        Self::with_context(home.into())
+    }
+    pub fn with_context(context: InvocationContext) -> Self {
         Self {
-            provider: ModelProvider::new(home),
+            provider: ModelProvider::with_context(context),
         }
     }
     pub fn with_commands(home: PathBuf, cmds: MemberCommands) -> Self {
+        Self::with_context_and_commands(home.into(), cmds)
+    }
+    pub fn with_context_and_commands(context: InvocationContext, cmds: MemberCommands) -> Self {
         Self {
-            provider: ModelProvider::with_commands(home, cmds),
+            provider: ModelProvider::with_context_and_commands(context, cmds),
         }
     }
 }
@@ -410,9 +455,179 @@ impl Router for ModelRouter {
             prompt,
             schema,
             Role::Dispatcher,
-            &self.provider.home.join("modes"),
+            &self.provider.context.config_home.join("modes"),
         )?;
         router::parse_routing(&value["value"])
             .map_err(|e| Failure::new("malformed_reply", e.message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modes::Mode;
+
+    fn test_python() -> String {
+        std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
+            let names = if cfg!(windows) {
+                ["python", "python3"]
+            } else {
+                ["python3", "python"]
+            };
+            names
+                .into_iter()
+                .find(|p| {
+                    crate::base::proc::cmd(p)
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                })
+                .unwrap()
+                .into()
+        })
+    }
+
+    fn fake_commands(script: &Path) -> MemberCommands {
+        let cmd = Ok(vec![
+            test_python(),
+            "-I".into(),
+            script.to_string_lossy().into_owned(),
+        ]);
+        MemberCommands {
+            claude: cmd.clone(),
+            agy: cmd.clone(),
+            codex: cmd,
+        }
+    }
+
+    fn sample_ask(member: Member) -> Ask {
+        Ask {
+            member,
+            mode: Mode::Chat,
+            session: "a2a-test".into(),
+            prompt: "hello".into(),
+            context: "context".into(),
+            tools: vec![],
+        }
+    }
+
+    #[test]
+    fn provider_and_router_accept_independent_invocation_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let ctx = InvocationContext {
+            config_home: home.path().join("config"),
+            cwd: home.path().join("cwd"),
+            slots_root: home.path().join("slots"),
+            meter_root: home.path().join("meter"),
+        };
+        let commands = || MemberCommands {
+            claude: Ok(vec![]),
+            agy: Ok(vec![]),
+            codex: Ok(vec![]),
+        };
+        let provider = ModelProvider::with_context_and_commands(ctx.clone(), commands());
+        let router = ModelRouter::with_context_and_commands(ctx.clone(), commands());
+        assert_eq!(
+            provider.context, ctx, "A2a: provider retains distinct invocation paths"
+        );
+        assert_eq!(
+            router.provider.context, ctx, "A2a: router forwards distinct invocation paths"
+        );
+        assert_eq!(
+            ModelProvider::new(home.path().to_owned()).context,
+            InvocationContext::from(home.path().to_owned())
+        );
+    }
+
+    #[test]
+    fn split_meter_root_invocation_fails_with_unsupported_without_writing_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let cwd = dir.path().join("cwd");
+        let slots_root = dir.path().join("slots");
+        let meter_root = dir.path().join("meter");
+        std::fs::create_dir_all(&config_home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let marker = dir.path().join("ran.txt");
+        let script = dir.path().join("fake.py");
+        std::fs::write(
+            &script,
+            format!(
+                "import json, pathlib\npathlib.Path({:?}).write_text('ran')\nprint(json.dumps({{'type':'result','result':json.dumps({{'text':'ok','tool_requests':[]}})}}))\n",
+                marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let ctx = InvocationContext {
+            config_home: config_home.clone(),
+            cwd,
+            slots_root,
+            meter_root: meter_root.clone(),
+        };
+        let provider = ModelProvider::with_context_and_commands(ctx.clone(), fake_commands(&script));
+        let err = provider.ask(&sample_ask(Member::Opus)).unwrap_err();
+        assert_eq!(
+            err.kind, "unsupported",
+            "A2a: split meter_root must fail with unsupported until ledger-root budgets land, got {err:?}"
+        );
+        let router = ModelRouter::with_context_and_commands(ctx, fake_commands(&script));
+        let route_err = router.route("hello", "").unwrap_err();
+        assert_eq!(
+            route_err.kind, "unsupported",
+            "A2a: router with split meter_root must fail with unsupported, got {route_err:?}"
+        );
+        assert!(!marker.exists(), "A2a: split meter_root must refuse before spawning CLI");
+        assert!(!config_home.join("modes").exists(), "A2a: split meter_root must not write to config_home");
+        assert!(!meter_root.exists(), "A2a: split meter_root must not write partial state to meter_root");
+    }
+
+    #[test]
+    fn default_and_split_cwd_contexts_invoke_fake_cli_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let ask_script = dir.path().join("ask.py");
+        std::fs::write(
+            &ask_script,
+            "import json, os\nprint(json.dumps({'type':'result','result':json.dumps({'text':os.getcwd(),'tool_requests':[]}),'usage':{'input_tokens':11,'output_tokens':4}}))\n",
+        )
+        .unwrap();
+        let default_reply = ModelProvider::with_commands(home.clone(), fake_commands(&ask_script))
+            .ask(&sample_ask(Member::Opus))
+            .unwrap();
+        assert_eq!(default_reply.tokens, Some(15));
+        assert_eq!(
+            std::fs::canonicalize(&default_reply.text).unwrap(),
+            std::fs::canonicalize(&home).unwrap(),
+            "A2a: default context runs in home"
+        );
+        let split_ctx = InvocationContext {
+            config_home: home.clone(),
+            cwd: work.clone(),
+            slots_root: dir.path().join("slots"),
+            meter_root: home.clone(),
+        };
+        let split_reply = ModelProvider::with_context_and_commands(split_ctx, fake_commands(&ask_script))
+            .ask(&sample_ask(Member::Opus))
+            .unwrap();
+        assert_eq!(split_reply.tokens, Some(15));
+        assert_eq!(
+            std::fs::canonicalize(&split_reply.text).unwrap(),
+            std::fs::canonicalize(&work).unwrap(),
+            "A2a: split cwd context runs subprocess in ctx.cwd"
+        );
+        let route_script = dir.path().join("route.py");
+        std::fs::write(
+            &route_script,
+            "import json\nprint(json.dumps({'type':'result','result':json.dumps({'picks':[{'member':'opus','reason':'default'}]})}))\n",
+        )
+        .unwrap();
+        let routing = ModelRouter::with_commands(home, fake_commands(&route_script))
+            .route("hello", "")
+            .unwrap();
+        assert_eq!(routing.picks.len(), 1);
+        assert_eq!(routing.picks[0].member, Member::Opus);
     }
 }

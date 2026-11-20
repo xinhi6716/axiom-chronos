@@ -768,7 +768,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 }
                 match unit {
                     Some(u) => unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots),
-                    None => server.run_with_scratch(&req, &env, &roots),
+                    None => server.run_with_store(&req, Some(root), Some(&env), &roots),
                 }
             })();
             drop(lease);

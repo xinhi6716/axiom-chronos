@@ -63,6 +63,28 @@ fn edge(scope: i64, a: &str, b: &str, k: &str) -> EdgeSpec {
     }
 }
 #[test]
+fn fresh_home_opens_ready_store() {
+    let (_t, h, _p) = fixture();
+    assert!(!h.exists());
+    let opened = GraphStore::open(&h);
+    assert!(
+        opened.is_ok(),
+        "opening a nonexistent home must initialise the graph store: {:?}",
+        opened.as_ref().err()
+    );
+    let store = opened.unwrap();
+    let ready = store.ready();
+    assert!(
+        matches!(ready, Ok(true)),
+        "fresh store is not ready: {ready:?}"
+    );
+    let revision = store.revision();
+    assert!(
+        matches!(revision, Ok(0)),
+        "fresh store revision must be zero: {revision:?}"
+    );
+}
+#[test]
 fn migration_old_database_and_idempotent() {
     let (_t, h, p) = fixture();
     old(&h, &p);
@@ -71,6 +93,7 @@ fn migration_old_database_and_idempotent() {
         .query_row("PRAGMA schema_version", [], |r| r.get(0))
         .unwrap();
     let store = GraphStore::open(&h).unwrap();
+    assert!(store.ready().unwrap());
     let n = store.node_by_entry(42).unwrap().unwrap();
     assert_eq!(n.key, "entry:42");
     assert_eq!(n.label, "oldtitle");

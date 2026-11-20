@@ -220,7 +220,7 @@ fn worker(
         roots.push(lane.dir.clone());
     }
     cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
-        let report = server.run_unit_turns(req, Some(stop), &env, &roots, &mut |_| Ok(None))?;
+        let report = server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |_| Ok(None))?;
         *usage = meter(&req.model, &report);
         Ok(report)
     })?;

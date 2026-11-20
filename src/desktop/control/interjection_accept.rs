@@ -3,12 +3,12 @@ use crate::desktop::ux::seams::{Draft, FakeInterjections, Receipt, ReceiptStage}
 
 #[test]
 fn declared_dialog_targets_are_used_by_their_views() {
-    let control = include_str!("../control.rs");
+    let control = [include_str!("../control.rs"), include_str!("render.rs")].join("\n");
     let interjection = include_str!("interjection.rs");
     for (source, constructor) in [
-        (control, "DialogFrame::new(\"dialog.control.panel\""),
-        (control, "Button::new(\"action:dialog.control.send\""),
-        (control, "Button::new(\"action:dialog.control.stop\""),
+        (control.as_str(), "DialogFrame::new(\"dialog.control.panel\""),
+        (control.as_str(), "Button::new(\"action:dialog.control.send\""),
+        (control.as_str(), "Button::new(\"action:dialog.control.stop\""),
         (
             interjection,
             "DialogFrame::new(\"dialog.interjection.prompt\"",

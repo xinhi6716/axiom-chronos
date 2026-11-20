@@ -59,6 +59,7 @@ fn exceeded(store: &Path, expected: Value) {
 #[test]
 fn spent_budget_never_blocks_a_role() {
     if crate::isolated_home(concat!(module_path!(), "::", "spent_budget_never_blocks_a_role")) { return; }
+    axiom::cli::compose::compose();
     let home = std::path::PathBuf::from(std::env::var_os("AXIOM_HOME").unwrap());
     for role in [
         Role::Core,

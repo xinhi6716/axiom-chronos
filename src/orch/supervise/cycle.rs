@@ -71,17 +71,17 @@ pub(crate) fn implement(
     store: &Path, unit: &str, repo: &Path, stop: Option<&AtomicBool>,
     env: &[(String, String)], roots: &[PathBuf],
 ) -> Res<Value> {
-    implementation_with_lint(server, req, stop, env, roots, &mut || orch::brief_gate::pre_review_lint(store, unit, repo))
+    implementation_with_lint(server, req, store, stop, env, roots, &mut || orch::brief_gate::pre_review_lint(store, unit, repo))
 }
 
 fn implementation_with_lint(
-    server: &AppServer, req: &RunRequest, stop: Option<&AtomicBool>,
+    server: &AppServer, req: &RunRequest, store: &Path, stop: Option<&AtomicBool>,
     env: &[(String, String)], roots: &[PathBuf], lint: &mut dyn FnMut() -> Res<Vec<Value>>,
 ) -> Res<Value> {
     request_preflight(req)?;
     progress("worker started");
     let mut previous = None;
-    server.run_unit_turns(req, stop, env, roots, &mut |_| {
+    server.run_unit_turns(req, store, stop, env, roots, &mut |_| {
         let rows = lint()?;
         if rows.is_empty() { return Ok(None); }
         let text = rows.iter().map(|row| {
