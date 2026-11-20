@@ -221,14 +221,13 @@ fn collect_files(
     }
     Ok(())
 }
-pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64) -> Res<Plan> {
+pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64, build_id: &str) -> Res<Plan> {
     let ledger = Ledger::open(home)?;
     let entries = ledger.entries()?;
     let mut result = Plan::default();
     let current = ledger::normalize(&home.join("engine").join(format!(
-        "{}-{}",
-        env!("CARGO_PKG_VERSION"),
-        crate::engine::build_id()
+        "{}-{build_id}",
+        env!("CARGO_PKG_VERSION")
     )));
     let previous = entries
         .iter()
@@ -506,7 +505,7 @@ fn remove_one(
     rec
 }
 pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64) -> Res<Outcome> {
-    let mut plan = plan(home, policy, Mode::Pressure, now_ms)?;
+    let mut plan = plan(home, policy, Mode::Pressure, now_ms, &crate::engine::build_id())?;
     plan.items.retain(|i| i.action == Action::Delete);
     execute(home, &plan, now_ms, &AtomicBool::new(false))
 }

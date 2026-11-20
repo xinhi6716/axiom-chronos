@@ -135,7 +135,8 @@ impl StorageService for LedgerStorage {
         let policy = Policy::load(&self.home)?;
         let now = now_ms();
         let entries = ledger.entries()?;
-        let planned = retention::plan(&self.home, &policy, Mode::Routine, now)?;
+        let planned =
+            retention::plan(&self.home, &policy, Mode::Routine, now, &crate::engine::build_id())?;
         let mut items = Vec::new();
         let mut planned_items = Vec::new();
         for item in planned.items.iter().filter(|p| p.action == Action::Delete) {
@@ -187,7 +188,8 @@ impl StorageService for LedgerStorage {
         }
         let policy = Policy::load(&self.home)?;
         let now = now_ms();
-        let mut current = retention::plan(&self.home, &policy, Mode::Routine, now)?;
+        let mut current =
+            retention::plan(&self.home, &policy, Mode::Routine, now, &crate::engine::build_id())?;
         let mut run = retention::Plan::default();
         let mut protection = Vec::new();
         for path in &stored_paths {

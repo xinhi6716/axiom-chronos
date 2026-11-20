@@ -377,7 +377,7 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
     let dir = held.dir.clone();
     let policy = Policy::default();
     let planned = |mode, at| {
-        retention::plan(&f.home, &policy, mode, at)
+        retention::plan(&f.home, &policy, mode, at, &axiom::engine::build_id())
             .unwrap()
             .items
             .into_iter()
@@ -389,7 +389,7 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
     );
     let later = now() + 8 * 86_400_000;
     assert!(planned(Mode::Routine, later).is_none());
-    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now()).unwrap();
+    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now(), &axiom::engine::build_id()).unwrap();
     let outcome = retention::execute(
         &f.home,
         &plan,

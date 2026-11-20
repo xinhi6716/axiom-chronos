@@ -57,7 +57,7 @@ fn planner_keeps_the_callers_engine_and_newest_previous_copy() {
     let obsolete = copy("obsolete", 20);
     copy("newest-previous", 30);
     for mode in [Mode::Routine, Mode::Pressure] {
-        let plan = retention::plan(home, &Policy::default(), mode, 100).unwrap();
+        let plan = retention::plan(home, &Policy::default(), mode, 100, supplied).unwrap();
         let deletions: Vec<_> = plan.items.iter().map(|item| &item.path).collect();
         assert_eq!(
             deletions,
@@ -111,7 +111,7 @@ fn pressure_cleanup_only_removes_safe_classes() {
     let used = register(h, "engine/used", Class::EngineCopy, json!({}));
     l.touch(&used, n - 200).unwrap();
     let _engine_lease = l.lease(&used).unwrap();
-    let routine = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let routine = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     assert!(!routine
         .items
         .iter()
@@ -139,7 +139,7 @@ fn cleanup_rejects_link_escape_and_changed_ownership() {
     let changed_owner = register(h, "changed_owner", Class::Scratch, json!({}));
     old(&l, &changed_class, n);
     old(&l, &changed_owner, n);
-    let planned = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+    let planned = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
     // Registration refuses class and ownership changes; simulate concurrent updates directly.
     let db = rusqlite::Connection::open(h.join("storage/ledger.sqlite3")).unwrap();
     for (path, sql) in [
@@ -183,7 +183,7 @@ fn cleanup_rejects_link_escape_and_changed_ownership() {
         fs::write(outside.path().join("keep"), b"safe").unwrap();
         let link = register(h, "link", Class::Scratch, json!({}));
         old(&l, &link, n);
-        let plan = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+        let plan = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
         fs::remove_dir(&link).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
@@ -253,7 +253,7 @@ fn routine_retains_recent_scratch_and_shared_cache_users() {
             expected
         );
     }
-    let plan = retention::plan(h, &policy, Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &policy, Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     for path in [&cache, &unused] {
         let item = plan
             .items
@@ -300,7 +300,7 @@ fn compression_skips_logs_leased_after_planning() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(31 * 86400))
         .unwrap();
-    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     assert!(plan
         .items
         .iter()
@@ -339,7 +339,7 @@ fn receipts_compress_after_30_days_without_loss() {
             .set_modified(SystemTime::now() - Duration::from_secs(31 * 86400))
             .unwrap();
     }
-    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     retention::execute(h, &plan, n, &AtomicBool::new(false)).unwrap();
     for p in [logs.join("old.log"), ev.join("receipt.json")] {
         assert!(!p.exists());
@@ -435,7 +435,7 @@ fn every_deletion_is_audited() {
     let b = register(h, "b", Class::Scratch, json!({}));
     old(&l, &a, n);
     old(&l, &b, n);
-    let p = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+    let p = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
     l.touch(&b, n).unwrap();
     let out = retention::execute(h, &p, n, &AtomicBool::new(false)).unwrap();
     assert_eq!(out.records.len(), 2);

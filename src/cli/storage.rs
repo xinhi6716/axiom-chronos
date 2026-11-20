@@ -92,6 +92,7 @@ fn clean(args: &[String]) -> i32 {
                 Mode::Routine
             },
             now,
+            &crate::engine::build_id(),
         )
     })();
     match result {
