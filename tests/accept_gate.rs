@@ -1809,6 +1809,12 @@ fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
     let root = tmp.path();
     let work = root.join("repo");
     let data = root.join("data");
+    let lanes = data.join("build-lanes");
+    for number in ["0", "1"] {
+        let lane = lanes.join(number);
+        fs::create_dir_all(&lane).unwrap();
+        fs::write(lane.join("existing-artifact"), "legacy cache").unwrap();
+    }
     fs::create_dir(&work).unwrap();
     repo(&work);
     fs::write(
@@ -1876,37 +1882,48 @@ while not ((root / peer).exists() and (root / "retention-checked").exists()):
     let (mut accept, _) = invoke("accept", "accept", "verify");
     let now_ms = || i64::try_from(UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
     let pressure_plan = || retention::plan(&data, &Policy::default(), Mode::Pressure, now_ms());
-    let active = std::thread::scope(|scope| {
-        scope.spawn(|| run_pair(&mut verify, &mut accept));
+    let plan_after_child_enters_lane = |label: &str| {
+        let marker = root.join(label);
         let deadline = Instant::now() + Duration::from_secs(30);
-        let plan = loop {
-            if root.join("verify").is_file() && root.join("accept").is_file() {
-                break Some(pressure_plan());
-            }
+        while !marker.is_file() {
             if Instant::now() >= deadline {
-                break None;
+                return None;
             }
             std::thread::sleep(Duration::from_millis(20));
-        };
+        }
+        Some(pressure_plan())
+    };
+    let (one_running, two_running) = std::thread::scope(|scope| {
+        scope.spawn(|| run(&mut verify));
+        let one_running = plan_after_child_enters_lane("verify");
+        scope.spawn(|| run(&mut accept));
+        let two_running = plan_after_child_enters_lane("accept");
         fs::write(root.join("retention-checked"), "").unwrap();
-        plan
-    })
-    .expect("VERIFY and ACCEPT must both reach their lanes before retention runs")
-    .unwrap();
+        (one_running, two_running)
+    });
+    let one_running = one_running.expect("VERIFY must reach its lane").unwrap();
+    let two_running = two_running.expect("ACCEPT must reach its lane").unwrap();
     let observed = |label: &str| -> (PathBuf, bool) {
         serde_json::from_slice(&fs::read(root.join(label)).unwrap()).unwrap()
     };
     let (first, _) = observed("verify");
     let (second, _) = observed("accept");
+    let legacy_idle = normalize(&second);
+    assert!(
+        one_running
+            .items
+            .iter()
+            .any(|item| item.path == legacy_idle && item.reason == "idle_lane"),
+        "pressure retention must find a pre-existing idle numbered lane before it is leased: {legacy_idle:?}"
+    );
     let mut targets = [first, second];
     targets.sort();
-    let lanes = data.join("build-lanes");
     assert_eq!(targets, [lanes.join("0"), lanes.join("1")],
         "overlapping VERIFY and ACCEPT children must receive distinct numbered lane targets under the data home");
     for target in &targets {
         let target = normalize(target);
         assert!(
-            active
+            two_running
                 .kept
                 .iter()
                 .any(|(path, reason)| path == &target && reason == "in_use"),
