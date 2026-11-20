@@ -381,100 +381,77 @@ pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<Mode
         .collect()
 }
 
-pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>, u64) {
-    let (mut samples, mut unreadable, mut skipped_lines) = (Vec::new(), Vec::new(), 0);
+#[derive(Default)]
+pub(super) struct Logs {
+    pub samples: Vec<Sample>,
+    pub unreadable: Vec<String>,
+    pub skipped_lines: u64,
+    sources_with_unparsed_usage: Vec<String>,
+}
+
+pub(super) fn read_all(paths: &[std::path::PathBuf]) -> Logs {
+    let mut logs = Logs::default();
     for path in paths {
-        match crate::storage::archive::read(path) {
-            Ok(bytes) => {
-                let scanned = scan(&bytes, true);
-                let source = path
-                    .file_stem()
-                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                samples.extend(scanned.samples.into_iter().map(|sample| Sample {
-                    source: source.clone(),
-                    ..sample
-                }));
-                skipped_lines += scanned.skipped_lines;
-                if scanned.corrupt {
-                    unreadable.push(path.display().to_string());
-                }
-            }
-            Err(_) => {
-                unreadable.push(path.display().to_string());
-                skipped_lines += 1;
+        let scanned = match crate::storage::archive::read(path) {
+            Ok(bytes) => scan(&bytes, true),
+            Err(_) => Scanned {
+                samples: Vec::new(),
+                skipped_lines: 1,
+                corrupt: true,
+            },
+        };
+        let source = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        if scanned.corrupt {
+            logs.unreadable.push(path.display().to_string());
+            if scanned.samples.is_empty() || scanned.skipped_lines > 0 {
+                logs.sources_with_unparsed_usage.push(source.clone());
             }
         }
+        logs.skipped_lines += scanned.skipped_lines;
+        logs.samples
+            .extend(scanned.samples.into_iter().map(|sample| Sample {
+                source: source.clone(),
+                ..sample
+            }));
     }
-    (samples, unreadable, skipped_lines)
-}
-
-fn tally<'a>(samples: impl Iterator<Item = &'a Sample>) -> Tally {
-    let mut tally = Tally::default();
-    for sample in samples {
-        let [input, cached, output, _] = sample.counts;
-        tally.calls += 1;
-        tally.unpriced_calls += 1;
-        tally.input += input.unwrap_or(0);
-        tally.cache_read += cached.unwrap_or(0);
-        tally.output += output.unwrap_or(0);
-        tally.peak_context = tally.peak_context.max(input.unwrap_or(0));
-        tally.missing[0] |= input.is_none();
-        tally.missing[1] |= cached.is_none();
-        tally.missing[3] |= output.is_none();
-    }
-    tally
-}
-
-fn merge(into: &mut Tally, from: &Tally) {
-    into.calls += from.calls;
-    into.unpriced_calls += from.unpriced_calls;
-    into.input += from.input;
-    into.cache_read += from.cache_read;
-    into.output += from.output;
-    into.peak_context = into.peak_context.max(from.peak_context);
-    for (flag, other) in into.missing.iter_mut().zip(from.missing) {
-        *flag |= other;
-    }
-    into.usd = (into.unpriced_calls == 0).then_some(into.priced_usd);
+    logs
 }
 
 /// Joins in-window Gemini calls to the run's totals, per-model rows and instances.
-/// Pricing is unknown, so the run's `usd` becomes unknown; reasoning counts stay in `totals()`.
 pub(super) fn join(
-    samples: &[Sample],
+    logs: &Logs,
     window: Option<(i64, i64)>,
     totals: &mut Tally,
     rows: &mut BTreeMap<(String, String), Tally>,
     instances: &mut Vec<Instance>,
 ) {
-    let live = || samples.iter().filter(|s| in_window(s.ms, window));
-    for model in live()
-        .map(|s| &s.model)
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let row = tally(live().filter(|s| &s.model == model));
-        merge(totals, &row);
-        merge(
-            rows.entry(("gemini".to_owned(), model.clone()))
-                .or_default(),
-            &row,
-        );
+    let mut by_source = BTreeMap::new();
+    for sample in logs.samples.iter().filter(|s| in_window(s.ms, window)) {
+        totals.add_gemini(sample.counts);
+        rows.entry(("gemini".to_owned(), sample.model.clone()))
+            .or_default()
+            .add_gemini(sample.counts);
+        let instance = by_source
+            .entry(sample.source.as_str())
+            .or_insert_with(|| Instance {
+                id: sample.source.clone(),
+                agent_type: "gemini".to_owned(),
+                description: None,
+                peak_model: sample.model.clone(),
+                compactions: 0,
+                tally: Tally::default(),
+            });
+        instance.tally.add_gemini(sample.counts);
     }
-    for source in live()
-        .map(|s| &s.source)
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let mut own = live().filter(|s| &s.source == source).peekable();
-        let peak_model = own.peek().map_or_else(String::new, |s| s.model.clone());
-        instances.push(Instance {
-            id: source.clone(),
-            agent_type: "gemini".to_owned(),
-            description: None,
-            peak_model,
-            compactions: 0,
-            tally: tally(own),
-        });
+    for source in &logs.sources_with_unparsed_usage {
+        totals.reasoning = None;
+        if let Some(instance) = by_source.get_mut(source.as_str()) {
+            instance.tally.reasoning = None;
+        }
     }
+    instances.extend(by_source.into_values());
 }
 
 #[cfg(test)]
@@ -499,11 +476,14 @@ mod tests {
         )
         .unwrap();
         let missing = dir.path().join("gone.jsonl");
-        let (samples, unreadable, skipped) = read_all(&[good, missing.clone()]);
-        assert_eq!(samples.len(), 1, "readable logs still count");
-        assert_eq!(skipped, 1, "unreadable log increments skipped count");
+        let logs = read_all(&[good, missing.clone()]);
+        assert_eq!(logs.samples.len(), 1, "readable logs still count");
         assert_eq!(
-            unreadable,
+            logs.skipped_lines, 1,
+            "unreadable log increments skipped count"
+        );
+        assert_eq!(
+            logs.unreadable,
             vec![missing.display().to_string()],
             "the unreadable log is named instead of becoming zero samples"
         );
