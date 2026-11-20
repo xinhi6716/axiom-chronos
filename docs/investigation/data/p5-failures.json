@@ -18,7 +18,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 120,
@@ -40,7 +41,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 159,
@@ -61,7 +63,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 188,
@@ -82,7 +85,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 199,
@@ -103,7 +107,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 212,
@@ -124,7 +129,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 296,
@@ -145,7 +151,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 298,
@@ -166,7 +173,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 325,
@@ -187,7 +195,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 326,
@@ -208,7 +217,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 389,
@@ -229,7 +239,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 419,
@@ -250,7 +261,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 420,
@@ -271,7 +283,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 421,
@@ -292,7 +305,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 460,
@@ -314,7 +328,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 461,
@@ -336,7 +351,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 462,
@@ -358,7 +374,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 463,
@@ -380,7 +397,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 464,
@@ -402,7 +420,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 465,
@@ -424,7 +443,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 466,
@@ -446,7 +466,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 467,
@@ -468,7 +489,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 468,
@@ -490,7 +512,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 469,
@@ -512,7 +535,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 494,
@@ -533,7 +557,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 717,
@@ -556,7 +581,8 @@
     "cause": "environment",
     "rule": "environment_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 718,
@@ -579,7 +605,8 @@
     "cause": "environment",
     "rule": "environment_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 755,
@@ -600,7 +627,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 877,
@@ -622,7 +650,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 903,
@@ -644,7 +673,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::shell::violations"
   },
   {
     "seq": 906,
@@ -666,7 +696,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "deps::sessions_settings::violations"
   },
   {
     "seq": 907,
@@ -688,7 +719,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "deps::sessions_settings::violations"
   },
   {
     "seq": 922,
@@ -710,7 +742,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 940,
@@ -732,7 +765,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "deps::sessions_settings::violations"
   },
   {
     "seq": 968,
@@ -755,7 +789,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1055,
@@ -777,7 +812,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1161,
@@ -799,7 +835,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1162,
@@ -821,7 +858,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1163,
@@ -843,7 +881,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1164,
@@ -865,7 +904,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1165,
@@ -887,7 +927,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1166,
@@ -909,7 +950,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1209,
@@ -931,7 +973,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1210,
@@ -953,7 +996,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1211,
@@ -975,7 +1019,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1212,
@@ -997,7 +1042,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1213,
@@ -1019,7 +1065,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1214,
@@ -1041,7 +1088,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1215,
@@ -1063,7 +1111,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1216,
@@ -1085,7 +1134,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1217,
@@ -1107,7 +1157,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1218,
@@ -1129,7 +1180,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1219,
@@ -1151,7 +1203,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1220,
@@ -1173,7 +1226,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1221,
@@ -1195,7 +1249,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::components::violations"
   },
   {
     "seq": 1242,
@@ -1216,7 +1271,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1243,
@@ -1237,7 +1293,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1270,
@@ -1258,7 +1315,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1305,
@@ -1279,7 +1337,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1450,
@@ -1301,7 +1360,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1451,
@@ -1323,7 +1383,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1452,
@@ -1345,7 +1406,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1453,
@@ -1367,7 +1429,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1454,
@@ -1389,7 +1452,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1455,
@@ -1411,7 +1475,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1456,
@@ -1433,7 +1498,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1457,
@@ -1455,7 +1521,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1458,
@@ -1477,7 +1544,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1459,
@@ -1499,7 +1567,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1465,
@@ -1520,7 +1589,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 1660,
@@ -1542,7 +1612,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": true
+    "pre_review_lint_candidate": true,
+    "matched_gate": "tokens::research::violations"
   },
   {
     "seq": 2027,
@@ -1563,7 +1634,8 @@
     "cause": "engine",
     "rule": "engine_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2029,
@@ -1584,7 +1656,8 @@
     "cause": "engine",
     "rule": "engine_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2105,
@@ -1606,7 +1679,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2106,
@@ -1628,7 +1702,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2323,
@@ -1650,7 +1725,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2324,
@@ -1672,7 +1748,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2325,
@@ -1694,7 +1771,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2326,
@@ -1716,7 +1794,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2327,
@@ -1738,7 +1817,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2328,
@@ -1760,7 +1840,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2420,
@@ -1782,7 +1863,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2421,
@@ -1804,7 +1886,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2422,
@@ -1826,7 +1909,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2423,
@@ -1848,7 +1932,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2424,
@@ -1870,7 +1955,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2425,
@@ -1892,7 +1978,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2426,
@@ -1914,7 +2001,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2444,
@@ -1936,7 +2024,8 @@
     "cause": "unknown",
     "rule": "no_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2460,
@@ -1959,7 +2048,8 @@
     "cause": "environment",
     "rule": "environment_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 2461,
@@ -1982,7 +2072,8 @@
     "cause": "environment",
     "rule": "environment_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 3009,
@@ -2003,7 +2094,8 @@
     "cause": "engine",
     "rule": "scope_architecture_gate",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 3054,
@@ -2024,7 +2116,8 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   },
   {
     "seq": 3118,
@@ -2045,6 +2138,7 @@
     "cause": "model",
     "rule": "defect_diagnostic",
     "capability_label_eligible": false,
-    "pre_review_lint_candidate": false
+    "pre_review_lint_candidate": false,
+    "matched_gate": null
   }
 ]

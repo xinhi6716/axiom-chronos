@@ -26,6 +26,14 @@ pub struct Schedule {
     pub start_ms: i64,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RoutineStatus {
+    pub routine: String,
+    pub next_run_ms: Option<i64>,
+    pub last_run_ms: Option<i64>,
+    pub last_outcome: Option<String>,
+    pub last_error: Option<String>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Routine {
     pub id: String,
     pub project_dir: PathBuf,

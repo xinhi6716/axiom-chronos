@@ -7,13 +7,22 @@ import shutil
 import subprocess
 import sys
 
-from freeze import file_sha256
+from freeze import file_sha256, policy_hash_mismatches
 from score import load_run, score
 
 
 def result_bytes(store, logs, tariff):
     return (json.dumps(score(load_run(store, logs), tariff), indent=2,
                        allow_nan=False) + "\n").encode("utf-8")
+
+
+def frozen_configuration_errors(configuration_dir, tariff_path):
+    configuration = Path(configuration_dir)
+    manifest = json.loads((configuration / "manifest.json").read_text(encoding="utf-8"))
+    errors = policy_hash_mismatches(manifest, configuration)
+    if manifest.get("tariff_sha256") != file_sha256(tariff_path):
+        errors.append("tariff_sha256: scoring tariff differs from the frozen tariff")
+    return errors
 
 
 def archive_run(store_dir, logs_dir, archive_dir, tariff_path,
@@ -38,9 +47,12 @@ def archive_run(store_dir, logs_dir, archive_dir, tariff_path,
     if not candidate_commits:
         raise ValueError("Every candidate commit must be listed")
     reachable = subprocess.run(["git", "-C", str(repo), "rev-list", "--all"],
-                               capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+                               capture_output=True, text=True, check=True).stdout.splitlines()
     if not set(candidate_commits) <= set(reachable):
         raise ValueError("Candidate commit is not reachable from archived refs")
+    problems = frozen_configuration_errors(sources[2], tariff_path)
+    if problems:
+        raise ValueError("Frozen configuration mismatch: " + "; ".join(problems))
     tariff = json.loads(Path(tariff_path).read_text(encoding="utf-8"))
     expected = result_bytes(sources[0], sources[1], tariff)
     out.mkdir(parents=True)
@@ -50,9 +62,10 @@ def archive_run(store_dir, logs_dir, archive_dir, tariff_path,
     shutil.copyfile(Path(__file__).with_name("score.py"), out / "score.py")
     subprocess.run(["git", "-C", str(repo), "bundle", "create",
                     str(out / "candidates.bundle"), "--all"],
-                   capture_output=True, text=True, check=True, timeout=60)
+                   capture_output=True, text=True, check=True)
     (out / "results.json").write_bytes(expected)
-    index = {"version": 1, "candidate_commits": sorted(set(candidate_commits)),
+    index = {"version": 1, "scorer_sha256": file_sha256(out / "score.py"),
+             "candidate_commits": sorted(set(candidate_commits)),
              "sha256": {p.relative_to(out).as_posix(): file_sha256(p)
                         for p in sorted(out.rglob("*")) if p.is_file()}}
     (out / "archive-manifest.json").write_bytes(
@@ -69,13 +82,15 @@ def verify_archive(archive_dir):
         actual = {p.relative_to(out).as_posix(): file_sha256(p)
                   for p in sorted(out.rglob("*")) if p.is_file()
                   and p != out / "archive-manifest.json"}
-        errors = []
         if actual != index["sha256"]:
             return ["archive sha256 manifest mismatch"]
+        errors = frozen_configuration_errors(out / "configuration", out / "tariff.json")
+        if errors:
+            return errors
         replay = subprocess.run([sys.executable, "-B", str(out / "score.py"),
                                  str(out / "store"), "--logs", str(out / "logs"),
                                  "--tariff", str(out / "tariff.json"), "--json"],
-                                capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+                                capture_output=True, text=True, encoding="utf-8", check=True)
         if replay.stdout.encode("utf-8") != (out / "results.json").read_bytes():
             errors.append("results.json differs from archive recomputation")
         return errors

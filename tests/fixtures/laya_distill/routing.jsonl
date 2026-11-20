@@ -1,0 +1,4 @@
+{"unit":"legacy","attempt":"old-low","tier":"terra","effort":"high","risk":"parser","model_assigned":"gpt-terra","model_used":"gpt-terra","rule":"brief","reason":"private prompt: tell owner Avery at E:/private","settings_version":null}
+{"unit":"legacy","attempt":"old-high","tier":"astra","effort":"high","risk":"parser","model_assigned":"gpt-astra","model_used":"gpt-astra","rule":"fix_escalation","reason":"private prompt","settings_version":null}
+{"unit":"process-only","attempt":"process-low","tier":"terra"}
+{"unit":"process-only","attempt":"process-high","tier":"sol"}

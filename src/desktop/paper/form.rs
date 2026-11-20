@@ -2,6 +2,7 @@ use super::*;
 use crate::desktop::theme::Tokens;
 use crate::desktop::ux::seams::{
     AccessWanted, Money, PassModels, Quartile, QuartileScheme, Requirements, ShortlistInput,
+    StartInput,
 };
 use gpui_kit::component::input::InputState;
 use std::path::PathBuf;
@@ -29,6 +30,8 @@ const TABLE: Table = &[
     ("Pass 3 · Gemini model", "第 3 輪 · Gemini 模型"),
     ("Pass 4 · Fable model", "第 4 輪 · Fable 模型"),
     ("Save models", "儲存模型"),
+    ("Review venue", "審查評分規準"),
+    ("None", "無"),
 ];
 fn tr(l: Lang, k: &'static str) -> &'static str {
     i18n::translate(l, TABLE, k)
@@ -40,6 +43,7 @@ pub struct Form {
     scheme: QuartileScheme,
     access: AccessWanted,
     no_fee: bool,
+    review_venue: Option<&'static str>,
 }
 impl Form {
     pub fn new(window: &mut Window, cx: &mut Context<PaperPage>) -> Self {
@@ -55,6 +59,7 @@ impl Form {
             scheme: QuartileScheme::Sjr,
             access: AccessWanted::Either,
             no_fee: false,
+            review_venue: None,
         }
     }
     pub fn initialize_models(
@@ -146,6 +151,7 @@ impl Form {
         let actions = self.render_actions(lang, models_loaded, pending, &t, cx);
         v_flex()
             .child(actions)
+            .child(self.render_venue(lang, &t, cx))
             .child(fields)
             .child(tiers)
             .child(access)
@@ -156,6 +162,32 @@ impl Form {
                     .child(tr(lang, "JCR file path (optional)")),
             )
             .child(TextField::new("paper-jcr", &self.inputs[6], &t))
+            .into_any_element()
+    }
+    fn render_venue(&self, lang: Lang, t: &Tokens, cx: &mut Context<PaperPage>) -> AnyElement {
+        let choices = [
+            ("paper-review-venue-none", None, tr(lang, "None")),
+            ("paper-review-venue-iclr", Some("iclr"), "ICLR 2025"),
+        ];
+        gpui_kit::component::h_flex()
+            .flex_wrap()
+            .gap(crate::desktop::theme::space(
+                crate::desktop::theme::density(cx),
+                crate::desktop::theme::Step::Xs,
+            ))
+            .child(tr(lang, "Review venue"))
+            .children(choices.into_iter().map(|(id, venue, label)| {
+                Button::new(id, label, t)
+                    .variant(if self.review_venue == venue {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.form.review_venue = venue;
+                        cx.notify();
+                    }))
+            }))
             .into_any_element()
     }
     fn render_fields(
@@ -399,6 +431,129 @@ impl Form {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl PaperPage {
+    pub(super) fn render_estimate(
+        &mut self,
+        lang: Lang,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chosen = self.status.as_ref().is_some_and(|s| {
+            s.shortlist
+                .iter()
+                .any(|row| !row.excluded && is_chosen(s.journal.as_ref(), &row.id, &row.hash))
+        });
+        let busy = self.pending || self.status.as_ref().is_some_and(|s| s.running);
+        let enabled = start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy);
+        let estimate = self.estimate.clone();
+        let estimate_panel = gpui_kit::component::h_flex()
+            .flex_wrap()
+            .id("paper.estimate.summary")
+            .test_support()
+            .gap(crate::desktop::theme::space(
+                crate::desktop::theme::density(cx),
+                crate::desktop::theme::Step::Sm,
+            ))
+            .when_some(estimate, |p, e| {
+                p.child(marked("paper-estimate", e.line))
+                    .when(self.estimate_stale, |p| {
+                        p.child(marked(
+                            "paper-estimate-stale",
+                            super::tr(lang, "Estimate is stale; request a new estimate").into(),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .id("action:paper.estimate.acknowledge")
+                            .test_support()
+                            .child(
+                                Button::new("paper-ack", super::tr(lang, "Acknowledge estimate"), t)
+                                    .variant(if self.ack && !self.estimate_stale {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.estimate_stale || this.estimate.is_none() {
+                                            return;
+                                        }
+                                        this.ack = !this.ack;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+            })
+            .child(
+                div()
+                    .id("action:paper.estimate.request")
+                    .test_support()
+                    .child(
+                        Button::new("paper-estimate-request", super::tr(lang, "Get estimate"), t)
+                            .variant(if chosen && !busy {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !chosen || busy {
+                                    return;
+                                }
+                                this.action(cx, |s, id| s.estimate(&id).map(Some))
+                            })),
+                    ),
+            )
+            .child(
+                div().id("action:paper.start").test_support().child(
+                    Button::new("paper-start", super::tr(lang, "Start"), t)
+                        .variant(if enabled {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(e) = this.estimate.clone() {
+                                if start_with_estimate(chosen, Some(&e), this.ack, busy) {
+                                    this.ack = false;
+                                    let venue = this.form.review_venue;
+                                    this.action(cx, move |s, id| {
+                                        let input = StartInput {
+                                            estimate_digest: e.digest,
+                                        };
+                                        match venue {
+                                            Some(venue) => s.start_with_venue(&id, input, venue),
+                                            None => s.start(&id, input),
+                                        }
+                                        .map(|_| None)
+                                    });
+                                }
+                            }
+                        }))
+                        .test_text(super::tr(lang, "Start")),
+                ),
+            )
+            .child(
+                div().id("action:paper.cancel").test_support().child(
+                    Button::new("paper-cancel", super::tr(lang, "Cancel"), t)
+                        .variant(if busy {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if busy {
+                                this.action(cx, |s, id| s.cancel(&id).map(|_| None))
+                            }
+                        })),
+                ),
+            );
+        self.panel(
+            "paper.estimate.summary",
+            estimate_panel.into_any_element(),
+            cx,
+        )
     }
 }
 

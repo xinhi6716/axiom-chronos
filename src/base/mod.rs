@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(crate) mod clock;
 pub mod events;
 pub mod goal;
 pub mod ipc;
@@ -267,11 +268,10 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 pub fn now_iso() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let sec = (ms / 1000) as i64;
+    iso_ms(clock::wall_ms())
+}
+pub(crate) fn iso_ms(ms: i64) -> String {
+    let sec = ms / 1000;
     let (y, m, d) = civil(sec / 86400);
     let t = sec % 86400;
     format!(

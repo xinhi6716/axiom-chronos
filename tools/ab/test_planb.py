@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import unittest
+from unittest import mock
 
 import test_ab as legacy
 from test_ab import (FIXTURES, event, file_sha256,
@@ -198,6 +199,109 @@ class PlanB(unittest.TestCase):
             write_json(out / "archive-manifest.json", index)
             self.assertTrue(any("recomputation" in x for x in verify(out)),
                             "B6: matching hashes cannot substitute for score replay")
+
+    def archive_case(self, root):
+        helper = legacy.ABContractMatrix()
+        case = helper.freeze_case(root / "case")
+        frozen = helper.freeze_command(importlib.import_module("freeze"), case)
+        self.assertEqual(frozen.returncode, 0, frozen.stderr)
+        accepts = root / "accept"
+        accepts.mkdir()
+        (accepts / "accept.log").write_text("synthetic ACCEPT passed")
+        head = helper.git(case["repo"], "rev-parse", "HEAD")
+        return case, accepts, head
+
+    def test_archive_refuses_tariff_that_is_not_the_frozen_one(self):
+        archive = self.api("archive", "archive_run")
+        with temporary_directory(prefix="ab-archive-tariff-") as tmp:
+            root = Path(tmp)
+            case, accepts, head = self.archive_case(root)
+            changed = json.loads(case["tariff"].read_text())
+            model = next(iter(changed["models"]))
+            changed["models"][model] = {k: (v * 2 if isinstance(v, (int, float)) else v)
+                                        for k, v in changed["models"][model].items()}
+            other = root / "other-tariff.json"
+            write_json(other, changed)
+            with self.assertRaises(ValueError, msg="B6: a changed tariff must be refused") as ctx:
+                archive(case["source"], case["logs"], root / "archive", other,
+                        case["tariff"].parent, accepts, case["repo"], [head])
+            self.assertIn("tariff_sha256", str(ctx.exception))
+            self.assertFalse((root / "archive").exists(), "B6: refusal must not leave an archive")
+
+    def test_archive_refuses_altered_frozen_configuration(self):
+        archive = self.api("archive", "archive_run")
+        with temporary_directory(prefix="ab-archive-config-") as tmp:
+            root = Path(tmp)
+            case, accepts, head = self.archive_case(root)
+            (case["tariff"].parent / "scoring.md").write_text("altered after freeze\n")
+            with self.assertRaises(ValueError, msg="B6: altered policy must be refused") as ctx:
+                archive(case["source"], case["logs"], root / "archive", case["tariff"],
+                        case["tariff"].parent, accepts, case["repo"], [head])
+            self.assertIn("scoring_sha256", str(ctx.exception))
+
+    def test_verify_archive_rejects_tariff_swapped_with_consistent_hashes(self):
+        archive = self.api("archive", "archive_run")
+        verify = self.api("archive", "verify_archive")
+        with temporary_directory(prefix="ab-archive-swap-") as tmp:
+            root = Path(tmp)
+            case, accepts, head = self.archive_case(root)
+            out = root / "archive"
+            archive(case["source"], case["logs"], out, case["tariff"],
+                    case["tariff"].parent, accepts, case["repo"], [head])
+            index = json.loads((out / "archive-manifest.json").read_text())
+            self.assertEqual(index.get("scorer_sha256"), file_sha256(out / "score.py"),
+                             "B6: the scorer hash must be recorded for the core ruling")
+            changed = json.loads((out / "tariff.json").read_text())
+            model = next(iter(changed["models"]))
+            changed["models"][model] = {k: (v * 3 if isinstance(v, (int, float)) else v)
+                                        for k, v in changed["models"][model].items()}
+            for name in ("tariff.json", "configuration/tariff.json"):
+                write_json(out / name, changed)
+                index["sha256"][name] = file_sha256(out / name)
+            write_json(out / "archive-manifest.json", index)
+            self.assertTrue(any("tariff_sha256" in x for x in verify(out)),
+                            "B6: replay must use the frozen tariff, not a swapped copy")
+
+    def test_archive_commands_have_no_timeout(self):
+        archive_module = importlib.import_module("archive")
+        archive = archive_module.archive_run
+        real = archive_module.subprocess.run
+        seen = []
+
+        def recording(*args, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            return real(*args, **kwargs)
+
+        with temporary_directory(prefix="ab-archive-timeout-") as tmp:
+            root = Path(tmp)
+            case, accepts, head = self.archive_case(root)
+            with mock.patch.object(archive_module.subprocess, "run", recording):
+                archive(case["source"], case["logs"], root / "archive", case["tariff"],
+                        case["tariff"].parent, accepts, case["repo"], [head])
+        self.assertTrue(seen)
+        self.assertEqual([t for t in seen if t is not None], [],
+                         "no-caps rule: archiving must not impose a timeout")
+
+    def test_mixed_model_session_goes_to_unknown_usage(self):
+        with temporary_directory(prefix="ab-mixed-") as tmp:
+            root = Path(tmp)
+            store = write_store(root / "store", receipts=[
+                {"unit": "u", "started_ms": 1000, "ended_ms": 2000, "session_id": "s1"},
+            ])
+            write_jsonl(root / "logs" / "s1.jsonl", [
+                {"type": "session_meta", "payload": {"id": "s1"}},
+                {"type": "turn_context", "payload": {"model": "gpt-6.1-terra"}},
+                {"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 100, "output_tokens": 10}}}},
+            ])
+            try:
+                result = self.metrics(store, root / "logs")
+            except Exception as exc:
+                self.fail(f"scoring.md: ambiguous model must be unknown, not fatal: {exc!r}")
+            self.assertEqual([u["source"] for u in result["unknown_usage"]],
+                             ["receipts/runs.jsonl:1"],
+                             "scoring.md: ambiguous model must be unknown, never guessed")
 
 
 if __name__ == "__main__":

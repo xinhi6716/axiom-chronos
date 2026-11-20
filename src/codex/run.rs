@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 pub struct RunRequest {
@@ -29,7 +29,7 @@ impl AppServer {
         self.run_capped(req, None)
     }
     pub fn run_with_env(&self, req: &RunRequest, env: &[(String, String)]) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, &[], None)
+        self.run_with_scratch(req, env, &[])
     }
     pub fn run_with_scratch(
         &self,
@@ -37,7 +37,16 @@ impl AppServer {
         env: &[(String, String)],
         writable_roots: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, None, env, true, writable_roots, None)
+        self.run_with_store(req, None, Some(env), writable_roots)
+    }
+    pub(crate) fn run_with_store(
+        &self,
+        req: &RunRequest,
+        store: Option<&Path>,
+        env: Option<&[(String, String)]>,
+        writable_roots: &[PathBuf],
+    ) -> Res<Value> {
+        self.run_internal(req, None, None, env.unwrap_or_default(), env.is_some(), writable_roots, None, store)
     }
     /// A run that is interrupted, with status `token_cap`, once its total tokens reach the cap.
     pub fn run_capped(&self, req: &RunRequest, token_cap: Option<u64>) -> Res<Value> {
@@ -49,7 +58,7 @@ impl AppServer {
         token_cap: Option<u64>,
         stop: Option<&AtomicBool>,
     ) -> Res<Value> {
-        self.run_internal(req, token_cap, stop, &[], false, &[], None)
+        self.run_internal(req, token_cap, stop, &[], false, &[], None, None)
     }
     /// Restricted, read-only evidence access. The named profile is selected on
     /// turn/start, so it cannot be replaced by thread/start's legacy sandbox mode.
@@ -60,7 +69,7 @@ impl AppServer {
         readable: &[PathBuf],
         denied: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)))
+        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)), None)
     }
     fn run_internal(
         &self,
@@ -71,6 +80,7 @@ impl AppServer {
         set_env: bool,
         writable_roots: &[PathBuf],
         read_access: Option<(&[PathBuf], &[PathBuf])>,
+        store: Option<&Path>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -116,7 +126,7 @@ impl AppServer {
             }
             Err(e) => return Err(e),
         };
-        let run_started_ms = unix_ms();
+        let run_started_ms = base::clock::now_ms(store)?;
         _slot.model(&req.model)?;
         let with_wait = |mut e: Failure| {
             if let Some(note) = wait.note(limit) {
@@ -206,7 +216,7 @@ impl AppServer {
         if let Err(e) = stopped() {
             let mut report = report_error(req, "", "", disabled, &e.kind, &e.kind, &e.message);
             slot_wait(&mut report, &wait, limit);
-            run_times(&mut report, run_started_ms);
+            run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
             return Ok(report);
         }
         let started = self.request("thread/start", thread).map_err(&with_wait)?;
@@ -232,7 +242,7 @@ impl AppServer {
             let mut report =
                 report_error(req, &thread_id, "", disabled, &e.kind, &e.kind, &e.message);
             slot_wait(&mut report, &wait, limit);
-            run_times(&mut report, run_started_ms);
+            run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
             return Ok(report);
         }
         // extreme-mode begin
@@ -279,7 +289,7 @@ impl AppServer {
                 );
                 report["service_tier"] = tier_report;
                 slot_wait(&mut report, &wait, limit);
-                run_times(&mut report, run_started_ms);
+                run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
                 return Ok(report);
             }
             Some(tier_report)
@@ -308,7 +318,7 @@ impl AppServer {
                     }
                     // extreme-mode end
                     slot_wait(&mut report, &wait, limit);
-                    run_times(&mut report, run_started_ms);
+                    run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
                     Ok(report)
                 } else {
                     Err(e)
@@ -478,16 +488,17 @@ impl AppServer {
                 _ => {}
             }
         }
-        run_times(&mut report, run_started_ms);
+        let run_ended_ms = base::clock::now_ms(store);
         self.unregister_turn(&thread_id, turn_id);
         self.unsubscribe(&thread_id);
+        run_times(&mut report, run_started_ms, run_ended_ms?);
         // extreme-mode begin
         if extreme && turn_completed {
             let usage = &report["usage"];
             crate::usage::extensions::append(
                 &self.slots_home,
                 &crate::usage::extensions::ExtRecord {
-                    ts_ms: unix_ms(),
+                    ts_ms: base::clock::system_ms(),
                     provider: "codex".into(),
                     model: Some(req.model.clone()),
                     tier: crate::usage::extensions::Tier::Extreme,
@@ -504,17 +515,9 @@ impl AppServer {
     }
 }
 
-fn unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
-}
-
-fn run_times(report: &mut Value, started_ms: i64) {
+fn run_times(report: &mut Value, started_ms: i64, ended_ms: i64) {
     report["run_started_ms"] = json!(started_ms);
-    report["run_ended_ms"] = json!(unix_ms().max(started_ms));
+    report["run_ended_ms"] = json!(ended_ms.max(started_ms));
 }
 
 fn slot_wait(report: &mut Value, wait: &slots::Wait, limit: u64) {

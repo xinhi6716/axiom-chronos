@@ -216,6 +216,13 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
     let path = store.join("reports").join(format!("{unit}.evidence.tsv"));
     crate::storage::archive::restore(&path).map_err(io)?;
     let mut all = rows(store, unit)?;
+    let mut row = row.clone();
+    if let Some(sampled_ms) = base::parse_timestamp(&row.ts) {
+        let issued_ms = base::clock::issue(store, sampled_ms)?;
+        if issued_ms > sampled_ms {
+            row.ts = base::iso_ms(issued_ms);
+        }
+    }
     if unit == "_stages" {
         let dir = store.join("reports");
         let path = dir.join("_stages.evidence.tsv");
@@ -249,7 +256,7 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
         )?;
         return base::atomic_write(&path, &text).map_err(io);
     }
-    all.push(row.clone());
+    all.push(row);
     let mut text = format!("{HEADER}\n");
     for r in all {
         let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");

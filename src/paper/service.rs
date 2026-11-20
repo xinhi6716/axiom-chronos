@@ -218,6 +218,17 @@ impl PaperSession {
         stop: &AtomicBool,
         on_event: &dyn Fn(&PaperEvent),
     ) -> Res<ReadyStatus> {
+        self.write_with_venue(m, estimate_digest, stop, on_event, None)
+    }
+    pub fn write_with_venue(
+        &self,
+        m: &PaperMembers,
+        estimate_digest: &str,
+        stop: &AtomicBool,
+        on_event: &dyn Fn(&PaperEvent),
+        venue: Option<&str>,
+    ) -> Res<ReadyStatus> {
+        review::check_venue(venue)?;
         let mut step = Step::Journal;
         let blocked = Cell::new(false);
         let checked = Cell::new(None);
@@ -431,12 +442,7 @@ Template:
                 &emit,
             )?;
             step = Step::Review;
-            let run_id = state::load(&self.store)?
-                .ok_or_else(|| Failure::new("not_ready", "state missing"))?
-                .run_id;
-            let mut review_budget =
-                budget::PaperBudget::open(&self.store, &run_id, self.fable_cap_usd)?;
-            let record = review::review(&cfg, m.reviewer, &mut review_budget, stop)?;
+            let record = review::run_for_session(&cfg, m.reviewer, stop, venue)?;
             check(step, true, &record.verdict, &emit)?;
             let ready = readiness::mark_ready(&self.store, &self.project_root)?;
             if ready.ready {

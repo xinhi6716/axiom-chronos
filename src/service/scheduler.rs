@@ -4,7 +4,11 @@ use super::{
 };
 use crate::{
     base::Res,
-    routines::{self, store::Store, WishLauncher},
+    routines::{
+        self,
+        store::{LaunchRecord, Store},
+        WishLauncher,
+    },
     seams::{self, ApprovalRequest, Decision, PersonApproval},
 };
 use std::{
@@ -19,6 +23,17 @@ pub struct SchedulerConfig {
     pub launcher: Option<Arc<dyn WishLauncher>>,
     pub approval: Arc<dyn PersonApproval>,
     pub interval: Duration,
+}
+pub fn retry_routine(home: &Path, config: &SchedulerConfig, routine_id: &str) -> Res<LaunchRecord> {
+    let store = Store::open(home)?;
+    let launcher = configured_launcher(home, config);
+    routines::runner::retry(
+        &store,
+        &*config.clock,
+        routine_id,
+        &*launcher,
+        &*config.approval,
+    )
 }
 impl SchedulerConfig {
     pub fn production(home: &Path) -> Self {
@@ -66,18 +81,24 @@ impl StartPath for ConnectAtLaunch {
     }
 }
 
+fn configured_launcher(home: &Path, config: &SchedulerConfig) -> Arc<dyn WishLauncher> {
+    config.launcher.clone().unwrap_or_else(|| {
+        Arc::new(ServiceLauncher {
+            home: home.to_path_buf(),
+            start: Arc::new(ConnectAtLaunch {
+                home: home.to_path_buf(),
+            }),
+        })
+    })
+}
+
 pub(super) fn spawn(
     home: PathBuf,
     config: SchedulerConfig,
     stop: mpsc::Receiver<()>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let launcher = config.launcher.unwrap_or_else(|| {
-            Arc::new(ServiceLauncher {
-                home: home.clone(),
-                start: Arc::new(ConnectAtLaunch { home: home.clone() }),
-            })
-        });
+        let launcher = configured_launcher(&home, &config);
         loop {
             match stop.try_recv() {
                 Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
