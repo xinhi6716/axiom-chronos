@@ -51,6 +51,7 @@ fn open_graph(cx: &mut TestAppContext, width: f32, height: f32, core: Arc<Counti
 
 #[test]
 fn section_heading_renders_tracked_text_in_both_languages() {
+    use axiom::desktop::components::section_heading;
     use gpui_kit::{
         div, Context, HeadlessAppContext, InteractiveElement as _, IntoElement, ParentElement as _,
         Render, Styled as _, TestSupportExt as _, Window,
@@ -61,11 +62,6 @@ fn section_heading_renders_tracked_text_in_both_languages() {
         ("Cost by model", "COST BY MODEL"),
         ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目"),
     ];
-
-    fn section_heading(tokens: &theme::Tokens, _label: &str) -> gpui_kit::Div {
-        div().flex().flex_col().text_color(tokens.gold)
-            .text_size(theme::font(theme::Density::default(), theme::TypeSize::Caption))
-    }
 
     struct Headings;
     impl Render for Headings {
