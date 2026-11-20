@@ -309,6 +309,17 @@ struct Snapshot {
     done_gate: Value,
 }
 
+struct Incident {
+    row: Value,
+    capture_target: Option<(u32, u64)>,
+}
+
+impl Incident {
+    fn last_action<'a>(&self, history: &'a [Value]) -> Option<&'a Value> {
+        history.iter().rfind(|old| old["key"] == self.row["key"])
+    }
+}
+
 impl Snapshot {
     fn load(store: &Path, now: u64) -> Res<Self> {
         let events: Vec<_> = events::read_events(store, 0)?.into_iter().filter(|e| event_time(e) <= now).collect();
@@ -408,6 +419,29 @@ impl Snapshot {
         };
         let remaining_units = remaining.len();
         Ok(Self { units, events, receipts, waits, settled, remaining_units, remaining_modules, done_gate })
+    }
+
+    fn incidents(&self, now: u64, alive: impl Fn(u32, Option<u64>) -> Option<bool>) -> Vec<Incident> {
+        let mut fixes = BTreeMap::<_, BTreeSet<_>>::new();
+        for e in self.events.iter().filter(|e| e.kind == "worker_fix_result") {
+            if let (Some(unit), Some(id)) = (e.unit.as_deref(), text(&e.data, "fix_id")) {
+                let failed = fixes.entry(unit).or_default();
+                match text(&e.data, "outcome") {
+                    Some("failed") => {
+                        failed.insert(id);
+                    }
+                    Some("passed" | "rebriefed") => failed.clear(),
+                    _ => {}
+                }
+            }
+        }
+        self.waits.iter().filter_map(|wait| {
+            let live = wait.pid.and_then(|pid| alive(pid, wait.pid_start));
+            let count = wait.unit.as_deref().and_then(|unit| fixes.get(unit)).map_or(0, BTreeSet::len);
+            let row = wait.decision(now, self.settled.get(&wait.attempt), live, count)?;
+            let capture_target = wait.pid.zip(wait.pid_start).filter(|_| live == Some(true));
+            Some(Incident { row, capture_target })
+        }).collect()
     }
 }
 
@@ -519,7 +553,11 @@ fn unit_surfaces(store: &Path, snapshot: &Snapshot) -> Vec<Value> {
     }).collect()
 }
 
-fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history: &[Value]) -> Res<PathBuf> {
+fn status(store: &Path, now: u64, snapshot: &Snapshot, incidents: &[Incident], history: &[Value]) -> Res<PathBuf> {
+    let stuck: Vec<_> = incidents.iter()
+        .filter(|incident| incident.row["why"] != "completion_recovered")
+        .map(|incident| incident.last_action(history).unwrap_or(&incident.row))
+        .collect();
     let running: Vec<Value> = snapshot
         .waits
         .iter()
@@ -534,7 +572,7 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
         format!("You have {} pending decision(s).", pending.len())
     };
     let mut summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
-    for row in stuck {
+    for row in &stuck {
         if let Some(err) = text(row, "pause_error") {
             let subject = text(row, "unit").unwrap_or("the wish");
             summary.push_str(&format!(" Pause unconfirmed for {subject} ({}).", err.replace('_', " ")));
@@ -616,6 +654,13 @@ pub fn tick(store: &Path) -> Res<Vec<Value>> {
     tick_with(store, super::pause::pause, super::forensics::capture_wait, github)
 }
 
+fn pid_liveness(pid: u32, start: Option<u64>) -> Option<bool> {
+    if !base::proc::pid_alive(pid) {
+        return Some(false);
+    }
+    Some(start? == super::forensics::process_start(pid)?)
+}
+
 #[doc(hidden)]
 pub fn tick_with(
     store: &Path,
@@ -624,18 +669,7 @@ pub fn tick_with(
     mut github: impl FnMut(&[&str], std::time::Instant) -> Res<String>,
 ) -> Res<Vec<Value>> {
     let now = now_ms();
-    let actions = run_tick(
-        store,
-        now,
-        |pid, start| {
-            if !base::proc::pid_alive(pid) {
-                return Some(false);
-            }
-            start.zip(super::forensics::process_start(pid)).map(|(expected, actual)| expected == actual)
-        },
-        Some(&mut pause),
-        capture,
-    )?;
+    let actions = run_tick(store, now, pid_liveness, Some(&mut pause), capture)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     match poll_ci_with(store, now, |argv| github(argv, deadline)) {
         Err(e) if e.kind == "ci_busy" => (),
@@ -670,34 +704,14 @@ fn run_tick(
     let history_path = store.join("watch-events.jsonl");
     let mut history = json_lines(&history_path)?;
     let mut actions = Vec::new();
-    let mut stuck = Vec::new();
-    let mut fixes = BTreeMap::<_, BTreeSet<_>>::new();
-    for e in snapshot.events.iter().filter(|e| e.kind == "worker_fix_result") {
-        if let (Some(unit), Some(id)) = (e.unit.as_deref(), text(&e.data, "fix_id")) {
-            let failed = fixes.entry(unit).or_default();
-            match text(&e.data, "outcome") {
-                Some("failed") => {
-                    failed.insert(id);
-                }
-                Some("passed" | "rebriefed") => failed.clear(),
-                _ => {}
-            }
-        }
-    }
-    for wait in &snapshot.waits {
-        let liveness = wait.pid.and_then(|pid| alive(pid, wait.pid_start));
-        let count = wait.unit.as_deref().and_then(|unit| fixes.get(unit)).map_or(0, BTreeSet::len);
-        let Some(mut row) = wait.decision(now, snapshot.settled.get(&wait.attempt), liveness, count) else {
-            continue;
-        };
-        let previous = history.iter().rfind(|old| old["key"] == row["key"]);
-        let pause_action = pause.as_mut().filter(|_| row["action"] == "pause");
-        if let Some(old) = previous.filter(|old| pause_action.is_none() || old["pause_confirmed"] == true) {
-            if old["why"] != "completion_recovered" {
-                stuck.push(old.clone());
-            }
+    let incidents = snapshot.incidents(now, alive);
+    for incident in &incidents {
+        let previous = incident.last_action(&history);
+        let pause_action = pause.as_mut().filter(|_| incident.row["action"] == "pause");
+        if previous.is_some_and(|old| pause_action.is_none() || old["pause_confirmed"] == true) {
             continue;
         }
+        let mut row = incident.row.clone();
         row["kind"] = json!(if row["action"] == "alert" || row["action"] == "back_off" { "alert" } else { "stall" });
         row["at_ms"] = json!(now);
         if let Some(old) = previous {
@@ -707,12 +721,7 @@ fn run_tick(
                 }
             }
         } else if !matches!(row["why"].as_str(), Some("completion_recovered" | "security_403" | "rate_limited_429")) {
-            let target = if liveness == Some(true) {
-                wait.pid.zip(wait.pid_start)
-            } else {
-                None
-            };
-            match capture(store, &row, target) {
+            match capture(store, &row, incident.capture_target) {
                 Ok(path) => row["forensics"] = json!(path),
                 Err(err) => row["forensics_error"] = json!(err.message),
             }
@@ -721,10 +730,9 @@ fn run_tick(
             match action(store) {
                 Ok(_) => row["pause_confirmed"] = json!(true),
                 Err(err) => {
-                    if let Some(old) = previous.filter(|old| {
+                    if previous.is_some_and(|old| {
                         old["kind"] == "alert" && old["pause_error"] == err.kind
                     }) {
-                        stuck.push(old.clone());
                         continue;
                     }
                     row["kind"] = json!("alert");
@@ -734,9 +742,6 @@ fn run_tick(
         }
         append(&history_path, &row)?;
         history.push(row.clone());
-        if row["why"] != "completion_recovered" {
-            stuck.push(row.clone());
-        }
         actions.push(row);
     }
     watch_events::publish(store, &history, &snapshot.events)?;
@@ -768,7 +773,7 @@ fn run_tick(
         &trail,
         &json!({"tick":now,"seq":seq,"latest_activity_at":activity,"changes":changes,"done_gate":snapshot.done_gate,"actions":actions}),
     )?;
-    status(store, now, &snapshot, &stuck, &history)?;
+    status(store, now, &snapshot, &incidents, &history)?;
     Ok(actions)
 }
 
@@ -777,8 +782,6 @@ pub fn write_status(store: &Path) -> Res<PathBuf> {
     let now = now_ms();
     let snapshot = Snapshot::load(store, now)?;
     let history = json_lines(&store.join("watch-events.jsonl"))?;
-    let path = store.join("status.json");
-    let previous: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let stuck = previous.as_ref().and_then(|v| v["stuck"].as_array()).map(Vec::as_slice).unwrap_or_default();
-    status(store, now, &snapshot, stuck, &history)
+    let incidents = snapshot.incidents(now, pid_liveness);
+    status(store, now, &snapshot, &incidents, &history)
 }
