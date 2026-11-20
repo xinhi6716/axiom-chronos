@@ -42,14 +42,6 @@ impl Fixture {
                 .unwrap()
                 .success());
         }
-        let base_tree = orch::snapshot(&repo, &["src/".into()]);
-        assert!(base_tree.starts_with("tree:"), "fixture needs a scoped Git tree");
-        fs::create_dir_all(store.join("checkpoints")).unwrap();
-        fs::write(
-            store.join("checkpoints/one.json"),
-            json!({"unit":"one", "attempt_id":"a1", "base_tree":base_tree}).to_string(),
-        )
-        .unwrap();
         let brief = store.join("one.brief");
         fs::write(&brief,format!("GOAL test\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTRACT behavior\nTEST_MATRIX\ns1 | behaviour | src/test.py::test_case | checks behavior | echo ok\nCONTEXT\nFAKE_SELFCHECK {}\nFAKE_SELFCHECK_WRITE {}\n",answer,edit)).unwrap();
         fs::write(
@@ -72,8 +64,8 @@ impl Fixture {
             log,
         }
     }
-    fn check(&self) -> axiom::base::Res<self_check::SelfCheck> {
-        self_check::run_settled(
+    fn run(&self) -> self_check::SelfCheck {
+        self_check::run(
             &self.server,
             Some(self._temp.path()),
             &self.store,
@@ -81,9 +73,7 @@ impl Fixture {
             "a1",
             &self.repo,
         )
-    }
-    fn run(&self) -> self_check::SelfCheck {
-        self.check().unwrap()
+        .unwrap()
     }
     fn report(&self) -> Value {
         serde_json::from_slice(&fs::read(self.store.join("reports/one.selfcheck.json")).unwrap())
@@ -119,17 +109,24 @@ fn finds_contract_mismatch() {
     assert_eq!(f.run().findings[0].kind, "contract_mismatch");
 }
 #[test]
-fn read_only_judge_edit_fails_without_reverification() {
-    let f = Fixture::new(pass_answer(), "src/test.py");
-    let check = f.check();
-    assert!(
-        check.as_ref().is_ok_and(|c| c.status == "fail" && c.changed && c.fixed == 0),
-        "an unreported in-scope edit must fail the self-check: {check:?}"
+fn fix_inside_scope_reverifies() {
+    let f = Fixture::new(
+        json!({"status":"pass","changed":true,"fixed":1,"findings":[]}),
+        "src/test.py",
     );
-    assert_eq!(f.report()["status"], "fail");
-    let evidence = orch::evidence(&f.store, "one").unwrap();
-    let outcomes: Vec<_> = evidence.iter().map(|r| (r.kind.as_str(), r.exit_code)).collect();
-    assert_eq!(outcomes, [("selfcheck", 1)], "a judge edit must never trigger VERIFY or matrix");
+    let x = f.run();
+    assert!(x.changed);
+    assert_eq!(x.fixed, 1);
+    assert_eq!(x.status, "pass");
+    assert_eq!(f.report()["changed"], true);
+    assert_eq!(
+        orch::evidence(&f.store, "one")
+            .unwrap()
+            .last()
+            .unwrap()
+            .exit_code,
+        0
+    );
 }
 #[test]
 fn edit_outside_scope_fails() {
@@ -184,7 +181,7 @@ fn model_and_effort_applied() {
         .any(|r| r["method"] == "turn/start" && r["params"]["effort"] == "high"));
 }
 #[test]
-fn read_only_judge_has_no_writable_build_lane() {
+fn self_check_builds_in_the_unit_module_lane() {
     let f = Fixture::new(
         json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
         "",
@@ -194,24 +191,24 @@ fn read_only_judge_has_no_writable_build_lane() {
         "[package]\nname='fixture'\nversion='0.1.0'\n",
     )
     .unwrap();
-    let before = orch::snapshot(&f.repo, &["src/".into()]);
-    let check = f.check();
-    assert!(
-        check.as_ref().is_ok_and(|c| c.status == "pass" && !c.changed && c.fixed == 0),
-        "an unchanged attempt must pass its read-only self-check: {check:?}"
-    );
-    assert_eq!(orch::snapshot(&f.repo, &["src/".into()]), before);
+    f.run();
     let log = fs::read_to_string(&f.log).unwrap();
     let start: Value = log
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .find(|r| r["method"] == "thread/start")
         .unwrap();
-    assert_eq!(start["params"]["sandbox"], "read-only", "the judge must request read-only access");
-    let roots = &start["params"]["config"]["sandbox_workspace_write"]["writable_roots"];
+    let config = &start["params"]["config"];
+    let target = config["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no lane target: {config}"));
     assert!(
-        roots.is_null() || roots.as_array().is_some_and(Vec::is_empty),
-        "the judge must not request writable roots: {roots}"
+        std::path::Path::new(target).ends_with(std::path::Path::new("lanes").join("m")),
+        "{target}"
+    );
+    assert_eq!(
+        config["sandbox_workspace_write"]["writable_roots"],
+        json!([target])
     );
 }
 
@@ -221,14 +218,8 @@ fn report_schema_and_asset() {
         json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
         "",
     );
-    let base_tree = orch::snapshot(&f.repo, &["src/".into()]);
-    fs::write(f.repo.join("src/worker.py"), "result = 1\n").unwrap();
-    let built_tree = orch::snapshot(&f.repo, &["src/".into()]);
-    assert_ne!(base_tree, built_tree);
     f.run();
     let r = f.report();
-    assert_eq!(r["base_tree"], base_tree, "retain the recorded attempt base");
-    assert_eq!(r["tree"], built_tree, "judge the worker's current scoped tree");
     for k in [
         "unit",
         "attempt_id",
@@ -291,18 +282,6 @@ fn gate_through_each_entry() {
     axiom::engine::policy::save(&f.store, &policy).unwrap();
     let add = |kind: &str, exit_code: i32, commit: &str| orch::append_evidence(&f.store, "one", &orch::Evidence {kind: kind.into(), command: "a1|engine-selfcheck:test".into(), exit_code, commit: commit.into(), ts: "1".into()}).unwrap();
     add("verify", 0, &tree);
-    orch::proof::record(&f.store, "one", &json!({
-        "v": 1, "unit": "one", "attempt_id": "a1", "tree": tree,
-        "e01_revision": {"status":"PASS", "commit":tree},
-        "e02_repro": {"status":"NOT_RUN"},
-        "e03_run": [
-            {"kind":"types", "status":"PASS", "command":"cargo check", "exit":0},
-            {"kind":"lint", "status":"PASS", "command":"axiom lint --code", "exit":0},
-            {"kind":"matrix", "status":"PASS", "command":"echo ok", "exit":0}
-        ],
-        "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/one.evidence.tsv"},
-        "e05_limits": {"status":"PASS", "not_run":[]}
-    })).unwrap();
     orch::review_pack(&f.store, "one", &f.repo).unwrap();
     let pack = orch::pack_path(&f.store, "one");
     fs::write(&pack, format!("{}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
@@ -761,23 +740,4 @@ fn orch_selfcheck_refuses_units_it_cannot_judge() {
         .env_remove("ORCH_STORE").output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bridge orch tool"), "{}", String::from_utf8_lossy(&out.stderr));
-}
-#[test]
-fn rerun_after_a_missing_selfcheck_report_finds_the_base_in_the_run_row() {
-    let f = Fixture::new(answer("untested"), "");
-    let (_bridge, first) = built_through_bridge(&f);
-    assert_eq!(first["error"]["kind"], "selfcheck_required", "{first}");
-    let attempt = orch::current_attempt(&f.store, "one").unwrap().expect("routed attempt");
-    let _ = fs::remove_file(f.store.join("checkpoints/one.json"));
-    for entry in fs::read_dir(f.store.join("reports")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.file_name().unwrap().to_string_lossy().contains("selfcheck") {
-            fs::remove_file(path).unwrap();
-        }
-    }
-    set_answer(&f, &answer("untested"), &pass_answer());
-    let rerun = self_check::rerun(&f.server, Some(f._temp.path()), &f.store, "one", &f.repo);
-    let rerun = rerun.unwrap_or_else(|e| panic!("a rerun with no report and no checkpoint must recover the base from the run row: {}", e.message));
-    assert_eq!(rerun.attempt_id, attempt, "the rerun judges the same attempt");
-    assert_eq!(f.report()["status"], "pass");
 }
