@@ -92,6 +92,32 @@ fn root_layout_store_is_summarised() {
 }
 
 #[test]
+fn astra_summary_keeps_ordinary_store_errors_off_stderr() {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    let home = common::temp();
+    if std::env::var("AXIOM_SUMMARY_STDERR_TEST").as_deref() == Ok(name) {
+        axiom::cli::compose::compose();
+        assert!(astra_summary(home.path(), "../bad").is_empty());
+        let root = axiom::base::wish_store(home.path(), "project", None).unwrap();
+        fs::create_dir_all(root.join("units.tsv")).unwrap();
+        assert!(collect_first_pass(&[root]).is_err());
+        assert!(astra_summary(home.path(), "project").is_empty());
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_SUMMARY_STDERR_TEST", name)
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"), "{stderr}");
+    assert!(stderr.is_empty(), "ordinary Astra summary store errors must stay silent on stderr: {stderr}");
+}
+
+#[test]
 fn read_only_stats_do_not_block_on_or_create_store_lock() {
     let h = common::temp();
     let s = sample(h.path(), "project", "w-1234567890123-abcdef", "sol");

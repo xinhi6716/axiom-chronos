@@ -142,6 +142,37 @@ fn review_stats_does_not_name_orch() {
 }
 
 #[test]
+fn laya_usage_appends_under_the_callers_store_lock() {
+    use axiom::{base::laya_dir, orch::store::lock_store, usage::laya::{record, UsageEvent}};
+
+    let home = common::temp();
+    let dir = laya_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let event = UsageEvent {
+        id: "one-inference".into(),
+        ts_ms: 1,
+        model_version: "test".into(),
+        kind: "inference".into(),
+        backend: "cpu".into(),
+        tokens: Some(7),
+        gpu_hours: None,
+        compute_units: None,
+    };
+
+    let guard = lock_store(&dir).unwrap();
+    let result = record(home.path(), &event);
+    assert!(
+        result.is_ok(),
+        "R2-3 #6: the Laya usage append must succeed under the caller's store lock without re-entry: {result:?}"
+    );
+    let bytes = std::fs::read(dir.join("usage.jsonl")).unwrap();
+    assert_eq!(serde_json::from_slice::<UsageEvent>(&bytes).unwrap(), event);
+    assert!(dir.join(".orch.lock").is_file(), "the append must leave the caller's guard held");
+    drop(guard);
+    assert!(!dir.join(".orch.lock").exists());
+}
+
+#[test]
 fn review_stats_data_collectors_have_no_loader_panic() {
     let source = include_str!("../src/usage/review_stats.rs");
     for name in ["collect_first_pass_data", "astra_summary_data", "collect_data"] {
@@ -304,6 +335,31 @@ fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
 }
 
 #[test]
+fn compose_preserves_a_preinstalled_adapter_and_installs_the_others() {
+    use axiom::{base::{Failure, Res}, cli::compose::compose, seams, usage::review_stats};
+
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    struct Preset;
+    impl seams::ClaudeCall for Preset {
+        fn call(&self, _: &seams::ClaudeRequest) -> Res<(serde_json::Value, seams::CallUsage)> {
+            Err(Failure::new("preset", "preinstalled test adapter"))
+        }
+    }
+    seams::install_claude_call(Box::new(Preset)).unwrap();
+    let preset = seams::claude_call().unwrap();
+    assert!(
+        std::panic::catch_unwind(compose).is_ok(),
+        "compose must accept a preinstalled Claude adapter and finish installing the other defaults"
+    );
+    compose();
+    assert!(std::ptr::eq(preset, seams::claude_call().unwrap()));
+    assert!(seams::repo_ops().is_ok());
+    assert!(review_stats::collect(&[]).unwrap().is_empty());
+}
+
+#[test]
 fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     use axiom::{
         base::events,
@@ -359,19 +415,25 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     let second = invoke(&no_usage_cmd);
 
     let answer = json!({"answer":"ok"});
-    let input_only = json!({
-        "type": "result",
-        "is_error": false,
-        "result": answer.to_string(),
-        "usage": {"input_tokens": 7000},
-    });
-    let third = invoke(&[
-        python,
-        "-I".into(),
-        "-c".into(),
-        "import sys; print(sys.argv[1])".into(),
-        input_only.to_string(),
-    ]);
+    let invoke_usage = |usage: Value| {
+        let reply = json!({
+            "type": "result", "is_error": false, "result": answer.to_string(), "usage": usage,
+        });
+        invoke(&[
+            python.clone(), "-I".into(), "-c".into(),
+            "import sys; sys.stdin.read(); print(sys.argv[1])".into(), reply.to_string(),
+        ])
+    };
+    let third = invoke_usage(json!({"input_tokens": 7000}));
+    let cases = [
+        (json!({"output_tokens": 500}), json!([null, 500, true])),
+        (json!({"input_tokens": 0, "output_tokens": 500}), json!([0, 500, false])),
+        (json!({"input_tokens": 7000, "output_tokens": 0}), json!([7000, 0, false])),
+        (json!({"input_tokens": 0, "output_tokens": 0}), json!([0, 0, false])),
+        (json!({"input_tokens": 0}), json!([0, null, true])),
+        (json!({"output_tokens": 0}), json!([null, 0, true])),
+    ];
+    let replies: Vec<_> = cases.iter().map(|(usage, _)| invoke_usage(usage.clone())).collect();
 
     match previous {
         Some(v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
@@ -405,7 +467,7 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
         .into_iter()
         .filter(|e| e.kind == kinds::ROLE_SPEND)
         .collect();
-    assert_eq!(spends.len(), 3);
+    assert_eq!(spends.len(), 3 + cases.len());
     assert!(spends[0].data["usd"].is_null());
     assert_eq!(spends[0].data["input_tokens"], 7000);
     assert_eq!(spends[0].data["output_tokens"], 500);
@@ -428,4 +490,19 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     );
     assert_eq!(receipt["usage_unknown"], true);
     assert_eq!(receipt["input_tokens"], 7000);
+    for reply in replies {
+        assert_eq!(reply.unwrap(), answer);
+    }
+    let recorded: Vec<_> = spends[3..].iter().map(|event| {
+        let data = &event.data;
+        json!([
+            data.get("input_tokens").expect("receipt input field"),
+            data.get("output_tokens").expect("receipt output field"),
+            data["usage_unknown"] == true,
+        ])
+    }).collect();
+    assert_eq!(
+        recorded, cases.map(|(_, expected)| expected),
+        "Claude role_spend must preserve explicitly reported zero and missing tokens independently"
+    );
 }
