@@ -103,6 +103,138 @@ fn unrouted_store_needs_no_matrix() {
     RunFixture::matrix("passing").failure("red_invalid");
 }
 
+#[test]
+fn checkpointed_worker_keeps_its_lease_through_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["status"], "completed", "checkpointed finish must keep the lease through VERIFY and ACCEPT: {result}");
+    assert_eq!(result["accept"]["ran"], true, "the normal cycle must execute its automatic ACCEPT: {result}");
+    assert_eq!(f.rows().iter().filter(|r| r.kind == "accept").count(), 1);
+}
+
+#[test]
+fn pb48_verify_records_engine_observations_before_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["accept"]["ran"], true, "{result}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(f.store.join("reports/u1.json")).unwrap()).unwrap();
+    assert!(report.get("engine_verify").is_none(), "engine observations must preserve the public worker report shape");
+    let saved = std::fs::read(f.store.join("reports/u1.engine-verify.json")).ok();
+    assert!(saved.is_some(), "automatic ACCEPT needs a separately persisted engine VERIFY observation");
+    let observation: serde_json::Value = serde_json::from_slice(&saved.unwrap()).unwrap();
+    assert_eq!(observation["attempt_id"], result["attempt_id"], "automatic ACCEPT needs the engine's attempt-bound VERIFY observation");
+    let rows = f.rows();
+    let verify = rows.iter().find(|r| r.kind == "verify").unwrap();
+    assert_eq!(observation["tree"], verify.commit);
+    assert_eq!(observation["command"], verify.command);
+    assert_eq!(observation["exit"], verify.exit_code);
+    let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&f.repo).output().unwrap();
+    assert_eq!(observation["revision"], String::from_utf8(head.stdout).unwrap().trim());
+    let bytes = std::fs::read(f.store.join("reports/u1.verify.txt")).unwrap();
+    assert_eq!(observation["output_sha256"], axiom::seams::sha256_hex(&bytes));
+}
+
+fn claim_matrix(f: &RunFixture) -> String {
+    let axiom::orch::Begin::Run { attempt_id, .. } =
+        axiom::orch::begin_unit(&f.store, "u1", "terra", &f.repo, false).unwrap()
+    else { panic!("fixture must claim its unit") };
+    std::fs::copy(f._temp.path().join("test-template"), f.repo.join("tests/matrix.py")).unwrap();
+    attempt_id
+}
+
+#[test]
+fn new_row_must_fail_on_the_original_base() {
+    let f = RunFixture::matrix("normal");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git")
+        .args(args).current_dir(&f.repo).status().unwrap().success());
+    std::fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    std::fs::write(f.repo.join("verified.txt"), "present").unwrap();
+    git(&["add", "src/mod.py", "verified.txt"]);
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qm","working original"]);
+    let attempt = claim_matrix(&f);
+    std::fs::write(f.repo.join("src/mod.py"), "later break").unwrap();
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qam","different head"]);
+    let result = axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_invalid" && e.message.contains("row a")),
+        "a failure introduced after the claim must not count as original-base RED");
+    assert_eq!(std::fs::read_to_string(f.repo.join("src/mod.py")).unwrap(), "later break");
+}
+
+#[test]
+fn recorded_red_output_is_bound_to_its_row() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join(format!("reports/u1.{attempt}.red.b.txt"));
+    std::fs::write(&path, "FAIL: test_case\nchanged transcript\n").unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_tampered" && e.message.contains("row b")),
+        "a replacement transcript containing the same failure name must be refused for row b");
+}
+
+#[test]
+fn rerun_does_not_wedge_red() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let count = f.rows().len();
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    assert_eq!(f.rows().len(), count, "retrying unchanged RED must reuse its row evidence");
+}
+
+#[test]
+fn rerun_does_not_trigger_red_tampered_when_content_unchanged() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join("checkpoints/u1.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cp["red_tree"] = serde_json::json!("tree:historical-aggregate");
+    std::fs::write(path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(matches!(result, Ok(true)), "unchanged per-row test bytes and evidence must survive aggregate tree drift: {result:?}");
+}
+
+#[test]
+fn stale_matrix_cannot_publish_after_the_disk_lease_changes() {
+    use std::{fs, time::{Duration, Instant}};
+    let f = RunFixture::matrix("lease");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    fs::write(f.repo.join("verified.txt"), "yes").unwrap();
+    let store = &f.store;
+    let repo = &f.repo;
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| axiom::orch::lifecycle::final_matrix(store, "u1", repo, &attempt));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !repo.join(".git/matrix-entered").is_file() {
+            assert!(Instant::now() < until, "fixture matrix command must enter");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        axiom::orch::with_lock(store, false, || {
+            let path = store.join("claims.tsv");
+            fs::write(&path, fs::read_to_string(&path).unwrap().replace(&attempt, "2-successor")).unwrap();
+            Ok(())
+        }).unwrap();
+        fs::write(repo.join(".git/matrix-proceed"), "").unwrap();
+        worker.join().unwrap()
+    });
+    assert!(result.is_err_and(|e| e.kind == "conflict") && !f.rows().iter().any(|r| r.kind == "matrix")
+        && !store.join(format!("reports/u1.{attempt}.matrix.a.txt")).exists(),
+        "a changed disk lease must refuse matrix output and evidence before either is published");
+}
+
+#[test]
+fn zero_executed_tests_cannot_be_published_as_passing_matrix_proof() {
+    let f = RunFixture::matrix("zero");
+    f.failure("matrix_not_run");
+    let rows = f.rows();
+    assert!(!rows.iter().any(|r| r.kind == "matrix" && r.exit_code == 0)
+        && rows.iter().any(|r| r.kind == "matrix-not-run" && r.exit_code == 0),
+        "zero executed tests must retain their real exit without providing passing matrix evidence");
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
@@ -111,6 +243,11 @@ impl RunFixture {
         let test = r#"import pathlib,sys,unittest
 mode = sys.argv.pop() if len(sys.argv)>1 else 'normal'
 green = pathlib.Path('src/mod.py').read_text() == 'implemented'
+if mode == 'lease' and green:
+    import time
+    pathlib.Path('.git/matrix-entered').touch()
+    until = time.monotonic() + 8
+    while not pathlib.Path('.git/matrix-proceed').exists() and time.monotonic() < until: time.sleep(.01)
 if mode == 'compile':
     print('error[E0425]: could not compile'); sys.exit(1)
 if mode == 'missing': sys.exit(127)

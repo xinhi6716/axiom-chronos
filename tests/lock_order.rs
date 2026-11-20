@@ -19,6 +19,17 @@ const FIXES: usize = 50;
 /// A run that finishes takes about a minute on a debug build; a deadlock never finishes.
 const WATCHDOG: Duration = Duration::from_secs(300);
 
+#[test]
+fn fix_route_requires_readable_parent_findings() {
+    let t = tempfile::tempdir().unwrap();
+    let (store,_) = setup(t.path());
+    fs::write(verdict_path(&store,"origin0"),"unreadable").unwrap();
+    let brief = store.join("fix0.brief");
+    let out = call(&store,&["unit","add","fix0","--track","m","--brief",brief.to_str().unwrap(),"--fixes","origin0"]);
+    assert!(out.exit_code != 0 && out.stderr.contains("findings"), "routing cannot escalate without reading existing parent findings: {out:?}");
+    assert!(!read_units(&store).unwrap().iter().any(|u|u.id=="fix0"));
+}
+
 fn call(store: &Path, args: &[&str]) -> Output {
     run(
         store,
@@ -190,4 +201,101 @@ fn claims_and_fix_units_in_parallel_threads_neither_deadlock_nor_lose_writes() {
         );
     }
     assert!(!store.join(".orch.lock").exists());
+}
+
+
+#[test]
+fn t11_claims_leaf_matches_disk_at_every_store_release() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, repo) = setup(root.path());
+    let stop = Arc::new(AtomicBool::new(false));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let mismatch = Arc::new(std::sync::Mutex::new(None::<String>));
+    let (fin_tx, fin_rx) = mpsc::channel::<(String, String)>();
+
+    let observer = std::thread::spawn({
+        let (store, stop, checks, mismatch) = (store.clone(), stop.clone(), checks.clone(), mismatch.clone());
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                let check = with_lock(&store, false, || {
+                    let disk = claim_rows(&store);
+                    let wait = waiting_units(&store)?;
+                    for w in wait {
+                        if w.next == "running" && !disk.iter().any(|(u, _)| u == &w.unit) {
+                            return Err(axiom::base::Failure::new(
+                                "invariant",
+                                format!("unit {} marked running without disk claim", w.unit),
+                            ));
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(e) = check {
+                    *mismatch.lock().unwrap() = Some(e.to_string());
+                    break;
+                }
+                checks.fetch_add(1, Ordering::Relaxed);
+                std::thread::yield_now();
+            }
+        }
+    });
+
+    let reader = std::thread::spawn({
+        let (store, stop) = (store.clone(), stop.clone());
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = running();
+                let _ = waiting_units(&store);
+                std::thread::yield_now();
+            }
+        }
+    });
+
+    let finisher = std::thread::spawn({
+        let (store, repo) = (store.clone(), repo.clone());
+        move || {
+            while let Ok((unit, attempt_id)) = fin_rx.recv() {
+                let _ = finish_unit(
+                    &store,
+                    &unit,
+                    &attempt_id,
+                    &repo,
+                    "worker",
+                    "fake",
+                    &serde_json::json!({"status":"failed"}),
+                );
+            }
+        }
+    });
+
+    let beginners: Vec<_> = ["origin0", "origin1"]
+        .into_iter()
+        .map(|unit| {
+            let (store, repo, fin_tx) = (store.clone(), repo.clone(), fin_tx.clone());
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    match begin_unit(&store, unit, "worker", &repo, false) {
+                        Ok(Begin::Run { attempt_id, .. }) => {
+                            let _ = fin_tx.send((unit.to_owned(), attempt_id));
+                        }
+                        Ok(Begin::Reused) => {}
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for b in beginners {
+        b.join().unwrap();
+    }
+    drop(fin_tx);
+    finisher.join().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    observer.join().unwrap();
+    reader.join().unwrap();
+
+    assert!(mismatch.lock().unwrap().is_none(), "{:?}", mismatch.lock().unwrap());
+    assert!(checks.load(Ordering::Relaxed) > 0);
+    assert!(claim_rows(&store).is_empty(), "all begun attempts must be finished/released");
 }

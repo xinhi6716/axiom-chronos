@@ -2,6 +2,9 @@ use axiom::orch::*;
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
+#[path = "../../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
+
 fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "orch-life-{}-{}",
@@ -11,15 +14,20 @@ fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = root.join("repo");
     let store = root.join("store");
     fs::create_dir_all(&repo).unwrap();
-    for d in ["reports", "inbox"] {
-        fs::create_dir_all(store.join(d)).unwrap();
-    }
     assert!(Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
         .status()
         .unwrap()
         .success());
+    seed_unit_a(&store, &repo);
+    (store, repo)
+}
+
+fn seed_unit_a(store: &Path, repo: &Path) {
+    for d in ["reports", "inbox"] {
+        fs::create_dir_all(store.join(d)).unwrap();
+    }
     fs::write(repo.join("a.txt"), "a").unwrap();
     let brief = store.join("a.brief");
     fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
@@ -31,7 +39,6 @@ fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
         ),
     )
     .unwrap();
-    (store, repo)
 }
 fn begin(store: &Path, repo: &Path) -> Begin {
     begin_unit(store, "a", "worker", repo, false).unwrap()
@@ -684,12 +691,36 @@ fn non_git_and_reported_paths() {
     let (store, repo) = setup();
     let plain = store.parent().unwrap().join("plain");
     fs::create_dir(&plain).unwrap();
-    assert!(matches!(begin(&store, &plain), Begin::Run { .. }));
+    let units = fs::read(store.join("units.tsv")).unwrap();
+    let refused = begin_unit(&store, "a", "worker", &plain, false);
+    assert_eq!(
+        refused.err().map(|err| err.kind).as_deref(),
+        Some("dirty_baseline"),
+        "begin must reject a plain directory without a Git baseline"
+    );
+    assert!(unit_owner(&store, "a").unwrap().is_none());
+    for path in [
+        "checkpoints/a.json",
+        "receipts/attempts.jsonl",
+        "reports/a.evidence.tsv",
+        "events.jsonl",
+    ] {
+        assert!(!store.join(path).exists(), "rejected begin wrote {path}");
+    }
+    assert_eq!(fs::read(store.join("units.tsv")).unwrap(), units);
+    assert!(fs::read_dir(&plain).unwrap().next().is_none());
+
+    let begun = begin_unit(&store, "a", "worker", &repo, false);
+    assert!(
+        matches!(begun, Ok(Begin::Run { .. })),
+        "reported paths require a successful worker claim: {:?}",
+        begun.err()
+    );
     let result = finish_unit(
         &store,
         "a",
         &attempt(&store, "a"),
-        &plain,
+        &repo,
         "worker",
         "gpt-worker",
         &json!({"status":"completed","file_changes":[{"path":"z.txt"},{"path":"b.txt"}]}),
@@ -701,7 +732,6 @@ fn non_git_and_reported_paths() {
         "b.txt z.txt"
     );
     fs::remove_dir_all(store.parent().unwrap()).unwrap();
-    let _ = repo;
 }
 
 #[test]
@@ -1100,6 +1130,12 @@ fn review_is_bound_to_unit_and_reviewer() {
 
 #[test]
 fn tracks_dependencies_and_auto_accept() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
     let (store, repo) = setup();
     assert!(
         matches!(accept_if_ready(&store, "a", &repo).unwrap(), AutoAccept::Skipped { reason, .. } if reason == "not_module")
@@ -1107,7 +1143,14 @@ fn tracks_dependencies_and_auto_accept() {
     add_unit(&store, "fix", "m", "fix.txt");
     add_unit(&store, "dependent", "n", "dependent.txt");
     add_unit(&store, "unknown", "other", "unknown.txt");
-    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS a.txt fix.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## z\nPURPOSE x\nPATHS z.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS dependent.txt\nDEPENDS m z\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    fs::write(
+        repo.join(".git/accept.py"),
+        "from pathlib import Path\nimport time\nPath('.git/accept.entered').touch()\nfor _ in range(400):\n    if Path('.git/accept.proceed').exists():\n        break\n    time.sleep(0.05)\nelse:\n    raise SystemExit('ACCEPT was not released')\n",
+    )
+    .unwrap();
+    fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS a.txt fix.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `\"{python}\" .git/accept.py`\n## z\nPURPOSE x\nPATHS z.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS dependent.txt\nDEPENDS m z\nCONTRACT x\nACCEPT test `echo ok`\n")).unwrap();
     let err = begin_unit(&store, "unknown", "worker", &repo, false)
         .err()
         .unwrap();
@@ -1155,20 +1198,25 @@ fn tracks_dependencies_and_auto_accept() {
         &json!({"status":"completed"}),
     )
     .unwrap();
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let threads: Vec<_> = ["a", "fix"]
-        .into_iter()
-        .map(|id| {
-            let store = store.clone();
-            let repo = repo.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                barrier.wait();
-                accept_if_ready(&store, id, &repo).unwrap()
-            })
-        })
-        .collect();
-    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    let results = thread::scope(|scope| {
+        let (store, repo) = (&store, &repo);
+        let first = scope.spawn(move || accept_if_ready(store, "a", repo).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !repo.join(".git/accept.entered").is_file() {
+            assert!(Instant::now() < deadline, "the first ACCEPT must start");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (tx, rx) = mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(accept_if_ready(store, "fix", repo));
+        });
+        let second = rx.recv_timeout(Duration::from_secs(5));
+        fs::write(repo.join(".git/accept.proceed"), "go").unwrap();
+        [
+            first.join().unwrap(),
+            second.expect("the second ACCEPT must return before the first finishes").unwrap(),
+        ]
+    });
     assert_eq!(
         results
             .iter()
@@ -1176,14 +1224,11 @@ fn tracks_dependencies_and_auto_accept() {
             .count(),
         1
     );
-    assert_eq!(
-        results
-            .iter()
-            .filter(
-                |r| matches!(r, AutoAccept::Skipped { reason, .. } if reason == "already_accepted")
-            )
-            .count(),
-        1
+    let holder = format!("unit=a pid={} ", std::process::id());
+    assert!(
+        matches!(&results[1], AutoAccept::Skipped { reason, detail } if reason == "accept_running" && detail.starts_with(&holder)),
+        "the second ACCEPT must return accept_running with the current holder: {:?}",
+        results[1]
     );
     assert!(
         matches!(accept_if_ready(&store, "a", &repo).unwrap(), AutoAccept::Skipped { reason, .. } if reason == "already_accepted")
@@ -1389,30 +1434,26 @@ fn not_ready(store: &Path, repo: &Path, unit: &str) -> String {
 const TWO_MODULES: &str = "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS c.txt\nDEPENDS m\nCONTRACT x\nACCEPT test `echo ok`\n";
 fn replacement_setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let (store, repo) = setup();
-    fs::write(repo.join("c.txt"), "c").unwrap();
-    add_unit(&store, "fix", "m", "a.txt");
-    add_unit(&store, "c", "n", "c.txt");
-    fs::write(store.join("modules.md"), TWO_MODULES).unwrap();
+    add_replacements(&store, &repo);
     (store, repo)
 }
-fn future_full_test(store: &Path) {
-    append_evidence(
-        store,
-        "_full",
-        &Evidence {
-            kind: "full".into(),
-            command: "test".into(),
-            exit_code: 0,
-            commit: String::new(),
-            ts: "9999".into(),
-        },
-    )
-    .unwrap();
+fn add_replacements(store: &Path, repo: &Path) {
+    fs::write(repo.join("c.txt"), "c").unwrap();
+    add_unit(store, "fix", "m", "a.txt");
+    add_unit(store, "c", "n", "c.txt");
+    fs::write(store.join("modules.md"), TWO_MODULES).unwrap();
+}
+fn completion_setup(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (store, repo) = completion_fixture::goal_repo(home);
+    seed_unit_a(&store, &repo);
+    (store, repo)
 }
 
 #[test]
 fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
-    let (store, repo) = replacement_setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
+    add_replacements(&store, &repo);
     fail_run(&store, &repo, "a");
     let before = evidence(&store, "a").unwrap().len();
     assert!(before > 0);
@@ -1476,14 +1517,16 @@ fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
     .unwrap();
     record_accept(&store, "n", &repo).unwrap();
     pass_review(&store, &repo, "c");
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
-    let (store, repo) = replacement_setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
+    add_replacements(&store, &repo);
     let units = fs::read_to_string(store.join("units.tsv")).unwrap();
     fs::write(
         store.join("units.tsv"),
@@ -1497,7 +1540,7 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
     .unwrap();
     fail_run(&store, &repo, "a");
     assert_eq!(supersede(&store, "a", "fix").exit_code, 0);
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
     let blocked = done_gate(&store, false).unwrap_err();
     assert_eq!(blocked.kind, "not_done");
     assert!(
@@ -1510,14 +1553,19 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
         "{}",
         blocked.message
     );
-    set_unit_state(&store, "fix", "built").unwrap();
+    build(&store, &repo, "fix");
+    record_accept(&store, "m", &repo).unwrap();
     let blocked = done_gate(&store, false).unwrap_err();
     assert!(
         blocked.message.contains("a=superseded:fix"),
         "{}",
         blocked.message
     );
-    set_unit_state(&store, "fix", "verified").unwrap();
+    pass_review(&store, &repo, "fix");
+    assert_eq!(column(&store, "fix"), "verified");
+    assert_eq!(done_gate(&store, false).unwrap_err().kind, "not_done");
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     let rows = fs::read_to_string(store.join("units.tsv")).unwrap();
     fs::write(
@@ -1534,7 +1582,6 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
         blocked.message, "a=superseded:fix",
         "a lost replacement is not a pass"
     );
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1762,7 +1809,8 @@ fn superseded_is_terminal() {
 
 #[test]
 fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
-    let (store, repo) = setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
     add_unit(&store, "later", "m", "a.txt");
     module(&store, "a.txt", "echo ok");
     build(&store, &repo, "a");
@@ -1778,9 +1826,9 @@ fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
     assert_eq!(column(&store, "a"), "built");
     assert_eq!(supersede(&store, "a", "later").exit_code, 0);
     pass_review(&store, &repo, "later");
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]
