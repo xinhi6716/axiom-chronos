@@ -103,7 +103,7 @@ impl RoutinePage {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = false;
-                this.error = None;
+                this.error = adapter::failure(&result);
                 if this.error.is_none() {
                     if removed
                         .as_ref()
@@ -293,7 +293,7 @@ impl Render for RoutinePage {
                                     copy(lang, "Retry", "重試"),
                                     &t,
                                 )
-                                .disabled(pending && !retryable)
+                                .disabled(pending || !retryable)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.dispatch(Action::Retry(retry_id.clone()), cx)
