@@ -60,19 +60,13 @@ pub fn find(data_home: &Path) -> Res<Tectonic> {
 }
 
 pub fn find_for_tests() -> Option<Tectonic> {
-    if let Ok(argv) = base::resolve_command("AXIOM_TECTONIC_CMD", "tectonic") {
-        let first = &argv[0];
-        if Path::new(first).is_file() || base::on_path(first).is_some() {
-            return Some(Tectonic { argv });
+    match find(&base::axiom_home()) {
+        Ok(tectonic) => Some(tectonic),
+        Err(error) => {
+            eprintln!("Tectonic unavailable: {}", error.message);
+            None
         }
     }
-    if let Some(exe) = base::on_path("tectonic") {
-        return Some(Tectonic { argv: vec![exe] });
-    }
-    let fallback = "E:/codex/.toolchains/tectonic-0.17.0/tectonic.exe";
-    Path::new(fallback).is_file().then(|| Tectonic {
-        argv: vec![fallback.into()],
-    })
 }
 
 pub fn compile(t: &Tectonic, main: &Path, offline: bool, timeout: Duration) -> Res<CompileReport> {

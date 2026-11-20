@@ -124,8 +124,9 @@ impl Composer {
         let t = cx.tokens();
         let d = theme::density(cx);
         let view = cx.entity().downgrade();
+        let routine_state = self.state.clone();
         Some(
-            super::modes::mode_picker(current, None, lang, &t, d, move |mode, _, cx| {
+            super::modes::mode_picker_with_routine(current, None, lang, &t, d, move |mode, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     let typed = this.wish.read(cx).value().to_string();
                     this.state.update(cx, |s, cx| {
@@ -137,6 +138,11 @@ impl Composer {
                             s.ux.composer_prefill = None;
                         }
                     });
+                });
+            }, move |_, cx| {
+                routine_state.update(cx, |state, cx| {
+                    state.set_composing(false, cx);
+                    state.open_page(crate::desktop::ux::Page::Routine, cx);
                 });
             })
             .into_any_element(),

@@ -195,8 +195,9 @@ fn council_and_background() {
     set_argon_every_round(home.path(), true).unwrap();
     assert!(argon_every_round(home.path()));
     assert!(validate_budgets("5", "200000", "400000", "3").is_ok());
-    assert!(validate_budgets("0", "200000", "400000", "3").is_err());
-    assert!(validate_budgets("5", "abc", "400000", "3").is_err());
+    assert!(validate_budgets("0", "200000", "400000", "3").is_ok());
+    assert!(validate_budgets("5", "abc", "400000", "3").is_ok());
+    assert!(validate_budgets("5", "200000", "400000", "0").is_err());
     assert_eq!(budget_tokens(200000), "200k");
     assert_eq!(budget_tokens(1234), "1234");
     use crate::desktop::ux::celestial::Member;

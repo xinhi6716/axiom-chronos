@@ -279,6 +279,7 @@ fn append_round_trip_through_old_and_new_paths() {
         vec![
             std::ffi::OsString::from("events.jsonl"),
             std::ffi::OsString::from("events.lock"),
+            std::ffi::OsString::from("timestamp.ms"),
         ]
     );
 }

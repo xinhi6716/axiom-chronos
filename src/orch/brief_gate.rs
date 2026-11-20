@@ -1,6 +1,6 @@
 use crate::base::Res;
 use crate::orch::parse::Brief;
-use crate::seams::contracts::{RowKind, TestRow, UnitId};
+use crate::seams::contracts::{FixRoute, RowKind, TestRow, UnitId};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
@@ -10,6 +10,15 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     let _ = (store, unit, repo);
     Ok(vec![])
+}
+
+pub fn fix_route(
+    _store: &Path,
+    _unit: &UnitId,
+    _fix_round: u32,
+    _findings: &[Value],
+) -> Res<FixRoute> {
+    Ok(FixRoute::Fix)
 }
 
 pub fn matrix_rows(brief: &Brief) -> Vec<TestRow> {

@@ -214,6 +214,12 @@ fn binary_installs_all_referenced_files() {
         axiom::engine::build_id()
     ));
     let result = scan(&installed);
+    assert!(
+        installed
+            .join("pstack/principles/boundary-discipline.md")
+            .is_file(),
+        "binary installs the Pstack principles"
+    );
     assert_eq!(result.missing, BTreeSet::new());
     assert_eq!(result.malformed, BTreeSet::new());
     assert!(result.plugin_references > 0);

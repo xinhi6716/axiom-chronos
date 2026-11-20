@@ -86,17 +86,23 @@ pub fn check(store: &Path, role: Role, call: &str) -> Res<()> {
     let s = spent(store, role)?;
     if s.unknown || s.usd >= limit {
         let reason = if s.unknown { "unknown_spend" } else { "spent" };
-        events::append_event(
+        let result = events::append_if(
             store,
             kinds::BUDGET_EXCEEDED,
             None,
             None,
             json!({"role":role.name(),"limit_usd":limit,"spent_usd":if s.unknown { None } else { Some(s.usd) },"reason":reason,"call":call}),
-        )?;
-        return Err(Failure::new(
-            "budget_exceeded",
-            format!("{} budget exceeded: {reason}", role.name()),
-        ));
+            |events| {
+                if events.iter().any(|e| e.kind == kinds::BUDGET_EXCEEDED && e.data["role"] == role.name()) {
+                    Err(Failure::new("already_notified", "role budget already reported"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        if let Err(e) = result {
+            if e.kind != "already_notified" { return Err(e); }
+        }
     }
     Ok(())
 }
@@ -117,12 +123,20 @@ pub fn record(
         kinds::ROLE_SPEND,
         None,
         None,
-        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"output_tokens":output_tokens,"call":call}),
+        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":output_tokens,"unpriced_tokens":if usd.is_none() {input_tokens.saturating_add(output_tokens)} else {0},"call":call}),
     )
 }
-pub fn check_model(store: &Path, home: &Path, role: Role, call: &str, model: &str) -> Res<()> {
-    check(store, role, call)?;
-    crate::usage::pools::check(home, model)
+pub fn check_model(store: &Path, _home: &Path, role: Role, call: &str, _model: &str) -> Res<()> {
+    check(store, role, call)
+}
+
+/// A provider's complete receipt, including cache accounting and unknown pricing.
+pub fn record_receipt(store: &Path, role: Role, receipt: &Value, call: &str) -> Res<Event> {
+    let mut data = receipt.clone();
+    if !data.is_object() { return Err(Failure::new("invalid_argument", "invalid usage receipt")); }
+    data["role"] = json!(role.name());
+    data["call"] = json!(call);
+    events::append_event(store, kinds::ROLE_SPEND, None, None, data)
 }
 
 pub fn record_model(
@@ -157,7 +171,16 @@ pub fn role_for_codex(role: &str) -> Role {
 mod tests {
     use super::*;
     #[test]
-    fn spend_limits_and_unknown_are_enforced() {
+    fn record_keeps_unknown_cache_split_null() {
+        let home = tempfile::tempdir().unwrap();
+        let event = record(home.path(), Role::Reviewer, "model", Some(0.5), 10, 2, "test").unwrap();
+        for field in ["cached_input_tokens", "uncached_input_tokens"] {
+            assert!(event.data.get(field).is_some_and(Value::is_null),
+                "record must preserve an unknown cache split as present null: {field}");
+        }
+    }
+    #[test]
+    fn spend_limits_and_unknown_are_advisory() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
         record(p, Role::Reviewer, "model", Some(0.5), 10, 2, "first").unwrap();
@@ -170,10 +193,8 @@ mod tests {
         );
         assert!(check(p, Role::Reviewer, "x").is_ok());
         policy::set(p, "budget.reviewer", "0.5").unwrap();
-        assert_eq!(
-            check(p, Role::Reviewer, "second").unwrap_err().kind,
-            "budget_exceeded"
-        );
+        check(p, Role::Reviewer, "second").unwrap();
+        check(p, Role::Reviewer, "third").unwrap();
         let e = events::read_events(p, 0).unwrap();
         assert_eq!(
             e[1].data,
@@ -182,10 +203,7 @@ mod tests {
         policy::set(p, "budget.core", "2").unwrap();
         record(p, Role::Core, "unknown", None, 1, 1, "x").unwrap();
         assert!(spent(p, Role::Core).unwrap().unknown);
-        assert_eq!(
-            check(p, Role::Core, "y").unwrap_err().kind,
-            "budget_exceeded"
-        );
+        check(p, Role::Core, "y").unwrap();
         let e = events::read_events(p, 0).unwrap();
         assert_eq!(e.last().unwrap().data["reason"], "unknown_spend");
         assert!(e.last().unwrap().data["spent_usd"].is_null());

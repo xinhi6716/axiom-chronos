@@ -276,6 +276,28 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         .rev()
         .find(|e| e.kind == "verify")
         .unwrap();
+    let attempt = orch::current_attempt(&store, "fast")
+        .unwrap()
+        .unwrap_or_else(|| "1".into());
+    orch::proof::record(
+        &store,
+        "fast",
+        &json!({
+            "v": 1, "unit": "fast", "attempt_id": attempt, "tree": verify.commit,
+            "e01_revision": {"status":"PASS", "commit":verify.commit},
+            "e02_repro": {"status":"NOT_RUN"},
+            "e03_run": [
+                {"kind":"types", "status":"PASS", "command":"cargo check", "exit":0},
+                {"kind":"lint", "status":"PASS", "command":"axiom lint --code", "exit":0},
+                {"kind":"matrix", "status":"PASS", "command":"echo ok", "exit":0}
+            ],
+            "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/fast.evidence.tsv"},
+            "e05_limits": {"status":"PASS", "not_run":[]}
+        }),
+    )
+    .unwrap();
+    let accept = call(&bridge, "orch", &json!({"project":"demo","args":["--json","accept","fast","--repo",repo]}))["structuredContent"].clone();
+    assert_eq!(accept["status"], "completed", "{accept}");
     let verdict = store.join("fast.verdict.json");
     fs::write(
         &verdict,

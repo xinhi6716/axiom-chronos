@@ -11,11 +11,39 @@ pub fn path(home: &Path) -> PathBuf {
     home.join("research").join("history.jsonl")
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProviderSpend {
     pub usd: f64,
     pub priced_tokens: u64,
     pub unpriced_tokens: u64,
+}
+
+
+impl Serialize for ProviderSpend {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_json::json!({"usd":(self.unpriced_tokens == 0).then_some(self.usd),
+            "priced_usd":self.usd, "priced_tokens":self.priced_tokens,
+            "unpriced_tokens":self.unpriced_tokens,
+            "price":if self.unpriced_tokens > 0 {"unknown"} else {"priced"}}).serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for ProviderSpend {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            usd: Option<f64>,
+            #[serde(default)]
+            priced_usd: Option<f64>,
+            priced_tokens: u64,
+            unpriced_tokens: u64,
+        }
+        let value = Saved::deserialize(deserializer)?;
+        Ok(Self {
+            usd: value.priced_usd.or(value.usd).unwrap_or(0.0),
+            priced_tokens: value.priced_tokens,
+            unpriced_tokens: value.unpriced_tokens,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -144,7 +172,11 @@ impl Estimate {
                 } else {
                     String::new()
                 };
-                format!("{provider} ${:.2}{unknown}", avg.priced_usd)
+                if avg.has_unpriced && avg.priced_usd == 0.0 {
+                    format!("{provider} unknown ({} tokens unpriced)", avg.unpriced_tokens)
+                } else {
+                    format!("{provider} ${:.2}{unknown}", avg.priced_usd)
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");

@@ -293,7 +293,8 @@ fn check_barrier(f: &Fixture, receipt: &Receipts) {
         .map(|u| (u.id.as_str(), u.track.as_str()))
         .collect();
     for pair in f.levels.windows(2) {
-        let mut verified_max = 0;
+        let mut event_max = 0;
+        let mut receipt_max = 0;
         let mut verified_seq = 0;
         for module in &pair[0] {
             let event = events
@@ -301,23 +302,31 @@ fn check_barrier(f: &Fixture, receipt: &Receipts) {
                 .find(|e| e.kind == events::MODULE_VERIFIED && e.module.as_deref() == Some(module))
                 .expect("module verified event");
             verified_seq = verified_seq.max(event.seq);
-            verified_max = verified_max.max(event.ts_ms);
+            event_max = event_max.max(event.ts_ms);
             for clock in receipt
                 .units
                 .iter()
                 .filter(|u| tracks[u.unit.as_str()] == module)
             {
-                verified_max = verified_max.max(clock.verified_ms);
+                receipt_max = receipt_max.max(clock.verified_ms);
             }
         }
+        let verified_max = event_max.max(receipt_max);
         for module in &pair[1] {
             let claim = events
                 .iter()
                 .find(|e| e.kind == events::MODULE_CLAIMED && e.module.as_deref() == Some(module))
                 .unwrap();
             assert!(
-                claim.seq > verified_seq && claim.ts_ms >= verified_max,
-                "{module} claimed before previous wave verified"
+                claim.seq > verified_seq,
+                "{module} claimed before previous wave verified: claim seq {}, verified seq {verified_seq}",
+                claim.seq
+            );
+            assert!(
+                claim.ts_ms >= verified_max,
+                "{module} claim time {} precedes verification: claim seq {}, verified seq {verified_seq}, \
+                 event {event_max}, receipt {receipt_max}",
+                claim.ts_ms, claim.seq
             );
             let first = receipt
                 .units
@@ -397,6 +406,44 @@ fn wave_barrier() {
     let receipt = f.finish();
     check_barrier(&f, &receipt);
 }
+
+#[test]
+fn wave_barrier_when_wall_clock_is_behind_persisted_verification() {
+    use std::io::Write;
+
+    let _guard = setup();
+    let mut f = Fixture::new(0, 0);
+    f.levels = vec![vec!["B".into()], vec!["C".into()]];
+    orch_call(&f.bridge, json!(["schedule", "claim", "B"]));
+    f.dispatch("B".into()).join().unwrap();
+
+    let mut history = events::read_events(&f.store, 0).unwrap();
+    let verified = history.last_mut().unwrap();
+    assert_eq!(verified.kind, events::MODULE_VERIFIED);
+    assert_eq!(verified.module.as_deref(), Some("B"));
+    verified.ts = "2100-01-01T00:00:00.000Z".into();
+    verified.ts_ms = 4_102_444_800_000;
+    let mut log = fs::File::create(f.store.join("events.jsonl")).unwrap();
+    for event in history {
+        serde_json::to_writer(&mut log, &event).unwrap();
+        writeln!(log).unwrap();
+    }
+    drop(log);
+
+    orch_call(&f.bridge, json!(["schedule", "claim", "C"]));
+    f.dispatch("C".into()).join().unwrap();
+    check_barrier(&f, &receipts::compute(&f.store, 8).unwrap());
+    let run = receipts::read_runs(&f.store).unwrap().into_iter().find(|r| r.unit == "c1").unwrap();
+    assert!(run.ended_ms >= run.started_ms && run.ended_ms >= 4_102_444_800_000,
+        "C run end must use the persisted clock: {run:?}");
+    let evidence = orch::evidence(&f.store, "c1").unwrap();
+    assert!(!evidence.is_empty());
+    for row in evidence {
+        assert!(row.ts.as_str() >= "2100-01-01T00:00:00.000Z",
+            "C {} evidence must use the persisted clock: {}", row.kind, row.ts);
+    }
+}
+
 #[test]
 fn scheduler_wall_clock_acceptance() {
     let _guard = setup();

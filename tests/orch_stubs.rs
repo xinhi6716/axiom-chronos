@@ -1,3 +1,4 @@
+use axiom::{base, orch};
 use std::{
     path::Path,
     process::{Command, Output, Stdio},
@@ -29,6 +30,42 @@ fn missing(path: &str, needles: &[&str]) -> Vec<String> {
 fn require(path: &str, needles: &[&str]) {
     let missing = missing(path, needles);
     assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+#[test]
+fn sa_06_cli_composes_and_routes_upper_commands_first() {
+    let cli = norm(&source("src/cli/mod.rs"));
+    assert!(
+        cli.contains("pubmodcompose;")
+            && cli.contains("pubfnmain(args:Vec<OsString>)->i32{compose::compose();")
+            && cli.contains("\"serve\"=>{compose::compose();")
+            && cli.find("orch_upper(&store,").zip(cli.find("orch::run(&store,")).is_some_and(|(upper, lower)| upper < lower)
+            && norm(&source("src/cli/compose.rs")).contains("pubfncompose()"),
+        "SA-6: CLI and serve compose first; upper routes precede orch dispatch"
+    );
+}
+
+#[test]
+fn sa_08_accept_has_a_checked_entry() {
+    let hooks = norm(&source("src/orch/hooks.rs"));
+    assert!(
+        hooks.contains("pubfnaccept_once_checked(")
+            && hooks.contains("validation::key_for(store,module,repo)?==*k")
+            && norm(&source("src/orch/validation.rs")).contains("pubfnrun_once_checked("),
+        "SA-8: checked ACCEPT routes through the validation key check"
+    );
+}
+
+#[test]
+fn sa_09_fix_preflight_and_registration_take_typed_unit_ids() {
+    let hooks = norm(&source("src/orch/hooks.rs"));
+    assert!(
+        hooks.contains("pubfnbefore_fix_route(store:&Path,unit:&UnitId,")
+            && hooks.contains("pubfnon_unit_add_for(store:&Path,module:&str,unit:&UnitId,")
+            && hooks.contains("&UnitId::new(&row.id)")
+            && norm(&source("src/orch/brief_gate.rs")).contains("pubfnfix_route("),
+        "SA-9: typed fix preflight and registration preserve the row ID"
+    );
 }
 
 struct Cli {
@@ -531,15 +568,23 @@ fn orch_defect_add_reaches_stub() {
 }
 
 #[test]
-fn axiom_status_plain_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom status --plain", cli.run(&["status", "--plain"]));
+fn axiom_status_plain_requires_store() {
+    assert_status_requires_store("--plain");
 }
 
 #[test]
-fn axiom_status_follow_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom status --follow", cli.run(&["status", "--follow"]));
+fn axiom_status_follow_requires_store() {
+    assert_status_requires_store("--follow");
+}
+
+fn assert_status_requires_store(flag: &str) {
+    let output = Cli::new().run(&["status", flag]);
+    assert_eq!(output.status.code(), Some(2), "{}", combined(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--store or ORCH_STORE is required"),
+        "status {flag} must report the missing store: {}",
+        combined(&output)
+    );
 }
 
 #[test]
@@ -555,12 +600,27 @@ fn axiom_supervise_reaches_stub() {
 }
 
 #[test]
-fn axiom_forensics_capture_reaches_stub() {
+fn axiom_forensics_capture_writes_store_snapshot() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom forensics capture --store <store>",
-        cli.run(&["forensics", "capture", "--store", &store]),
+    let output = cli.run(&["forensics", "capture", "--store", &store]);
+    assert!(output.status.success(), "{}", combined(&output));
+    let dir: std::path::PathBuf =
+        serde_json::from_slice(&output.stdout).expect("capture must print its artifact path");
+    let store = Path::new(&store);
+    assert!(dir.starts_with(store.join("forensics")), "{dir:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("capture.json")).unwrap()).unwrap();
+    assert_eq!(manifest["version"], 1);
+    assert!(
+        manifest["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|name| name == "units.tsv")),
+        "capture manifest must list the unit snapshot: {manifest}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("units.tsv")).unwrap(),
+        std::fs::read(store.join("units.tsv")).unwrap()
     );
 }
 
@@ -645,6 +705,21 @@ fn keeps_orch_fulltest_without_platform() {
     );
 }
 
+fn quality_receipt(unit: &str, attempt_id: &str, tree: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1, "unit": unit, "attempt_id": attempt_id, "tree": tree,
+        "e01_revision": {"status":"PASS", "commit":"abc123"},
+        "e02_repro": {"status":"NOT_RUN"},
+        "e03_run": [
+            {"status":"PASS", "kind":"types", "command":"cargo check", "exit":0},
+            {"status":"PASS", "kind":"lint", "command":"axiom lint --code", "exit":0},
+            {"status":"PASS", "kind":"matrix", "command":"echo ok", "exit":0}
+        ],
+        "e04_proof": {"status":"PASS", "kind":"log", "artifact":"reports/verify.txt"},
+        "e05_limits": {"status":"PASS", "not_run":[]}
+    })
+}
+
 #[test]
 fn keeps_unit_claim_finish_review_accept() {
     if std::env::var_os("AXIOM_STUB_WORKFLOW").is_none() {
@@ -721,14 +796,11 @@ fn keeps_unit_claim_finish_review_accept() {
     .unwrap();
     assert_eq!(finished.state, "built");
     assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
-    assert_eq!(
-        orch::evidence(store, "a")
-            .unwrap()
-            .iter()
-            .map(|e| e.kind.as_str())
-            .collect::<Vec<_>>(),
-        ["run", "scope", "verify"]
-    );
+    let evidence = orch::evidence(store, "a").unwrap();
+    let kinds: Vec<_> = evidence.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds, ["run", "scope", "verify"]);
+    let receipt = quality_receipt("a", &attempt_id, &evidence[2].commit);
+    orch::proof::record(store, "a", &receipt).expect("record versioned proof for the VERIFY tree");
     run(&["accept", "m", "--repo", repo.to_str().unwrap()]);
     assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
     run(&["review-pack", "a", "--repo", repo.to_str().unwrap()]);
@@ -1067,8 +1139,27 @@ fn stubs_behave() {
     assert!(orch::brief_gate::pre_review_lint(path, "u", path)
         .unwrap()
         .is_empty());
-    assert!(orch::proof::gate(path, "u").is_ok());
-    assert!(orch::proof::record(path, "u", &Value::Null).is_ok());
+    let proof_store = path.join("proof-store");
+    std::fs::create_dir(&proof_store).unwrap();
+    let brief = proof_store.join("u.brief");
+    std::fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    std::fs::write(
+        proof_store.join("units.tsv"),
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n",
+            brief.display()
+        ),
+    )
+    .unwrap();
+    let err = orch::proof::gate(&proof_store, "u").expect_err("gate must require proof");
+    assert_eq!(err.kind, "proof_incomplete");
+    let err = orch::proof::record(&proof_store, "u", &Value::Null)
+        .expect_err("proof record must reject an unversioned receipt");
+    assert_eq!(err.kind, "proof_incomplete");
+    assert!(err.message.contains("receipt version"), "{err:?}");
+    let receipt = quality_receipt("u", "a1", "tree:123");
+    orch::proof::record(&proof_store, "u", &receipt).unwrap();
+    orch::proof::gate(&proof_store, "u").expect("passing receipt must open the gate");
     assert!(orch::registry::check_change(path, &Value::Null).is_ok());
     assert!(orch::watch::tick(path).unwrap().is_empty());
     assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
@@ -1121,7 +1212,11 @@ fn stubs_behave() {
     }
     stub(fulltest(path, path, None));
     stub(fulltest(path, path, Some("linux")));
-    stub(orch::watch::write_status(path));
+    let status_path = orch::watch::write_status(&proof_store).expect("watch must write status");
+    assert_eq!(status_path, proof_store.join("status.json"));
+    let status: Value = serde_json::from_slice(&std::fs::read(status_path).unwrap()).unwrap();
+    assert_eq!(status["version"], 1);
+    assert!(status["summary"].is_string(), "{status}");
     stub(orch::packet::packet(path));
     stub(orch::supervise::start(path, path));
     stub(orch::supervise::run(path, path));
@@ -1135,7 +1230,11 @@ fn stubs_behave() {
     stub(orch::decide::decide(path, &Value::Null));
     stub(orch::premise::record(path, "u", "p", "c"));
     stub(orch::defect::add(path, "d", "e"));
-    stub(orch::forensics::capture(path));
+    let capture = orch::forensics::capture(path).expect("forensics must capture the store");
+    assert!(
+        capture.starts_with(path.join("forensics")) && capture.join("capture.json").is_file(),
+        "forensics must write a manifest in the store: {capture:?}"
+    );
     stub(orch::pause::pause(path));
     stub(orch::pause::resume(path));
 }
@@ -1201,6 +1300,114 @@ fn planb_compile_time_table() {
     let _: (String, Vec<Vec<String>>) = (text, steps);
     let _: fn(&str) -> Res<PortableCommand> = validation::parse_portable;
     let _: fn(&PortableCommand, &Path, Duration, &[(String, String)]) -> Res<ShellRun> = validation::run_portable;
+
+    let _: fn() = axiom::cli::compose::compose;
+    use validation::ValidationKey;
+    type CheckedAccept = fn(
+        &Path,
+        &ValidationKey,
+        &dyn Fn(&ValidationKey) -> Res<bool>,
+        &mut dyn FnMut() -> Res<Value>,
+    ) -> Res<Value>;
+    let _: CheckedAccept = hooks::accept_once_checked;
+    let _: CheckedAccept = validation::run_once_checked;
+    let _: fn(&Path, &UnitId, u32, &[Value]) -> Res<FixRoute> = hooks::before_fix_route;
+    let _: fn(&Path, &UnitId, u32, &[Value]) -> Res<FixRoute> = brief_gate::fix_route;
+    let _: fn(&Path, &str, &UnitId, &str) -> Res<()> = hooks::on_unit_add_for;
+    let _ = [
+        FixRoute::Fix,
+        FixRoute::Rebrief { reason: String::new() },
+        FixRoute::PremiseCheck { tree: TreeSha::new("tree") },
+    ];
+}
+
+#[test]
+fn cli_upper_commands_keep_beta_reply_formats() {
+    use serde_json::Value;
+    let cli = Cli::new();
+    let store = cli.init_store();
+    let run = |args: &[&str]| {
+        let mut prefix = vec!["orch", "--store", &store];
+        prefix.extend_from_slice(args);
+        cli.run(&prefix)
+    };
+    let output = run(&["--json", "policy", "set", "reviewer", "both"]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert!(output.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["reviewer"], "both");
+    assert_eq!(output.stdout, format!("{result}\n").as_bytes());
+    let output = run(&["policy", "show"]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert_eq!(output.stdout, format!("{result:#}\n").as_bytes());
+    assert!(output.stderr.is_empty());
+    for args in [["status"].as_slice(), &["keep", "index"], &["cancel"], &["cancel", "index"]] {
+        let mut command = vec!["setup"];
+        command.extend_from_slice(args);
+        let output = run(&command);
+        assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+        assert_eq!(output.stdout, b"[]\n");
+        assert!(output.stderr.is_empty());
+    }
+    for (args, error) in [
+        (["setup", "start"], "missing --repo"),
+        (["setup", "keep"], "expected setup start, status, keep or cancel"),
+        (["policy", "unknown"], "expected policy show or policy set <key> <value>"),
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, format!("error: {error}\n").as_bytes());
+    }
+
+    let repo = cli.root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".axiom")).unwrap();
+    std::fs::write(
+        repo.join(".axiom/setup.json"),
+        r#"{"version":1,"steps":[{"id":"index","argv":["not-run"],"plan_independent":false}]}"#,
+    ).unwrap();
+    let output = run(&["--json", "setup", "start", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", combined(&output));
+    assert!(output.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result[0]["id"], "index");
+    assert_eq!(result[0]["state"], "skipped");
+    assert_eq!(run(&["setup", "status"]).stdout, output.stdout);
+}
+
+#[test]
+fn checked_accept_refuses_stale_or_unverifiable_keys_without_running() {
+    use axiom::{base::Failure, orch::{hooks, validation}};
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path();
+    let key = validation::key_for(store, "module", store).unwrap();
+    let mut runs = 0;
+    let mut run = || {
+        runs += 1;
+        Ok(json!("ran"))
+    };
+    let result = hooks::accept_once_checked(store, &key, &|candidate| {
+        assert_eq!(candidate, &key);
+        Ok(false)
+    }, &mut run);
+    assert_eq!(result.unwrap_err().kind, "validation_key_stale");
+    let check_error = Failure::new("test_key_error", "cannot recheck key");
+    let result = hooks::accept_once_checked(store, &key, &|_| Err(check_error.clone()), &mut run);
+    assert_eq!(result.unwrap_err(), check_error);
+    assert_eq!(hooks::accept_once(store, &key, &mut run).unwrap(), json!("ran"));
+    assert_eq!(runs, 1, "only the legacy pass-through may run");
+}
+
+#[test]
+fn fix_preflight_defaults_to_fix_and_registration_stays_pass_through() {
+    use axiom::orch::hooks::{self, FixRoute, UnitId};
+    let root = tempfile::tempdir().unwrap();
+    let unit = UnitId::new("fixture");
+    let findings = [serde_json::json!({"severity": "blocker"})];
+    assert_eq!(hooks::before_fix_route(root.path(), &unit, 2, &findings), Ok(FixRoute::Fix));
+    assert_eq!(hooks::on_unit_add_for(root.path(), "m", &unit, "brief"), Ok(()));
+    assert_eq!(hooks::on_unit_add(root.path(), "m", "brief"), Ok(()));
 }
 
 #[test]

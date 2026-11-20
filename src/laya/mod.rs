@@ -6,6 +6,7 @@ pub mod curate;
 pub mod train;
 pub mod shadow;
 pub mod pipeline;
+mod distill;
 
 use std::path::PathBuf;
 
