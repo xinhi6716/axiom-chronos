@@ -19,10 +19,11 @@ impl Steering {
     ) -> Res<SteerReply> {
         let session = session.ok_or_else(|| Failure::new("not_running", "wish is not running"))?;
         base::require_slug("steering client", &message.client)?;
-        if self
-            .owner
-            .as_ref()
-            .is_some_and(|owner| owner != &message.client)
+        if !matches!(message.request, SteerRequest::InjectInterjection { .. })
+            && self
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner != &message.client)
         {
             return Err(Failure::new(
                 "attached_elsewhere",
@@ -41,12 +42,6 @@ impl Steering {
                 None
             }
             SteerRequest::InjectInterjection { text, .. } => {
-                if self.owner.is_none() {
-                    return Err(Failure::new(
-                        "not_attached",
-                        "attach before steering this wish",
-                    ));
-                }
                 validate_text(text)?;
                 let (id, _) = crate::engine::interjections::submit(home, session, text)?
                     .ok_or_else(|| {
