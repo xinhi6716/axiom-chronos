@@ -7,7 +7,15 @@ use std::{
     path::Path,
 };
 
-pub(super) fn try_lock(store: &Path, name: &str, busy: &str) -> Res<File> {
+pub(super) struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn try_lock(store: &Path, name: &str, busy: &str) -> Res<FileLock> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -16,7 +24,7 @@ pub(super) fn try_lock(store: &Path, name: &str, busy: &str) -> Res<File> {
         .open(store.join(name))
         .map_err(io_error)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(FileLock(file)),
         Err(TryLockError::WouldBlock) => Err(Failure::new(busy, format!("{name} is held"))),
         Err(TryLockError::Error(err)) => Err(io_error(err)),
     }
@@ -125,7 +133,7 @@ mod tests {
         let store = tempfile::tempdir().unwrap();
         let acquire = || try_lock(store.path(), "watch.lock", "watch_busy");
         let lock = acquire().unwrap();
-        let duplicate = lock.try_clone().unwrap();
+        let duplicate = lock.0.try_clone().unwrap();
         assert!(
             matches!(acquire(), Err(err) if err.kind == "watch_busy"),
             "a second writer must stay excluded while the watch lock is held"

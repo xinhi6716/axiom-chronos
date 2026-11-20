@@ -685,7 +685,7 @@ pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -
     })
 }
 
-fn watch_lock(store: &Path) -> Res<fs::File> {
+fn watch_lock(store: &Path) -> Res<watch_events::FileLock> {
     if !store.is_dir() {
         return Err(Failure::new("not_found", format!("store not found: {}", store.display())));
     }
