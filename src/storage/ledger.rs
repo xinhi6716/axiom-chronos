@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
     path::{Component, Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -509,7 +509,21 @@ impl Ledger {
             .map_err(err)?;
         Ok(())
     }
+    /// Serializes lease publication with retention for overlapping paths in this ledger.
+    pub(crate) fn lock_paths(&self) -> Res<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.db.with_file_name("paths.lock"))
+            .map_err(err)?;
+        file.lock().map_err(err)?;
+        Ok(file)
+    }
+
     pub fn lease(&self, path: &Path) -> Res<Lease> {
+        let _paths = self.lock_paths()?;
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         conn.execute(

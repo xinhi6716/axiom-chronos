@@ -943,7 +943,7 @@ pub(super) fn pause_for_low_disk(
     if project_low.is_none() && home_low.is_none() {
         return Ok(None);
     }
-    let outcome = retention::pressure_cleanup(home, &policy, now_ms)?;
+    let outcome = retention::pressure_cleanup(home, &policy, now_ms, &crate::engine::build_id())?;
     let Some(low) = check(project)?.or(check(home)?) else {
         return Ok(None);
     };

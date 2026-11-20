@@ -183,14 +183,14 @@ fn nested_cache_survives_dirty_active_and_leased_cleanup() {
     f.register(&p);
     let policy = Policy::default();
     worktree::scan(&f.home, now()).unwrap();
-    retention::pressure_cleanup(&f.home, &policy, now()).unwrap();
+    retention::pressure_cleanup(&f.home, &policy, now(), &axiom::engine::build_id()).unwrap();
     assert!(nested.is_dir());
     fs::write(p.join("dirty"), "x").unwrap();
     assert_eq!(
         worktree::scan(&f.home, now()).unwrap()[0].state,
         State::Dirty
     );
-    retention::pressure_cleanup(&f.home, &policy, now()).unwrap();
+    retention::pressure_cleanup(&f.home, &policy, now(), &axiom::engine::build_id()).unwrap();
     assert!(nested.is_dir());
     fs::remove_file(p.join("dirty")).unwrap();
     f.merge(&p, "protected");

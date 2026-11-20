@@ -182,7 +182,7 @@ fn pressure_cleanup_only_removes_safe_classes() {
         .items
         .iter()
         .any(|i| i.path == ledger::normalize(&cache)));
-    let out = retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    let out = retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     for p in [&scratch, &cache, &obsolete] {
         assert!(!p.exists(), "{}", p.display());
     }
@@ -440,13 +440,13 @@ fn retention_spares_project_data() {
     for p in &paths {
         old(&l, p, n);
     }
-    retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     assert!(paths.iter().all(|p| p.exists()));
     // A safe-class parent must not erase a separately registered protected descendant.
     let parent = register(h, "parent", Class::Scratch, json!({}));
     let child = register(h, "parent/data", Class::UnitStore, json!({}));
     old(&l, &parent, n);
-    retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     assert!(child.exists());
 }
 

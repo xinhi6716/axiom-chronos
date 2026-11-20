@@ -1,7 +1,8 @@
 use crate::{
     base::{self, Failure, Res},
     storage::{
-        retention::{self, Mode},
+        ledger::normalize,
+        retention::{self, Mode, Outcome, Plan},
         usage,
         worktree::{self, Removal, State},
         Ledger, Policy,
@@ -9,7 +10,7 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::AtomicBool,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +29,22 @@ fn failure(e: Failure) -> i32 {
     eprintln!("axiom: {}", e.message);
     1
 }
+
+fn ledger_roots(home: &Path) -> Res<Vec<PathBuf>> {
+    let mut roots = vec![home.to_path_buf()];
+    let data = base::data_home()?;
+    if normalize(home) != normalize(&data) {
+        roots.push(data);
+    }
+    Ok(roots)
+}
+
+fn add_bucket(total: &mut usage::Bucket, next: usage::Bucket) {
+    total.bytes = total.bytes.saturating_add(next.bytes);
+    total.entries = total.entries.saturating_add(next.entries);
+    total.unmeasured = total.unmeasured.saturating_add(next.unmeasured);
+}
+
 pub fn command(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("clean") => clean(&args[1..]),
@@ -47,15 +64,31 @@ fn listing(args: &[String]) -> i32 {
     let home = base::axiom_home();
     let now = now();
     let result = (|| -> Res<_> {
-        let ledger = Ledger::open(&home)?;
-        ledger.reconcile(&home)?;
-        if measure {
-            ledger.measure_stale(0, Duration::from_secs(30), now)?;
-        }
         let policy = Policy::load(&home)?;
-        usage::summarize(&ledger, &home, &|e| {
-            retention::is_reclaimable(e, &policy, now)
-        })
+        let mut total = usage::Usage::default();
+        for root in ledger_roots(&home)? {
+            let ledger = Ledger::open(&root)?;
+            ledger.reconcile(&root)?;
+            if measure {
+                ledger.measure_stale(0, Duration::from_secs(30), now)?;
+            }
+            let usage = usage::summarize(&ledger, &root, &|e| {
+                retention::is_reclaimable(e, &policy, now)
+            })?;
+            for (class, bucket) in usage.by_class {
+                add_bucket(total.by_class.entry(class).or_default(), bucket);
+            }
+            for (project, bucket) in usage.by_project {
+                add_bucket(total.by_project.entry(project).or_default(), bucket);
+            }
+            for (wish, bucket) in usage.by_wish {
+                add_bucket(total.by_wish.entry(wish).or_default(), bucket);
+            }
+            add_bucket(&mut total.total, usage.total);
+            add_bucket(&mut total.reclaimable, usage.reclaimable);
+            total.untracked.extend(usage.untracked);
+        }
+        Ok(total)
     })();
     match result {
         Ok(u) => {
@@ -83,20 +116,24 @@ fn clean(args: &[String]) -> i32 {
     let now = now();
     let result = (|| -> Res<_> {
         let policy = Policy::load(&home)?;
-        retention::plan(
-            &home,
-            &policy,
-            if pressure {
-                Mode::Pressure
-            } else {
-                Mode::Routine
-            },
-            now,
-            &crate::engine::build_id(),
-        )
+        let mode = if pressure { Mode::Pressure } else { Mode::Routine };
+        let build_id = crate::engine::build_id();
+        let mut plans = Vec::new();
+        let mut combined = Plan::default();
+        for root in ledger_roots(&home)? {
+            let plan = retention::plan(&root, &policy, mode, now, &build_id)?;
+            combined.items.extend(plan.items.iter().cloned());
+            combined.kept.extend(plan.kept.iter().cloned());
+            combined.reclaimable_bytes = combined
+                .reclaimable_bytes
+                .saturating_add(plan.reclaimable_bytes);
+            combined.unmeasured = combined.unmeasured.saturating_add(plan.unmeasured);
+            plans.push((root, plan));
+        }
+        Ok((combined, plans))
     })();
     match result {
-        Ok(plan) => {
+        Ok((plan, plans)) => {
             if !json {
                 for item in &plan.items {
                     println!(
@@ -118,10 +155,19 @@ fn clean(args: &[String]) -> i32 {
                 );
             }
             let outcome = if yes {
-                match retention::execute(&home, &plan, now, &AtomicBool::new(false)) {
-                    Ok(outcome) => Some(outcome),
-                    Err(e) => return failure(e),
+                let cancel = AtomicBool::new(false);
+                let mut combined = Outcome::default();
+                for (root, plan) in plans {
+                    match retention::execute(&root, &plan, now, &cancel) {
+                        Ok(outcome) => {
+                            combined.freed_bytes =
+                                combined.freed_bytes.saturating_add(outcome.freed_bytes);
+                            combined.records.extend(outcome.records);
+                        }
+                        Err(e) => return failure(e),
+                    }
                 }
+                Some(combined)
             } else {
                 None
             };

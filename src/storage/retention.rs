@@ -415,16 +415,21 @@ fn perform(
     ledger: &Ledger,
     item: &Planned,
     now_ms: i64,
-    cancelled: bool,
+    cancelled: &dyn Fn() -> bool,
 ) -> (AuditRecord, u64) {
     let mut freed = 0;
-    let outcome = if cancelled {
+    let outcome = if cancelled() {
         "cancelled".into()
     } else {
-        match check(home, ledger, item) {
+        let checked = ledger.lock_paths().and_then(|guard| {
+            let reason = check(home, ledger, item)?;
+            Ok((guard, reason))
+        });
+        match checked {
             Err(e) => format!("failed: {e}"),
-            Ok(Some(why)) => format!("skipped: {why}"),
-            Ok(None) => match item.action {
+            Ok((_guard, _)) if cancelled() => "cancelled".into(),
+            Ok((_guard, Some(why))) => format!("skipped: {why}"),
+            Ok((_guard, None)) => match item.action {
                 Action::Delete => {
                     let result = fs::symlink_metadata(&item.path).and_then(|m| {
                         if m.is_dir() {
@@ -460,7 +465,7 @@ pub fn execute(home: &Path, plan: &Plan, now_ms: i64, cancel: &AtomicBool) -> Re
     let ledger = Ledger::open(home)?;
     let mut out = Outcome::default();
     for item in &plan.items {
-        let (rec, bytes) = perform(home, &ledger, item, now_ms, cancel.load(Ordering::SeqCst));
+        let (rec, bytes) = perform(home, &ledger, item, now_ms, &|| cancel.load(Ordering::SeqCst));
         audit(home, &rec)?;
         out.freed_bytes = out.freed_bytes.saturating_add(bytes);
         out.records.push(rec);
@@ -514,7 +519,7 @@ fn remove_one(
             item.owner = o.clone();
             item.class = Class::Scratch;
         }
-        Ok(perform(home, &ledger, &item, now_ms, cancelled).0)
+        Ok(perform(home, &ledger, &item, now_ms, &|| cancelled).0)
     })();
     let mut rec = result.unwrap_or_else(|e| AuditRecord {
         ts: base::now_iso(),
@@ -532,8 +537,8 @@ fn remove_one(
     }
     rec
 }
-pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64) -> Res<Outcome> {
-    let mut plan = plan(home, policy, Mode::Pressure, now_ms, &crate::engine::build_id())?;
+pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64, build_id: &str) -> Res<Outcome> {
+    let mut plan = plan(home, policy, Mode::Pressure, now_ms, build_id)?;
     plan.items.retain(|i| i.action == Action::Delete);
     execute(home, &plan, now_ms, &AtomicBool::new(false))
 }
