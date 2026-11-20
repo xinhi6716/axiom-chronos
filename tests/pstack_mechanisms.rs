@@ -4,6 +4,15 @@ use std::{path::Path, fs};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
 
+#[test]
+fn engine_install_ships_the_prompts_map() {
+    let home = tempfile::tempdir().unwrap();
+    let installed = axiom::engine::install(home.path(), "prompts-test", axiom::engine::FILES).unwrap();
+    let map = installed.join("pstack-map/prompts.toml");
+    assert!(map.is_file(), "the engine installer must ship the prompts adoption map");
+    assert_eq!(fs::read_to_string(map).unwrap(), include_str!("../engine/pstack-map/prompts.toml"));
+}
+
 fn session() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     goal::open(home.path(), "s", "wish", None).unwrap();
