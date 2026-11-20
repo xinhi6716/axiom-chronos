@@ -131,6 +131,12 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
     for error in [seams::claude_call().err(), seams::repo_ops().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
+    let uncomposed = axiom::memory::Memory::open(root.path());
+    assert!(
+        uncomposed.err().is_some_and(|error| error.kind == "seam_not_installed")
+            && !root.path().join("memory").exists(),
+        "uncomposed memory must report the missing graph adapter before writing"
+    );
     assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
     assert!(seams::graph_tx().is_ok(), "the CLI entry must install graph transactions");
     compose();

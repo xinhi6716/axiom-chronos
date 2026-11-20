@@ -74,6 +74,111 @@ fn storage_takes_build_identity_from_caller() {
 }
 
 #[test]
+fn cleanup_and_lease_acquisition_share_a_lock() {
+    use axiom::storage::{retention, Class, Ledger, Owner};
+    use std::{fs, sync::mpsc, thread, time::Duration};
+
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let path = root.join("scratch");
+    let child = path.join("active");
+    fs::create_dir_all(&child).unwrap();
+    let ledger = Ledger::open(root).unwrap();
+    let owner = Owner { project: "test".into(), wish: None };
+    ledger.register(&path, Class::Scratch, &owner, json!({})).unwrap();
+    let lease = ledger.lease(&child).unwrap();
+
+    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(root.join("storage/paths.lock")).unwrap();
+    lock.lock().unwrap();
+    let (remove_started, starting_remove) = mpsc::channel();
+    let (removed, removal) = mpsc::channel();
+    let (lease_started, starting_lease) = mpsc::channel();
+    let (leased, leasing) = mpsc::channel();
+    thread::scope(|scope| {
+        let path = &path;
+        let child = &child;
+        scope.spawn(move || {
+            remove_started.send(()).unwrap();
+            let result = retention::remove_entry(root, path, "test", 42).outcome;
+            removed.send(result).unwrap();
+        });
+        scope.spawn(move || {
+            let ledger = Ledger::open(root).unwrap();
+            lease_started.send(()).unwrap();
+            let new_lease = ledger.lease(child);
+            leased.send(new_lease).unwrap();
+        });
+        starting_remove.recv().unwrap();
+        starting_lease.recv().unwrap();
+        let removal_while_locked = removal.recv_timeout(Duration::from_millis(400));
+        let lease_while_locked = leasing.try_recv();
+        drop(lock);
+        assert!(
+            matches!(removal_while_locked, Err(mpsc::RecvTimeoutError::Timeout))
+                && matches!(lease_while_locked, Err(mpsc::TryRecvError::Empty)),
+            "cleanup and acquisition must both wait for the shared path lock"
+        );
+        assert_eq!(removal.recv().unwrap(), "skipped: in use");
+        assert!(leasing.recv().unwrap().is_ok());
+    });
+    assert!(path.is_dir());
+    drop(lease);
+    assert_eq!(retention::remove_entry(root, &path, "test", 43).outcome, "done");
+    assert!(!path.exists());
+}
+
+fn check_cli_storage_roots(split: bool) {
+    use axiom::storage::{Class, Ledger, Owner};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("config");
+    let data = temp.path().join(if split { "data" } else { "config/." });
+    let roots = if split { vec![&home, &data] } else { vec![&home] };
+    let owner = Owner { project: "test".into(), wish: None };
+    for root in &roots {
+        let path = root.join("scratch-test");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("data"), b"12345").unwrap();
+        let ledger = Ledger::open(root).unwrap();
+        ledger.register(&path, Class::Scratch, &owner, json!({})).unwrap();
+        ledger.touch(&path, 0).unwrap();
+    }
+    let run = |args: &[&str]| -> serde_json::Value {
+        let output = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .env("AXIOM_HOME", &home)
+            .env("AXIOM_DATA_HOME", &data)
+            .args(args)
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let usage = run(&["storage", "--json", "--measure"]);
+    let preview = run(&["storage", "clean", "--json"]);
+    assert!(roots.iter().all(|root| root.join("scratch-test").exists()));
+    let result = run(&["storage", "clean", "--pressure", "--yes", "--json"]);
+    assert_eq!(
+        (usage["by_class"]["scratch"]["bytes"].as_u64().unwrap(),
+            preview["plan"]["items"].as_array().unwrap().len(),
+            result["outcome"]["records"].as_array().unwrap().len(),
+            roots.iter().filter(|root| root.join("scratch-test").exists()).count()),
+        (5 * roots.len() as u64, roots.len(), roots.len(), 0),
+        "listing, routine preview and confirmed pressure cleanup must cover each distinct ledger once"
+    );
+}
+
+#[test]
+fn storage_cli_covers_split_roots() {
+    check_cli_storage_roots(true);
+}
+
+#[test]
+fn storage_cli_counts_same_root_once() {
+    check_cli_storage_roots(false);
+}
+
+#[test]
 fn hook_line_limit_comes_from_base() {
     no_module(
         "src/usage/scan.rs",
