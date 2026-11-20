@@ -87,7 +87,7 @@ fn menu_anchor_and_center() {
 
 fn has_context_menu(source: &str) -> bool {
     source.contains("this.open_cursor_menu(window, cx)")
-        && source.contains("PopupMenu::new(menu_id, ") && source.contains("MouseButton::Right")
+        && source.contains("PopupMenu::new(\"popup-menu\", ") && source.contains("MouseButton::Right")
 }
 
 #[test]

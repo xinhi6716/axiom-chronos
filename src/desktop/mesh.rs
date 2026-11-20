@@ -2332,7 +2332,7 @@ impl Mesh {
                 .into_any_element()), research,
                 state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d)), paper]
         };
-        let menu_id = self.menu.id();
+        let menu_scope = self.menu.id();
         let menu_entries = self.menu.current().map(|(target, _)| state.menu_entries(target)).unwrap_or_default();
         let mesh = this.clone();
         let tip_node = tip_node.filter(|_| self.menu.current().is_none());
@@ -2399,7 +2399,7 @@ impl Mesh {
             .child(self.view_controls(zoom_label, &t, cx))
             .when_some(self.menu.current(), |this, (target, position)| {
                 let close = cx.entity().downgrade();
-                let mut menu = PopupMenu::new(menu_id, &t)
+                let mut menu = PopupMenu::new("popup-menu", &t)
                     .track_focus(&self.menu_focus)
                     .on_dismiss(move |window, cx| {
                         let _ = close.update(cx, |this, cx| {
@@ -2416,7 +2416,7 @@ impl Mesh {
                         let _ = mesh.update(cx, |this, cx| this.run_menu_action(action, target.clone(), window, cx));
                     });
                 }
-                let menu = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                let menu = div().id(menu_scope).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                         if this.menu.dismiss().is_some() { window.focus(&this.focus, cx); cx.notify(); }
                     })).child(menu);
