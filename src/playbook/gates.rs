@@ -1,4 +1,6 @@
-use super::{answers, catalog::Entry, hillclimb, intake, records::*, reply, skills, Playbook};
+use super::{
+    answers, catalog::Entry, check_reply, hillclimb, intake, records::*, skills, Playbook,
+};
 use crate::base::{Failure, Res};
 use serde::Deserialize;
 use std::{
@@ -246,7 +248,7 @@ impl<'a> Context<'a> {
             "answer" => answers::validate(s, &self.goal, self.entry.playbook)
                 .and_then(|answer| answers::offer(&answer))
                 .map(|_| ()),
-            "reply" => reply::check_reply(s),
+            "reply" => check_reply(s),
             "harness" => hillclimb::audit(s, &self.unit, false, false).map(|_| ()),
             "hillclimb-stop" => hillclimb::audit(s, &self.unit, false, true).map(|_| ()),
             "coverage" => self.coverage(),
@@ -738,23 +740,17 @@ pub(super) fn visual_diff(s: &Path) -> Res<Visual> {
     Ok(visual)
 }
 
-pub fn check_step(store: &Path, step: &str) -> Res<()> {
+pub(super) fn check_step(store: &Path, step: &str) -> Res<()> {
     let step = step.trim().to_ascii_lowercase();
     let phase = Phase::of(&step);
-    if phase == Phase::Close {
-        return done_gate(store);
-    }
     let ctx = Context::load(store)?;
     ctx.run(&step, phase)?;
+    if phase == Phase::Close {
+        ctx.audit_journal()?;
+        return check_reply(store);
+    }
     if let Some(spec) = ctx.entry.steps.iter().find(|s| s.id == step) {
         ctx.gate(spec.gate)?;
     }
     Ok(())
-}
-
-pub fn done_gate(store: &Path) -> Res<()> {
-    let ctx = Context::load(store)?;
-    ctx.run("close", Phase::Close)?;
-    ctx.audit_journal()?;
-    reply::check_reply(store)
 }

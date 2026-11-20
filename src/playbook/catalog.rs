@@ -185,12 +185,8 @@ pub(super) fn entry(playbook: Playbook) -> Res<&'static Entry> {
         .ok_or_else(|| invalid(super::id(playbook)))
 }
 
-pub fn try_reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
+pub fn reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
     entry(p).map(|e| e.fields.clone())
-}
-
-pub fn reply_fields(p: Playbook) -> Vec<&'static str> {
-    try_reply_fields(p).unwrap_or_else(|e| panic!("{}: {}", e.kind, e.message))
 }
 
 #[cfg(test)]
@@ -224,11 +220,13 @@ mod tests {
         let bad = corrupted();
         assert!(bad.is_err(), "the fixture must be a failing catalog");
         INSTALLED.with(|slot| *slot.borrow_mut() = Some(bad));
-        let fields = try_reply_fields(Playbook::AuthoringASkill);
+        let fields = crate::playbook::try_reply_fields(Playbook::AuthoringASkill);
         let mode = effective_mode(Playbook::BugFix, "change", "fix the counter");
         let reply = check_reply(store.path());
         let step = check_step(store.path(), "dispatch");
-        let bare = catch_unwind(AssertUnwindSafe(|| reply_fields(Playbook::AuthoringASkill)));
+        let bare = catch_unwind(AssertUnwindSafe(|| {
+            crate::playbook::reply_fields(Playbook::AuthoringASkill)
+        }));
         INSTALLED.with(|slot| *slot.borrow_mut() = None);
         assert_eq!(
             fields.err().map(|e| e.kind).as_deref(),

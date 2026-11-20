@@ -4,10 +4,6 @@ use std::{collections::BTreeMap, path::Path};
 
 type Fields = BTreeMap<String, String>;
 
-pub fn check_reply(store: &Path) -> Res<()> {
-    resolved_reply(store).map(|_| ())
-}
-
 pub fn resolved_reply(store: &Path) -> Res<Vec<(&'static str, String)>> {
     resolve_with_lint(store, crate::prose::against_digest)
 }

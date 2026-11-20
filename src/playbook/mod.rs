@@ -7,11 +7,13 @@ mod records;
 mod reply;
 mod skills;
 
+use crate::base::Res;
+use std::path::Path;
+
 pub use answers::forensics_follow_up;
-pub use catalog::{catalog, reply_fields, try_reply_fields, Entry, Step};
-pub use gates::{check_step, done_gate};
-pub use intake::{classify, design_checkpoint, effective_mode, intake};
-pub use reply::{check_reply, resolved_reply};
+pub use catalog::{catalog, reply_fields as try_reply_fields, Entry, Step};
+pub use intake::{design_checkpoint, effective_mode};
+pub use reply::resolved_reply;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Playbook {
@@ -106,4 +108,28 @@ pub struct Intake {
     pub known: Vec<String>,
     pub constraints: Vec<String>,
     pub unattended: bool,
+}
+
+pub fn intake(wish: &str) -> Intake {
+    intake::intake(wish)
+}
+
+pub fn classify(wish: &str, mode: &str) -> Option<Playbook> {
+    intake::classify(wish, mode)
+}
+
+pub fn reply_fields(p: Playbook) -> Vec<&'static str> {
+    try_reply_fields(p).unwrap_or_else(|e| panic!("{}: {}", e.kind, e.message))
+}
+
+pub fn check_step(store: &Path, step: &str) -> Res<()> {
+    gates::check_step(store, step)
+}
+
+pub fn check_reply(store: &Path) -> Res<()> {
+    resolved_reply(store).map(|_| ())
+}
+
+pub fn done_gate(store: &Path) -> Res<()> {
+    check_step(store, "close")
 }

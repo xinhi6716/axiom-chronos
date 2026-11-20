@@ -50,7 +50,7 @@ fn each_reply_contract_refuses_a_missing_field() {
                 .to_string(),
         )
         .unwrap();
-        let fields = playbook::reply_fields(entry.playbook);
+        let fields = playbook::try_reply_fields(entry.playbook).unwrap();
         for missing in &fields {
             let records: serde_json::Map<_, _> = fields
                 .iter()

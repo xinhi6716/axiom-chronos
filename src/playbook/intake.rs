@@ -20,7 +20,7 @@ fn phrases(text: &str, choices: &[&str]) -> bool {
     })
 }
 
-pub fn intake(wish: &str) -> Intake {
+pub(super) fn intake(wish: &str) -> Intake {
     let mut result = Intake {
         done: None,
         proof: None,
@@ -167,7 +167,7 @@ pub fn effective_mode(p: Playbook, mode: &str, wish: &str) -> Res<&'static str> 
     )
 }
 
-pub fn classify(wish: &str, mode: &str) -> Option<Playbook> {
+pub(super) fn classify(wish: &str, mode: &str) -> Option<Playbook> {
     use Playbook::*;
     let p = normalized(wish);
     let text = p.trim();
