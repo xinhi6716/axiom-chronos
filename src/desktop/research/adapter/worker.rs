@@ -76,6 +76,11 @@ impl Worker {
                     self.set_view(tab, view);
                     self.update_tab(tab);
                 }
+                Command::SavePreferences(change, reply) => {
+                    let result = self.save_preferences(change);
+                    self.record_session_update(result);
+                    let _ = reply.send(());
+                }
                 Command::Sample(node, count, seed) => self.sample(node, count, seed),
                 Command::Correct(c) => self.correct(c),
                 Command::Export(action, dest) => self.export(action, dest),
@@ -102,31 +107,29 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(tab, view.clone());
+        if let Some(ix) = &self.index {
+            let result = self.save_preferences(SessionUpdate::View(
+                ix.located().manifest.research_id.clone(),
+                tab.key().into(),
+                view,
+            ));
+            self.record_session_update(result);
+        }
+    }
+    fn save_preferences(&mut self, change: SessionUpdate) -> Res<()> {
         if let (Some(ix), Some(home)) = (&self.index, &self.seams.research_home) {
             if safe_home(home, ix) {
                 #[cfg(test)]
                 persistence_accept::before_write();
-                let result = session_update(
-                    home,
-                    SessionUpdate::View(
-                        ix.located().manifest.research_id.clone(),
-                        tab.key().into(),
-                        view,
-                    ),
-                );
-                self.record_session_update(result);
+                self.prefs = session_update(home, change)?;
             }
         }
+        Ok(())
     }
-    fn record_session_update(&mut self, result: Res<SessionPrefs>) {
-        let notices = match result {
-            Ok(prefs) => {
-                self.prefs = prefs;
-                Vec::new()
-            }
-            Err(error) => vec![error.message],
-        };
-        self.outputs.preference_notices.replace(notices);
+    fn record_session_update(&self, result: Res<()>) {
+        if let Err(error) = result {
+            self.outputs.preference_notices.replace(vec![error.message]);
+        }
     }
     fn notify_preview(signals: &mut Vec<MapSignal>) {
         for signal in std::mem::take(signals) {
@@ -227,7 +230,8 @@ impl Worker {
                                 root: reference.root,
                                 store: reference.store,
                             }),
-                        );
+                        )
+                        .map(|prefs| self.prefs = prefs);
                         self.record_session_update(result);
                     }
                 }

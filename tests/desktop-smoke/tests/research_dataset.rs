@@ -42,6 +42,7 @@ fn failed_session_save_is_visible(cx: &mut TestAppContext) {
     click(cx, window, "research-tab-dataset");
     let end = Instant::now() + Duration::from_secs(2);
     let lines = loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
         let lines = capture(cx, window);
         if lines
             .iter()

@@ -300,6 +300,7 @@ enum Command {
     Entity(String),
     View(dto::Tab, dto::TabView, bool),
     Filters(dto::Tab, Vec<dto::Filter>),
+    SavePreferences(SessionUpdate, mpsc::Sender<()>),
 }
 impl ResearchAdapter {
     pub fn new(
@@ -435,6 +436,15 @@ impl ResearchAdapter {
     }
     pub(super) fn view_saved(&self, tab: dto::Tab, view: dto::TabView) {
         self.send(Command::View(tab, view, false));
+    }
+    pub(super) fn save_preferences(
+        &self,
+        change: SessionUpdate,
+        reply: mpsc::Sender<()>,
+    ) -> bool {
+        self.sender
+            .send(Command::SavePreferences(change, reply))
+            .is_ok()
     }
     #[cfg(test)]
     pub(super) fn flush(&self) {

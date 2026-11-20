@@ -113,7 +113,6 @@ pub struct Workbench {
     pending: Option<ResearchRef>,
     loading_prefs: bool,
     generation: u64,
-    saves: Option<mpsc::Sender<SessionCommand>>,
     notice_text: Option<String>,
 }
 impl Workbench {
@@ -143,8 +142,8 @@ impl Workbench {
         let port: Arc<dyn crate::desktop::ux::seams::research::ResearchPort> =
             Arc::new(adapter.clone());
         let loading_prefs = seams.research_home.is_some();
-        let saves = seams.research_home.as_deref().map(session_queue);
-        if let Some(queue) = &saves {
+        if let Some(home) = seams.research_home.as_deref() {
+            let queue = session_queue(home);
             let (reply, response) = mpsc::channel();
             let _ = queue.send(SessionCommand::Load(reply));
             let task = cx.background_spawn(async move { response.recv().unwrap_or_default() });
@@ -188,26 +187,27 @@ impl Workbench {
             pending: None,
             loading_prefs,
             generation: 0,
-            saves,
             notice_text: None,
         }
     }
     fn save(&mut self, change: SessionUpdate, cx: &mut Context<Self>) {
-        let Some(tx) = &self.saves else { return };
+        if self.seams.research_home.is_none() {
+            return;
+        }
         let (reply, response) = mpsc::channel();
-        let sent = tx.send(SessionCommand::Update(change, reply));
+        let sent = self.map_adapter.save_preferences(change, reply);
         let task = cx.background_spawn(async move {
-            if sent.is_err() {
+            if !sent {
                 return Err(crate::base::Failure::new(
                     "session_save",
                     "session writer stopped",
                 ));
             }
-            response.recv().unwrap_or_else(|_| {
-                Err(crate::base::Failure::new(
+            response.recv().map_err(|_| {
+                crate::base::Failure::new(
                     "session_save",
                     "session writer did not acknowledge the save",
-                ))
+                )
             })
         });
         cx.spawn(async move |this, cx| {
@@ -286,8 +286,7 @@ impl Workbench {
         self.persistence_safe = false;
         self.tab = Tab::Map;
         self.load = LoadState::Opening;
-        self.port.remember(&mut self.prefs, r.clone());
-        self.save(SessionUpdate::Remember(r), cx);
+        self.port.remember(&mut self.prefs, r);
         let deterministic = cx.background_executor().is_test();
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
