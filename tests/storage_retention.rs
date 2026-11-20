@@ -87,6 +87,31 @@ fn an_absent_engine_cannot_displace_the_last_previous_copy() {
 }
 
 #[test]
+fn retention_only_plans_installed_children_of_the_engine_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let older = register(home, "engine/older", Class::EngineCopy, json!({}));
+    let previous = register(home, "engine/previous", Class::EngineCopy, json!({}));
+    let outside = register(home, "elsewhere", Class::EngineCopy, json!({}));
+    let nested = register(home, "engine/subdir/nested", Class::EngineCopy, json!({}));
+    let file = home.join("engine/ordinary-file");
+    fs::write(&file, "keep").unwrap();
+    ledger.register(&file, Class::EngineCopy, &owner(), json!({})).unwrap();
+    for (path, at) in [(&older, 10), (&previous, 20), (&outside, 30), (&nested, 40), (&file, 50)] {
+        ledger.touch(path, at).unwrap();
+    }
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100, "active").unwrap();
+        let deletions: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
+        assert_eq!(
+            deletions, [ledger::normalize(&older)],
+            "only installed direct engine directories may be ranked or scheduled for deletion"
+        );
+    }
+}
+
+#[test]
 fn pressure_cleanup_only_removes_safe_classes() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path();
