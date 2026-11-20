@@ -19,6 +19,8 @@ use std::{
 pub struct Finding {
     pub id: String,
     pub stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
     pub item: String,
     pub reason: String,
 }
@@ -97,7 +99,7 @@ impl Adjudicator for MemberAdjudicator<'_> {
         let scratch = Scratch(dir);
         let call = MemberCall {
             member: self.0.name().into(), stage: "adjudication".into(),
-            prompt: format!("Adjudicate each finding against the plan. Return exactly one ruling for each finding, with a reason; list dropped change IDs.\nPlan:\n{plan}\nFindings:\n{}\n", serde_json::to_string(findings).map_err(|e| Failure::new("json", e.to_string()))?),
+            prompt: format!("Adjudicate each finding against the plan. Return exactly one ruling per finding with a reason. List dropped change IDs. If you uphold a complexity finding against a change still in the plan, drop its original ID.\nPlan:\n{plan}\nFindings:\n{}\n", serde_json::to_string(findings).map_err(|e| Failure::new("json", e.to_string()))?),
             readable: vec![], out_dir: scratch.0.clone(), schema: schema.clone(), timeout_s: 900,
         };
         let reply = self.0.call(&call, stop);
@@ -177,12 +179,14 @@ mod tests {
             Finding {
                 id: "R1".into(),
                 stage: Stage::RedTeam,
+                check: Some("complexity".into()),
                 item: "a".into(),
                 reason: "risk".into(),
             },
             Finding {
                 id: "P1".into(),
                 stage: Stage::PreMortem,
+                check: None,
                 item: "b".into(),
                 reason: "risk".into(),
             },

@@ -131,7 +131,11 @@ impl Adjudicator for Judge {
                 .take(if self.missing { 1 } else { findings.len() })
                 .map(|f| Ruling {
                     finding: f.id.clone(),
-                    decision: RulingDecision::Upheld,
+                    decision: if f.check.as_deref() == Some("complexity") {
+                        RulingDecision::Overruled
+                    } else {
+                        RulingDecision::Upheld
+                    },
                     reason: "yes".into(),
                 })
                 .collect(),

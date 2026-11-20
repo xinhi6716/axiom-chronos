@@ -233,18 +233,21 @@ fn investigator_note(o: &investigation::MemberOutcome) -> Option<String> {
 /// The prompt for a red-team, pre-mortem or synthesis turn. It names the stage's task and
 /// carries the stage's schema itself, so every member is asked for exactly the JSON that is
 /// checked, whether or not its transport also passes the schema.
-fn stage_prompt(stage: Stage, question: &str, dir: &Path, shape: &Value) -> Res<String> {
+fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) -> Res<String> {
     let task = match stage {
         Stage::RedTeam => "Red team the council's result. Give a verdict (pass, revise or reject) and one finding per problem: its check (out_of_scope, overclaim, unfalsifiable or complexity), the item it concerns and the reason.",
         Stage::PreMortem => "Pre-mortem: assume the plan was carried out and failed. Return {\"failures\":[{\"scenario\":\"...\",\"item\":\"...\",\"likelihood\":\"low|medium|high\",\"mitigation\":\"...\"}]} with one entry per likely failure: scenario is how it failed, item the claim or change it concerns, likelihood low, medium or high, and mitigation what would prevent it.",
         _ => "Synthesize the dossier, council, red team and pre-mortem: a summary, conclusions (id, claim, confidence, evidence), open questions, priority checks and the final plan.",
     };
+    let dossier = read_json(&dir.join(Stage::Dossier.artifact()))?;
     let mut prompt = format!(
-        "Question: {question}\nDossier: {}\nCouncil: {}\n",
-        read_json(&dir.join(Stage::Dossier.artifact()))?,
+        "Question: {}\nDossier: {dossier}\nCouncil: {}\n",
+        cfg.question,
         read_json(&dir.join(Stage::Council.artifact()).join("digest.json"))?
     );
     if stage == Stage::Synthesis {
+        let history = super::location_history::for_dossier(&cfg.cwd, &dossier)?;
+        prompt.push_str(&format!("Source history (evidence): {history}\n"));
         prompt.push_str(&format!(
             "Red team: {}\nPre-mortem: {}\n",
             read_json(&dir.join(Stage::RedTeam.artifact()))?,
@@ -274,6 +277,7 @@ fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
                 out.push(Finding {
                     id: format!("{}{}", prefix, i + 1),
                     stage,
+                    check: v["check"].as_str().map(str::to_owned),
                     item: v[item].as_str().unwrap_or_default().into(),
                     reason: v[reason].as_str().unwrap_or_default().into(),
                 });
@@ -282,7 +286,7 @@ fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
     }
     out
 }
-fn validate_rulings(a: &Adjudication, f: &[Finding]) -> Res<()> {
+fn validate_rulings(a: &Adjudication, f: &[Finding], plan: &Value) -> Res<()> {
     let expected: HashSet<_> = f.iter().map(|f| f.id.as_str()).collect();
     let mut seen = HashSet::new();
     for r in &a.rulings {
@@ -292,6 +296,18 @@ fn validate_rulings(a: &Adjudication, f: &[Finding]) -> Res<()> {
     }
     if seen.len() != expected.len() {
         return Err(Failure::new("malformed", "missing ruling for finding"));
+    }
+    if plan.get("schema_version").is_some() {
+        for finding in f.iter().filter(|f| f.check.as_deref() == Some("complexity")) {
+            let upheld = a.rulings.iter().any(|r| r.finding == finding.id
+                && r.decision == super::adjudication::RulingDecision::Upheld);
+            let in_plan = plan["changes"].as_array().into_iter().flatten()
+                .any(|change| change["id"].as_str() == Some(&finding.item));
+            if upheld && in_plan && !a.dropped_changes.contains(&finding.item) {
+                return Err(Failure::new("malformed", format!(
+                    "upheld complexity finding {} leaves {} unchanged", finding.id, finding.item)));
+            }
+        }
     }
     Ok(())
 }
@@ -379,7 +395,12 @@ fn publish(store: &Path, project: &Path, plan: &Value, red: &Value, adjudication
             final_plan.push_str(&format!("- {}\n", item.as_str().unwrap_or_default()));
         }
     }
-    write_json(&dir.join("plan.json"), plan)?;
+    let mut effective = plan.clone();
+    if effective.get("schema_version").is_some() {
+        effective["changes"].as_array_mut().unwrap().retain(|change|
+            !adjudication.dropped_changes.iter().any(|id| Some(id.as_str()) == change["id"].as_str()));
+    }
+    write_json(&dir.join("plan.json"), &effective)?;
     write_json(&dir.join("review.json"), red)?;
     base::atomic_write(&dir.join("ruling.md"), ruling.as_bytes()).map_err(io)?;
     base::atomic_write(&dir.join("plan-final.md"), final_plan.as_bytes()).map_err(io)?;
@@ -583,7 +604,7 @@ pub fn run(
                             json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":super::plan_schema::new_audit_schema()?}}),
                         ),
                     };
-                    let context = stage_prompt(stage, &cfg.question, &dir, &shape)?;
+                    let context = stage_prompt(stage, cfg, &dir, &shape)?;
                     let (value, reported) = call_member(
                         member,
                         stage.as_str(),
@@ -608,7 +629,7 @@ pub fn run(
                     let pre = read_json(&dir.join(Stage::PreMortem.artifact()))?;
                     let f = findings(&red, &pre);
                     let a = adjudicator.adjudicate(&synth["plan"], &f, stop)?;
-                    validate_rulings(&a, &f)?;
+                    validate_rulings(&a, &f, &synth["plan"])?;
                     write_json(&path, &a)?;
                 }
             }
@@ -659,7 +680,7 @@ pub fn run(
         let a: Adjudication =
             serde_json::from_value(read_json(&dir.join(Stage::Adjudication.artifact()))?)
                 .map_err(|e| Failure::new("malformed", e.to_string()))?;
-        validate_rulings(&a, &findings(&red, &pre))?;
+        validate_rulings(&a, &findings(&red, &pre), &synth["plan"])?;
         let completed = (|| {
             publish(&cfg.store, &cfg.cwd, &synth["plan"], &red, &a)?;
             budget.lock().unwrap().refresh()?;

@@ -1,8 +1,127 @@
-use crate::base::{Failure, Res};
-use serde_json::Value;
+use crate::base::{proc, Failure, Res};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path},
+    process::{Command, Stdio},
+    sync::LazyLock,
+};
 
-fn discussions(_history: &str, _fetch: impl FnMut(u64) -> Res<Value>) -> Res<Vec<Value>> {
-    Err(Failure::new("not_implemented", "PR discussion collection"))
+fn unavailable(message: impl ToString) -> Failure {
+    Failure::new("history_unavailable", message.to_string())
+}
+
+fn output(command: &mut Command) -> Res<String> {
+    let result = command.stdin(Stdio::null()).output().map_err(unavailable)?;
+    if !result.status.success() {
+        return Err(unavailable(format!("{}: {}", command.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&result.stderr).trim())));
+    }
+    String::from_utf8(result.stdout).map_err(unavailable)
+}
+
+fn git(project: &Path) -> Command {
+    let mut command = proc::cmd("git");
+    command.current_dir(project).args(["--no-pager", "--literal-pathspecs"]);
+    command
+}
+
+fn location(source: &str) -> Option<(&str, Option<(u32, u32)>)> {
+    let (path, range) = if let Some((path, lines)) = source.rsplit_once(':') {
+        let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+        let (first, last) = (first.parse::<u32>().ok()?, last.parse::<u32>().ok()?);
+        if first == 0 || last < first { return None; }
+        (path, Some((first, last)))
+    } else {
+        (source, None)
+    };
+    if path.is_empty() || path.contains([':', '\\', '\0'])
+        || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    Some((path, range))
+}
+
+fn history(project: &Path, path: &str, range: Option<(u32, u32)>) -> Res<String> {
+    let mut command = git(project);
+    command.args(["log", "--no-patch", "--no-ext-diff", "--no-textconv", "--format=%H%n%B"]);
+    if let Some((first, last)) = range {
+        let tracked = output(git(project).args(["ls-tree", "HEAD", "--", path]))?;
+        if tracked.split_whitespace().nth(1) == Some("blob") {
+            return output(command.arg(format!("-L{first},{last}:{path}")));
+        }
+    }
+    output(command.args(["--follow", "--", path]))
+}
+
+fn discussions(history: &str, mut fetch: impl FnMut(u64) -> Res<Value>) -> Res<Vec<Value>> {
+    static PR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:\bpull request\s+#|\bPR\s+#|\(#)([1-9][0-9]*)\b").unwrap()
+    });
+    let mut seen = BTreeSet::new();
+    let mut results = Vec::new();
+    for hit in PR.captures_iter(history) {
+        let number = hit[1].parse().map_err(unavailable)?;
+        if seen.insert(number) { results.push(fetch(number)?); }
+    }
+    Ok(results)
+}
+
+fn pull_request(project: &Path, number: u64) -> Res<Value> {
+    let remote = output(git(project).args(["remote", "get-url", "origin"]))?;
+    let remote = remote.trim().trim_end_matches('/');
+    let slug = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        .iter().find_map(|prefix| remote.strip_prefix(prefix))
+        .ok_or_else(|| unavailable(format!("PR #{number}: no GitHub origin for this project")))?;
+    let slug = slug.strip_suffix(".git").unwrap_or(slug);
+    let (owner, repo) = slug.split_once('/').ok_or_else(|| unavailable("invalid GitHub repository"))?;
+    if ![owner, repo].iter().all(|v| !v.is_empty() && *v != "." && *v != ".."
+        && v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))) {
+        return Err(unavailable("invalid GitHub repository"));
+    }
+    let get = |route: String, pages: bool, projection: &str| -> Res<Value> {
+        let mut command = proc::cmd("gh");
+        command.current_dir(project).env("GH_PROMPT_DISABLED", "1")
+            .args(["api", "--hostname", "github.com", "--method", "GET"]);
+        if pages { command.args(["--paginate", "--slurp"]); }
+        let raw = output(command.arg(format!("repos/{slug}/{route}")).args(["--jq", projection]))?;
+        serde_json::from_str(&raw).map_err(unavailable)
+    };
+    let thread = "[.[][] | {author:.user.login, body, url:.html_url}]";
+    Ok(json!({
+        "pull_request":get(format!("pulls/{number}"), false, "{number,title,author:.user.login,body,url:.html_url}")?,
+        "comments":get(format!("issues/{number}/comments"), true, thread)?,
+        "reviews":get(format!("pulls/{number}/reviews"), true, "[.[][] | {author:.user.login,state,body,url:.html_url}]")?,
+        "review_comments":get(format!("pulls/{number}/comments"), true, thread)?,
+    }))
+}
+
+pub(super) fn for_dossier(project: &Path, dossier: &Value) -> Res<Value> {
+    let sources: BTreeSet<_> = dossier["items"].as_array().into_iter().flatten()
+        .flat_map(|item| item["sources"].as_array().into_iter().flatten())
+        .filter_map(|reference| reference["source"].as_str())
+        .map(|source| source.replace('\\', "/"))
+        .collect();
+    let checkout = project.join(".git").try_exists().map_err(unavailable)?;
+    let has_head = if checkout && !sources.is_empty() {
+        let head = git(project).args(["rev-parse", "--verify", "--quiet", "HEAD"]).output().map_err(unavailable)?;
+        match head.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => return Err(unavailable(String::from_utf8_lossy(&head.stderr))),
+        }
+    } else { false };
+    let mut locations = Vec::new();
+    let mut commits = String::new();
+    for source in sources {
+        let Some((path, range)) = location(&source) else { continue; };
+        let records = if has_head { history(project, path, range)? } else { String::new() };
+        commits.push_str(&records);
+        commits.push('\n');
+        locations.push(json!({"source":source, "history":if records.is_empty() { "no record" } else { &records }}));
+    }
+    Ok(json!({"locations":locations,"pull_requests":discussions(&commits, |id| pull_request(project, id))?}))
 }
 
 #[cfg(test)]
