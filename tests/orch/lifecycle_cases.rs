@@ -14,15 +14,20 @@ fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = root.join("repo");
     let store = root.join("store");
     fs::create_dir_all(&repo).unwrap();
-    for d in ["reports", "inbox"] {
-        fs::create_dir_all(store.join(d)).unwrap();
-    }
     assert!(Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
         .status()
         .unwrap()
         .success());
+    seed_unit_a(&store, &repo);
+    (store, repo)
+}
+
+fn seed_unit_a(store: &Path, repo: &Path) {
+    for d in ["reports", "inbox"] {
+        fs::create_dir_all(store.join(d)).unwrap();
+    }
     fs::write(repo.join("a.txt"), "a").unwrap();
     let brief = store.join("a.brief");
     fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
@@ -34,7 +39,6 @@ fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
         ),
     )
     .unwrap();
-    (store, repo)
 }
 fn begin(store: &Path, repo: &Path) -> Begin {
     begin_unit(store, "a", "worker", repo, false).unwrap()
@@ -1407,30 +1411,26 @@ fn not_ready(store: &Path, repo: &Path, unit: &str) -> String {
 const TWO_MODULES: &str = "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n## n\nPURPOSE x\nPATHS c.txt\nDEPENDS m\nCONTRACT x\nACCEPT test `echo ok`\n";
 fn replacement_setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let (store, repo) = setup();
-    fs::write(repo.join("c.txt"), "c").unwrap();
-    add_unit(&store, "fix", "m", "a.txt");
-    add_unit(&store, "c", "n", "c.txt");
-    fs::write(store.join("modules.md"), TWO_MODULES).unwrap();
+    add_replacements(&store, &repo);
     (store, repo)
 }
-fn future_full_test(store: &Path) {
-    append_evidence(
-        store,
-        "_full",
-        &Evidence {
-            kind: "full".into(),
-            command: "test".into(),
-            exit_code: 0,
-            commit: String::new(),
-            ts: "9999".into(),
-        },
-    )
-    .unwrap();
+fn add_replacements(store: &Path, repo: &Path) {
+    fs::write(repo.join("c.txt"), "c").unwrap();
+    add_unit(store, "fix", "m", "a.txt");
+    add_unit(store, "c", "n", "c.txt");
+    fs::write(store.join("modules.md"), TWO_MODULES).unwrap();
+}
+fn completion_setup(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (store, repo) = completion_fixture::goal_repo(home);
+    seed_unit_a(&store, &repo);
+    (store, repo)
 }
 
 #[test]
 fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
-    let (store, repo) = replacement_setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
+    add_replacements(&store, &repo);
     fail_run(&store, &repo, "a");
     let before = evidence(&store, "a").unwrap().len();
     assert!(before > 0);
@@ -1494,15 +1494,16 @@ fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
     .unwrap();
     record_accept(&store, "n", &repo).unwrap();
     pass_review(&store, &repo, "c");
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
-    let (store, repo) = replacement_setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
+    add_replacements(&store, &repo);
     let units = fs::read_to_string(store.join("units.tsv")).unwrap();
     fs::write(
         store.join("units.tsv"),
@@ -1516,7 +1517,7 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
     .unwrap();
     fail_run(&store, &repo, "a");
     assert_eq!(supersede(&store, "a", "fix").exit_code, 0);
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo);
     let blocked = done_gate(&store, false).unwrap_err();
     assert_eq!(blocked.kind, "not_done");
     assert!(
@@ -1529,14 +1530,18 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
         "{}",
         blocked.message
     );
-    set_unit_state(&store, "fix", "built").unwrap();
+    build(&store, &repo, "fix");
+    record_accept(&store, "m", &repo).unwrap();
     let blocked = done_gate(&store, false).unwrap_err();
     assert!(
         blocked.message.contains("a=superseded:fix"),
         "{}",
         blocked.message
     );
-    set_unit_state(&store, "fix", "verified").unwrap();
+    pass_review(&store, &repo, "fix");
+    assert_eq!(column(&store, "fix"), "verified");
+    assert_eq!(done_gate(&store, false).unwrap_err().kind, "not_done");
+    completion_fixture::full_passes(&store, &repo);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     let rows = fs::read_to_string(store.join("units.tsv")).unwrap();
@@ -1554,7 +1559,6 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
         blocked.message, "a=superseded:fix",
         "a lost replacement is not a pass"
     );
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1782,7 +1786,8 @@ fn superseded_is_terminal() {
 
 #[test]
 fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
-    let (store, repo) = setup();
+    let home = tempfile::tempdir().unwrap();
+    let (store, repo) = completion_setup(home.path());
     add_unit(&store, "later", "m", "a.txt");
     module(&store, "a.txt", "echo ok");
     build(&store, &repo, "a");
@@ -1798,10 +1803,9 @@ fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
     assert_eq!(column(&store, "a"), "built");
     assert_eq!(supersede(&store, "a", "later").exit_code, 0);
     pass_review(&store, &repo, "later");
-    future_full_test(&store);
+    completion_fixture::full_passes(&store, &repo);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 #[test]

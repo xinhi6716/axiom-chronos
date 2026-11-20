@@ -1,6 +1,31 @@
-use axiom::{base, orch};
-use serde_json::Value;
-use std::{fs, path::Path};
+use axiom::{base, goal, orch};
+use serde_json::{json, Value};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
+
+pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
+    let repo = home.join("repo");
+    fs::create_dir_all(repo.join("engine/registry")).unwrap();
+    assert!(Command::new("git").arg("init").arg("-q").current_dir(&repo).status().unwrap().success());
+    fs::write(repo.join("engine/registry/gates.json"), r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
+    let goal = goal::open(home, "s", "test completion", Some(repo.to_str().unwrap())).unwrap();
+    goal::set_mode(home, "s", "change").unwrap();
+    (orch::store_for_goal(home, &goal).unwrap(), repo)
+}
+
+pub fn full_passes(store: &Path, repo: &Path) {
+    let command = "git diff --check";
+    let run = orch::record_full(store, repo, Some(command)).unwrap();
+    assert_eq!(run.exit_code, 0, "{}", run.output);
+    let tree = orch::snapshot(repo, &[".".into()]);
+    let dir = store.join("evidence");
+    fs::create_dir_all(&dir).unwrap();
+    let mut journal = fs::OpenOptions::new().create(true).append(true).open(dir.join("full.jsonl")).unwrap();
+    for platform in ["windows", "linux"] {
+        let row = json!({"tree": tree, "platform": platform, "toolchain": format!("{platform} fixture"),
+            "command": command, "exit": 0, "provenance": "local", "ts": base::now_iso()});
+        writeln!(journal, "{row}").unwrap();
+    }
+}
 
 pub fn assert_current_evidence(store: &Path, repo: &Path) {
     let path = store.join("evidence/full.jsonl");
