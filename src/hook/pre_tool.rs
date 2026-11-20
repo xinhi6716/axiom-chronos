@@ -258,7 +258,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             .or_else(|| input.get("notebook_path"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        if engine_state(home, path, cwd) {
+        if policy::engine_state(home, path, cwd) {
             return deny(
                 "Goals, units, claims and evidence change only through the engine.",
             );

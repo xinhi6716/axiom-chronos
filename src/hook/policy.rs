@@ -1,7 +1,133 @@
-use super::{absolute, real, same_path};
+use super::{absolute, normalize, real, same_path};
 use crate::{base, goal::Goal};
 use serde_json::Value;
-use std::{fs, io, path::Path, sync::OnceLock};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+/// Goals, units, claims and evidence change only through the engine's own gates, under the
+/// path as written or the one a link leads to.
+pub(super) fn engine_state(home: &Path, path: &str, cwd: Option<&str>) -> bool {
+    let Some(path) = absolute(path, cwd) else {
+        return false;
+    };
+    let home = normalize(home);
+    state_file(&home, &path) || state_file(&real(&home), &real(&path))
+}
+fn state_file(home: &Path, path: &Path) -> bool {
+    let fold = |p: &Path| -> PathBuf {
+        if cfg!(windows) {
+            p.to_string_lossy().to_lowercase().into()
+        } else {
+            p.to_path_buf()
+        }
+    };
+    let Ok(rest) = fold(path).strip_prefix(fold(home)).map(Path::to_path_buf) else {
+        return false;
+    };
+    let parts: Vec<_> = rest.iter().map(|c| c.to_string_lossy()).collect();
+    let parts: Vec<&str> = parts.iter().map(|c| c.as_ref()).collect();
+    match parts.as_slice() {
+        ["goals", ..] => true,
+        ["orchestrate", _, file] => {
+            ["units.tsv", "claims.tsv"].contains(file) || file.starts_with(".orch.lock")
+        }
+        ["orchestrate", _, "reports", file] => file.ends_with(".evidence.tsv"),
+        ["orchestrate", _, _, file] => {
+            ["units.tsv", "claims.tsv"].contains(file) || file.starts_with(".orch.lock")
+        }
+        ["orchestrate", _, _, "reports", file] => file.ends_with(".evidence.tsv"),
+        _ => false,
+    }
+}
+/// A variable that chooses which program runs makes even `git diff` a write.
+fn steers_execution(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name == "PATH"
+        || name == "RIPGREP_CONFIG_PATH"
+        || ["GIT_", "LD_", "DYLD_"].iter().any(|p| name.starts_with(p))
+}
+
+pub fn read_only_bash(command: &str) -> bool {
+    if command.contains("$(") || command.contains('`') {
+        return false;
+    }
+    static REDIR: OnceLock<regex::Regex> = OnceLock::new();
+    let redir =
+        REDIR.get_or_init(|| regex::Regex::new(r"2>&1|[12]?>/dev/null(\s|$|[;&|])").unwrap());
+    let cleaned = redir.replace_all(command, "$1");
+    if cleaned.contains('>') || cleaned.contains('<') {
+        return false;
+    }
+    for segment in cleaned.split(['&', '|', ';', '\n', '\r']) {
+        let mut words = segment.split_whitespace().peekable();
+        while words.peek().is_some_and(|w| {
+            w.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty()
+                    && !steers_execution(k)
+                    && k.chars().enumerate().all(|(i, c)| {
+                        c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                    })
+            })
+        }) {
+            words.next();
+        }
+        let Some(cmd) = words.next() else {
+            if !segment.trim().is_empty() {
+                return false;
+            }
+            continue;
+        };
+        match cmd {
+            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "grep" | "which" | "type" => {
+                ()
+            }
+            "rg" => {
+                if words.any(|w| w == "--pre" || w.starts_with("--pre=")) {
+                    return false;
+                }
+            }
+            "find" => {
+                if words.any(|w| {
+                    w == "-delete"
+                        || w.starts_with("-exec")
+                        || w.starts_with("-fprint")
+                        || w == "-ok"
+                        || w == "-okdir"
+                        || w == "-fls"
+                }) {
+                    return false;
+                }
+            }
+            "git" => {
+                let subcommand = words.next();
+                if !subcommand.is_some_and(|w| {
+                    [
+                        "status",
+                        "diff",
+                        "log",
+                        "show",
+                        "rev-parse",
+                        "ls-files",
+                        "blame",
+                    ]
+                    .contains(&w)
+                }) {
+                    return false;
+                }
+                if matches!(subcommand, Some("diff" | "log" | "show"))
+                    && words.any(|w| w == "--output" || w.starts_with("--output="))
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    !command.trim().is_empty()
+}
 
 pub(super) fn store_path(home: &Path, path: &str, cwd: Option<&str>) -> bool {
     let root = home.join("orchestrate");
@@ -58,7 +184,7 @@ pub(super) fn shell_reason(tool: &str, input: &Value) -> Option<&'static str> {
     if tool == "PowerShell" {
         return Some("PowerShell cannot be checked as read-only; use read-only Bash commands.");
     }
-    if !super::read_only_bash(command) {
+    if !read_only_bash(command) {
         return Some("Only read-only Bash is allowed in a model session; use orch for store changes.");
     }
     None
@@ -70,16 +196,43 @@ fn untracked_background(command: &str) -> bool {
     stripped.contains('&')
 }
 
-pub(super) fn poll_reason(home: &Path, session: &str, g: &Goal, event: &Value, input: &Value) -> Option<String> {
+pub(super) fn poll_reason(
+    home: &Path,
+    session: &str,
+    g: &Goal,
+    event: &Value,
+    input: &Value,
+) -> Option<String> {
     let args = input.get("args")?.as_array()?;
-    let args: Vec<_> = args.iter().map(|arg| arg.as_str().unwrap_or("")).filter(|&arg| arg != "--json").collect();
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.as_str().unwrap_or(""))
+        .filter(|&arg| arg != "--json")
+        .collect();
     let (kind, cursor) = match args.as_slice() {
-        ["schedule", "next", rest @ ..] => ("schedule next", rest.windows(2).find(|pair| pair[0] == "--cursor").map_or("0", |pair| pair[1])),
-        ["status", ..] => ("status", "0"),
+        ["schedule", "next", rest @ ..] => {
+            let cursor = match rest.splitn(2, |&arg| arg == "--cursor").nth(1) {
+                None => 0,
+                Some(value) => match value.first().and_then(|arg| arg.parse::<u64>().ok()) {
+                    Some(cursor) => cursor,
+                    None => return Some("Schedule next received an invalid cursor.".into()),
+                },
+            };
+            ("schedule next", cursor)
+        }
+        ["status", ..] => ("status", 0),
         _ => return None,
     };
-    let cursor = cursor.parse::<u64>().unwrap_or(0);
-    let progress = super::store_of_goal(home, g).and_then(|store| base::events::last_seq(&store).ok());
+    let progress = if g.project.is_some() {
+        match crate::orch::store_for_goal(home, g).and_then(|store| base::events::last_seq(&store)) {
+            Ok(progress) => Some(progress),
+            Err(error) => {
+                return Some(format!("Could not read engine progress for {kind}: {}", error.message));
+            }
+        }
+    } else {
+        None
+    };
     let key = serde_json::json!([session, g.wish_id, event.get("agent_id"), kind, cursor, progress]);
     let marker = home.join("goals").join(format!(".poll-{}", crate::seams::sha256_hex(key.to_string().as_bytes())));
     match fs::OpenOptions::new().write(true).create_new(true).open(marker) {

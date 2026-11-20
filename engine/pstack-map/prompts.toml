@@ -2,6 +2,7 @@
 id = "PM-22"
 module = "prompts"
 today = "partial"
+# Registry owns release pre-approvals. The hook's refusal is verified here.
 state = "planned"
 adds_change = true
 code = ["src/hook/policy.rs::shell_reason", "src/engine/approvals.rs::execute"]
@@ -18,6 +19,8 @@ tests = [
     { fn = "tests/pstack_mechanisms.rs::dispatcher_sleep_loop_denied", first = "beta1-red" },
     { fn = "tests/pstack_mechanisms.rs::repeated_schedule_poll_denied", first = "beta1-red" },
     { fn = "tests/pstack_mechanisms.rs::background_command_without_wakeup_denied", first = "beta1-red" },
+    { fn = "tests/pstack_mechanisms.rs::invalid_poll_cursor_does_not_consume_the_snapshot", first = "beta1-red" },
+    { fn = "tests/pstack_mechanisms.rs::unreadable_progress_does_not_consume_the_snapshot", first = "beta1-red" },
 ]
 
 [[entry]]
@@ -51,6 +54,7 @@ tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_den
 id = "PM-03"
 module = "prompts"
 today = "partial"
+# Orch-core owns prototype units, parking and defaults.
 state = "planned"
 adds_change = true
 code = ["src/hook/policy.rs::question_reason"]
@@ -60,6 +64,7 @@ tests = [{ fn = "tests/pstack_mechanisms.rs::approach_question_refused_with_prot
 id = "PM-19"
 module = "prompts"
 today = "partial"
+# Evolve-loop owns the defect event and rework path.
 state = "planned"
 adds_change = true
 code = ["src/hook/policy.rs::shell_reason", "src/orch/defect.rs::add"]
@@ -69,19 +74,20 @@ tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_sed_on_store_brief_denie
 id = "AG-02"
 module = "prompts"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/hook/contract.rs::load", "src/hook/pre_tool.rs::handle"]
-tests = []
+tests = [{ fn = "tests/hook.rs::dispatcher_agent_prompt_gets_selected_skill_text", first = "beta1-red" }]
 
 [[entry]]
 id = "PR-27"
 module = "prompts"
 today = "absent"
+# Prompts owns lint coverage of indirect prose-only assertions.
 state = "planned"
 adds_change = true
-code = ["tests/engine_text.rs", "tests/phase7_prompts.rs", "tests/phase11_prompts.rs"]
-tests = []
+code = ["tests/pstack_mechanisms.rs::literal_prompt_pins"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::prose_pinned_prompt_test_count_at_most_half_of_beta", first = "beta1-red" }]
 
 [[entry]]
 id = "GD-07"
@@ -114,7 +120,7 @@ tests = [{ fn = "tests/handoff_guard.rs::each_field_is_refused_without_writing",
 id = "GD-77"
 module = "prompts"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["tests/phase7_prompts.rs", "tests/installed_assets.rs"]
-tests = []
+code = ["tests/phase7_prompts.rs::validate_skill", "tests/phase7_prompts.rs::validate_links"]
+tests = [{ fn = "tests/phase7_prompts.rs::engine_skills_have_valid_frontmatter", first = "beta1-red" }]
