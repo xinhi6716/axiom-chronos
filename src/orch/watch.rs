@@ -1,5 +1,4 @@
 use super::forensics::{append, ci_class, json_lines, record_ci};
-pub use super::forensics::watch_pr as pr;
 use crate::base::{
     self,
     events::{self, Event, ProgressKind},
@@ -890,4 +889,159 @@ pub fn write_status(store: &Path) -> Res<PathBuf> {
     let previous: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let stuck = previous.as_ref().and_then(|v| v["stuck"].as_array()).map(Vec::as_slice).unwrap_or_default();
     status(store, now, &snapshot, stuck, &history)
+}
+
+pub mod pr {
+    pub use super::super::forensics::watch_pr::*;
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    const HELP: &str = "Usage: watch-pr [options]\n\nWatch one pull request, a connected stack, or an immutable queued stack.\nJSON (NDJSON while polling) is the default; --pretty renders human text.\n";
+    fn parse_pr_num(s: &str) -> Result<u64, ()> { s.trim().strip_prefix('#').unwrap_or(s.trim()).parse::<u64>().ok().filter(|n| *n > 0).ok_or(()) }
+    fn parse_pos(s: &str) -> Result<f64, ()> { s.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or(()) }
+    fn parse_non_neg(s: &str) -> Result<f64, ()> { s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or(()) }
+    fn parse_pos_int(s: &str) -> Result<usize, ()> { s.parse::<usize>().ok().filter(|v| *v > 0).ok_or(()) }
+    pub fn parse_args(argv: &[&str]) -> Result<CliOptions, (i32, String)> {
+        if argv.iter().any(|a| *a == "--help" || *a == "-h") { return Err((0, HELP.into())); }
+        let (mut owner, mut repo, mut pr, mut stack, mut queued) = (None, None, None, false, false);
+        let (mut stack_prs, mut status_only, mut pretty) = (Vec::new(), false, false);
+        let mut polling = PollingOptions { interval: 60.0, sweep_interval: 300.0, timeout: 0.0, max_query_errors: 5, allow_draft: false };
+        let (mut i, mut has_stack_prs) = (0, false);
+        let usage = |msg: String| (64, format!("error: {msg}\n"));
+        while i < argv.len() {
+            let next = |i: &mut usize, opt: &str| -> Result<&str, (i32, String)> {
+                *i += 1;
+                argv.get(*i).copied().ok_or_else(|| usage(format!("option '{opt}' argument missing")))
+            };
+            match argv[i] {
+                "--owner" => owner = Some(next(&mut i, "--owner <owner>")?.into()),
+                "--repo" => repo = Some(next(&mut i, "--repo <repo>")?.into()),
+                "--pr" => { let v = next(&mut i, "--pr <number>")?; pr = Some(parse_pr_num(v).map_err(|_| usage(format!("option '--pr <number>' argument '{v}' is invalid")))?); }
+                "--stack" => stack = true,
+                "--queued-stack" => queued = true,
+                "--stack-prs" => {
+                    let v = next(&mut i, "--stack-prs <n,...>")?;
+                    let mut seen = BTreeSet::new();
+                    let mut nums = Vec::new();
+                    for part in v.split(',') {
+                        let n = parse_pr_num(part).map_err(|_| usage(format!("option '--stack-prs <n,...>' argument '{v}' is invalid")))?;
+                        if !seen.insert(n) { return Err(usage(format!("option '--stack-prs <n,...>' argument '{v}' is invalid. contains a duplicate PR"))); }
+                        nums.push(n);
+                    }
+                    if nums.is_empty() { return Err(usage("option '--stack-prs <n,...>' cannot be empty".into())); }
+                    stack_prs = nums;
+                    has_stack_prs = true;
+                }
+                "--interval" => { let v = next(&mut i, "--interval <seconds>")?; polling.interval = parse_pos(v).map_err(|_| usage(format!("option '--interval <seconds>' argument '{v}' is invalid")))?; }
+                "--sweep-interval" => { let v = next(&mut i, "--sweep-interval <seconds>")?; polling.sweep_interval = parse_pos(v).map_err(|_| usage(format!("option '--sweep-interval <seconds>' argument '{v}' is invalid")))?; }
+                "--timeout" => { let v = next(&mut i, "--timeout <seconds>")?; polling.timeout = parse_non_neg(v).map_err(|_| usage(format!("option '--timeout <seconds>' argument '{v}' is invalid")))?; }
+                "--max-query-errors" => { let v = next(&mut i, "--max-query-errors <count>")?; polling.max_query_errors = parse_pos_int(v).map_err(|_| usage(format!("option '--max-query-errors <count>' argument '{v}' is invalid")))?; }
+                "--status-only" => status_only = true,
+                "--allow-draft" => polling.allow_draft = true,
+                "--pretty" => pretty = true,
+                other => return Err(usage(format!("unknown option '{other}'"))),
+            }
+            i += 1;
+        }
+        if stack && queued { return Err(usage("option '--stack' cannot be used with option '--queued-stack'".into())); }
+        if has_stack_prs && !queued { return Err(usage("--stack-prs requires --queued-stack".into())); }
+        let mode = if queued { "queued-stack" } else if stack { "stack" } else { "single" }.into();
+        Ok(CliOptions { owner, repo, pr, mode, stack_prs, status_only, pretty, polling })
+    }
+    pub fn render_json(verdict: &Value) -> String { format!("{}\n", serde_json::to_string(verdict).unwrap_or_default()) }
+    pub fn render_pretty(v: &Value) -> String {
+        match v["kind"].as_str() {
+            Some("STATUS") => {
+                let mut lines = vec!["| PR | CI | Review | Merge |".into(), "| --- | --- | --- | --- |".into()];
+                for row in v["rows"].as_array().into_iter().flatten() {
+                    let (o, r, n) = (row["context"]["owner"].as_str().unwrap_or(""), row["context"]["repo"].as_str().unwrap_or(""), row["context"]["number"].as_u64().unwrap_or(0));
+                    let (ci, rev, mrg): (String, String, String) = if row["kind"] == "merged" { ("\u{2014}".into(), "\u{2014}".into(), "\u{2705} merged".into()) }
+                    else if row["kind"] == "closed" { ("\u{2014}".into(), "\u{2014}".into(), "\u{274c} closed".into()) }
+                    else {
+                        let was = if row["ci"]["hadPreviousPassingCi"] == true { ", was \u{2705}" } else { "" };
+                        let ci = match row["ci"]["kind"].as_str() {
+                            Some("ci-clean") => "\u{2705}".into(),
+                            Some("ci-pending") => format!("\u{23f3} {} pending{was}", row["ci"]["pending"].as_array().map_or(0, Vec::len)),
+                            Some("ci-failing") => format!("\u{274c} {} failed{was}", row["ci"]["failed"].as_array().map_or(0, Vec::len)),
+                            _ => format!("\u{274c} GitHub reports failing checks{was}"),
+                        };
+                        let open = row["threads"].as_array().map_or(0, Vec::len);
+                        let rev = if row["reviewAutomationRunning"] == true { if open > 0 { format!("\u{1f916} running, {open} open") } else { "\u{1f916} running".into() } }
+                            else if open > 0 { format!("\u{1f4dd} {open} open") } else { "\u{2705}".into() };
+                        let mrg = if row["facts"]["isDraft"] == true { "\u{23f8} draft" } else if row["facts"]["reviewDecision"] == "CHANGES_REQUESTED" { "\u{26a0}\u{fe0f} changes requested" }
+                            else if row["facts"]["mergeable"] == "CONFLICTING" || matches!(row["facts"]["mergeStateStatus"].as_str(), Some("DIRTY" | "CONFLICTING")) { "\u{26a0}\u{fe0f} conflict" } else { "\u{2705}" };
+                        (ci, rev, mrg.into())
+                    };
+                    lines.push(format!("| [#{n}](https://github.com/{o}/{r}/pull/{n}) | {ci} | {rev} | {mrg} |"));
+                }
+                format!("{}\n", lines.join("\n"))
+            }
+            Some("READY") => "READY: no merge conflicts, no unresolved review threads, no failing or pending checks\n".into(),
+            Some("COMPLETE") => format!("COMPLETE: queued stack merged ({} PRs)\n", v["queue"].as_array().map_or(0, Vec::len)),
+            Some("BLOCKER") => format!("BLOCKER: {}\n", v["blocker"]["kind"].as_str().unwrap_or("unknown")),
+            Some("TIMEOUT") => "TIMEOUT\n".into(),
+            _ => render_json(v),
+        }
+    }
+    pub fn main_with(argv: &[&str], reader: &mut dyn GitHubReader, clock: &mut dyn WatchClock) -> (i32, Vec<String>, Vec<String>) {
+        let opts = match parse_args(argv) {
+            Ok(o) => o,
+            Err((0, msg)) => return (0, vec![msg], vec![]),
+            Err((code, msg)) => return (code, vec![], vec![msg]),
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let render = |v: &Value| if opts.pretty { render_pretty(v) } else { render_json(v) };
+        let seed = match resolve_context(reader, opts.owner.as_deref(), opts.repo.as_deref(), opts.pr.or_else(|| opts.stack_prs.first().copied())) {
+            Ok(s) => s,
+            Err(f) => {
+                let mut seq = 0;
+                let v = super::super::forensics::watch_pr::status_query_verdict(clock, &mut seq, &opts.mode, 1, &f);
+                stdout.push(render(&v));
+                return (v["exitCode"].as_i64().unwrap_or(7) as i32, stdout, stderr);
+            }
+        };
+        let contexts = if !opts.stack_prs.is_empty() {
+            opts.stack_prs.iter().map(|&n| PrContext { number: n, ..seed.clone() }).collect()
+        } else if opts.mode == "single" {
+            vec![seed]
+        } else {
+            match discover_stack(reader, &seed) {
+                Ok(list) => list,
+                Err(f) => {
+                    let mut seq = 0;
+                    let v = super::super::forensics::watch_pr::status_query_verdict(clock, &mut seq, &opts.mode, 1, &f);
+                    stdout.push(render(&v));
+                    return (v["exitCode"].as_i64().unwrap_or(7) as i32, stdout, stderr);
+                }
+            }
+        };
+        let mut emit = |v: Value| stdout.push(render(&v));
+        let res = if opts.mode == "queued-stack" && !opts.status_only {
+            run_queued(reader, clock, &mut emit, &contexts, &opts.polling)
+        } else {
+            run_simple(reader, clock, &mut emit, &contexts, &opts.mode, opts.status_only, &opts.polling)
+        };
+        match res {
+            Ok(v) => { stdout.push(render(&v)); (v["exitCode"].as_i64().unwrap_or(1) as i32, stdout, stderr) }
+            Err(e) => { stderr.push(format!("error: {e}\n")); (1, stdout, stderr) }
+        }
+    }
+    struct RealClock(std::time::Instant);
+    impl WatchClock for RealClock {
+        fn now(&self) -> f64 { self.0.elapsed().as_secs_f64() }
+        fn observed_at(&self) -> String { format!("{}", super::now_ms()) }
+        fn sleep(&mut self, seconds: f64) -> Result<(), String> {
+            std::thread::sleep(std::time::Duration::from_secs_f64(seconds.max(0.0)));
+            Ok(())
+        }
+    }
+    pub fn run_cli(args: &[String]) -> i32 {
+        let refs: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut reader = GhGitHubReader::new("gh");
+        let mut clock = RealClock(std::time::Instant::now());
+        let (code, out, err) = main_with(&refs, &mut reader, &mut clock);
+        for s in out { print!("{s}"); }
+        for s in err { eprint!("{s}"); }
+        code
+    }
 }

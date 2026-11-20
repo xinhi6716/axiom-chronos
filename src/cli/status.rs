@@ -65,6 +65,9 @@ fn read_status(path: &Path) -> Res<Value> {
 }
 
 pub fn command(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("watch-pr") {
+        return crate::orch::watch::pr::run_cli(&args[1..]);
+    }
     if args == ["--help"] {
         println!("Usage: axiom status [--plain] [--follow] [--since <seq>] [--store <path>]");
         return 0;
