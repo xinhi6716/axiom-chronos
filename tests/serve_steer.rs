@@ -10,6 +10,8 @@ use axiom::{
     session,
 };
 use std::{
+    ffi::OsString,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     path::Path,
     process::{Command, Output},
     sync::{Arc, Mutex},
@@ -173,31 +175,40 @@ const FAKE_ENV: [&str; 3] = [
     "FAKE_CLAUDE_SESSION",
 ];
 
-fn configure_fake_claude(record: &Path) {
+struct FakeClaudeEnv([Option<OsString>; 3]);
+
+impl Drop for FakeClaudeEnv {
+    fn drop(&mut self) {
+        for (key, value) in FAKE_ENV.into_iter().zip(&self.0) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+fn configure_fake_claude(record: &Path) -> FakeClaudeEnv {
+    let before = FakeClaudeEnv(FAKE_ENV.map(std::env::var_os));
     std::env::set_var(FAKE_ENV[0], "tick");
     std::env::set_var(FAKE_ENV[1], record);
     std::env::remove_var(FAKE_ENV[2]);
+    before
 }
 
 #[test]
 fn fake_claude_environment_is_restored_during_unwind() {
     let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let home = common::temp();
-    let before = FAKE_ENV.map(std::env::var_os);
-    let result = std::panic::catch_unwind(|| {
+    let before = FakeClaudeEnv(FAKE_ENV.map(std::env::var_os));
+    let result = catch_unwind(|| {
         let _environment = configure_fake_claude(&home.path().join("record"));
-        std::panic::resume_unwind(Box::new("simulated assertion failure"));
+        resume_unwind(Box::new("simulated assertion failure"));
     });
-    let after = FAKE_ENV.map(std::env::var_os);
-    for (key, value) in FAKE_ENV.into_iter().zip(&before) {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
     assert!(result.is_err());
     assert_eq!(
-        after, before,
+        FAKE_ENV.map(std::env::var_os),
+        before.0,
         "an unwinding fixture restores the caller's environment"
     );
 }
@@ -268,16 +279,6 @@ fn until(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-struct Quit(std::path::PathBuf);
-
-impl Drop for Quit {
-    fn drop(&mut self) {
-        if let Ok(client) = Client::connect(&self.0) {
-            let _ = client.quit(true);
-        }
-    }
-}
-
 fn kind(result: axiom::base::Res<axiom::service::protocol::SteerReply>) -> String {
     result.err().map_or_else(|| "ok".into(), |e| e.kind)
 }
@@ -308,25 +309,29 @@ fn with_running_wish(test: impl FnOnce(&Path, &Path, &Client, &str)) {
         login_launch: false,
     })
     .unwrap();
-    let _quit = Quit(home.clone());
-    let client = Client::connect(&home).unwrap();
-    let handle = client
-        .start(axiom::service::protocol::StartRequest {
-            wish: "steer wish".into(),
-            cwd: temp.path().to_string_lossy().into(),
-            ..Default::default()
-        })
-        .unwrap();
-    until("a running wish with a session", || {
-        client.snapshot().unwrap().wishes.first().is_some_and(|w| {
-            w.state == "running" && w.session.as_deref() == Some(SESSION) && !w.log.is_empty()
-        })
-    });
-    test(&home, temp.path(), &client, &handle);
-    client.quit(true).unwrap();
-    assert_eq!(server.wait(), 0);
-    std::env::remove_var("FAKE_CLAUDE_SCENARIO");
-    std::env::remove_var("FAKE_CLAUDE_RECORD");
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let client = Client::connect(&home).unwrap();
+        let handle = client
+            .start(axiom::service::protocol::StartRequest {
+                wish: "steer wish".into(),
+                cwd: temp.path().to_string_lossy().into(),
+                ..Default::default()
+            })
+            .unwrap();
+        until("a running wish with a session", || {
+            client.snapshot().unwrap().wishes.first().is_some_and(|w| {
+                w.state == "running" && w.session.as_deref() == Some(SESSION) && !w.log.is_empty()
+            })
+        });
+        test(&home, temp.path(), &client, &handle);
+    }));
+    let stopped = server.quit(true);
+    let code = server.wait();
+    if let Err(error) = result {
+        resume_unwind(error);
+    }
+    stopped.unwrap();
+    assert_eq!(code, 0);
 }
 
 #[test]

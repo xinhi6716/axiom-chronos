@@ -1,6 +1,8 @@
 use super::protocol::{SteerMessage, SteerReply, SteerRequest};
 use crate::base::{self, ipc, Failure, Res};
-use std::{fs, io::BufReader, path::Path, time::Duration};
+use std::{env, io::BufReader, path::Path, time::Duration};
+
+const CLI_CLIENT: &str = "AXIOM_STEER_CLIENT";
 
 #[derive(Default)]
 pub struct Steering {
@@ -45,12 +47,7 @@ impl Steering {
                         "attach before steering this wish",
                     ));
                 }
-                if text.trim().is_empty() || text.trim_start().starts_with('<') {
-                    return Err(Failure::new(
-                        "invalid_argument",
-                        "expected user interjection text",
-                    ));
-                }
+                validate_text(text)?;
                 let (id, _) = crate::engine::interjections::submit(home, session, text)?
                     .ok_or_else(|| {
                         Failure::new("not_found", "session has no interjection store")
@@ -85,26 +82,28 @@ fn protocol(error: serde_json::Error) -> Failure {
     Failure::new("protocol", error.to_string())
 }
 
-fn io(error: std::io::Error) -> Failure {
-    Failure::new("io", error.to_string())
+fn validate_text(text: &str) -> Res<()> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('<') {
+        return Err(Failure::new(
+            "invalid_argument",
+            "expected user interjection text",
+        ));
+    }
+    Ok(())
 }
 
-fn cli_client(home: &Path) -> Res<String> {
-    let dir = home.join("service/steer-cli");
-    fs::create_dir_all(&dir).map_err(io)?;
-    let _lock = crate::orch::lock_store(&dir)?;
-    let path = dir.join("identity");
-    match fs::read_to_string(&path) {
+fn cli_client() -> Res<Option<String>> {
+    match env::var(CLI_CLIENT) {
         Ok(id) => {
-            base::require_slug("steering client", &id)?;
-            Ok(id)
+            base::require_slug(CLI_CLIENT, &id)?;
+            Ok(Some(id))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let id = format!("cli-{}", base::unique());
-            base::atomic_write(&path, id.as_bytes()).map_err(io)?;
-            Ok(id)
-        }
-        Err(e) => Err(io(e)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(Failure::new(
+            "invalid_argument",
+            format!("invalid {CLI_CLIENT}"),
+        )),
     }
 }
 
@@ -129,7 +128,8 @@ fn parse(cmd: &str, args: &[String]) -> Res<SteerRequest> {
     base::require_slug("wish", &wish)?;
     match (cmd, text) {
         ("attach", None) => Ok(SteerRequest::AttachSteer { wish }),
-        ("steer", Some(text)) if !text.trim().is_empty() => {
+        ("steer", Some(text)) => {
+            validate_text(&text)?;
             Ok(SteerRequest::InjectInterjection { wish, text })
         }
         ("release", None) => Ok(SteerRequest::ReleaseToDaemon { wish }),
@@ -140,14 +140,28 @@ fn parse(cmd: &str, args: &[String]) -> Res<SteerRequest> {
 pub fn command(cmd: &str, args: &[String]) -> i32 {
     let result = parse(cmd, args).and_then(|op| {
         let home = base::axiom_home();
-        let client = cli_client(&home)?;
-        request(
-            &home,
-            &SteerMessage {
-                request: op,
-                client,
-            },
-        )
+        let attaching = matches!(op, SteerRequest::AttachSteer { .. });
+        let client = cli_client()?;
+        let anonymous = client.is_none();
+        let message = SteerMessage {
+            request: op,
+            client: client.unwrap_or_else(|| format!("cli-{}", base::unique())),
+        };
+        let reply = request(&home, &message).map_err(|mut error| {
+            if anonymous
+                && !attaching
+                && matches!(error.kind.as_str(), "attached_elsewhere" | "not_attached")
+            {
+                error.message.push_str(&format!(
+                    ". Set {CLI_CLIENT} to the identity printed by attach"
+                ));
+            }
+            error
+        })?;
+        if attaching {
+            println!("{}", message.client);
+        }
+        Ok(reply)
     });
     match result {
         Ok(reply) => {
