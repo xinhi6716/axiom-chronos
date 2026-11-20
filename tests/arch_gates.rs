@@ -435,7 +435,7 @@ fn local_reference_diagnostic_explains_merge_base_limit() {
 #[test]
 fn merge_reference_diagnostic_requires_integrator_copy() {
     assert_reference_diagnostic(
-        &[("AXIOM_ARCH_MERGING_MODULES", "arch-metrics")],
+        &[("AXIOM_ARCH_MERGING_MODULES", "arch-metrics"), ("AXIOM_ARCH_BASE_REF", "HEAD")],
         "merge and final checks require AXIOM_ARCH_BASELINE",
     );
 }
