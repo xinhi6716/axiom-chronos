@@ -140,29 +140,17 @@ fn shell_mini_honors_installed_offscreen_placement(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn startup_mini_keeps_registered_panel_through_fault_and_retry(cx: &mut TestAppContext) {
+fn mini_keeps_registered_panel_through_fault_and_retry(cx: &mut TestAppContext) {
     use axiom::desktop::{
         components::panel::retry_id,
         data::faults::{self, Fault, FaultPlan},
-        mini::open_mini_at,
-        targets::{self, place::{self, Place}},
+        targets,
     };
 
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let target = targets::find("mini").expect("registered Mini target");
     let panel = target.panels[0];
-    let state = cx.new(|_| demo::state());
-    let window = cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::apply(ThemeMode::Dark, None, cx);
-        i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
-        place::install(Place::Offscreen, cx);
-        open_mini_at(state, false, false, cx)
-    }).expect("open Mini in the test app");
-
-    let bounds = cx.update_window(window, |_, window, _| window.bounds()).unwrap();
-    assert_eq!(bounds.origin, gpui_kit::point(px(-3000.), px(-3000.)), "C17: startup Mini must honor installed offscreen placement");
+    let (window, _) = open(cx, false);
     let minimum = size(px(320.), px(400.));
     cx.simulate_window_resize(window, minimum);
     for scale in [1., 1.5, 2.] {

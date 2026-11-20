@@ -21,22 +21,21 @@ pub(super) fn targets() -> Vec<Target> { vec![
 pub(super) fn prepare(t: &Target, s: CaptureState, state: &mut AppState) -> Result<(), Unregistered> { super::prepare_basic(t,s,state) }
 
 /// The window mode that shows a group-mini target; the Shell applies it.
-pub(crate) fn mode_for(opening: &Opening) -> Option<WindowMode> {
- match opening {
-  Opening::Window("mini") => Some(WindowMode::Mini),
-  Opening::Window("focus.graph") => Some(WindowMode::Focus(FocusPanel::Graph)),
-  Opening::Window("focus.checklist") => Some(WindowMode::Focus(FocusPanel::Checklist)),
-  _ => None,
+fn mode_for(target: &Target, state: CaptureState) -> Result<WindowMode, Unregistered> {
+ if !target.states.contains(&state) {
+  return Err(super::unavailable(target, state));
+ }
+ match target.opening {
+  Opening::Window("mini") => Ok(WindowMode::Mini),
+  Opening::Window("focus.checklist") => Ok(WindowMode::Focus(FocusPanel::Checklist)),
+  _ => Err(super::unavailable(target, state)),
  }
 }
 
 /// Every group-mini target declares only the live state; it opens by asking the Shell for its
 /// window mode (the Shell owns window switching and applies the saved mode when it changes).
-pub(crate) fn open(t: &Target, s: CaptureState, state: &gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> Result<(), Unregistered> {
- let _ = (state, window);
- if !t.states.contains(&s) { return Err(super::unavailable(t, s)); }
- let mode = mode_for(&t.opening).ok_or_else(|| super::unavailable(t, s))?;
- settings::set_mode(mode, cx);
+pub(crate) fn open(t: &Target, s: CaptureState, _state: &Entity<AppState>, _window: &mut Window, cx: &mut App) -> Result<(), Unregistered> {
+ settings::set_mode(mode_for(t, s)?, cx);
  Ok(())
 }
 
@@ -132,6 +131,7 @@ pub(crate) fn title_bar(content: AnyElement, on_close: impl Fn(&mut Window, &mut
 
 #[cfg(test)]
 mod contract_tests {
+ use super::*;
  use std::prelude::v1::test;
 
  #[test]
@@ -143,10 +143,26 @@ mod contract_tests {
  }
 
  #[test]
- fn target_open_dispatches_declared_window_modes() {
-  let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
-  for required in ["WindowMode::Mini", "WindowMode::Focus(FocusPanel::Graph)", "WindowMode::Focus(FocusPanel::Checklist)", "settings::set_mode(mode, cx)", "!t.states.contains(&s)"] {
-   assert!(source.contains(required), "Mini target open missing {required}");
+ fn registered_live_targets_select_their_window_modes() {
+  for (id, expected) in [
+   ("mini", WindowMode::Mini),
+   ("focus.graph", WindowMode::Focus(FocusPanel::Graph)),
+   ("focus.checklist", WindowMode::Focus(FocusPanel::Checklist)),
+  ] {
+   let target = find(id).expect("registered Mini target");
+   assert_eq!(target.states, &[CaptureState::Live], "Mini target {id} declares its live state");
+   assert_eq!(mode_for(&target, CaptureState::Live), Ok(expected), "Mini target {id} must select its registered window mode");
+   for state in [CaptureState::Empty, CaptureState::Error, CaptureState::Action] {
+    assert_eq!(
+     mode_for(&target, state),
+     Err(Unregistered { target: id.into(), state }),
+     "Mini target {id} must reject undeclared state {state:?}"
+    );
+   }
   }
+
+  let mut target = find("mini").expect("registered Mini target");
+  target.opening = Opening::Window("unknown");
+  assert!(mode_for(&target, CaptureState::Live).is_err(), "Mini must reject an unknown window opening");
  }
 }
