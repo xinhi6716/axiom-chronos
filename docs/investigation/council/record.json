@@ -1,1 +1,1829 @@
-{ "status": "not_implemented" }
+{
+  "version": 1,
+  "report_sha256": "d980f99d7b7e29efd5948187b81b916c3596d93dce2f2685c9b159f6093d5fd8",
+  "a20_evidence_sha256": "562027ff199e0bf2b9276b50b6352c37c28f9bdd5d60fefcd482d6f124a2ca3b",
+  "hash_encoding": "UTF-8 LF for in-tree text and decoded answers. Original bytes for archived inputs and validator logs.",
+  "runner": "Plan B council runner",
+  "rounds": [
+    {
+      "round": 1,
+      "input_sha256": "2704d811a60f7f9e5b4ed2cb9aa6f8b7c217471c304e8a3bdf1dddc394b8c170",
+      "members": [
+        {
+          "name": "astra",
+          "cli": "codex exec",
+          "model": "gpt-6-astra",
+          "tokens": null,
+          "usd": null,
+          "answer_sha256": "ed2b218cd69c1c70784b0e46d0fdd652e00c8415b1c84a29c7fecd163968a1b0",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
+          "vote": "revise"
+        },
+        {
+          "name": "fable",
+          "cli": "claude",
+          "model": "claude-fable-5-2",
+          "tokens": {
+            "input_tokens": 30,
+            "output_tokens": 26712,
+            "cache_read_input_tokens": 2228015,
+            "cache_creation_input_tokens": 213515,
+            "thinking_tokens": 13581
+          },
+          "usd": 3.9171075,
+          "answer_sha256": "44c5cff26a0a542a9e984325b09cfabefafab61bd7faf70dc35d9201c3168d1a",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": false,
+          "vote": "revise"
+        },
+        {
+          "name": "argon",
+          "cli": "agy",
+          "model": "gemini-4-argon-high",
+          "tokens": {
+            "input_tokens": 289605,
+            "output_tokens": 12419,
+            "thinking_tokens": 7522,
+            "cache_read_tokens": 3696100,
+            "total_tokens": 302024
+          },
+          "usd": null,
+          "answer_sha256": "7028a868a103c0ba2ce5c3c4f3e07ffb0509b2e6afeb19db57306369e5594d7a",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
+          "vote": "approve"
+        }
+      ],
+      "gate": "pass",
+      "disposition": "Start gate adopted"
+    },
+    {
+      "round": 2,
+      "input_sha256": "d0410024272256969c4a0c84c6dbeaf347876eb7e710896cd0311b87cb269f62",
+      "members": [
+        {
+          "name": "astra",
+          "cli": "codex exec",
+          "model": "gpt-6-astra",
+          "tokens": {
+            "input_tokens": 1598532,
+            "cached_input_tokens": 1452672,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 21593,
+            "reasoning_output_tokens": 4740
+          },
+          "usd": null,
+          "answer_sha256": "ecde4cbc1ff7bb21717b4bec796f74cc87a26d50ba099795fa0c91ad1a5b1987",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "vote": "revise"
+        },
+        {
+          "name": "fable",
+          "cli": "claude",
+          "model": "claude-fable-5-2",
+          "tokens": {
+            "input_tokens": 22,
+            "output_tokens": 30701,
+            "cache_read_input_tokens": 924822,
+            "cache_creation_input_tokens": 134364,
+            "thinking_tokens": 15359
+          },
+          "usd": 2.573686,
+          "answer_sha256": "4dc8304dc3c292a650cbdac1b26cab2afba17e5675dfe7679716438fd2fced53",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": false,
+          "vote": "revise"
+        },
+        {
+          "name": "argon",
+          "cli": "agy",
+          "model": "gemini-4-argon-high",
+          "tokens": {
+            "input_tokens": 546938,
+            "output_tokens": 49783,
+            "thinking_tokens": 14737,
+            "cache_read_tokens": 12605512,
+            "total_tokens": 596721
+          },
+          "usd": null,
+          "answer_sha256": "b95f91f10349342653a03f8e35c8c50aae0a5e7928b4376b831cc066c2411a2d",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "vote": "revise"
+        }
+      ],
+      "gate": "pass",
+      "disposition": "Structure ruled"
+    },
+    {
+      "round": 3,
+      "input_sha256": "e57f5b228b70ab5fb5570ff586744f14f9a10c5af6c55768953814481d1fa935",
+      "members": [
+        {
+          "name": "astra",
+          "cli": "opencode",
+          "model": "gpt-6.2-astra",
+          "tokens": {
+            "input_tokens": 106596,
+            "output_tokens": 10453,
+            "reasoning_tokens": 1685,
+            "cache_read_input_tokens": 1632877,
+            "cache_write_input_tokens": 191926
+          },
+          "usd": 3.9106988,
+          "answer_sha256": "d03a936d8cd3813474fab86dda96aa7d271673fb42d6b8fdc07e815638226b4d",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": false,
+          "vote": "revise"
+        },
+        {
+          "name": "fable",
+          "cli": "claude",
+          "model": "claude-fable-5-2",
+          "tokens": {
+            "input_tokens": 28,
+            "output_tokens": 27862,
+            "cache_read_input_tokens": 1210389,
+            "cache_creation_input_tokens": 182004,
+            "thinking_tokens": 13282
+          },
+          "usd": 3.9325352,
+          "answer_sha256": "965f4aeee341802a301378ec49b65a6e1e55fd38a770e65eae7dcabf43e6f3e0",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": false,
+          "vote": "revise"
+        },
+        {
+          "name": "argon",
+          "cli": "agy",
+          "model": "gemini-4-argon-high",
+          "tokens": {
+            "input_tokens": 437810,
+            "output_tokens": 34044,
+            "thinking_tokens": 25891,
+            "cache_read_tokens": 2555621,
+            "total_tokens": 471854
+          },
+          "usd": null,
+          "answer_sha256": "f506f709d5fd157514c809f216386e413d4327ac4f196fb96e309240db9961f8",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "vote": "approve"
+        }
+      ],
+      "gate": "pass",
+      "disposition": "Revise"
+    },
+    {
+      "round": 4,
+      "input_sha256": "2233393c9c71d9b33524a04c116caa2be82fd42dee8f35652051295e534185fe",
+      "members": [
+        {
+          "name": "astra",
+          "cli": "codex exec",
+          "model": "gpt-6.2-astra",
+          "tokens": {
+            "input_tokens": 2949738,
+            "cached_input_tokens": 2774656,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 40675,
+            "reasoning_output_tokens": 16443
+          },
+          "usd": null,
+          "answer_sha256": "76eb9f6691a92dd66103a94c8c6704bec21bfeabe3565200ba9dc305f840e69a",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "vote": "revise"
+        },
+        {
+          "name": "fable",
+          "cli": "claude",
+          "model": "claude-fable-5-2",
+          "tokens": {
+            "input_tokens": 58,
+            "output_tokens": 66790,
+            "cache_read_input_tokens": 3076845,
+            "cache_creation_input_tokens": 194439,
+            "thinking_tokens": 27755
+          },
+          "usd": 5.231823,
+          "answer_sha256": "00007128fd5c71d100fcbc609e4f8ada3fa7f03d43395899b7350137e9a99e36",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": false,
+          "vote": "revise"
+        },
+        {
+          "name": "neon",
+          "cli": "agy",
+          "model": "gemini-4-neon-xhigh",
+          "tokens": {
+            "input_tokens": 1123256,
+            "output_tokens": 80891,
+            "thinking_tokens": 43034,
+            "cache_read_tokens": 4612417,
+            "total_tokens": 1204147
+          },
+          "usd": null,
+          "answer_sha256": "a180ac681101b777d13f90359acde6a2767f69d40c377a9a506ddf42250e26f0",
+          "status": "ok",
+          "nonempty_answer": true,
+          "unknown_usage": true,
+          "vote": "revise"
+        }
+      ],
+      "failed_attempts": [
+        {
+          "name": "neon",
+          "cli": "agy",
+          "model": "gemini-4-neon-xhigh",
+          "attempt": 1,
+          "status": "empty",
+          "nonempty_answer": false,
+          "answer_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tokens": {
+            "input_tokens": 116431,
+            "output_tokens": 4393,
+            "thinking_tokens": 3350,
+            "cache_read_tokens": 33150,
+            "total_tokens": 120824
+          },
+          "usd": null,
+          "unknown_usage": true
+        }
+      ],
+      "gate": "pass",
+      "disposition": "Approve after confirmation"
+    }
+  ],
+  "verdict": "approve",
+  "approval": {
+    "round": 4,
+    "report_commit": "cadced0cc237a7e330bf473d93ed13ead66be269",
+    "decision": "AM-2026-11-21-53",
+    "source": "decisions.md, 2026-11-21T06:04 COUNCIL-GATE APPROVED",
+    "core_verified": true,
+    "confirmed": [
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
+      "R6",
+      "R7",
+      "R8",
+      "R9"
+    ],
+    "reviewer": {
+      "family": "Claude",
+      "model": "Opus",
+      "verdict": "pass",
+      "review_sha256": "d68d630b592def5d35c60c25e7b80cacfc58284509380dba681c846e9d4a7611"
+    },
+    "validator": {
+      "windows": "pass",
+      "wsl": "pass",
+      "windows_sha256": "33307c37d671f9b4b8ffe6ae19a78ed9a70209a6d9a3138b334ffac1a0205ac3",
+      "wsl_sha256": "e8eb23c306cd101eb4c7869c8149101c46a3d8200cd6000ed45ff7132f62860a",
+      "rust_passed_per_platform": 22,
+      "python_passed_per_platform": 33
+    }
+  },
+  "findings": [
+    {
+      "id": "R1-astra-B1",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Unfinished A/B can appear to pass.",
+      "resolution": "D6 and F5 require both arms to finish."
+    },
+    {
+      "id": "R1-astra-B2",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Fin cost is incomplete and its population unclear.",
+      "resolution": "P6 separates known fin cost and labels the multi-wish total."
+    },
+    {
+      "id": "R1-astra-B3",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "P3 can wait indefinitely on events.lock.",
+      "resolution": "The report records injected evidence. D1 assigns bounded waits and fault tests."
+    },
+    {
+      "id": "R1-astra-B4",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Laya can learn engine failures and lacks held-out checks.",
+      "resolution": "laya-distill owns independent checks and excludes engine labels."
+    },
+    {
+      "id": "R1-astra-B5",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Desktop-smoke needs Windows and Linux.",
+      "resolution": "D7 names each Win32-only exception."
+    },
+    {
+      "id": "R1-astra-B6",
+      "round": 1,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "A/B store deletion can remove evidence.",
+      "resolution": "Build-plan-final §11 requires the evidence bundle and signature before cleanup."
+    },
+    {
+      "id": "R1-fable-B1",
+      "round": 1,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Scaffold lacks cross-group interfaces.",
+      "resolution": "S1/S2 land the signatures, base data and seams."
+    },
+    {
+      "id": "R1-fable-B2",
+      "round": 1,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Cycle-break destinations and wish_of_store ownership are unclear.",
+      "resolution": "R2 names sink and importer owners and assigns the shared path predicate."
+    },
+    {
+      "id": "R1-fable-B3",
+      "round": 1,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "The merge gate lacks a green baseline.",
+      "resolution": "D12 freezes the expiring known-red ledger."
+    },
+    {
+      "id": "R1-fable-B4",
+      "round": 1,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Salvage can claim false fail-first evidence.",
+      "resolution": "R15 requires a named assertion failure without the reused implementation."
+    },
+    {
+      "id": "R1-fable-B5",
+      "round": 1,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "P3 needs reproduction and evidence retention before D1.",
+      "resolution": "The report documents two injected waits. R3 finalizes D1."
+    },
+    {
+      "id": "R2-astra-B1",
+      "round": 2,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Draft sinks would pull higher layers into base.",
+      "resolution": "R2-2 rules sinks by dependency closure."
+    },
+    {
+      "id": "R2-astra-B2",
+      "round": 2,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "The draft lacks file-level assignments and handoffs.",
+      "resolution": "R2-3 names importers. R3 adds the remaining edge 13 owners."
+    },
+    {
+      "id": "R2-astra-B3",
+      "round": 2,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Proposed codex and engine form a same-layer SCC.",
+      "resolution": "R2 puts codex below engine and breaks codex→engine."
+    },
+    {
+      "id": "R2-astra-B4",
+      "round": 2,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Fan-out misses new seams and base.",
+      "resolution": "R2-5 counts the full post-break dependency union."
+    },
+    {
+      "id": "R2-argon-B1",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "storage_context would pull storage ownership into base.",
+      "resolution": "R2-2 keeps it in storage."
+    },
+    {
+      "id": "R2-argon-B2",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "Member types and the paper adapter have different closures.",
+      "resolution": "R2-2 and R2-3 rows 21–22 rule the adapter move to paper."
+    },
+    {
+      "id": "R2-argon-B3",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "Whole modules are unsafe scaffold sinks.",
+      "resolution": "R2-2 assigns individual data and contracts."
+    },
+    {
+      "id": "R2-argon-B4",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "orch→bridge needs its test owner.",
+      "resolution": "R2-3 row 11 assigns the test move to orch-core."
+    },
+    {
+      "id": "R2-argon-B5",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "usage→hook needs an importer owner.",
+      "resolution": "R2-3 row 4 assigns arch-core-cycles and moves MAX_READ_LINES."
+    },
+    {
+      "id": "R2-argon-B6",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "storage→goal requires a separate type and importer owner.",
+      "resolution": "R2-3 row 2 names the landing and the worktrees change."
+    },
+    {
+      "id": "R2-argon-B7",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "graph→council was listed as upward.",
+      "resolution": "R2-1 makes it one-directional within the domain layer."
+    },
+    {
+      "id": "R2-argon-B8",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "Cross-file edges need co-owners.",
+      "resolution": "R2-3 retains co-owners for rows 3, 6, 13, 14 and 19. Downward edges leave the list."
+    },
+    {
+      "id": "R2-argon-B9",
+      "round": 2,
+      "member": "argon",
+      "severity": "blocking",
+      "text": "The narrow facade would break integration tests.",
+      "resolution": "R2-4 defers the two-module facade to the split."
+    },
+    {
+      "id": "R2-fable-B1",
+      "round": 2,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Alias uses undercount dependencies.",
+      "resolution": "E2 regenerates the symbol-level projection."
+    },
+    {
+      "id": "R2-fable-B2",
+      "round": 2,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "The store belongs under engine.",
+      "resolution": "R2-1 adopts that measured ordering."
+    },
+    {
+      "id": "R2-fable-B3",
+      "round": 2,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "The adapter move would create a research pair.",
+      "resolution": "R2-3 rows 21–22 move the adapter into paper."
+    },
+    {
+      "id": "R3-astra-B1",
+      "round": 3,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "The P3 narrative is stale and misses lock sites.",
+      "resolution": "The amended report identifies the reproduced cases, seven sites and unknown original trigger."
+    },
+    {
+      "id": "R3-astra-B2",
+      "round": 3,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Release totals conceal disagreements and lack cross-family evidence.",
+      "resolution": "Round 4 adjudicates all 32 rows through R1–R4."
+    },
+    {
+      "id": "R3-astra-B3",
+      "round": 3,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "P6 has an unlabeled spend population.",
+      "resolution": "The report distinguishes multi-wish and known fin-attributed cost."
+    },
+    {
+      "id": "R3-astra-B4",
+      "round": 3,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "The controlled P9 profile remains outstanding.",
+      "resolution": "R8 records the bench/ab-run obligation as pending."
+    },
+    {
+      "id": "R3-astra-B5",
+      "round": 3,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Edge 13 has importer files without owners.",
+      "resolution": "R3 adds the scheduler and briefs assignments."
+    },
+    {
+      "id": "R3-fable-B1",
+      "round": 3,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "P3 still calls the captured mechanism unresolved.",
+      "resolution": "The report distinguishes the injected cases and the unknown fin trigger."
+    },
+    {
+      "id": "R3-fable-B2",
+      "round": 3,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "There are seven claim mutex sites.",
+      "resolution": "The report identifies five store-spanning sites and two read-only sites."
+    },
+    {
+      "id": "R3-fable-B3",
+      "round": 3,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "The report misses child calls under locks.",
+      "resolution": "P3 lists the additional call sites. D1 requires releasing locks before launch."
+    },
+    {
+      "id": "R3-fable-B4",
+      "round": 3,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Other lock waits are unbounded.",
+      "resolution": "P3 and D1 include events, runs, routing and the remaining waits."
+    },
+    {
+      "id": "R3-fable-B5",
+      "round": 3,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Release classification requires per-row evidence and a second reader.",
+      "resolution": "R4 records the reader’s disagreements and limitations. Round 4 rules on the original reasons."
+    },
+    {
+      "id": "R4-astra-B1",
+      "round": 4,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Historical classes were copied from the script.",
+      "resolution": "R1 restores the frozen sequence assignments, including 1377 and 1422."
+    },
+    {
+      "id": "R4-astra-B2",
+      "round": 4,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "New causes still uses 27/32 without qualification.",
+      "resolution": "R5 uses 24/32 adjudicated, including 21 single-class rows."
+    },
+    {
+      "id": "R4-astra-B3",
+      "round": 4,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "The report conflates historical order with final D1.",
+      "resolution": "R6 gives the deddcbde order and the final claims-leaf order."
+    },
+    {
+      "id": "R4-astra-B4",
+      "round": 4,
+      "member": "astra",
+      "severity": "blocking",
+      "text": "Closed unknowns and P9 are still described as open.",
+      "resolution": "R7 closes the unknowns. R8 records the profile obligation and corrected source."
+    },
+    {
+      "id": "R4-fable-B1",
+      "round": 4,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "The conclusion overstates agreement.",
+      "resolution": "R5 corrects the share and R9 pins the wording."
+    },
+    {
+      "id": "R4-fable-B2",
+      "round": 4,
+      "member": "fable",
+      "severity": "blocking",
+      "text": "Leftover and shared-tree causes were handled unevenly.",
+      "resolution": "R2 and R4 apply the owner-local rule and keep three ambiguous rows."
+    },
+    {
+      "id": "R4-neon-B1",
+      "round": 4,
+      "member": "neon",
+      "severity": "blocking",
+      "text": "The second reader was not fully independent.",
+      "resolution": "Overruled as blocking. R4 discloses the four dependent rows and the independent three-family result."
+    },
+    {
+      "id": "R4-neon-B2",
+      "round": 4,
+      "member": "neon",
+      "severity": "blocking",
+      "text": "1367 and compound cases need adjudication.",
+      "resolution": "R2 and R3 correct 981, the compounded rows and 1367. The 1434 objection was overruled."
+    },
+    {
+      "id": "R4-neon-B3",
+      "round": 4,
+      "member": "neon",
+      "severity": "blocking",
+      "text": "P9 has a stale amendment request and preserved source.",
+      "resolution": "R8 records the assigned profile and investigation.md:192."
+    },
+    {
+      "id": "R4-neon-B4",
+      "round": 4,
+      "member": "neon",
+      "severity": "blocking",
+      "text": "The report still lists both unidentifiable questions as open.",
+      "resolution": "R7 closes them and R9 pins the corrected distinction."
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D1",
+      "source": "ruling-r3.md D1",
+      "resolution": "Store → events → runs → routing → claims, with claims as a leaf. Children run outside the locks. Recheck revision and fence before committing. T1–T11 verify the rules."
+    },
+    {
+      "id": "D2",
+      "source": "ruling-r2.md R2-1, R2-3–R2-6",
+      "resolution": "Adopt the eleven layers, owned edge breaks, separate SCC check, facade and fan-out targets."
+    },
+    {
+      "id": "D3",
+      "source": "ruling-r2.md R2-2",
+      "resolution": "Land only the ruled base data and seam sinks in S1/S2. Preserve compatibility re-exports and assign importer changes."
+    },
+    {
+      "id": "D4",
+      "source": "ruling-r2.md R2-4 and ruling-r4.md part (b)",
+      "resolution": "Defer the Round 2 split. Round 4 preserves the crate map and staged split, with a 3.0 or 4.0 owner decision."
+    },
+    {
+      "id": "D5",
+      "source": "supreme-review.md Departure 2, AM-2026-11-21-04",
+      "resolution": "Touched Rust source files must stay within 800 lines. Split behavior-neutrally."
+    },
+    {
+      "id": "D6",
+      "source": "ruling.md D6",
+      "resolution": "Both arms must finish for F5. Freeze and sign the Arm A stop rule. Unfinished ratios are diagnostic. Rerun B once only for an independently proved engine defect."
+    },
+    {
+      "id": "D7",
+      "source": "ruling.md D7 and build-plan-final.md §8",
+      "resolution": "Run the full matrix on Windows and Linux with named Win32-only exceptions."
+    },
+    {
+      "id": "D8",
+      "source": "ruling.md D8",
+      "resolution": "Independent units start in parallel. Preserve pilot intent through brief lint and the batch pilot record."
+    },
+    {
+      "id": "D9",
+      "source": "ruling.md D9 and PB-12",
+      "resolution": "Codex concurrency is unlimited. Respect the 100 GB disk floor, shared-target locks and three-Claude-lead limit."
+    },
+    {
+      "id": "D10",
+      "source": "ruling.md D10 and PB-18",
+      "resolution": "Record resolved model, effort and tier per worker attempt. Apply the later owner routing and model-selection rules."
+    },
+    {
+      "id": "D11",
+      "source": "ruling.md D11, PB-8 and PB-12",
+      "resolution": "Record the Pstack deviations under R13. Use Rust for formal checks, require named fail-first assertions under R15, and keep automatic fast-tier promotion off."
+    },
+    {
+      "id": "D12",
+      "source": "ruling.md D12",
+      "resolution": "Use the integrator’s frozen known-red ledger with test, platform, signature, expiry and evidence. It must be empty at F8."
+    },
+    {
+      "id": "D13",
+      "source": "ruling.md D13, PB-44 and AM-53",
+      "resolution": "The Plan B runner records three independent uncapped seats and explicit usage gaps. Neon replaces Argon in Round 4. Round 4 adjudication supplies approval."
+    },
+    {
+      "id": "D14",
+      "source": "ruling.md D14",
+      "resolution": "The scaffold cap-flag removal changes behavior. Its fail-first runs against deddcbde."
+    },
+    {
+      "id": "D15",
+      "source": "ruling.md D15 and build-plan-final.md §9",
+      "resolution": "Use frozen six-goal metrics and the stricter of 3× fin and 3× arm A for concurrency. Record costs, tokens and rework separately."
+    },
+    {
+      "id": "D16",
+      "source": "ruling.md D16",
+      "resolution": "F0 dogfoods a small real wish in a scratch clone before A/B. Require full receipts, zero manual resumes and correct plain status."
+    }
+  ],
+  "structure": {
+    "source": "ruling-r2.md R2-1 to R2-6, with later infra registrations and file owners from the in-tree ruled input",
+    "layers": [
+      {
+        "layer": 0,
+        "name": "base",
+        "modules": [
+          "base",
+          "seams"
+        ]
+      },
+      {
+        "layer": 1,
+        "name": "infra",
+        "modules": [
+          "linux",
+          "codegraph",
+          "storage",
+          "usage",
+          "playbook",
+          "prose",
+          "sandbox",
+          "slop",
+          "verify_harness"
+        ]
+      },
+      {
+        "layer": 2,
+        "name": "codex",
+        "modules": [
+          "codex"
+        ]
+      },
+      {
+        "layer": 3,
+        "name": "store",
+        "modules": [
+          "orch"
+        ]
+      },
+      {
+        "layer": 4,
+        "name": "engine",
+        "modules": [
+          "engine",
+          "goal",
+          "setup",
+          "memory",
+          "routines"
+        ]
+      },
+      {
+        "layer": 5,
+        "name": "domain",
+        "modules": [
+          "council",
+          "graph",
+          "hook",
+          "laya",
+          "review",
+          "provenance"
+        ]
+      },
+      {
+        "layer": 6,
+        "name": "research",
+        "modules": [
+          "paper",
+          "research_program",
+          "research_workspace"
+        ]
+      },
+      {
+        "layer": 7,
+        "name": "orchestration",
+        "modules": [
+          "evolve",
+          "session",
+          "modes",
+          "board",
+          "compute",
+          "workshop"
+        ]
+      },
+      {
+        "layer": 8,
+        "name": "hosts",
+        "modules": [
+          "bridge",
+          "host",
+          "service",
+          "app"
+        ]
+      },
+      {
+        "layer": 9,
+        "name": "desktop",
+        "modules": [
+          "desktop"
+        ]
+      },
+      {
+        "layer": 10,
+        "name": "cli",
+        "modules": [
+          "cli"
+        ]
+      }
+    ],
+    "public": [
+      "app",
+      "base",
+      "board",
+      "bridge",
+      "cli",
+      "codegraph",
+      "codex",
+      "compute",
+      "council",
+      "desktop",
+      "engine",
+      "evolve",
+      "goal",
+      "graph",
+      "hook",
+      "host",
+      "laya",
+      "linux",
+      "memory",
+      "modes",
+      "orch",
+      "paper",
+      "playbook",
+      "prose",
+      "provenance",
+      "research_program",
+      "research_workspace",
+      "review",
+      "routines",
+      "sandbox",
+      "seams",
+      "service",
+      "session",
+      "slop",
+      "storage",
+      "usage",
+      "verify_harness",
+      "workshop"
+    ],
+    "order": [
+      {
+        "step": 1,
+        "module": "shared-types",
+        "change": "Land S2 and base/seam sinks."
+      },
+      {
+        "step": 2,
+        "module": "council",
+        "change": "Land the C1 sinks and caller boundaries."
+      },
+      {
+        "step": 3,
+        "module": "arch-metrics",
+        "change": "Publish E2 and start the ratchet."
+      },
+      {
+        "step": 4,
+        "module": "orch-core",
+        "change": "Break the ruled orch edges and split store and lifecycle."
+      },
+      {
+        "step": 5,
+        "module": "briefs",
+        "change": "Remove codex routing imports and land the pre-review lint."
+      },
+      {
+        "step": 6,
+        "module": "receipts",
+        "change": "Use the shared formatter in usage."
+      },
+      {
+        "step": 7,
+        "module": "accept-gate",
+        "change": "Compose the domain gate and split evidence."
+      },
+      {
+        "step": 8,
+        "module": "scheduler",
+        "change": "Adjust slot imports and wire the graph seam."
+      },
+      {
+        "step": 9,
+        "module": "worktrees",
+        "change": "Move storage callers to shared goal and path data."
+      },
+      {
+        "step": 10,
+        "module": "supervise",
+        "change": "Split bridge tooling and use the ruled graph entry."
+      },
+      {
+        "step": 11,
+        "module": "core-session",
+        "change": "Move goal imports and split session run."
+      },
+      {
+        "step": 12,
+        "module": "prompts",
+        "change": "Remove hook’s store and goal edges."
+      },
+      {
+        "step": 13,
+        "module": "pstack-gates",
+        "change": "Move reviewer and policy inputs across the ruled boundary."
+      },
+      {
+        "step": 14,
+        "module": "verify-harness",
+        "change": "Split the verification code at the ruled boundary."
+      },
+      {
+        "step": 15,
+        "module": "arch-core-cycles",
+        "change": "Land remaining core pair and upward breaks."
+      },
+      {
+        "step": 16,
+        "module": "arch-layers",
+        "change": "Remove assigned upward imports."
+      },
+      {
+        "step": 17,
+        "module": "arch-ignores",
+        "change": "Remove or register each architecture ignore."
+      },
+      {
+        "step": 18,
+        "module": "council-followup",
+        "change": "Move the council adapter into paper and remove both upward edges."
+      },
+      {
+        "step": 19,
+        "module": "arch-split-mesh",
+        "change": "Split the desktop mesh."
+      },
+      {
+        "step": 20,
+        "module": "arch-split-wishes",
+        "change": "Split wishes and detail."
+      },
+      {
+        "step": 21,
+        "module": "arch-split-run",
+        "change": "Split the desktop run panel."
+      },
+      {
+        "step": 22,
+        "module": "arch-split-panels",
+        "change": "Split the desktop panels."
+      },
+      {
+        "step": 23,
+        "module": "arch-split-research",
+        "change": "Split the desktop research view."
+      },
+      {
+        "step": 24,
+        "module": "arch-split-shell",
+        "change": "Split the desktop shell."
+      },
+      {
+        "step": 25,
+        "module": "arch-split-overlays",
+        "change": "Split the desktop overlays."
+      },
+      {
+        "step": 26,
+        "module": "arch-live",
+        "change": "Remove the desktop doctor edge to cli and migrate service wiring."
+      },
+      {
+        "step": 27,
+        "module": "desk-gates",
+        "change": "Finish the desktop model and council splits."
+      },
+      {
+        "step": 28,
+        "module": "arch-close",
+        "change": "Enforce the final DAG, facade and fan-out targets."
+      }
+    ],
+    "cycles": [
+      {
+        "a": "bridge",
+        "b": "orch",
+        "from": "orch",
+        "to": "bridge",
+        "break_side": "from",
+        "module": "orch-core",
+        "method": "move reply_byte_cap_measures_whole_bridge_value test and both assertions into bridge"
+      },
+      {
+        "a": "cli",
+        "b": "desktop",
+        "from": "desktop",
+        "to": "cli",
+        "break_side": "to",
+        "module": "arch-live",
+        "method": "doctor checks to service::diagnostics (arch-core-cycles lands); cli keeps output wrapper"
+      },
+      {
+        "a": "codex",
+        "b": "council",
+        "from": "codex",
+        "to": "council",
+        "break_side": "to",
+        "module": "scheduler",
+        "method": "BudgetError and env_value to base (council C1)"
+      },
+      {
+        "a": "codex",
+        "b": "engine",
+        "from": "codex",
+        "to": "engine",
+        "break_side": "from",
+        "module": "briefs",
+        "method": "pass effective model settings as data"
+      },
+      {
+        "a": "codex",
+        "b": "orch",
+        "from": "codex",
+        "to": "orch",
+        "break_side": "from",
+        "module": "briefs",
+        "method": "move Brief-taking routing entry into orch; codex takes plain data"
+      },
+      {
+        "a": "council",
+        "b": "engine",
+        "from": "engine",
+        "to": "council",
+        "break_side": "from",
+        "module": "pstack-gates",
+        "method": "claude_call seam names no council type; FABLE_MODEL from base or passed as data"
+      },
+      {
+        "a": "council",
+        "b": "orch",
+        "from": "orch",
+        "to": "council",
+        "break_side": "from",
+        "module": "accept-gate",
+        "method": "pass stage note as data"
+      },
+      {
+        "a": "council",
+        "b": "paper",
+        "from": "council",
+        "to": "paper",
+        "break_side": "from",
+        "module": "council-followup",
+        "method": "paper_member.rs moves to paper"
+      },
+      {
+        "a": "council",
+        "b": "research_program",
+        "from": "council",
+        "to": "research_program",
+        "break_side": "from",
+        "module": "council-followup",
+        "method": "paper_member.rs moves to paper; no MemberCall/MemberReply/ResearchMember sink"
+      },
+      {
+        "a": "engine",
+        "b": "orch",
+        "from": "orch",
+        "to": "engine",
+        "break_side": "from",
+        "module": "orch-core",
+        "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
+      },
+      {
+        "a": "engine",
+        "b": "storage",
+        "from": "storage",
+        "to": "engine",
+        "break_side": "from",
+        "module": "arch-core-cycles",
+        "method": "pass build identity as data"
+      },
+      {
+        "a": "goal",
+        "b": "orch",
+        "from": "orch",
+        "to": "goal",
+        "break_side": "to type/from calls",
+        "module": "orch-core",
+        "method": "Goal pure-data closure to base (shared-types S2); pass load/disk_pause results as data"
+      },
+      {
+        "a": "goal",
+        "b": "storage",
+        "from": "storage",
+        "to": "goal",
+        "break_side": "to",
+        "module": "worktrees",
+        "method": "Goal pure-data closure to base (shared-types S2)"
+      },
+      {
+        "a": "graph",
+        "b": "memory",
+        "from": "memory",
+        "to": "graph",
+        "break_side": "from",
+        "module": "arch-core-cycles",
+        "method": "transactional graph seam preserves transaction, revision and rollback"
+      },
+      {
+        "a": "graph",
+        "b": "orch",
+        "from": "orch",
+        "to": "graph",
+        "break_side": "from",
+        "module": "scheduler",
+        "method": "conflict oracle trait in seams implemented by graph"
+      },
+      {
+        "a": "hook",
+        "b": "usage",
+        "from": "usage",
+        "to": "hook",
+        "break_side": "to",
+        "module": "arch-core-cycles",
+        "method": "MAX_READ_LINES to base (shared-types S2)"
+      },
+      {
+        "a": "laya",
+        "b": "orch",
+        "from": "orch",
+        "to": "laya",
+        "break_side": "from",
+        "module": "orch-core",
+        "method": "verdict observer trait in seams registered at composition"
+      },
+      {
+        "a": "laya",
+        "b": "usage",
+        "from": "usage",
+        "to": "laya",
+        "break_side": "to",
+        "module": "arch-core-cycles",
+        "method": "laya_dir to base (shared-types S2)"
+      },
+      {
+        "a": "orch",
+        "b": "research_program",
+        "from": "orch",
+        "to": "research_program",
+        "break_side": "from",
+        "module": "accept-gate",
+        "method": "seams::domain gate; never default success"
+      },
+      {
+        "a": "orch",
+        "b": "setup",
+        "from": "orch",
+        "to": "setup",
+        "break_side": "from",
+        "module": "orch-core",
+        "method": "four setup command arms to cli; scaffold amendment for cli owner"
+      },
+      {
+        "a": "orch",
+        "b": "storage",
+        "from": "storage",
+        "to": "orch",
+        "break_side": "to",
+        "module": "worktrees",
+        "method": "events and wish_store/is_wish_id to base (shared-types S1/S2)"
+      }
+    ],
+    "sccs": [
+      [
+        "bridge",
+        "codex",
+        "council",
+        "engine",
+        "evolve",
+        "goal",
+        "graph",
+        "hook",
+        "laya",
+        "memory",
+        "modes",
+        "orch",
+        "paper",
+        "provenance",
+        "research_program",
+        "review",
+        "session",
+        "setup",
+        "storage",
+        "usage"
+      ],
+      [
+        "cli",
+        "desktop"
+      ]
+    ],
+    "same_layer_cycles_forbidden": true,
+    "upward": [
+      {
+        "from": "storage",
+        "to": "engine",
+        "owners": [
+          "arch-core-cycles"
+        ],
+        "break_side": "from",
+        "method": "pass build identity as data"
+      },
+      {
+        "from": "storage",
+        "to": "goal",
+        "owners": [
+          "worktrees"
+        ],
+        "break_side": "to",
+        "method": "Goal pure-data closure to base (shared-types S2)"
+      },
+      {
+        "from": "storage",
+        "to": "orch",
+        "owners": [
+          "worktrees",
+          "arch-layers"
+        ],
+        "owner_files": {
+          "worktrees": [
+            "src/storage/worktree.rs"
+          ],
+          "arch-layers": [
+            "src/storage/preflight.rs"
+          ]
+        },
+        "break_side": "to",
+        "method": "events and wish_store/is_wish_id to base (shared-types S1/S2)"
+      },
+      {
+        "from": "usage",
+        "to": "hook",
+        "owners": [
+          "arch-core-cycles"
+        ],
+        "break_side": "to",
+        "method": "MAX_READ_LINES to base (shared-types S2)"
+      },
+      {
+        "from": "usage",
+        "to": "laya",
+        "owners": [
+          "arch-core-cycles"
+        ],
+        "break_side": "to",
+        "method": "laya_dir to base (shared-types S2)"
+      },
+      {
+        "from": "usage",
+        "to": "orch",
+        "owners": [
+          "arch-layers",
+          "arch-core-cycles"
+        ],
+        "owner_files": {
+          "arch-layers": [
+            "src/usage/review_stats.rs"
+          ],
+          "arch-core-cycles": [
+            "src/usage/laya.rs"
+          ]
+        },
+        "break_side": "from",
+        "method": "pass units, receipts, evidence, store lists and lock as data; events in base"
+      },
+      {
+        "from": "usage",
+        "to": "session",
+        "owners": [
+          "receipts"
+        ],
+        "break_side": "to",
+        "method": "render::comma to base (shared-types S2)"
+      },
+      {
+        "from": "codex",
+        "to": "council",
+        "owners": [
+          "scheduler"
+        ],
+        "break_side": "to",
+        "method": "BudgetError and env_value to base (council C1)"
+      },
+      {
+        "from": "codex",
+        "to": "engine",
+        "owners": [
+          "briefs"
+        ],
+        "break_side": "from",
+        "method": "pass effective model settings as data"
+      },
+      {
+        "from": "codex",
+        "to": "orch",
+        "owners": [
+          "briefs"
+        ],
+        "break_side": "from",
+        "method": "move Brief-taking routing entry into orch; codex takes plain data"
+      },
+      {
+        "from": "orch",
+        "to": "bridge",
+        "owners": [
+          "orch-core"
+        ],
+        "break_side": "from",
+        "method": "move reply_byte_cap_measures_whole_bridge_value test and both assertions into bridge"
+      },
+      {
+        "from": "orch",
+        "to": "council",
+        "owners": [
+          "accept-gate"
+        ],
+        "break_side": "from",
+        "method": "pass stage note as data"
+      },
+      {
+        "from": "orch",
+        "to": "engine",
+        "owners": [
+          "orch-core",
+          "accept-gate",
+          "scheduler",
+          "briefs"
+        ],
+        "owner_files": {
+          "orch-core": [
+            "src/orch/commands.rs",
+            "src/orch/ext.rs"
+          ],
+          "accept-gate": [
+            "src/orch/evidence.rs"
+          ],
+          "scheduler": [
+            "src/orch/lifecycle/scheduler.rs"
+          ],
+          "briefs": [
+            "src/orch/restore.rs"
+          ]
+        },
+        "break_side": "from",
+        "method": "move policy command arms up; base-only constants down, otherwise pass data; pstack-gates owns engine-side changes"
+      },
+      {
+        "from": "orch",
+        "to": "goal",
+        "owners": [
+          "orch-core",
+          "accept-gate",
+          "scheduler"
+        ],
+        "owner_files": {
+          "orch-core": [
+            "src/orch/store.rs"
+          ],
+          "accept-gate": [
+            "src/orch/evidence.rs"
+          ],
+          "scheduler": [
+            "src/orch/lifecycle/scheduler.rs"
+          ]
+        },
+        "break_side": "to type/from calls",
+        "method": "Goal pure-data closure to base (shared-types S2); pass load/disk_pause results as data"
+      },
+      {
+        "from": "orch",
+        "to": "graph",
+        "owners": [
+          "scheduler"
+        ],
+        "break_side": "from",
+        "method": "conflict oracle trait in seams implemented by graph"
+      },
+      {
+        "from": "orch",
+        "to": "laya",
+        "owners": [
+          "orch-core"
+        ],
+        "break_side": "from",
+        "method": "verdict observer trait in seams registered at composition"
+      },
+      {
+        "from": "orch",
+        "to": "research_program",
+        "owners": [
+          "accept-gate"
+        ],
+        "break_side": "from",
+        "method": "seams::domain gate; never default success"
+      },
+      {
+        "from": "orch",
+        "to": "setup",
+        "owners": [
+          "orch-core"
+        ],
+        "break_side": "from",
+        "method": "four setup command arms to cli; scaffold amendment for cli owner"
+      },
+      {
+        "from": "engine",
+        "to": "council",
+        "owners": [
+          "arch-layers",
+          "pstack-gates"
+        ],
+        "owner_files": {
+          "arch-layers": [
+            "src/engine/calls.rs"
+          ],
+          "pstack-gates": [
+            "src/engine/dual_core.rs"
+          ]
+        },
+        "break_side": "from",
+        "method": "claude_call seam names no council type; FABLE_MODEL from base or passed as data"
+      },
+      {
+        "from": "memory",
+        "to": "graph",
+        "owners": [
+          "arch-core-cycles"
+        ],
+        "break_side": "from",
+        "method": "transactional graph seam preserves transaction, revision and rollback"
+      },
+      {
+        "from": "council",
+        "to": "paper",
+        "owners": [
+          "council-followup"
+        ],
+        "break_side": "from",
+        "method": "paper_member.rs moves to paper"
+      },
+      {
+        "from": "council",
+        "to": "research_program",
+        "owners": [
+          "council-followup"
+        ],
+        "break_side": "from",
+        "method": "paper_member.rs moves to paper; no MemberCall/MemberReply/ResearchMember sink"
+      },
+      {
+        "from": "laya",
+        "to": "evolve",
+        "owners": [
+          "arch-layers"
+        ],
+        "break_side": "from",
+        "method": "narrow RepoOps seam implemented by evolve and injected higher up"
+      },
+      {
+        "from": "desktop",
+        "to": "cli",
+        "owners": [
+          "arch-live"
+        ],
+        "break_side": "to",
+        "method": "doctor checks to service::diagnostics (arch-core-cycles lands); cli keeps output wrapper"
+      }
+    ],
+    "fan_out": {
+      "app": 6,
+      "base": 0,
+      "board": 2,
+      "bridge": 16,
+      "cli": 26,
+      "codegraph": 1,
+      "codex": 3,
+      "compute": 3,
+      "council": 7,
+      "desktop": 21,
+      "engine": 8,
+      "evolve": 9,
+      "goal": 3,
+      "graph": 9,
+      "hook": 6,
+      "host": 5,
+      "laya": 6,
+      "linux": 1,
+      "memory": 3,
+      "modes": 9,
+      "orch": 4,
+      "paper": 6,
+      "playbook": 1,
+      "prose": 0,
+      "provenance": 2,
+      "research_program": 6,
+      "research_workspace": 4,
+      "review": 6,
+      "routines": 2,
+      "sandbox": 1,
+      "seams": 1,
+      "service": 13,
+      "session": 12,
+      "setup": 3,
+      "slop": 1,
+      "storage": 1,
+      "usage": 2,
+      "verify_harness": 1,
+      "workshop": 5
+    },
+    "workspace": "deferred",
+    "deferred": [
+      {
+        "claim": "Round 2 workspace split and two-module facade",
+        "reason": "The integration tests and binaries still use the single-crate facade. Complete edge breaks and arch-close before splitting."
+      }
+    ]
+  },
+  "workspace_plan": {
+    "source": "ruling-r4.md part (b)",
+    "owner_choice": "3.0 or 4.0",
+    "crates": [
+      {
+        "name": "axiom-base",
+        "layer": 0,
+        "paths": [
+          "src/base/",
+          "src/seams.rs",
+          "src/seams/"
+        ],
+        "depends_on": []
+      },
+      {
+        "name": "axiom-service-protocol",
+        "layer": 0,
+        "paths": [
+          "src/service/protocol.rs",
+          "src/service/client.rs"
+        ],
+        "depends_on": [
+          "axiom-base"
+        ]
+      },
+      {
+        "name": "axiom-workshop-protocol",
+        "layer": 0,
+        "paths": [
+          "src/workshop/manifest.rs",
+          "src/workshop/permissions.rs",
+          "VERSION and the JSON-lines envelope from api.rs and host.rs"
+        ],
+        "depends_on": [
+          "axiom-base"
+        ]
+      },
+      {
+        "name": "axiom-infra",
+        "layer": 1,
+        "paths": [
+          "linux",
+          "codegraph until deleted",
+          "storage",
+          "usage",
+          "playbook",
+          "prose",
+          "sandbox",
+          "slop",
+          "verify_harness"
+        ],
+        "depends_on": [
+          "axiom-base"
+        ]
+      },
+      {
+        "name": "axiom-codex",
+        "layer": 2,
+        "paths": [
+          "src/codex/"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra"
+        ]
+      },
+      {
+        "name": "axiom-store",
+        "layer": 3,
+        "paths": [
+          "src/orch/"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex"
+        ]
+      },
+      {
+        "name": "axiom-engine",
+        "layer": 4,
+        "paths": [
+          "engine",
+          "goal",
+          "setup",
+          "memory",
+          "routines"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex",
+          "axiom-store"
+        ]
+      },
+      {
+        "name": "axiom-domain",
+        "layer": 5,
+        "paths": [
+          "council",
+          "graph",
+          "hook",
+          "laya",
+          "review",
+          "provenance"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex",
+          "axiom-store",
+          "axiom-engine"
+        ]
+      },
+      {
+        "name": "axiom-workshop-academic",
+        "layer": 6,
+        "paths": [
+          "paper",
+          "research_program",
+          "research_workspace"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-workshop-protocol"
+        ]
+      },
+      {
+        "name": "axiom-orchestration",
+        "layer": 7,
+        "paths": [
+          "evolve",
+          "session",
+          "modes",
+          "board",
+          "compute",
+          "workshop outside protocol files"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex",
+          "axiom-store",
+          "axiom-engine",
+          "axiom-domain",
+          "axiom-workshop-protocol"
+        ]
+      },
+      {
+        "name": "axiom-hosts",
+        "layer": 8,
+        "paths": [
+          "bridge",
+          "host",
+          "service outside protocol and client",
+          "app"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex",
+          "axiom-store",
+          "axiom-engine",
+          "axiom-domain",
+          "axiom-orchestration",
+          "axiom-service-protocol",
+          "axiom-workshop-protocol"
+        ]
+      },
+      {
+        "name": "axiom-desktop",
+        "layer": 9,
+        "paths": [
+          "src/desktop/"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-service-protocol"
+        ]
+      },
+      {
+        "name": "axiom-cli",
+        "layer": 10,
+        "paths": [
+          "src/cli/ except compose.rs"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-service-protocol"
+        ]
+      },
+      {
+        "name": "axiom",
+        "layer": "root",
+        "paths": [
+          "src/lib.rs",
+          "src/main.rs",
+          "src/bin/chronos.rs",
+          "build.rs",
+          "wiring moved out of src/cli/compose.rs"
+        ],
+        "depends_on": [
+          "axiom-base",
+          "axiom-infra",
+          "axiom-codex",
+          "axiom-store",
+          "axiom-engine",
+          "axiom-domain",
+          "axiom-orchestration",
+          "axiom-service-protocol",
+          "axiom-workshop-protocol",
+          "axiom-workshop-academic",
+          "axiom-hosts",
+          "axiom-desktop",
+          "axiom-cli"
+        ]
+      }
+    ],
+    "stages": [
+      "Close the single-crate DAG, edge classes and facade.",
+      "Move axiom-base.",
+      "Move the two protocol crates.",
+      "Move the academic, desktop and cli leaves.",
+      "Move infra, codex, store, engine, domain, orchestration and hosts bottom-up.",
+      "Shrink the root to the facade and binaries, then rerun F0 and §8."
+    ]
+  }
+}

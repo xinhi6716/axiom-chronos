@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +11,7 @@ const REPORT: &str = "docs/investigation/3.0.0.md";
 const A20: &str = "docs/architecture/a20-evidence.md";
 const REVIEW: &str = "docs/investigation/council-review.md";
 const MAP: &str = "engine/pstack-map/council-gate.toml";
-const BASELINE: &str = "engine/arch/baseline.json";
+const RULES: &str = "tools/arch/ruled_r2.json";
 const METRICS: &str = "docs/architecture/data/metrics-r2-deddcbde.json";
 const PROPOSAL: &str = "docs/architecture/data/layer-proposal-r2.json";
 
@@ -127,11 +129,8 @@ fn validate_rounds(record: &Value) -> Result<(), &'static str> {
             return Err("each round must match its archived input digest");
         }
         let gemini = if index == 3 { "neon" } else { "argon" };
-        let expected = BTreeMap::from([
-            ("astra", "codex exec"),
-            ("fable", "claude"),
-            (gemini, "agy"),
-        ]);
+        let astra_cli = if index == 2 { "opencode" } else { "codex exec" };
+        let expected = BTreeMap::from([("astra", astra_cli), ("fable", "claude"), (gemini, "agy")]);
         let members = list(&round["members"]);
         if members.len() != expected.len() {
             return Err("each round must include the three distinct seats");
@@ -157,7 +156,9 @@ fn validate_rounds(record: &Value) -> Result<(), &'static str> {
                 || attempts[0]["status"] != "empty"
                 || attempts[0]["nonempty_answer"] != false
                 || attempts[0]["attempt"] != 1
-                || !sha256(&attempts[0]["answer_sha256"])
+                || attempts[0]["cli"] != "agy"
+                || attempts[0]["model"] != "gemini-4-neon-xhigh"
+                || attempts[0]["answer_sha256"] != format!("{:x}", Sha256::digest(b""))
             {
                 return Err("round 4 must keep Neon's first empty attempt");
             }
@@ -228,6 +229,8 @@ fn validate_approval(record: &Value) -> Result<(), &'static str> {
         || !sha256(&approval["reviewer"]["review_sha256"])
         || approval["validator"]["windows"] != "pass"
         || approval["validator"]["wsl"] != "pass"
+        || !sha256(&approval["validator"]["windows_sha256"])
+        || !sha256(&approval["validator"]["wsl_sha256"])
         || approval["confirmed"]
             != json!((1..=9)
                 .map(|number| format!("R{number}"))
@@ -246,7 +249,7 @@ fn validate_approval(record: &Value) -> Result<(), &'static str> {
         return Err("D1–D16 must each have a recorded resolution");
     }
     let mut ids = BTreeSet::new();
-    let mut counts = BTreeMap::new();
+    let mut findings_by_round = BTreeMap::<_, BTreeSet<_>>::new();
     for finding in list(&record["findings"]) {
         let id = finding["id"].as_str().unwrap_or_default();
         if id.is_empty()
@@ -258,8 +261,15 @@ fn validate_approval(record: &Value) -> Result<(), &'static str> {
         {
             return Err("every finding must have a unique ID and a resolution");
         }
-        *counts.entry(finding["round"].as_u64()).or_insert(0usize) += 1;
+        findings_by_round
+            .entry(finding["round"].as_u64())
+            .or_default()
+            .insert(id);
     }
+    let counts: BTreeMap<_, _> = findings_by_round
+        .iter()
+        .map(|(round, ids)| (*round, ids.len()))
+        .collect();
     if counts != BTreeMap::from([(Some(1), 11), (Some(2), 16), (Some(3), 10), (Some(4), 10)]) {
         return Err("every blocking finding from all four rounds must be recorded");
     }
@@ -342,11 +352,11 @@ fn edge(row: &Value) -> Edge<'_> {
 
 fn validate_graph(
     structure: &Value,
-    baseline: &Value,
+    rules: &Value,
     metrics: &Value,
     proposal: &Value,
 ) -> Result<(), &'static str> {
-    if structure["layers"] != baseline["layers"] || list(&structure["layers"]).is_empty() {
+    if structure["layers"] != rules["layers"] || list(&structure["layers"]).is_empty() {
         return Err("layers must preserve the round 2 ruling and registered additions");
     }
     let mut layers = BTreeMap::new();
@@ -358,16 +368,22 @@ fn validate_graph(
         }
     }
     let top = names(&metrics["top_modules"]);
-    if !top.iter().all(|module| layers.contains_key(module)) {
+    if top.is_empty() || !top.iter().all(|module| layers.contains_key(module)) {
         return Err("layers must cover all measured top-level modules");
     }
 
     let edges: BTreeSet<_> = list(&metrics["edges"]).iter().map(edge).collect();
+    if edges
+        .iter()
+        .any(|(from, to)| !top.contains(from) || !top.contains(to))
+    {
+        return Err("a measured edge has an undeclared endpoint");
+    }
     let upward: BTreeMap<_, _> = list(&structure["upward"])
         .iter()
         .map(|row| (edge(row), row))
         .collect();
-    if structure["upward"] != baseline["upward"]
+    if structure["upward"] != rules["upward"]
         || upward.keys().copied().collect::<BTreeSet<_>>()
             != edges
                 .iter()
@@ -409,7 +425,6 @@ fn validate_graph(
     let measured_scc = components(&top, &edges);
     let declared_scc = list(&structure["sccs"]);
     if structure["sccs"] != metrics["sccs"]
-        || structure["sccs"] != baseline["sccs"]
         || measured_scc != declared_scc.iter().map(names).collect()
     {
         return Err("record both measured SCCs, including the 20-module SCC");
@@ -430,31 +445,31 @@ fn validate_graph(
 #[test]
 fn round_two_structure_covers_all_pairs_and_sccs() {
     let record = data(RECORD);
-    let baseline = data(BASELINE);
+    let rules = data(RULES);
     let metrics = data(METRICS);
     let proposal = data(PROPOSAL);
     let structure = &record["structure"];
     assert_eq!(
-        validate_graph(structure, &baseline, &metrics, &proposal),
+        validate_graph(structure, &rules, &metrics, &proposal),
         Ok(())
     );
 
     let mut missing_pair = structure.clone();
     missing_pair["cycles"].as_array_mut().unwrap().pop();
     assert_eq!(
-        validate_graph(&missing_pair, &baseline, &metrics, &proposal),
+        validate_graph(&missing_pair, &rules, &metrics, &proposal),
         Err("all 21 measured bidirectional pairs must be covered")
     );
     let mut wrong_owner = structure.clone();
     wrong_owner["cycles"][0]["module"] = json!("unowned");
     assert_eq!(
-        validate_graph(&wrong_owner, &baseline, &metrics, &proposal),
+        validate_graph(&wrong_owner, &rules, &metrics, &proposal),
         Err("each pair break must name its ruling and owner")
     );
     let mut missing_scc = structure.clone();
     missing_scc["sccs"].as_array_mut().unwrap().pop();
     assert_eq!(
-        validate_graph(&missing_scc, &baseline, &metrics, &proposal),
+        validate_graph(&missing_scc, &rules, &metrics, &proposal),
         Err("record both measured SCCs, including the 20-module SCC")
     );
 
@@ -465,13 +480,34 @@ fn round_two_structure_covers_all_pairs_and_sccs() {
         BTreeSet::from([nodes.clone()])
     );
     assert!(components(&nodes, &BTreeSet::from([("a", "b"), ("b", "c")])).is_empty());
+
+    let measured = axiom::base::proc::cmd(common::python())
+        .args(["-B", "tools/arch/measure.py", "--repo", ".", "--json"])
+        .current_dir(repo())
+        .output()
+        .expect("launch the existing arch-metrics measurement");
+    assert!(
+        measured.status.success(),
+        "arch-metrics failed: {}",
+        String::from_utf8_lossy(&measured.stderr)
+    );
+    let current: Value = serde_json::from_slice(&measured.stdout).expect("read arch-metrics JSON");
+    let covered: BTreeSet<_> = list(&structure["layers"])
+        .iter()
+        .flat_map(|layer| names(&layer["modules"]))
+        .collect();
+    let live_modules = names(&current["top_modules"]);
+    assert!(
+        !live_modules.is_empty() && live_modules.is_subset(&covered),
+        "every measured top-level module needs a layer"
+    );
 }
 
 #[test]
 fn structural_order_and_round_two_targets_are_recorded() {
     let record = data(RECORD);
     let structure = &record["structure"];
-    let baseline = data(BASELINE);
+    let rules = data(RULES);
     let order = list(&structure["order"]);
     let required = [
         "shared-types",
@@ -528,7 +564,7 @@ fn structural_order_and_round_two_targets_are_recorded() {
     assert!(list(&structure["deferred"])
         .iter()
         .any(|row| nonempty(&row["claim"]) && nonempty(&row["reason"])));
-    let mut public: BTreeSet<_> = list(&baseline["layers"])
+    let mut public: BTreeSet<_> = list(&rules["layers"])
         .iter()
         .flat_map(|row| names(&row["modules"]))
         .collect();
@@ -538,7 +574,8 @@ fn structural_order_and_round_two_targets_are_recorded() {
         public,
         "R2 single-crate facade keeps external imports"
     );
-    let targets: BTreeMap<_, _> = baseline["fan_out_targets"]
+    let proposal = data(PROPOSAL);
+    let targets: BTreeMap<_, _> = proposal["ruling"]["fan_out_targets"]
         .as_object()
         .unwrap()
         .iter()
@@ -558,7 +595,7 @@ fn structural_order_and_round_two_targets_are_recorded() {
 
 #[test]
 fn pl_054_deviation_has_the_ruling_and_gate_evidence() {
-    let map = read(&repo(), MAP).unwrap_or_default();
+    let map = read(&repo(), MAP).expect("record PL-054’s R13 reason and tested gate evidence");
     let required = [
         "PL-054",
         "R13",
@@ -572,6 +609,10 @@ fn pl_054_deviation_has_the_ruling_and_gate_evidence() {
     let review = read(&repo(), REVIEW).unwrap();
     let record = data(RECORD);
     assert!(review.contains("**Verdict: approve**"));
+    assert!(
+        !read(&repo(), RECORD).unwrap().contains(":/"),
+        "the council record must be free of machine-local paths"
+    );
     for finding in list(&record["findings"]) {
         let id = finding["id"].as_str().unwrap();
         assert!(
