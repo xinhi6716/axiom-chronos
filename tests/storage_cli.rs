@@ -143,7 +143,7 @@ fn storage_worktrees_remove_requires_yes() {
     );
     assert!(out.status.success(), "{:?}", out);
     assert!(text(&out).contains("target"));
-    assert!(wt.exists());
+    assert!(wt.is_dir());
     assert_eq!(
         fs::read(&marker).ok().as_deref(),
         Some(contents.as_slice()),
@@ -160,7 +160,7 @@ fn storage_worktrees_remove_requires_yes() {
         ],
     );
     assert!(out.status.success(), "{:?}", out);
-    assert!(!wt.exists());
+    assert!(!wt.try_exists().unwrap(), "--yes must remove the whole worktree");
 }
 fn disk_command(home: &Path, free: u64, args: &[&str]) -> Output {
     let disk = home.join("disk.json");
