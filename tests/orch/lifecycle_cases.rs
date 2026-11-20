@@ -710,7 +710,7 @@ fn non_git_and_reported_paths() {
     assert_eq!(fs::read(store.join("units.tsv")).unwrap(), units);
     assert!(fs::read_dir(&plain).unwrap().next().is_none());
 
-    let begun = begin_unit(&store, "a", "worker", &plain, false);
+    let begun = begin_unit(&store, "a", "worker", &repo, false);
     assert!(
         matches!(begun, Ok(Begin::Run { .. })),
         "reported paths require a successful worker claim: {:?}",
@@ -720,7 +720,7 @@ fn non_git_and_reported_paths() {
         &store,
         "a",
         &attempt(&store, "a"),
-        &plain,
+        &repo,
         "worker",
         "gpt-worker",
         &json!({"status":"completed","file_changes":[{"path":"z.txt"},{"path":"b.txt"}]}),
@@ -732,7 +732,6 @@ fn non_git_and_reported_paths() {
         "b.txt z.txt"
     );
     fs::remove_dir_all(store.parent().unwrap()).unwrap();
-    let _ = repo;
 }
 
 #[test]

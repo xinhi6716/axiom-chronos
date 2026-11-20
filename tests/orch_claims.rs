@@ -44,8 +44,10 @@ fn resumed_attempt_cannot_adopt_missing_dirty_baseline() {
     assert!(child.success());
     let before = fs::read(f.store.join("claims.tsv")).unwrap();
     let cp = fs::read(f.store.join("checkpoints/a.json")).unwrap();
+    fs::write(f.repo.join(".git/index"), b"corrupt index").unwrap();
     let result = orch::begin_unit(&f.store, "a", "worker", &f.repo, false);
     assert!(result.is_err(), "resume must not interpret failed git status as an empty dirty baseline");
+    assert_eq!(result.err().unwrap().kind, "dirty_baseline");
     assert_eq!(fs::read(f.store.join("checkpoints/a.json")).unwrap(), cp);
     assert_eq!(fs::read(f.store.join("claims.tsv")).unwrap(), before);
 }
@@ -68,6 +70,12 @@ impl Fixture {
         fs::create_dir_all(store.join("reports")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
         let brief = store.join("a.brief");
         fs::write(
             &brief,

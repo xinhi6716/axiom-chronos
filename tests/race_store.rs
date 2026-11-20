@@ -347,6 +347,12 @@ fn distinct_units_claimed_by_many_processes_all_hold() {
     let store = empty_store(t.path());
     let repo = t.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
     let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
     for i in 0..WORKERS {
         let brief = store.join(format!("u{i}.brief"));
