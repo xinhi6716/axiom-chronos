@@ -42,6 +42,25 @@ fn unslop_rule_ids_detected() {
     }
 }
 
+#[test]
+fn sk55_maps_detector_fixtures_with_documented_evidence() {
+    let entry = include_str!("../engine/pstack-map/prose-lint.toml")
+        .split("[[entry]]")
+        .find(|row| row.lines().any(|line| line.trim() == r#"id = "SK-55""#))
+        .expect("SK-55 map entry");
+    let first = regex::Regex::new(r#"\bfirst\s*=\s*"([^"]+)""#).unwrap();
+    let unsupported: Vec<_> = first
+        .captures_iter(entry)
+        .map(|capture| capture.get(1).unwrap().as_str())
+        .filter(|value| !matches!(*value, "beta1-red" | "pre-existing"))
+        .collect();
+    let runs_fixtures = entry.contains("tests/prose_lint.rs::unslop_rule_ids_detected\"");
+    assert!(
+        runs_fixtures && unsupported.is_empty(),
+        "SK-55 must cite detector fixtures with documented evidence: linked={runs_fixtures}, unsupported={unsupported:?}"
+    );
+}
+
 fn upstream_unslop(root: &std::path::Path) -> (&'static str, String) {
     let vendor_dir = root.join("third_party/pstack");
     let vendored = vendor_dir.join("skills/unslop/SKILL.md");
@@ -148,7 +167,7 @@ fn inline_values_are_distinct_from_repo_names() {
             ""
         };
         let text = format!(
-            "{prefix}Set `auto`.\nSelect `read-only`.\nUse `HashMap` with `cargo` and `--write`.\n\nSee `read_file`, `ImportState`, `load()` and `code.rs`."
+            "{prefix}Set `auto`.\nSelect `read-only`.\nUse `HashMap` with `cargo` and `--write`.\nUse `std::collections::VecDeque`.\n\nSee `read_file`, `ImportState`, `load()` and `code.rs`."
         );
         let good = cli(repo.path(), &text, profile);
         assert!(
