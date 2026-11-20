@@ -603,3 +603,30 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     }
     Ok(c)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_context_reads_modules_once_with_registered_units() {
+        let store = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let dir = store.path();
+        let brief = dir.join("u.brief");
+        std::fs::write(
+            dir.join("modules.md"),
+            "## m\nPURPOSE fixture\nPATHS src/\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n",
+        ).unwrap();
+        std::fs::write(&brief, "GOAL fixture\nSCOPE src/main.rs\nVERIFY echo ok\n").unwrap();
+        std::fs::write(
+            dir.join("units.tsv"),
+            format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display()),
+        ).unwrap();
+        crate::orch::evidence::read_count::take();
+        let context = module_context(dir, "m", repo.path()).unwrap();
+        let (_, map_reads) = crate::orch::evidence::read_count::take();
+        assert_eq!(context.units.len(), 1);
+        assert_eq!(map_reads, 1, "module-context must reuse its parsed map when scanning unit state");
+    }
+}
