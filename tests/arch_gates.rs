@@ -411,6 +411,43 @@ fn default_reference_uses_isolated_temp_paths() {
     );
 }
 
+fn assert_reference_diagnostic(settings: &[(&str, &str)], expected: &str) {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "real_tree_not_worse_than_baseline", "--nocapture"])
+        .env_remove("AXIOM_ARCH_BASELINE")
+        .env_remove("AXIOM_ARCH_MERGING_MODULES")
+        .env_remove("AXIOM_ARCH_FINAL")
+        .env_remove("AXIOM_ARCH_NO_REFERENCE")
+        .env("AXIOM_ARCH_BASE_REF", "invalid ref for fixture")
+        .envs(settings.iter().copied())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{settings:?}: missing reference must fail");
+    assert!(stderr.contains(expected), "{settings:?}: missing reference diagnostic '{expected}'\n{stderr}");
+}
+
+#[test]
+fn local_reference_diagnostic_explains_merge_base_limit() {
+    assert_reference_diagnostic(&[], "merge-base fallback can retain debt already removed by the integrator");
+}
+
+#[test]
+fn merge_reference_diagnostic_requires_integrator_copy() {
+    assert_reference_diagnostic(
+        &[("AXIOM_ARCH_MERGING_MODULES", "arch-metrics")],
+        "merge and final checks require AXIOM_ARCH_BASELINE",
+    );
+}
+
+#[test]
+fn final_reference_diagnostic_requires_integrator_copy() {
+    assert_reference_diagnostic(
+        &[("AXIOM_ARCH_FINAL", "1")],
+        "merge and final checks require AXIOM_ARCH_BASELINE",
+    );
+}
+
 #[test]
 fn layer_proposal_provenance_and_markdown_match_rules() {
     let repo = common::repo_root();
