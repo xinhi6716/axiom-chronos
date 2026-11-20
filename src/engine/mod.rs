@@ -45,7 +45,9 @@ const OWN_FILES: &[(&str, &str)] = &[
     ),
     ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
     ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
+    ("pstack-map/slop-lint.toml", include_str!("../../engine/pstack-map/slop-lint.toml")),
     ("pstack-map/worktrees.toml", include_str!("../../engine/pstack-map/worktrees.toml")),
+    ("slop/s05-inventory.json", include_str!("../../engine/slop/s05-inventory.json")),
     (
         "roles/adjudicator.md",
         include_str!("../../engine/roles/adjudicator.md"),

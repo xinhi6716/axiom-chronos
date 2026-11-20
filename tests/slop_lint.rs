@@ -94,8 +94,7 @@ fn ids(findings: &[Violation]) -> BTreeSet<&str> {
     findings.iter().map(|v| v.rule_id.as_str()).collect()
 }
 
-#[test]
-fn each_rule_fires_on_fixture_and_not_on_clean() {
+fn all_rules_fixture() -> (Repo, String, String) {
     let repo = Repo::new();
     repo.write("src/lib.rs", "pub mod a; pub mod b;");
     repo.write("src/b.rs", "pub fn run() {}");
@@ -105,6 +104,12 @@ fn each_rule_fires_on_fixture_and_not_on_clean() {
         "\n".repeat(801),
     );
     let (base, head) = repo.diff("src/a.rs", clean, &bad);
+    (repo, base, head)
+}
+
+#[test]
+fn each_rule_fires_on_fixture_and_not_on_clean() {
+    let (repo, base, head) = all_rules_fixture();
     let rules = ids(&lint(&repo, &base, &head, Some(&layers())))
         .into_iter()
         .map(str::to_owned)
@@ -177,6 +182,35 @@ fn keep_list_maps_vendored_five_classes() {
         vec![11, 12],
         "five keep classes exempt only their matching sites"
     );
+    let vendor =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("third_party/pstack/agents/comment-sicko.md");
+    if vendor.is_file() {
+        let doc = fs::read_to_string(vendor).unwrap();
+        let start = doc.split_once("Only these exceptions").unwrap().1;
+        let classes: Vec<_> = start
+            .lines()
+            .skip_while(|line| !line.starts_with("- "))
+            .take_while(|line| line.starts_with("- "))
+            .collect();
+        let sources = [
+            "Legal or license",
+            "Non-obvious behavior",
+            "`// prettier-ignore`",
+            "Doc comments",
+            "Issue or RFC links",
+        ];
+        assert_eq!(
+            classes.len(),
+            sources.len(),
+            "vendored keep-list mappings stay complete"
+        );
+        for (class, expected) in classes.iter().zip(sources) {
+            assert!(
+                class[2..].starts_with(expected),
+                "unmapped keep-list class {class}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -626,20 +660,28 @@ fn rule_path_exemption_respected() {
 
 #[test]
 fn every_rule_example_path_exists() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slop/examples.rs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = root.join("tests/fixtures/slop/examples.rs");
     assert!(
         example.is_file(),
         "canonical rule example fixture must ship"
     );
-    let repo = Repo::new();
-    let (base, head) = repo.diff("src/a.rs", "", "// added narrative\n");
-    let found = lint(&repo, &base, &head, None);
+    let (repo, base, head) = all_rules_fixture();
+    let found = lint(&repo, &base, &head, Some(&layers()));
     assert!(
-        found
-            .iter()
-            .any(|v| example.ends_with(&v.example) && !v.example.is_empty()),
-        "the violation must link to a canonical example on disk"
+        ids(&found).len() == 5
+            && found
+                .iter()
+                .all(|v| !v.example.is_empty() && root.join(&v.example).is_file()),
+        "all five rule findings must link to canonical examples on disk"
     );
+    for name in ["pstack-map/slop-lint.toml", "slop/s05-inventory.json"] {
+        let embedded = axiom::engine::FILES
+            .iter()
+            .find_map(|&(path, text)| (path == name).then_some(text));
+        let disk = fs::read_to_string(root.join("engine").join(name)).unwrap();
+        assert_eq!(embedded, Some(disk.as_str()), "engine install ships {name}");
+    }
 }
 
 #[test]

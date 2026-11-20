@@ -13,6 +13,19 @@ use std::{
 
 const INVENTORY: &str = "engine/slop/s05-inventory.json";
 const INITIAL_REVISION: &str = "8322aab3a865d4c3bc61103a429b7a81d1e6f445";
+const INITIAL_BACKOFFS: &[(&str, usize)] = &[
+    ("src/base/mod.rs", 252),
+    ("src/desktop/data/outbox.rs", 81),
+    ("src/orch/store.rs", 666),
+    ("src/orch/store.rs", 1255),
+    ("src/orch/store.rs", 1268),
+    ("src/paper/http.rs", 191),
+    ("src/setup/mod.rs", 216),
+    ("src/setup/mod.rs", 563),
+    ("src/storage/archive.rs", 143),
+    ("src/storage/ledger.rs", 248),
+    ("src/storage/preflight.rs", 384),
+];
 
 fn decode(text: &str) -> Res<Vec<Delay>> {
     let rows: Vec<Delay> = serde_json::from_str(text)
@@ -174,9 +187,11 @@ fn initial_sites(git: &Git<'_>, rev: &str) -> Res<Vec<Delay>> {
             continue;
         }
         let mut delays = ast::scan(file, &sources[file], ast, None)?.delays;
-        if index.is_test_file(file) {
-            for site in &mut delays {
+        for site in &mut delays {
+            if index.is_test_file(file) {
                 site.class = Class::TestOnly;
+            } else if INITIAL_BACKOFFS.contains(&(file.as_str(), site.line)) {
+                site.class = Class::RetryBackoff;
             }
         }
         rows.extend(delays);
