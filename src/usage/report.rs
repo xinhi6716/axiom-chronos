@@ -127,10 +127,12 @@ pub fn render(ledger: &Ledger) -> String {
     if ledger.totals.unpriced_calls > 0 {
         let _ = writeln!(
             out,
-            "\n{} calls have no known price; priced calls come to ${:.2}.",
+            "\n{} calls have no known price.",
             comma(ledger.totals.unpriced_calls),
-            ledger.totals.priced_usd
         );
+        if let Some(usd) = ledger.totals.priced_subtotal() {
+            let _ = writeln!(out, "Priced calls come to ${usd:.2}.");
+        }
     }
 
     let _ = writeln!(out, "\nLargest agent contexts (tokens):");

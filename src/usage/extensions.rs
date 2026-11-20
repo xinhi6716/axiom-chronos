@@ -132,10 +132,16 @@ impl Serialize for Totals {
         for (field, value) in [
             ("gpu_seconds", self.gpu_seconds),
             ("compute_units", self.compute_units),
-            ("priced_usd", self.priced_usd),
         ] {
             row.serialize_entry(field, &known_total(&self.overflowed, field, value))?;
         }
+        let subtotal = known_total(&self.overflowed, "priced_usd", self.priced_usd);
+        let all_priced = self.unpriced_records == 0;
+        row.serialize_entry("usd", &subtotal.filter(|_| all_priced))?;
+        row.serialize_entry(
+            "priced_usd",
+            &subtotal.filter(|_| all_priced || self.records > self.unpriced_records),
+        )?;
         row.serialize_entry("unpriced_records", &self.unpriced_records)?;
         if !self.overflowed.is_empty() {
             row.serialize_entry("unknown", &self.overflowed)?;

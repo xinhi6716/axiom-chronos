@@ -1,5 +1,8 @@
 use super::{gemini, price, scan::Call};
-use serde::{ser::SerializeMap, Serialize};
+use serde::{
+    ser::{SerializeMap, SerializeStruct},
+    Serialize,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -70,7 +73,7 @@ impl Serialize for Tally {
         row.serialize_entry("reasoning", &self.reasoning)?;
         count(&mut row, "web_searches", self.web_searches, false)?;
         row.serialize_entry("usd", &self.usd)?;
-        row.serialize_entry("priced_usd", &self.priced_usd)?;
+        row.serialize_entry("priced_usd", &self.priced_subtotal())?;
         row.serialize_entry("unpriced_calls", &self.unpriced_calls)?;
         count(&mut row, "peak_context", self.peak_context, false)?;
         row.serialize_entry("gap_rewrites", &self.gap_rewrites)?;
@@ -98,6 +101,15 @@ pub(super) fn known_total<T>(
     value: T,
 ) -> Option<T> {
     (!overflowed.contains(field)).then_some(value)
+}
+
+fn priced_subtotal(
+    usd: Option<f64>,
+    calls: u64,
+    unpriced_calls: u64,
+    priced_usd: f64,
+) -> Option<f64> {
+    (usd.is_some() || calls > unpriced_calls).then_some(priced_usd)
 }
 
 pub(super) fn add_count(
@@ -135,6 +147,10 @@ pub(super) fn add_measurement(
 }
 
 impl Tally {
+    pub(super) fn priced_subtotal(&self) -> Option<f64> {
+        priced_subtotal(self.usd, self.calls, self.unpriced_calls, self.priced_usd)
+    }
+
     fn add_counts(&mut self, counts: [u64; 4]) {
         let fields = [
             ("input", &mut self.input),
@@ -202,10 +218,15 @@ impl Tally {
                 "gap_rewrite_tokens",
                 &mut self.overflowed,
             );
-            if cache_write_5m.is_none() {
-                self.overflowed.insert("gap_rewrite_usd");
+            if let Some(usd) = price::cache_write_usd(&call.model, u) {
+                add_measurement(
+                    &mut self.gap_rewrite_usd,
+                    usd,
+                    "gap_rewrite_usd",
+                    &mut self.overflowed,
+                );
             } else {
-                self.gap_rewrite_usd += price::cache_write_usd(&call.model, u).unwrap_or(0.0);
+                self.overflowed.insert("gap_rewrite_usd");
             }
         }
         new_peak
@@ -447,7 +468,7 @@ pub struct PeriodRun {
     pub ledger: Ledger,
 }
 
-#[derive(Serialize, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct RunCost {
     pub session: String,
     pub skill: Option<String>,
@@ -456,6 +477,21 @@ pub struct RunCost {
     pub usd: Option<f64>,
     pub priced_usd: f64,
     pub unpriced_calls: u64,
+}
+
+impl Serialize for RunCost {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_struct("RunCost", 7)?;
+        let subtotal = priced_subtotal(self.usd, self.calls, self.unpriced_calls, self.priced_usd);
+        row.serialize_field("session", &self.session)?;
+        row.serialize_field("skill", &self.skill)?;
+        row.serialize_field("last_ms", &self.last_ms)?;
+        row.serialize_field("calls", &self.calls)?;
+        row.serialize_field("usd", &self.usd)?;
+        row.serialize_field("priced_usd", &subtotal)?;
+        row.serialize_field("unpriced_calls", &self.unpriced_calls)?;
+        row.end()
+    }
 }
 
 #[derive(Serialize, Debug)]
