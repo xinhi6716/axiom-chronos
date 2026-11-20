@@ -98,9 +98,19 @@ fn validate_citations(plan: &Value, packet: Option<PacketContext<'_>>) -> Res<()
     Ok(())
 }
 
+fn audit_schema() -> Res<Value> {
+    serde_json::from_str(include_str!("../../engine/research/audit.schema.json"))
+        .map_err(|e| invalid(e.to_string()))
+}
+
+pub(super) fn new_audit_schema() -> Res<Value> {
+    let mut shape = audit_schema()?;
+    shape["required"].as_array_mut().unwrap().push("schema_version".into());
+    Ok(shape)
+}
+
 pub fn validate_audit(plan: &Value, project: &Path, packet: Option<PacketContext<'_>>) -> Res<()> {
-    let shape: Value = serde_json::from_str(include_str!("../../engine/research/audit.schema.json"))
-        .map_err(|e| invalid(e.to_string()))?;
+    let shape = audit_schema()?;
     schema::validate(&shape, plan).map_err(invalid)?;
     nonblank_fields(&shape, plan, "$")?;
     if plan.get("schema_version").is_some() {

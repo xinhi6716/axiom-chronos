@@ -250,6 +250,13 @@ fn stage_prompt(stage: Stage, question: &str, dir: &Path, shape: &Value) -> Res<
             read_json(&dir.join(Stage::RedTeam.artifact()))?,
             read_json(&dir.join(Stage::PreMortem.artifact()))?
         ));
+        prompt.push_str("Principle index:\n");
+        for id in crate::engine::pstack::principle_ids() {
+            let leaf = crate::engine::pstack::skill(&format!("principle-{id}"))?;
+            let trigger = leaf.lines().find_map(|line| line.strip_prefix("description: "))
+                .ok_or_else(|| Failure::new("invalid_asset", format!("principle {id} has no trigger")))?;
+            prompt.push_str(&format!("- {id}: {}\n", trigger.trim_matches('"')));
+        }
     }
     prompt.push_str(&format!(
         "{task}\nAnswer with one JSON object matching this schema exactly:\n{shape}\n"
@@ -332,6 +339,15 @@ fn publish(store: &Path, project: &Path, plan: &Value, red: &Value, adjudication
         ));
     }
     let mut final_plan = String::new();
+    if let Some(goal) = plan["restated_goal"].as_str() {
+        final_plan.push_str(&format!("{goal}\n\n"));
+    }
+    if let Some(problem) = plan["restated_problem"].as_str() {
+        final_plan.push_str(&format!("{problem}\n\n"));
+    }
+    if let Some(predicate) = plan["done_predicate"].as_str() {
+        final_plan.push_str(&format!("## Completion check\n\n{predicate}\n\n"));
+    }
     for change in plan["changes"].as_array().unwrap() {
         let id = change["id"].as_str().unwrap_or_default();
         if !adjudication.dropped_changes.iter().any(|d| d == id) {
@@ -345,6 +361,16 @@ fn publish(store: &Path, project: &Path, plan: &Value, red: &Value, adjudication
                 change
             ));
         }
+    }
+    let mut owner_choices = plan["open_choices"].as_array().into_iter().flatten()
+        .filter(|choice| choice["settle_by"] == "owner")
+        .filter_map(|choice| choice["question"].as_str()).peekable();
+    if owner_choices.peek().is_some() {
+        final_plan.push_str("## Owner choices\n\n");
+        for question in owner_choices {
+            final_plan.push_str(&format!("- {question}\n"));
+        }
+        final_plan.push('\n');
     }
     final_plan.push_str("## Coverage\n\n");
     for key in ["read", "not_read"] {
@@ -554,7 +580,7 @@ pub fn run(
                         ),
                         _ => (
                             members.synthesizer,
-                            json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":serde_json::from_str::<Value>(include_str!("../../engine/research/audit.schema.json")).map_err(io)?}}),
+                            json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":super::plan_schema::new_audit_schema()?}}),
                         ),
                     };
                     let context = stage_prompt(stage, &cfg.question, &dir, &shape)?;
@@ -568,6 +594,9 @@ pub fn run(
                         &failure,
                         stop,
                     )?;
+                    if stage == Stage::Synthesis {
+                        super::plan_schema::validate_audit(&value["plan"], &cfg.cwd, None)?;
+                    }
                     stage_detail =
                         reported.map(|detail| format!("{}: ok; {detail}", member.name()));
                     member_status.insert(member.name().into(), "ok".into());
