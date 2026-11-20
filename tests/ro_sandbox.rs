@@ -468,6 +468,21 @@ fn sandbox_child_can_signal_its_process_group() {
 
 #[cfg(windows)]
 #[test]
+fn windows_staging_refuses_a_write_root_aliased_into_inputs() {
+    let mut fixture = Fixture::new(true);
+    let alias = fixture.home.path().join("READ TREE");
+    assert!(alias.is_dir(), "test needs the Windows case-insensitive path alias");
+    fixture.policy.write[0] = alias.join("new output");
+    let launched = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
+    assert_eq!(
+        launched.err().map(|err| err.kind).as_deref(),
+        Some("sandbox_unavailable"),
+        "staging refuses a write root inside a case-aliased input tree"
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
     let mut fixture = Fixture::new(true);
     let extra = fixture.home.path().join("other packet.txt");
