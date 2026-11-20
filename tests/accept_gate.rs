@@ -1787,6 +1787,72 @@ fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
 }
 
 #[test]
+fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = root.join("repo");
+    let data = root.join("data");
+    fs::create_dir(&work).unwrap();
+    repo(&work);
+    fs::write(work.join("Cargo.toml"), "[package]\nname='lane'\nversion='0.1.0'\n").unwrap();
+    fs::write(work.join("lane.py"), r#"import json, os, sys, time
+from pathlib import Path
+root = Path(os.environ["LANE_TEST_DIR"])
+target = Path(os.environ["CARGO_TARGET_DIR"])
+assert target.is_relative_to(root), target
+marker = target / "warm"
+label, peer = sys.argv[1:]
+(root / label).write_text(json.dumps([str(target), marker.exists()]))
+marker.touch()
+end = time.monotonic() + 30
+while not (root / peer).exists():
+    if time.monotonic() > end:
+        sys.exit("concurrent validation never entered its lane")
+    time.sleep(0.02)
+"#).unwrap();
+    let invoke = |action: &str, peer: &str| {
+        let home = root.join(action);
+        let store = report_store(&home);
+        let command = format!("python lane.py {action} {peer}");
+        let tree = orch::snapshot(&work, &["candidate.txt".into()]);
+        unit_with_run(&store, "candidate.txt", &command, &tree);
+        fs::write(store.join("modules.md"), format!(
+            "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n"
+        )).unwrap();
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
+        cli.env("AXIOM_HOME", &home)
+            .env("AXIOM_DATA_HOME", &data)
+            .env("LANE_TEST_DIR", root)
+            .arg("orch").arg("--store").arg(store)
+            .args([action, if action == "verify" { "u" } else { "m" }, "--repo"]).arg(&work);
+        cli
+    };
+    let run = |cli: &mut Command| {
+        let output = cli.output().unwrap();
+        assert!(output.status.success(), "validation command failed: {output:?}");
+    };
+    let mut verify = invoke("verify", "accept");
+    let mut accept = invoke("accept", "verify");
+    std::thread::scope(|scope| {
+        scope.spawn(|| run(&mut verify));
+        run(&mut accept);
+    });
+    let observed = |label: &str| -> (PathBuf, bool) {
+        serde_json::from_slice(&fs::read(root.join(label)).unwrap()).unwrap()
+    };
+    let (first, _) = observed("verify");
+    let (second, _) = observed("accept");
+    let mut targets = [first, second];
+    targets.sort();
+    let lanes = data.join("build-lanes");
+    assert_eq!(targets, [lanes.join("0"), lanes.join("1")],
+        "overlapping VERIFY and ACCEPT children must receive distinct numbered lane targets under the data home");
+    run(&mut verify);
+    let (reused, warm) = observed("verify");
+    assert!(warm && targets.contains(&reused), "a later validation must reuse an existing warm target");
+}
+
+#[test]
 fn verify_command_reuses_accept_only_for_the_same_scope_and_command() {
     let work = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
