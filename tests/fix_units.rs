@@ -147,11 +147,26 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
             "direct waiver application must refuse an unproven premise");
     };
     refused();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: premise_check:") && read_units(p).unwrap().iter()
+        .any(|u| u.id == "fix2" && u.state == "premise_check"),
+        "real third-fix registration must persist premise_check: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "premise_check"),
+        "premise_check must prevent another worker launch for the standing unit");
     fs::write(p.join("reports/fix2.premise.json"), json!({"unit":"fix2","tree":tree,"engine_run":true}).to_string()).unwrap();
     refused();
     premise::record(p, "fix2", "The premise is in src/a.", "git hash-object src/a").unwrap();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: rebrief:") && third.stderr.contains("git hash-object src/a")
+        && read_units(p).unwrap().iter().any(|u| u.id == "fix2" && u.state == "rebrief"),
+        "real third-fix registration must preserve evidence and persist rebrief: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "rebrief"),
+        "rebrief must prevent another worker launch under the invalidated brief");
     let Outcome::Ruled(valid) = decide().unwrap() else { panic!("expected a ruling for a valid receipt") };
     assert_eq!(valid.decision, "waive");
+    adjudicator::apply(p, &case, &valid).unwrap();
+    adjudicator::apply(p, &case, &valid).unwrap();
+    assert_eq!(waivers(&evidence(p, "fix2").unwrap()).len(), 1);
     fs::write(repo.join("src/a"), "new verification\n").unwrap();
     let next = axiom::orch::snapshot(repo, &scope);
     append_evidence(p, "fix2", &row("verify", &next, 0)).unwrap();
@@ -161,6 +176,10 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
         "a new VERIFY must invalidate the old premise before another model call");
     assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
         "a ruling cannot waive findings after its premise becomes stale");
+    brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
+    premise::record(p, "fix2", "Check the revised premise.", "git hash-object src/a").unwrap();
+    assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
+        "a premise on a new VERIFY must not authorize an older waiver ruling");
 }
 
 fn add(store: &Path, id: &str, brief: &str, old: Option<&str>, json: bool) -> Output {

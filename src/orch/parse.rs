@@ -23,17 +23,75 @@ pub struct Brief {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatrixRow {
     pub id: String,
-    pub kind: String,
+    pub kind: MatrixKind,
     pub file: String,
     pub case: String,
     pub assertion: String,
     pub command: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatrixKind {
+    New,
+    Existing,
+    Check,
+    Pin,
+    Repro,
+    Command,
+    Behaviour,
+    Edge,
+    Failure,
+}
+impl MatrixKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Existing => "existing",
+            Self::Check => "check",
+            Self::Pin => "pin",
+            Self::Repro => "repro",
+            Self::Command => "command",
+            Self::Behaviour => "behaviour",
+            Self::Edge => "edge",
+            Self::Failure => "failure",
+        }
+    }
+}
+impl std::fmt::Display for MatrixKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+impl PartialEq<&str> for MatrixKind {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+impl std::str::FromStr for MatrixKind {
+    type Err = String;
+
+    fn from_str(kind: &str) -> Result<Self, Self::Err> {
+        match kind {
+            "new" => Ok(Self::New),
+            "existing" => Ok(Self::Existing),
+            "check" => Ok(Self::Check),
+            "pin" => Ok(Self::Pin),
+            "repro" => Ok(Self::Repro),
+            "command" => Ok(Self::Command),
+            "behaviour" => Ok(Self::Behaviour),
+            "edge" => Ok(Self::Edge),
+            "failure" => Ok(Self::Failure),
+            _ => Err(format!("has an unknown TEST_MATRIX kind {kind}")),
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Module {
     #[serde(default)]
     pub routing: Vec<RouteLine>,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub purpose: String,
     pub paths: Vec<String>,
     pub depends: Vec<String>,
@@ -71,8 +129,8 @@ pub struct Map {
     pub out_of_scope: Vec<OutOfScope>,
 }
 impl Map {
-    pub fn module_kind(&self, _id: &str) -> Option<&str> {
-        None
+    pub fn module_kind(&self, id: &str) -> Option<&str> {
+        self.modules.iter().find(|m| m.id == id)?.kind.as_deref()
     }
 }
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -514,6 +572,7 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
             &body,
             &[
                 "PURPOSE",
+                "KIND",
                 "PATHS",
                 "DEPENDS",
                 "CONTRACT",
@@ -599,6 +658,7 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
         modules.push(Module {
             routing,
             id,
+            kind: f.get("KIND").filter(|kind| !kind.is_empty()).cloned(),
             serves,
             new_paths: words(f.get("NEW_PATHS").map_or("", String::as_str)),
             shared_owner,
@@ -622,362 +682,5 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
     })
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-pub struct MapProblem {
-    pub module: Option<String>,
-    pub kind: String,
-    pub message: String,
-}
-
-/// The first `NAME=value` that opens a command segment. sh runs it as an environment
-/// prefix; Windows cmd, which runs ACCEPT and FULL TEST there, looks for a program named
-/// after it, so the command fails there even though it passes by hand in a POSIX shell.
-/// cmd takes separators inside double quotes literally, so quoted text opens no segment.
-pub fn posix_env_prefix(command: &str) -> Option<String> {
-    // Quoted bytes become `x`, keeping every offset, so a match maps back onto `command`.
-    let mut quoted = false;
-    let masked: String = command
-        .chars()
-        .flat_map(|c| {
-            let keep = c == '"' || !quoted;
-            if c == '"' {
-                quoted = !quoted;
-            }
-            let n = if keep { 0 } else { c.len_utf8() };
-            std::iter::repeat_n('x', n).chain(keep.then_some(c))
-        })
-        .collect();
-    regex::Regex::new(r"(?:^|&&|\|\||[;|&(])\s*([A-Za-z_][A-Za-z0-9_]*=[^\s;&|()]*)")
-        .unwrap()
-        .captures(&masked)
-        .and_then(|c| command.get(c.get(1)?.range()))
-        .map(str::to_owned)
-}
-
-/// Collect independent map errors without letting one malformed module hide the others.
-pub fn lint_map(text: &str, plan: Option<&str>, repo: Option<&Path>) -> Vec<MapProblem> {
-    lint_map_for_os(text, plan, repo, cfg!(windows))
-}
-
-/// `lint_map` for a host whose ACCEPT and FULL TEST shell is Windows cmd when `windows`.
-pub fn lint_map_for_os(
-    text: &str,
-    plan: Option<&str>,
-    repo: Option<&Path>,
-    windows: bool,
-) -> Vec<MapProblem> {
-    let mut sections: Vec<(String, String)> = Vec::new();
-    let mut outs: Vec<OutOfScope> = Vec::new();
-    let mut global = Vec::new();
-    let mut seen_out = Vec::new();
-    let mut full_test = None;
-    for line in text.lines() {
-        if let Some(v) = line
-            .strip_prefix("OUT OF SCOPE")
-            .filter(|v| v.starts_with(char::is_whitespace))
-        {
-            let (id, reason) = v
-                .trim()
-                .split_once(char::is_whitespace)
-                .unwrap_or((v.trim(), ""));
-            let id = id.trim_end_matches(':');
-            if !is_plan_id(id) || reason.trim().is_empty() {
-                global.push(format!(
-                    "OUT OF SCOPE needs a plan item id and a reason, got {:?}",
-                    line.trim()
-                ));
-            } else if seen_out.contains(&id.to_string()) {
-                global.push(format!("OUT OF SCOPE {id}: duplicate"));
-            } else {
-                seen_out.push(id.to_string());
-                outs.push(OutOfScope {
-                    id: id.into(),
-                    reason: reason.trim().into(),
-                });
-            }
-        } else if let Some(v) = line
-            .strip_prefix("FULL TEST")
-            .filter(|v| v.is_empty() || v.starts_with(char::is_whitespace))
-        {
-            full_test = Some(backtick(v).unwrap_or_else(|| v.trim().into()));
-            break;
-        } else if let Some(id) = line.strip_prefix("## ") {
-            sections.push((id.trim().into(), String::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    let names = [
-        "DOC", "DEPENDS_REASON", "YOU_SEE", "VERIFY_LIVE", "VERIFY_PERF", "SURFACE", "KIND",
-        "PURPOSE",
-        "PATHS",
-        "DEPENDS",
-        "CONTRACT",
-        "ACCEPT",
-        "SERVES",
-        "NEW_PATHS",
-        "SHARED_OWNER",
-        "ROUTING",
-    ];
-    let fs: Vec<_> = sections
-        .iter()
-        .map(|(_, body)| fields(body, &names))
-        .collect();
-    let ids: Vec<_> = sections.iter().map(|(id, _)| id.as_str()).collect();
-    let paths: Vec<_> = fs
-        .iter()
-        .map(|f| words(f.get("PATHS").map_or("", String::as_str)))
-        .collect();
-    let deps: Vec<_> = fs
-        .iter()
-        .map(|f| {
-            let d = f.get("DEPENDS").map_or("", String::as_str);
-            if d.trim() == "none" {
-                vec![]
-            } else {
-                words(d)
-            }
-        })
-        .collect();
-    let owners: Vec<_> = fs
-        .iter()
-        .map(|f| words(f.get("SHARED_OWNER").map_or("", String::as_str)))
-        .collect();
-    let mut cycles: Vec<Vec<String>> = vec![vec![]; ids.len()];
-    fn walk(
-        start: usize,
-        at: usize,
-        ids: &[&str],
-        deps: &[Vec<String>],
-        stack: &mut Vec<usize>,
-        cycles: &mut [Vec<String>],
-    ) {
-        for dep in &deps[at] {
-            let Some(next) = ids.iter().position(|id| *id == dep) else {
-                continue;
-            };
-            if next == start {
-                let mut c: Vec<_> = stack.iter().map(|i| ids[*i]).collect();
-                c.push(ids[start]);
-                let c = c.join(" -> ");
-                if !cycles[start].contains(&c) {
-                    cycles[start].push(c);
-                }
-            } else if next > start && !stack.contains(&next) {
-                stack.push(next);
-                walk(start, next, ids, deps, stack, cycles);
-                stack.pop();
-            }
-        }
-    }
-    for i in 0..ids.len() {
-        walk(i, i, &ids, &deps, &mut vec![i], &mut cycles);
-    }
-    let env = regex::Regex::new(
-        r"(?i)(?:^|&&|\|\||[;|&(])\s*(?:export|set)(?:\s|$|[;|&(])|%[A-Za-z_][A-Za-z0-9_]*%",
-    )
-    .unwrap();
-    let env_problems = |what: &str, command: &str| {
-        let mut found = Vec::new();
-        if env.is_match(command) {
-            found.push(format!("{what} command contains environment setup: {command}"));
-        }
-        if let Some(assignment) = posix_env_prefix(command).filter(|_| windows) {
-            found.push(format!(
-                "{what} command starts with the POSIX environment assignment {assignment}, which Windows cmd cannot run; put the build env in the wish environment instead (ACCEPT and FULL TEST inherit it) and keep the command plain: {command}"
-            ));
-        }
-        found
-    };
-    let mut problems = Vec::new();
-    for (i, (id, _)) in sections.iter().enumerate() {
-        let mut add = |kind: &str, message: String| {
-            problems.push(MapProblem {
-                module: Some(id.clone()),
-                kind: kind.into(),
-                message,
-            })
-        };
-        let f = &fs[i];
-        if fs.iter().any(|f| f.contains_key("ROUTING"))
-            && fs.iter().any(|f| !f.contains_key("ROUTING"))
-            && !f.contains_key("ROUTING")
-        {
-            add("routing_partial", "not every module has ROUTING".into());
-        }
-        if let Err((kind, message)) = routing_lines(f.get("ROUTING")) {
-            add(kind, message);
-        }
-        if ids[..i].contains(&id.as_str()) {
-            add("parse", format!("module {id}: duplicate id"));
-        }
-        for n in ["PURPOSE", "PATHS", "DEPENDS", "CONTRACT", "ACCEPT"] {
-            if f.get(n).is_none_or(|s| s.trim().is_empty())
-                || (n == "PATHS" && paths[i].is_empty())
-                || (n == "DEPENDS"
-                    && f.get(n)
-                        .is_some_and(|s| s.trim() != "none" && deps[i].is_empty()))
-            {
-                add("parse", format!("module {id}: missing {n}"));
-            }
-        }
-        if let Some(a) = f.get("ACCEPT") {
-            let first = a
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_end_matches(',');
-            let command = backtick(a).unwrap_or_else(|| {
-                a.split_once(char::is_whitespace)
-                    .map(|(_, r)| r.trim().to_string())
-                    .unwrap_or_default()
-            });
-            if !a.trim().is_empty() && (first.is_empty() || command.is_empty()) {
-                add("parse", format!("module {id}: missing ACCEPT"));
-            }
-            for message in env_problems("ACCEPT", &command) {
-                add("accept_env", message);
-            }
-            if !command.is_empty() {
-                if let Err(e) = super::brief_gate::portable_steps(&command) {
-                    add("accept_shell", format!("ACCEPT: {}", e.message));
-                }
-            }
-        }
-        let serves = words(f.get("SERVES").map_or("", String::as_str));
-        if f.contains_key("SERVES") && serves.is_empty() {
-            add(
-                "parse",
-                format!("module {id}: empty SERVES; omit the field instead"),
-            );
-        }
-        for s in &serves {
-            if !is_plan_id(s) {
-                add("parse", format!("module {id}: invalid SERVES item {s:?}"));
-            }
-            if outs.iter().any(|o| o.id == *s) {
-                add(
-                    "parse",
-                    format!("module {id}: SERVES {s}, which is also OUT OF SCOPE"),
-                );
-            }
-        }
-        let new = words(f.get("NEW_PATHS").map_or("", String::as_str));
-        for p in &paths[i] {
-            if repo.is_some_and(|r| !repo_path_exists(r, p))
-                && !new.iter().any(|n| covers(std::slice::from_ref(n), p))
-            {
-                add("paths_unmatched", format!("PATHS {p} does not exist"));
-            }
-        }
-        for n in &new {
-            if !covers(&paths[i], n) {
-                add(
-                    "new_paths",
-                    format!("NEW_PATHS {n} is not covered by PATHS"),
-                );
-            }
-        }
-        for d in &deps[i] {
-            match ids.iter().position(|x| *x == d) {
-                None => add("depends_unknown", format!("unknown dependency {d}")),
-                Some(j) if j >= i => add("depends_order", format!("later dependency {d}")),
-                _ => (),
-            }
-        }
-        for c in &cycles[i] {
-            add("depends_cycle", c.clone());
-        }
-        for j in 0..i {
-            if overlaps(&paths[i], &paths[j])
-                && !owners[i]
-                    .iter()
-                    .chain(owners[j].iter())
-                    .any(|o| o == id || o == ids[j])
-            {
-                add("paths_overlap", format!("PATHS overlap module {}", ids[j]));
-            }
-        }
-        if f.contains_key("SHARED_OWNER") && owners[i].len() != 1 {
-            add(
-                "parse",
-                format!("module {id}: SHARED_OWNER needs one module id"),
-            );
-        }
-        for o in &owners[i] {
-            if !ids.contains(&o.as_str()) {
-                add("shared_owner", format!("SHARED_OWNER {o} names no module"));
-            }
-        }
-    }
-    for message in global {
-        problems.push(MapProblem {
-            module: None,
-            kind: "parse".into(),
-            message,
-        });
-    }
-    for message in full_test.iter().flat_map(|command| env_problems("FULL TEST", command)) {
-        problems.push(MapProblem {
-            module: None,
-            kind: "full_test_env".into(),
-            message,
-        });
-    }
-    if let Some(command) = &full_test {
-        if let Err(e) = super::brief_gate::portable_steps(command) {
-            problems.push(MapProblem {
-                module: None,
-                kind: "accept_shell".into(),
-                message: format!("FULL TEST: {}", e.message),
-            });
-        }
-    }
-    if let Some(plan) = plan {
-        let items = parse_plan(plan);
-        problems.extend(super::findings::plan_lint(plan, text, &items, &ids, &fs, &paths, &deps));
-        if !items.is_empty() {
-            for (i, (id, _)) in sections.iter().enumerate() {
-                for s in words(fs[i].get("SERVES").map_or("", String::as_str)) {
-                    if !items.iter().any(|p| p.id == s) {
-                        problems.push(MapProblem {
-                            module: Some(id.clone()),
-                            kind: "plan".into(),
-                            message: format!("SERVES unknown plan item {s}"),
-                        });
-                    }
-                }
-            }
-            for o in &outs {
-                if !items.iter().any(|p| p.id == o.id) {
-                    problems.push(MapProblem {
-                        module: None,
-                        kind: "plan".into(),
-                        message: format!("OUT OF SCOPE names unknown plan item {}", o.id),
-                    });
-                }
-            }
-            for item in items {
-                if !fs
-                    .iter()
-                    .any(|f| words(f.get("SERVES").map_or("", String::as_str)).contains(&item.id))
-                    && !outs.iter().any(|o| o.id == item.id)
-                {
-                    problems.push(MapProblem { module: None, kind: "plan".into(), message: format!("plan item {} ({}) is not served by any module and not listed as OUT OF SCOPE", item.id, item.title) });
-                }
-            }
-        }
-    }
-    // Keep the documented invariant even for an unusual syntax case not covered above.
-    if problems.is_empty() {
-        if let Err(message) = parse_map(text) {
-            problems.push(MapProblem {
-                module: None,
-                kind: "parse".into(),
-                message,
-            });
-        }
-    }
-    problems
-}
+mod map_lint;
+pub use map_lint::*;

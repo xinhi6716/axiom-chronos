@@ -109,7 +109,7 @@ fn matrix_parsed() {
     assert_eq!(
         (
             &*a.id,
-            &*a.kind,
+            a.kind.as_str(),
             &*a.file,
             &*a.case,
             &*a.assertion,
@@ -128,7 +128,7 @@ fn matrix_parsed() {
     assert_eq!(
         (
             &*a.id,
-            &*a.kind,
+            a.kind.as_str(),
             &*a.file,
             &*a.case,
             &*a.assertion,

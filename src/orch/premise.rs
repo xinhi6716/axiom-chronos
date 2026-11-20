@@ -37,12 +37,89 @@ fn oid(s: &str) -> Option<&str> {
 
 fn trees(rows: &[super::Evidence]) -> Option<(&str, &str)> {
     let run = rows.iter().rposition(|r| r.kind == "run")?;
-    let head = &rows[run + 1..]
-        .iter()
-        .rev()
-        .find(|r| r.kind == "verify" && r.exit_code == 0)?
-        .commit;
-    Some((oid(&rows[run].commit)?, oid(head)?))
+    let verify = rows[run + 1..].iter().rfind(|r| r.kind == "verify")?;
+    if rows[run].exit_code != 0 || verify.exit_code != 0
+        || rows[run + 1..].iter().any(|r| r.kind == "scope" && r.exit_code != 0)
+    {
+        return None;
+    }
+    Some((oid(&rows[run].commit)?, oid(&verify.commit)?))
+}
+
+fn bound_receipt(store: &Path, unit: &str, rows: &[super::Evidence]) -> Res<Option<(String, String)>> {
+    let Some((_, head)) = trees(rows) else { return Ok(None) };
+    let tree = format!("tree:{head}");
+    let bytes = match fs::read(path(store, unit, "premise")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    let digest = crate::seams::sha256_hex(&bytes);
+    let Some(row) = rows.iter().rev().take_while(|r| r.kind != "verify").find(|r| {
+        r.kind == "premise" && r.commit == tree && r.command == digest
+    }) else { return Ok(None) };
+    let receipt: Value = serde_json::from_slice(&bytes).map_err(io)?;
+    if receipt["engine_run"] != true || receipt["unit"] != unit || receipt["tree"] != tree
+        || receipt["exit_code"].as_i64() != Some(i64::from(row.exit_code))
+        || receipt["premise"].as_str().is_none_or(|s| s.trim().is_empty())
+        || receipt["check"].as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    Ok(Some((digest, String::from_utf8(bytes).map_err(io)?)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StandingPremise {
+    pub unit: String,
+    pub tree: String,
+    verify: usize,
+    digest: String,
+}
+
+impl StandingPremise {
+    pub(crate) fn binding(&self) -> Value {
+        json!({"unit":self.unit,"tree":self.tree,"verify":self.verify,"sha256":self.digest})
+    }
+}
+
+pub(crate) fn standing_receipt(store: &Path, unit: &str) -> Res<StandingPremise> {
+    base::require_slug("unit", unit)?;
+    let units = super::read_units(store)?;
+    let original = units.iter().find(|row| row.id == unit)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+    let standing = super::standing_unit(&units, original)
+        .ok_or_else(|| Failure::new("not_found", format!("no standing unit for {unit}")))?;
+    let rows = super::evidence(store, &standing.id)?;
+    let (digest, _) = bound_receipt(store, &standing.id, &rows)?.ok_or_else(|| {
+        Failure::new("premise_check", format!("run a premise check for {} on its current verified tree", standing.id))
+    })?;
+    let verify = rows.iter().rposition(|row| row.kind == "verify").unwrap();
+    Ok(StandingPremise {
+        unit: standing.id.clone(), tree: rows[verify].commit.clone(), verify, digest,
+    })
+}
+
+pub(crate) fn require_standing_receipt(
+    store: &Path,
+    unit: &str,
+    repo: Option<&Path>,
+) -> Res<StandingPremise> {
+    let receipt = standing_receipt(store, unit)?;
+    let candidate: Candidate =
+        serde_json::from_slice(&fs::read(path(store, &receipt.unit, "candidate")).map_err(io)?)
+            .map_err(io)?;
+    let scope = super::unit_brief(store, &receipt.unit)?.scope;
+    if candidate.tree != receipt.tree
+        || repo.map(Path::canonicalize).transpose().map_err(io)?.is_some_and(|path| path != candidate.repo)
+        || super::snapshot(&candidate.repo, &scope) != receipt.tree
+    {
+        return Err(Failure::new(
+            "premise_check",
+            format!("the premise receipt for {} does not match the current candidate", receipt.unit),
+        ));
+    }
+    Ok(receipt)
 }
 
 pub(super) fn capture_candidate(
@@ -105,6 +182,7 @@ pub fn record(store: &Path, unit: &str, premise: &str, check: &str) -> Res<Value
         write(&path(store, unit, "premise"), &spec)?;
         return Ok(spec);
     };
+    let verify = rows.iter().rposition(|row| row.kind == "verify").unwrap();
     let candidate: Candidate =
         serde_json::from_slice(&fs::read(path(store, unit, "candidate")).map_err(io)?)
             .map_err(io)?;
@@ -137,18 +215,26 @@ pub fn record(store: &Path, unit: &str, premise: &str, check: &str) -> Res<Value
         return Err(Failure::new("premise_not_run", run.output));
     }
     let result = json!({"unit":unit,"premise":premise,"check":check,"tree":candidate.tree,"engine_run":true,"exit_code":run.exit_code,"output":run.output});
-    let sha = write(&path(store, unit, "premise"), &result)?;
-    super::append_evidence(
-        store,
-        unit,
-        &super::Evidence {
-            kind: "premise".into(),
-            command: sha,
-            exit_code: run.exit_code,
-            commit: candidate.tree,
-            ts: base::now_iso(),
-        },
-    )?;
+    super::with_lock(store, false, || {
+        let current = super::evidence(store, unit)?;
+        if current.get(..=verify) != rows.get(..=verify)
+            || current[verify + 1..].iter().any(|row| matches!(row.kind.as_str(), "run" | "verify"))
+        {
+            return Err(Failure::new("stale_premise_tree", "VERIFY changed during the premise check"));
+        }
+        let existing = bound_receipt(store, unit, &current)?;
+        let sha = write(&path(store, unit, "premise"), &result)?;
+        if existing.is_none_or(|(digest, _)| digest != sha) {
+            super::append_evidence_locked(store, unit, &super::Evidence {
+                kind: "premise".into(),
+                command: sha,
+                exit_code: run.exit_code,
+                commit: candidate.tree,
+                ts: base::now_iso(),
+            })?;
+        }
+        Ok(())
+    })?;
     Ok(result)
 }
 
@@ -197,30 +283,12 @@ pub(super) fn route(
         let (_, head) = trees(&rows)
             .ok_or_else(|| Failure::new("missing_premise_tree", "no verified candidate tree"))?;
         let tree = format!("tree:{head}");
-        let receipt = match fs::read(path(store, unit, "premise")) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io(e)),
-        };
-        let bound = receipt.filter(|bytes| {
-            rows.iter()
-                .rev()
-                .take_while(|r| r.kind != "verify")
-                .any(|r| {
-                    r.kind == "premise"
-                        && r.commit == tree
-                        && r.command == crate::seams::sha256_hex(bytes)
-                })
-        });
-        let Some(bytes) = bound else {
+        let Some((_, receipt)) = bound_receipt(store, unit, &rows)? else {
             return Ok(FixRoute::PremiseCheck {
                 tree: TreeSha::new(tree),
             });
         };
-        reason.push_str(&format!(
-            "\nPremise check: {}",
-            String::from_utf8(bytes).map_err(io)?
-        ));
+        reason.push_str(&format!("\nPremise check: {receipt}"));
     }
     match fs::read(path(store, unit, "candidate")) {
         Ok(bytes) => {

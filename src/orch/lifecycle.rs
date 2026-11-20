@@ -410,7 +410,11 @@ impl<'a> Scan<'a> {
             .map()?
             .is_some_and(|map| map.modules.iter().any(|m| &m.id == track));
         let state = Rc::new(UnitState {
-            state: derive_state(&rows, needs_accept),
+            state: if matches!(u.state.as_str(), "premise_check" | "rebrief") {
+                u.state.clone()
+            } else {
+                derive_state(&rows, needs_accept)
+            },
             rows,
             needs_accept,
         });
@@ -546,6 +550,8 @@ impl<'a> Scan<'a> {
                 } else {
                     format!("unknown {}", c.attempt)
                 }
+            } else if matches!(state.as_str(), "premise_check" | "rebrief") {
+                state.clone()
             } else if ["built", "accept-failed", "review-failed"].contains(&state.as_str()) {
                 next_step(&s.rows, state, s.needs_accept)
             } else {

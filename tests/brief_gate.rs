@@ -146,7 +146,27 @@ fn architecture_groups_run_on_candidate_before_review() {
         "version = 4\n[[package]]\nname = 'p5_fixture'\nversion = '0.1.0'\n",
     )
     .unwrap();
-    fs::write(p.join("tests/desktop_architecture.rs"), "mod deps { #[test] #[ignore] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:7: view dependency\"); } } }\nmod tokens { #[test] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:9: token literal\"); } } }\n#[test] fn unrelated() { panic!(); }\n").unwrap();
+    fs::write(p.join("tests/desktop_architecture.rs"), format!(r#"
+mod deps {{
+    #[test]
+    #[ignore]
+    fn panels() {{
+        if std::path::Path::new("bad").exists() {{ panic!("src/desktop/usage.rs:7: view dependency"); }}
+    }}
+}}
+mod tokens {{
+    #[test]
+    fn panels() {{
+        let lock = std::process::Command::new({:?})
+            .args(["orch", "--store", {:?}, "unit", "set", "u", "--state", "pending"])
+            .output().unwrap();
+        assert!(lock.status.success(), "P5 must let a separate process take the D1 store lock: {{lock:?}}");
+        if std::path::Path::new("bad").exists() {{ panic!("src/desktop/usage.rs:9: token literal"); }}
+    }}
+}}
+#[test]
+fn unrelated() {{ panic!(); }}
+"#, env!("CARGO_BIN_EXE_axiom"), store.path().to_str().unwrap())).unwrap();
     fs::write(p.join("bad"), "").unwrap();
     fs::write(store.path().join("modules.md"), MAP.replace("cargo test --test smoke", "cargo test --locked --offline --test desktop_architecture -- deps::panels tokens::panels --include-ignored && never-run-this")).unwrap();
     axiom::orch::proof::record(store.path(), "u", &proof_receipt("u", "tree:fixture")).unwrap();
@@ -205,7 +225,7 @@ fn direct_reviewer_rechecks_lint_with_an_existing_pack() {
     let (store, repo, tree) = verified_review_fixture();
     let p = store.path();
     policy::set(p, "reviewer", "astra-max").unwrap();
-    fs::write(orch::pack_path(p, "u"), format!("Tree reviewed: {tree}\n")).unwrap();
+    fs::write(orch::pack_path(p, "u"), format!("# Review pack for unit u\n\nTree reviewed: {tree}\n")).unwrap();
     let log = p.join("fake.jsonl");
     let fake = AppServer::new(common::fake_codex(&[&format!("--fake-log={}", log.display())]))
         .with_slots_home(p.join("slots"));
@@ -227,6 +247,62 @@ fn matrix_evidence_cannot_deserialize_an_unknown_kind() {
         serde_json::from_value::<parse::MatrixRow>(invalid).is_err(),
         "persisted TEST_MATRIX rows must reject unknown kinds instead of treating them as new"
     );
+}
+
+#[test]
+fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
+    use axiom::{bridge::{call, Bridge, Config}, engine::policy, orch};
+    use serde_json::json;
+    axiom::cli::compose::compose();
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    let p = repo.as_path();
+    let store = orch::store_for(home.path(), "fixture").unwrap();
+    fs::create_dir_all(p.join("src")).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
+    write_lint_store(&store, "src/");
+    fs::write(store.join("unit.brief"), "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTEXT\nFAKE_WRITE src/unlisted.md\n").unwrap();
+    let git = |args: &[&str]| {
+        assert!(axiom::base::proc::cmd("git").args(args).current_dir(p).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    fs::write(p.join("src/mod.py"), "baseline\n").unwrap();
+    git(&["add", "src/mod.py"]);
+    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"]);
+    policy::set(&store, "reviewer", "both").unwrap();
+    policy::set(&store, "pm_qa", "on").unwrap();
+    let log = home.path().join("fake.jsonl");
+    let mut config = Config::from_env();
+    config.data_home = Some(home.path().into());
+    config.codex = Ok(common::fake_codex(&[&format!("--fake-log={}", log.display())]));
+    config.wsl = None;
+    config.on_windows = false;
+    let bridge = Bridge::new(config);
+    let cycle = || call(&bridge, "codex_run", &json!({
+        "project":"fixture", "unit":"u", "role":"terra", "cwd":p, "cycle":true
+    }))["structuredContent"].clone();
+    let assert_blocked = |reply: &serde_json::Value, stage: &str| {
+        assert!(
+            reply["error"]["kind"] == "pre_review_lint"
+                && reply["error"]["message"].as_str().is_some_and(|s| s.contains("src/unlisted.md"))
+                && reply["review"].as_array().is_none_or(Vec::is_empty)
+                && !fs::read_to_string(&log).unwrap().contains("AXIOM-ENGINE reviewer review"),
+            "{stage} bridge must return the lint finding without launching Astra or dispatching Claude/PM QA: {reply}, evidence: {:?}, fake log: {}",
+            orch::evidence(&store, "u").unwrap_or_default(), fs::read_to_string(&log).unwrap_or_default()
+        );
+    };
+    let fresh = cycle();
+    assert_blocked(&fresh, "fresh");
+    let rows = orch::evidence(&store, "u").unwrap();
+    let verify = rows.iter().rfind(|r| r.kind == "verify").unwrap();
+    assert_eq!(verify.exit_code, 0);
+    let pack_path = orch::pack_path(&store, "u");
+    assert!(!pack_path.exists(), "fresh lint failure must not publish a pack");
+    fs::write(&pack_path, format!("# Review pack for unit u\n\nTree reviewed: {}\n", verify.commit)).unwrap();
+    let before = fs::read_to_string(&log).unwrap();
+    assert_blocked(&cycle(), "resumed");
+    assert_eq!(fs::read_to_string(&log).unwrap(), before, "resumed lint must not open a model turn");
 }
 
 #[test]
@@ -318,7 +394,12 @@ fn new_allow_of_correctness_lint_refused_with_reason() {
 
 fn lint_store(scope: &str) -> tempfile::TempDir {
     let store = tempfile::tempdir().unwrap();
-    let path = store.path();
+    write_lint_store(store.path(), scope);
+    store
+}
+
+fn write_lint_store(path: &std::path::Path, scope: &str) {
+    fs::create_dir_all(path.join("reports")).unwrap();
     let brief = path.join("unit.brief");
     fs::write(
         &brief,
@@ -334,8 +415,6 @@ fn lint_store(scope: &str) -> tempfile::TempDir {
         ),
     )
     .unwrap();
-    fs::create_dir(path.join("reports")).unwrap();
-    store
 }
 
 #[test]

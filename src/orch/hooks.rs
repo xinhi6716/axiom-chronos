@@ -28,8 +28,12 @@ pub fn before_fix_route(
     brief_gate::fix_route(store, unit, fix_round, findings)
 }
 pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo> {
-    proof::gate(store, unit.as_str())?;
-    crate::orch::report::review_pack(store, unit.as_str(), repo)
+    let tree = require_review_ready(store, unit.as_str(), repo)?;
+    let pack = crate::orch::report::review_pack(store, unit.as_str(), repo)?;
+    if pack.tree != tree {
+        return Err(Failure::new("stale_review", "VERIFY changed while producing the review pack"));
+    }
+    Ok(pack)
 }
 pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
     #[cfg(test)]
@@ -50,8 +54,42 @@ pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
         return Ok(rows);
     }
     let rows = brief_gate::pre_review_lint(store, unit, repo)?;
-    proof::gate(store, unit)?;
+    if rows.is_empty() {
+        proof::gate(store, unit)?;
+    }
     Ok(rows)
+}
+pub(crate) fn require_review_ready(store: &Path, unit: &str, repo: &Path) -> Res<String> {
+    let brief = super::unit_brief(store, unit)?;
+    let verify = || {
+        let rows = super::evidence(store, unit)?;
+        rows.iter().rev().enumerate()
+            .find(|(_, row)| matches!(row.kind.as_str(), "run" | "verify"))
+            .filter(|(_, row)| row.kind == "verify" && row.exit_code == 0 && row.commit.starts_with("tree:"))
+            .map(|(offset, row)| (rows.len() - offset - 1, row.clone()))
+            .ok_or_else(|| Failure::new("not_built", format!("unit {unit} has no current passing VERIFY")))
+    };
+    let before = verify()?;
+    let current = || super::snapshot(repo, &brief.scope) == before.1.commit;
+    if !current() {
+        return Err(Failure::new("stale_review", "working tree no longer matches VERIFY"));
+    }
+    refuse_lint(before_review(store, unit, repo)?)?;
+    if !current() || verify()? != before || super::unit_brief(store, unit)?.text != brief.text {
+        return Err(Failure::new("stale_review", "candidate changed during pre-review lint"));
+    }
+    Ok(before.1.commit)
+}
+pub(crate) fn current_review_pack(store: &Path, unit: &str, tree: &str) -> Res<String> {
+    let pack = std::fs::read_to_string(super::pack_path(store, unit))
+        .map_err(|e| Failure::new("no_review_pack", e.to_string()))?;
+    let mut lines = pack.lines();
+    if lines.next() != Some(format!("# Review pack for unit {unit}").as_str())
+        || lines.nth(1).and_then(|line| line.strip_prefix("Tree reviewed: ")) != Some(tree)
+    {
+        return Err(Failure::new("no_review_pack", "review pack is not current"));
+    }
+    Ok(pack)
 }
 pub fn on_registry_change(repo: &Path, change: &Value) -> Res<()> {
     registry::check_change(repo, change)

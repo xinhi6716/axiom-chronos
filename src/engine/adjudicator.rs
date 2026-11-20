@@ -161,6 +161,10 @@ pub fn adjudicate(
     if evidence.is_empty() {
         return person(store, case, "missing_evidence");
     }
+    let premise = match case {
+        Case::FixRounds { unit } => Some(orch::premise::require_standing_receipt(store, unit, Some(repo))?),
+        _ => None,
+    };
     let mut pack = format!(
         "{}\n{}",
         asset("roles/adjudicator.md").unwrap_or_default(),
@@ -218,21 +222,34 @@ pub fn adjudicate(
     }
     let id = format!("adj-{}", count + 1);
     let subject = case.subject();
-    events::append_event(
-        store,
-        kinds::ADJUDICATION,
-        None,
-        case.unit(),
-        json!({"id":id,"case":case.name(),"subject":subject,"decision":decision,"reason":reason,"evidence":ids,"on_behalf_of_person":true}),
-    )?;
-    line(
-        store,
-        &format!(
-            "- [adjudicator {id}] {} {subject}: {decision}: {reason} (evidence: {})",
-            case.name(),
-            ids.join(", ")
-        ),
-    )?;
+    let record = |premise: Option<&orch::premise::StandingPremise>| -> Res<()> {
+        let mut data = json!({"id":id,"case":case.name(),"subject":subject,"decision":decision,"reason":reason,"evidence":ids,"on_behalf_of_person":true});
+        if let Some(premise) = premise {
+            data["premise"] = premise.binding();
+        }
+        events::append_event(store, kinds::ADJUDICATION, None, case.unit(), data)?;
+        line(
+            store,
+            &format!(
+                "- [adjudicator {id}] {} {subject}: {decision}: {reason} (evidence: {})",
+                case.name(),
+                ids.join(", ")
+            ),
+        )
+    };
+    if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
+        if orch::premise::require_standing_receipt(store, unit, Some(repo))? != *before {
+            return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
+        }
+        orch::with_lock(store, false, || {
+            if orch::premise::standing_receipt(store, unit)? != *before {
+                return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
+            }
+            record(Some(before))
+        })?;
+    } else {
+        record(None)?;
+    }
     Ok(Outcome::Ruled(Ruling {
         id,
         decision,
@@ -333,39 +350,44 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
     if ruling.decision != "waive" {
         return Ok(());
     }
-    let units = orch::read_units(store)?;
-    let original = units
-        .iter()
-        .find(|u| &u.id == unit)
-        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-    let standing = orch::standing_unit(&units, original)
-        .ok_or_else(|| Failure::new("not_found", "standing unit not found"))?;
-    let rows = orch::evidence(store, &standing.id)?;
-    let review = rows
-        .iter()
-        .rfind(|r| r.kind == "review")
-        .ok_or_else(|| Failure::new("invalid_argument", "no review to waive"))?;
-    let verdict = orch::read_verdict(store, &standing.id)?
-        .ok_or_else(|| Failure::new("invalid_argument", "no verdict file to waive"))?;
-    let waived: HashSet<_> = orch::waivers(&rows).into_iter().map(|w| w.number).collect();
-    let remaining: Vec<_> = verdict
-        .findings
-        .iter()
-        .filter(|f| f.fails() && !waived.contains(&f.number))
-        .collect();
-    for (i, f) in remaining.iter().enumerate() {
-        orch::append_evidence(
-            store,
-            &standing.id,
-            &orch::waive_row(
-                f.number,
-                &format!("adjudicator {}: {}", ruling.id, ruling.reason),
-                &review.commit,
-                i + 1 == remaining.len(),
-            ),
-        )?;
-    }
-    orch::evidence::update_unit_state(store, &standing.id)?;
+    let receipt = orch::premise::require_standing_receipt(store, unit, None)?;
+    orch::with_lock(store, false, || {
+        let binding = receipt.binding();
+        if orch::premise::standing_receipt(store, unit)? != receipt
+            || !events::read_events(store, 0)?.iter().any(|event| {
+                event.kind == kinds::ADJUDICATION && event.data["id"] == ruling.id
+                    && event.data["case"] == case.name() && event.data["subject"] == *unit
+                    && event.data["decision"] == ruling.decision && event.data["reason"] == ruling.reason
+                    && event.data["premise"] == binding
+            })
+        {
+            return Err(Failure::new("premise_check", "the waiver ruling does not cite the current verified premise"));
+        }
+        let rows = orch::evidence(store, &receipt.unit)?;
+        let review = rows.iter().rfind(|r| r.kind == "review")
+            .filter(|r| r.commit == receipt.tree)
+            .ok_or_else(|| Failure::new("invalid_argument", "no current review to waive"))?;
+        let verdict = orch::read_verdict(store, &receipt.unit)?
+            .filter(|verdict| verdict.tree == receipt.tree)
+            .ok_or_else(|| Failure::new("invalid_argument", "no current verdict file to waive"))?;
+        let waived: HashSet<_> = orch::waivers(&rows).into_iter().map(|waiver| waiver.number).collect();
+        let remaining: Vec<_> = verdict.findings.iter()
+            .filter(|finding| finding.fails() && !waived.contains(&finding.number)).collect();
+        for (i, finding) in remaining.iter().enumerate() {
+            orch::append_evidence_locked(
+                store,
+                &receipt.unit,
+                &orch::waive_row(
+                    finding.number,
+                    &format!("adjudicator {}: {}", ruling.id, ruling.reason),
+                    &review.commit,
+                    i + 1 == remaining.len(),
+                ),
+            )?;
+        }
+        Ok(())
+    })?;
+    orch::evidence::update_unit_state(store, &receipt.unit)?;
     Ok(())
 }
 pub fn overturn(store: &Path, ruling_id: &str, reason: &str) -> Res<Event> {

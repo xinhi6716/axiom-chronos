@@ -290,7 +290,7 @@ fn required_reviews(store: &Path) -> Res<Vec<&'static str>> {
             "Install the engine reviewer policy projection before VERIFY",
         ));
     }
-    Ok(if crate::codex::routing::routed_store(store)? {
+    Ok(if crate::orch::brief_gate::routed_store(store)? {
         vec!["engine-astra:"]
     } else {
         vec![]

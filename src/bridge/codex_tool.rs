@@ -363,6 +363,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 let mut pack = pack_path.is_file().then_some(pack_path.clone());
                 let mut pack_error = None;
                 if pack.is_none()
+                    || verify.is_some_and(|row| orch::hooks::current_review_pack(root, u, &row.commit).is_err())
                     || std::fs::metadata(&pack_path)
                         .and_then(|m| m.modified())
                         .ok()
@@ -370,13 +371,16 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                             .and_then(|m| m.modified())
                             .ok()
                 {
-                    match orch::review_pack(root, u, Path::new(cwd)) {
+                    match orch::hooks::reviewer_start(root, &orch::hooks::UnitId::new(u), Path::new(cwd)) {
                         Ok(info) => pack = Some(info.path),
+                        Err(e) if e.kind == "pre_review_lint" => return Err(e),
                         Err(e) => {
                             pack = None;
                             pack_error = Some(e.message);
                         }
                     }
+                } else if verify.is_some_and(|row| row.exit_code == 0) {
+                    orch::hooks::require_review_ready(root, u, Path::new(cwd))?;
                 }
                 let scope: Value =
                     std::fs::read(root.join("reports").join(format!("{u}.scope.json")))

@@ -95,6 +95,7 @@ pub(super) fn unit_reply(
                 accept["reason"] = json!(reason);
                 accept["detail"] = json!(summary::one_line(&detail));
             }
+            Err(e) if e.kind == "pre_review_lint" => return Err(e),
             Err(e) => {
                 accept["reason"] = json!("error");
                 accept["detail"] = json!(summary::one_line(&e.message));
@@ -202,10 +203,14 @@ pub(super) fn unit_reply(
             }) {
                 if summary::next_for(root, &u.id)? == Next::Review {
                     ensure_review_requirements(root, &u.id)?;
-                    if matches!(
-                        policy::load(root)?.reviewer,
-                        ReviewerMode::AstraMax | ReviewerMode::Both
-                    ) {
+                    let policy = policy::load(root)?;
+                    if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) || policy.pm_qa {
+                        let tree = orch::hooks::require_review_ready(root, &u.id, repo)?;
+                        if orch::hooks::current_review_pack(root, &u.id, &tree).is_err() {
+                            orch::hooks::reviewer_start(root, &orch::hooks::UnitId::new(&u.id), repo)?;
+                        }
+                    }
+                    if matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both) {
                         review_roles::engine_review_with_home(b.codex()?.as_ref(), b.home().ok(), root, &u.id, repo)?;
                         if u.id == unit {
                             if let Some(id) = attempt_id.as_str() { orch::lifecycle::checkpoint_stage(root, unit, id, "reviewed", repo)?; }

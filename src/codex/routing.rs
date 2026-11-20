@@ -1,28 +1,6 @@
 use crate::base::Res;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-pub fn for_attempt(
-    server: &super::rpc::AppServer,
-    home: Option<&Path>,
-    store: &Path,
-    unit: &str,
-    attempt_id: &str,
-    role: &str,
-    brief: &crate::orch::parse::Brief,
-    explicit_model: Option<&str>,
-) -> Res<RoutingSnapshot> {
-    crate::orch::brief_gate::for_attempt(
-        server,
-        store,
-        unit,
-        attempt_id,
-        role,
-        brief,
-        explicit_model,
-        || crate::engine::policy::effective_models(home, store).map(|s| s.version),
-    )
-}
-
 pub struct RouteFields<'a> {
     pub tier: Option<&'a str>,
     pub effort: Option<&'a str>,
@@ -379,8 +357,4 @@ pub fn read_snapshot(store: &Path, unit: &str) -> Res<Option<RoutingSnapshot>> {
 }
 pub fn write_snapshot(store: &Path, record: &RoutingSnapshot) -> Res<()> {
     write(&snapshot_path(store, &record.unit), record)
-}
-
-pub fn routed_store(store: &Path) -> Res<bool> {
-    crate::orch::brief_gate::routed_store(store)
 }

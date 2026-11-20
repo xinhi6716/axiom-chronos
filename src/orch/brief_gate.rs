@@ -1,5 +1,5 @@
 use crate::base::{Failure, Res};
-use crate::orch::parse::{covers, parse_brief, parse_map, Brief, MatrixRow};
+use crate::orch::parse::{covers, parse_brief, parse_map, Brief, MatrixKind, MatrixRow};
 use crate::seams::contracts::{
     FixRoute, RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE,
 };
@@ -115,10 +115,7 @@ pub(super) fn parse_matrix(
         if rows.iter().any(|r| r.id == id) {
             return Err(format!("has a duplicate TEST_MATRIX id {id}"));
         }
-        let kind = parts[1];
-        if !["behaviour", "edge", "failure"].contains(&kind) && RowKind::parse(kind).is_none() {
-            return Err(format!("has an unknown TEST_MATRIX kind {kind}"));
-        }
+        let kind = parts[1].parse()?;
         let (file, case) = target.unwrap();
         let (file, case) = (file.trim(), case.trim());
         if !covers(scope, file) {
@@ -126,7 +123,7 @@ pub(super) fn parse_matrix(
         }
         rows.push(MatrixRow {
             id: id.into(),
-            kind: kind.into(),
+            kind,
             file: file.into(),
             case: case.into(),
             assertion: parts[3].into(),
@@ -220,7 +217,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
         .split(|c: char| !c.is_alphanumeric())
         .any(|w| w.eq_ignore_ascii_case("invariant"))
         && !brief.test_matrix.iter().any(|r| {
-            (r.kind == "failure" || r.id.starts_with("negative"))
+            (r.kind == MatrixKind::Failure || r.id.starts_with("negative"))
                 && brief
                     .test_matrix
                     .iter()
@@ -288,7 +285,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     if before_context
         .iter()
         .any(|line| field(line, "PLAYBOOK") == Some("bug_fix"))
-        && !brief.test_matrix.iter().any(|row| row.kind == "repro")
+        && !brief.test_matrix.iter().any(|row| row.kind == MatrixKind::Repro)
     {
         return Err(incomplete("bug_fix requires a repro TEST_MATRIX row"));
     }
@@ -375,78 +372,17 @@ fn runs_test(step: &[String], file: &str) -> bool {
 }
 
 pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {
-    let shared = super::validation::parse_portable(command)?;
-    if !shared.steps.is_empty() {
-        return Ok(shared.steps);
-    }
-    let fail = |why: &str| Failure::new("accept_shell", format!("{why}: {command}"));
-    let mut steps = Vec::new();
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut has_word = false;
-    let mut quoted = false;
-    let mut chars = command.chars().peekable();
-    let flush = |words: &mut Vec<String>, word: &mut String, has_word: &mut bool| {
-        if std::mem::take(has_word) {
-            words.push(std::mem::take(word));
-        }
+    let invalid = |message| {
+        Failure::new("accept_shell", format!("{message}. Use the wish environment and a plain executable"))
     };
-    let push_step = |steps: &mut Vec<Vec<String>>, words: &mut Vec<String>| -> Res<()> {
-        let Some(program) = words.first() else {
-            return Err(fail("empty command segment"));
-        };
-        let name = Path::new(program)
-            .file_stem()
-            .and_then(|p| p.to_str())
-            .unwrap_or(program);
-        if program.is_empty()
-            || program.contains('=')
-            || ["set", "export", "cd"]
-                .iter()
-                .any(|b| name.eq_ignore_ascii_case(b))
-        {
-            return Err(fail("use the wish environment and a plain executable"));
-        }
-        steps.push(std::mem::take(words));
-        Ok(())
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                has_word = true;
-            }
-            '\n' | '\r' | '\0' | '$' | '`' => {
-                return Err(fail("shell expansion or control character"))
-            }
-            '%' if chars
-                .clone()
-                .take_while(|x| *x != '%')
-                .all(|x| x.is_ascii_alphanumeric() || x == '_')
-                && chars.clone().any(|x| x == '%') =>
-            {
-                return Err(fail("shell expansion"))
-            }
-            '&' if !quoted && chars.next_if_eq(&'&').is_some() => {
-                flush(&mut words, &mut word, &mut has_word);
-                push_step(&mut steps, &mut words)?;
-            }
-            '|' | '&' | '<' | '>' | ';' | '(' | ')' | '\'' if !quoted => {
-                return Err(fail("shell syntax is not portable"))
-            }
-            c if !quoted && c.is_whitespace() => flush(&mut words, &mut word, &mut has_word),
-            c => {
-                word.push(c);
-                has_word = true;
-            }
-        }
+    let parsed = super::validation::parse_portable(command).map_err(|e| invalid(e.message))?;
+    if parsed.steps.iter().any(|step| {
+        let program = Path::new(&step[0]).file_stem().and_then(|stem| stem.to_str());
+        program.is_some_and(|name| ["set", "export", "cd"].iter().any(|s| name.eq_ignore_ascii_case(s)))
+    }) {
+        return Err(invalid("shell built-in is not portable".into()));
     }
-    if quoted {
-        return Err(fail("unclosed double quote"));
-    }
-    flush(&mut words, &mut word, &mut has_word);
-    push_step(&mut steps, &mut words)?;
-    Ok(steps)
+    Ok(parsed.steps)
 }
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     pre_review_lint_with(store, unit, repo, crate::slop::lint_diff)
@@ -740,8 +676,15 @@ pub fn matrix_rows(brief: &Brief) -> Vec<TestRow> {
         .iter()
         .map(|row| TestRow {
             id: row.id.clone(),
-            kind: RowKind::parse(&row.kind).unwrap_or(RowKind::New),
-            class: row.kind.clone(),
+            kind: match row.kind {
+                MatrixKind::New | MatrixKind::Behaviour | MatrixKind::Edge | MatrixKind::Failure => RowKind::New,
+                MatrixKind::Existing => RowKind::Existing,
+                MatrixKind::Check => RowKind::Check,
+                MatrixKind::Pin => RowKind::Pin,
+                MatrixKind::Repro => RowKind::Repro,
+                MatrixKind::Command => RowKind::Command,
+            },
+            class: row.kind.as_str().into(),
             file: row.file.clone(),
             case: row.case.clone(),
             assertion: row.assertion.clone(),

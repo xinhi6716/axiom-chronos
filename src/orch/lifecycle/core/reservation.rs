@@ -37,6 +37,9 @@ impl Reservation {
         let units = read_units(store)?;
         let u = units.iter().find(|u| u.id == unit).ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         u.refuse_superseded()?;
+        if matches!(u.state.as_str(), "premise_check" | "rebrief") {
+            return Err(Failure::new(&u.state, format!("unit {unit} is waiting for {}", u.state)));
+        }
         let mut disk = read_claims(store)?;
         let pid = std::process::id().to_string();
         let existing = disk.iter().position(|c| c.unit == unit);
