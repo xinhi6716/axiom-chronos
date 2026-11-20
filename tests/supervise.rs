@@ -1077,6 +1077,26 @@ fn a_finished_registration_is_not_a_live_supervisor() {
 }
 
 #[test]
+fn supervisor_clock_preserves_the_store_floor() {
+    let f=PoolFixture::new(1,1,"");
+    let floor=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64+3_600_000;
+    fs::write(f.store.join("timestamp.ms"),floor.to_string()).unwrap();
+    let (status,result)=f.run_until(|s|s["steps"]["u0"]["stage"]=="done");
+    result.unwrap();
+    assert!(status["started_ms"].as_u64().is_some_and(|n|n>=floor),"supervisor registration must honor the persisted store clock");
+    assert!(status["steps"]["u0"]["lease"]["expires_ms"].as_u64().is_some_and(|n|n>=floor+30_000),"lease expiry must use the same store clock");
+}
+
+#[test]
+fn supervisor_clock_rejects_a_corrupt_floor() {
+    let f=PoolFixture::new(0,1,"no_ready");
+    fs::write(f.store.join("timestamp.ms"),"broken").unwrap();
+    let (_,result)=f.run_until(|s|s["running"]==true);
+    assert!(result.is_err(),"a corrupt shared clock must prevent registration and leasing");
+    assert!(!f.store.join("supervise.json").exists(),"a rejected registration may not advertise an owner");
+}
+
+#[test]
 fn hold_interrupts_running_worker_and_no_write_lands() {
     let f = PoolFixture::new(1, 1, "hold");
     let (state, result) = f.run_until(|s| {
