@@ -45,10 +45,17 @@ fn second_start_returns_live_pid_after_parent_has_exited() {
     fs::create_dir(&store).unwrap();
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
     let start = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
+        cmd
             .env("AXIOM_HOME", temp.path()).env("AXIOM_CODEX_CMD", "unused-in-empty-store")
             .args(["orch", "--store"]).arg(&store)
-            .args(["supervise", "start", "--repo"]).arg(temp.path()).output().unwrap();
+            .args(["supervise", "start", "--repo"]).arg(temp.path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || { let _ = tx.send(cmd.output()); });
+        let result = rx.recv_timeout(Duration::from_secs(10));
+        if result.is_err() { supervise::stop(&store).unwrap(); }
+        reader.join().unwrap();
+        let output = result.expect("detached supervisor must close the launcher's output pipes").unwrap();
         assert!(output.status.success(), "start failed: {}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice::<u32>(&output.stdout).unwrap()
     };
@@ -102,7 +109,7 @@ fn restart_resumes_without_repeating_completed_step() {
     for args in [&["init", "-q"][..], &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]] {
         assert!(Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
     }
-    let brief_text = "GOAL fixture\nRISK trivial\nSCOPE a.txt\nVERIFY echo built\n";
+    let brief_text = "GOAL fixture\nRISK trivial\nSCOPE a.txt\nCONTEXT\nFAKE_WRITE a.txt\nVERIFY echo built\n";
     let brief = store.join("one.brief");
     fs::write(&brief, brief_text).unwrap();
     fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tdemo\tpending\t\t\t\t{}\n", brief.display())).unwrap();
