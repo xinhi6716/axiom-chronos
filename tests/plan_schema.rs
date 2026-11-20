@@ -168,6 +168,15 @@ mod production {
         judgments: AtomicUsize,
     }
 
+    struct SecondInvestigator<'a>(&'a Run);
+
+    impl ResearchMember for SecondInvestigator<'_> {
+        fn name(&self) -> &str { "second" }
+        fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply {
+            self.0.call(call, stop)
+        }
+    }
+
     impl Run {
         fn new(audit: Value) -> Self {
             Self {
@@ -183,7 +192,7 @@ mod production {
                 sources: vec![], home: self.temp.path().join("home"), initial_cap_usd: 0.0,
             };
             runner::run(&cfg, &Members {
-                investigators: vec![self], red_team: self, pre_mortem: self, synthesizer: self,
+                investigators: vec![self, &SecondInvestigator(self)], red_team: self, pre_mortem: self, synthesizer: self,
             }, self, self, &AtomicBool::new(false))
         }
     }
