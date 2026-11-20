@@ -1,12 +1,27 @@
 use axiom::{base, goal, orch};
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     let repo = home.join("repo");
     fs::create_dir_all(repo.join("engine/registry")).unwrap();
-    assert!(Command::new("git").arg("init").arg("-q").current_dir(&repo).status().unwrap().success());
-    fs::write(repo.join("engine/registry/gates.json"), r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
+    assert!(Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(
+        repo.join("engine/registry/gates.json"),
+        r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#,
+    )
+    .unwrap();
     let goal = goal::open(home, "s", "test completion", Some(repo.to_str().unwrap())).unwrap();
     goal::set_mode(home, "s", "change").unwrap();
     (orch::store_for_goal(home, &goal).unwrap(), repo)
@@ -19,7 +34,11 @@ pub fn full_passes(store: &Path, repo: &Path) {
     let tree = orch::snapshot(repo, &[".".into()]);
     let dir = store.join("evidence");
     fs::create_dir_all(&dir).unwrap();
-    let mut journal = fs::OpenOptions::new().create(true).append(true).open(dir.join("full.jsonl")).unwrap();
+    let mut journal = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("full.jsonl"))
+        .unwrap();
     for platform in ["windows", "linux"] {
         let row = json!({"tree": tree, "platform": platform, "toolchain": format!("{platform} fixture"),
             "command": command, "exit": 0, "provenance": "local", "ts": base::now_iso()});
@@ -30,9 +49,18 @@ pub fn full_passes(store: &Path, repo: &Path) {
 pub fn assert_current_evidence(store: &Path, repo: &Path) {
     let path = store.join("evidence/full.jsonl");
     let text = fs::read_to_string(path).unwrap_or_default();
-    let records: Vec<Value> = text.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
-    assert!(!records.is_empty(), "completion requires fresh Windows and Linux evidence for the goal repository");
-    assert!(repo.is_absolute() && repo.join(".git").is_dir(), "completion requires a real goal repository");
+    let records: Vec<Value> = text
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(
+        !records.is_empty(),
+        "completion requires fresh Windows and Linux evidence for the goal repository"
+    );
+    assert!(
+        repo.is_absolute() && repo.join(".git").is_dir(),
+        "completion requires a real goal repository"
+    );
     let tree = orch::snapshot(repo, &[".".into()]);
     assert!(!tree.is_empty());
     let mut latest = String::new();
@@ -44,8 +72,13 @@ pub fn assert_current_evidence(store: &Path, repo: &Path) {
         if unit.superseded_by().is_none() {
             let scope = orch::unit_brief(store, &unit.id).unwrap().scope;
             let tree = orch::snapshot(repo, &scope);
-            assert!(rows.iter().rfind(|r| r.kind == "review").is_some_and(|r| r.exit_code == 0 && r.commit == tree),
-                "standing unit {} requires current passing review evidence", unit.id);
+            assert!(
+                rows.iter()
+                    .rfind(|r| r.kind == "review")
+                    .is_some_and(|r| r.exit_code == 0 && r.commit == tree),
+                "standing unit {} requires current passing review evidence",
+                unit.id
+            );
         }
     }
     let now = base::now_iso();

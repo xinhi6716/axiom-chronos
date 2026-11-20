@@ -401,8 +401,24 @@ fn checkpoint(store: &Path, row: &mut Receipt) -> Value {
     }
     let path = store.join("checkpoints").join(format!("{unit}.json"));
     read_evidence::<Value>(&path, "checkpoint", &mut row.evidence_errors)
-        .filter(|cp| cp["attempt_id"] == row.claim.attempt_id && cp["unit"] == *unit)
+        .filter(|cp| cp["unit"] == *unit)
         .unwrap_or_default()
+}
+
+fn accounting_id(cp: &Value) -> Option<&str> {
+    cp["receipt_id"].as_str().or_else(|| cp["attempt_id"].as_str())
+}
+
+fn for_period<'a>(cp: &'a Value, attempt: &str) -> &'a Value {
+    if accounting_id(cp) == Some(attempt) { cp } else { &Value::Null }
+}
+
+fn worker_report<'a>(row: &Receipt, cp: &'a Value) -> &'a Value {
+    if cp["receipt_id"].is_string() && matches!(row.claim.stage.as_str(), "verify" | "review") {
+        &Value::Null
+    } else {
+        &cp["worker_result"]
+    }
 }
 
 fn price_usage(model: &str, usage: &mut ReceiptUsage) {
@@ -511,7 +527,7 @@ fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> ReceiptUsage {
 }
 
 fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Receipt {
-    let report = &cp["worker_result"];
+    let report = worker_report(&row, cp);
     for (dest, src) in [
         (&mut row.claim.model, &report["resolved_model"]),
         (&mut row.claim.effort, &report["resolved_effort"]),
@@ -553,12 +569,13 @@ pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()
     }
     let mut row = row.clone();
     let cp = checkpoint(store, &mut row);
-    let end = match cp["worker_result"]["status"].as_str() {
+    let cp = for_period(&cp, attempt);
+    let end = match worker_report(&row, cp)["status"].as_str() {
         Some("timeout") if end == AttemptEnd::Failed => AttemptEnd::Timeout,
         Some("interrupted") if end == AttemptEnd::Failed => AttemptEnd::Interrupted,
         _ => end,
     };
-    journal.append(&[terminal(&dir, row, end, u, &cp)])
+    journal.append(&[terminal(&dir, row, end, u, cp)])
 }
 
 pub fn reconcile(store: &Path) -> Res<Vec<String>> {
@@ -570,36 +587,43 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
         let _lock = lock(&dir, "reconcile")?;
         let journal = Journal::read(&dir)?;
         let claims = super::store::read_claims(store)?;
-        let owners: HashMap<_, _> = claims
-            .iter()
-            .map(|c| ((c.unit.as_str(), c.attempt.as_str()), c.pid.as_str()))
-            .collect();
+        let owners: HashMap<_, _> = claims.iter().map(|c| (c.unit.as_str(), c)).collect();
         let mut settled = Vec::new();
         for row in journal.rows.iter().filter(|row| row.kind == Kind::Open) {
+            let mut row = row.clone();
+            let cp = checkpoint(store, &mut row);
             let claim_pid = row
                 .claim
                 .unit
                 .as_deref()
-                .and_then(|unit| owners.get(&(unit, row.claim.attempt_id.as_str())).copied());
+                .and_then(|unit| owners.get(unit))
+                .filter(|c| {
+                    let period = if cp["attempt_id"] == c.attempt {
+                        accounting_id(&cp)
+                    } else {
+                        Some(c.attempt.as_str())
+                    };
+                    period == Some(row.claim.attempt_id.as_str())
+                })
+                .map(|c| c.pid.as_str());
             if claim_pid == Some("") {
                 continue;
             }
             let pid = claim_pid
                 .and_then(|pid| pid.parse::<u32>().ok().filter(|&pid| pid > 0))
                 .unwrap_or(row.pid);
-            if owner_alive(row, pid) {
+            if owner_alive(&row, pid) {
                 continue;
             }
-            let mut row = row.clone();
-            let cp = checkpoint(store, &mut row);
+            let cp = for_period(&cp, &row.claim.attempt_id);
             let end = if cp["side_effect_in_flight"] == true
-                || cp["worker_result"]["status"] == "interrupted"
+                || worker_report(&row, cp)["status"] == "interrupted"
             {
                 AttemptEnd::Interrupted
             } else {
                 AttemptEnd::Crashed
             };
-            settled.push(terminal(&dir, row, end, &Usage::default(), &cp));
+            settled.push(terminal(&dir, row, end, &Usage::default(), cp));
         }
         journal.append(&settled)?;
         Ok(settled
