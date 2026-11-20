@@ -35,6 +35,10 @@ pub struct Case {
 impl Case {
     pub fn check(&self, property: Property, end: End) -> bool {
         let mut handle = VirtualListHandle::variable(self.heights.clone());
+        self.check_handle(&mut handle, property, end)
+    }
+
+    fn check_handle(&self, handle: &mut VirtualListHandle, property: Property, end: End) -> bool {
         let n = self.heights.len();
         let i = if n == 0 { 0 } else { self.index % n };
         let (offset, overscan) = if matches!(property, Property::Scroll) {
@@ -46,7 +50,7 @@ impl Case {
         let mut range = handle.visible_range(offset, self.viewport, overscan);
         range.end = match end {
             End::Actual => range.end,
-            End::TooFar => range.end + 1,
+            End::TooFar => range.end.saturating_add(1),
             End::TooEarly => range.end.saturating_sub(1),
         };
         match property {
@@ -108,8 +112,50 @@ fn scroll_to_a_small_positive_last_row() {
     );
 }
 
-fn check_small_domain(_property: Property, _end: End) -> Result<(), String> {
-    Err("not_implemented: finite virtual-list domain".into())
+fn check_small_domain(property: Property, end: End) -> Result<(), String> {
+    const HEIGHTS: [f32; 6] = [0., 1., 2., 7.5, f32::NAN, f32::INFINITY];
+    const GRID: [f32; 5] = [0., 0.5, 1., 2., 7.5];
+    let scrolling = matches!(property, Property::Scroll);
+    let offsets = if scrolling { &GRID[..1] } else { &GRID[..] };
+    let max_overscan = if scrolling { 0 } else { 2 };
+    let max_rows = if matches!(property, Property::Empty) { 0 } else { 6 };
+
+    for count in 0..=max_rows {
+        for mut digits in 0..HEIGHTS.len().pow(count) {
+            let heights: Vec<f32> = (0..count)
+                .map(|_| {
+                    let height = HEIGHTS[digits % HEIGHTS.len()];
+                    digits /= HEIGHTS.len();
+                    height
+                })
+                .collect();
+            let mut handle = VirtualListHandle::variable(heights.clone());
+            let index_count = if scrolling { heights.len().max(1) } else { 1 };
+            let mut case = Case {
+                heights,
+                offset: 0.,
+                viewport: 0.,
+                overscan: 0,
+                index: 0,
+            };
+            for viewport in GRID {
+                case.viewport = viewport;
+                for &offset in offsets {
+                    case.offset = offset;
+                    for overscan in 0..=max_overscan {
+                        case.overscan = overscan;
+                        for index in 0..index_count {
+                            case.index = index;
+                            if !case.check_handle(&mut handle, property, end) {
+                                return Err(format!("counterexample: {case:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
