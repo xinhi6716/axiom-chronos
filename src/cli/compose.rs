@@ -21,6 +21,7 @@ pub fn compose() {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         crate::orch::ext::install_setup(super::orch_upper);
+        crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_accept_gates!(
             crate::engine::policy,
