@@ -55,22 +55,9 @@ pub fn run_with_events(
         .parent()
         .ok_or_else(|| invalid("plan_path has no parent".into()))?
         .to_path_buf();
-    let key = sha256(
-        format!(
-            "{}\0{}\0{}",
-            request.brief,
-            sha256(&plan_bytes),
-            setup.argon_every_round
-        )
-        .as_bytes(),
-    );
     let council_path = dir.join("council.json");
-    if let Some(existing) = load_council(&council_path).filter(|c| c.key == key
-        && c.members.iter().all(|m| m.status != Status::BudgetCut) && c.cost.cut.is_empty()) {
-        return finish(&dir, &existing, true);
-    }
     let work = dir.join("council");
-    let real_store =
+    let layout_store =
         dir.ancestors()
             .take_while(|p| p.file_name().is_none_or(|name| name != "scratch"))
             .find(|p| {
@@ -83,23 +70,31 @@ pub fn run_with_events(
                 };
                 project.parent().is_some_and(|parent| {
                     parent.file_name().is_some_and(|name| name == "orchestrate")
-                }) && (p.join("units.tsv").is_file() || p.join("reports").is_dir())
+                })
             });
-    let store = real_store.unwrap_or(&dir);
+    let real_store = layout_store.filter(|p| p.join("units.tsv").is_file() || p.join("reports").is_dir());
+    let store = layout_store.unwrap_or(&dir);
     let (home, owner) = crate::orch::store::storage_context(store);
     crate::storage::ensure_dir(&home, &work, crate::storage::Class::ResearchCache, &owner)?;
     for name in MEMBERS {
         std::fs::create_dir_all(work.join(name)).map_err(io)?;
     }
     let readable = evidence_dirs(&request.cwd, &home, Some(store), &request.brief);
+    let mut roots = vec![request.cwd.clone(), home.clone(), store.to_path_buf()];
+    roots.retain(|p| p.is_dir());
+    let private = evidence::private_seat_dirs(&request.cwd, &readable, &work);
+    let leaves = packet::referenced(&request.brief, &roots, &home, &private)?;
+    let mut identity = format!("{}\0{}\0{}", request.brief, sha256(&plan_bytes), setup.argon_every_round);
+    if !leaves.content.is_empty() {
+        identity.push_str(&sha256(leaves.content.as_bytes()));
+    }
+    let key = sha256(identity.as_bytes());
+    if let Some(existing) = load_council(&council_path).filter(|c| c.key == key
+        && c.members.iter().all(|m| m.status != Status::BudgetCut) && c.cost.cut.is_empty()) {
+        return finish(&dir, &existing, true);
+    }
     for name in MEMBERS {
-        packet::write_member_manifest(
-            store,
-            &format!("council-{name}"),
-            &request.brief,
-            &readable,
-            Some(&home),
-        )?;
+        leaves.write(store, &format!("council-{name}"))?;
     }
     let mut meter = Meter::open(
         &dir.join("council-spend.json"),
@@ -112,7 +107,7 @@ pub fn run_with_events(
     let argon_meter = std::sync::Mutex::new(Meter::open(&dir.join("council-argon-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?);
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
-        let mut answer = ask_argon(&setup.argon, ask, &schema2_path);
+        let mut answer = member::ask_argon_with_leaves(&setup.argon, ask, &schema2_path, &leaves.content);
         let receipt = crate::usage::receipt::UsageReceipt::from_raw(
             answer.raw.as_deref(),
             ARGON_MODEL,
@@ -243,7 +238,7 @@ pub fn run_with_events(
                 let mut answer = if index == 0 {
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         astra(&CrossRequest {
-                            prompt: prompt.clone(),
+                            prompt: format!("{prompt}{}", leaves.content),
                             schema: schema_for.clone(),
                             timeout_s: timeout.as_secs().max(10),
                             token_cap: u64::MAX,
@@ -269,7 +264,7 @@ pub fn run_with_events(
                     }
                 } else {
                     let ask = Ask {
-                        prompt: prompt.clone(),
+                        prompt: if index == 1 { format!("{prompt}{}", leaves.content) } else { prompt.clone() },
                         cwd: &request.cwd,
                         readable: &readable,
                         schema: &schema_for,

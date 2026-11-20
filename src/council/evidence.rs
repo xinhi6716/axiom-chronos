@@ -109,9 +109,17 @@ pub fn evidence_dirs(
 /// Discover only council/research stage layouts beneath authorised roots, not arbitrary
 /// directories elsewhere on disk. Denies override broad ancestor evidence grants.
 fn sibling_dirs(ask: &Ask, member: &str, extra: Option<&Path>) -> Vec<PathBuf> {
+    seat_dirs(ask.cwd, ask.readable, Some(member), extra)
+}
+
+pub(super) fn private_seat_dirs(cwd: &Path, readable: &[PathBuf], work: &Path) -> Vec<PathBuf> {
+    seat_dirs(cwd, readable, None, Some(work))
+}
+
+fn seat_dirs(cwd: &Path, readable: &[PathBuf], member: Option<&str>, extra: Option<&Path>) -> Vec<PathBuf> {
     let mut stages = Vec::new();
-    for root in std::iter::once(ask.cwd)
-        .chain(ask.readable.iter().map(PathBuf::as_path))
+    for root in std::iter::once(cwd)
+        .chain(readable.iter().map(PathBuf::as_path))
         .chain(extra)
     {
         stages.push(root.to_path_buf());
@@ -137,12 +145,12 @@ fn sibling_dirs(ask: &Ask, member: &str, extra: Option<&Path>) -> Vec<PathBuf> {
     }
     let mut denied = Vec::new();
     for stage in stages {
-        if !stage.join(member).is_dir() && !stage.ends_with("scratch/council") {
+        if member.is_some_and(|m| !stage.join(m).is_dir()) && !stage.ends_with("scratch/council") {
             continue;
         }
         for name in super::MEMBERS {
             let path = stage.join(name);
-            if name != member && path.is_dir() && !denied.contains(&path) {
+            if Some(name) != member && path.is_dir() && !denied.contains(&path) {
                 denied.push(path);
             }
         }

@@ -1,16 +1,9 @@
 use super::evidence::{dir_key, plain_path};
 use crate::{
     base::{self, Failure, Res},
-    seams::{
-        contracts::{PacketLeaf, PacketManifest},
-        sha256_hex,
-    },
+    seams::{contracts::{PacketLeaf, PacketManifest}, sha256_hex},
 };
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::{collections::HashSet, fs, path::{Component, Path, PathBuf}};
 
 pub const VERSION: u32 = 1;
 
@@ -21,137 +14,90 @@ pub struct MemberPack {
 }
 
 pub fn is_principle_leaf(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    if lower == "readme.md" || lower.starts_with("index.") || lower.contains("index") {
-        return false;
-    }
-    lower == "skill.md"
+    path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")) && path.is_file()
 }
 
 pub fn manifest_path(store: &Path, session: &str) -> PathBuf {
     store.join("packets").join(format!("{session}.json"))
 }
 
-fn normalize_path(path: &Path, root: Option<&Path>) -> String {
-    let plain = plain_path(path);
-    if let Some(base) = root {
-        let real_path = path.canonicalize().unwrap_or_else(|_| plain.clone());
-        let real_base = base.canonicalize().unwrap_or_else(|_| plain_path(base));
-        if let Ok(rel) = real_path.strip_prefix(&real_base) {
-            return rel.to_string_lossy().replace('\\', "/");
-        }
-        if let Ok(rel) = plain.strip_prefix(plain_path(base)) {
-            return rel.to_string_lossy().replace('\\', "/");
-        }
-    }
-    plain.to_string_lossy().replace('\\', "/")
+pub(super) struct Leaves {
+    pub(super) content: String,
+    entries: Vec<PacketLeaf>,
 }
 
-pub fn discover_leaves(text: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    let normalized = text.replace('\\', "/");
-    let hay = if cfg!(windows) {
-        normalized.to_ascii_lowercase()
-    } else {
-        normalized.clone()
-    };
-    for root in roots {
-        let needle = dir_key(root);
-        if needle.is_empty() {
-            continue;
-        }
-        let mut from = 0;
-        while let Some(at) = hay[from..].find(&needle) {
-            from += at + needle.len();
-            let tail = &normalized[from..];
-            let end = tail
-                .find(|c: char| c.is_whitespace() || "\"'`<>|*?,;()[]{}".contains(c))
-                .unwrap_or(tail.len());
-            let rest = tail[..end].trim_end_matches(['.', ':']);
-            if !rest.starts_with('/') {
+impl Leaves {
+    fn read(paths: &[PathBuf], root: Option<&Path>) -> Res<Self> {
+        let root = root.filter(|p| p.is_dir()).map(fs::canonicalize).transpose().map_err(super::io)?;
+        let mut entries = Vec::new();
+        let mut content = String::new();
+        let mut seen = HashSet::new();
+        for path in paths {
+            if !path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")) {
                 continue;
             }
-            let parts: Vec<&str> = rest
-                .split('/')
-                .filter(|p| !p.is_empty() && *p != ".")
-                .collect();
-            if parts.is_empty()
-                || parts.iter().any(|p| {
-                    !matches!(Path::new(p).components().next(), Some(Component::Normal(_)))
-                        || p.contains(':')
-                })
-            {
+            let actual = path.canonicalize().map_err(super::io)?;
+            if !seen.insert(dir_key(&actual)) {
                 continue;
             }
-            let candidate = parts
-                .iter()
-                .fold(root.to_path_buf(), |acc, part| acc.join(part));
-            if is_principle_leaf(&candidate) && seen.insert(dir_key(&candidate)) {
-                found.push(candidate);
-            }
+            let plain = plain_path(&actual);
+            let key = root.as_ref().and_then(|r| actual.strip_prefix(r).ok())
+                .unwrap_or(&plain).to_string_lossy().replace('\\', "/");
+            let text = fs::read_to_string(&actual)
+                .map_err(|e| Failure::new("packet_leaf", format!("{}: {e}", path.display())))?;
+            content.push_str(&format!("\n\n--- INLINED LEAF: {key} ---\n{text}"));
+            entries.push(PacketLeaf { path: key, sha256: sha256_hex(text.as_bytes()) });
         }
+        Ok(Self { content, entries })
     }
-    found
+
+    pub(super) fn write(&self, store: &Path, session: &str) -> Res<PacketManifest> {
+        base::require_slug("session", session)?;
+        let manifest = PacketManifest { version: VERSION, session: session.into(), leaves: self.entries.clone() };
+        fs::create_dir_all(store.join("packets")).map_err(super::io)?;
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(super::io)?;
+        base::atomic_write(&manifest_path(store, session), &bytes).map_err(super::io)?;
+        Ok(manifest)
+    }
 }
 
-pub fn build_member_pack(
-    store: &Path,
-    session: &str,
-    base_prompt: &str,
-    inline_paths: &[PathBuf],
-    root: Option<&Path>,
-) -> Res<MemberPack> {
+pub fn build_member_pack(store: &Path, session: &str, base_prompt: &str, inline_paths: &[PathBuf], root: Option<&Path>) -> Res<MemberPack> {
     base::require_slug("session", session)?;
-    let mut leaves = Vec::new();
-    let mut seen = HashSet::new();
-    let mut prompt = base_prompt.to_owned();
-    for path in inline_paths {
-        if !is_principle_leaf(path) {
-            continue;
-        }
-        let key = normalize_path(path, root);
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        let bytes = fs::read(path).map_err(|e| Failure::new("io", format!("{}: {e}", path.display())))?;
-        let sha256 = sha256_hex(&bytes);
-        if let Ok(content) = std::str::from_utf8(&bytes) {
-            prompt.push_str(&format!("\n\n--- INLINED LEAF: {key} ---\n{content}"));
-        }
-        leaves.push(PacketLeaf { path: key, sha256 });
-    }
-    let manifest = PacketManifest {
-        version: VERSION,
-        session: session.to_owned(),
-        leaves,
-    };
-    let path = manifest_path(store, session);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| Failure::new("io", e.to_string()))?;
-    }
-    let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| Failure::new("io", e.to_string()))?;
-    base::atomic_write(&path, &bytes).map_err(|e| Failure::new("io", e.to_string()))?;
+    let leaves = Leaves::read(inline_paths, root)?;
+    let manifest = leaves.write(store, session)?;
     Ok(MemberPack {
-        prompt,
+        prompt: format!("{base_prompt}{}", leaves.content),
         manifest,
-        manifest_path: path,
+        manifest_path: manifest_path(store, session),
     })
 }
 
-pub fn write_member_manifest(
-    store: &Path,
-    session: &str,
-    text: &str,
-    roots: &[PathBuf],
-    root: Option<&Path>,
-) -> Res<MemberPack> {
-    let leaves = discover_leaves(text, roots);
-    build_member_pack(store, session, text, &leaves, root)
+pub(super) fn referenced(brief: &str, roots: &[PathBuf], home: &Path, private: &[PathBuf]) -> Res<Leaves> {
+    let text = brief.replace('\\', "/");
+    let hay = if cfg!(windows) { text.to_ascii_lowercase() } else { text.clone() };
+    let real_roots: Vec<_> = roots.iter().map(fs::canonicalize).collect::<Result<_, _>>().map_err(super::io)?;
+    let denied: Vec<_> = private.iter().filter(|p| p.exists()).map(fs::canonicalize).collect::<Result<_, _>>().map_err(super::io)?;
+    let mut paths = Vec::new();
+    for (root, actual_root) in roots.iter().zip(&real_roots) {
+        let prefix = format!("{}/", dir_key(root));
+        for (start, _) in hay.match_indices(&prefix) {
+            let prev = text[..start].chars().next_back();
+            if prev.is_some_and(|c| c.is_alphanumeric() || "/_-.".contains(c)) { continue; }
+            let tail = &text[start + prefix.len()..];
+            let end = if let Some(quote @ ('"' | '\'' | '\x60')) = prev {
+                tail.find(quote).unwrap_or(tail.len())
+            } else {
+                tail.find(|c: char| c.is_whitespace() || "\"'\x60<>|*?,;()[]{}".contains(c)).unwrap_or(tail.len())
+            };
+            let relative = Path::new(tail[..end].trim_end_matches(['.', ':']));
+            if !relative.components().all(|p| matches!(p, Component::Normal(_))) { continue; }
+            let candidate = root.join(relative);
+            if !candidate.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")) { continue; }
+            let actual = candidate.canonicalize().map_err(super::io)?;
+            if actual.starts_with(actual_root) && !denied.iter().any(|p| actual.starts_with(p)) {
+                paths.push(actual);
+            }
+        }
+    }
+    Leaves::read(&paths, Some(home))
 }

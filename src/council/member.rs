@@ -8,7 +8,7 @@ mod claude_call_tests;
 #[cfg(test)]
 mod reading_tests;
 
-pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon};
+pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
 pub(super) use claude::{ask_fable, ask_fable_model};
 pub use claude::{claude_call, MemberUsage};
 
