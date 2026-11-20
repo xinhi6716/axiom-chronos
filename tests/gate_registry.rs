@@ -120,7 +120,7 @@ fn outcome(result: Res<()>, kind: &str, assertion: &str, ids: &[&str]) {
 fn conflict(base: Value, candidate: Value, assertion: &str) {
     let dir = fixture(&[base.clone()]);
     outcome(
-        check_change(dir.path(), &json!({"op":"add","entry":candidate})),
+        check_fixture_change(dir.path(), &json!({"op":"add","entry":candidate})),
         "registry_conflict",
         assertion,
         &[
@@ -242,7 +242,7 @@ fn ruling_resolves_only_named_pair_from_base() {
     );
     ruling["resolves"] = json!([["seam-ban", "seam-open"]]);
     let repo = fixture(&[base.clone(), ruling.clone()]);
-    let result = check_change(repo.path(), &json!({"op":"add","entry":candidate}));
+    let result = check_fixture_change(repo.path(), &json!({"op":"add","entry":candidate}));
     assert!(
         result.is_ok(),
         "matching committed ruling should resolve the pair: {result:?}"
@@ -250,7 +250,7 @@ fn ruling_resolves_only_named_pair_from_base() {
     let mut wider = candidate.clone();
     wider["scope"] = json!(["src/desktop/**"]);
     outcome(
-        check_change(repo.path(), &json!({"op":"add","entry":wider})),
+        check_fixture_change(repo.path(), &json!({"op":"add","entry":wider})),
         "registry_conflict",
         "narrow ruling cannot authorize a wide conflict",
         &["seam-ban", "seam-open"],
@@ -262,7 +262,7 @@ fn ruling_resolves_only_named_pair_from_base() {
         &snapshot(&[base, ruling]).to_string(),
     );
     outcome(
-        check_change(no_ruling.path(), &json!({"op":"add","entry":candidate})),
+        check_fixture_change(no_ruling.path(), &json!({"op":"add","entry":candidate})),
         "registry_conflict",
         "worktree ruling cannot authorize itself",
         &["seam-ban", "seam-open"],
@@ -281,7 +281,7 @@ fn duplicate_quantity_detected() {
 #[test]
 fn disjoint_scopes_are_independent() {
     let repo = fixture(&[quantity("one", "engine/agents/dispatcher.md", 9862)]);
-    let result = check_change(
+    let result = check_fixture_change(
         repo.path(),
         &json!({"op":"add","entry":quantity("two", "engine/DISPATCH.md", 2824)}),
     );
@@ -307,7 +307,7 @@ fn self_loosen() {
         &["dispatch"],
     );
     outcome(
-        check_change(
+        check_fixture_change(
             repo.path(),
             &json!({"op":"remove","entry":{"id":"dispatch"}}),
         ),
@@ -536,7 +536,9 @@ fn committed_candidate_cannot_be_its_own_base() {
     let base = git(repo.path(), &["rev-parse", "HEAD"]);
     let loosened = quantity("dispatch", path, 200);
     let added = quantity("duplicate-dispatch", path, 100);
-    let mut ruling = entry("self-ruling", "ruling", path, json!("Accept candidate edits."), Value::Null);
+    let mut ruling = entry(
+        "self-ruling", "ruling", path, json!("Accept candidate edits."), Value::Null,
+    );
     ruling["resolves"] = json!([["dispatch", "remove"], ["dispatch", "duplicate-dispatch"]]);
     write(
         repo.path(),
@@ -571,7 +573,9 @@ fn committed_candidate_cannot_be_its_own_base() {
         json!({"op":"release"}),
         json!({"op":"operator_action","id":"publish"}),
     ];
-    let results = operations.map(|change| check_change(repo.path(), &change).err().map(|err| err.kind));
+    let results = operations.map(|change| {
+        check_change(repo.path(), &change).err().map(|err| err.kind)
+    });
     assert_eq!(
         results,
         [(); 4].map(|()| Some("registry_base".to_owned())),
@@ -591,25 +595,39 @@ const PACKAGE: &str = "[package]\nname = 'fixture'\nversion = '0.1.0'\nedition =
 
 #[test]
 fn manifest_cannot_disable_unskippable_cargo_targets() {
-    let mut gate = entry("architecture", "gate", "tests/check.rs", json!("Run architecture tests."), Value::Null);
+    let mut gate = entry(
+        "architecture", "gate", "tests/check.rs", json!("Run architecture tests."), Value::Null,
+    );
     gate["unskippable"] = json!(true);
-    let mut ruling = entry("manifest-ruling", "ruling", "Cargo.toml", json!("Allow ordinary test settings to change."), Value::Null);
+    let mut ruling = entry(
+        "manifest-ruling", "ruling", "Cargo.toml",
+        json!("Allow ordinary test settings to change."), Value::Null,
+    );
     ruling["resolves"] = json!([["Cargo test targets", "Cargo.toml"]]);
     let manifest = "Cargo.toml";
-    for (before, after) in [
+    let blocked_suffixes = [
         ("", "\nautotests = false\n"),
         ("", "\n'autotests' = false\n"),
         ("", "\n[[test]]\nname = 'check'\ntest = false\n"),
         ("", "\n[[test]]\nname = 'check'\nharness = false\n"),
         ("", "\n[[test]]\nname = 'check'\nrequired-features = [\n  'disabled',\n]\n"),
         ("", "\n[[\"te\\u0073t\"]]\nname = 'check'\ntest = false\n"),
+        ("", "\n[[test]]\nname = '''\ncheck'''\ntest = false\n"),
         ("\n[[test]]\nname = 'check'\n", "\n[[test]]\nname = 'check'\npath = 'tests/other.rs'\n"),
         ("\n[[test]]\nname = 'other'\n", "\n[[test]]\nname = 'other'\npath = './tests/check.rs'\n"),
-    ] {
+    ];
+    let blocked_manifests = blocked_suffixes
+        .map(|(before, after)| (format!("{PACKAGE}{before}"), format!("{PACKAGE}{after}")));
+    let extra = [
+        (PACKAGE.to_owned(), format!("test = [{{name='check', test=false}}]\n{PACKAGE}")),
+        (PACKAGE.to_owned(), "package = { name='fixture', version='0.1.0', edition='2021', autotests=false }\n".to_owned()),
+        (PACKAGE.to_owned(), "package.name='fixture'\npackage.version='0.1.0'\npackage.edition='2021'\npackage.'autotests'=false\n".to_owned()),
+    ];
+    for (before, after) in blocked_manifests.into_iter().chain(extra) {
         let repo = fixture(&[gate.clone(), ruling.clone()]);
-        write(repo.path(), manifest, &format!("{PACKAGE}{before}"));
+        write(repo.path(), manifest, &before);
         let base = commit(repo.path(), "manifest base");
-        write(repo.path(), manifest, &format!("{PACKAGE}{after}"));
+        write(repo.path(), manifest, &after);
         outcome(
             check_change_at(repo.path(), &base, &json!({"op":"diff"})),
             "registry_conflict",
@@ -622,7 +640,9 @@ fn manifest_cannot_disable_unskippable_cargo_targets() {
 #[test]
 fn desktop_smoke_manifest_cannot_disable_unskippable_cargo_target() {
     let source = "tests/desktop-smoke/tests/check/main.rs";
-    let mut gate = entry("desktop-smoke-check", "gate", source, json!("Run desktop checks."), Value::Null);
+    let mut gate = entry(
+        "desktop-smoke-check", "gate", source, json!("Run desktop checks."), Value::Null,
+    );
     gate["source"]["file"] = json!(source);
     gate["unskippable"] = json!(true);
     let repo = fixture(&[gate]);
@@ -630,7 +650,11 @@ fn desktop_smoke_manifest_cannot_disable_unskippable_cargo_target() {
     write(repo.path(), manifest, PACKAGE);
     write(repo.path(), source, "#[test]\nfn rejects_example() {}\n");
     let base = commit(repo.path(), "desktop-smoke manifest");
-    write(repo.path(), manifest, &format!("{PACKAGE}\n[[test]]\nname = 'check'\ntest = false\n"));
+    write(
+        repo.path(),
+        manifest,
+        &format!("{PACKAGE}\n[[test]]\nname = 'check'\ntest = false\n"),
+    );
     commit(repo.path(), "disable desktop-smoke test target");
     outcome(
         check_change_at(repo.path(), &base, &json!({"op":"diff"})),
@@ -653,6 +677,24 @@ fn manifest_test_settings_need_a_scoped_base_ruling() {
         "changing a Cargo test target requires a scoped base ruling",
         &[manifest, "scoped ruling"],
     );
+
+    let unrelated = format!(
+        "{PACKAGE}\ndescription = '''\n[[test]]\nautotests = false\n'''\n# [[test]]\n"
+    );
+    write(repo.path(), manifest, &unrelated);
+    let result = check_change_at(repo.path(), &base, &json!({"op":"diff"}));
+    assert!(result.is_ok(), "comments and package description do not change Cargo test settings: {result:?}");
+
+    let mut ruling = entry(
+        "manifest-ruling", "ruling", manifest, json!("Allow changes to ordinary test settings."), Value::Null,
+    );
+    ruling["resolves"] = json!([["Cargo test targets", manifest]]);
+    let ruled = fixture(&[ruling]);
+    write(ruled.path(), manifest, PACKAGE);
+    let base = commit(ruled.path(), "ordinary manifest with scoped ruling");
+    write(ruled.path(), manifest, &format!("{PACKAGE}\n[[test]]\nname = 'check'\ntest = false\n"));
+    let result = check_change_at(ruled.path(), &base, &json!({"op":"diff"}));
+    assert!(result.is_ok(), "a scoped base ruling may govern an ordinary Cargo target: {result:?}");
 }
 
 #[test]
@@ -735,7 +777,7 @@ fn rule() -> Value {
 fn refuse_rule(rule: Value, message: &str, field: &str) {
     let repo = fixture(&[]);
     outcome(
-        check_change(repo.path(), &json!({"op":"add","entry":rule})),
+        check_fixture_change(repo.path(), &json!({"op":"add","entry":rule})),
         "registry_invalid",
         message,
         &[field],
@@ -819,7 +861,7 @@ fn ruling_citing_missing_principle_refused() {
     );
     ruling["pstack_source"] = json!("skills/no-such-principle/SKILL.md");
     outcome(
-        check_change(repo.path(), &json!({"op":"add","entry":ruling})),
+        check_fixture_change(repo.path(), &json!({"op":"add","entry":ruling})),
         "registry_invalid",
         "missing vendored principle cannot justify a ruling",
         &["pstack_source"],
@@ -863,7 +905,6 @@ fn candidate_cannot_supply_operator_approval() {
     );
     gate["preapproved_on_green_both"] = json!(true);
     let repo = fixture(&[gate]);
-    let mut refused = Vec::new();
     for evidence in [
         json!({}),
         json!({"resolved":true}),
@@ -872,13 +913,13 @@ fn candidate_cannot_supply_operator_approval() {
         let mut change = evidence;
         change["op"] = json!("operator_action");
         change["id"] = json!("publish");
-        refused.push(check_change(repo.path(), &change).is_err());
+        outcome(
+            check_fixture_change(repo.path(), &change),
+            "registry_conflict",
+            "operator evidence supplied by the candidate cannot authorize publish",
+            &["publish", "trusted operator resolution"],
+        );
     }
-    assert_eq!(
-        refused,
-        [true, true, true],
-        "operator evidence supplied by the candidate cannot authorize publish"
-    );
 }
 
 #[test]
@@ -1206,7 +1247,7 @@ fn planned_ruling_cannot_resolve_conflict() {
     ruling["status"] = json!("planned");
     let repo = fixture(&[base, ruling.clone()]);
     outcome(
-        check_change(repo.path(), &json!({"op":"add", "entry":candidate})),
+        check_fixture_change(repo.path(), &json!({"op":"add", "entry":candidate})),
         "registry_conflict",
         "planned ruling is not authority",
         &["seam-ban", "seam-open"],

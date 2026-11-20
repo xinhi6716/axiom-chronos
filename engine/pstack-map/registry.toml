@@ -18,6 +18,16 @@ code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
 tests = []
 
 [[entry]]
+id = "PM-22"
+module = "registry"
+owner = "prompts"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["engine/registry/gates.json", "src/engine/mod.rs::OWN_FILES"]
+tests = []
+
+[[entry]]
 id = "PL-013"
 module = "registry"
 today = "partial"

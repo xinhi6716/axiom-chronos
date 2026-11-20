@@ -45,7 +45,12 @@ const OWN_FILES: &[(&str, &str)] = &[
     ),
     ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
     ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
+    ("pstack-map/registry.toml", include_str!("../../engine/pstack-map/registry.toml")),
     ("pstack-map/worktrees.toml", include_str!("../../engine/pstack-map/worktrees.toml")),
+    ("registry/ask-by-default.toml", include_str!("../../engine/registry/ask-by-default.toml")),
+    ("registry/bugbot-patterns.toml", include_str!("../../engine/registry/bugbot-patterns.toml")),
+    ("registry/failure-actions.json", include_str!("../../engine/registry/failure-actions.json")),
+    ("registry/gates.json", include_str!("../../engine/registry/gates.json")),
     (
         "roles/adjudicator.md",
         include_str!("../../engine/roles/adjudicator.md"),

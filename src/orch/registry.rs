@@ -507,14 +507,33 @@ pub fn check_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
     check_change_trusted(repo, base, change, &TrustedEvidence::default())
 }
 
-fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) -> Res<()> {
+fn base_independent_change(change: &Value) -> Option<Res<()>> {
     if change.get("op").is_none()
         && matches!(
             change["kind"].as_str(),
             Some("gate_park" | "gate_resolve" | "standing_add")
         )
     {
-        return Ok(());
+        return Some(Ok(()));
+    }
+    if change["op"] == "module_paths" {
+        let result = (|| {
+            let paths = change["paths"]
+                .as_array()
+                .ok_or_else(|| invalid("Supply module PATHS"))?;
+            if !paths.iter().all(|path| path.as_str().is_some_and(canonical_scope)) {
+                return Err(invalid("Invalid module PATHS"));
+            }
+            check_module_paths(paths.iter().filter_map(Value::as_str))
+        })();
+        return Some(result);
+    }
+    None
+}
+
+fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) -> Res<()> {
+    if let Some(result) = base_independent_change(change) {
+        return result;
     }
     let base = git(repo, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?;
     let base = base.trim();
@@ -541,15 +560,6 @@ fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) ->
             registry.compare(prior, &row)
         }
         "diff" => trusted::check_diff(repo, base, &registry, evidence),
-        "module_paths" => {
-            let paths = change["paths"]
-                .as_array()
-                .ok_or_else(|| invalid("Supply module PATHS"))?;
-            if !paths.iter().all(|p| p.as_str().is_some_and(canonical_scope)) {
-                return Err(invalid("Invalid module PATHS"));
-            }
-            check_module_paths(paths.iter().filter_map(Value::as_str))
-        }
         "operator_action" => {
             let id = text(&change["id"]).ok_or_else(|| invalid("Supply operator gate ID"))?;
             let gate = registry
@@ -572,14 +582,18 @@ fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) ->
     }
 }
 
-pub fn check_change(repo: &Path, change: &Value) -> Res<()> {
-    if matches!(change["op"].as_str(), Some("diff" | "change" | "release")) {
-        return Err(Failure::new(
+pub fn check_change(_repo: &Path, change: &Value) -> Res<()> {
+    if let Some(result) = base_independent_change(change) {
+        return result;
+    }
+    match text(&change["op"]) {
+        Some("add" | "change" | "remove" | "diff" | "release" | "operator_action") => Err(Failure::new(
             "registry_base",
             "Supply the trusted attempt base through check_change_at",
-        ));
+        )),
+        Some(op) => Err(invalid(format!("Unknown registry operation {op}"))),
+        None => Err(invalid("Supply registry operation")),
     }
-    check(repo, "HEAD", change, &TrustedEvidence::default())
 }
 
 fn validate_source(repo: &Path, base: &str, row: &Entry) -> Res<()> {
