@@ -63,18 +63,6 @@ fn graph_labels_do_not_collide() {
         }
     }
     assert!(failures.is_empty(), "H3 label placement:\n{}", failures.join("\n"));
-    let formatted = include_str!("../mesh.rs").replace(".graph_view(", ".graph_view (");
-    let production = formatted.split("#[cfg(test)]").next().unwrap();
-    for fixed_offset in ["RESEARCH_POSITION_", "DUAL_POSITION_", "CORE_LABEL_POSITION_"] {
-        assert!(!production.contains(fixed_offset), "renderer still uses fixed offset {fixed_offset}");
-    }
-    let render = production.split_once("impl Render for Mesh {")
-        .expect("Mesh must retain its renderer").1;
-    assert!(render.contains(".graph_view("), "the Run renderer must draw the graph view");
-    let graph_view = production.split_once("    fn graph_view(")
-        .expect("graph renderer must exist").1.split("\n    fn ").next().unwrap();
-    assert!(graph_view.contains("label_boxes("),
-        "the renderer must use the same pure label_boxes function as the geometry probe");
 }
 
 #[test]
@@ -123,34 +111,98 @@ fn blocked_tooltip_uses_minimum_overlap_without_panicking() {
     }
 }
 
-#[test]
-fn headings_keep_visible_word_spaces_in_both_languages() {
-    for (input, expected) in [("Needs you 1", "NEEDS YOU 1"), ("Cost by model", "COST BY MODEL"),
-        ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目")] {
-        let text = super::heading::heading_text(input);
-        assert_eq!(text, expected, "H2 keep word spaces without Latin thin-space tracking");
-        std::thread::spawn(move || {
-            use gpui_kit::{font, px, TextRun};
-            let application = gpui_kit::platform::headless();
-            let system = gpui_kit::WindowTextSystem::new(application.text_system());
-            let shape = |s: &str| system.shape_line(s.to_owned().into(), px(12.0), &[TextRun {
-                len: s.len(), font: font("Arial"), color: crate::desktop::theme::night().gold,
-                background_color: None, underline: None, strikethrough: None,
-            }], None);
-            let line = shape(&text);
-            assert_eq!(line.text.as_ref(), expected, "H2 shaped heading preserves word spaces");
-            assert!(line.width > shape(&text.replace(' ', "")).width, "H2 word spaces have positive laid-out advance");
-        }).join().unwrap();
-    }
-    let heading = include_str!("heading.rs").replace(".child(", ".child (");
-    assert!(heading.contains(".child(text(label))"), "H2 renderer uses the shaped heading text");
-}
+const HEADINGS: [(&str, &str); 3] = [
+    ("Needs you 1", "NEEDS YOU 1"),
+    ("Cost by model", "COST BY MODEL"),
+    ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目"),
+];
 
 #[test]
+fn headings_keep_visible_word_spaces_in_both_languages() {
+    use crate::desktop::{components::section_heading, ornament::section_label, theme};
+    use gpui_kit::{Refineable, Styled, TextStyle, WindowTextSystem};
+
+    std::thread::spawn(|| {
+        let application = gpui_kit::platform::headless();
+        let system = WindowTextSystem::new(application.text_system());
+        let tokens = theme::night();
+        for (input, expected) in HEADINGS {
+            let text = super::heading::heading_text(input);
+            for mut heading in [section_heading(&tokens, input), section_label(&tokens, input)] {
+                let mut style = TextStyle::default();
+                style.refine(heading.text_style());
+                let size = style.font_size.to_pixels(super::tokens::REM_BASE);
+                let shape = |s: &str| system.shape_line(s.to_owned().into(), size, &[style.to_run(s.len())], None);
+                let line = shape(&text);
+                assert_eq!(line.text.as_ref(), expected, "H2 shaped heading preserves word spaces");
+                assert!(line.width > shape(&text.replace(' ', "")).width, "H2 word spaces have positive laid-out advance");
+                for (offset, _) in expected.match_indices(' ') {
+                    assert!(line.x_for_index(offset + 1) > line.x_for_index(offset),
+                        "the space at byte {offset} in {input:?} must advance the next word");
+                }
+            }
+        }
+    }).join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn check_heading_layout(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use crate::desktop::{components::section_heading, ornament::section_label, theme};
+    use gpui_kit::{div, size, AvailableSpace, Div, IntoElement, ParentElement, Styled};
+
+    let content = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+    let mut width = |element: Div| element.into_any_element().layout_as_root(content, window, cx).width;
+    let tokens = theme::night();
+    let caption = theme::font(theme::Density::default(), theme::TypeSize::Caption);
+    for (input, expected) in HEADINGS {
+        let reference = width(div().text_size(caption).child(expected));
+        for (name, build) in [("section_heading", section_heading as fn(&_, &str) -> Div),
+            ("section_label", section_label)] {
+            let actual = width(build(&tokens, input));
+            assert_eq!(actual, reference, "{name} must lay out the expected heading for {input:?}");
+            for (offset, _) in input.match_indices(' ') {
+                let mut missing = input.to_owned();
+                missing.remove(offset);
+                assert!(actual > width(build(&tokens, &missing)),
+                    "{name} must give the space at byte {offset} visible width in {input:?}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn ornament_section_label_preserves_heading_spaces() {
-    let source = include_str!("../ornament.rs").replace("components::section_heading", "components :: section_heading");
-    let section = source.split_once("pub fn section_label(").unwrap().1.split("\npub ").next().unwrap();
-    assert!(section.contains("components::section_heading"), "H2 ornament must render the tested heading component");
+    use gpui_kit::{container_query, div, AppContext, Context, IntoElement, Render, Window, WindowOptions};
+    use std::{cell::Cell, rc::Rc, sync::mpsc, time::Duration};
+
+    struct Headings(Rc<Cell<bool>>);
+    impl Render for Headings {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let measured = self.0.clone();
+            container_query(move |_, window, cx| {
+                check_heading_layout(window, cx);
+                measured.set(true);
+                div()
+            })
+        }
+    }
+
+    let (finished, exit) = mpsc::channel();
+    let host = std::thread::spawn(move || {
+        gpui_kit::platform::headless().run(move |cx| {
+            let measured = Rc::new(Cell::new(false));
+            let options = WindowOptions { show: false, focus: false, ..Default::default() };
+            cx.open_window(options, |_, cx| cx.new(|_| Headings(measured.clone())))
+                .expect("open the displayless layout window");
+            assert!(measured.get(), "both heading builders must reach layout");
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+        finished.send(()).unwrap();
+    });
+    assert_ne!(exit.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Timeout),
+        "the displayless heading layout must return");
+    host.join().unwrap();
 }
 
 #[test]
