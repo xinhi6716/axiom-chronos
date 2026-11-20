@@ -443,7 +443,7 @@ const EVIDENCE: &str = "kind\tcommand\texit_code\tcommit\tts\n";
 
 /// A store holding unit `u` over `f.txt` in a git repository, padded so reading units takes a moment.
 fn unit_in_repo(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    let store = empty_store(root);
+    let store = empty_store(&root.join("home/orchestrate"));
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     fs::write(repo.join("f.txt"), "one").unwrap();
@@ -1328,8 +1328,9 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
 #[test]
 fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
     let t = tempfile::tempdir().unwrap();
-    let store = t.path().join("home/orchestrate/w-1794742052141-a1b2c3");
-    let store_b = t.path().join("home/orchestrate/w-1794742052141-d4e5f6");
+    let project = t.path().join("home/orchestrate/demo");
+    let store = project.join("w-1794742052141-a1b2c3");
+    let store_b = project.join("w-1794742052141-d4e5f6");
     let repo = t.path().join("repo");
     fs::create_dir_all(store.join("reports")).unwrap();
     fs::create_dir_all(store.join("inbox")).unwrap();
@@ -1375,7 +1376,12 @@ fn t7_fence_changes_overlapping_begins_and_disjoint_wishes() {
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     while !v_entered.is_file() {
-        assert!(Instant::now() < deadline, "finish_unit did not reach VERIFY");
+        let ended = fin_rx.try_recv()
+            .map(|result| result.map(|finished| (finished.state, finished.verify_exit)));
+        assert!(
+            matches!(ended, Err(std::sync::mpsc::TryRecvError::Empty)) && Instant::now() < deadline,
+            "finish_unit did not reach VERIFY: {ended:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let replaced_claims = fs::read_to_string(store.join("claims.tsv"))

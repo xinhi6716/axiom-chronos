@@ -203,18 +203,24 @@ fn finish_body(
         }
     }
     let (home, owner) = super::store::storage_context(store);
-    let attempt_scratch = scratch_dir(store, &[unit, attempt_id]);
-    crate::storage::ensure_dir(
-        &home,
-        &attempt_scratch,
-        crate::storage::Class::Scratch,
-        &owner,
-    )?;
-    let _scratch = ScratchCleanup(attempt_scratch, home.clone(), owner.clone());
     let status = report
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("failed");
+    let attempt_scratch = scratch_dir(store, &[unit, attempt_id]);
+    let _scratch = if status == "completed" || attempt_scratch.try_exists()
+        .map_err(|e| Failure::new("io", e.to_string()))?
+    {
+        crate::storage::ensure_dir(
+            &home,
+            &attempt_scratch,
+            crate::storage::Class::Scratch,
+            &owner,
+        )?;
+        Some(ScratchCleanup(attempt_scratch, home.clone(), owner.clone()))
+    } else {
+        None
+    };
     let mk = |kind: &str, command: &str, code: i32, commit: String| Evidence {
         kind: kind.into(),
         command: command.into(),
