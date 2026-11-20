@@ -542,25 +542,29 @@ fn typed_record_is_atomic() {
 #[test]
 fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
     const CHILD_HOME: &str = "AXIOM_GRAPH_TX_FIXTURE_HOME";
+    const COMPOSE_FIRST: &str = "AXIOM_GRAPH_TX_COMPOSE_FIRST";
     let Some(home) = std::env::var_os(CHILD_HOME) else {
-        let (_temp, home, _) = fixture();
-        let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "cli_migration_and_both_typed_writes_use_the_registered_transaction",
-                "--nocapture",
-            ])
-            .env(CHILD_HOME, &home)
-            .env("AXIOM_HOME", &home)
-            .env("AXIOM_DATA_HOME", &home)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        for first in ["0", "1"] {
+            let (_temp, home, _) = fixture();
+            let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli_migration_and_both_typed_writes_use_the_registered_transaction",
+                    "--nocapture",
+                ])
+                .env(CHILD_HOME, &home)
+                .env(COMPOSE_FIRST, first)
+                .env("AXIOM_HOME", &home)
+                .env("AXIOM_DATA_HOME", &home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         return;
     };
 
@@ -595,7 +599,12 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
         }
     }
 
-    axiom::seams::install_graph_tx(Box::new(Probe)).unwrap();
+    if std::env::var(COMPOSE_FIRST).as_deref() == Ok("1") {
+        assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
+        assert!(axiom::seams::graph_tx().is_ok(), "CLI installs the default adapter");
+    }
+    let installed = axiom::seams::install_graph_tx(Box::new(Probe));
+    assert!(installed.is_ok(), "a configured graph adapter must override the composed default: {installed:?}");
     let args = ["axiom", "memory", "search", "fixture"]
         .into_iter()
         .map(Into::into)
