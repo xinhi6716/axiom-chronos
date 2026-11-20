@@ -789,8 +789,8 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
     assert_eq!(
         callers,
         [
-            r#"src/orch/ext.rs: "help" => Some(crate::engine::pstack::help_command(args)),"#,
-            r#"src/orch/ext.rs: "sharpen" => Some(crate::engine::pstack::sharpen_command(args)),"#,
+            "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
+            "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
         ],
         "only help and sharpen reach Pstack skills from the CLI"
     );
