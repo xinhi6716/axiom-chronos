@@ -5,6 +5,7 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, Read},
     os::windows::{
+        ffi::OsStrExt,
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
@@ -12,6 +13,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::ERROR_FILE_NOT_FOUND,
+    Globalization::{CompareStringOrdinal, CSTR_EQUAL},
     Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
     System::JobObjects::{OpenJobObjectW, TerminateJobObject},
 };
@@ -238,17 +240,72 @@ fn roots(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     paths.iter().map(std::path::absolute).collect()
 }
 
-fn validate_roots(read: &[PathBuf], write: &[PathBuf]) -> io::Result<()> {
-    for (index, output) in write.iter().enumerate() {
+fn location(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("sandbox path has no parent"))?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| invalid("sandbox path has no filename"))?;
+            Ok(location(parent)?.join(name))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    fn under(path: &Path, root: &Path) -> bool {
+        let mut components = path.components();
+        root.components().all(|expected| {
+            components.next().is_some_and(|actual| {
+                let lhs: Vec<_> = actual.as_os_str().encode_wide().collect();
+                let rhs: Vec<_> = expected.as_os_str().encode_wide().collect();
+                unsafe {
+                    CompareStringOrdinal(
+                        lhs.as_ptr(),
+                        lhs.len() as i32,
+                        rhs.as_ptr(),
+                        rhs.len() as i32,
+                        1,
+                    ) == CSTR_EQUAL
+                }
+            })
+        })
+    }
+    under(a, b) || under(b, a)
+}
+
+fn validate_roots(read: &[PathBuf], write: &[PathBuf], stages: &Path) -> io::Result<()> {
+    let inputs: Vec<_> = read
+        .iter()
+        .map(fs::canonicalize)
+        .collect::<io::Result<_>>()?;
+    let mut outputs = Vec::new();
+    for output in write {
         let parent = output
             .parent()
             .ok_or_else(|| invalid("expected a write root below a directory"))?;
         directory(parent)?;
-        for other in read.iter().chain(&write[..index]) {
-            if output.starts_with(other) || other.starts_with(output) {
-                return Err(invalid("sandbox input and output scopes overlap"));
-            }
+        let output = location(output)?;
+        if inputs
+            .iter()
+            .chain(&outputs)
+            .any(|other| overlap(&output, other))
+        {
+            return Err(invalid("sandbox input and output scopes overlap"));
         }
+        outputs.push(output);
+    }
+    let stages = location(stages)?;
+    if inputs
+        .iter()
+        .chain(&outputs)
+        .any(|root| overlap(root, &stages))
+    {
+        return Err(invalid("sandbox input or output overlaps its staging area"));
     }
     Ok(())
 }
@@ -267,16 +324,9 @@ impl Staging {
         let mut budget = InputBudget::new(home)?;
         let read = roots(&policy.read)?;
         let write = roots(&policy.write)?;
-        validate_roots(&read, &write)?;
         let parent = std::path::absolute(home)?.join("sandbox");
         let stages = parent.join("windows-staging");
-        if read
-            .iter()
-            .chain(&write)
-            .any(|root| stages.starts_with(root) || root.starts_with(&stages))
-        {
-            return Err(invalid("sandbox input or output overlaps its staging area"));
-        }
+        validate_roots(&read, &write, &stages)?;
         fs::create_dir_all(&parent)?;
         let name = access::package_name()?;
         let identity = access::profile_name(&name)?;

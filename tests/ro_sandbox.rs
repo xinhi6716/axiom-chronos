@@ -156,6 +156,18 @@ fn fake_cli() {
             let mut byte = [0];
             let _ = io::stdin().read(&mut byte);
         }
+        #[cfg(windows)]
+        "packet" => {
+            let declared = std::env::var_os("AXIOM_TEST_SANDBOX_PACKET").unwrap();
+            assert_eq!(fs::read(declared).unwrap(), b"individually small");
+            let home = PathBuf::from(std::env::var_os("AXIOM_HOME").unwrap());
+            assert_eq!(
+                fs::read(home.join("undeclared.txt"))
+                    .expect_err("an undeclared sibling is not readable")
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
         #[cfg(target_os = "linux")]
         "signals" => {
             let group = unsafe { libc::getpgrp() };
@@ -192,13 +204,15 @@ fn fake_cli() {
                 }),
                 "child has an isolated AppContainer profile"
             );
-            assert_eq!(
-                fs::write(profile.join("probe.txt"), "probe")
-                    .err()
-                    .map(|err| err.kind()),
-                Some(io::ErrorKind::PermissionDenied),
-                "the temporary AppContainer profile is outside the policy's write paths"
-            );
+            for path in [profile, PathBuf::from(std::env::var_os("TEMP").unwrap())] {
+                assert_eq!(
+                    fs::write(path.join("probe.txt"), "probe")
+                        .err()
+                        .map(|err| err.kind()),
+                    Some(io::ErrorKind::PermissionDenied),
+                    "the temporary AppContainer profile is outside the policy's write paths"
+                );
+            }
         }
         _ => panic!("unknown fixture mode {mode}"),
     }
@@ -471,9 +485,16 @@ fn sandbox_child_can_signal_its_process_group() {
 fn windows_staging_refuses_a_write_root_aliased_into_inputs() {
     let mut fixture = Fixture::new(true);
     let alias = fixture.home.path().join("READ TREE");
-    assert!(alias.is_dir(), "test needs the Windows case-insensitive path alias");
+    assert!(
+        alias.is_dir(),
+        "test needs the Windows case-insensitive path alias"
+    );
     fixture.policy.write[0] = alias.join("new output");
-    let launched = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
+    let launched = sandbox::spawn_in(
+        fixture.command("wait"),
+        &fixture.policy,
+        fixture.home.path(),
+    );
     assert_eq!(
         launched.err().map(|err| err.kind).as_deref(),
         Some("sandbox_unavailable"),
@@ -487,6 +508,7 @@ fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
     let mut fixture = Fixture::new(true);
     let extra = fixture.home.path().join("other packet.txt");
     fs::write(&extra, b"individually small").unwrap();
+    fs::write(fixture.home.path().join("undeclared.txt"), b"not in policy").unwrap();
     fixture.policy.read.push(extra.clone());
     let bytes = fs::metadata(&fixture.exe).unwrap().len()
         + 2 * b"original".len() as u64
@@ -520,12 +542,14 @@ fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
         "a refused launch removes its partial staging"
     );
     fs::write(&config, format!("[sandbox]\nmax_input_bytes = {bytes}\n")).unwrap();
-    let (mut child, guard) = fixture.spawn(
-        fixture.command("wait"),
-        "the exact byte limit permits launch",
-    );
+    let mut cmd = fixture.command("packet");
+    cmd.env("AXIOM_TEST_SANDBOX_PACKET", extra);
+    let (mut child, guard) = fixture.spawn(cmd, "the exact byte limit permits launch");
     assert!(guard.opted_out_reason().is_none());
-    assert!(child.wait().unwrap().success());
+    assert!(
+        child.wait().unwrap().success(),
+        "only declared inputs are readable"
+    );
 }
 
 #[cfg(windows)]
@@ -686,7 +710,7 @@ fn file_security(path: &Path) -> Vec<u8> {
         },
     };
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    let (mut descriptor, mut text) = (null_mut(), null_mut());
+    let (mut descriptor, mut dacl, mut text) = (null_mut(), null_mut(), null_mut());
     assert_eq!(
         unsafe {
             GetNamedSecurityInfoW(
@@ -695,7 +719,7 @@ fn file_security(path: &Path) -> Vec<u8> {
                 DACL_SECURITY_INFORMATION,
                 null_mut(),
                 null_mut(),
-                null_mut(),
+                &mut dacl,
                 null_mut(),
                 &mut descriptor,
             )
@@ -720,10 +744,14 @@ fn file_security(path: &Path) -> Vec<u8> {
     while unsafe { *text.add(len) } != 0 {
         len += 1;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(text, len) }
+    let mut bytes: Vec<_> = unsafe { std::slice::from_raw_parts(text, len) }
         .iter()
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
+    assert!(!dacl.is_null(), "source fixture has a DACL");
+    bytes.extend_from_slice(unsafe {
+        std::slice::from_raw_parts(dacl.cast::<u8>(), usize::from((*dacl).AclSize))
+    });
     unsafe {
         LocalFree(descriptor);
         LocalFree(text.cast());
