@@ -151,7 +151,6 @@ impl Form {
         let actions = self.render_actions(lang, models_loaded, pending, &t, cx);
         v_flex()
             .child(actions)
-            .child(self.render_venue(lang, &t, cx))
             .child(fields)
             .child(tiers)
             .child(access)
@@ -505,6 +504,7 @@ impl PaperPage {
                             })),
                     ),
             )
+            .child(self.form.render_venue(lang, t, cx))
             .child(
                 div().id("action:paper.start").test_support().child(
                     Button::new("paper-start", super::tr(lang, "Start"), t)
