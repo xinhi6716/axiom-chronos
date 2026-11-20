@@ -1,0 +1,150 @@
+# Shared Pstack IDs have one canonical entry in the primary owner's fragment.
+# The Potato index owns PO-84's disposition. These links cover prose-lint's part.
+contributions = [
+  { id = "PM-41", module = "prose-lint", owner = "playbook-router", code = ["src/prose/formats.rs::reply_links", "src/prose/repo.rs::origin"], tests = [
+    { fn = "tests/prose_lint.rs::pr_reference_without_full_url_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::bare_issue_reference_flagged", first = "beta1-red" },
+  ] },
+  { id = "SK-13", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/digest.rs::check_claims"], tests = [
+    { fn = "tests/prose_lint.rs::narrator_preserves_confidence_tier", first = "beta1-red" },
+  ] },
+  { id = "SK-27", module = "prose-lint", owner = "watch", code = ["src/prose/digest.rs::run", "src/prose/visuals.rs::run"], tests = [
+    { fn = "tests/prose_lint.rs::narrator_omits_waiting_item_fails", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::mermaid_over_six_nodes_or_long_label_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::mermaid_without_edges_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::diagram_label_repeating_text_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::visible_unit_without_capture_needs_no_screenshot_yet", first = "beta1-red" },
+  ] },
+  { id = "SK-57", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/style.rs::prose_sentences"], tests = [
+    { fn = "tests/prose_lint.rs::confidence_word_without_citation_flagged", first = "beta1-red" },
+  ] },
+  { id = "PO-84", module = "prose-lint", owner = "prose-lint", code = ["src/prose/formats.rs::docs", "src/prose/style.rs::run"], tests = [
+    { fn = "tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" },
+  ] },
+]
+
+[[entry]]
+id = "PM-10"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/style.rs::english_lines"]
+tests = [
+  { fn = "tests/prose_lint.rs::narrator_text_with_long_dash_rejected", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::narrator_text_with_mid_sentence_colon_rejected", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PM-31"
+module = "prose-lint"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/digest.rs::check_refs"]
+tests = [
+  { fn = "tests/prose_lint.rs::narrator_unit_not_in_digest_fails", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::narrator_link_not_in_digest_fails", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::number_not_in_digest_fails", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-052"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/mod.rs::lint"]
+tests = [{ fn = "tests/prose_lint.rs::plan_prose_fixture_flags_long_dash", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-19"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/style.rs", "src/prose/repo.rs::check_code_names"]
+tests = [
+  { fn = "tests/prose_lint.rs::flags_semicolon_and_slash", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::code_name_must_exist_in_repo", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-20"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/style.rs"]
+tests = [
+  { fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::zh_tw_dash_flagged", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-29"
+module = "prose-lint"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/style.rs"]
+tests = [{ fn = "tests/prose_lint.rs::owner_summary_without_raw_hashes_or_tags", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-53"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/formats.rs::docs", "src/prose/formats.rs::pr_body", "src/prose/style.rs::prose_sentences"]
+tests = [
+  { fn = "tests/prose_lint.rs::worked_example_before_fails_after_passes", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::pr_body_with_sha_list_flagged", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::monotone_paragraph_flagged", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::count_claim_without_command_flagged", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::space_indented_snippet_flagged_except_yaml", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-55"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/style.rs", "src/prose/mod.rs::judgment_rules", "src/prose/unslop_judgment.toml"]
+tests = [
+  { fn = "tests/prose_lint.rs::every_vendored_unslop_rule_id_detected_or_judgment", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-20"
+module = "prose-lint"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/digest.rs::check_claims"]
+tests = [{ fn = "tests/prose_lint.rs::narrator_states_match_digest", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-44"
+module = "prose-lint"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/mod.rs::lint", "src/prose/style.rs::english_lines"]
+tests = [{ fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-78"
+module = "prose-lint"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/prose/formats.rs::docs"]
+tests = [
+  { fn = "tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::count_claim_without_command_flagged", first = "beta1-red" },
+]

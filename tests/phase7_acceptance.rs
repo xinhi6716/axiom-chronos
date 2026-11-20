@@ -76,6 +76,7 @@ fn selfcheck_catches_both_seeds_before_review() {
 
 #[test]
 fn astra_summary_only_from_own_home() {
+    axiom::cli::compose::compose();
     let w = workload();
     let unrelated = common::temp();
     let other = orch::wish_store(unrelated.path(), &w.project, Some("w-1234567890123-abcdef")).unwrap();
@@ -104,6 +105,7 @@ fn astra_summary_only_from_own_home() {
 
 #[test]
 fn wish_acceptance_first_pass_stats_recorded() {
+    axiom::cli::compose::compose();
     let w = workload();
     let rows = review_stats::collect_first_pass(&[w.store.clone()]).unwrap();
     assert!(!rows.is_empty());

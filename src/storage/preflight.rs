@@ -1,7 +1,6 @@
 //! Disk-space checks and cross-process reservations.
 use crate::{
-    base::{self, Failure, Res},
-    orch::events,
+    base::{self, events, Failure, Res},
     storage::{archive, Ledger, Policy},
 };
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};

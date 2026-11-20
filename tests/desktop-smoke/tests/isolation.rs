@@ -1,11 +1,94 @@
-#![cfg(windows)]
+#[cfg(windows)]
 mod isolation_support;
+#[cfg(not(windows))]
+#[path = "isolation_support/geometry.rs"]
+mod isolation_support;
+#[cfg(windows)]
 mod release_support;
+
+#[test]
+fn late_window_on_primary_fails() {
+    use isolation_support::*;
+    let monitors = placement::layout();
+    let pid = 101;
+    let other_pid = 202;
+    let secondary = WinInfo {
+        hwnd: 1usize as _,
+        pid,
+        rect: (-1800, 200, -100, 1000),
+        visible: true,
+    };
+    let foreign = WinInfo {
+        hwnd: 2usize as _,
+        pid: other_pid,
+        rect: (100, 100, 800, 600),
+        visible: true,
+    };
+    let hidden = WinInfo {
+        hwnd: 3usize as _,
+        pid,
+        rect: (100, 100, 800, 600),
+        visible: false,
+    };
+    let mut windows = vec![secondary, foreign, hidden];
+    assert!(
+        window_violations(&windows, &monitors, Place::Secondary, other_pid, pid).is_empty(),
+        "secondary, foreign and hidden windows must not be violations"
+    );
+    let mut errors = Vec::new();
+    for hwnd in [4usize, 5] {
+        windows.push(WinInfo {
+            hwnd: hwnd as _,
+            pid,
+            rect: (100, 100, 300, 250),
+            visible: true,
+        });
+        let found = window_violations(&windows, &monitors, Place::Secondary, other_pid, pid);
+        let expected = hwnd - 3;
+        if found.len() != expected || found.iter().any(|s| s.trim().is_empty()) {
+            errors.push(format!(
+                "late primary windows: expected {expected} violations, got {found:?}"
+            ));
+        }
+    }
+    let foreground = window_violations(&[], &monitors, Place::Secondary, pid, pid);
+    if foreground.is_empty() || !foreground.join("\n").to_lowercase().contains("foreground") {
+        errors.push(format!(
+            "foreground pid must be reported even without a visible HWND: {foreground:?}"
+        ));
+    }
+    let together = window_violations(&windows, &monitors, Place::Secondary, pid, pid);
+    if together.len() != 3 {
+        errors.push(format!(
+            "must retain both window violations and foreground: {together:?}"
+        ));
+    }
+    let overlap = [WinInfo {
+        hwnd: 6usize as _,
+        pid,
+        rect: (-2000, 200, -1919, 300),
+        visible: true,
+    }];
+    let found = window_violations(&overlap, &monitors, Place::Offscreen, other_pid, pid);
+    if found.is_empty() {
+        errors.push("offscreen placement must reject overlap with any display".to_owned());
+    }
+    let outside = [WinInfo {
+        hwnd: 7usize as _,
+        pid,
+        rect: (-3000, -3000, -2900, -2900),
+        visible: true,
+    }];
+    if !window_violations(&outside, &monitors, Place::Offscreen, other_pid, pid).is_empty() {
+        errors.push("a genuinely offscreen window must pass".to_owned());
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
 
 #[cfg(test)]
 mod placement {
     use super::isolation_support::*;
-    fn layout() -> Vec<Monitor> {
+    pub(super) fn layout() -> Vec<Monitor> {
         vec![
             Monitor {
                 rect: (0, 0, 2560, 1440),
@@ -41,7 +124,7 @@ mod placement {
         assert_eq!(monitor_of(&m, (-2000, 180, -1920, 300)), None);
     }
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod sweep {
     use super::isolation_support::*;
     use std::cell::RefCell;
@@ -146,6 +229,15 @@ mod input {
                 }
             }
         }
+        let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/desk_drive.rs");
+        let source = fs::read_to_string(&driver).expect("desk-drive source");
+        let hits = word_hits(&source);
+        if !hits.is_empty() {
+            errors.push(format!("{}: forbidden calls {hits:?}", driver.display()));
+        }
+        if command_hits(&source) > 0 {
+            errors.push(format!("{}: spawns outside isolation_support", driver.display()));
+        }
         for file in ["png_support/native.rs", "perf_support/scenarios.rs"] {
             let source = fs::read_to_string(root.join(file)).unwrap();
             if !source.contains("isolation::launch") {
@@ -156,6 +248,7 @@ mod input {
     }
 }
 
+#[cfg(windows)]
 mod live_helpers {
     use super::isolation_support::{self as isolation, Launched, Place};
     use std::{
@@ -276,6 +369,7 @@ mod live_helpers {
         )
     }
 }
+#[cfg(windows)]
 mod cleanup {
     use super::{isolation_support as isolation, live_helpers, release_support};
     use std::{
@@ -340,6 +434,7 @@ mod cleanup {
         run(true);
     }
 }
+#[cfg(windows)]
 mod live {
     use super::{live_helpers, release_support};
     #[test]

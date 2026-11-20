@@ -1,3 +1,5 @@
+mod status;
+pub mod compose;
 pub(crate) mod doctor;
 mod modes; // 2c modes
 // p5b-cli begin
@@ -7,8 +9,14 @@ pub mod research_budget;
 // p5b-cli end
 mod launch;
 mod storage;
-use crate::{base, bridge, evolve, hook, memory::Memory, orch, session};
-use std::{ffi::OsString, io, path::PathBuf};
+use crate::base::{self, Failure, Res};
+use crate::{bridge, evolve, hook, memory::Memory, orch, session};
+use serde_json::Value;
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
 
 fn usage(message: impl std::fmt::Display) -> i32 {
     eprintln!("axiom: {message}");
@@ -83,9 +91,8 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
                 Ok(bytes) => launch.need_bytes = Some(bytes),
                 Err(e) => return usage(e),
             },
-            flag @ ("--fable-cap" | "--astra-cap" | "--council-rounds") => {
-                let key = match flag { "--fable-cap" => crate::council::budgets::FABLE_CAP, "--astra-cap" => crate::council::budgets::ASTRA_CAP, _ => crate::council::budgets::ROUNDS };
-                match value(args, &mut i, flag) { Ok(v) => { caps.insert(key, v); }, Err(e) => return usage(e) }
+            flag @ "--council-rounds" => {
+                match value(args, &mut i, flag) { Ok(v) => { caps.insert(crate::council::budgets::ROUNDS, v); }, Err(e) => return usage(e) }
             },
             "--" => {
                 i += 1;
@@ -255,10 +262,68 @@ fn orch_command(args: &[String]) -> i32 {
     if i == args.len() {
         return usage("orch: missing command");
     }
-    let out = orch::run(&store, &args[i..], json, force);
+    let args = &args[i..];
+    let out = match orch_upper(&store, args) {
+        Some(Ok(value)) => orch::Output {
+            exit_code: 0,
+            stdout: if !json && args[0] == "policy" {
+                format!("{value:#}\n")
+            } else {
+                format!("{value}\n")
+            },
+            stderr: String::new(),
+        },
+        Some(Err(e)) => orch::Output {
+            exit_code: if e.kind == "not_found" { 2 } else { 1 },
+            stdout: String::new(),
+            stderr: format!("error: {}\n", e.message),
+        },
+        None => orch::run(&store, args, json, force),
+    };
     print!("{}", out.stdout);
     eprint!("{}", out.stderr);
     out.exit_code
+}
+fn orch_upper(store: &Path, args: &[String]) -> Option<Res<Value>> {
+    let cmd = args.first()?.as_str();
+    if !matches!(cmd, "policy" | "setup") {
+        return None;
+    }
+    let _call = orch::call_scope(&format!("orch {}", args.join(" ")));
+    let invalid = |message| Failure::new("invalid_argument", message);
+    Some((|| {
+        if cmd == "policy" {
+            use crate::engine::policy;
+            let policy = match args {
+                [_, sub] if sub == "show" => policy::load(store)?,
+                [_, sub, key, value] if sub == "set" => policy::set(store, key, value)?,
+                _ => return Err(invalid("expected policy show or policy set <key> <value>")),
+            };
+            return Ok(serde_json::to_value(policy).expect("policy serializes"));
+        }
+        use crate::setup;
+        let ids = args.get(2..).unwrap_or_default();
+        let statuses = match args.get(1).map(String::as_str) {
+            Some("start") => {
+                let i = args
+                    .iter()
+                    .position(|arg| arg == "--repo")
+                    .ok_or_else(|| invalid("missing --repo"))?;
+                let repo = args
+                    .get(i + 1)
+                    .filter(|arg| !arg.starts_with("--"))
+                    .ok_or_else(|| invalid("--repo requires a value"))?;
+                setup::start(store, Path::new(repo))?
+            }
+            Some("status") => setup::status(store)?,
+            Some("keep") if !ids.is_empty() => setup::keep(store, ids)?,
+            Some("cancel") => {
+                setup::cancel(store, (!ids.is_empty()).then_some(ids), "cancelled by core")?
+            }
+            _ => return Err(invalid("expected setup start, status, keep or cancel")),
+        };
+        Ok(serde_json::to_value(statuses).expect("setup statuses serialize"))
+    })())
 }
 fn memory_command(args: &[String]) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
@@ -328,7 +393,10 @@ fn lint_command(args: &[String]) -> i32 {
                 Ok(v) => project = v.into(),
                 Err(e) => return usage(e),
             },
-            s => return usage(format!("lint: unrecognized argument: {s}")),
+            s => {
+                if let Some(code) = crate::orch::ext::axiom("lint", args) { return code; }
+                return usage(format!("lint: unrecognized argument: {s}"));
+            }
         }
         i += 1;
     }
@@ -626,6 +694,7 @@ fn person_command(command: &str, args: &[String]) -> i32 {
     }
 }
 pub fn main(args: Vec<OsString>) -> i32 {
+    compose::compose();
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Console::{SetConsoleCP, SetConsoleOutputCP};
@@ -650,7 +719,10 @@ pub fn main(args: Vec<OsString>) -> i32 {
             println!("axiom-chronos {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        "serve" => crate::service::serve_command(rest),
+        "serve" => {
+            compose::compose();
+            crate::service::serve_command(rest)
+        }
         "storage" => storage::command(rest),
         "launch" => launch::command(rest),
         "wish" | "research" => session_command(cmd, rest),
@@ -676,6 +748,8 @@ pub fn main(args: Vec<OsString>) -> i32 {
             io::stdout(),
         ),
         "hook" if rest.is_empty() => hook::main_stdin(),
+        "status" => status::command(rest),
+        "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
         "memory" => memory_command(rest),
         "lint" => lint_command(rest),
@@ -692,6 +766,46 @@ pub fn main(args: Vec<OsString>) -> i32 {
             Err(e) => usage(e.message),
         },
         "approval" | "adjudication" => person_command(cmd, rest),
-        _ => usage(format!("unknown command or arguments: {cmd}")),
+        _ => crate::orch::ext::axiom(cmd, rest).unwrap_or_else(|| usage(format!("unknown command or arguments: {cmd}"))),
+    }
+}
+
+fn scaffold_command(cmd: &str, args: &[String]) -> i32 {
+    let result = (|| -> base::Res<serde_json::Value> {
+        let invalid = |s: &str| base::Failure::new("invalid_argument", s);
+        let mut store = std::env::var_os("ORCH_STORE").filter(|s| !s.is_empty()).map(PathBuf::from);
+        let mut repo = None;
+        let mut i = 0;
+        if cmd == "forensics" {
+            if args.first().map(String::as_str) != Some("capture") { return Err(invalid("expected forensics capture")); }
+            i = 1;
+        }
+        while i < args.len() {
+            let flag = args[i].as_str();
+            match flag {
+                "--store" | "--repo" => {
+                    let v = value(args, &mut i, flag).map_err(|e| invalid(&e))?;
+                    if flag == "--store" { store = Some(PathBuf::from(v)); } else { repo = Some(PathBuf::from(v)); }
+                }
+                _ => return Err(invalid(&format!("unrecognized option: {flag}"))),
+            }
+            i += 1;
+        }
+        let store = store.ok_or_else(|| invalid("--store or ORCH_STORE is required"))?;
+        match cmd {
+            "supervise" => {
+                let repo = repo.ok_or_else(|| invalid("--repo is required"))?;
+                orch::supervise::run(&store, &repo)?;
+                Ok(serde_json::Value::Null)
+            }
+            "forensics" => Ok(serde_json::json!(orch::forensics::capture(&store)?)),
+            "pause" => orch::pause::pause(&store),
+            "resume" => orch::pause::resume(&store),
+            _ => Err(invalid("unknown scaffold command")),
+        }
+    })();
+    match result {
+        Ok(value) => { println!("{value}"); 0 }
+        Err(e) => { eprintln!("axiom: {}", e.message); 1 }
     }
 }

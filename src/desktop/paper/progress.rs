@@ -26,7 +26,7 @@ pub(super) fn glyph(pass: u8) -> (&'static str, Celestial) {
 }
 pub fn render(status: Option<&PaperView>, lang: Lang, t: &Tokens) -> Vec<AnyElement> {
     let Some(s) = status else { return vec![] };
-    (1u8..=4)
+    let mut rows: Vec<_> = (1u8..=4)
         .map(|p| {
             let (name, g) = glyph(p);
             let symbol = match g {
@@ -80,5 +80,15 @@ pub fn render(status: Option<&PaperView>, lang: Lang, t: &Tokens) -> Vec<AnyElem
                 .child(state)
                 .into_any_element()
         })
-        .collect()
+        .collect();
+    rows.extend(s.review_scores.iter().map(|score| {
+        v_flex()
+            .w_full()
+            .child(marked("paper-review-score", score.title.clone()))
+            .children(score.findings.iter().map(|finding| {
+                marked("paper-review-finding", finding.clone())
+            }))
+            .into_any_element()
+    }));
+    rows
 }

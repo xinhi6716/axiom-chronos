@@ -11,7 +11,13 @@ use std::{
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub use native::{capture, dpi, launch};
+#[allow(unused_imports)]
+pub use native::{capture, capture_pid, dpi, launch};
+
+mod ready;
+#[allow(unused_imports)]
+pub use ready::{wait_ready, wait_ready_checked};
+pub use ready::capture_when_ready;
 
 pub struct Png {
     pub width: u32,
@@ -76,6 +82,69 @@ impl Png {
             .count()
             * 100
             > (self.width as usize * self.height as usize)
+    }
+    pub fn splash_only(&self) -> bool {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let count = w * h;
+        if count == 0 || self.rgba.len() != count * 4 {
+            return false;
+        }
+        let mut bright: Vec<bool> = self
+            .rgba
+            .chunks_exact(4)
+            .map(|p| p[..3].iter().any(|&c| c >= 64))
+            .collect();
+        let lit = bright.iter().filter(|&&p| p).count();
+        if lit * 10 > count {
+            return false;
+        }
+        let mut emblem = None;
+        let mut stack = Vec::new();
+        for start in 0..count {
+            if !bright[start] {
+                continue;
+            }
+            bright[start] = false;
+            stack.push(start);
+            let (mut area, mut left, mut top, mut right, mut bottom) = (0, w, h, 0, 0);
+            while let Some(i) = stack.pop() {
+                let (x, y) = (i % w, i / w);
+                area += 1;
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+                for neighbor in [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < w).then(|| i + 1),
+                    (y > 0).then(|| i - w),
+                    (y + 1 < h).then(|| i + w),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if bright[neighbor] {
+                        bright[neighbor] = false;
+                        stack.push(neighbor);
+                    }
+                }
+            }
+            if area > (count / 10_000).max(4) {
+                if emblem.is_some() {
+                    return false;
+                }
+                emblem = Some((area, left, top, right, bottom));
+            }
+        }
+        let Some((area, left, top, right, bottom)) = emblem else {
+            return false;
+        };
+        area * 1000 >= count
+            && (lit - area) * 200 <= count
+            && (left + right).abs_diff(w) <= w / 5
+            && (top + bottom).abs_diff(h) <= h / 5
+            && (right - left + 1) * 2 <= w
+            && (bottom - top + 1) * 2 <= h
     }
     pub fn diff(&self, other: &Self) -> f64 {
         if self.width != other.width || self.height != other.height {
@@ -190,6 +259,9 @@ fn read_entry(root: &Path, e: &Value, phase: &str) -> Result<Png, String> {
     string(e, "scenario")?;
     if !png.nonblank() {
         return Err("blank or near-uniform PNG".into());
+    }
+    if png.splash_only() {
+        return Err("splash-only PNG".into());
     }
     Ok(png)
 }
