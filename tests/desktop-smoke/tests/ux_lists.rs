@@ -67,12 +67,11 @@ fn count_unread(cx: &mut TestAppContext, w: AnyWindowHandle) -> usize {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn read_controls_and_new_attention(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
         let (w, state) = ux_support::open(cx, lang, seed(), Screen::Wishes);
         let (read, unread, archive, all) = if lang == Lang::En { ("Mark as read", "Mark as unread", "Archive", "Mark all read") } else { ("標為已讀", "標為未讀", "封存", "全部標為已讀") };
-        assert!(label_in(cx, w, "wishes-read-filter", all));
+        assert!(label_in(cx, w, "action:wishes.mark-all-read", all));
         assert_eq!(count_unread(cx, w), 2);
         click_row_button(cx, w, 0, "run-mark-read");
         assert_eq!(count_unread(cx, w), 1);
