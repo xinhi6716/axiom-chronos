@@ -137,6 +137,38 @@ fn second_start_returns_live_pid_after_parent_has_exited() {
     }
 }
 
+#[test]
+fn detached_supervisor_keeps_its_exit_diagnostic() {
+    let temp = common::temp();
+    let store = temp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    let units = store.join("units.tsv");
+    fs::write(&units, "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let parent = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .env("AXIOM_HOME", temp.path())
+        .env("AXIOM_DATA_HOME", temp.path())
+        .env("AXIOM_CODEX_CMD", json!(common::fake("fake_codex")).to_string())
+        .args(["orch", "--store"]).arg(&store)
+        .args(["supervise", "start", "--repo"]).arg(temp.path())
+        .output().unwrap();
+    assert!(parent.status.success(), "supervisor must register before the fault: {parent:?}");
+    axiom::base::atomic_write(&units, b"bad header\n").unwrap();
+    let log = store.join("supervise.log");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let diagnostic = loop {
+        let diagnostic = fs::read_to_string(&log).unwrap_or_default();
+        if diagnostic.contains("units.tsv has an invalid header") || Instant::now() >= deadline {
+            break diagnostic;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    supervise::stop(&store).unwrap();
+    assert!(
+        diagnostic.contains("units.tsv has an invalid header"),
+        "the detached supervisor must retain the exit cause after the launcher exits: {diagnostic}"
+    );
+}
+
 struct Fake {
     brief: String,
     repo: PathBuf,
