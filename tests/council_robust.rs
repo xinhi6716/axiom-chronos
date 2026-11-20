@@ -1121,7 +1121,9 @@ fn member_pack_writes_packet_manifest() {
         schema_path: common::repo_root().join("engine/research/audit.schema.json"),
     };
     let setup = case.setup("ok", "ok");
+    let astra_prompts = Mutex::new(Vec::new());
     let answer = |r: &CrossRequest| {
+        astra_prompts.lock().unwrap().push(r.prompt.clone());
         let ids = regex::Regex::new(r"(?m)^(C\d+) \[Position").unwrap();
         let stances = ids
             .captures_iter(&r.prompt)
@@ -1137,6 +1139,16 @@ fn member_pack_writes_packet_manifest() {
         }
     };
     council::run_with_events(&setup, &request, &answer, &AtomicBool::new(false), &|_| {}).unwrap();
+    let prompts = astra_prompts.into_inner().unwrap();
+    let leaf_text = std::str::from_utf8(leaf_bytes).unwrap();
+    assert!(!prompts.is_empty() && prompts.iter().all(|p| p.contains(leaf_text)),
+        "PO-87: Astra must actually receive the exact leaf bytes recorded in its manifest");
+    let calls = case.calls();
+    for member in ["fable", "argon"] {
+        let delivered: Vec<_> = calls.iter().filter(|c| c["role"] == member).collect();
+        assert!(!delivered.is_empty() && delivered.iter().all(|c| c["prompt"].as_str().unwrap().contains(leaf_text)),
+            "PO-87: {member} must actually receive the exact leaf bytes recorded in its manifest");
+    }
     let expected_sha = sha256_hex(leaf_bytes);
     for member in ["astra", "fable", "argon"] {
         let path = council::packet::manifest_path(&store, &format!("council-{member}"));
@@ -1171,6 +1183,15 @@ fn member_pack_writes_packet_manifest() {
         "PO-87: principle index alone must produce zero manifest leaves: {:?}",
         index_only.manifest
     );
+    fs::write(&leaf, b"# changed leaf\n").unwrap();
+    let rerun = council::run(&setup, &request, &|_| CrossReply {
+        status: Status::Failed, output: None, raw: None, tokens: 0, model: None, detail: None
+    }, &AtomicBool::new(false)).unwrap();
+    assert_eq!(rerun["reused"], false, "PO-87: changed leaf bytes invalidate the saved session");
+    fs::write(&leaf, [0xff]).unwrap();
+    let invalid = council::packet::build_member_pack(&store, "invalid-leaf", "", &[leaf], Some(&home));
+    assert!(invalid.is_err() && !council::packet::manifest_path(&store, "invalid-leaf").exists(),
+        "PO-87: unreadable UTF-8 must never be attributed to a session");
 }
 
 #[test]
@@ -1185,10 +1206,10 @@ fn reading_member_started_through_readonly_sandbox() {
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(&refs).unwrap();
     fs::write(refs.join("evidence.txt"), "read-only evidence").unwrap();
-    let recorded: Arc<Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&recorded);
     let _hook = council::sandbox_guard::install_test_hook(Arc::new(move |cmd, policy| {
-        sink.lock().unwrap().push((policy.read.clone(), policy.write.clone(), policy.network));
+        sink.lock().unwrap().push((cmd.get_args().any(|a| a == "app-server"), policy.read.clone(), policy.write.clone()));
         axiom::sandbox::readonly(cmd, policy)
     }));
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
@@ -1255,7 +1276,9 @@ fn reading_member_started_through_readonly_sandbox() {
         calls.len() > after_argon,
         "PO-143: every reading member (astra, fable, argon) must start through sandbox::readonly"
     );
-    for (read, write, _) in &calls {
+    assert!(calls[after_argon..].iter().any(|(astra, _, _)| *astra),
+        "PO-143: the guarded command must be the actual Astra app-server");
+    for (_, read, write) in &calls {
         assert!(!read.is_empty(), "PO-143: sandbox::readonly policy must list readable evidence dirs");
         assert!(!write.is_empty(), "PO-143: sandbox::readonly policy must list the member staging dir in write");
     }
@@ -1334,7 +1357,6 @@ fn second_sandbox_degraded_round_alerts_owner() {
         "PO-143: no owner_alert event on round 1: {events1:?}"
     );
 
-    fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
     let (round2, events2) = case.run(&setup);
     assert!(
         case.calls().is_empty(),

@@ -1768,12 +1768,21 @@ fn budget_refusal_violations(_source: &str) -> Vec<String> {
 }
 
 #[test]
+fn council_entry_stays_within_the_source_file_limit() {
+    let lines = include_str!("../src/council/mod.rs").lines().count();
+    assert!(lines < 800, "council entry must be below 800 lines, found {lines}");
+}
+
+#[test]
 fn budget_refusal_guard_catches_legacy_assertions() {
     if isolated("budget_refusal_guard_catches_legacy_assertions") { return; }
     for (label, snippet) in [
         ("Status::BudgetCut", r#"#[test] fn t() { assert_eq!(reply.status, Status::BudgetCut); }"#),
         ("budget_cut literal", r#"#[test] fn t() { assert_eq!(turn["status"], "budget_cut"); }"#),
         ("budget_exceeded error", r#"#[test] fn t() { assert_eq!(call().unwrap_err().kind, "budget_exceeded"); }"#),
+        ("stored error", r#"#[test] fn t() { let e = call().unwrap_err(); assert_eq!("budget_exceeded", e.kind); }"#),
+        ("matches", r#"#[test] fn t() { assert!(matches!(turn.status, Status::BudgetCut)); }"#),
+        ("assert equality", r#"#[test] fn t() { assert!(turn["status"] == "budget_cut"); }"#),
     ] {
         let hits = budget_refusal_violations(snippet);
         assert!(
@@ -1785,6 +1794,9 @@ fn budget_refusal_guard_catches_legacy_assertions() {
         r#"#[test] fn t() { assert!(!saved.to_string().contains("budget_cut")); }"#,
         r#"#[test] fn t() { assert!(events.iter().any(|e| e.kind == kinds::BUDGET_EXCEEDED)); }"#,
         r#"#[test] fn t() { assert_ne!(reply.status, Status::BudgetCut); }"#,
+        r#"#[test] fn t() { assert!(turn["status"] != "budget_cut"); }"#,
+        r#"#[test] fn t() { assert_eq!(event.kind, "budget_exceeded"); }"#,
+        r#"#[test] fn t() { assert_eq!(decode("budget_cut").unwrap(), Status::BudgetCut); }"#,
     ] {
         let hits = budget_refusal_violations(clean);
         assert!(hits.is_empty(), "Departure 15: guard must allow no-caps assertion: {clean} -> {hits:?}");
