@@ -135,6 +135,9 @@ pub fn run(
         "train",
         (|| -> Res<_> {
             let output = trainer.train(&spec.train, &AtomicBool::new(false))?;
+            let dir = crate::laya::laya_dir(&spec.home);
+            fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
+            let _guard = crate::orch::store::lock_store(&dir)?;
             crate::usage::laya::record(&spec.home, &output.usage)?;
             Ok((output, "training complete".to_string()))
         })()

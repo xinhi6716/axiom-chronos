@@ -104,7 +104,12 @@ impl DecisionObserver for ShadowObserver {
                             gpu_hours: None,
                             compute_units: None,
                         };
-                        let _ = crate::usage::laya::record(&self.home, &usage);
+                        let dir = crate::laya::laya_dir(&self.home);
+                        if std::fs::create_dir_all(&dir).is_ok() {
+                            let _ = crate::orch::store::with_lock(&dir, false, || {
+                                crate::usage::laya::record(&self.home, &usage)
+                            });
+                        }
                         record.laya = Some(LayaSide {
                             model_version: version,
                             prediction,
