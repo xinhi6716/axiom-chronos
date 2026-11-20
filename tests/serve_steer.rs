@@ -47,6 +47,7 @@ fn release(client: &str) -> SteerMessage {
 #[test]
 fn second_attach_refused() {
     let home = tempfile::tempdir().unwrap();
+    goal::open(home.path(), WISH, "Original wish", home.path().to_str()).unwrap();
     let mut steering = Steering::default();
     let send = |steering: &mut Steering, msg| steering.handle(home.path(), Some(WISH), &msg);
     assert!(
@@ -61,7 +62,8 @@ fn second_attach_refused() {
         matches!(send(&mut steering, attach("second")), Err(e) if e.kind == "attached_elsewhere")
     );
     assert!(
-        matches!(send(&mut steering, inject("second")), Err(e) if e.kind == "attached_elsewhere")
+        send(&mut steering, inject("second")).is_ok(),
+        "another client can append while the first retains control"
     );
     assert!(
         matches!(send(&mut steering, release("second")), Err(e) if e.kind == "attached_elsewhere")
@@ -97,6 +99,7 @@ fn inject_read_by_core_at_next_decision() {
 #[test]
 fn release_returns_control_to_daemon() {
     let home = tempfile::tempdir().unwrap();
+    goal::open(home.path(), WISH, "Original wish", home.path().to_str()).unwrap();
     let mut steering = Steering::default();
     let _ = steering.handle(home.path(), Some(WISH), &attach("owner"));
     for _ in 0..2 {
@@ -108,7 +111,10 @@ fn release_returns_control_to_daemon() {
         );
     }
     assert!(
-        matches!(steering.handle(home.path(), Some(WISH), &inject("owner")), Err(e) if e.kind == "not_attached")
+        steering
+            .handle(home.path(), Some(WISH), &inject("owner"))
+            .is_ok(),
+        "a client can still append after handing back control"
     );
     assert!(steering
         .handle(home.path(), Some(WISH), &attach("another"))
@@ -283,7 +289,7 @@ fn kind(result: axiom::base::Res<axiom::service::protocol::SteerReply>) -> Strin
     result.err().map_or_else(|| "ok".into(), |e| e.kind)
 }
 
-fn with_running_wish(test: impl FnOnce(&Path, &Path, &Client, &str)) {
+fn with_running_wish(test: impl FnOnce(&Path, &Client, &str)) {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let temp = common::temp();
     let home = temp.path().join("home");
@@ -323,7 +329,10 @@ fn with_running_wish(test: impl FnOnce(&Path, &Path, &Client, &str)) {
                 w.state == "running" && w.session.as_deref() == Some(SESSION) && !w.log.is_empty()
             })
         });
-        test(&home, temp.path(), &client, &handle);
+        if goal::load(&home, SESSION).unwrap().is_none() {
+            goal::open(&home, SESSION, "steer wish", temp.path().to_str()).unwrap();
+        }
+        test(&home, &client, &handle);
     }));
     let stopped = server.quit(true);
     let code = server.wait();
@@ -339,7 +348,7 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
     with_running_wish(check_live_daemon_ownership);
 }
 
-fn check_live_daemon_ownership(home: &Path, cwd: &Path, client: &Client, handle: &str) {
+fn check_live_daemon_ownership(home: &Path, client: &Client, handle: &str) {
     let msg = |request: SteerRequest, who: &str| SteerMessage {
         request,
         client: who.into(),
@@ -366,14 +375,19 @@ fn check_live_daemon_ownership(home: &Path, cwd: &Path, client: &Client, handle:
         "attached_elsewhere",
         "a second IPC client is refused while the first owns the live wish"
     );
-    let text = SteerRequest::InjectInterjection {
-        wish: handle.into(),
-        text: "Check the units.".into(),
+    let inject = |who: &str, text: &str| {
+        steer::request(
+            home,
+            &msg(
+                SteerRequest::InjectInterjection {
+                    wish: handle.into(),
+                    text: text.into(),
+                },
+                who,
+            ),
+        )
     };
-    if goal::load(home, SESSION).unwrap().is_none() {
-        goal::open(home, SESSION, "steer wish", cwd.to_str()).unwrap();
-    }
-    let reply = steer::request(home, &msg(text.clone(), "first")).unwrap();
+    let reply = inject("first", "Check the units.").unwrap();
     let pending = goal::load(home, SESSION)
         .unwrap()
         .and_then(|g| g.interjection);
@@ -383,10 +397,19 @@ fn check_live_daemon_ownership(home: &Path, cwd: &Path, client: &Client, handle:
         "the daemon route writes the interjection into the session's goal store"
     );
     assert_eq!(reply.interjection, pending.and_then(|i| i.id));
+    let second = inject("second", "Check the weights.");
+    assert!(
+        second.is_ok(),
+        "the daemon accepts an append from a client without control: {second:?}"
+    );
+    let goal = goal::load(home, SESSION).unwrap().unwrap();
+    let latest = goal.interjection.unwrap();
+    assert_eq!(latest.prompt, "Check the weights.");
+    assert_eq!(latest.id, second.unwrap().interjection);
     assert_eq!(
-        kind(steer::request(home, &msg(text, "second"))),
-        "attached_elsewhere",
-        "a non-owner cannot inject through the daemon"
+        goal.queued.last().and_then(|i| i.id.as_ref()),
+        reply.interjection.as_ref(),
+        "appending preserves the first client's pending interjection"
     );
 
     client.stop(handle).unwrap();
@@ -415,11 +438,43 @@ fn check_live_daemon_ownership(home: &Path, cwd: &Path, client: &Client, handle:
     );
 }
 
+fn assert_cli_append(home: &Path, wish: &str, identity: Option<&str>, text: &str) {
+    let injected = cli(home, identity, &["steer", "--wish", wish, "--text", text]);
+    assert!(
+        injected.status.success(),
+        "steer appends the supplied text for the running wish: {}",
+        String::from_utf8_lossy(&injected.stderr)
+    );
+    let pending = goal::load(home, SESSION)
+        .unwrap()
+        .unwrap()
+        .interjection
+        .unwrap();
+    assert_eq!(pending.prompt, text);
+    assert_eq!(
+        Some(String::from_utf8_lossy(&injected.stdout).trim()),
+        pending.id.as_deref(),
+        "steer prints the recorded interjection ID"
+    );
+}
+
+#[test]
+fn bare_cli_steer_appends_without_attach() {
+    with_running_wish(|home, _, handle| {
+        assert_cli_append(home, handle, None, "Check the assumptions.");
+        assert!(
+            cli(home, None, &["attach", "--wish", handle])
+                .status
+                .success(),
+            "appending leaves control available for a new client"
+        );
+    });
+}
+
 #[test]
 fn cli_steering_is_exclusive_across_invocations() {
-    with_running_wish(|home, cwd, _, handle| {
+    with_running_wish(|home, _, handle| {
         let attach = ["attach", "--wish", handle];
-        let steer = ["steer", "--wish", SESSION, "--text", "Check the units."];
         let release = ["release", "--wish", handle];
         let first = cli(home, None, &attach);
         assert!(first.status.success(), "the first CLI caller can attach");
@@ -429,39 +484,19 @@ fn cli_steering_is_exclusive_across_invocations() {
             "attached_elsewhere",
             "a second CLI caller under the same home cannot attach",
         );
-        for args in [&steer[..], &release] {
-            cli_error(
-                cli(home, None, args),
-                1,
-                "attached_elsewhere",
-                "a CLI caller without the owner's identity cannot steer or release",
-            );
-        }
+        assert_cli_append(home, handle, None, "Check the assumptions.");
+        cli_error(
+            cli(home, None, &release),
+            1,
+            "attached_elsewhere",
+            "a CLI caller without the owner's identity cannot release",
+        );
 
         let identity = String::from_utf8(first.stdout).unwrap();
         let identity = identity.trim();
         assert!(!identity.is_empty(), "attach returns its steering identity");
         assert!(cli(home, Some(identity), &attach).status.success());
-        if goal::load(home, SESSION).unwrap().is_none() {
-            goal::open(home, SESSION, "steer wish", cwd.to_str()).unwrap();
-        }
-        let injected = cli(home, Some(identity), &steer);
-        assert!(
-            injected.status.success(),
-            "a separate CLI invocation with the owner's identity can steer by session alias: {}",
-            String::from_utf8_lossy(&injected.stderr)
-        );
-        let pending = goal::load(home, SESSION)
-            .unwrap()
-            .unwrap()
-            .interjection
-            .unwrap();
-        assert_eq!(pending.prompt, "Check the units.");
-        assert_eq!(
-            Some(String::from_utf8_lossy(&injected.stdout).trim()),
-            pending.id.as_deref(),
-            "steer prints the recorded interjection ID"
-        );
+        assert_cli_append(home, SESSION, Some(identity), "Check the units.");
         for _ in 0..2 {
             assert!(cli(home, Some(identity), &release).status.success());
         }
