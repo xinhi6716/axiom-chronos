@@ -1,5 +1,49 @@
+use crate::desktop::components::{Button, TextField};
+use crate::desktop::theme::Tokened as _;
 use super::super::ux::seams::{ApprovalCard, ApprovalReceipt, Book, Decision, Verdict};
 use crate::base::Res;
+
+pub(super) fn decide_via_outbox(
+    service: std::sync::Arc<dyn super::super::ux::seams::ApprovalService>,
+    decision: Decision,
+) -> Res<ApprovalReceipt> {
+    const POLL_MS: u64 = 10;
+    use crate::base::Failure;
+    use crate::desktop::data::{approval_outbox_for, outbox::TicketState};
+    use std::sync::{Arc, Mutex};
+
+    struct Captured {
+        service: Arc<dyn super::super::ux::seams::ApprovalService>,
+        result: Arc<Mutex<Option<Res<ApprovalReceipt>>>>,
+    }
+    impl super::super::ux::seams::ApprovalService for Captured {
+        fn pending(&self) -> Vec<ApprovalCard> { self.service.pending() }
+        fn decide(&self, decision: &Decision) -> Res<ApprovalReceipt> {
+            let result = self.service.decide(decision);
+            *self.result.lock().unwrap_or_else(|error| error.into_inner()) = Some(result.clone());
+            result
+        }
+    }
+
+    let result = Arc::new(Mutex::new(None));
+    let outbox = approval_outbox_for(Arc::new(Captured { service, result: result.clone() }));
+    let key = decision.key.clone();
+    let ticket = outbox.submit(decision, key);
+    let final_state = loop {
+        match ticket.state() {
+            TicketState::Pending => std::thread::sleep(std::time::Duration::from_millis(POLL_MS)),
+            state => break state,
+        }
+    };
+    let receipt = result.lock().unwrap_or_else(|error| error.into_inner()).take();
+    match (final_state, receipt) {
+        (TicketState::Applied, Some(Ok(receipt))) => Ok(receipt),
+        (TicketState::Refused(_), Some(Err(error))) => Err(error),
+        (TicketState::Failed(reason), Some(Err(error))) if reason == error.to_string() => Err(error),
+        (TicketState::Refused(reason) | TicketState::Failed(reason), _) => Err(Failure::new("outbox", reason)),
+        _ => Err(Failure::new("outbox", "approval receipt unavailable")),
+    }
+}
 
 impl Book {
     pub fn key_for(&mut self, card: &ApprovalCard) -> String {
@@ -59,17 +103,15 @@ use super::{AppState, Detail};
 use gpui_kit::{
     base::{TestSupportExt as _, TestTextExt as _},
     component::{
-        button::Button,
         h_flex,
-        input::{Input, InputState},
-        v_flex, Disableable as _, Sizable as _,
+        input::InputState,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::collections::HashMap;
 
-// Snapshots live alongside the app's approval book, not the short-lived panel.
 #[derive(Default)]
 struct CardSnapshots(
     HashMap<EntityId, (WeakEntity<AppState>, HashMap<(String, u64), ApprovalCard>)>,
@@ -151,7 +193,7 @@ pub fn submit(
         .or_insert_with(|| (weak, HashMap::new()))
         .1
         .insert(card_id.clone(), card.clone());
-    let task = cx.background_spawn(async move { service.decide(&decision) });
+    let task = cx.background_spawn(async move { decide_via_outbox(service, decision) });
     cx.notify();
     cx.spawn(async move |state, cx| {
         let result = task.await;
@@ -241,19 +283,14 @@ pub fn approval_card(
         .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost)))
         .child(marked("approval-reason-label", tr("Reason").to_owned()))
         .child(
-            Input::new(reason)
-                .id("approval-reason")
-                .small()
+            TextField::new("approval-reason", reason, &cx.tokens())
                 .disabled(locked),
         )
         .child(
             h_flex()
                 .gap(theme::space(d, Step::Sm))
                 .child(
-                    Button::new("approval-approve")
-                        .small()
-                        .tooltip(tr("Approve"))
-                        .child(tr("Approve").test_text(tr("Approve")))
+                    Button::new("approval-approve", tr("Approve"), &cx.tokens()).tooltip(tr("Approve"))
                         .disabled(locked)
                         .on_click(move |_, _, cx| {
                             approve_state.update(cx, |state, cx| {
@@ -262,10 +299,7 @@ pub fn approval_card(
                         }),
                 )
                 .child(
-                    Button::new("approval-reject")
-                        .small()
-                        .tooltip(tr("Reject"))
-                        .child(tr("Reject").test_text(tr("Reject")))
+                    Button::new("approval-reject", tr("Reject"), &cx.tokens()).tooltip(tr("Reject"))
                         .disabled(locked || reason_empty)
                         .on_click(move |_, _, cx| {
                             let reason = reason_input.read(cx).value().to_string();

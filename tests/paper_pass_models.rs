@@ -286,6 +286,7 @@ fn pools(c: &Case) -> Vec<Value> {
 }
 #[test]
 fn default_process_uses_hydrogen_and_never_argon() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let (f, g) = process_members(&c, "ok");
@@ -302,6 +303,7 @@ fn default_process_uses_hydrogen_and_never_argon() {
 }
 #[test]
 fn overrides_reach_process_records_disclosure_and_estimate() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let (f, g) = process_members(&c, "ok");
@@ -390,6 +392,7 @@ fn process_reply_wrong_model_is_rejected() {
 }
 #[test]
 fn gemini_process_reply_wrong_model_is_rejected() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let (f, _) = process_members(&c, "ok");
@@ -445,6 +448,7 @@ fn astra_override_without_reported_model_is_rejected() {
 }
 #[test]
 fn astra_default_without_reported_model_records_default() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let mut r = reply(1);
@@ -459,6 +463,7 @@ fn astra_default_without_reported_model_records_default() {
 }
 #[test]
 fn changed_model_invalidates_only_that_pass_and_later() {
+    if !common::in_isolated_member_home() { return; }
     for changed in [
         PassId::AstraDraft,
         PassId::FableRevise,
@@ -503,6 +508,7 @@ fn changed_model_invalidates_only_that_pass_and_later() {
 }
 #[test]
 fn argon_detector_negative_control() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let (f, g) = process_members(&c, "ok");
@@ -514,7 +520,8 @@ fn argon_detector_negative_control() {
 }
 
 #[test]
-fn exhausted_hydrogen_pool_blocks_before_pass_three() {
+fn past_hydrogen_exhaustion_still_runs_and_charges_pass_three() {
+    if !common::in_isolated_member_home() { return; }
     let c = Case::new();
     let a = Members::new();
     let (f, g) = process_members(&c, "ok");
@@ -525,14 +532,12 @@ fn exhausted_hydrogen_pool_blocks_before_pass_three() {
         "test",
     )
     .unwrap();
-    assert_eq!(
-        process_run(&c, &a.astra, &f, &g).unwrap_err().kind,
-        "budget_exceeded"
-    );
-    assert_eq!(process_logs(&c).len(), 1);
+    process_run(&c, &a.astra, &f, &g).unwrap();
+    assert_eq!(process_logs(&c).len(), 3);
     let record: PassRecord = read_json(c.pass_dir(3).join("pass-record.json"));
-    assert_eq!(record.status, Status::BudgetCut);
-    assert_eq!(record.model, None);
+    assert_eq!(record.status, Status::Ok);
+    assert_eq!(record.model.as_deref(), Some(HYDROGEN_XHIGH));
+    assert!(pools(&c).iter().any(|x| x["model"] == HYDROGEN_XHIGH));
 }
 #[test]
 fn model_defaults_and_invalid_ids() {

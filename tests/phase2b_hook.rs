@@ -67,7 +67,7 @@ fn interjections_have_receipts_and_distinct_ids() {
 }
 
 #[test]
-fn reviewer_budget_blocks_spent_and_unknown_spend() {
+fn reviewer_budget_reports_spent_and_unknown_without_denial() {
     for usd in [Some(0.5), None] {
         let (home, store) = setup();
         budgets::record(&store, Role::Reviewer, "model", usd, 1, 1, "previous").unwrap();
@@ -75,8 +75,8 @@ fn reviewer_budget_blocks_spent_and_unknown_spend() {
             let event = tool(name, json!({"subagent_type":"chronos:reviewer"}), agent);
             assert!(reason(call(home.path(), &event)).is_none());
             policy::set(&store, "budget.reviewer", "0.5").unwrap();
-            let message = reason(call(home.path(), &event)).expect("budget denial");
-            assert!(message.contains("budget exceeded"), "{message}");
+            assert!(reason(call(home.path(), &event)).is_none());
+            assert_eq!(budgets::spent(&store, Role::Reviewer).unwrap().unknown, usd.is_none());
             assert!(events::read_events(&store, 0)
                 .unwrap()
                 .iter()
