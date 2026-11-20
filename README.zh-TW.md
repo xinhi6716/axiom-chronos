@@ -110,6 +110,7 @@ architect 把工作切成模組，每個模組有介面規格與驗收測試。A
 | `--max-turns N` | 限制核心 session 回合數。 |
 | `--need-space SIZE` | 覆寫願望啟動前檢查的磁碟空間估計，例如 `20G`。 |
 | `--advanced-research` | 規劃前開啟需付費的研究議會。 |
+| `--council-rounds N` | 覆寫議會輪數；必須搭配 `--advanced-research`。 |
 
 選項放在願望**前面**，後面的文字都是願望內容。`axiom research` 會把問題變成審查過的研究計畫。
 
@@ -119,7 +120,11 @@ architect 把工作切成模組，每個模組有介面規格與驗收測試。A
 
 `axiom evolve --dry-run` 從 Chronos 自己最近七天的紀錄產生自我改進摘要。檢視後，再明確執行 `axiom evolve --repo PATH`，對 Chronos 原始碼儲存庫進行改進。這是手動啟動的每週檢查，不是排程工作：桌面會詢問確認；CLI 啟動指令沒有確認提示。
 
-**選用項目。** agy（備用審查員）與 [CodeGraph](https://github.com/colbymchenry/codegraph)（有 `.codegraph/` 資料夾時減少讀碼量）有安裝才會用。`--advanced-research` 會額外花錢：每一輪由 Astra、Fable、Argon（Gemini 4）依序討論計畫，有異議時也依相同順序答辯，最後核心依各階段紀錄裁決。設定 `AXIOM_COUNCIL_ARGON_EVERY_ROUND=0`，或在 `<home>/settings/council.json` 設定 `argon_every_round`，可改回 Astra 與 Fable 對話後由 Argon 只審查一次。不主動開啟就不會用。預設 Fable $5、Astra 200k tokens、Argon 各次呼叫合計 400k tokens，兩個對話階段各最多 3 輪。可設定 `AXIOM_FABLE_CAP_USD`、`AXIOM_ASTRA_TOKEN_CAP`、`AXIOM_ARGON_TOKEN_CAP`、`AXIOM_COUNCIL_ROUNDS`，或到「設定 → 進階研究預算」調整。CLI 可用 `axiom wish --advanced-research --fable-cap 20 --astra-cap 600000 --council-rounds 3 "修正問題"` 覆寫；這三個選項都必須搭配 `--advanced-research`。數值須為正數，token 與輪數須為整數；無效值拒絕啟動，Fable 超過 $200 視為可能誤植而拒絕。達成共識會提早結束；預算用盡、失敗或輪數用完時，把未解爭議交給核心。失敗或預算用盡的成員會標示為降級。Write paper、Astra 裁決者、PM/QA 審查員與雙核心模式也會額外呼叫模型；後三者預設關閉（見[選用與費用](docs/releases/3.0.0-beta.1.md#選用與費用)）。
+**選用項目。** agy（備用審查員）與 [CodeGraph](https://github.com/colbymchenry/codegraph)（有 `.codegraph/` 資料夾時減少讀碼量）有安裝才會用。`--advanced-research` 會額外花錢：每一輪由 Astra、Fable、Argon（Gemini 4）依序討論計畫，有異議時也依相同順序答辯，最後核心依各階段紀錄裁決。設定 `AXIOM_COUNCIL_ARGON_EVERY_ROUND=0`，或在 `<home>/settings/council.json` 設定 `argon_every_round`，可改回 Astra 與 Fable 對話後由 Argon 只審查一次。不主動開啟就不會用。
+
+議會每位成員都會計量模型、已快取與未快取的輸入 token、輸出 token，以及美元（USD）費用（無法定價時標示 `unknown`），不會因上限而中止。每位成員僅以唯讀方式讀取授權證據，不得讀取其他成員的工作目錄；Astra 也以唯讀方式讀取證據。每個對話階段預設最多 3 輪，可設定 `AXIOM_COUNCIL_ROUNDS`，或使用 `axiom wish --advanced-research --council-rounds 3 "修正問題"` 調整。輪數覆寫必須搭配 `--advanced-research`；輪數須為正整數，無效值會拒絕啟動。達成共識會提早結束；失敗或輪數用完時，把未解爭議交給核心。失敗的成員會標示為降級。
+
+Write paper、Astra 裁決者、PM/QA 審查員與雙核心模式也會額外呼叫模型；後三者預設關閉（見[選用與費用](docs/releases/3.0.0-beta.1.md#選用與費用)）。
 
 為了省 token，每個模組各有一個調度員，達交棒門檻的 80% 時先提醒，150k token 時換新調度員。壓縮後會逐字還原約束規則；少用的提示章節需要時才載入。交棒備註會檢查是否含有隱瞞問題的指示。無進展防護會在連續三次接續都沒有進展時停止願望，避免反覆提示（`AXIOM_IDLE_CONTINUES` 可改次數）。
 

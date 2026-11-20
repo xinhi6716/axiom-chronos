@@ -9,6 +9,7 @@ use std::{
 };
 
 fn store(home: &Path, wish: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let path = home.join("orchestrate").join("project").join(wish);
     fs::create_dir_all(&path).unwrap();
     path
@@ -66,6 +67,7 @@ fn worker(seq: u64, id: &str, unit: &str, model: &str, effort: &str, risk: &str,
     e
 }
 fn sample(home: &Path, project: &str, wish: &str, model: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let s = axiom::orch::wish_store(home, project, Some(wish)).unwrap();
     fs::create_dir_all(&s).unwrap();
     units(&s, &[("u", "verified")]);
@@ -73,6 +75,7 @@ fn sample(home: &Path, project: &str, wish: &str, model: &str) -> PathBuf {
     s
 }
 fn root_sample(home: &Path, project: &str, model: &str) -> PathBuf {
+    axiom::cli::compose::compose();
     let s = axiom::orch::wish_store(home, project, None).unwrap();
     fs::create_dir_all(&s).unwrap();
     units(&s, &[("u", "verified")]);
@@ -86,6 +89,180 @@ fn root_layout_store_is_summarised() {
     let text = astra_summary(h.path(), "project");
     assert!(text.contains("model=root-model"), "{text}");
     assert!(text.contains("n=1 rate=n/a (n<3) verified=1"), "{text}");
+}
+
+#[test]
+fn astra_summary_keeps_ordinary_store_errors_off_stderr() {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    let home = common::temp();
+    if std::env::var("AXIOM_SUMMARY_STDERR_TEST").as_deref() == Ok(name) {
+        axiom::cli::compose::compose();
+        assert!(astra_summary(home.path(), "../bad").is_empty());
+        let root = axiom::base::wish_store(home.path(), "project", None).unwrap();
+        fs::create_dir_all(root.join("units.tsv")).unwrap();
+        assert!(collect_first_pass(&[root]).is_err());
+        assert!(astra_summary(home.path(), "project").is_empty());
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_SUMMARY_STDERR_TEST", name)
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
+    assert!(
+        stderr.is_empty(),
+        "ordinary Astra summary store errors must stay silent on stderr: {stderr}"
+    );
+}
+
+#[test]
+fn read_only_stats_do_not_block_on_or_create_store_lock() {
+    let h = common::temp();
+    let s = sample(h.path(), "project", "w-1234567890123-abcdef", "sol");
+    let lock_file = s.join(".orch.lock");
+    assert!(!lock_file.exists());
+    assert_eq!(collect(std::slice::from_ref(&s)).unwrap().len(), 1);
+    assert_eq!(collect_first_pass(std::slice::from_ref(&s)).unwrap().len(), 1);
+    assert!(astra_summary(h.path(), "project").contains("model=sol"));
+    assert!(!lock_file.exists(), "read-only review_stats must not create .orch.lock");
+
+    let _held = axiom::orch::store::lock_store(&s).unwrap();
+    let reviews = collect(std::slice::from_ref(&s));
+    assert_eq!(
+        reviews.as_ref().map(Vec::len).ok(),
+        Some(1),
+        "read-only collect must not acquire orch store lock while a writer holds it, got {reviews:?}"
+    );
+    let first = collect_first_pass(std::slice::from_ref(&s));
+    assert_eq!(
+        first.as_ref().map(Vec::len).ok(),
+        Some(1),
+        "read-only collect_first_pass must not acquire orch store lock while a writer holds it, got {first:?}"
+    );
+    let summary = astra_summary(h.path(), "project");
+    assert!(
+        summary.contains("model=sol"),
+        "read-only astra_summary must not acquire orch store lock while a writer holds it, got {summary:?}"
+    );
+}
+
+fn append(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).open(path).unwrap().write_all(bytes).unwrap();
+}
+
+#[test]
+fn snapshot_keeps_the_previous_route_until_the_writer_finishes_its_line() {
+    use axiom::orch::receipts::{record_routing, RoutingReceipt};
+    use std::sync::mpsc::sync_channel;
+
+    let home = common::temp();
+    let store = store(home.path(), "w-1234567890123-abcdef");
+    units(&store, &[("pending", "pending")]);
+    let mut route = RoutingReceipt {
+        unit: "pending".into(), attempt: "1".into(), tier: None, effort: None, risk: None,
+        model_assigned: "first".into(), model_used: None, rule: "test".into(),
+        reason: String::new(), settings_version: None,
+    };
+    record_routing(&store, &route).unwrap();
+    route.model_used = Some("second".into());
+    let path = store.join("receipts/routing.jsonl");
+    let (written, ready) = sync_channel(0);
+    let (resume, next) = sync_channel(0);
+    let states = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let bytes = serde_json::to_vec(&route).unwrap();
+            for chunk in [&bytes[..1], &bytes[1..], b"\n"] {
+                append(&path, chunk);
+                written.send(()).unwrap();
+                next.recv().unwrap();
+            }
+        });
+        (0..3).map(|_| {
+            ready.recv().unwrap();
+            let result = collect_first_pass(std::slice::from_ref(&store))
+                .map(|rows| rows.into_iter().map(|r| r.worker_model).collect::<Vec<_>>());
+            resume.send(()).unwrap();
+            result
+        }).collect::<Vec<_>>()
+    });
+    for (actual, expected) in states.iter().zip(["first", "first", "second"]) {
+        assert_eq!(
+            actual.as_deref().ok(), Some([expected.to_owned()].as_slice()),
+            "a routing snapshot must expose only newline-terminated receipts during append: {actual:?}"
+        );
+    }
+    append(&store.join("receipts/routing.jsonl"), b"invalid\n");
+    assert!(collect_first_pass(&[store]).is_err(), "a malformed complete routing receipt must surface");
+}
+
+#[test]
+fn snapshot_waits_for_unit_and_event_line_terminators() {
+    let home = common::temp();
+    let store = root_sample(home.path(), "project", "first");
+    let stores = std::slice::from_ref(&store);
+    let event_path = store.join("events.jsonl");
+    let unit_path = store.join("units.tsv");
+    let second = worker(2, "r2", "v", "second", "high", "parser", true);
+    append(&event_path, second.to_string().as_bytes());
+    append(&unit_path, b"v\tm\tpending\t\t\t\tmissing");
+    let first = collect_first_pass(stores).unwrap();
+    assert_eq!(
+        first.iter().map(|row| (row.worker_model.as_str(), row.unfinished)).collect::<Vec<_>>(),
+        [("first", 0)], "an unterminated unit or event must not enter first-pass statistics"
+    );
+    append(&unit_path, b"\n");
+    assert_eq!(collect_first_pass(stores).unwrap().iter().map(|r| r.unfinished).sum::<u64>(), 1);
+    append(&event_path, b"\n");
+    assert!(astra_summary(home.path(), "project").contains("model=second"));
+    append(&unit_path, b"broken\t\xff");
+    assert!(collect(stores).is_ok(), "incomplete UTF-8 in the unit tail must not discard completed reviews");
+    append(&unit_path, b"\n");
+    assert!(collect(stores).is_err(), "a malformed complete unit must surface");
+}
+
+#[test]
+fn snapshot_waits_for_fix_evidence_line_terminators() {
+    let home = common::temp();
+    let store = store(home.path(), "w-1234567890123-abcdef");
+    write_events(&store, &[review(1, "r", "reviewer", "r", "m", "original", &["src/"], true, 0)]);
+    fix(&store, "src/lib.rs", "2025-01-01T00:00:00.000Z");
+    let path = store.join("reports/fix.evidence.tsv");
+    let stores = std::slice::from_ref(&store);
+    append(&path, b"fixes\toriginal\t0\t\t2026-01-02T00:00:00.000Z");
+    assert_eq!(
+        collect(stores).unwrap()[0].escapes, 0,
+        "an unterminated evidence row must not count as a review escape"
+    );
+    append(&path, b"\n");
+    assert_eq!(collect(stores).unwrap()[0].escapes, 1);
+    append(&path, b"broken\n");
+    assert!(collect(stores).is_err(), "a malformed complete evidence row must surface");
+}
+
+#[test]
+fn caller_owned_snapshots_match_the_file_collectors() {
+    use axiom::base::events::read_events;
+    use axiom::usage::review_stats::{astra_summary_data, collect_data, collect_first_pass_data, FirstPassInput, ReviewInput};
+
+    let home = common::temp();
+    let store = root_sample(home.path(), "project", "snapshot-model");
+    let events = read_events(&store, 0).unwrap();
+    let first_pass = || FirstPassInput {
+        events: events.clone(),
+        units: vec![("u".into(), "verified".into())],
+        routing: Default::default(),
+        self_check_fixes: Default::default(),
+    };
+    assert_eq!(astra_summary_data("project", [first_pass()]), astra_summary(home.path(), "project"));
+    assert_eq!(collect_first_pass_data([first_pass()]), collect_first_pass(std::slice::from_ref(&store)).unwrap());
+    assert_eq!(collect_data([ReviewInput { events, fixes: vec![] }]), collect(&[store]).unwrap());
 }
 #[test]
 fn wish_subdir_store_still_summarised() {
@@ -132,6 +309,7 @@ fn root_layout_foreign_home_excluded() {
 }
 #[test]
 fn empty_home_gives_empty_summary() {
+    axiom::cli::compose::compose();
     let h = common::temp();
     assert_eq!(astra_summary(&h.path().join("missing-home"), "project"), "");
     assert_eq!(astra_summary(h.path(), "project"), "");
@@ -249,6 +427,7 @@ fn summary_is_bounded() {
 }
 
 fn bridge_prompt(home: &Path, data: bool, mode: &str) -> String {
+    axiom::cli::compose::compose();
     use axiom::bridge::{Bridge,Config,call};
     let repo=home.join("repo"); fs::create_dir_all(repo.join("src")).unwrap();
     let git=|args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());

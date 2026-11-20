@@ -1,0 +1,321 @@
+#[path = "isolation_support/drive.rs"]
+mod drive;
+#[path = "isolation_support/keys.rs"]
+mod keys;
+
+#[cfg(windows)]
+#[path = "release_support/mod.rs"]
+mod release_support;
+
+use drive::{Command, Invocation};
+use std::path::PathBuf;
+
+const SIX: [&str; 6] = ["inspect", "navigate", "act", "perf", "logs", "health"];
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|a| (*a).to_owned()).collect()
+}
+fn parsed(list: &[&str]) -> Result<Command, String> {
+    drive::parse(&args(list)).map(|invocation| invocation.command)
+}
+fn tool() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_desk-drive"))
+}
+
+#[test]
+fn cli_lists_six_groups_without_eval() {
+    let (code, stdout, stderr) = drive::run_tool(&tool(), &["groups"]).expect("run desk-drive groups");
+    assert_eq!(code, 0, "groups must succeed: {stderr}");
+    let listed: Vec<&str> = stdout.lines().filter_map(|line| line.split(':').next()).map(str::trim).collect();
+    assert_eq!(listed, SIX, "desk-drive groups must list exactly the six groups in order, got: {stdout}");
+    let lowered = stdout.to_lowercase();
+    for banned in ["eval", "setter", "inject", "exec"] {
+        assert!(!lowered.contains(banned), "the group list must not offer {banned}: {stdout}");
+    }
+    for (group, commands) in drive::GROUPS {
+        for (name, _) in *commands {
+            assert!(stdout.contains(name), "group {group} must list command {name}: {stdout}");
+        }
+    }
+
+    for refused in [&["eval", "1+1"][..], &["act", "eval", "x"], &["act", "set-state", "x"], &["health", "exec", "x"], &[]] {
+        let (code, _, stderr) = drive::run_tool(&tool(), refused).expect("run desk-drive");
+        assert_ne!(code, 0, "{refused:?} must be refused");
+        assert!(stderr.contains("unknown") || stderr.contains("usage"), "{refused:?} must name the problem: {stderr}");
+    }
+    let names: Vec<&str> = drive::GROUPS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, SIX);
+    for (_, commands) in drive::GROUPS {
+        for (name, _) in *commands {
+            for banned in ["eval", "set", "exec", "script", "inject"] {
+                assert!(!name.contains(banned), "command {name} must not be an escape hatch");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_command_parses_to_its_variant() {
+    let cases: Vec<(Vec<&str>, Command)> = vec![
+        (vec!["groups"], Command::Groups),
+        (vec!["help"], Command::Help),
+        (vec!["inspect", "info"], Command::InspectInfo),
+        (vec!["inspect", "screenshot"], Command::InspectScreenshot(None)),
+        (vec!["inspect", "screenshot", "out.png"], Command::InspectScreenshot(Some("out.png".into()))),
+        (vec!["inspect", "targets"], Command::InspectTargets),
+        (vec!["navigate", "open", "paper.write"], Command::NavigateOpen { target: "paper.write".into(), state: None }),
+        (vec!["navigate", "open", "run", "--state", "empty"], Command::NavigateOpen { target: "run".into(), state: Some("empty".into()) }),
+        (vec!["act", "click", "120", "-4"], Command::ActClick { x: 120, y: -4 }),
+        (vec!["act", "wheel", "-120"], Command::ActWheel(-120)),
+        (vec!["act", "key", "Enter"], Command::ActKey(0x0D)),
+        (vec!["act", "type", "hello world"], Command::ActType("hello world".into())),
+        (vec!["perf", "record"], Command::PerfRecord),
+        (vec!["perf", "wait-ready"], Command::PerfWaitReady { timeout_secs: 30 }),
+        (vec!["perf", "wait-ready", "--timeout", "5"], Command::PerfWaitReady { timeout_secs: 5 }),
+        (vec!["logs", "tail"], Command::LogsTail(40)),
+        (vec!["logs", "tail", "7"], Command::LogsTail(7)),
+        (vec!["health", "doctor"], Command::HealthDoctor),
+        (vec!["health", "cleanup"], Command::HealthCleanup),
+        (vec!["health", "relaunch"], Command::HealthRelaunch { args: vec![] }),
+        (vec!["health", "relaunch", "--", "--light", "--english"], Command::HealthRelaunch { args: vec!["--light".into(), "--english".into()] }),
+    ];
+    let mut errors = Vec::new();
+    for (input, expected) in cases {
+        match parsed(&input) {
+            Ok(got) if got == expected => {}
+            other => errors.push(format!("{input:?}: expected {expected:?}, got {other:?}")),
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    let global = drive::parse(&args(&["--session", "S", "--exe", "E.exe", "health", "doctor"])).expect("global flags");
+    assert_eq!(global, Invocation { session: Some("S".into()), exe: Some("E.exe".into()), command: Command::HealthDoctor });
+}
+
+#[test]
+fn bad_invocations_are_refused_by_name() {
+    for (input, needle) in [
+        (vec!["eval", "x"], "unknown group"),
+        (vec!["inspect", "set"], "unknown command"),
+        (vec!["act", "key", "NoSuchKey"], "unknown key"),
+        (vec!["act", "click", "1"], "usage"),
+        (vec!["act", "click", "a", "b"], "usage"),
+        (vec!["act", "wheel", "999999"], "usage"),
+        (vec!["navigate", "open"], "usage"),
+        (vec!["perf", "wait-ready", "--timeout", "soon"], "usage"),
+        (vec!["logs", "tail", "many"], "usage"),
+        (vec!["--session"], "usage"),
+        (vec![], "usage"),
+    ] {
+        let error = parsed(&input).expect_err(&format!("{input:?} must be refused"));
+        assert!(error.contains(needle), "{input:?}: expected {needle:?} in {error:?}");
+    }
+}
+
+#[test]
+fn key_names_map_to_virtual_keys() {
+    for (name, code) in [("Enter", 0x0D), ("escape", 0x1B), ("TAB", 0x09), ("space", 0x20), ("left", 0x25), ("a", 0x41), ("Z", 0x5A), ("7", 0x37), ("f1", 0x70), ("F12", 0x7B), ("delete", 0x2E)] {
+        assert_eq!(keys::key_code(name), Some(code), "key {name}");
+    }
+    for name in ["", "f13", "ctrl", "ab", "f0", "é", "eval"] {
+        assert_eq!(keys::key_code(name), None, "key {name:?} must be unknown");
+    }
+}
+
+fn session_in(dir: &std::path::Path) -> drive::Session {
+    drive::Session {
+        pid: 4242,
+        start: 133_000_000_000_000_000,
+        exe: dir.join("chronos.exe"),
+        home: dir.join("home"),
+        perf_log: dir.join("perf.jsonl"),
+        stderr_log: dir.join("stderr.log"),
+        place: "secondary".into(),
+    }
+}
+
+#[test]
+fn session_round_trips_and_a_missing_session_is_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = drive::Session::load(dir.path()).expect_err("no session file yet");
+    assert!(missing.contains("no desk-drive session") && missing.contains("health relaunch"), "{missing}");
+    let session = session_in(dir.path());
+    session.save(dir.path()).expect("save session");
+    assert_eq!(drive::Session::load(dir.path()).expect("load session"), session);
+    std::fs::write(dir.path().join("session.json"), "{not json").unwrap();
+    let corrupt = drive::Session::load(dir.path()).expect_err("corrupt session must fail loudly");
+    assert!(corrupt.contains("session.json"), "{corrupt}");
+}
+
+#[test]
+fn logs_tail_returns_the_last_lines_or_fails_loudly() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("app.log");
+    std::fs::write(&log, "one\ntwo\nthree\nfour\n").unwrap();
+    assert_eq!(drive::tail(&log, 2).expect("tail"), "three\nfour\n");
+    assert_eq!(drive::tail(&log, 10).expect("tail"), "one\ntwo\nthree\nfour\n");
+    let error = drive::tail(&dir.path().join("none.log"), 3).expect_err("a missing log must be an error");
+    assert!(error.contains("none.log"), "{error}");
+}
+
+#[test]
+fn perf_summary_reports_readiness_and_counts() {
+    let log = "{\"t\":\"first_frame\",\"since_start_us\":100}\nnot json\n{\"t\":\"frame\"}\n{\"t\":\"frame\"}\n{\"t\":\"pixel\",\"seq\":1,\"latency_us\":900}\n";
+    let waiting = drive::perf_summary(log);
+    assert!(waiting.contains("frames: 2") && waiting.contains("first_frame: yes") && waiting.contains("content_ready: no"), "{waiting}");
+    assert!(waiting.contains("pixel_latency_max_us: 900"), "{waiting}");
+    let ready = drive::perf_summary(&format!("{log}{{\"t\":\"content_ready\",\"since_start_us\":2700000}}\n"));
+    assert!(ready.contains("content_ready: yes"), "{ready}");
+    let reversed = drive::perf_summary("{\"t\":\"content_ready\"}\n{\"t\":\"first_frame\"}\n");
+    assert!(reversed.contains("content_ready: no"), "content_ready before first_frame is not readiness: {reversed}");
+}
+
+#[test]
+fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_in(dir.path());
+    std::fs::create_dir_all(&session.home).unwrap();
+    std::fs::write(session.home.join("scratch.db"), "scratch").unwrap();
+    std::fs::write(&session.perf_log, "{\"t\":\"first_frame\"}\n").unwrap();
+    std::fs::write(&session.stderr_log, "stderr text\n").unwrap();
+    session.save(dir.path()).expect("save session");
+    let evidence = dir.path().join("evidence");
+    std::fs::create_dir_all(&evidence).unwrap();
+    std::fs::write(evidence.join("shot.png"), "png bytes").unwrap();
+
+    let stopped = std::cell::RefCell::new(Vec::new());
+    let kept = drive::cleanup_session(dir.path(), &|pid, start| {
+        stopped.borrow_mut().push((pid, start));
+        Ok(())
+    })
+    .expect("cleanup");
+    assert_eq!(*stopped.borrow(), vec![(4242, 133_000_000_000_000_000)], "stop exactly the recorded pid and start time");
+    assert!(!session.home.exists(), "the scratch home must be removed");
+    assert!(!dir.path().join("session.json").exists(), "the session record must be removed");
+    assert_eq!(std::fs::read(evidence.join("shot.png")).unwrap(), b"png bytes", "earlier evidence must survive");
+    for kept_file in ["perf.jsonl", "stderr.log"] {
+        let copied = std::fs::read_to_string(evidence.join(kept_file)).unwrap_or_default();
+        assert!(!copied.is_empty(), "{kept_file} must be copied into evidence before removal");
+    }
+    assert!(kept.iter().all(|path| path.exists()) && kept.len() >= 3, "cleanup must report the evidence it kept: {kept:?}");
+
+    let again = drive::cleanup_session(dir.path(), &|_, _| panic!("no process is recorded any more"));
+    assert!(again.expect_err("a second cleanup has nothing to clean").contains("no desk-drive session"));
+
+    let failing = tempfile::tempdir().unwrap();
+    let session = session_in(failing.path());
+    std::fs::write(&session.perf_log, "x\n").unwrap();
+    session.save(failing.path()).expect("save session");
+    let error = drive::cleanup_session(failing.path(), &|_, _| Err("cannot stop".into())).expect_err("a process that will not stop is an error");
+    assert!(error.contains("cannot stop"), "{error}");
+    assert!(failing.path().join("session.json").exists(), "a failed stop must keep the session so cleanup can be retried");
+}
+
+#[test]
+fn verify_skill_is_complete_and_its_map_resolves() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
+    let skill = std::fs::read_to_string(root.join("SKILL.md")).expect("verify-chronos/SKILL.md");
+    assert!(skill.starts_with("---
+name: verify-chronos
+description: "), "frontmatter must register the skill");
+    for section in ["## Launch", "## Doctor", "## Drive", "## Evidence", "## Cleanup", "## Helpers"] {
+        assert!(skill.contains(section), "SKILL.md must have {section}");
+    }
+    for group in SIX {
+        assert!(skill.contains(group), "SKILL.md must name the {group} group");
+    }
+    let index = std::fs::read_to_string(root.join("features/README.md")).expect("features/README.md");
+    let linked: Vec<&str> = index.lines().filter_map(|line| line.split("](").nth(1)).filter_map(|rest| rest.split(')').next()).collect();
+    assert!(linked.len() >= 3, "the map must list features: {linked:?}");
+    for file in linked {
+        let text = std::fs::read_to_string(root.join("features").join(file)).unwrap_or_else(|e| panic!("mapped feature file {file}: {e}"));
+        for heading in ["## Sub-features", "## How to get to it (user POV)", "## Driving it with desk-drive", "## Gotchas"] {
+            assert!(text.contains(heading), "{file} must have {heading}");
+        }
+    }
+}
+
+#[cfg(windows)]
+struct Managed {
+    session: PathBuf,
+    exe: PathBuf,
+}
+#[cfg(windows)]
+impl Managed {
+    fn new(name: &str) -> Self {
+        let exe = release_support::release_exe("chronos").expect("release executable for the tree under test");
+        let session = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&session);
+        Self { session, exe }
+    }
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let session = self.session.to_str().expect("UTF-8 session path");
+        let exe = self.exe.to_str().expect("UTF-8 exe path");
+        let mut full = vec!["--session", session, "--exe", exe];
+        full.extend_from_slice(args);
+        drive::run_tool(&tool(), &full).expect("run desk-drive")
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, stdout, stderr) = self.run(args);
+        assert_eq!(code, 0, "desk-drive {args:?} failed: {stdout}{stderr}");
+        stdout
+    }
+}
+#[cfg(windows)]
+impl Drop for Managed {
+    fn drop(&mut self) {
+        let _ = self.run(&["health", "cleanup"]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn six_groups_drive_isolated_instance() {
+    let app = Managed::new("desk-drive-six-groups");
+    let launched = app.ok(&["health", "relaunch"]);
+    assert!(launched.contains("placed secondary") || launched.contains("placed offscreen"),
+        "the instance must never be placed on the primary display: {launched}");
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    assert!(app.ok(&["perf", "record"]).contains("content_ready: yes"));
+    assert!(app.ok(&["inspect", "targets"]).lines().count() > 3, "targets list");
+    let info = app.ok(&["inspect", "info"]);
+    assert!(info.contains("alive: true") && info.contains("running binary_id"), "{info}");
+    let shot = app.ok(&["inspect", "screenshot"]);
+    assert!(shot.contains("sha256"), "{shot}");
+    app.ok(&["act", "wheel", "-120"]);
+    app.ok(&["act", "click", "300", "200"]);
+    app.ok(&["act", "key", "Escape"]);
+    app.ok(&["act", "type", "x"]);
+    app.ok(&["logs", "tail", "5"]);
+    app.ok(&["health", "doctor"]);
+    app.ok(&["navigate", "open", "usage"]);
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    let (code, _, stderr) = app.run(&["act", "key", "NoSuchKey"]);
+    assert_ne!(code, 0, "unknown keys are refused: {stderr}");
+    app.ok(&["health", "cleanup"]);
+    let (code, _, stderr) = app.run(&["health", "doctor"]);
+    assert_ne!(code, 0, "no instance remains after cleanup");
+    assert!(stderr.contains("no desk-drive session"), "{stderr}");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn proving_run_keeps_evidence_after_cleanup() {
+    let app = Managed::new("desk-drive-proving-run");
+    app.ok(&["health", "relaunch", "--", "--target", "usage"]);
+    app.ok(&["perf", "wait-ready", "--timeout", "30"]);
+    app.ok(&["health", "doctor"]);
+    let shot = app.ok(&["inspect", "screenshot"]);
+    let cleaned = app.ok(&["health", "cleanup"]);
+    assert!(cleaned.contains("evidence kept"), "{cleaned}");
+    let evidence = app.session.join("evidence");
+    let names: Vec<String> = std::fs::read_dir(&evidence).expect("evidence directory survives cleanup")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    for expected in ["perf.jsonl", "stderr.log"] {
+        assert!(names.iter().any(|n| n == expected), "{expected} must survive cleanup: {names:?}");
+    }
+    let png = names.iter().find(|n| n.ends_with(".png")).unwrap_or_else(|| panic!("the screenshot must survive cleanup: {names:?} after {shot}"));
+    assert!(std::fs::metadata(evidence.join(png)).unwrap().len() > 1000, "the evidence screenshot must be a real image");
+    assert!(!app.session.join("home").exists(), "the scratch home is removed");
+}

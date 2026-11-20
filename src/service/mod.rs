@@ -1,4 +1,5 @@
 pub mod client;
+pub mod diagnostics;
 pub mod launcher;
 pub mod lock;
 pub mod login;
@@ -7,6 +8,7 @@ pub mod recover;
 pub mod scheduler;
 pub mod server;
 pub mod tray;
+pub mod steer;
 pub use client::{Client, Subscription};
 pub use protocol::{HostedWish, Snapshot, StartRequest, WireEvent};
 pub use server::{RunningService, Server, ServerOptions};

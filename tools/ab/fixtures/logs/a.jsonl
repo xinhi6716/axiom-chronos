@@ -1,0 +1,2 @@
+{"type":"assistant","session_id":"session-a","message":{"id":"message-1","model":"claude-sonnet-5-5","usage":{"input_tokens":100000,"cache_read_input_tokens":200000,"cache_creation_input_tokens":50000,"cache_creation":{"ephemeral_5m_input_tokens":30000,"ephemeral_1h_input_tokens":20000},"output_tokens":1000}}}
+{"type":"assistant","session_id":"session-a","message":{"id":"message-2","model":"claude-sonnet-5-5","usage":{"input_tokens":20000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":10000,"output_tokens":1000}}}
