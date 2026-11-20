@@ -249,6 +249,12 @@ fn foreign_grouped_popup_import_cannot_shadow_the_shared_menu() {
 }
 
 #[test]
+fn shared_popup_type_annotations_are_allowed() {
+    assert!(foreign_popup_menus("let menu: PopupMenu = PopupMenu::new(id, tokens);").is_empty(),
+        "a bare PopupMenu type annotation refers to the existing components import");
+}
+
+#[test]
 fn panel_visibility_requires_nonzero_dimensions_and_visible_window() {
     assert!(!panel_visible(0.0, 100.0, true));
     assert!(!panel_visible(100.0, 0.0, true));

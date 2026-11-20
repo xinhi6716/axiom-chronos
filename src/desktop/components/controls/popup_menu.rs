@@ -2,7 +2,7 @@
 use super::button::ring;
 use super::keys::{self, Cancel, Confirm, MoveDown, MoveUp};
 use crate::desktop::components::tokens::{
-    button_colors, radius, space, ButtonVariant, Density, Radius, Step, Tokens,
+    button_colors, radius, space, ButtonColors, ButtonVariant, Density, Radius, Step, Tokens,
 };
 use gpui_kit::{
     div, AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
@@ -80,6 +80,9 @@ impl PopupMenu {
     fn tab_stop(&self) -> bool {
         true
     }
+    fn item_colors(&self, selected: bool) -> ButtonColors {
+        button_colors(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, &self.tokens)
+    }
     fn focus_ring(&self, focused: bool) -> Vec<gpui_kit::BoxShadow> {
         ring(focused, &self.tokens)
     }
@@ -139,6 +142,8 @@ impl RenderOnce for PopupMenu {
         let confirm_entries = self.entries.clone();
         let confirm_dismiss = self.dismiss.clone();
         let cancel_dismiss = self.dismiss.clone();
+        let normal = self.item_colors(false);
+        let highlighted = self.item_colors(true);
         let mut panel = div()
             .id(self.id.clone())
             .test_support()
@@ -203,7 +208,7 @@ impl RenderOnce for PopupMenu {
                     handler,
                 } => {
                     let selected = selection == Some(index);
-                    let colors = button_colors(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, &self.tokens);
+                    let colors = if selected { highlighted } else { normal };
                     let mut item = div().id(id).test_support().role(Role::MenuItem)
                         .aria_label(label.clone()).aria_selected(selected)
                         .px(space(Density::default(), Step::Sm)).py(space(Density::default(), Step::Xs))
@@ -313,6 +318,14 @@ impl RenderOnce for ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_selection_is_visible_on_the_menu_surface() {
+        for tokens in crate::desktop::theme::both() {
+            let menu = PopupMenu::new("menu", &tokens);
+            assert_ne!(menu.item_colors(true).background, tokens.raised,
+                "the keyboard-selected row needs a visible fill on the menu surface");
+        }
+    }
     #[test]
     fn fresh_menu_selects_first_enabled_item() {
         let menu = PopupMenu::new("initial", &crate::desktop::theme::night())
