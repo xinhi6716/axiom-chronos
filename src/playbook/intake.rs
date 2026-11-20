@@ -87,12 +87,17 @@ pub fn design_checkpoint(wish: &str) -> bool {
 }
 
 fn no_changes(text: &str) -> bool {
-    text.lines().any(|line| {
-        let value = match line.split_once(':') {
-            Some((key, value)) if matches!(key.trim(), "constraints" | "constraint") => value,
-            _ => line,
-        };
-        value.split([';', ',', '.', '!', '?']).any(|clause| {
+    text.lines()
+        .flat_map(|line| {
+            let value = match line.split_once(':') {
+                Some((key, value)) if matches!(key.trim(), "constraints" | "constraint") => value,
+                _ => line,
+            };
+            value.split([';', ',', '.', '!', '?'])
+        })
+        .flat_map(|clause| clause.split(" but "))
+        .flat_map(|clause| clause.split(" and "))
+        .any(|clause| {
             let clause = clause.trim();
             let clause = clause.strip_prefix("please ").unwrap_or(clause);
             let no_code = [
@@ -126,7 +131,6 @@ fn no_changes(text: &str) -> bool {
                 })
             })
         })
-    })
 }
 
 pub(super) fn parity(wish: &str) -> bool {
