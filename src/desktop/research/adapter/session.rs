@@ -23,25 +23,7 @@ pub(in crate::desktop::research) fn session_queue(home: &Path) -> mpsc::Sender<S
                 for command in rx {
                     match command {
                         SessionCommand::Update(change, reply) => {
-                            let mut prefs = engine::session::load(&home);
-                            match change {
-                                SessionUpdate::Remember(reference) => {
-                                    engine::session::remember(&mut prefs, engine_ref(&reference))
-                                }
-                                SessionUpdate::Tab(id, tab) => {
-                                    prefs.views.entry(id).or_default().tab = tab
-                                }
-                                SessionUpdate::View(id, tab, view) => {
-                                    prefs
-                                        .views
-                                        .entry(id)
-                                        .or_default()
-                                        .tabs
-                                        .insert(tab, engine_view(&view));
-                                }
-                            }
-                            let result = engine::session::save(&home, &prefs).map(|_| prefs);
-                            let _ = reply.send(result);
+                            let _ = reply.send(apply_update(&home, change));
                         }
                         SessionCommand::Load(reply) => {
                             let _ = reply.send(display_prefs(&engine::session::load(&home)));
@@ -56,6 +38,26 @@ pub(in crate::desktop::research) fn session_queue(home: &Path) -> mpsc::Sender<S
             tx
         })
         .clone()
+}
+
+fn apply_update(home: &Path, change: SessionUpdate) -> Res<SessionPrefs> {
+    let mut prefs = engine::session::load_for_update(home)?;
+    match change {
+        SessionUpdate::Remember(reference) => {
+            engine::session::remember(&mut prefs, engine_ref(&reference))
+        }
+        SessionUpdate::Tab(id, tab) => prefs.views.entry(id).or_default().tab = tab,
+        SessionUpdate::View(id, tab, view) => {
+            prefs
+                .views
+                .entry(id)
+                .or_default()
+                .tabs
+                .insert(tab, engine_view(&view));
+        }
+    }
+    engine::session::save(home, &prefs)?;
+    Ok(prefs)
 }
 
 fn display_ref(r: &ResearchRef) -> dto::ResearchRef {

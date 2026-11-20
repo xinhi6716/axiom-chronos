@@ -88,7 +88,7 @@ impl Rig {
         )
         .unwrap();
         let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
-        let paper = SessionPaper::new(home.path());
+        let paper = SessionPaper::with_data_home(home.path(), home.path());
         Self {
             home,
             slots,
@@ -565,7 +565,6 @@ import pathlib, sys, time
 record = pathlib.Path(sys.argv[1])
 pending = record.with_suffix('.pending')
 publish = record.with_suffix('.publish')
-record.touch()
 pending.write_text(sys.argv[2], encoding='utf-8')
 deadline = time.monotonic() + 5
 while not publish.exists():
