@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
 fn goal(project_dir: &std::path::Path) -> Goal {
-    axiom::compose_graph();
     serde_json::from_value(json!({
         "wish": "unique wish never copied into the packet",
         "wish_id": "w-1234567890123-abcdef",
@@ -24,6 +23,7 @@ fn goal(project_dir: &std::path::Path) -> Goal {
 
 #[test]
 fn empty_graph_constraints_hash_and_small_budget() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let path = project.path().join("CONSTRAINTS.md");
@@ -77,6 +77,7 @@ fn empty_graph_constraints_hash_and_small_budget() {
 
 #[test]
 fn unavailable_preserves_project_constraints() {
+    axiom::compose_graph();
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("file-home");
     fs::write(&home, "not a directory").unwrap();
@@ -99,6 +100,7 @@ fn unavailable_preserves_project_constraints() {
 
 #[test]
 fn inject_is_once_and_does_not_change_goal() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let g = goal(project.path());
@@ -126,6 +128,7 @@ fn inject_is_once_and_does_not_change_goal() {
 
 #[test]
 fn bundles_are_included_or_omitted_whole() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     fs::write(
@@ -167,6 +170,7 @@ fn bundles_are_included_or_omitted_whole() {
 
 #[test]
 fn deadline_produces_partial_state() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     fs::write(project.path().join("example.rs"), "pub fn needle() {}\n").unwrap();
