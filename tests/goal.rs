@@ -143,7 +143,10 @@ fn done_requires_verified_units_and_current_evidence() {
         goal::set_status(home, "s", "done", None).unwrap_err().kind,
         "not_done"
     );
-    completion_fixture::full_passes(&store, &repo);
+    let mut repeated = orch::evidence(&store, "unit").unwrap().into_iter().map(|r| r.ts).max();
+    completion_fixture::full_passes_with_clock(&store, &repo, || {
+        repeated.take().unwrap_or_else(axiom::base::now_iso)
+    });
     orch::append_evidence(&store, "_stages", &orch::Evidence {
         kind: "rewrite".into(), command: "model".into(), exit_code: 0,
         commit: String::new(), ts: axiom::base::now_iso(),

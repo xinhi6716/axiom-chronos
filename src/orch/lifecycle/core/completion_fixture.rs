@@ -28,6 +28,10 @@ pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
 }
 
 pub fn full_passes(store: &Path, repo: &Path) {
+    full_passes_with_clock(store, repo, base::now_iso);
+}
+
+pub fn full_passes_with_clock(store: &Path, repo: &Path, mut sample: impl FnMut() -> String) {
     let command = "git diff --check";
     let run = orch::record_full(store, repo, Some(command)).unwrap();
     assert_eq!(run.exit_code, 0, "{}", run.output);
@@ -41,7 +45,7 @@ pub fn full_passes(store: &Path, repo: &Path) {
         .unwrap();
     for platform in ["windows", "linux"] {
         let row = json!({"tree": tree, "platform": platform, "toolchain": format!("{platform} fixture"),
-            "command": command, "exit": 0, "provenance": "local", "ts": base::now_iso()});
+            "command": command, "exit": 0, "provenance": "local", "ts": sample()});
         writeln!(journal, "{row}").unwrap();
     }
 }
