@@ -585,7 +585,7 @@ mod tests {
             let path = if action == Action::Delete { &parent } else { &child };
             let item = planned(&entry, path.to_path_buf(), action, "test", Some(7));
             let (paused, pause) = mpsc::channel();
-            let (continue_io, resume) = mpsc::channel();
+            let (continue_io, resume) = mpsc::channel::<()>();
             let (leased, lease) = mpsc::channel();
             thread::scope(|scope| {
                 let cleanup = scope.spawn(move || {
