@@ -350,7 +350,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
         if let Some(cp) = pending {
             let guard = base::events::lock_within(store,"release_claim",std::time::Instant::now())?;
-            return replay_release(store, cp, disk, &guard);
+            return replay_release(store, cp, disk, guard);
         }
         let mut disk = check_owner(store, unit, attempt_id)?;
         let index = disk
@@ -376,7 +376,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
             write_checkpoint(store,&cp)?;
         }
         save_claims(store, &disk)?;
-        complete_release(store,unit,attempt_id,event_guard.as_ref().filter(|_| verified_candidate).map(|guard| (guard,removed.module.as_str())))
+        complete_release(store, unit, attempt_id, event_guard, verified_candidate.then_some(removed.module.as_str()))
     }); match result {
         Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => {
             drop(base::events::lock_within(store,"release_claim",deadline)?);
@@ -384,19 +384,21 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         other => return other,
     }}
 }
-fn complete_release(store:&Path,unit:&str,attempt_id:&str,event:Option<(&base::events::EventLock,&str)>) -> Res<()> {
-    discard_local(store,unit,attempt_id)?;
-    if let Some((guard,module)) = event {
+fn complete_release(store: &Path, unit: &str, attempt_id: &str, event: Option<base::events::EventLock>, module: Option<&str>) -> Res<()> {
+    if let (Some(guard), Some(module)) = (&event, module) {
         if scheduler::module_verified(store,module)? { guard.verified_once(module,attempt_id)?; }
     }
+    drop(event);
+    discard_local(store,unit,attempt_id)?;
     match std::fs::remove_file(checkpoint_path(store,unit)) {
         Err(e) if e.kind()!=std::io::ErrorKind::NotFound => Err(Failure::new("io",e.to_string())),
         _ => Ok(()),
     }
 }
-fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, guard: &base::events::EventLock) -> Res<()> {
+fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, guard: base::events::EventLock) -> Res<()> {
     let index = claims.iter().position(|claim| claim.unit == cp.unit);
     if index.is_some_and(|i| claims[i].attempt != cp.attempt_id) {
+        drop(guard);
         discard_local(store, &cp.unit, &cp.attempt_id)?;
         return Err(Failure::new("conflict", "release intent belongs to a previous owner"));
     }
@@ -407,7 +409,7 @@ fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, gua
         claims.remove(i);
         save_claims(store, &claims)?;
     }
-    complete_release(store, &cp.unit, &cp.attempt_id, cp.release_module.as_deref().map(|m| (guard, m)))
+    complete_release(store, &cp.unit, &cp.attempt_id, Some(guard), cp.release_module.as_deref())
 }
 fn verified_lock_busy(e: &Failure) -> bool { e.kind == "lock_timeout" && e.message.contains("operation=release_claim") }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
@@ -656,7 +658,7 @@ pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
             continue;
         }
         let guard = base::events::lock_within(store, "reconcile_releases", std::time::Instant::now())?;
-        replay_release(store, &cp, claims, &guard)?;
+        replay_release(store, &cp, claims, guard)?;
         reconciled += 1;
     }
     Ok(reconciled)
