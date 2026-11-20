@@ -119,6 +119,35 @@ mod tests {
     use std::{fs, process::Command, sync::Barrier, thread};
 
     #[test]
+    fn heartbeat_times_respect_archived_evidence_after_restart() {
+        use std::io::Write;
+        let store = tempfile::tempdir().unwrap();
+        let reports = store.path().join("reports");
+        fs::create_dir(&reports).unwrap();
+        let file = fs::File::create(reports.join("u.evidence.tsv.gz")).unwrap();
+        let mut archive = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        writeln!(
+            archive,
+            "kind\tcommand\texit_code\tcommit\tts\nreview\tr\t0\tc\t2100-01-01T00:00:00.000Z"
+        )
+        .unwrap();
+        archive.finish().unwrap();
+        let event = events::heartbeat(store.path()).unwrap();
+        let floor = 4_102_444_800_000;
+        assert!(
+            event.ts_ms >= floor,
+            "event missed the archived evidence floor"
+        );
+        let emitted =
+            super::super::parse_timestamp(event.data["emitted_at"].as_str().unwrap()).unwrap();
+        assert!(
+            emitted >= floor && emitted <= event.ts_ms,
+            "heartbeat emission {emitted} is outside the store clock [{floor}, {}]",
+            event.ts_ms
+        );
+    }
+
+    #[test]
     fn store_samples_honor_wall_time_already_issued_to_evidence() {
         const CHILD: &str = "AXIOM_TEST_CLOCK_ROLLBACK_CHILD";
         if std::env::var_os(CHILD).is_none() {
