@@ -81,7 +81,7 @@ adds_change = true
 code = ["src/engine/pstack.rs::select"]
 tests = [
   { fn = "tests/pstack_principles.rs::select_parser_unit_returns_boundary_discipline", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/pstack_principles.rs::brief_map_and_policy_text_parsed_only_at_their_boundaries", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_principles.rs::policy_json_parsed_only_in_policy_rs", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]

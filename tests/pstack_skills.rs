@@ -902,6 +902,13 @@ fn pstack_skills_map_satisfies_drift_guard_rules() {
         let pattern = Regex::new(&format!(r#"(?m)^{key}\s*=\s*"([^"]+)"$"#)).unwrap();
         pattern.captures(block).map(|cap| cap[1].to_owned())
     };
+    for eol in ["\n", "\r\n"] {
+        let entry = format!("id = \"PR-02\"{eol}state = \"mechanism\"{eol}");
+        assert_eq!(
+            field(&entry, "id").as_deref(), Some("PR-02"),
+            "map entry fields must parse with checkout line ending {eol:?}"
+        );
+    }
     let quoted = Regex::new(r#""([^"]+)""#).unwrap();
     let ruling_re = Regex::new(r#"ruling\s*=\s*"([^"]*)""#).unwrap();
     let reason_re = Regex::new(r#"reason\s*=\s*"([^"]*)""#).unwrap();

@@ -1,5 +1,6 @@
 use axiom::engine::pstack::{self, UnitAttrs};
 use std::{fs, path::Path};
+use syn::visit::{self, Visit};
 
 fn attrs(risk: &[&str], scope: &[&str]) -> UnitAttrs {
     UnitAttrs {
@@ -91,53 +92,132 @@ fn principle_names_resolve_without_substring_matches() {
     assert_eq!(pstack::resolve_principles("Apply PROVE IT WORKS, not not-model-the-domain. Use `principle-boundary-discipline`, then prove-it-works again."), ["prove-it-works", "boundary-discipline"], "steering resolves distinct named principles, in mention order");
 }
 
-fn production_sources(root: &Path) -> Vec<(String, String)> {
-    let mut found = Vec::new();
+const BRIEF_MAP_BOUNDARY: &str = "src/orch/parse.rs";
+const POLICY_BOUNDARY: &str = "src/engine/policy.rs";
+
+#[derive(Default)]
+struct DocumentUse {
+    brief_or_map: bool,
+    policy: bool,
+    splits_text: bool,
+    deserializes: bool,
+}
+
+impl<'ast> Visit<'ast> for DocumentUse {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if let Some(last) = path.segments.last() {
+            match last.ident.to_string().as_str() {
+                "Brief" => self.brief_or_map = true,
+                "Map" if last.arguments.is_empty() => self.brief_or_map = true,
+                "Policy" => self.policy = true,
+                "from_slice" | "from_str" | "from_reader" | "deserialize" => {
+                    self.deserializes = true;
+                }
+                _ => {}
+            }
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.splits_text |= matches!(
+            call.method.to_string().as_str(),
+            "lines"
+                | "split"
+                | "split_once"
+                | "split_whitespace"
+                | "split_inclusive"
+                | "strip_prefix"
+        );
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        self.policy |= literal.value().rsplit(['/', '\\']).next() == Some("policy.json");
+    }
+}
+
+fn test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("test")
+            || (attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Ident>()
+                    .is_ok_and(|cfg| cfg == "test"))
+    })
+}
+
+#[derive(Default)]
+struct ParserSites {
+    brief_or_map: bool,
+    policy: bool,
+}
+
+impl ParserSites {
+    fn inspect(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: &syn::Block) {
+        if test_only(attrs) {
+            return;
+        }
+        let mut usage = DocumentUse::default();
+        usage.visit_return_type(&sig.output);
+        usage.visit_block(body);
+        let named_parser = sig.ident == "parse_brief" || sig.ident == "parse_map";
+        self.brief_or_map |=
+            (named_parser || usage.brief_or_map) && (usage.splits_text || usage.deserializes);
+        self.policy |= usage.policy && usage.deserializes;
+    }
+}
+
+impl<'ast> Visit<'ast> for ParserSites {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.inspect(&item.attrs, &item.sig, &item.block);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.inspect(&item.attrs, &item.sig, &item.block);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !test_only(&item.attrs) {
+            visit::visit_item_mod(self, item);
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !test_only(&item.attrs) {
+            visit::visit_item_impl(self, item);
+        }
+    }
+}
+
+fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
+    let mut violations = Vec::new();
     let mut stack = vec![root.join("src")];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
+        for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                let production = text.split("#[cfg(test)]").next().unwrap().to_owned();
-                let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
-                found.push((rel.replace(std::path::MAIN_SEPARATOR, "/"), production));
+                let file = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                let text = fs::read_to_string(&path).unwrap();
+                let syntax = syn::parse_file(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+                if !test_only(&syntax.attrs) {
+                    let mut sites = ParserSites::default();
+                    sites.visit_file(&syntax);
+                    if sites.brief_or_map && file != BRIEF_MAP_BOUNDARY {
+                        violations.push((file.clone(), BRIEF_MAP_BOUNDARY));
+                    }
+                    if sites.policy && file != POLICY_BOUNDARY {
+                        violations.push((file, POLICY_BOUNDARY));
+                    }
+                }
             }
-        }
-    }
-    found
-}
-
-const BRIEF_MAP_BOUNDARY: &str = "src/orch/parse.rs";
-const POLICY_BOUNDARY: &str = "src/engine/policy.rs";
-
-fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
-    let mut violations = Vec::new();
-    for (file, text) in production_sources(root) {
-        if file != BRIEF_MAP_BOUNDARY
-            && text
-                .lines()
-                .any(|line| line.contains("fn parse_brief(") || line.contains("fn parse_map("))
-        {
-            violations.push((file.clone(), BRIEF_MAP_BOUNDARY));
-        }
-        if file != POLICY_BOUNDARY
-            && text.lines().any(|line| {
-                line.contains("policy.json")
-                    && [
-                        "fs::read",
-                        "read_to_string",
-                        "from_slice",
-                        "from_str",
-                        "File::open",
-                    ]
-                    .iter()
-                    .any(|reader| line.contains(reader))
-            })
-        {
-            violations.push((file, POLICY_BOUNDARY));
         }
     }
     violations.sort();
@@ -216,6 +296,11 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
         fn load(root: &Path) -> Result<Policy, Error> { engine::policy::load(root) }
         fn save(root: &Path) { fs::write(root.join("policy.json"), "{}").unwrap(); }
         fn unrelated(text: &str) -> serde_json::Result<Value> { serde_json::from_str(text) }
+        fn do_command(args: &[String]) -> i32 {
+            let scope = args.iter().flat_map(|arg| arg.split(',')).map(str::to_owned).collect();
+            submit(Brief { scope });
+            0
+        }
         #[cfg(test)] mod cases {
             fn parse_map(text: &str) -> Map { text.lines().collect() }
         }
@@ -224,6 +309,6 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
     let violations = misplaced_parsers(root);
     assert!(
         violations.is_empty(),
-        "delegating callers, policy writes and test-only parsers may remain after consolidation: {violations:?}"
+        "forwarding a document or building a brief from CLI options must pass PR-02: {violations:?}"
     );
 }
