@@ -1,23 +1,16 @@
-use axiom::{base, goal, orch};
+use axiom::{base, cli, goal, orch};
 use serde_json::{json, Value};
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
 pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     let repo = home.join("repo");
+    init_repo(&repo);
     fs::create_dir_all(repo.join("engine/registry")).unwrap();
-    assert!(Command::new("git")
-        .arg("init")
-        .arg("-q")
-        .current_dir(&repo)
-        .status()
-        .unwrap()
-        .success());
     fs::write(
         repo.join("engine/registry/gates.json"),
         r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#,
@@ -28,31 +21,64 @@ pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     (orch::store_for_goal(home, &goal).unwrap(), repo)
 }
 
+pub fn compose() {
+    cli::compose::compose();
+}
+
+pub fn init_repo(repo: &Path) {
+    fs::create_dir_all(repo).unwrap();
+    git(repo, &["init", "-q"]);
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = base::proc::cmd("git").args(args).current_dir(repo).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[allow(dead_code)]
+pub fn baseline(repo: &Path) -> String {
+    git(repo, &["add", "-A"]);
+    revision(repo)
+}
+
 #[allow(dead_code)]
 pub fn revision(repo: &Path) -> String {
-    let git = |args: &[&str]| {
-        let out = Command::new("git").args(args).current_dir(repo).output().unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]);
-    git(&["rev-parse", "HEAD"])
+    git(repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]);
+    git(repo, &["rev-parse", "HEAD"])
 }
 
 #[allow(dead_code)]
 pub fn quality_receipt(store: &Path, unit: &str, attempt: &str, revision: &str, tree: &str) {
+    let brief = orch::unit_brief(store, unit).unwrap();
+    let mut runs = vec![
+        json!({"kind":"types","status":"PASS","command":"echo types","exit":0}),
+        json!({"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0}),
+    ];
+    let matrix = brief.test_matrix.iter().map(|row| row.command.as_str());
+    let fallback = brief.test_matrix.is_empty().then_some("echo ok");
+    runs.extend(matrix.chain(fallback).map(|command| {
+        json!({"kind":"matrix","status":"PASS","command":command,"exit":0})
+    }));
     orch::proof::record(store, unit, &json!({
         "v":1, "unit":unit, "attempt_id":attempt, "tree":tree,
         "e01_revision":{"status":"PASS","commit":revision},
         "e02_repro":{"status":"NOT_RUN"},
-        "e03_run":[
-            {"kind":"types","status":"PASS","command":"echo types","exit":0},
-            {"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0},
-            {"kind":"matrix","status":"PASS","command":"echo ok","exit":0}
-        ],
+        "e03_run":runs,
         "e04_proof":{"kind":"log","status":"PASS","artifact":format!("reports/{unit}.verify.txt")},
         "e05_limits":{"status":"PASS","not_run":[]}
     })).unwrap();
+}
+
+#[allow(dead_code)]
+pub fn proof_for_verify(store: &Path, unit: &str, revision: &str) {
+    let attempt = orch::current_attempt(store, unit).unwrap().unwrap_or_else(|| "1".into());
+    let verify = orch::evidence(store, unit).unwrap().into_iter()
+        .rfind(|row| row.kind == "verify").expect("fixture needs a VERIFY row");
+    assert_eq!(verify.exit_code, 0);
+    assert!(!verify.commit.is_empty());
+    quality_receipt(store, unit, &attempt, revision, &verify.commit);
+    orch::proof::gate(store, unit).unwrap();
 }
 
 pub fn full_passes(store: &Path, repo: &Path, sample: impl FnMut() -> String) {
@@ -83,7 +109,7 @@ fn observed_after(previous: &str, mut sample: impl FnMut() -> String) -> String 
 
 pub fn write_full(store: &Path, repo: &Path, timestamp: impl FnOnce() -> String) {
     let command = "git diff --check";
-    let run = Command::new("git")
+    let run = base::proc::cmd("git")
         .args(["diff", "--check"])
         .current_dir(repo)
         .output()
