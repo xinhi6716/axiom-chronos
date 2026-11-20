@@ -300,6 +300,10 @@ fn long_wish_titles_end_in_ellipsis(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
+    use axiom::desktop::settings::ReadMark;
+    use std::collections::BTreeMap;
+
+    const SESSION_COUNT: usize = 1000;
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
@@ -307,9 +311,16 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
         cx.set_global(Store::open(true));
     });
     let mut initial = demo::state();
-    initial.runs = (0..1000).map(|index|
+    initial.runs = (0..SESSION_COUNT).map(|index|
         wish_run(&format!("demo-session-{index}"), &format!("Demo wish {index}"))
     ).collect();
+    let current_marks: BTreeMap<_, _> = initial.runs.iter().enumerate().map(|(index, run)| {
+        (run.session.to_string(), ReadMark { key: index as u64, archived: false })
+    }).collect();
+    cx.update(|cx| Store::edit(cx, |settings| {
+        settings.ux.read = current_marks.clone();
+        settings.ux.read.insert("stale-session".into(), ReadMark { key: 23, archived: true });
+    }));
     initial.view = Screen::Wishes;
     let state = cx.new(|_| initial);
     let options = WindowOptions {
@@ -324,6 +335,12 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     }).expect("open the real Wishes list in-process");
     cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
     cx.run_until_parked();
+    cx.update(|cx| {
+        let loaded_marks = &Store::current(cx).ux.read;
+        assert!(loaded_marks == &current_marks,
+            "loading a snapshot must retain exactly the read marks for its sessions (retained {}, expected {})",
+            loaded_marks.len(), current_marks.len());
+    });
     cx.update_window(window, |_, window, _| {
         for id in ["wishes.list", "action:wishes.make-wish", "action:wishes.mark-all-read"] {
             assert!(window.try_find(id).is_some(), "missing required ElementId {id}");
@@ -364,11 +381,22 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
     press(cx, "end");
     assert_rows(cx, &[(999, "Demo wish 999")], &[0]);
 
+    let next_marks = BTreeMap::from([
+        ("updated-demo-session-2".to_string(), ReadMark { key: 42, archived: false }),
+    ]);
+    cx.update(|cx| Store::edit(cx, |settings| settings.ux.read.extend(next_marks.clone())));
     state.update(cx, |state, cx| {
-        state.runs = (0..1000).map(|index|
+        state.runs = (0..SESSION_COUNT).map(|index|
             wish_run(&format!("updated-demo-session-{index}"), &format!("Updated wish {index}"))
         ).collect();
         cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let loaded_marks = &Store::current(cx).ux.read;
+        assert!(loaded_marks == &next_marks,
+            "replacing the snapshot must evict read marks for removed sessions (retained {}, expected {})",
+            loaded_marks.len(), next_marks.len());
     });
     press(cx, "home");
     assert_rows(cx, &[(0, "Updated wish 0")], &[999]);
