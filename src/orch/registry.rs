@@ -582,7 +582,8 @@ fn check(repo: &Path, base: &str, change: &Value, evidence: &TrustedEvidence) ->
     }
 }
 
-pub fn check_change(_repo: &Path, change: &Value) -> Res<()> {
+pub fn check_change(repo: &Path, change: &Value) -> Res<()> {
+    let _ = repo;
     if let Some(result) = base_independent_change(change) {
         return result;
     }
