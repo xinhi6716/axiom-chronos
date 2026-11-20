@@ -579,7 +579,10 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !pending.is_empty() {
         return Ok(skipped("units_pending", pending.join(", ")));
     }
-    hooks::refuse_lint(hooks::before_review(store, unit, repo)?)?;
+    for u in &module_units {
+        proof_inputs::record(store, &u.id)?;
+        hooks::refuse_lint(hooks::before_review(store, &u.id, repo)?)?;
+    }
     let result = hooks::accept_run(store, &trigger.track, repo)?;
     let states = with_lock(store, false, || {
         for (uid, expected_idx, expected_commit) in &verify_fence {

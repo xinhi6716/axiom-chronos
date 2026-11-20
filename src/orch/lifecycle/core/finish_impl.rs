@@ -231,6 +231,9 @@ fn finish_body(
     crate::storage::ensure_dir(&home, &dir, crate::storage::Class::Evidence, &owner)?;
     let md = dir.join(format!("{unit}.md"));
     let mut saved_report = report.clone();
+    if let Some(object) = saved_report.as_object_mut() {
+        object.remove("engine_verify");
+    }
     saved_report["brief_sha256"] = serde_json::json!(cp.brief_sha256);
     let json = serde_json::to_vec_pretty(&saved_report)
         .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
@@ -321,6 +324,7 @@ fn finish_body(
     })?;
     let mut verify_output = None;
     let mut verify_exit = None;
+    let mut verify_tree = None;
     let mut verify_tail = String::new();
     let mut verify_error = None;
     let mut pack = None;
@@ -337,12 +341,7 @@ fn finish_body(
             verify_exit = Some(check.exit_code);
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
             verify_output = Some(output_path);
-            if check.exit_code == 0 {
-                match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
-                    Ok(info) => pack = Some(info.path),
-                    Err(e) => pack_error = Some(e.message),
-                }
-            }
+            verify_tree = Some(check.commit);
         } else {
             super::evidence::guard_verify(store, unit, repo)?;
             let verify_scratch = scratch_dir(store, &[unit, attempt_id, "verify"]);
@@ -392,16 +391,21 @@ fn finish_body(
                         store,
                         unit,
                         repo,
-                        &mk("verify", &brief.verify, result.exit_code, post_verify_tree),
+                        &mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone()),
                     )?;
-                    if result.exit_code == 0 {
-                        match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
-                            Ok(info) => pack = Some(info.path),
-                            Err(e) => pack_error = Some(e.message),
-                        }
-                    }
+                    verify_tree = Some(post_verify_tree);
                 }
                 Err(e) => verify_error = Some(e.message),
+            }
+        }
+    }
+    if let (Some(code), Some(tree), Some(output)) = (verify_exit, verify_tree, verify_output.as_deref()) {
+        proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output, &mut saved_report)?;
+        proof_inputs::record(store, unit)?;
+        if code == 0 {
+            match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
+                Ok(info) => pack = Some(info.path),
+                Err(e) => pack_error = Some(e.message),
             }
         }
     }

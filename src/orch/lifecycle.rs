@@ -587,3 +587,6 @@ pub(crate) use finish_impl::{finish_checkpointed, report_paths};
 #[path = "lifecycle/core/matrix.rs"]
 mod matrix;
 pub use matrix::*;
+
+#[path = "lifecycle/core/proof_inputs.rs"]
+mod proof_inputs;

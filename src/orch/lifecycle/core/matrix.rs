@@ -35,12 +35,12 @@ fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &crate::orch::pa
         .map_err(|e| Failure::new("io", e.to_string()))?;
     Ok(result)
 }
-fn compile_or_missing(output: &str, code: i32, case: &str) -> bool {
+pub(super) fn compile_or_missing(output: &str, code: i32, case: &str) -> bool {
     let o = output.to_lowercase();
     [127,9009].contains(&code) || ["could not compile", "error[e", "syntaxerror", "compilation failed", "not recognized"].iter().any(|s|o.contains(s)) ||
         (!failing_case(output,case) && (o.contains("not found") || o.lines().any(|l|l.trim_start().starts_with("error:"))))
 }
-fn failing_case(output: &str, case: &str) -> bool {
+pub(super) fn failing_case(output: &str, case: &str) -> bool {
     output.lines().any(|line| {
         let l=line.trim(); let lower=l.to_lowercase();
         l.contains(case) && (lower.starts_with("fail:") || lower.starts_with("failed ") || lower.split_whitespace().any(|s|s=="failed") || lower.ends_with("... fail") || lower.ends_with("... failed") || (lower.starts_with("test ") && lower.ends_with(" failed")))
@@ -111,7 +111,8 @@ pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res
         if failed.is_none() { if let Some(kind)=kind { failed=Some(Failure::new(kind,format!("matrix row {} did not pass tests",entry.id))); } }
     }
     validate_red(store,unit,attempt,repo)?;
-    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
     if let Some(error) = failed { return Err(error); }
+    proof_inputs::record(store,unit)?;
+    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
     Ok(())
 }
