@@ -282,12 +282,12 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
 
     client.stop(&handle).unwrap();
     until("the stopped wish to end", || {
-        client.snapshot().unwrap().wishes[0].state != "running"
+        client.snapshot().unwrap().wishes[0].state == "ended"
     });
-    let stopped = kind(attach(&handle, "first"));
-    assert!(
-        ["not_running", "service_unavailable"].contains(&stopped.as_str()),
-        "a stopped wish refuses attach, got {stopped}"
+    assert_eq!(
+        kind(attach(&handle, "first")),
+        "not_running",
+        "the daemon reports not_running for the ended wish"
     );
 
     client.resume(&handle, None).unwrap();
