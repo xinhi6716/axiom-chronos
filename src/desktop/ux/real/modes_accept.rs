@@ -127,33 +127,11 @@ fn chat_recent_returns_the_newest_turns_and_flags_older() {
     fn files(
         root: &std::path::Path,
     ) -> std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, std::time::SystemTime)> {
-        fn visit(
-            root: &std::path::Path,
-            dir: &std::path::Path,
-            out: &mut std::collections::BTreeMap<
-                std::path::PathBuf,
-                (Vec<u8>, std::time::SystemTime),
-            >,
-        ) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                if entry.file_type().unwrap().is_dir() {
-                    visit(root, &path, out);
-                } else {
-                    out.insert(
-                        path.strip_prefix(root).unwrap().to_owned(),
-                        (
-                            std::fs::read(&path).unwrap(),
-                            entry.metadata().unwrap().modified().unwrap(),
-                        ),
-                    );
-                }
-            }
-        }
-        let mut out = std::collections::BTreeMap::new();
-        visit(root, root, &mut out);
-        out
+        tree(root).into_iter().filter_map(|(path, bytes)| {
+            let bytes = bytes?;
+            let modified = std::fs::metadata(root.join(&path)).unwrap().modified().unwrap();
+            Some((path, (bytes, modified)))
+        }).collect()
     }
 
     let r = rig();
@@ -472,8 +450,10 @@ type Tree = std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>;
 
 fn tree(root: &std::path::Path) -> Tree {
     fn visit(root: &std::path::Path, dir: &std::path::Path, out: &mut Tree) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root && e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("cannot snapshot {}: {e}", dir.display()),
         };
         for entry in entries {
             let entry = entry.unwrap();
@@ -729,42 +709,50 @@ fn files_named(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-fn production_engine(r: &Rig, plaza_root: std::path::PathBuf) -> ModesEngine {
-    let claude = r.plaza.path().join("fake-claude.py");
-    std::fs::write(
-        &claude,
-        "import json\nprint(json.dumps({'type':'result','result':json.dumps({'text':'real reply','tool_requests':[]}),'usage':{'input_tokens':10,'output_tokens':5},'total_cost_usd':0.02}))\n",
-    )
-    .unwrap();
-    let replies = r.plaza.path().join("fake-replies.json");
-    std::fs::write(
-        &replies,
-        r#"[{"match":"Reply as","reply":{"text":"real reply","tool_requests":[]}}]"#,
-    )
-    .unwrap();
-    let python = fake_python();
+fn production_home() -> Option<std::path::PathBuf> {
+    const CHILD_HOME: &str = "AXIOM_TEST_WIRED_PLAZA_HOME";
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        return Some(home.into());
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join("home");
+    let tmp = fixture.path().join("tmp");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&tmp).unwrap();
+    let replies = fixture.path().join("replies.json");
+    let script = serde_json::json!([
+        {"match":"Route the request", "reply":{"picks":[{"member":"fable","reason":"fixture route"}]}},
+        {"match":"Reply as", "reply":{"text":"real reply","tool_requests":[]}}
+    ]);
+    std::fs::write(&replies, script.to_string()).unwrap();
     let fakes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
-    let script_arg = format!("--fake-script={}", replies.display());
-    let commands = crate::modes::runners::MemberCommands {
-        claude: Ok(vec![python.clone(), "-I".into(), claude.to_string_lossy().into_owned()]),
-        agy: Ok(vec![python.clone(), "-I".into(), fakes.join("fake_member.py").to_string_lossy().into_owned(), script_arg.clone()]),
-        codex: Ok(vec![python, "-I".into(), fakes.join("fake_codex.py").to_string_lossy().into_owned(), script_arg]),
-    };
-    ModesEngine::new(
-        r._home.path(),
-        Arc::new(crate::modes::runners::ModelProvider::with_commands(r._home.path().into(), commands)),
-        Arc::new(FakeRouter),
-        Arc::new(ServiceLauncher { home: r._home.path().into(), start: r.start.clone() }),
-        r.quick.clone(),
-    )
-    .with_plaza_root(plaza_root)
+    let command = |name: &str| serde_json::to_string(&[
+        fake_python(), "-I".into(), fakes.join(name).to_string_lossy().into_owned(),
+        format!("--fake-script={}", replies.display()),
+    ]).unwrap();
+    let thread = std::thread::current();
+    let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--include-ignored", "--nocapture"])
+        .env(CHILD_HOME, &home).env("AXIOM_HOME", &home)
+        .env("AXIOM_DATA_HOME", fixture.path().join("data"))
+        .env("TMPDIR", &tmp).env("TEMP", &tmp).env("TMP", &tmp)
+        .env("AXIOM_CLAUDE_CMD", command("fake_member.py"))
+        .env("AXIOM_AGY_CMD", command("fake_member.py"))
+        .env("AXIOM_CODEX_CMD", command("fake_codex.py"))
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    None
+}
+
+fn production_plaza(home: &std::path::Path) -> Arc<dyn ModeEngine> {
+    super::wiring::production(home, home).modes.unwrap()
 }
 
 #[test]
 fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
-    let r = rig();
-    let root = r.plaza.path().join("production");
-    let engine = production_engine(&r, root.clone());
+    let Some(home) = production_home() else { return };
+    let root = std::path::PathBuf::from(std::env::var_os("AXIOM_DATA_HOME").unwrap());
+    let engine = production_plaza(&home);
     let decision = engine.plaza_send("metered", &say("hello", vec![])).unwrap();
     assert_eq!(decision.picked, vec![Speaker::Fable], "the production router must select the member returned by the fake CLI");
     let room = engine.plaza("metered");
@@ -772,7 +760,7 @@ fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
     let spent = room.seats.iter().find(|s| s.member == Speaker::Fable).unwrap().spent_usd;
     assert!(spent.is_some_and(|usd| usd > 0.0), "Plaza spend must be recorded in the durable store: {spent:?}");
     drop(engine);
-    let again = production_engine(&r, root.clone());
+    let again = production_plaza(&home);
     let seat = again.plaza("metered").seats.into_iter().find(|s| s.member == Speaker::Fable).unwrap();
     assert_eq!(seat.spent_usd, spent, "Plaza spend must survive an engine restart");
     assert!(!files_named(&root, "spend.json").is_empty());
@@ -894,40 +882,25 @@ fn damaged_plaza_index_fails_explicitly_without_overwriting() {
 #[test]
 #[ignore = "A2a/A2b: needs src/modes/runners.rs and src/engine/budgets.rs owners (desk-gates follow-up) to route metering outside home"]
 fn plaza_production_provider_leaves_home_unchanged_while_metering() {
-    let r = rig();
-    let engine = production_engine(&r, r.plaza.path().join("production"));
-    let before = tree(r._home.path());
+    let Some(home) = production_home() else { return };
+    let engine = production_plaza(&home);
+    let before = tree(&home);
+    engine.plaza_send("routed", &say("route this", vec![])).unwrap();
     engine.plaza_send("metered", &say("hello", vec![Speaker::Fable])).unwrap();
-    let changed = changed_paths(&before, &tree(r._home.path()));
+    let changed = changed_paths(&before, &tree(&home));
     assert!(changed.is_empty(), "A2a/A2b open: production ModelProvider writes under home: {changed:?}");
 }
 
 #[test]
 #[ignore = "A2c: needs src/codex/slots.rs and council::claude_call owners (desk-gates follow-up) to keep slot and work-dir state outside home"]
 fn plaza_astra_and_argon_calls_leave_home_unchanged() {
-    if std::env::var_os("AXIOM_TEST_A2C_CHILD").is_none() {
-        let data = tempfile::tempdir().unwrap();
-        let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
-            .args(["--exact", "desktop::ux::real::modes_accept::plaza_astra_and_argon_calls_leave_home_unchanged", "--include-ignored", "--nocapture"])
-            .env("AXIOM_TEST_A2C_CHILD", "1")
-            .env("AXIOM_DATA_HOME", data.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let r = rig();
-    let engine = production_engine(&r, r.plaza.path().join("production"));
-    let before = tree(r._home.path());
+    let Some(home) = production_home() else { return };
+    let engine = production_plaza(&home);
+    let before = tree(&home);
     engine.plaza_send("members", &say("hello", vec![Speaker::Astra])).unwrap();
     engine.plaza_send("members", &say("hello", vec![Speaker::Argon])).unwrap();
     assert_eq!(engine.plaza("members").messages.len(), 4, "Astra and Argon must both answer");
-    let changed = changed_paths(&before, &tree(r._home.path()));
+    let changed = changed_paths(&before, &tree(&home));
     assert!(changed.is_empty(), "A2c open: Astra/Argon production calls write under home: {changed:?}");
 }
 
@@ -944,15 +917,15 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
                 self.found_get.store(value["entry"]["body"] == "Body returned only by memory_get", Ordering::SeqCst);
                 return Ok(Reply { text: "checked".into(), tool_requests: vec![], cost_usd: Some(0.01), tokens: None });
             }
-            if ask.context.contains("Tool memory_search:") {
-                if ask.context.contains("Seeded UNIQUE_MEMORY_TOKEN_A2D") {
-                    self.found_search.store(true, Ordering::SeqCst);
-                }
+            if let Some((_, answer)) = ask.context.rsplit_once("Tool memory_search: ") {
+                let value = serde_json::from_str::<serde_json::Value>(answer.trim()).unwrap_or_default();
+                let hit = &value["entries"][0];
+                self.found_search.store(hit["summary"] == "Seeded UNIQUE_MEMORY_TOKEN_A2D", Ordering::SeqCst);
                 return Ok(Reply {
                     text: "fetching".into(),
                     tool_requests: vec![crate::modes::readonly::ToolRequest {
                         tool: "memory_get".into(),
-                        args: serde_json::json!({"id": 1}),
+                        args: serde_json::json!({"id": hit["id"]}),
                     }],
                     cost_usd: Some(0.01),
                     tokens: None,

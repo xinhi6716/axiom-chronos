@@ -203,12 +203,9 @@ impl PlazaScratch {
         let bytes = serde_json::to_vec(&self.rooms).map_err(|e| Failure::new("io", e.to_string()))?;
         base::atomic_write(&Self::aliases_file(&self.root), &bytes).map_err(plaza_io)
     }
-    fn new(root: &Path, home: &Path, project: Option<&Path>, ephemeral: bool) -> Res<Self> {
-        let norm_root = normalize_path(root)?;
-        let norm_home = normalize_path(home)?;
-        let norm_project = project.map(normalize_path).transpose()?;
-        if norm_root.starts_with(&norm_home) || norm_project.as_ref().is_some_and(|p| norm_root.starts_with(p)) {
-            return Err(Failure::new("io", "Plaza store must be outside home and project"));
+    fn new(root: &Path, project: Option<&Path>, ephemeral: bool) -> Res<Self> {
+        if project.map(normalize_path).transpose()?.is_some_and(|p| root.starts_with(p)) {
+            return Err(Failure::new("io", "Plaza store must be outside the project"));
         }
         fs::create_dir_all(root).map_err(plaza_io)?;
         let root = root.canonicalize().map_err(plaza_io)?;
@@ -363,10 +360,15 @@ impl ModesEngine {
         })
     }
     fn plaza_root(&self) -> Res<(PathBuf, bool)> {
-        match &self.plaza_root {
-            Some(root) => Ok((root.clone(), false)),
-            None => default_plaza_root(&self.home),
+        let (root, ephemeral) = match &self.plaza_root {
+            Some(root) => (root.clone(), false),
+            None => default_plaza_root(&self.home)?,
+        };
+        let root = normalize_path(&root)?;
+        if root.starts_with(normalize_path(&self.home)?) {
+            return Err(Failure::new("io", "Plaza store must be outside home"));
         }
+        Ok((root, ephemeral))
     }
     fn plaza_record(&self, id: &str) -> Res<Option<(PathBuf, String)>> {
         let legacy = self.lookup(&format!("plaza:{id}"), id);
@@ -416,7 +418,6 @@ impl ModesEngine {
                 };
                 slot.insert(PlazaScratch::new(
                     &root,
-                    &self.home,
                     legacy.as_ref().and_then(|room| room.session.project.as_deref()),
                     ephemeral,
                 )?)
