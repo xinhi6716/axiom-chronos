@@ -389,13 +389,20 @@ mod approval_submit {
     };
     use gpui_kit::AnyWindowHandle;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Success,
+        OfflineOnce,
+        Stale,
+        LoseReceipt,
+    }
 
     struct Flaky {
         inner: FakeApprovals,
         calls: Mutex<Vec<Decision>>,
-        fail_first: bool,
-        refuse: bool,
+        reply: Mutex<Reply>,
     }
     impl ApprovalService for Flaky {
         fn pending(&self) -> Vec<ApprovalCard> { self.inner.pending() }
@@ -405,17 +412,21 @@ mod approval_submit {
                 calls.push(decision.clone());
                 calls.len()
             };
-            if self.refuse {
-                return Err(Failure::new("stale", "approval changed"));
+            match *self.reply.lock().unwrap() {
+                Reply::Stale => Err(Failure::new("stale", "approval changed")),
+                Reply::OfflineOnce if attempt == 1 => {
+                    Err(Failure::new("offline", "temporarily unavailable"))
+                }
+                Reply::LoseReceipt => {
+                    self.inner.decide(decision)?;
+                    Err(Failure::new("offline", "reply lost"))
+                }
+                _ => self.inner.decide(decision),
             }
-            if self.fail_first && attempt == 1 {
-                return Err(Failure::new("offline", "temporarily unavailable"));
-            }
-            self.inner.decide(decision)
         }
     }
 
-    fn setup(cx: &mut TestAppContext, fail_first: bool, refuse: bool) -> (Arc<Flaky>, AnyWindowHandle, gpui_kit::Entity<AppState>) {
+    fn setup(cx: &mut TestAppContext, reply: Reply) -> (Arc<Flaky>, AnyWindowHandle, gpui_kit::Entity<AppState>) {
         let mut initial = demo::state();
         let run = initial.runs[initial.current.unwrap()].clone();
         initial.runs = vec![run];
@@ -426,7 +437,11 @@ mod approval_submit {
             action_id: "a".into(), version: 1, session: initial.run().unwrap().session.to_string(),
             action: "Publish".into(), target: "Report".into(), scope: "Report only".into(), cost_usd: Some(1.0),
         };
-        let service = Arc::new(Flaky { inner: FakeApprovals::new(vec![card]), calls: Mutex::default(), fail_first, refuse });
+        let service = Arc::new(Flaky {
+            inner: FakeApprovals::new(vec![card]),
+            calls: Mutex::default(),
+            reply: Mutex::new(reply),
+        });
         initial.ux.seams.approvals = Some(service.clone());
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -454,22 +469,32 @@ mod approval_submit {
         ux_support::capture(cx, window);
     }
 
-    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle, state: &gpui_kit::Entity<AppState>, done: impl Fn(&AppState) -> bool) {
+    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle, state: &gpui_kit::Entity<AppState>) {
         cx.executor().allow_parking();
-        for _ in 0..500 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
             cx.run_until_parked();
             ux_support::capture(cx, window);
-            if state.read_with(cx, |state, _| done(state)) { return; }
+            if state.read_with(cx, |state, _| state.ux.approvals.in_flight.is_empty()) { return; }
+            assert!(Instant::now() < deadline, "approval submission must leave the in-flight state");
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("approval submit never settled");
+    }
+
+    fn visible_receipt(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+        ux_support::capture(cx, window).into_iter().find(|line| {
+            line.path.iter().any(|id| id == "approval-card")
+                && line.path.iter().any(|id| id == "approval-receipt")
+        }).map(|line| line.text)
     }
 
     #[gpui_kit::test]
     fn submit_records_receipt_after_transient_failure(cx: &mut TestAppContext) {
-        let (service, window, state) = setup(cx, true, false);
+        let (service, window, state) = setup(cx, Reply::OfflineOnce);
         click_approve(cx, window);
-        settle(cx, window, &state, |s| !s.ux.approvals.receipts.is_empty());
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Done: Publish: Report"),
+            "the approval card must display the original service receipt after a transient failure");
         state.read_with(cx, |state, _| {
             let receipt = state.ux.approvals.receipts.values().next().unwrap();
             assert_eq!(receipt.outcome, ApprovalOutcome::Executed { summary: "Publish: Report".into() },
@@ -484,9 +509,11 @@ mod approval_submit {
 
     #[gpui_kit::test]
     fn submit_surfaces_permanent_refusal_kind(cx: &mut TestAppContext) {
-        let (service, window, state) = setup(cx, false, true);
+        let (service, window, state) = setup(cx, Reply::Stale);
         click_approve(cx, window);
-        settle(cx, window, &state, |s| !s.ux.approvals.errors.is_empty());
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Changed since you looked. Review it again."),
+            "the approval card must display the stale refusal after a permanent failure");
         state.read_with(cx, |state, _| {
             assert_eq!(state.ux.approvals.errors.values().next().map(String::as_str), Some("stale"),
                 "submit must surface the permanent refusal kind to the card");
@@ -497,10 +524,10 @@ mod approval_submit {
 
     #[gpui_kit::test]
     fn repeated_submits_produce_a_single_service_effect(cx: &mut TestAppContext) {
-        let (service, window, state) = setup(cx, false, false);
+        let (service, window, state) = setup(cx, Reply::Success);
         click_approve(cx, window);
         click_approve(cx, window);
-        settle(cx, window, &state, |s| !s.ux.approvals.receipts.is_empty());
+        settle(cx, window, &state);
         click_approve(cx, window);
         cx.run_until_parked();
         assert_eq!(service.calls.lock().unwrap().len(), 1, "duplicate submits must not reach the service again");
@@ -509,18 +536,24 @@ mod approval_submit {
 
     #[gpui_kit::test]
     fn ui_retry_after_a_failed_submit_reuses_the_key_for_one_effect(cx: &mut TestAppContext) {
-        let (service, window, state) = setup(cx, false, false);
-        state.update(cx, |state, _| {
-            let card = state.ux.seams.approvals.as_ref().unwrap().pending().remove(0);
-            let key = state.ux.approvals.key_for(&card);
-            state.ux.approvals.errors.insert(key, "offline".into());
-        });
+        let (service, window, state) = setup(cx, Reply::LoseReceipt);
         click_approve(cx, window);
-        settle(cx, window, &state, |s| !s.ux.approvals.receipts.is_empty());
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Failed: reply lost"),
+            "a lost acknowledgement must leave a visible failure on the approval card");
+        assert_eq!(service.inner.executions("a"), 1, "the first submit already executed the action");
+        let first_submit = service.calls.lock().unwrap().clone();
+        assert!(first_submit.len() > 1, "the first submit must retry the lost acknowledgement");
+
+        *service.reply.lock().unwrap() = Reply::Success;
         click_approve(cx, window);
-        cx.run_until_parked();
+        settle(cx, window, &state);
+        assert_eq!(visible_receipt(cx, window).as_deref(), Some("Done: Publish: Report"),
+            "the second submit must display the original receipt");
         let calls = service.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1, "a UI retry must reach the service once");
+        assert_eq!(calls.len(), first_submit.len() + 1, "the UI retry must reach the service once more");
+        assert!(calls.iter().all(|call| call == &first_submit[0]),
+            "both submits must send the identical decision and idempotency key");
         assert_eq!(service.inner.executions("a"), 1, "a UI retry must produce exactly one service effect");
     }
 }
