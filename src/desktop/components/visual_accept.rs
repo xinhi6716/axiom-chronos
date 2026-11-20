@@ -63,7 +63,8 @@ fn graph_labels_do_not_collide() {
         }
     }
     assert!(failures.is_empty(), "H3 label placement:\n{}", failures.join("\n"));
-    let production = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
+    let formatted = include_str!("../mesh.rs").replace(".graph_view(", ".graph_view (");
+    let production = formatted.split("#[cfg(test)]").next().unwrap();
     for fixed_offset in ["RESEARCH_POSITION_", "DUAL_POSITION_", "CORE_LABEL_POSITION_"] {
         assert!(!production.contains(fixed_offset), "renderer still uses fixed offset {fixed_offset}");
     }
@@ -141,8 +142,13 @@ fn headings_keep_visible_word_spaces_in_both_languages() {
             assert!(line.width > shape(&text.replace(' ', "")).width, "H2 word spaces have positive laid-out advance");
         }).join().unwrap();
     }
-    assert!(include_str!("heading.rs").contains(".child(text(label))"), "H2 renderer uses the shaped heading text");
-    let source = include_str!("../ornament.rs");
+    let heading = include_str!("heading.rs").replace(".child(", ".child (");
+    assert!(heading.contains(".child(text(label))"), "H2 renderer uses the shaped heading text");
+}
+
+#[test]
+fn ornament_section_label_preserves_heading_spaces() {
+    let source = include_str!("../ornament.rs").replace("components::section_heading", "components :: section_heading");
     let section = source.split_once("pub fn section_label(").unwrap().1.split("\npub ").next().unwrap();
     assert!(section.contains("components::section_heading"), "H2 ornament must render the tested heading component");
 }
