@@ -1,6 +1,14 @@
 use super::*;
 use crate::seams::contracts::RowKind;
 
+#[test]
+fn red_failure_must_name_the_full_case() {
+    assert!(!failing_case("FAIL: test_value_extended (Probe)","test_value")
+        && !failing_case("test a_test_value ... FAILED","test_value"),
+        "a partial name from another failing test cannot prove the declared matrix case");
+    assert!(failing_case("FAILED tests/probe.py::test_value - AssertionError", "test_value"));
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     repo: PathBuf,

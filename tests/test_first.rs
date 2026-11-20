@@ -192,6 +192,46 @@ fn rerun_does_not_trigger_red_tampered_when_content_unchanged() {
     assert!(matches!(result, Ok(true)), "unchanged per-row test bytes and evidence must survive aggregate tree drift: {result:?}");
 }
 
+#[test]
+fn stale_matrix_cannot_publish_after_the_disk_lease_changes() {
+    use std::{fs, time::{Duration, Instant}};
+    let f = RunFixture::matrix("lease");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    fs::write(f.repo.join("verified.txt"), "yes").unwrap();
+    let store = &f.store;
+    let repo = &f.repo;
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| axiom::orch::lifecycle::final_matrix(store, "u1", repo, &attempt));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !repo.join(".git/matrix-entered").is_file() {
+            assert!(Instant::now() < until, "fixture matrix command must enter");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        axiom::orch::with_lock(store, false, || {
+            let path = store.join("claims.tsv");
+            fs::write(&path, fs::read_to_string(&path).unwrap().replace(&attempt, "2-successor")).unwrap();
+            Ok(())
+        }).unwrap();
+        fs::write(repo.join(".git/matrix-proceed"), "").unwrap();
+        worker.join().unwrap()
+    });
+    assert!(result.is_err_and(|e| e.kind == "conflict") && !f.rows().iter().any(|r| r.kind == "matrix")
+        && !store.join(format!("reports/u1.{attempt}.matrix.a.txt")).exists(),
+        "a changed disk lease must refuse matrix output and evidence before either is published");
+}
+
+#[test]
+fn zero_executed_tests_cannot_be_published_as_passing_matrix_proof() {
+    let f = RunFixture::matrix("zero");
+    f.failure("matrix_not_run");
+    let rows = f.rows();
+    assert!(!rows.iter().any(|r| r.kind == "matrix" && r.exit_code == 0)
+        && rows.iter().any(|r| r.kind == "matrix-not-run" && r.exit_code == 0),
+        "zero executed tests must retain their real exit without providing passing matrix evidence");
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
@@ -200,6 +240,11 @@ impl RunFixture {
         let test = r#"import pathlib,sys,unittest
 mode = sys.argv.pop() if len(sys.argv)>1 else 'normal'
 green = pathlib.Path('src/mod.py').read_text() == 'implemented'
+if mode == 'lease' and green:
+    import time
+    pathlib.Path('.git/matrix-entered').touch()
+    until = time.monotonic() + 8
+    while not pathlib.Path('.git/matrix-proceed').exists() and time.monotonic() < until: time.sleep(.01)
 if mode == 'compile':
     print('error[E0425]: could not compile'); sys.exit(1)
 if mode == 'missing': sys.exit(127)
