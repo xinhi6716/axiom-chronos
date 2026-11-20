@@ -87,6 +87,29 @@ fn now_ms(store: &Path) -> Res<u64> {
         .map_err(|_| Failure::new("invalid_clock", "negative supervisor clock"))
 }
 
+fn orch_attempt_number(store: &Path, unit: &str) -> Res<usize> {
+    crate::orch::evidence(store, unit)?
+        .iter()
+        .filter(|row| row.kind == "run")
+        .count()
+        .checked_add(1)
+        .ok_or_else(|| Failure::new("invalid_attempt", "attempt number exhausted"))
+}
+
+pub(crate) fn validate_attempt(store: &Path, unit: &str, attempt: &str) -> Res<()> {
+    let journal = state::load(store)?;
+    let now = now_ms(store)?;
+    if journal.entries.get(unit).is_some_and(|entry| {
+        entry.lease.attempt_id == attempt
+            && entry.lease.owner.pid == std::process::id()
+            && entry.lease.expires_ms > now
+            && entry.stage.active()
+    }) {
+        return Ok(());
+    }
+    Err(Failure::new("conflict", format!("stale supervisor attempt for {unit}")))
+}
+
 impl From<InputTooLarge> for Failure {
     fn from(error: InputTooLarge) -> Self {
         Self::new(INPUT_TOO_LARGE, error.to_string())

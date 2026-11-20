@@ -172,9 +172,10 @@ pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Op
             Failure::new("fence_exhausted", "supervisor fencing counter exhausted")
         })?;
         j.next_fence = fence;
+        let attempt = super::orch_attempt_number(store, unit)?;
         let lease = Lease {
             owner: owner.clone(),
-            attempt_id: base::unique(),
+            attempt_id: format!("{attempt}-{}", base::unique()),
             fence,
             expires_ms: now.saturating_add(LEASE_MS),
         };

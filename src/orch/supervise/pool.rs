@@ -331,26 +331,35 @@ fn unit_cycle(
         super::preflight(&[("brief", input)])?;
         state::transition(store, unit, lease, stage, Stage::PrepareWriter, None)?;
         stage = Stage::PrepareWriter;
-        let w = n.writer_for(store, repo, unit)?;
-        writer = Some(w.clone());
-        state::checkpoint(store, unit, lease, stage, |entry| {
-            entry.writer = Some(w.clone())
+        let mut seat = None;
+        let begin = lifecycle::begin_supervised(store, unit, "sol", &lease.attempt_id, || {
+            let w = n.writer_for(store, repo, unit)?;
+            writer = Some(w.clone());
+            state::checkpoint(store, unit, lease, stage, |entry| {
+                entry.writer = Some(w.clone())
+            })?;
+            seat = Some(WriterSeat::new(&resources.writers, &w.path)?);
+            n.check_brief(store, &w.module, input)?;
+            state::transition(store, unit, lease, stage, Stage::Worker, None)?;
+            stage = Stage::Worker;
+            Ok(w.path)
         })?;
-        let _seat = WriterSeat::new(&resources.writers, &w.path)?;
-        n.check_brief(store, &w.module, input)?;
+        let w = writer.as_ref().ok_or_else(|| {
+            Failure::new("supervisor_state", "supervised claim has no writer")
+        })?;
         let mut step = |to| -> Res<()> {
             state::transition(store, unit, lease, stage, to, None)?;
             stage = to;
             Ok(())
         };
         {
-            step(Stage::Worker)?;
             let report = worker(
                 store,
                 unit,
                 home,
                 resources,
-                &w,
+                w,
+                begin,
                 input,
                 stop,
                 &mut |model, effort, reason| {
@@ -359,7 +368,7 @@ fn unit_cycle(
                         &AttemptOpen {
                             unit: Some(unit.into()),
                             attempt_id: lease.attempt_id.clone(),
-                            stage: "worker".into(),
+                            stage: "codex".into(),
                             role: "engineer".into(),
                             model,
                             effort,
@@ -570,6 +579,7 @@ fn worker(
     home: &Path,
     resources: &Resources,
     writer: &Writer,
+    begin: Option<Begin>,
     input: &str,
     stop: &AtomicBool,
     open: &mut dyn FnMut(String, String, String) -> Res<()>,
@@ -582,18 +592,20 @@ fn worker(
         brief,
         attempt_id: attempt,
         ..
-    }) = lifecycle::begin_unit_cycle(store, unit, role, repo, false)?
+    }) = begin
     else {
         verifying()?;
         return Ok(json!({"status":"resumed"}));
     };
-    struct Release<'a>(&'a Path, &'a str, &'a str);
+    struct Release<'a>(&'a Path, &'a str, &'a str, bool);
     impl Drop for Release<'_> {
         fn drop(&mut self) {
-            let _ = orch::abort_unit(self.0, self.1, self.2);
+            if self.3 {
+                let _ = orch::abort_unit(self.0, self.1, self.2);
+            }
         }
     }
-    let _release = Release(store, unit, &attempt);
+    let mut release = Release(store, unit, &attempt, true);
     let command = match codex::slots::load_runtime(home)? {
         Some((settings, _))
             if std::env::var_os("AXIOM_CODEX_CMD").is_none()
@@ -665,6 +677,7 @@ fn worker(
     *usage = meter(&req.model, &report);
     if report["error"]["kind"] == "codex_exited" {
         lifecycle::suspend_claim(store, unit, &attempt)?;
+        release.3 = false;
         return Err(Failure::new(
             "codex_exited",
             "Codex exited during a submitted turn; outcome requires adjudication",
@@ -672,6 +685,7 @@ fn worker(
     }
     if report["status"] == "interrupted" || stop.load(Ordering::Acquire) {
         lifecycle::suspend_claim(store, unit, &attempt)?;
+        release.3 = false;
         return Err(Failure::new("interrupted", "Codex worker was interrupted"));
     }
     if report["error"]["code"] == 403
@@ -699,6 +713,7 @@ fn worker(
     cycle::final_matrix(store, unit, repo, &attempt)?;
     cycle::require_selfcheck(store, unit, &attempt)?;
     lifecycle::release_claim(store, unit, &attempt)?;
+    release.3 = false;
     Ok(report)
 }
 
