@@ -309,33 +309,96 @@ fn evidence_source() -> String {
     text
 }
 
+fn edge_files(src: &Path, module: &str) -> Vec<std::path::PathBuf> {
+    let orch = src.join("orch");
+    let (files, needle) = if module == "council" {
+        (vec![orch.join("report.rs")], "crate::council".to_owned())
+    } else {
+        let mut files = vec![orch.join("evidence.rs")];
+        files.extend(fs::read_dir(orch.join("evidence")).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "rs")));
+        let suffix = if module == "research_program" { "" } else { "::" };
+        (files, format!("crate::{module}{suffix}"))
+    };
+    files.into_iter().filter(|path| fs::read_to_string(path).unwrap().contains(&needle)).collect()
+}
+
+fn assert_no_owned_edge(module: &str) {
+    let paths = edge_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), module);
+    assert!(paths.is_empty(), "owned source imports {module}: {paths:?}");
+}
+
 #[test]
 fn removes_council_edge() {
-    assert!(
-        !include_str!("../src/orch/report.rs").contains("crate::council"),
-        "report consumes council records without importing council"
-    );
+    assert_no_owned_edge("council");
 }
 #[test]
 fn removes_goal_edge() {
-    assert!(
-        !evidence_source().contains("crate::goal::"),
-        "goal state is data at the evidence boundary"
-    );
+    assert_no_owned_edge("goal");
 }
 #[test]
 fn removes_engine_edge() {
-    assert!(
-        !evidence_source().contains("crate::engine::"),
-        "evidence must not import engine policy or engine event kinds"
-    );
+    assert_no_owned_edge("engine");
 }
 #[test]
 fn removes_research_edge() {
-    assert!(
-        !evidence_source().contains("crate::research_program"),
-        "domain gate goes through the installed seam"
-    );
+    assert_no_owned_edge("research_program");
+}
+
+const OWNED_FIXTURE: &[&str] = &[
+    "orch/evidence.rs", "orch/report.rs", "orch/validation.rs",
+    "orch/evidence/mutation.rs", "orch/evidence/nested/item.rs", "linux/mod.rs",
+];
+
+fn edge_fixture(root: &Path, source: &str) {
+    for file in OWNED_FIXTURE {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+}
+
+#[test]
+fn review_round_3_edge_guard_covers_every_owned_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    for module in ["council", "goal", "engine", "research_program"] {
+        edge_fixture(tmp.path(), &format!("use crate::{module}::Item;"));
+        let found = edge_files(tmp.path(), module);
+        assert!(
+            OWNED_FIXTURE.iter().all(|f| found.contains(&tmp.path().join(f))),
+            "the {module} edge guard must cover report, validation, Linux and nested evidence sources: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn review_round_3_edge_guard_detects_rust_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    edge_fixture(tmp.path(), "");
+    let path = tmp.path().join("orch/evidence.rs");
+    for (module, source) in [
+        ("engine", "use crate::{base::Failure, engine::{self as policy, File}};"),
+        ("goal", "pub use crate::{goal as state};"),
+        ("research_program", "use super::super::{research_program, base::Failure};"),
+        ("council", "fn run() { super::super::council::run() }"),
+        ("goal", "fn run() { crate::goal::run() }"),
+    ] {
+        fs::write(&path, source).unwrap();
+        assert!(edge_files(tmp.path(), module).contains(&path),
+            "the guard must detect the {module} edge in {source}");
+    }
+    fs::write(&path, "use crate::base::{goal::Goal, Failure}; const TEXT: &str = \"crate::goal::open\";").unwrap();
+    assert!(edge_files(tmp.path(), "goal").is_empty(),
+        "a base data type and string literal must not create a top-level goal edge");
+}
+
+#[test]
+fn review_round_3_reporting_has_one_full_evidence_reader() {
+    let readers = [include_str!("../src/orch/evidence.rs"), include_str!("../src/orch/report.rs")]
+        .iter().map(|src| syn::parse_file(src).unwrap().items.into_iter()
+            .filter(|i| matches!(i, syn::Item::Fn(f) if f.sig.ident == "full_evidence")).count())
+        .sum::<usize>();
+    assert_eq!(readers, 1, "the report and completion gate must share the FULL evidence reader");
 }
 
 fn report_store(home: &Path) -> std::path::PathBuf {

@@ -1,70 +1,253 @@
-use axiom::{goal, orch};
-use std::{fs, path::Path};
+use axiom::{goal, hook, orch};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const HEADER: &str = "kind\tcommand\texit_code\tcommit\tts\n";
+const REVIEWED: &str = "2000-01-01T00:00:00.000Z";
+const TESTED: &str = "2001-01-01T00:00:00.000Z";
 
-fn setup(home: &Path) -> std::path::PathBuf {
-    let store = orch::store_for(home, "project").unwrap();
-    fs::create_dir_all(store.join("reports")).unwrap();
-    units(&store, "verified");
-    fs::write(
-        store.join("reports/unit.evidence.tsv"),
-        format!("{HEADER}run\tworker\t0\t\t1000\n"),
-    )
-    .unwrap();
-    fs::write(
-        store.join("reports/_full.evidence.tsv"),
-        format!("{HEADER}full\ttest\t0\t\t2000\n"),
-    )
-    .unwrap();
-    store
+struct Fixture {
+    home: PathBuf,
+    repo: PathBuf,
+    store: PathBuf,
+}
+
+impl Fixture {
+    fn new(root: &Path) -> Self {
+        let home = root.join("home");
+        let repo = root.join("project");
+        fs::create_dir_all(repo.join("engine/registry")).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(repo.join("unit.txt"), "candidate").unwrap();
+        let goal = goal::open(&home, "s", "wish", Some(repo.to_str().unwrap())).unwrap();
+        goal::set_mode(&home, "s", "change").unwrap();
+        let store = orch::store_for_goal(&home, &goal).unwrap();
+        fs::create_dir_all(store.join("reports")).unwrap();
+        fs::create_dir_all(store.join("evidence")).unwrap();
+        fs::write(
+            store.join("unit.brief"),
+            "GOAL test\nSCOPE unit.txt\nVERIFY echo ok\n",
+        )
+        .unwrap();
+        units(&store, "verified");
+        let scope = orch::snapshot(&repo, &["unit.txt".into()]);
+        assert!(!scope.is_empty(), "fixture must have a git scope");
+        fs::write(store.join("reports/unit.evidence.tsv"), format!(
+            "{HEADER}run\tgpt-worker\t0\t{scope}\t{REVIEWED}\nverify\techo ok\t0\t{scope}\t{REVIEWED}\nreview\tclaude-review\t0\t{scope}\t{REVIEWED}\n"
+        )).unwrap();
+        let fixture = Self { home, repo, store };
+        fixture.registry(json!({"release":true}));
+        fixture
+    }
+
+    fn registry(&self, gate: Value) {
+        fs::write(
+            self.repo.join("engine/registry/gates.json"),
+            json!({
+                "version": 1, "ci_suites": ["cargo test"],
+                "entries": [{"kind":"gate", "id":"ship", "value":gate}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn passes(&self) -> [Value; 2] {
+        let tree = orch::snapshot(&self.repo, &[".".into()]);
+        ["windows", "linux"].map(|platform| {
+            json!({
+                "tree":tree, "platform":platform, "command":"full fixture", "toolchain":"fixture",
+                "provenance":"local", "exit":0, "ts":TESTED, "release_gates":["ship"]
+            })
+        })
+    }
+
+    fn full(&self, rows: &[Value]) {
+        let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        fs::write(self.store.join("evidence/full.jsonl"), text).unwrap();
+    }
+
+    fn legacy_pass(&self) {
+        fs::write(
+            self.store.join("reports/_full.evidence.tsv"),
+            format!("{HEADER}full\ttest\t0\t\t{TESTED}\n"),
+        )
+        .unwrap();
+    }
+
+    fn stop_reason(&self) -> String {
+        let goal = goal::load(&self.home, "s").unwrap().unwrap();
+        hook::stop_reason_in(&self.home, "s", &goal)
+    }
+
+    fn blocked(&self, reason: &str) {
+        let stop = self.stop_reason();
+        let result = goal::set_status(&self.home, "s", "done", None);
+        assert!(
+            result.as_ref().is_err_and(|e| e.kind == "not_done" && e.message.contains(reason))
+                && stop.contains("Completion blocker:") && stop.contains(reason)
+                && goal::load(&self.home, "s").unwrap().unwrap().status == "active",
+            "goal and stop hook must both report {reason:?} and keep the goal active: {result:?}, {stop}"
+        );
+    }
+
+    fn completed(&self) {
+        let stop = self.stop_reason();
+        let result = goal::set_status(&self.home, "s", "done", None);
+        assert!(
+            !stop.contains("Completion blocker:")
+                && result.as_ref().is_ok_and(|r| r["status"] == "completed"),
+            "both current platform passes must let the hook and goal complete: {result:?}, {stop}"
+        );
+    }
 }
 
 fn units(store: &Path, state: &str) {
     fs::write(
         store.join("units.tsv"),
-        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tt\t{state}\t\t\t\t\n"),
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tt\t{state}\t\t\t\t{}\n",
+            store.join("unit.brief").display()
+        ),
     )
     .unwrap();
 }
 
 #[test]
+fn review_round_goal_refuses_full_test_without_candidate_and_platform() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(temp.path());
+    fixture.legacy_pass();
+    let result = goal::set_status(&fixture.home, "s", "done", None);
+    assert!(
+        result.as_ref().is_err_and(|err| err.kind == "not_done"),
+        "production completion must refuse a legacy FULL TEST without tree and platform: {result:?}"
+    );
+}
+
+#[test]
+fn review_round_3_hook_reports_the_missing_platform() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(temp.path());
+    fixture.legacy_pass();
+    let [windows, _] = fixture.passes();
+    fixture.full(&[windows]);
+    let stop = fixture.stop_reason();
+    assert!(
+        stop.contains("Completion blocker:") && stop.contains("linux"),
+        "the production stop hook must name the missing Linux pass: {stop}"
+    );
+}
+
+#[test]
+fn review_round_3_goal_and_hook_require_bound_release_and_platform_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    f.legacy_pass();
+    let [windows, mut linux] = f.passes();
+    f.full(std::slice::from_ref(&windows));
+    f.blocked("linux");
+    linux["tree"] = json!("tree:other");
+    f.full(&[windows.clone(), linux]);
+    f.blocked("linux");
+    let [_, mut linux] = f.passes();
+    linux["provenance"] = json!("ci");
+    linux["run_id"] = json!("unattested-run");
+    f.full(&[windows.clone(), linux]);
+    f.blocked("linux");
+    let [_, mut linux] = f.passes();
+    linux["release_gates"] = json!([]);
+    f.full(&[windows, linux]);
+    f.blocked("ship");
+    for flag in ["ignored", "waived"] {
+        f.registry(json!({"release":true, flag:true}));
+        f.full(&f.passes());
+        f.blocked("ship");
+    }
+    f.registry(json!({"release":true}));
+    f.full(&f.passes());
+    fs::write(f.repo.join("new-file"), "new candidate").unwrap();
+    f.blocked("windows");
+    f.full(&f.passes());
+    f.completed();
+}
+
+#[test]
+fn review_round_3_goal_uses_its_own_wish_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let other = temp.path().join("other/project");
+    fs::create_dir_all(&other).unwrap();
+    goal::open(
+        &f.home,
+        "other",
+        "another wish",
+        Some(other.to_str().unwrap()),
+    )
+    .unwrap();
+    f.full(&f.passes());
+    f.completed();
+}
+
+#[test]
+fn review_round_3_goal_and_hook_observe_regression_and_breaks() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let passes = f.passes();
+    f.legacy_pass();
+    f.full(&passes);
+    let regression = f.store.join("evidence/regression.jsonl");
+    fs::write(
+        &regression,
+        json!({"classification":"base_failure", "head_tree":passes[0]["tree"], "base_exit":1})
+            .to_string(),
+    )
+    .unwrap();
+    f.blocked("base_failure");
+    fs::remove_file(regression).unwrap();
+    fs::write(f.store.join("modules.md"), "## pending\nPURPOSE p\nPATHS other.txt\nDEPENDS none\nCONTRACT BREAKS api UNTIL pending\nACCEPT t `echo ok`\n").unwrap();
+    f.blocked("BREAKS api");
+}
+
+#[test]
 fn done_without_rewrite_row() {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    goal::open(home, "s", "wish", Some("project")).unwrap();
-    let store = setup(home);
-    assert!(!store.join("reports/_stages.evidence.tsv").exists());
-    assert!(orch::done_gate(&store, true).is_ok());
-    assert_eq!(
-        goal::set_status(home, "s", "done", None).unwrap()["status"],
-        "completed"
-    );
+    let f = Fixture::new(temp.path());
+    assert!(!f.store.join("reports/_stages.evidence.tsv").exists());
+    let passes = f.passes();
+    f.full(&passes);
+    units(&f.store, "pending");
+    f.blocked("unit=pending");
+    units(&f.store, "verified");
+    let claims = f.store.join("claims.tsv");
+    fs::write(
+        &claims,
+        "unit\tattempt\tscope\tstarted\nunit\t1-claim\tunit.txt\t1000\n",
+    )
+    .unwrap();
+    f.blocked("running attempt");
+    fs::remove_file(claims).unwrap();
+    let [windows, mut linux] = passes;
+    linux["exit"] = json!(1);
+    f.full(&[windows.clone(), linux.clone()]);
+    f.blocked("linux");
+    linux["exit"] = json!(0);
+    linux["ts"] = json!(REVIEWED);
+    f.full(&[windows, linux]);
+    f.blocked("linux");
+    f.full(&f.passes());
+    f.completed();
 
-    units(&store, "pending");
-    let error = orch::done_gate(&store, true).unwrap_err();
-    assert_eq!(
-        (error.kind.as_str(), error.message.as_str()),
-        ("not_done", "unit=pending")
-    );
-    units(&store, "verified");
-    fs::write(
-        store.join("reports/_full.evidence.tsv"),
-        format!("{HEADER}full\ttest\t0\t\t2000\nfull\ttest\t1\t\t3000\n"),
-    )
-    .unwrap();
-    let error = orch::done_gate(&store, true).unwrap_err();
-    assert_eq!(
-        (error.kind.as_str(), error.message.as_str()),
-        ("not_done", "missing successful, current full test")
-    );
-    fs::write(
-        store.join("reports/_full.evidence.tsv"),
-        format!("{HEADER}full\ttest\t0\t\t0999\n"),
-    )
-    .unwrap();
-    assert_eq!(orch::done_gate(&store, true).unwrap_err().kind, "not_done");
-    let missing = home.join("missing");
+    let missing = f.home.join("missing");
     assert!(orch::done_gate(&missing, false).is_ok());
     let error = orch::done_gate(&missing, true).unwrap_err();
     assert_eq!(
@@ -76,28 +259,26 @@ fn done_without_rewrite_row() {
 #[test]
 fn external_failure_keeps_the_goal_open_until_a_later_pass() {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    goal::open(home, "s", "wish", Some("project")).unwrap();
-    let store = setup(home);
-    let log = home.join("ci.log");
+    let f = Fixture::new(temp.path());
+    let mut passes = f.passes();
+    f.full(&passes);
+    let log = f.home.join("ci.log");
     fs::write(&log, "failing job").unwrap();
-    orch::record_external_full(&store, home, "ci-run-1", 1, &log).unwrap();
-    let error = goal::set_status(home, "s", "done", None).unwrap_err();
-    assert_eq!(
-        (error.kind.as_str(), error.message.as_str()),
-        ("not_done", "missing successful, current full test")
-    );
-    orch::record_full(&store, home, Some("echo ok")).unwrap();
-    assert_eq!(
-        goal::set_status(home, "s", "done", None).unwrap()["status"],
-        "completed"
-    );
+    orch::record_external_full(&f.store, &f.repo, "ci-run-1", 1, &log).unwrap();
+    f.blocked("full test");
+    orch::record_full(&f.store, &f.repo, Some("echo ok")).unwrap();
+    f.blocked("full test");
+    for row in &mut passes {
+        row["ts"] = json!("9999-01-01T00:00:00.000Z");
+    }
+    f.full(&passes);
+    f.completed();
 }
 
 #[test]
 fn rewrite_stage_is_refused_second_review_kept() {
     let temp = tempfile::tempdir().unwrap();
-    let store = setup(temp.path());
+    let store = Fixture::new(temp.path()).store;
     for kind in ["rewrite", "unknown"] {
         let error = orch::record_stage(&store, kind, "model", true).unwrap_err();
         assert_eq!(
@@ -117,7 +298,9 @@ fn rewrite_stage_is_refused_second_review_kept() {
 #[test]
 fn legacy_stage_rows_stay_readable() {
     let temp = tempfile::tempdir().unwrap();
-    let store = setup(temp.path());
+    let fixture = Fixture::new(temp.path());
+    fixture.full(&fixture.passes());
+    let store = fixture.store;
     let path = store.join("reports/_stages.evidence.tsv");
     let legacy = "kind\tcommand\texit_code\tcommit\tts\r\nsecond_review\tclaude-critic\t0\t\t1000\r\nrewrite\tmodel\t0\t\t1000\r\n";
     fs::write(&path, legacy).unwrap();
