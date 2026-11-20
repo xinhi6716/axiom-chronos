@@ -296,3 +296,80 @@ pub fn read_routing(store: &Path) -> Res<Vec<RoutingReceipt>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orch::{attempts, evidence::read_count};
+    use std::fmt::Write as _;
+
+    #[test]
+    fn receipts_read_shared_store_data_once_for_150_units() {
+        let home = tempfile::tempdir().unwrap();
+        let store = home.path();
+        fs::create_dir(store.join("reports")).unwrap();
+        let brief = store.join("brief.md");
+        fs::write(&brief, "GOAL fixture\nSCOPE src/fixture.rs\nVERIFY echo ok\n").unwrap();
+        fs::write(
+            store.join("modules.md"),
+            "## measured\nPURPOSE fixture\nPATHS src/\nDEPENDS none\nCONTRACT verify the fixture\nACCEPT check `echo ok`\n",
+        )
+        .unwrap();
+        let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+        for n in 0..150 {
+            let id = format!("u{n:03}");
+            writeln!(units, "{id}\tmeasured\tpending\t\t\t\t{}", brief.display()).unwrap();
+            fs::write(
+                store.join(format!("reports/{id}.evidence.tsv")),
+                concat!(
+                    "kind\tcommand\texit_code\tcommit\tts\n",
+                    "run\tgpt-worker\t0\tfixture\t2026-11-01T00:00:00Z\n",
+                    "verify\tcheck\t0\tfixture\t2026-11-01T00:00:01Z\n",
+                    "accept\tcheck\t0\tfixture\t2026-11-01T00:00:02Z\n",
+                    "review\tclaude-reviewer\t0\tfixture\t2026-11-01T00:00:03Z\n",
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(store.join("units.tsv"), units).unwrap();
+        attempts::open(
+            store,
+            &attempts::AttemptOpen {
+                unit: Some("u000".into()),
+                attempt_id: "period-1".into(),
+                stage: "codex".into(),
+                role: "worker".into(),
+                model: "gpt-6.1-terra".into(),
+                effort: "high".into(),
+                reason: "fixture".into(),
+                claimed_ms: 1,
+            },
+        )
+        .unwrap();
+        attempts::settle(
+            store,
+            "period-1",
+            attempts::AttemptEnd::Completed,
+            &attempts::Usage {
+                input_cached: Some(1),
+                input_uncached: Some(2),
+                output: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        read_count::take();
+        let receipt = compute(store, 4).unwrap();
+        assert_eq!(receipt.verified_units, 150, "the scan must retain every verified unit");
+        assert_eq!(
+            receipt.attempt_usage["by_verified_module"]["measured"]["codex"]["gpt-6.1-terra"]["output"],
+            3,
+            "the report must retain usage attribution for a verified module",
+        );
+        assert_eq!(
+            read_count::take(),
+            (150, 1),
+            "receipts must read each unit's evidence and the shared module map only once",
+        );
+    }
+}
