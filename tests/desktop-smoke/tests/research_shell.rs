@@ -132,6 +132,51 @@ fn back_control_does_not_span_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn corrupt_session_preferences_keep_research_usable(cx: &mut TestAppContext) {
+    let copy = fixture_copy("rram");
+    let home = temp_dir();
+    let settings = home.join("session.json");
+    let corrupt = b"{not json";
+    std::fs::write(&settings, corrupt).unwrap();
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.), seams(&home), true);
+    start_open(cx, window, &copy.join("project"));
+
+    let start = std::time::Instant::now();
+    loop {
+        let lines = capture(cx, window);
+        let failed_page = cx
+            .update_window(window, |_, window, _| {
+                window.try_find("retry:research.page").is_some()
+            })
+            .unwrap();
+        assert!(!failed_page, "preference save failure must keep the Research panel Ready");
+        if start.elapsed() >= Duration::from_millis(250)
+            && shows(&lines, "research-load", "Ready")
+            && shows(&lines, "research-notice", "Could not save research preferences")
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "Research must become Ready and show a preference save notice: {lines:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    for tab in ["sources", "evidence", "dataset", "exports", "map"] {
+        click(cx, window, &format!("research-tab-{tab}"));
+        cx.update_window(window, |_, window, _| {
+            assert!(
+                window.try_find(format!("research.{tab}.panel")).is_some(),
+                "the {tab} tab must remain usable after a failed preference save"
+            );
+        })
+        .unwrap();
+    }
+    assert_eq!(std::fs::read(settings).unwrap(), corrupt);
+}
+
+#[gpui_kit::test]
 fn research_navigation_is_selected(cx: &mut TestAppContext) {
     let (window, _) = open_shell(
         cx,

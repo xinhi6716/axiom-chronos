@@ -1,4 +1,5 @@
 use super::*;
+use dto::ResearchPort as _;
 use std::{cell::RefCell, sync::Barrier};
 
 thread_local! {
@@ -11,6 +12,41 @@ pub(super) fn before_write() {
             hook();
         }
     });
+}
+
+#[test]
+fn worker_preference_errors_leave_page_feed_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = temp.path().join("session.json");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rawonly");
+    let adapter = ResearchAdapter::new(
+        ResearchSeams {
+            research_home: Some(temp.path().to_owned()),
+            ..Default::default()
+        },
+        None,
+    );
+    std::fs::write(&settings, b"{not json").unwrap();
+    adapter.open(fixture.clone(), None);
+    adapter.flush();
+    assert!(
+        adapter.outputs.page.source().poll(Cursor(0)).is_ok(),
+        "worker Remember failure must leave the page feed available"
+    );
+
+    std::fs::write(&settings, b"{}").unwrap();
+    adapter.open(fixture, None);
+    adapter.flush();
+    assert!(engine::session::load(temp.path()).last.is_some());
+
+    std::fs::write(&settings, b"{not json").unwrap();
+    adapter.set_view(dto::Tab::Dataset, dto::TabView::default());
+    adapter.flush();
+    assert!(
+        adapter.outputs.page.source().poll(Cursor(0)).is_ok(),
+        "worker View failure must leave the page feed available"
+    );
+    assert_eq!(std::fs::read(settings).unwrap(), b"{not json");
 }
 
 #[test]
