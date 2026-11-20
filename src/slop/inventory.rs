@@ -1,5 +1,5 @@
 use super::{
-    ast::{self, Delay},
+    ast::{self, Class, Delay, Index},
     git::{error, io, Change, Git},
     rules::S05,
 };
@@ -41,10 +41,17 @@ pub(super) fn at(git: &Git<'_>, rev: &str) -> Res<Option<Vec<Delay>>> {
         .transpose()
 }
 
-pub(super) fn added<'a>(current: &'a [Delay], old: &[Delay], change: &Change) -> Vec<&'a Delay> {
+pub(super) fn added<'a>(
+    current: &'a [Delay],
+    old: &[Delay],
+    change: &Change,
+) -> Res<Vec<&'a Delay>> {
     let mut available = BTreeMap::<&str, usize>::new();
     for row in old.iter().filter(|row| row.file == change.path) {
-        *available.entry(&row.snippet).or_default() += 1;
+        let count = available.entry(&row.snippet).or_default();
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| error("slop_inventory", "inventory count overflow"))?;
     }
     let mut ordered: Vec<_> = current.iter().collect();
     ordered.sort_by_key(|row| change.intersects(row.line, row.last));
@@ -57,7 +64,7 @@ pub(super) fn added<'a>(current: &'a [Delay], old: &[Delay], change: &Change) ->
             added.push(row);
         }
     }
-    added
+    Ok(added)
 }
 
 fn sites(git: &Git<'_>, rev: &str, file: &str) -> Res<Vec<Delay>> {
@@ -69,7 +76,7 @@ fn sites(git: &Git<'_>, rev: &str, file: &str) -> Res<Vec<Delay>> {
     Ok(ast::scan(file, &source, &parsed, None)?.delays)
 }
 
-fn preserve(current: Vec<Delay>, mut old: Vec<Delay>) -> Vec<Delay> {
+fn preserve(current: Vec<Delay>, mut old: Vec<Delay>, retired: &[Delay]) -> Res<Vec<Delay>> {
     let mut kept = Vec::new();
     for site in current {
         if let Some(index) = old
@@ -79,13 +86,54 @@ fn preserve(current: Vec<Delay>, mut old: Vec<Delay>) -> Vec<Delay> {
             let mut row = old.swap_remove(index);
             row.line = site.line;
             kept.push(row);
+        } else if retired
+            .iter()
+            .any(|row| row.file == site.file && row.snippet == site.snippet)
+        {
+            return Err(error(
+                "slop_inventory",
+                format!(
+                    "{}:{}: retired fixed delay has returned",
+                    site.file, site.line
+                ),
+            ));
         }
     }
-    kept
+    Ok(kept)
 }
 
 fn same_site(a: &Delay, b: &Delay) -> bool {
     a.file == b.file && a.snippet == b.snippet && a.class == b.class
+}
+
+fn initial_sites(git: &Git<'_>, rev: &str) -> Res<Vec<Delay>> {
+    let mut sources = BTreeMap::new();
+    let mut parsed = BTreeMap::new();
+    for file in git
+        .paths(rev, "src")?
+        .into_iter()
+        .filter(|p| p.ends_with(".rs"))
+    {
+        let source = git.blob(rev, &file)?;
+        parsed.insert(file.clone(), ast::parse(&file, &source)?);
+        sources.insert(file, source);
+    }
+    let mut index = Index::new(parsed.keys().map(String::as_str), parsed.get("src/lib.rs"));
+    index.resolve_files(&parsed);
+    let mut rows = Vec::new();
+    for (file, ast) in &parsed {
+        if S05.exempts(file) {
+            continue;
+        }
+        let mut delays = ast::scan(file, &sources[file], ast, None)?.delays;
+        if index.is_test_file(file) {
+            for site in &mut delays {
+                site.class = Class::TestOnly;
+            }
+        }
+        rows.extend(delays);
+    }
+    Ok(rows)
 }
 
 pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
@@ -114,15 +162,7 @@ pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
     };
     let mut rows = match (baseline, working) {
         (None, None) if base == INITIAL_REVISION && head == INITIAL_REVISION => {
-            let mut all = Vec::new();
-            for file in git
-                .paths(head, "src")?
-                .into_iter()
-                .filter(|p| p.ends_with(".rs"))
-            {
-                all.extend(sites(git, head, &file)?);
-            }
-            all
+            initial_sites(git, head)?
         }
         (Some(mut baseline), Some(working)) => {
             if git.revision("HEAD")? != head {
@@ -141,12 +181,16 @@ pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
                 baseline.swap_remove(index);
             }
             let present: BTreeSet<_> = git.paths(head, "")?.into_iter().collect();
-            let paths: BTreeSet<_> = working.iter().map(|row| row.file.as_str()).collect();
+            let paths: BTreeSet<_> = working
+                .iter()
+                .chain(&baseline)
+                .map(|row| row.file.as_str())
+                .collect();
             let mut all = Vec::new();
             for file in paths.into_iter().filter(|file| present.contains(*file)) {
                 all.extend(sites(git, head, file)?);
             }
-            preserve(all, working)
+            preserve(all, working, &baseline)?
         }
         _ => {
             return Err(error(

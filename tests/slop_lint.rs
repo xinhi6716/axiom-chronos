@@ -224,7 +224,7 @@ fn external_constraint_without_link_routed_to_lane() {
     assert!(
         found
             .iter()
-            .any(|v| v.rule_id == "S01" && v.how.contains("comment lane")),
+            .any(|v| v.rule_id == "S01" && v.kind == "comment" && v.how.contains("comment lane")),
         "unlinked external constraint is an S01 comment lane finding"
     );
 }
@@ -591,6 +591,7 @@ fn for_worker_has_why_how_example() {
         why: "narration drifts".into(),
         how: "rename the function".into(),
         example: "tests/fixtures/slop/examples.rs".into(),
+        kind: "slop",
     };
     assert_eq!(violation.for_worker(),
         "[RULE S01] at src/a.rs:42\nWHY: narration drifts\nHOW TO FIX: rename the function\nEXAMPLE: tests/fixtures/slop/examples.rs\n",

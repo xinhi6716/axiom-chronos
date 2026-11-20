@@ -274,9 +274,18 @@ impl Index {
     }
 
     pub fn resolve_files(&mut self, files: &BTreeMap<String, syn::File>) {
+        let mut files: Vec<_> = files
+            .iter()
+            .filter(|(file, _)| file.starts_with("src/"))
+            .collect();
+        files.sort_by_key(|(file, _)| physical(file).len());
         for (file, ast) in files {
             self.declarations(file, &ast.items);
         }
+    }
+
+    pub fn is_test_file(&self, file: &str) -> bool {
+        self.paths.get(file).is_some_and(|(_, test)| *test)
     }
 
     fn location(&self, file: &str) -> (Names, bool) {
@@ -423,22 +432,19 @@ impl Scanner<'_> {
         path
     }
 
-    fn edge(&mut self, path: &[String], first: Span, last: Span, reexport: bool, imported: bool) {
+    fn edge(&mut self, path: &[String], first: Span, last: Span, reexport: bool, import: bool) {
         let Some(index) = self.index else {
             return;
         };
-        let expanded = if imported {
-            path.to_vec()
-        } else {
-            self.expand(path, 0)
-        };
-        let via = if expanded == path { "direct" } else { "import" };
+        let expanded = self.expand(path, 0);
+        let mut via = "crate";
         let mut pieces: Names = match expanded.first().map(String::as_str) {
             Some("axiom") if self.binary => expanded[1..].to_vec(),
             Some(_) if self.binary => return,
             Some("crate") => expanded[1..].to_vec(),
             Some("self") => self.module.iter().chain(&expanded[1..]).cloned().collect(),
             Some("super") => {
+                via = "super";
                 let n = expanded.iter().take_while(|part| *part == "super").count();
                 let Some(parent) = self.module.len().checked_sub(n) else {
                     self.unresolved(first, path, "climbs above the crate root");
@@ -450,6 +456,7 @@ impl Scanner<'_> {
                     .cloned()
                     .collect()
             }
+            Some(name) if import && self.module.is_empty() && index.top.contains(name) => expanded,
             _ => return,
         };
         let mut visited = BTreeSet::new();
@@ -471,6 +478,7 @@ impl Scanner<'_> {
                     return;
                 };
                 pieces = rest.iter().chain(&pieces[1..]).cloned().collect();
+                via = "root";
             } else if index.root_items.contains(target) {
                 return;
             } else {
@@ -619,6 +627,15 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.function = function;
     }
 
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let test = self.is_test;
+        self.is_test |= test_only(&node.attrs);
+        let function = std::mem::replace(&mut self.function, ident(&node.sig.ident));
+        visit::visit_impl_item_fn(self, node);
+        self.function = function;
+        self.is_test = test;
+    }
+
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
         if node.leading_colon.is_some() {
             return;
@@ -639,6 +656,21 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             self.edge(&parts(path), path.span(), path.span(), false, false);
         }
         visit::visit_path(self, path);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        use syn::parse::Parser;
+        let exprs = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+        if let Ok(expressions) = exprs.parse2(node.tokens.clone()) {
+            for expr in &expressions {
+                self.visit_expr(expr);
+            }
+        } else if self.index.is_some() {
+            super::tokens::paths(node.tokens.clone(), &mut |path, first, last| {
+                self.edge(path, first, last, false, false);
+            });
+        }
+        visit::visit_macro(self, node);
     }
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {

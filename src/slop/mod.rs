@@ -10,6 +10,7 @@ mod git;
 mod inventory;
 mod metrics;
 mod rules;
+mod tokens;
 
 use git::{error, Git};
 use rules::{S01, S02, S03, S04, S05};
@@ -24,6 +25,7 @@ pub struct Violation {
     pub why: String,
     pub how: String,
     pub example: String,
+    pub kind: &'static str,
 }
 
 impl Violation {
@@ -162,7 +164,7 @@ fn lint(
                 &scan.delays,
                 inventory.as_deref().unwrap_or_default(),
                 &change,
-            ) {
+            )? {
                 violations.push(S05.finding(file, site.line));
             }
         }

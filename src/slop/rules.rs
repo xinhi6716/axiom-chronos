@@ -31,6 +31,7 @@ impl Rule {
             why: self.why.into(),
             how: self.how.into(),
             example: self.example.into(),
+            kind: "slop",
         }
     }
 }
@@ -183,6 +184,7 @@ pub(super) fn comment_finding(file: &str, comment: Comment<'_>) -> Option<Violat
     }
     let mut finding = S01.finding(file, comment.line);
     if EXTERNAL.is_match(text) {
+        finding.kind = "comment";
         finding.how = "Submit the external constraint to the comment lane with a why trail or link its issue/RFC.".into();
     }
     Some(finding)
