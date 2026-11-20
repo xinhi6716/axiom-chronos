@@ -103,17 +103,17 @@ fn claude_quick_with(
         if usage.usd.is_some_and(|v| !v.is_finite() || v < 0.0) {
             return Err(Failure::new("invalid_argument", "invalid spend"));
         }
-        base::events::append_event(
-            store,
-            super::kinds::ROLE_SPEND,
-            None,
-            None,
-            serde_json::json!({
-                "role": c.role.name(), "model": usage.model, "usd": usage.usd,
-                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-                "call": c.case,
-            }),
-        )?;
+        let receipt = serde_json::json!({
+            "model": usage.model,
+            "usd": usage.usd,
+            "usage_unknown": true,
+            "input_tokens": usage.input_tokens,
+            "cached_input_tokens": null,
+            "uncached_input_tokens": null,
+            "output_tokens": usage.output_tokens,
+            "unpriced_tokens": null,
+        });
+        budgets::record_receipt(store, c.role, &receipt, c.case)?;
     }
     Ok(answer)
 }
