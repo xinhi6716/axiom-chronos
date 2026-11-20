@@ -1,7 +1,7 @@
 use super::adapter::{ResearchAdapter, ResearchFeeds, ResearchSeams};
 use crate::research_workspace::index::{
-    ArtifactStatus, Filter, Index, IndexEvent, Indexer, Op, Query, QueryPage, RefreshReport, RowRef,
-    Sort,
+    ArtifactStatus, Filter, Index, IndexEvent, Indexer, Op, Query, QueryPage, RefreshReport,
+    RowRef, Sort,
 };
 use std::{
     fs,
@@ -35,12 +35,17 @@ fn research_split_files_stay_within_800_lines() {
     ] {
         check_sizes(&src.join(path), &mut oversized);
     }
-    assert!(oversized.is_empty(), "research split files must be at most 800 lines: {oversized:?}");
+    assert!(
+        oversized.is_empty(),
+        "research split files must be at most 800 lines: {oversized:?}"
+    );
 }
 
 const _: fn(&ResearchAdapter, &mut gpui_kit::App) -> ResearchFeeds = ResearchAdapter::feeds;
-const _: fn(ResearchSeams, Option<std::sync::Arc<dyn crate::desktop::ux::seams::Interjections>>) -> ResearchAdapter =
-    ResearchAdapter::new;
+const _: fn(
+    ResearchSeams,
+    Option<std::sync::Arc<dyn crate::desktop::ux::seams::Interjections>>,
+) -> ResearchAdapter = ResearchAdapter::new;
 const _: fn(&Index, &Query) -> crate::base::Res<QueryPage> = Index::query;
 const _: fn(&Index) -> crate::base::Res<(Index, RefreshReport)> = Index::refresh;
 const _: fn(&Index, &str) -> ArtifactStatus = Index::status;

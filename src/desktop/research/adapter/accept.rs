@@ -548,59 +548,6 @@ fn missing_and_corrupt_stores_only_affect_dependent_tabs() {
 }
 
 #[test]
-fn feeds_report_independent_tab_results() {
-    use crate::desktop::{components::panel::PanelState, ux::seams::research::ResearchPort};
-    use std::{cell::RefCell, rc::Rc};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("source");
-    copy_fixture(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rram"),
-        &root,
-    );
-    std::fs::write(root.join("project/data/literature_inventory.csv"), b"\xff").unwrap();
-    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
-    adapter.open(root.join("project"), Some(root.join("store")));
-    adapter.flush();
-    let result = Rc::new(RefCell::new(None));
-    let saved = result.clone();
-    gpui_kit::platform::headless().run(move |cx| {
-        let feeds = adapter.feeds(cx);
-        cx.spawn(async move |cx| {
-            for _ in 0..100 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(20))
-                    .await;
-                let states = [
-                    feeds.map.snapshot().state,
-                    feeds.sources.snapshot().state,
-                    feeds.evidence.snapshot().state,
-                    feeds.dataset.snapshot().state,
-                    feeds.exports.snapshot().state,
-                ];
-                if states.iter().all(|s| *s != PanelState::Loading) {
-                    *saved.borrow_mut() = Some(states);
-                    break;
-                }
-            }
-            let _ = cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
-    let states = result
-        .borrow()
-        .clone()
-        .expect("feeds did not finish polling");
-    assert_eq!(states[0], PanelState::Ready);
-    assert!(matches!(
-        states[1],
-        PanelState::Failed { .. } | PanelState::Corrupt { .. }
-    ));
-    assert_eq!(states[2], PanelState::Ready);
-    assert_eq!(states[3], PanelState::Ready);
-    assert_eq!(states[4], PanelState::Ready);
-}
-
-#[test]
 fn map_ready_notifies_without_blocking_the_executor() {
     use std::{
         future::Future,

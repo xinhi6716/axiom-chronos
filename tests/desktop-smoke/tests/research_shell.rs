@@ -112,6 +112,47 @@ fn empty_tabs_keep_registered_panels_visible(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn feeds_report_independent_tab_results(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        components::panel::PanelState, research::adapter::ResearchAdapter,
+        ux::seams::research::ResearchPort as _,
+    };
+    let root = fixture_copy("rram");
+    std::fs::write(root.join("project/data/literature_inventory.csv"), b"\xff").unwrap();
+    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+    adapter.open(root.join("project"), Some(root.join("store")));
+    let feeds = cx.update(|cx| adapter.feeds(cx));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let states = loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        let states = [
+            feeds.map.snapshot().state,
+            feeds.sources.snapshot().state,
+            feeds.evidence.snapshot().state,
+            feeds.dataset.snapshot().state,
+            feeds.exports.snapshot().state,
+        ];
+        if matches!(
+            states[1],
+            PanelState::Failed { .. } | PanelState::Corrupt { .. }
+        ) && states.iter().all(|state| *state != PanelState::Loading)
+        {
+            break states;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "malformed inventory must fail only the sources feed: {states:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(states[0], PanelState::Ready);
+    assert_eq!(states[2], PanelState::Ready);
+    assert_eq!(states[3], PanelState::Ready);
+    assert_eq!(states[4], PanelState::Ready);
+}
+
+#[gpui_kit::test]
 fn back_control_does_not_span_the_page(cx: &mut TestAppContext) {
     let (window, _) = open_shell(
         cx,
