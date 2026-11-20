@@ -1,8 +1,5 @@
 //! Shared OS locks, one per Chronos Codex turn. Files remain; only locks mean occupancy.
-use crate::{
-    base::{self, Failure, Res},
-    council::budgets::BudgetError,
-};
+use crate::base::{self, BudgetError, Failure, Res};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
@@ -63,7 +60,7 @@ pub fn load_runtime(home: &Path) -> Res<Option<(Runtime, u64)>> {
 pub fn cap(home: &Path) -> Res<u64> {
     match load_runtime(home)? {
         Some((runtime, _)) => Ok(runtime.codex_max_parallel),
-        None => parse(crate::council::budgets::env_value(ENV)).map_err(Into::into),
+        None => parse(base::env_value(ENV)).map_err(Into::into),
     }
 }
 
