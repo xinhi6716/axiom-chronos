@@ -1795,6 +1795,16 @@ fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
 
 #[test]
 fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
+    use axiom::storage::{
+        ledger::normalize,
+        retention::{self, Mode},
+        Class, EntryState, Ledger, Policy,
+    };
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Instant, UNIX_EPOCH},
+    };
+
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let work = root.join("repo");
@@ -1818,7 +1828,7 @@ label, peer = sys.argv[1:]
 (root / label).write_text(json.dumps([str(target), marker.exists()]))
 marker.touch()
 end = time.monotonic() + 30
-while not (root / peer).exists():
+while not ((root / peer).exists() and (root / "retention-checked").exists()):
     if time.monotonic() > end:
         sys.exit("concurrent validation never entered its lane")
     time.sleep(0.02)
@@ -1864,7 +1874,25 @@ while not (root / peer).exists():
     };
     let (mut verify, _) = invoke("verify", "verify", "accept");
     let (mut accept, _) = invoke("accept", "accept", "verify");
-    run_pair(&mut verify, &mut accept);
+    let now_ms = || i64::try_from(UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    let pressure_plan = || retention::plan(&data, &Policy::default(), Mode::Pressure, now_ms());
+    let active = std::thread::scope(|scope| {
+        scope.spawn(|| run_pair(&mut verify, &mut accept));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let plan = loop {
+            if root.join("verify").is_file() && root.join("accept").is_file() {
+                break Some(pressure_plan());
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        fs::write(root.join("retention-checked"), "").unwrap();
+        plan
+    })
+    .expect("VERIFY and ACCEPT must both reach their lanes before retention runs")
+    .unwrap();
     let observed = |label: &str| -> (PathBuf, bool) {
         serde_json::from_slice(&fs::read(root.join(label)).unwrap()).unwrap()
     };
@@ -1875,6 +1903,16 @@ while not (root / peer).exists():
     let lanes = data.join("build-lanes");
     assert_eq!(targets, [lanes.join("0"), lanes.join("1")],
         "overlapping VERIFY and ACCEPT children must receive distinct numbered lane targets under the data home");
+    for target in &targets {
+        let target = normalize(target);
+        assert!(
+            active
+                .kept
+                .iter()
+                .any(|(path, reason)| path == &target && reason == "in_use"),
+            "storage pressure must keep each running numbered build lane as in_use: {target:?}"
+        );
+    }
     run(&mut verify);
     let (reused, warm) = observed("verify");
     assert!(
@@ -1901,6 +1939,39 @@ while not (root / peer).exists():
             row["lane"].as_u64(),
             Some(expected),
             "ACCEPT receipt must record the numbered target used by the child: {target:?}"
+        );
+    }
+
+    let ledger = Ledger::open(&data).unwrap();
+    let idle = pressure_plan().unwrap();
+    for target in &targets {
+        let entry = ledger
+            .get(target)
+            .unwrap()
+            .expect("numbered lane must be registered");
+        assert_eq!(entry.class, Class::BuildCache);
+        assert_eq!(entry.meta["lane"], true);
+        assert!(
+            !ledger.in_use(target).unwrap(),
+            "numbered lane lease must end with its child"
+        );
+        assert!(
+            idle.items
+                .iter()
+                .any(|item| item.path == entry.path && item.reason == "idle_lane"),
+            "released numbered lane must be eligible for pressure reclamation: {target:?}"
+        );
+    }
+    let reclaimed = retention::execute(&data, &idle, now_ms(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(reclaimed.records.len(), targets.len());
+    for target in &targets {
+        assert!(
+            !target.exists(),
+            "retention must remove the idle numbered lane: {target:?}"
+        );
+        assert_eq!(
+            ledger.get(target).unwrap().unwrap().state,
+            EntryState::Deleted
         );
     }
 }
