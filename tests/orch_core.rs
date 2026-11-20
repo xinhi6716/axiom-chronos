@@ -77,6 +77,16 @@ fn orch_dispatch_has_no_upper_layer_dependencies() {
 }
 
 #[test]
+fn pb46_engine_commands_are_installed_by_cli_composition() {
+    let ext = include_str!("../src/orch/ext.rs");
+    let compose = include_str!("../src/cli/compose.rs");
+    for handler in ["arena::command", "pstack::help_command", "pstack::sharpen_command"] {
+        assert!(!ext.contains(handler) && compose.contains(handler),
+            "PB-46 requires CLI composition to supply {handler} to orch");
+    }
+}
+
+#[test]
 fn progress_is_a_replayable_attempt_event() {
     use axiom::base::events::*;
     let t = tempfile::tempdir().unwrap();
