@@ -1,0 +1,2 @@
+{"type":"init","session_id":"usage-test","model":"gemini-1.0-pro"}
+{"type":"result","timestamp":"2026-11-01T00:00:00Z","stats":{"input_tokens":30,"cached":0,"output_tokens":6,"thoughts_tokens":0}}

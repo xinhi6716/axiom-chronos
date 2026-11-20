@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"usage-test"}
+{"event":"init","conversation_id":"agy-test","init":{"model":"gemini-4-argon-high"}}
+{"event":"result","result":{"conversation_id":"agy-test","timestamp":"2026-11-16T00:00:00Z","usage":{"input_tokens":16250,"output_tokens":1110,"thinking_tokens":1003,"cache_read_tokens":0,"total_tokens":17360}}}

@@ -9,22 +9,31 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Rank { Store, Events, Runs, Routing, Claims, Clock }
+pub enum Rank { Interjection, Store, Goal, Events, Runs, Routing, Claims, Clock }
 
 thread_local! {
     static HELD: RefCell<Vec<(Rank, Instant)>> = const { RefCell::new(Vec::new()) };
     static TICK: Cell<Duration> = const { Cell::new(Duration::from_secs(1)) };
+    static NEXT_STORE_RANK: Cell<Rank> = const { Cell::new(Rank::Store) };
 }
 
 impl Rank {
     pub fn cap(self) -> Duration {
         TICK.get() * match self {
-            Self::Store => 30, Self::Events | Self::Clock => 10, Self::Runs | Self::Routing => 5, Self::Claims => 1,
+            Self::Interjection | Self::Store | Self::Goal => 30,
+            Self::Events | Self::Clock => 10, Self::Runs | Self::Routing => 5, Self::Claims => 1,
         }
     }
     pub fn deadline(self) -> Instant {
         let own = Instant::now() + self.cap();
         HELD.with_borrow(|stack| stack.last().map_or(own, |(_, outer)| own.min(*outer)))
+    }
+
+    pub(crate) fn for_store_lock<T>(self, acquire: impl FnOnce() -> Res<T>) -> Res<T> {
+        struct Restore(Rank);
+        impl Drop for Restore { fn drop(&mut self) { NEXT_STORE_RANK.set(self.0); } }
+        let _restore = Restore(NEXT_STORE_RANK.replace(self));
+        acquire()
     }
 }
 
@@ -46,6 +55,7 @@ pub fn with_test_tick<T>(tick: Duration, run: impl FnOnce() -> T) -> T {
 pub struct Held { rank: Rank, _local: PhantomData<Rc<()>> }
 impl Held {
     pub fn enter(rank: Rank, deadline: Instant) -> Res<Self> {
+        let rank = if rank == Rank::Store { NEXT_STORE_RANK.replace(Rank::Store) } else { rank };
         HELD.with_borrow_mut(|stack| {
             if let Some((prior, _)) = stack.iter().find(|(r,_)| *r >= rank) {
                 let error = Failure::new("lock_order", format!("cannot acquire {rank:?} under {prior:?}"));

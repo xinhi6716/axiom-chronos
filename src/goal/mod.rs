@@ -51,7 +51,7 @@ fn save(home: &Path, session: &str, goal: &Goal) -> Res<()> {
 fn lock(home: &Path) -> Res<crate::orch::StoreLock> {
     let dir = home.join("goals");
     std::fs::create_dir_all(&dir).map_err(io_error)?;
-    crate::orch::lock_store(&dir)
+    base::locks::Rank::Goal.for_store_lock(|| crate::orch::lock_store(&dir))
 }
 fn required(home: &Path, session: &str) -> Res<Goal> {
     load(home, session)?
