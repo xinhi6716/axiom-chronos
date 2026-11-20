@@ -139,3 +139,29 @@ pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repro_proof_needs_the_original_row_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("home/orchestrate/proof");
+        fs::create_dir_all(store.join("reports")).unwrap();
+        let brief = store.join("u.brief");
+        fs::write(&brief, "GOAL g\nSCOPE test.py\nVERIFY echo ok\nCONTRACT c\nTEST_MATRIX\na | behaviour | test.py::case_a | check value | run-case\n").unwrap();
+        fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n", brief.display())).unwrap();
+        fs::write(store.join("reports/u.verify.txt"), "ok").unwrap();
+        fs::write(store.join("reports/u.1-aaa.red.a.txt"), "FAIL: case_a\nsubstituted\n").unwrap();
+        let verify = Verify { attempt_id: "1-aaa".into(), evidence_start: 0, revision: Some("a".repeat(40)),
+            tree: "tree:current".into(), command: "echo ok".into(), exit: 0, output_sha256: crate::seams::sha256_hex(b"ok") };
+        let rows = [
+            Evidence { kind: "red".into(), command: "1-aaa|a|run-case".into(), exit_code: 1, commit: "tree:test".into(), ts: "then".into() },
+            Evidence { kind: "verify".into(), command: verify.command.clone(), exit_code: 0, commit: verify.tree.clone(), ts: "now".into() },
+        ];
+        let result = observed_rows(&store, "u", &verify, &rows);
+        assert!(!result.as_ref().is_ok_and(|r| r["e02_repro"]["status"] == "PASS"),
+            "a named transcript without an original-base row receipt cannot certify E02: {result:?}");
+    }
+}

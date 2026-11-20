@@ -263,6 +263,10 @@ fn matrix_fence(store: &Path, unit: &str, attempt: &str) -> Res<(reservation::Fe
     Ok((reservation::Fence::read(store, &row)?, lease))
 }
 
+fn verify_pins(_store: &Path, _unit: &str, _repo: &Path, _attempt: &str, _rows: &[TestRow]) -> Res<()> {
+    Err(Failure::new("not_implemented", "pin verification"))
+}
+
 pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
     let brief = unit_brief(store, unit)?;
     if brief.test_matrix.is_empty() { return Ok(()); }

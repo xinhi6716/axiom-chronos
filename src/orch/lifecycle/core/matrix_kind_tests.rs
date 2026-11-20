@@ -123,3 +123,30 @@ fn existing_row_proven_by_earlier_red_accepted() {
     fs::write(transcript(&f.store, "u", &original.attempt_id, &row, "red"), "FAIL: test_value -- replacement").unwrap();
     assert!(baseline(&f.store, &f.repo, &cp, &row).is_err(), "a continuation must reject a substituted source transcript");
 }
+
+#[test]
+fn pin_rows_rerun_each_verify() {
+    let f = Fixture::new("pin");
+    let mut cp = f.claim();
+    let row = f.row(RowKind::Pin);
+    let (proof, output) = baseline(&f.store, &f.repo, &cp, &row).unwrap();
+    save_output(&f.store, "u", &cp.attempt_id, &row, "pin", &output).unwrap();
+    crate::orch::evidence::append_evidence(&f.store, "u", &Evidence {
+        kind: "pin".into(), command: format!("{}|a|{}", cp.attempt_id, row.command),
+        exit_code: proof.exit_code, commit: proof.tree.clone(), ts: base::now_iso()
+    }).unwrap();
+    cp.red_rows.insert(row.id.clone(), proof);
+    cp.red_tree = Some("recorded".into());
+    write_checkpoint(&f.store, &cp).unwrap();
+    let rows = [row];
+    assert_eq!(crate::orch::record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
+    let first = verify_pins(&f.store, "u", &f.repo, &cp.attempt_id, &rows);
+    assert!(first.is_ok(), "each passing VERIFY must run the characterization pin on its tree: {first:?}");
+    fs::write(f.repo.join("state"), "regression").unwrap();
+    assert_eq!(crate::orch::record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
+    let second = verify_pins(&f.store, "u", &f.repo, &cp.attempt_id, &rows);
+    assert!(second.is_err_and(|e| e.kind == "matrix_failed"), "a prior passing pin must not cover the next VERIFY");
+    let evidence = evidence(&f.store, "u").unwrap();
+    let checks: Vec<_> = evidence.iter().filter(|r| r.kind == "matrix").map(|r| r.exit_code).collect();
+    assert_eq!(checks, [0, 1]);
+}
