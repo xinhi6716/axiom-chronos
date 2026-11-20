@@ -1,6 +1,13 @@
 use super::*;
-use crate::seams::{contracts::TestRow, sha256_hex};
+use crate::seams::{contracts::{RowKind, TestRow}, sha256_hex};
 use std::fs;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Origin {
+    unit: String,
+    attempt: String,
+    row: String,
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct RowProof {
@@ -9,6 +16,10 @@ pub(super) struct RowProof {
     tree: String,
     output_sha256: String,
     exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<RowKind>,
 }
 
 fn obligation(row: &TestRow) -> String {
@@ -17,6 +28,10 @@ fn obligation(row: &TestRow) -> String {
 
 fn row_error(kind: &str, row: &TestRow, reason: &str) -> Failure {
     Failure::new(kind, format!("matrix row {} {reason}", row.id))
+}
+
+fn evidence_kind(kind: RowKind) -> &'static str {
+    if kind.needs_red() { "red" } else { kind.as_str() }
 }
 
 fn archive(store: &Path, unit: &str, attempt: &str) -> PathBuf {
@@ -97,7 +112,7 @@ pub fn validate_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res
     let entries = crate::orch::brief_gate::matrix_rows(&brief);
     if entries.is_empty() { return Ok(true); }
     let cp = matrix_cp(store, unit, attempt)?;
-    let Some(tree) = &cp.red_tree else { return Ok(false); };
+    if cp.red_tree.is_none() { return Ok(false); }
     let rows = evidence(store, unit)?;
     for row in &entries {
         let proof = cp.red_rows.get(&row.id).ok_or_else(||
@@ -107,20 +122,23 @@ pub fn validate_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res
         if proof.obligation != obligation(row) || proof.file_sha256 != sha256_hex(&bytes) {
             return Err(row_error("red_tampered", row, "test file or obligation changed after RED"));
         }
-        let output = fs::read(transcript(store, unit, attempt, row, "red"))
+        let kind = evidence_kind(row.kind);
+        let output = fs::read(transcript(store, unit, attempt, row, kind))
             .map_err(|_| row_error("red_tampered", row, "lost its RED output"))?;
         if sha256_hex(&output) != proof.output_sha256 {
             return Err(row_error("red_tampered", row, "output changed after RED"));
         }
         let command = format!("{attempt}|{}|{}", row.id, row.command);
-        if !rows.iter().skip(cp.evidence_start).any(|r| r.kind == "red" && r.command == command
+        if proof.kind.unwrap_or(RowKind::New) != row.kind
+            || !rows.iter().skip(cp.evidence_start).any(|r| r.kind == kind && r.command == command
             && r.commit == proof.tree && r.exit_code == proof.exit_code)
-            || !named_failure(&String::from_utf8_lossy(&output), proof.exit_code, row) {
-            return Err(row_error("red_invalid", row, "has no matching original-base RED"));
+            || !valid_baseline(row, &String::from_utf8_lossy(&output), proof.exit_code) {
+            return Err(row_error("red_invalid", row, "has no matching original-base evidence"));
         }
-    }
-    if tree.is_empty() || *tree != matrix_tree(repo, &brief) {
-        return Err(row_error("red_tampered", &entries[0], "test tree changed after RED"));
+        if row.kind == RowKind::Existing {
+            let source = proof.source.as_ref().ok_or_else(|| row_error("red_invalid", row, "has no earlier RED reference"))?;
+            history::check_origin(store, &cp, row, &proof.file_sha256, source)?;
+        }
     }
     Ok(true)
 }
@@ -129,10 +147,59 @@ fn named_failure(output: &str, code: i32, row: &TestRow) -> bool {
     code != 0 && !compile_or_missing(output, code, &row.case) && failing_case(output, &row.case)
 }
 
-fn baseline(_store: &Path, _repo: &Path, _cp: &Checkpoint, _row: &TestRow) -> Res<(RowProof, String)> {
-    Err(Failure::new("not_implemented", "typed row baseline"))
+fn valid_baseline(row: &TestRow, output: &str, exit: i32) -> bool {
+    match row.kind {
+        RowKind::Pin => exit == 0 && passing_tests(output),
+        RowKind::Check => !compile_or_missing(output, exit, &row.case),
+        _ => named_failure(output, exit, row),
+    }
 }
 
+fn baseline(store: &Path, repo: &Path, cp: &Checkpoint, row: &TestRow) -> Res<(RowProof, String)> {
+    let file = fs::read(matrix_base::test_file(repo, &row.file)?)
+        .map_err(|_| row_error("red_invalid", row, "test file is missing"))?;
+    let file_sha256 = sha256_hex(&file);
+    let earlier = if row.kind == RowKind::Existing {
+        Some(history::find(store, cp, row, &file_sha256)?)
+    } else { None };
+    if row.kind == RowKind::Check && !row.assertion.split_once("reason:").is_some_and(|(_, why)| !why.trim().is_empty()) {
+        return Err(row_error("red_invalid", row, "requires a reason for using the executable check"));
+    }
+    if row.kind.needs_red() {
+        let candidate = matrix_command(store, &cp.unit, &cp.attempt_id, row, repo, repo, "candidate")?;
+        if candidate.timed_out || !valid_baseline(row, &candidate.output, candidate.exit_code) {
+            return Err(row_error("red_invalid", row, "did not fail its named assertion"));
+        }
+    }
+    let original = earlier.as_ref().map(|(prior, _, _)| prior).unwrap_or(cp);
+    let result = matrix_base::with_base(store, repo, original, |checkout| {
+        if !matches!(row.kind, RowKind::Check | RowKind::Command) {
+            let path = matrix_base::test_file(checkout, &row.file)?;
+            let parent = path.parent().ok_or_else(|| row_error("red_invalid", row, "has no test directory"))?;
+            fs::create_dir_all(parent).and_then(|_| fs::write(path, &file)).map_err(|e| Failure::new("io", e.to_string()))?;
+        }
+        matrix_command(store, &cp.unit, &cp.attempt_id, row, repo, checkout, "baseline")
+    })?;
+    if result.timed_out || !valid_baseline(row, &result.output, result.exit_code) {
+        return Err(row_error("red_invalid", row, "did not produce its required evidence on the original base"));
+    }
+    let (output, source) = match earlier {
+        Some((prior, origin, recorded)) => {
+            if prior.red_rows[&origin.row].exit_code != result.exit_code {
+                return Err(row_error("red_invalid", row, "earlier RED exit changed during replay"));
+            }
+            (recorded, Some(origin))
+        }
+        None => (result.output, None),
+    };
+    let proof = RowProof { obligation: obligation(row), file_sha256,
+        tree: snapshot(repo, std::slice::from_ref(&row.file)), exit_code: result.exit_code,
+        output_sha256: sha256_hex(output.as_bytes()), source, kind: Some(row.kind) };
+    Ok((proof, output))
+}
+
+#[path = "matrix_history.rs"]
+mod history;
 #[cfg(test)]
 #[path = "matrix_kind_tests.rs"]
 mod matrix_kind_tests;
@@ -144,25 +211,8 @@ pub fn record_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res<(
     let entries = crate::orch::brief_gate::matrix_rows(&brief);
     let mut samples = Vec::new();
     for row in &entries {
-        let file = fs::read(matrix_base::test_file(repo, &row.file)?)
-            .map_err(|_| row_error("red_invalid", row, "test file is missing"))?;
-        let candidate = matrix_command(store, unit, attempt, row, repo, repo, "candidate")?;
-        if !named_failure(&candidate.output, candidate.exit_code, row) {
-            return Err(row_error("red_invalid", row, "did not fail its named assertion"));
-        }
-        let result = matrix_base::with_base(store, repo, &cp, |checkout| {
-            let path = matrix_base::test_file(checkout, &row.file)?;
-            let parent = path.parent().ok_or_else(|| row_error("red_invalid", row, "has no test directory"))?;
-            fs::create_dir_all(parent).and_then(|_| fs::write(path, &file)).map_err(|e| Failure::new("io", e.to_string()))?;
-            matrix_command(store, unit, attempt, row, repo, checkout, "baseline")
-        })?;
-        if !named_failure(&result.output, result.exit_code, row) {
-            return Err(row_error("red_invalid", row, "did not fail its named assertion on the original base"));
-        }
-        let proof = RowProof { obligation: obligation(row), file_sha256: sha256_hex(&file),
-            tree: snapshot(repo, std::slice::from_ref(&row.file)), exit_code: result.exit_code,
-            output_sha256: sha256_hex(result.output.as_bytes()) };
-        samples.push((row, result.output, proof));
+        let (proof, output) = baseline(store, repo, &cp, row)?;
+        samples.push((row, output, proof));
     }
     if tree.is_empty() || matrix_tree(repo, &brief) != tree {
         return Err(Failure::new("red_tampered", "matrix row files changed during original-base check"));
@@ -178,12 +228,13 @@ pub fn record_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res<(
         }
         let existing = evidence(store, unit)?;
         for (row, output, proof) in samples {
-            save_output(store, unit, attempt, row, "red", &output)?;
+            let kind = evidence_kind(row.kind);
+            save_output(store, unit, attempt, row, kind, &output)?;
             let command = format!("{attempt}|{}|{}", row.id, row.command);
             if !existing.iter().skip(current.evidence_start).any(|r| r.command == command &&
-                r.kind == "red" && r.exit_code == proof.exit_code && r.commit == proof.tree) {
+                r.kind == kind && r.exit_code == proof.exit_code && r.commit == proof.tree) {
                 crate::orch::evidence::append_evidence_locked(store, unit, &Evidence {
-                    kind: "red".into(), command, exit_code: proof.exit_code, commit: proof.tree.clone(), ts: base::now_iso()
+                    kind: kind.into(), command, exit_code: proof.exit_code, commit: proof.tree.clone(), ts: base::now_iso()
                 })?;
             }
             current.red_rows.insert(row.id.clone(), proof);
@@ -203,7 +254,8 @@ pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res
         let result=matrix_command(store,unit,attempt,entry,repo,repo,"matrix")?;
         save_output(store,unit,attempt,entry,"matrix",&result.output)?;
         crate::orch::evidence::append_evidence(store,unit,&Evidence{kind:"matrix".into(),command:format!("{attempt}|{}|{}",entry.id,entry.command),exit_code:result.exit_code,commit:snapshot(repo,&brief.scope),ts:base::now_iso()})?;
-        let kind=if result.exit_code!=0 { Some("matrix_failed") } else if !passing_tests(&result.output) { Some("matrix_not_run") } else { None };
+        let kind=if result.exit_code!=0 || result.timed_out { Some("matrix_failed") }
+            else if !matches!(entry.kind, RowKind::Command | RowKind::Check) && !passing_tests(&result.output) { Some("matrix_not_run") } else { None };
         if failed.is_none() { if let Some(kind)=kind { failed=Some(Failure::new(kind,format!("matrix row {} did not pass tests",entry.id))); } }
     }
     validate_red(store,unit,attempt,repo)?;
