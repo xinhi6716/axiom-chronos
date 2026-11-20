@@ -10,6 +10,9 @@ from pathlib import Path
 import sys
 
 
+SCORER_PYTHON = (3, 12)
+
+
 class UnknownModel(ValueError):
     """Usage cannot be priced because its model is absent from the tariff."""
 
@@ -208,6 +211,9 @@ def idle_time(window, intervals):
 
 
 def score(run, tariff) -> dict:
+    if sys.version_info[:2] != SCORER_PYTHON:
+        raise ValueError("scorer requires Python 3.12")
+
     events, receipts = run.events, run.receipts
     nonheartbeat = [e["ts_ms"] for e in events if e["kind"] != "heartbeat"]
     starts = nonheartbeat + [r["started_ms"] for r in receipts]
@@ -466,6 +472,9 @@ def main(argv=None):
     except UnknownModel as exc:
         print(f"UnknownModel: {exc}", file=sys.stderr)
         return 2
+    except ValueError as exc:
+        print(f"Scoring refused: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps(result, indent=2, allow_nan=False))
     return 0
 

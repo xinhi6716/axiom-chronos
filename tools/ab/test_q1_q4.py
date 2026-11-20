@@ -2,14 +2,14 @@
 
 import json
 from pathlib import Path
-import platform
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest import mock
 
-from test_ab import (AB_DIR, ABContractMatrix, FIXTURES, event, file_sha256,
+import test_ab as legacy
+from test_ab import (AB_DIR, FIXTURES, event, file_sha256, runtime_pin,
                      temporary_directory, tree_sha256, write_json, write_jsonl)
 
 
@@ -18,15 +18,13 @@ class FreezeAmendments(unittest.TestCase):
                        pin_change=None):
         stop = dict(signed_by_owner=True, arms=list(arms),
                     progress_event_kinds=["unit_state", "module_verified", "module_released"],
-                    no_progress_s=thresholds[0], no_module_progress_s=thresholds[1],
-                    no_verified_s=thresholds[1])
+                    no_progress_s=thresholds[0], no_module_progress_s=thresholds[1])
         (root / "rules.md").write_text(
             "```json\n" + json.dumps({"stop_rule": stop}) + "\n```\n", encoding="utf-8")
         (root / "scoring.md").write_text("Synthetic scoring", encoding="utf-8")
         write_json(root / "tariff.json", {})
         fin = root / "fin"
-        pin = {"version": platform.python_version(),
-               "sha256": {sys.platform: file_sha256(Path(sys.executable))}}
+        pin = runtime_pin()
         if pin_change:
             pin_change(pin)
         manifest = root / "manifest.json"
@@ -35,7 +33,7 @@ class FreezeAmendments(unittest.TestCase):
                               **{name + "_sha256": file_sha256(root / name_with_ext)
                                  for name, name_with_ext in (("rules", "rules.md"),
                                      ("scoring", "scoring.md"), ("tariff", "tariff.json"))}})
-        return ABContractMatrix().command([
+        return legacy.ABContractMatrix().command([
             sys.executable, "-B", AB_DIR / "freeze.py", "--verify",
             "--manifest", manifest, "--fin-store", fin,
         ])
@@ -95,7 +93,7 @@ class FreezeAmendments(unittest.TestCase):
     def test_missing_or_invalid_progress_evidence_refused(self):
         cases = {
             "missing events": None,
-            "malformed JSON": "\x7b\n",
+            "malformed JSON": "{\n",
             "missing module pair": [event(1, "module_verified"),
                                     event(2, "module_released", module="panels")],
             "boolean timestamp": [event(1, "module_verified"),
@@ -121,13 +119,12 @@ class FreezeAmendments(unittest.TestCase):
     def test_manifest_pins_interpreter(self):
         with temporary_directory(prefix="ab-python-") as tmp:
             root = Path(tmp)
-            helper = ABContractMatrix()
+            helper = legacy.ABContractMatrix()
             import freeze
             case = helper.freeze_case(root)
             result = helper.freeze_command(freeze, case)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            expected = {"version": platform.python_version(),
-                        "sha256": {sys.platform: file_sha256(Path(sys.executable))}}
+            expected = runtime_pin()
             self.assertEqual(helper.read_json(case["manifest"]).get("interpreter"), expected,
                              "AM-15: freeze must pin the executable that produced the manifest")
             committed = helper.read_json(AB_DIR / "manifest.json").get("interpreter")

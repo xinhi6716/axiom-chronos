@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
@@ -34,7 +35,7 @@ BRANCHES = (
 )
 MANIFEST_KEYS = {
     "version", "frozen_at", "repo_commit", "branches", "fin_store_sha256",
-    "accept", "tariff_sha256", "rules_sha256", "scoring_sha256",
+    "accept", "interpreter", "tariff_sha256", "rules_sha256", "scoring_sha256",
 }
 IDLE_KEYS = {
     "wish_down", "hangs", "waiting_claude", "accept_queue", "builds",
@@ -115,6 +116,11 @@ def assistant_message(message_id, *, session="session-a",
 
 def file_sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def runtime_pin():
+    return {"version": platform.python_version(),
+            "sha256": {sys.platform: file_sha256(Path(sys.executable))}}
 
 
 def tree_sha256(root):
@@ -2226,12 +2232,18 @@ class ABContractMatrix(unittest.TestCase):
             # This is the independent test helper, not freeze.tree_sha256.
             manifest_digest = tree_sha256(fin)
             manifest = root / "manifest.json"
-            (root / "rules.md").write_text('```json\n{"stop_rule":{'
-                '"signed_by_owner":true,"no_progress_s":7200,"no_verified_s":21600}}\n```\n')
+            stop = {
+                "signed_by_owner": True, "arms": ["A", "B"],
+                "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
+                "no_progress_s": 7200, "no_module_progress_s": 21600,
+            }
+            (root / "rules.md").write_text(
+                "```json\n" + json.dumps({"stop_rule": stop}) + "\n```\n", encoding="utf-8")
             write_json(root / "tariff.json", {})
             (root / "scoring.md").write_text("Synthetic frozen scoring")
             policy = {f"{name}_sha256": file_sha256(root / (name + suffix))
                       for name, suffix in (("rules", ".md"), ("scoring", ".md"), ("tariff", ".json"))}
+            policy["interpreter"] = runtime_pin()
             write_json(manifest, {"version": 1, "fin_store_sha256": manifest_digest, **policy})
             argv = [
                 sys.executable, "-B", AB_DIR / "freeze.py", "--verify",
@@ -2241,14 +2253,16 @@ class ABContractMatrix(unittest.TestCase):
             self.assertEqual(freeze.verify(manifest, fin), [])
             result = self.command(argv)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.strip(), "Verified")
+            output = ("T1: threshold=7200 s, measured fin gap=40.000 s\n"
+                      "T2: threshold=21600 s, measured fin gap=110.000 s\nVerified")
+            self.assertEqual(result.stdout.strip(), output)
             # Verify mode ignores freeze-only paths, even when they do not exist.
             result = self.command(argv + [
                 "--repo", root / "no-repo", "--out", root / "no-out",
                 "--contracts", root / "no-contracts.md",
             ])
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.strip(), "Verified")
+            self.assertEqual(result.stdout.strip(), output)
 
             target = next(path for path in sorted(
                 fin.rglob("*"), key=lambda path: path.relative_to(fin).as_posix(),
