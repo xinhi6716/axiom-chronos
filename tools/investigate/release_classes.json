@@ -1,0 +1,134 @@
+{
+  "historical_source": "planb/investigation.md:62-69",
+  "adjudicated_source": "planb/ruling-r4.md#release-adjudication",
+  "rows": {
+    "236": {
+      "historical_class": "ledger",
+      "adjudicated_class": "ledger"
+    },
+    "353": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "369": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "fix_rounds"
+    },
+    "399": {
+      "historical_class": "domain_ruling",
+      "adjudicated_class": "domain_ruling"
+    },
+    "411": {
+      "historical_class": "fix_rounds",
+      "adjudicated_class": "fix_rounds"
+    },
+    "429": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "460": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "475": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "479": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "639": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "751": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "779": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "878": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "scope_gate"
+    },
+    "935": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "941": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "fix_rounds"
+    },
+    "981": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "ambiguous(red_gate|shared_tree)"
+    },
+    "984": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "1021": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "1036": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "1367": {
+      "historical_class": "self_check",
+      "adjudicated_class": "self_check"
+    },
+    "1375": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1376": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1377": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "1401": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1405": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1421": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1422": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "ambiguous(red_gate|shared_tree)"
+    },
+    "1434": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "shared_tree"
+    },
+    "1446": {
+      "historical_class": "shared_tree",
+      "adjudicated_class": "ambiguous(red_gate|shared_tree)"
+    },
+    "1529": {
+      "historical_class": "red_gate",
+      "adjudicated_class": "red_gate"
+    },
+    "1574": {
+      "historical_class": "scope_gate",
+      "adjudicated_class": "scope_gate"
+    },
+    "1579": {
+      "historical_class": "input_limit",
+      "adjudicated_class": "input_limit"
+    }
+  }
+}
