@@ -384,3 +384,26 @@ fn sync_bug_requires_a_failing_check() {
         "a bug outcome requires a failed property on its latest run"
     );
 }
+
+#[test]
+fn port_tables_coexist_with_adoption_entries() {
+    let map = r#"
+[[entry]]
+id = "SK-52"
+tests = [{ fn = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream" }]
+
+[[port]]
+upstream = "skills/statechart/scripts/test/corpus/DieHard/chart.mmd"
+"#;
+    let ports = sync::parse_tables(map, "port");
+    let upstream = ports.as_ref().map(|rows| {
+        rows.iter()
+            .filter_map(|row| row.str("upstream"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        upstream,
+        Ok(vec!["skills/statechart/scripts/test/corpus/DieHard/chart.mmd"]),
+        "the port reader finds goldens alongside standard adoption entries"
+    );
+}
