@@ -10,7 +10,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn string<'a>(value: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -456,7 +455,7 @@ fn section<'a>(text: &'a str, title: &str) -> &'a str {
 
 fn release_commit(repo: &Path) -> Result<String, String> {
     fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-        let output = Command::new("git")
+        let output = axiom::base::proc::cmd("git")
             .arg("--no-optional-locks")
             .arg("-C")
             .arg(repo)
@@ -593,9 +592,11 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
         }
         if let Some(d) = entry.get("deviation").and_then(Value::as_object) {
             if !adoption.lines().any(|line| {
-                line.contains(id)
+                let mut identifiers =
+                    line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                identifiers.clone().any(|token| token == *id)
+                    && identifiers.any(|token| token == string(d, "ruling"))
                     && line.contains(string(d, "reason"))
-                    && line.contains(string(d, "ruling"))
             }) {
                 findings.push(format!(
                     "{id}: deviation missing reason/ruling in Pstack adoption"

@@ -349,7 +349,7 @@ impl Fixture {
     fn evidence(&self, platforms: &[&str]) -> PathBuf {
         let path = self.repo.join("evidence.jsonl");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = axiom::base::proc::cmd("git")
                 .arg("-C")
                 .arg(&self.repo)
                 .args([

@@ -167,7 +167,7 @@ fn fixture_real_tree_hash_check_needs_no_output_file() {
 
 #[test]
 fn fixture_po113_names_the_release_gate() {
-    let run = std::process::Command::new(env::current_exe().unwrap())
+    let run = axiom::base::proc::cmd(env::current_exe().unwrap())
         .args([
             "--ignored",
             "--list",
@@ -203,7 +203,7 @@ fn fixture_manual_gates_require_the_vendored_tree() {
     let evidence = fixture.evidence(&["windows", "linux"]);
     let mut failures = Vec::new();
     for gate in ["integration", "release"] {
-        let run = std::process::Command::new(env::current_exe().unwrap())
+        let run = axiom::base::proc::cmd(env::current_exe().unwrap())
             .args(["--exact", "fixture_manual_gates_require_the_vendored_tree"])
             .current_dir(&fixture.repo)
             .env(CHILD_GATE, gate)
@@ -276,15 +276,19 @@ fn fixture_release_deviation_evidence_requires_exact_identifiers() {
     };
     let evidence = write_row(ROW, "R13");
     let _env = EvidenceEnv::set(&evidence);
-    assert_clean(&fixture.release(), "release notes list the exact deviation and ruling");
-
-    let findings = [(format!("{ROW}-sibling"), "R13"), (ROW.into(), "R130")].map(
-        |(id, ruling)| {
-            write_row(&id, ruling);
-            fixture.release()
-        },
+    assert_clean(
+        &fixture.release(),
+        "release notes list the exact deviation and ruling",
     );
-    let expected = vec![format!("{ROW}: deviation missing reason/ruling in Pstack adoption")];
+
+    let wrong_ids = [(format!("{ROW}-sibling"), "R13"), (ROW.into(), "R130")];
+    let findings = wrong_ids.map(|(id, ruling)| {
+        write_row(&id, ruling);
+        fixture.release()
+    });
+    let expected = vec![format!(
+        "{ROW}: deviation missing reason/ruling in Pstack adoption"
+    )];
     assert_eq!(
         findings,
         [expected.clone(), expected],
