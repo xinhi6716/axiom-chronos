@@ -429,7 +429,7 @@ fn continuation_eta_excludes_reopened_future_and_duplicate_completions() {
 }
 
 #[test]
-fn continuation_status_lists_visible_surface_and_captures() {
+fn status_lists_visible_surface_and_captures() {
     let s = Store::new();
     let brief = s.path().join("brief.md");
     fs::write(&brief, "GOAL status\nSCOPE src/cli/status.rs\nVERIFY cargo test\n").unwrap();
@@ -444,7 +444,7 @@ fn continuation_status_lists_visible_surface_and_captures() {
 }
 
 #[test]
-fn continuation_status_lists_every_pending_approval_and_person_request() {
+fn status_lists_every_pending_approval_and_person_request() {
     let s = Store::new();
     s.event("approval_requested", START, json!({"id":"ap-1","reason":"publish release","digest":"signed-1"}));
     s.event("approval_requested", START, json!({"id":"ap-2","reason":"apply update"}));

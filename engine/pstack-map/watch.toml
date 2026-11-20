@@ -17,27 +17,28 @@ deviation = "Status does not own narrator, orch report, or video."
 rows = ["PL-105", "PL-106", "PL-121", "PL-160", "PL-161", "PO-67"]
 implementation = "src/orch/forensics.rs"
 tests = "tests/no_silent_waits.rs"
-deviation = "Heap retainer chains and offline minidump thread/exception metadata are covered. Symbolized unwind and live Windows capture are NOT_RUN without approved WinDbg (cdb.exe) and matching symbols. Linux kernel stack reads require permission."
+deviation = "Heap retainer chains, offline minidump metadata, debugger-backed minidump unwinding, and non-invasive Windows WinDbg (cdbX64.exe/cdb.exe) live stack capture are implemented (PB-42 PD7). Linux kernel stack reads require /proc permission."
 
 [[mechanism]]
 rows = ["PM-37", "PM-42", "PL-119"]
 implementation = "src/orch/watch.rs"
 tests = "tests/no_silent_waits.rs"
-deviation = "Rust engine adaptation for a frozen GitHub PR/head, with fake gh coverage, paginated review threads, fail-closed forge verdict and one authorized whole-run retry for confirmed infrastructure. Not a complete standalone watch-pr CLI or stack-policy port."
+deviation = "PB-8 Rust adaptation. The status watch-pr command implements single, stack and frozen-queue verdicts. The engine records GitHub run logs and classifies failures before an authorized fresh run. Tests use fake GitHub commands and clocks."
 
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
 sha256 = "e58e3c386f88e26b3e8a9e8255c97f33fdda05b818321f34be4f72305a54c01c"
-port = "not_ported"
+port = "ported"
+rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack"
 
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
 sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
-port = "partial"
-rust_test = "tests/no_silent_waits.rs::fake_gh_reads_later_review_threads_before_declaring_clean"
+port = "ported"
+rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping"
 
 [[upstream_reference]]
 path = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
 sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
-port = "partial"
-rust_test = "tests/no_silent_waits.rs::fake_gh_classifies_before_one_fresh_retrigger_and_records_logs"
+port = "ported"
+rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines"

@@ -1,7 +1,26 @@
 use super::*;
 use std::collections::BTreeSet;
 
-const HELP: &str = "Usage: watch-pr [options]\n\nWatch one pull request, a connected stack, or an immutable queued stack.\nJSON (NDJSON while polling) is the default; --pretty renders human text.\n";
+const HELP: &str = "\
+Usage: axiom status watch-pr [options]
+
+Watch one pull request, a connected stack, or an immutable queued stack.
+JSON (NDJSON while polling) is the default; --pretty renders human text.
+
+  --owner <owner> --repo <repo>   Select a GitHub repository
+  --pr <number>                  Select the pull request
+  --stack                        Watch the connected stack
+  --queued-stack                 Follow the merge frontier
+  --stack-prs <n,...>            Freeze the queued stack bottom-to-top
+  --interval <seconds>           Poll interval (default 60)
+  --sweep-interval <seconds>     Whole-stack sweep interval (default 300)
+  --timeout <seconds>            Overall timeout (0 disables it)
+  --max-query-errors <count>     Consecutive errors before a blocker (default 5)
+  --allow-draft                  Include drafts in readiness decisions
+  --status-only                  Report one snapshot
+  --pretty                       Print human-readable verdicts
+  --help, -h                     Show this help
+";
 fn parse_pr_num(s: &str) -> Result<u64, ()> {
     s.trim()
         .strip_prefix('#')

@@ -70,6 +70,7 @@ pub fn command(args: &[String]) -> i32 {
     }
     if args == ["--help"] {
         println!("Usage: axiom status [--plain] [--follow] [--since <seq>] [--store <path>]");
+        println!("       axiom status watch-pr [options]  (see watch-pr --help)");
         return 0;
     }
     let result = parse(args).and_then(run);

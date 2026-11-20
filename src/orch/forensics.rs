@@ -10,6 +10,8 @@ use std::{
 
 #[path = "../../tools/forensics/query.rs"]
 pub mod query;
+#[path = "../../tools/forensics/forge_command.rs"]
+pub(crate) mod forge_command;
 pub use query::summarize_stacks;
 
 const SNAPSHOT_FILES: &[&str] = &[

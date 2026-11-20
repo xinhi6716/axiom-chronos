@@ -1,7 +1,6 @@
-use super::{event_time, io_error, text, try_lock, FALLBACK_MS, MINUTE, SECOND};
+use super::{event_time, text, try_lock, FALLBACK_MS, MINUTE, SECOND};
 use crate::{
     base::{
-        self,
         events::{self, Event},
         Failure, Res,
     },
@@ -116,26 +115,15 @@ fn ci_error(message: impl Into<String>) -> Failure {
 }
 
 pub(super) fn github(argv: &[&str], deadline: std::time::Instant) -> Res<String> {
-    use std::process::Stdio;
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     if remaining.is_zero() {
         return Err(ci_error("GitHub query deadline elapsed"));
     }
-    let mut cmd = base::proc::cmd("gh");
-    cmd.args(argv)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_HOST", "github.com")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let result = base::proc::capture(
-        base::proc::spawn_group(&mut cmd).map_err(io_error)?,
-        remaining,
-    )?;
-    if result.exit_code == 0 && !result.holders_ended {
-        return String::from_utf8(result.stdout).map_err(|e| ci_error(e.to_string()));
+    let (code, stdout, stderr) =
+        crate::orch::forensics::forge_command::output("gh", argv, remaining)?;
+    if code == 0 {
+        return Ok(stdout);
     }
-    let stderr = String::from_utf8_lossy(&result.stderr);
     if stderr.contains("HTTP 403") {
         return Err(Failure::new("security_403", "GitHub refused access"));
     }

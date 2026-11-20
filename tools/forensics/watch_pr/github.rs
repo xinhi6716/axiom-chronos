@@ -1,7 +1,6 @@
 use super::{parse::*, *};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    process::Stdio,
     time::Duration,
 };
 
@@ -67,29 +66,16 @@ fn parse_pr_url(raw: &str) -> Result<PrContext, QueryFailure> {
     })
 }
 fn run_cmd(program: &str, args: &[&str]) -> Result<(i32, String, String), QueryFailure> {
-    let mut cmd = crate::base::proc::cmd(program);
-    cmd.args(args)
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = crate::base::proc::spawn_group(&mut cmd).map_err(|e| QueryFailure {
-        kind: "command-exit".into(),
-        retryable: true,
-        detail: e.to_string(),
-        code: Some(-1),
-        raw_value: None,
-    })?;
-    let out =
-        crate::base::proc::capture(child, Duration::from_secs(15)).map_err(|e| QueryFailure {
-            kind: "command-exit".into(),
-            retryable: true,
-            detail: e.message,
-            code: Some(-1),
-            raw_value: None,
-        })?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.exit_code != 0 {
+    let (code, stdout, stderr) =
+        crate::orch::forensics::forge_command::output(program, args, Duration::from_secs(15))
+            .map_err(|err| QueryFailure {
+                kind: "command-exit".into(),
+                retryable: true,
+                detail: err.message,
+                code: Some(-1),
+                raw_value: None,
+            })?;
+    if code != 0 {
         let message = stderr.to_ascii_lowercase();
         let forbidden = message.contains("http 403");
         if forbidden || message.contains("http 429") {
@@ -112,13 +98,9 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<(i32, String, String), QueryF
             });
         }
     }
-    Ok((
-        out.exit_code,
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr.into_owned(),
-    ))
+    Ok((code, stdout, stderr))
 }
-fn run_json(program: &str, args: &[&str]) -> Result<Value, QueryFailure> {
+fn run_text(program: &str, args: &[&str]) -> Result<String, QueryFailure> {
     let (code, stdout, stderr) = run_cmd(program, args)?;
     if code != 0 {
         let line = first_line(&stderr);
@@ -135,13 +117,19 @@ fn run_json(program: &str, args: &[&str]) -> Result<Value, QueryFailure> {
             raw_value: None,
         });
     }
-    serde_json::from_str(&stdout).map_err(|e| QueryFailure {
+    Ok(stdout)
+}
+fn parse_error(error: serde_json::Error) -> QueryFailure {
+    QueryFailure {
         kind: "json-parse".into(),
         retryable: true,
-        detail: format!("{program} {}: {e}", args.join(" ")),
+        detail: error.to_string(),
         code: None,
         raw_value: None,
-    })
+    }
+}
+fn run_json(program: &str, args: &[&str]) -> Result<Value, QueryFailure> {
+    serde_json::from_str(&run_text(program, args)?).map_err(parse_error)
 }
 
 impl GitHubReader for GhGitHubReader {
@@ -180,24 +168,39 @@ impl GitHubReader for GhGitHubReader {
         &mut self,
         repo: &Repository,
     ) -> Result<Vec<OpenPullRequest>, QueryFailure> {
-        let slug = format!("{}/{}", repo.owner, repo.repo);
-        let v = run_json(
+        const QUERY: &str = "query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequests(states:OPEN,first:100,after:$endCursor){nodes{number,headRefName,baseRefName,isCrossRepository} pageInfo{hasNextPage endCursor}}}}";
+        let raw = run_text(
             &self.gh_cmd,
             &[
-                "pr",
-                "list",
-                "--repo",
-                &slug,
-                "--state",
-                "open",
-                "--limit",
-                "300",
-                "--json",
-                "number,headRefName,baseRefName,isCrossRepository",
+                "api",
+                "graphql",
+                "--paginate",
+                "-f",
+                &format!("query={QUERY}"),
+                "-f",
+                &format!("owner={}", repo.owner),
+                "-f",
+                &format!("repo={}", repo.repo),
+                "--jq",
+                ".data.repository.pullRequests.nodes",
             ],
         )?;
-        arr(&v, "open PRs")?
-            .iter()
+        let mut rows = Vec::new();
+        let mut pages = serde_json::Deserializer::from_str(&raw)
+            .into_iter::<Value>()
+            .peekable();
+        if pages.peek().is_none() {
+            return Err(missing("open PR page", None));
+        }
+        for page in pages {
+            let page = page.map_err(parse_error)?;
+            if let Value::Array(mut batch) = page {
+                rows.append(&mut batch);
+            } else {
+                return Err(missing("open PR page", Some(&page)));
+            }
+        }
+        rows.iter()
             .enumerate()
             .map(|(i, item)| {
                 let m = obj(item, &format!("open PRs[{i}]"))?;
@@ -508,25 +511,18 @@ pub fn order_stack(context: &PrContext, open: &[OpenPullRequest]) -> Vec<PrConte
         cur = parent;
     }
     let mut up = Vec::new();
-    fn visit<'a>(
-        p: &'a OpenPullRequest,
-        ch: &BTreeMap<&str, Vec<&'a OpenPullRequest>>,
-        seen: &mut BTreeSet<u64>,
-        up: &mut Vec<&'a OpenPullRequest>,
-    ) {
-        if p.is_cross_repository {
-            return;
+    let mut pending = vec![start];
+    while let Some(next) = pending.pop() {
+        if next.number != start.number {
+            if !seen.insert(next.number) { continue; }
+            up.push(next);
         }
-        if let Some(list) = ch.get(p.head_ref_name.as_str()) {
-            for &child in list {
-                if seen.insert(child.number) {
-                    up.push(child);
-                    visit(child, ch, seen, up);
-                }
+        if !next.is_cross_repository {
+            if let Some(list) = children.get(next.head_ref_name.as_str()) {
+                pending.extend(list.iter().rev().copied().filter(|p| !seen.contains(&p.number)));
             }
         }
     }
-    visit(start, &children, &mut seen, &mut up);
     down.reverse();
     down.into_iter()
         .chain(std::iter::once(start))
