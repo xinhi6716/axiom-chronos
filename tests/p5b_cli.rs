@@ -270,6 +270,6 @@ fn advanced_research_missing_data_home_does_not_block_launch() {
         .output()
         .unwrap();
     ok(&out);
-    assert!(String::from_utf8_lossy(&out.stderr)
-        .contains("estimate unavailable: AXIOM_DATA_HOME or CLAUDE_PLUGIN_DATA must be set"));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("estimate unavailable"));
+    assert!(t.path().join("record.json").is_file());
 }

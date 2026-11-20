@@ -67,7 +67,7 @@ pub(super) fn unit_reply(
     attempt: u32,
     attempt_id: Value,
     report: &Value,
-    finished: orch::Finished,
+    mut finished: orch::Finished,
     cycle: bool,
     reused: bool,
 ) -> Res<Value> {
@@ -80,6 +80,11 @@ pub(super) fn unit_reply(
                 .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
             unit_cycle::final_matrix(root, unit, repo, &id)?;
+            let pack = orch::pack_path(root, unit);
+            if pack.is_file() {
+                finished.pack = Some(pack);
+                finished.pack_error = None;
+            }
         }
     }
     if !reused && built && finished.verify_exit == Some(0) {

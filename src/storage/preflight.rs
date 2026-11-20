@@ -1,6 +1,6 @@
 //! Disk-space checks and cross-process reservations.
 use crate::{
-    base::{self, events, Failure, Res},
+    base::{self, events, goal::DISK_SPACE_REASON, Failure, Res},
     storage::{archive, Ledger, Policy},
 };
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const REASON: &str = "disk_space";
+pub const REASON: &str = DISK_SPACE_REASON;
 pub const EVENT_PREFLIGHT_PAUSED: &str = "disk_preflight_paused";
 pub const EVENT_DISK_PAUSE: &str = "disk_pause";
 pub const EVENT_DISK_RESUMED: &str = "disk_resumed";

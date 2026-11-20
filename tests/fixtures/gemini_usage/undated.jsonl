@@ -1,0 +1,2 @@
+{"type":"init","session_id":"usage-test","model":"gemini-1.5-flash"}
+{"type":"result","stats":{"input_tokens":8,"cached":0,"output_tokens":2,"thoughts_tokens":1}}

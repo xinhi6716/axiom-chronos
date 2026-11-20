@@ -60,9 +60,9 @@ pub fn sample_run() -> Run {
     let codex_usd = crate::usage::price::codex_usd("gpt-6.1-terra", &codex).unwrap();
     let mut run = Run {
         session: "2584a4de-1b34-4066-9ea5-837eb58ea565".into(),
-        project: "ml_hfo2".into(),
-        cwd: Some("E:\\codex\\ML_HfO2".into()),
-        wish: "全面盤點 HfO₂ 電阻式記憶體 PDF，建立可追溯的資料集，以因果模型提出六組可實驗驗證的製程方案".into(),
+        project: "sample-lab".into(),
+        cwd: Some("/demo/sample-lab".into()),
+        wish: "全面盤點範例文獻庫的 PDF，建立可追溯的資料集，並提出六組可驗證的方案".into(),
         status: RunStatus::Active,
         hosted: true,
         started: "Nov 3, 05:15".into(),
@@ -181,9 +181,9 @@ fn scale_usage(usage: &mut Usage, cost: f64, context: f64) {
 fn finished_run() -> Run {
     let mut run = sample_run();
     run.session = "9f360fac-b268-431e-abd7-9e792c58929e".into();
-    run.project = "chronos-r5".into();
-    run.cwd = Some("E:\\codex\\OPEN_DESIGN\\axiom\\experiments\\chronos-r5".into());
-    run.wish = "第五輪：重新評估參考庫並全面優化".into();
+    run.project = "sample-notes".into();
+    run.cwd = Some("/demo/sample-notes".into());
+    run.wish = "第二輪：重新評估範例參考庫並全面整理".into();
     run.status = RunStatus::Done;
     run.hosted = false;
     run.started = "Nov 3, 00:42".into();
@@ -277,7 +277,7 @@ pub fn evolve_preview() -> EvolvePreview {
     EvolvePreview {
         issues: vec![EvolveIssue { id: "demo.issue".into(), title: "Repeated work".into(), count: 3, cost_usd: Some(1.25) }],
         more_issues: 0, estimate_usd: Some(2.0), estimate_samples: 2, gaps: vec![],
-        repo: Some(if cfg!(windows) { std::path::PathBuf::from(r"C:\demo\chronos") } else { std::path::PathBuf::from("/demo/chronos") }),
+        repo: Some(if cfg!(windows) { std::path::PathBuf::from(r"\\demo\chronos") } else { std::path::PathBuf::from("/demo/chronos") }),
         text: "Repeated work: 3".into(),
     }
 }
@@ -329,15 +329,15 @@ pub fn state_at(now: i64) -> AppState {
         current: Some(0),
         selection: Selection::None,
         memory: vec![
-            MemoryEntry { id: 48, project: "chronos-r5".into(), title: "Stop hook blocks idle turns".into(), body: "While a goal is active the Stop hook refuses to end the turn, so long waits turn into polling. A waiting status lets the session end.".into(), stale: false, wish: "把剩下的精讀改成背景批次".into(), confirmed: "Nov 8, 21:40".into(), corrected: false, graph: None },
-            MemoryEntry { id: 41, project: "ml_hfo2".into(), title: "Page images beat tiled sheets".into(), body: "Single pages at 300 dpi, eight per call, cost less than 2x2 tiles because tiles are downscaled and need more tokens per page.".into(), stale: false, wish: "Read every PDF page and keep the original page numbers".into(), confirmed: "Nov 5, 09:12".into(), corrected: true, graph: None },
-            MemoryEntry { id: 33, project: "chronos-r4".into(), title: "CRLF breaks doc tests on Linux".into(), body: "Read documents tolerating CRLF and write them with LF.".into(), stale: true, wish: "Fix the failing Linux tests".into(), confirmed: "Oct 29, 14:03".into(), corrected: false, graph: None },
+            MemoryEntry { id: 48, project: "sample-notes".into(), title: "Stop hook blocks idle turns".into(), body: "While a goal is active the Stop hook refuses to end the turn, so long waits turn into polling. A waiting status lets the session end.".into(), stale: false, wish: "把剩下的精讀改成背景批次".into(), confirmed: "Nov 8, 21:40".into(), corrected: false, graph: None },
+            MemoryEntry { id: 41, project: "sample-lab".into(), title: "Page images beat tiled sheets".into(), body: "Single pages at 300 dpi, eight per call, cost less than 2x2 tiles because tiles are downscaled and need more tokens per page.".into(), stale: false, wish: "Read every PDF page and keep the original page numbers".into(), confirmed: "Nov 5, 09:12".into(), corrected: true, graph: None },
+            MemoryEntry { id: 33, project: "sample-notes".into(), title: "CRLF breaks doc tests on Linux".into(), body: "Read documents tolerating CRLF and write them with LF.".into(), stale: true, wish: "Fix the failing Linux tests".into(), confirmed: "Oct 29, 14:03".into(), corrected: false, graph: None },
         ],
         checks: vec![
             Check { name: "claude".into(), status: CheckStatus::Ok, detail: "2.1.317 (Claude Code)".into() },
             Check { name: "codex".into(), status: CheckStatus::Ok, detail: "codex-cli 0.159.3".into() },
             Check { name: "sqlite fts5".into(), status: CheckStatus::Ok, detail: "SQLite 3.46.0 with trigram".into() },
-            Check { name: "state".into(), status: CheckStatus::Ok, detail: "C:\\Users\\someone\\.axiom".into() },
+            Check { name: "state".into(), status: CheckStatus::Ok, detail: "~/.axiom".into() },
             Check { name: "codegraph".into(), status: CheckStatus::Warn, detail: "Not installed (optional)".into() },
         ],
         reduce_motion: false,

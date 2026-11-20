@@ -5,6 +5,8 @@
 //! including unknown JSON fields and completed work, must remain field-equal or byte-identical.
 //! Verified work must never be executed or charged again.
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
 
 use axiom::{
     app::Poller,
@@ -661,6 +663,9 @@ fn verified_unit_with_run_evidence_is_not_reexecuted_after_tree_change() {
 // cause from passing reruns without those missing diagnostics.
 fn verified_unit_checkpoint_resumes_only_after_worker_done() {
     let (temp, store) = fixture("synthetic");
+    let repo = temp.path().join("project");
+    completion_fixture::init_repo(&repo);
+    completion_fixture::baseline(&repo);
     let units = store.join("units.tsv");
     let original = fs::read_to_string(&units).unwrap();
     fs::write(&units, original.replace("\tverified\t", "\tpending\t")).unwrap();

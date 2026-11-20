@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     engine::{
@@ -233,14 +235,9 @@ fn cli_adjudication_overturn_appends_event() {
 fn cli_orch_review_records_supplied_verdict() {
     let f = Fixture::new();
     let repo = f.temp.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
+    proof_fixture::init_repo(&repo);
     fs::write(repo.join("file.txt"), "fixture").unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .status()
-        .unwrap()
-        .success());
+    let revision = proof_fixture::baseline(&repo);
     let brief = f.store.join("u1.brief");
     fs::write(&brief, "GOAL x\nSCOPE file.txt\nVERIFY test\n").unwrap();
     fs::write(
@@ -264,6 +261,7 @@ fn cli_orch_review_records_supplied_verdict() {
         },
     )
     .unwrap();
+    proof_fixture::proof_for_verify(&f.store, "u1", &revision);
     fs::create_dir_all(f.store.join("reports")).unwrap();
     fs::write(orch::pack_path(&f.store, "u1"), &tree).unwrap();
     let verdict = f.temp.path().join("verdict.json");
@@ -418,10 +416,13 @@ impl ToolFixture {
             bridge::server::{Bridge, Config},
             goal,
         };
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
+        proof_fixture::init_completion_repo(&repo);
         fs::write(repo.join("evidence.txt"), "evidence").unwrap();
+        let revision = proof_fixture::baseline(&repo);
+        let tree = orch::snapshot(&repo, &["evidence.txt".into()]);
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(store.join("reports")).unwrap();
         let brief = store.join("u1.brief");
@@ -434,9 +435,16 @@ impl ToolFixture {
             ),
         )
         .unwrap();
+        for (kind, command) in [("run", "gpt-6-sol"), ("verify", "test")] {
+            orch::append_evidence(&store, "u1", &orch::Evidence {
+                kind: kind.into(), command: command.into(), exit_code: 0,
+                commit: tree.clone(), ts: "2025-01-01".into(),
+            }).unwrap();
+        }
+        proof_fixture::proof_for_verify(&store, "u1", &revision);
         fs::write(
             store.join("reports/u1.verdict.json"),
-            json!({"unit":"u1","tree":"tree","verdict":"pass","findings":[finding]}).to_string(),
+            json!({"unit":"u1","tree":tree,"verdict":"pass","findings":[finding]}).to_string(),
         )
         .unwrap();
         orch::append_evidence(
@@ -446,7 +454,7 @@ impl ToolFixture {
                 kind: "review".into(),
                 command: "chronos:reviewer".into(),
                 exit_code: 0,
-                commit: "tree".into(),
+                commit: tree.clone(),
                 ts: "2025-01-01".into(),
             },
         )
@@ -460,18 +468,7 @@ impl ToolFixture {
             json!({"review_id":"r1", "unit":"u1", "role":"reviewer", "reviewer":"alice", "model":"m", "paths":["evidence.txt"], "pass":true, "findings":[finding]}),
         )
         .unwrap();
-        orch::append_evidence(
-            &store,
-            "_full",
-            &orch::Evidence {
-                kind: "full".into(),
-                command: "test".into(),
-                exit_code: 0,
-                commit: "tree".into(),
-                ts: "9999-01-01".into(),
-            },
-        )
-        .unwrap();
+        proof_fixture::full_passes(&store, &repo, axiom::base::now_iso);
         let mut g = goal::open(temp.path(), "s", "test", Some(repo.to_str().unwrap())).unwrap();
         g.project = Some("demo".into());
         g.wish_id = None;
@@ -833,33 +830,17 @@ impl WireFixture {
     fn cycle_setup(&self) {
         fs::create_dir_all(self.repo.join("src")).unwrap();
         fs::write(self.repo.join("src/mod.py"), "fixture\n").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&self.repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::compose();
+        proof_fixture::init_repo(&self.repo);
+        proof_fixture::baseline(&self.repo);
         fs::write(
             self.store.join("modules.md"),
             "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
         )
         .unwrap();
         let brief = self.store.join("u1.brief");
-        fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+        let verify = proof_fixture::verify_with_quality(&self.store, "u1", "echo ok");
+        fs::write(&brief, format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
         fs::write(
             self.store.join("units.tsv"),
             format!(

@@ -1,29 +1,3 @@
-# Shared Pstack IDs have one canonical entry in the primary owner's fragment.
-# The Potato index owns PO-84's disposition. These links cover prose-lint's part.
-contributions = [
-  { id = "PM-41", module = "prose-lint", owner = "playbook-router", code = ["src/prose/formats.rs::reply_links", "src/prose/repo.rs::origin"], tests = [
-    { fn = "tests/prose_lint.rs::pr_reference_without_full_url_flagged", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::bare_issue_reference_flagged", first = "beta1-red" },
-  ] },
-  { id = "SK-13", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/digest.rs::check_claims"], tests = [
-    { fn = "tests/prose_lint.rs::narrator_preserves_confidence_tier", first = "beta1-red" },
-  ] },
-  { id = "SK-27", module = "prose-lint", owner = "watch", code = ["src/prose/digest.rs::run", "src/prose/visuals.rs::run"], tests = [
-    { fn = "tests/prose_lint.rs::narrator_omits_waiting_item_fails", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::mermaid_over_six_nodes_or_long_label_flagged", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::mermaid_without_edges_flagged", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::diagram_label_repeating_text_flagged", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::visible_unit_without_capture_needs_no_screenshot_yet", first = "beta1-red" },
-  ] },
-  { id = "SK-57", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/style.rs::prose_sentences"], tests = [
-    { fn = "tests/prose_lint.rs::confidence_word_without_citation_flagged", first = "beta1-red" },
-  ] },
-  { id = "PO-84", module = "prose-lint", owner = "prose-lint", code = ["src/prose/formats.rs::docs", "src/prose/style.rs::run"], tests = [
-    { fn = "tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", first = "beta1-red" },
-    { fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" },
-  ] },
-]
-
 [[entry]]
 id = "PM-10"
 module = "prose-lint"

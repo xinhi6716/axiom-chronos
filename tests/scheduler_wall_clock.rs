@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -12,7 +14,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex, Once},
     thread,
     time::{Duration, Instant},
@@ -38,8 +39,8 @@ fn command(mode: &str, files: &[String]) -> String {
     let script = common::repo_root().join("tests/fixtures/wall_clock/check.py");
     format!(
         "\"{}\" \"{}\" {} {}",
-        common::python(),
-        script.display(),
+        common::python().replace('\\', "/"),
+        script.to_string_lossy().replace('\\', "/"),
         mode,
         files.join(" ")
     )
@@ -59,6 +60,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(slow: u64, fast: u64) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let home = temp.path();
         let repo = home.join("repo");
@@ -70,26 +72,8 @@ impl Fixture {
             "import pathlib, runpy, sys\nwith pathlib.Path(__file__).with_name(sys.argv[2] + '.accept-count').open('a') as count:\n    count.write('accept\\n')\nrunpy.run_path({:?}, run_name='__main__')\n",
             common::repo_root().join("tests/fixtures/wall_clock/check.py").to_string_lossy()
         )).unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(
             store.join("units.tsv"),
             "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
@@ -98,12 +82,13 @@ impl Fixture {
         let mut map = String::new();
         for (module, count, is_slow, depends) in MODULES {
             let files: Vec<_> = (1..=count).map(|n| file(&unit(module, n))).collect();
-            let accept = format!("\"{}\" \"{}\" accept {}", common::python(), accept_script.display(), files.join(" "));
+            let accept = format!("\"{}\" \"{}\" accept {}", common::python().replace('\\', "/"), accept_script.to_string_lossy().replace('\\', "/"), files.join(" "));
             map.push_str(&format!("## {module}\nPURPOSE fixture\nPATHS {}\nDEPENDS {depends}\nCONTRACT fixture\nACCEPT test `{accept}`\n", files.join(", ")));
             for n in 1..=count {
                 let id = unit(module, n);
                 let path = file(&id);
-                fs::write(store.join(format!("{id}.brief")), format!("GOAL build\nSCOPE {path}\nVERIFY {}\nRISK trivial\nFAKE_DELAY_MS {}\nFAKE_WRITE {path}\n", command("verify", &[path.clone()]), if is_slow { slow } else { fast })).unwrap();
+                let verify = proof_fixture::verify_with_quality(&store, &id, &command("verify", &[path.clone()]));
+                fs::write(store.join(format!("{id}.brief")), format!("GOAL build\nSCOPE {path}\nVERIFY {verify}\nRISK trivial\nFAKE_DELAY_MS {}\nFAKE_WRITE {path}\n", if is_slow { slow } else { fast })).unwrap();
             }
         }
         fs::write(store.join("modules.md"), &map).unwrap();
@@ -461,6 +446,7 @@ fn scheduler_wall_clock_development() {
 fn acceptance_retakes_finished_peer_but_not_running_owner() {
     let _guard = setup();
     let f = Fixture::new(0, 0);
+    let revision = proof_fixture::git_head(&f.repo);
     let mut attempts = Vec::new();
     for id in ["a1", "a2"] {
         orch_call(&f.bridge, json!(["unit", "add", id, "--track", "A",
@@ -470,12 +456,16 @@ fn acceptance_retakes_finished_peer_but_not_running_owner() {
         else { panic!("expected new attempt"); };
         attempts.push(attempt_id);
         fs::write(f.repo.join(file(id)), "built").unwrap();
+        let tree = orch::snapshot(&f.repo, &[file(id)]);
         for kind in ["run", "scope", "verify"] {
             orch::append_evidence(&f.store, id, &orch::Evidence {
                 kind: kind.into(), command: "fixture".into(), exit_code: 0,
-                commit: String::new(), ts: axiom::base::now_iso(),
+                commit: tree.clone(), ts: axiom::base::now_iso(),
             }).unwrap();
         }
+    }
+    for id in ["a1", "a2"] {
+        proof_fixture::proof_for_verify(&f.store, id, &revision);
     }
     // Both have VERIFY evidence, but a1's live checkpoint still owns work.
     assert!(matches!(orch::accept_if_ready(&f.store, "a2", &f.repo).unwrap(),

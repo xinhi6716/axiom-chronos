@@ -275,7 +275,7 @@ pub(crate) fn finish(
 
 pub(crate) fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
     progress("matrix start");
-    let result = lifecycle::final_matrix(store, unit, repo, attempt);
+    let result = crate::engine::self_check::finish_matrix(store, unit, repo, attempt);
     progress("matrix end");
     result
 }
