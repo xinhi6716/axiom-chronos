@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const PALETTE: &str = if cfg!(target_os = "macos") {
@@ -36,6 +36,11 @@ const COPY: &str = if cfg!(target_os = "macos") {
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
     cx.update_window(window, |_, window, cx| window.click(id, cx))
+        .unwrap();
+    ux_support::capture(cx, window);
+}
+fn click_input(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| window.within(id).click("input-state", cx))
         .unwrap();
     ux_support::capture(cx, window);
 }
@@ -62,6 +67,23 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
 }
 fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) -> bool {
     ux_support::shows(&ux_support::capture(cx, window), id, text)
+}
+fn wait_for_mode(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    expected: &str,
+    mut ready: impl FnMut(&mut TestAppContext, &[ux_support::CaptureLine]) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        let lines = ux_support::capture(cx, window);
+        if ready(cx, &lines) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{expected}");
+        std::thread::yield_now();
+    }
 }
 fn button_label(
     cx: &mut TestAppContext,
@@ -122,65 +144,58 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
         let (window, state) = ux_support::open(cx, lang, state_with(fake.clone()), Screen::Run);
         let count = state.read_with(cx, |s, _| s.runs.len());
         palette(cx, window, if lang == Lang::En { "Chat" } else { "對話" });
-        click(cx, window, "chat-input");
+        click_input(cx, window, "chat-input");
         input(cx, window, "investigate carry");
-        click(cx, window, "chat-send");
-        assert!(shows(cx, window, "chat-page", "identify the next step"));
+        click(cx, window, "action:chat.send");
+        wait_for_mode(cx, window, "Chat renders the reply from the local fake", |_, lines| {
+            ux_support::shows(lines, "chat-page", "identify the next step")
+        });
         assert_eq!(state.read_with(cx, |s, _| s.runs.len()), count);
         assert_eq!(
-            button_label(cx, window, "mode-promote").as_deref(),
+            button_label(cx, window, "action:chat.promote").as_deref(),
             Some(if lang == Lang::En {
                 "Make it a quick task"
             } else {
                 "轉為快速任務"
             })
         );
-        click(cx, window, "mode-promote");
-        assert_eq!(
-            state.read_with(cx, |s, _| s.ux.page.clone()),
-            Some(Page::QuickTask)
-        );
-        click(cx, window, "quick-input");
+        click(cx, window, "action:chat.promote");
+        wait_for_mode(cx, window, "Chat promotes to the Quick Task page", |cx, _| {
+            state.read_with(cx, |s, _| s.ux.page == Some(Page::QuickTask))
+        });
+        click_input(cx, window, "quick-input");
         input(cx, window, "carry this quick task");
-        click(cx, window, "quick-review-toggle");
-        click(cx, window, "quick-start");
+        click(cx, window, "action:quick.review");
+        click(cx, window, "action:quick.start");
+        wait_for_mode(cx, window, "Quick Task renders its enabled review", |_, lines| {
+            ux_support::shows(lines, "quick-review", if lang == Lang::En { "Review" } else { "審查" })
+        });
         let task = fake
             .quick("quick-2")
             .expect("quick task started after chat");
-        assert!(task
-            .request
-            .context
-            .as_deref()
-            .unwrap()
-            .contains("investigate carry"));
-        assert!(shows(
-            cx,
-            window,
-            "quick-review",
-            if lang == Lang::En { "Review" } else { "審查" }
-        ));
+        assert!(
+            task.request.context.as_deref().is_some_and(|carry| carry.contains("investigate carry")),
+            "Chat handoff preserves the conversation in the Quick Task request"
+        );
         for _ in 0..4 {
             fake.step_quick(&task.id);
         }
-        cx.executor().advance_clock(Duration::from_millis(400));
-        cx.run_until_parked();
-        assert!(shows(
-            cx,
-            window,
-            "quick-step",
-            if lang == Lang::En { "Done" } else { "完成" }
-        ));
+        wait_for_mode(cx, window, "Quick Task renders the completed step", |_, lines| {
+            ux_support::shows(lines, "quick-step", if lang == Lang::En { "Done" } else { "完成" })
+        });
         assert!(shows(cx, window, "quick-result", "Changes verified."));
         assert_eq!(
-            button_label(cx, window, "mode-promote").as_deref(),
+            button_label(cx, window, "action:quick.promote").as_deref(),
             Some(if lang == Lang::En {
                 "Make it a wish"
             } else {
                 "轉為願望"
             })
         );
-        click(cx, window, "mode-promote");
-        assert!(state.read_with(cx, |s, _| s.composing));
+        click(cx, window, "action:quick.promote");
+        wait_for_mode(cx, window, "Quick Task opens the wish composer", |cx, _| {
+            state.read_with(cx, |s, _| s.composing)
+        });
         assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
         // The composer consumes composer_prefill during rendering; read its actual input.
         press(cx, window, SELECT_ALL);
@@ -280,9 +295,9 @@ fn plaza_routing_and_pins(cx: &mut TestAppContext) {
             4
         );
         for (id, en, zh) in [
-            ("plaza-round", "Round", "輪流發言"),
-            ("plaza-debate", "Debate", "辯論"),
-            ("plaza-vote", "Vote", "表決"),
+            ("action:plaza.round", "Round", "輪流發言"),
+            ("action:plaza.debate", "Debate", "辯論"),
+            ("action:plaza.vote", "Vote", "表決"),
         ] {
             assert_eq!(
                 button_label(cx, window, id).as_deref(),
@@ -290,12 +305,12 @@ fn plaza_routing_and_pins(cx: &mut TestAppContext) {
             );
         }
         for (button, text, reason) in [
-            ("plaza-send", "@Astra hello", "Selected mentioned members"),
-            ("plaza-round", "review", "Selected members by topic"),
-            ("plaza-debate", "debate", "Selected debate participants"),
-            ("plaza-vote", "vote", "Selected council members for vote"),
+            ("action:plaza.send", "@Astra hello", "Selected mentioned members"),
+            ("action:plaza.round", "review", "Selected members by topic"),
+            ("action:plaza.debate", "debate", "Selected debate participants"),
+            ("action:plaza.vote", "vote", "Selected council members for vote"),
         ] {
-            click(cx, window, "plaza-input");
+            click_input(cx, window, "plaza-input");
             input(cx, window, text);
             click(cx, window, button);
             assert!(shows(cx, window, "plaza-route-reason", reason), "{button}");
@@ -336,7 +351,6 @@ impl Drop for Home {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
     let home = Home::new();
     for lang in [Lang::En, Lang::ZhTw] {
@@ -353,10 +367,10 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(shown(cx, window, "extreme-current"));
         assert!(state.read_with(cx, |s, _| s.ux.extreme_flash.is_none()));
-        click(cx, window, "extreme-switch");
+        click(cx, window, "action:settings.toggle-extreme");
         assert!(!cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(!shown(cx, window, "extreme-current"));
-        click(cx, window, "extreme-switch");
+        click(cx, window, "action:settings.toggle-extreme");
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(shown(cx, window, "extreme-current"));
         cx.executor().advance_clock(Duration::from_secs(1));

@@ -248,18 +248,21 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> 
     .expect("find rendered element ID")
 }
 
+fn wish_card_bounds(window: &gpui_kit::Window, cx: &gpui_kit::App) -> gpui_kit::Bounds<gpui_kit::ScaledPixels> {
+    let scale = window.scale_factor();
+    let anchor = window.find(("wish-progress-ring", 0_usize)).bounds().center().scale(scale);
+    window.painted_quads().into_iter().filter(|quad| {
+        quad.background.as_solid() == Some(cx.global::<theme::Tokens>().raised)
+            && quad.bounds.size.width.0 > 700. * scale
+            && quad.bounds.contains(&anchor)
+    }).min_by(|a, b| a.bounds.size.height.0.total_cmp(&b.bounds.size.height.0))
+        .expect("painted raised wish card").bounds
+}
+
 fn wish_row_height(cx: &mut TestAppContext, window: AnyWindowHandle) -> gpui_kit::Pixels {
-    cx.update_window(window, |_, window, _| {
-        let descendant = window.find(("wish-progress-ring", 0_usize));
-        window
-            .elements()
-            .into_iter()
-            .filter(|e| e.path().len() < descendant.path().len() && descendant.path().starts_with(e.path()))
-            .max_by_key(|e| e.path().len())
-            .expect("registered ListItem enclosing wish 0")
-            .bounds()
-            .size
-            .height
+    cx.update_window(window, |_, window, cx| {
+        let padding = theme::space(theme::density(cx), Step::Xs);
+        px(wish_card_bounds(window, cx).size.height.0 / window.scale_factor()) + padding * 2.0
     })
     .expect("measure the real Wishes row")
 }
@@ -954,7 +957,6 @@ const MEMORY_MENU: &[(&str, bool)] = &[("Copy", false), ("Correct…", false), (
 // Real defects: row bounds were cleared after prepaint and popup Up/Escape were
 // captured by the list. Fixture correction: needs-you X precedes running Y.
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-menu");
     let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
@@ -982,14 +984,27 @@ fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
 }
 
 // Find the actual checklist/graph focus scope by tabbing, not by injecting a
-// FocusHandle or calling ContextMenu. The popup's ancestry identifies its owner.
+// FocusHandle or calling ContextMenu.
 fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'static str) -> gpui_kit::FocusHandle {
+    if panel == "mesh-graph" {
+        tab_to(cx, window, panel);
+        let invoker = focused(cx, window);
+        open_menu_keys(cx, window);
+        assert!(shown(cx, window, "popup-menu"), "Shift+F10 opens the focused council graph's unit menu");
+        assert_menu(cx, window, UNIT_MENU);
+        return invoker;
+    }
     for _ in 0..60 {
         press(cx, window, "tab");
         let invoker = focused(cx, window);
         open_menu_keys(cx, window);
         if shown(cx, window, "popup-menu") {
-            let owner = cx.update_window(window, |_, window, _| window.find("popup-menu").path().contains(&ElementId::from(panel))).unwrap();
+            let owner = cx.update_window(window, |_, window, _| {
+                let popup = ElementId::from("popup-menu");
+                let owner = ElementId::from(panel);
+                window.elements().iter().any(|item| item.role() == Some(gpui_kit::Role::MenuItem)
+                    && item.path().contains(&popup) && item.path().contains(&owner))
+            }).unwrap();
             if owner { assert_menu(cx, window, UNIT_MENU); return invoker; }
             press(cx, window, "escape");
         }
@@ -998,7 +1013,6 @@ fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: Shift+F10 in the council graph (mesh-graph) opens no components::PopupMenu unit menu; the official 3.0.0 re-enables this test"]
 fn shift_f10_menu_on_a_unit(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("unit-menu");
     let (window, state) = open_with(cx, Store::open(true), seed_pair);
@@ -1198,7 +1212,6 @@ fn wish_menu_removed_target_is_a_noop(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: Shift+F10 in the council graph (mesh-graph) opens no components::PopupMenu unit menu; the official 3.0.0 re-enables this test"]
 fn menu_target_is_resolved_by_id_after_a_reorder_unit(cx: &mut TestAppContext) {
     use axiom::desktop::model::Selection;
     let _home = TestHome::audit2("unit-reorder");
@@ -1285,22 +1298,27 @@ fn correct_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle) {
     focus_list_by_keys(cx, window);
     pointer_menu(cx, window, ("memory-row", 200_u64));
     choose_menu(cx, window, "Correct…");
-    assert!(shown(cx, window, "memory-save"), "Correct opens the real inline correction editor");
+    let save = |cx: &mut TestAppContext| cx.update_window(window, |_, window, _| {
+        window.elements().into_iter().find(|item| {
+            item.path().contains(&ElementId::from("memory-save"))
+                && item.path().last() == Some(&ElementId::from("action:memory.correct"))
+        })
+    }).unwrap();
+    assert!(save(cx).is_some(), "Correct opens the real inline correction editor");
     press(cx, window, SELECT_ALL);
     type_text(cx, window, "corrected through real keys");
     press(cx, window, FIND); // Tab inside a textarea is indentation, not navigation.
     let mut reached = false;
     for _ in 0..60 {
         press(cx, window, "shift-tab");
-        if cx.update_window(window, |_, window, _| window.find("memory-save").focused() == Some(true)).unwrap() { reached = true; break; }
+        if save(cx).is_some_and(|item| item.focused() == Some(true)) { reached = true; break; }
     }
     assert!(reached, "Shift+Tab reaches Save correction from outside the textarea");
     press(cx, window, "enter");
-    assert!(!shown(cx, window, "memory-save"), "saving closes the editor");
+    assert!(save(cx).is_none(), "saving closes the editor");
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the memory editor's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn ctrl_z_undoes_a_correction(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("correction-undo");
     let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
@@ -1456,10 +1474,8 @@ fn saved_wishes(cx: &mut TestAppContext, missing: bool) {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn saved_selection_restores_without_a_panic_wishes(cx: &mut TestAppContext) { saved_wishes(cx, false); }
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn saved_selection_missing_falls_back_wishes(cx: &mut TestAppContext) { saved_wishes(cx, true); }
 
 fn saved_memory(cx: &mut TestAppContext, missing: bool) {
@@ -1565,14 +1581,7 @@ fn wishes_hover_lift_changes_the_painted_card(cx: &mut TestAppContext) {
     store.settings.reduce_motion = Some(true); // deterministic immediate hover level
     let (window, _) = open_with(cx, store, |s| { seed_pair(s); s.view = Screen::Wishes; });
     let card_y = |cx: &mut TestAppContext| cx.update_window(window, |_, window, cx| {
-        let leaf = window.find(("wish-progress-ring", 0_usize));
-        let scale = window.scale_factor();
-        let point = leaf.bounds().center();
-        window.painted_quads().into_iter().find(|q| q.background.as_solid() == Some(cx.global::<theme::Tokens>().raised)
-            && q.bounds.size.width.0 > 700. * scale
-            && q.bounds.origin.y.0 < f32::from(point.y) * scale
-            && q.bounds.origin.y.0 + q.bounds.size.height.0 > f32::from(point.y) * scale)
-            .expect("painted raised wish card").bounds.origin.y.0 / scale
+        wish_card_bounds(window, cx).origin.y.0 / window.scale_factor()
     }).unwrap();
     let before = card_y(cx);
     cx.update_window(window, |_, window, cx| {
