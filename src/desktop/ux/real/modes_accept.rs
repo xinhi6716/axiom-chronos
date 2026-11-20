@@ -781,7 +781,9 @@ fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
 fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
     if let Ok(mode) = std::env::var("AXIOM_TEST_PLAZA_ROOT_MODE") {
         let root = std::path::PathBuf::from(std::env::var_os("AXIOM_TEST_PLAZA_ROOT_DIR").unwrap());
-        let home = if mode == "temp_home" { root.join("tmp/home") } else { root.join("non-temp-home") };
+        let temp_home = mode.starts_with("temp_");
+        let tmp = root.join("tmp");
+        let home = if temp_home { tmp.join("home") } else { root.join("non-temp-home") };
         std::fs::create_dir_all(&home).unwrap();
         let engine = ModesEngine::new(
             &home,
@@ -790,37 +792,34 @@ fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
             Arc::new(ServiceLauncher { home: home.clone(), start: Arc::new(FakeStart::default()) }),
             Arc::new(FakeQuick(Mutex::default(), home.clone())),
         );
-        match mode.as_str() {
-            "temp_home" => {
-                engine.plaza_send("room", &say("hi", vec![])).unwrap();
-                assert!(tree(&root.join("host-data")).is_empty(), "default Plaza root for a temp home must stay under temp_dir, not host OS data dir");
-                assert!(!files_named(&root.join("tmp"), "aliases.json").is_empty(), "default Plaza root for a temp home must write under temp_dir");
-                assert!(tree(&home).is_empty(), "default Plaza root for a temp home must stay outside home");
-                drop(engine);
-                assert!(files_named(&root.join("tmp"), "aliases.json").is_empty(), "temp-home fallback Plaza root must clean up on drop and leave no unattended temp-dir files");
-            }
-            "axiom_data_home" => {
-                engine.plaza_send("room", &say("hi", vec![])).unwrap();
-                assert!(tree(&root.join("host-data")).is_empty(), "default Plaza root must honour AXIOM_DATA_HOME instead of host OS data dir");
-                assert!(!files_named(&root.join("custom-data"), "aliases.json").is_empty(), "default Plaza root must write under AXIOM_DATA_HOME when set outside home");
-                assert!(tree(&home).is_empty(), "default Plaza root under AXIOM_DATA_HOME must stay outside home");
-            }
-            "axiom_data_inside_home" => {
-                engine.plaza_send("room", &say("hi", vec![])).unwrap();
-                assert!(tree(&home).is_empty(), "AXIOM_DATA_HOME equal to home must not cause Plaza to write under home");
-                assert!(!files_named(&root.join("host-data"), "aliases.json").is_empty(), "non-temp home with AXIOM_DATA_HOME inside home must fall back to OS data dir");
-            }
-            "missing_base" => {
-                let err = engine.plaza_send("room", &say("hi", vec![])).unwrap_err();
-                assert_eq!(err.kind, "config", "missing Plaza base env vars must fail explicitly with config");
-                assert!(tree(&home).is_empty(), "failed Plaza config lookup must not write under home");
-            }
-            other => panic!("unexpected mode: {other}"),
+        std::fs::create_dir_all(tmp.join("axiom-chronos/plaza")).unwrap();
+        let before = tree(&tmp);
+        let sent = engine.plaza_send("room", &say("hi", vec![]));
+        assert!(tree(&home).is_empty(), "Plaza must leave home untouched in {mode}");
+        if mode == "missing_base" {
+            assert_eq!(sent.unwrap_err().kind, "config", "missing Plaza base env vars must fail explicitly with config");
+            return;
+        }
+        sent.unwrap();
+        let host = root.join("host-data");
+        if mode != "axiom_data_inside_home" {
+            assert!(tree(&host).is_empty(), "Plaza must leave the host data directory untouched in {mode}");
+        }
+        let expected = match mode.as_str() {
+            "axiom_data_home" => root.join("custom-data"),
+            "axiom_data_inside_home" => host,
+            _ => tmp.clone(),
+        };
+        assert!(!files_named(&expected, "aliases.json").is_empty(), "Plaza must use {expected:?} in {mode}");
+        if temp_home {
+            drop(engine);
+            assert_eq!(tree(&tmp), before, "dropping a temporary Plaza must remove only its own room store");
         }
         return;
     }
     let test = "desktop::ux::real::modes_accept::default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes";
-    for mode in ["temp_home", "axiom_data_home", "axiom_data_inside_home", "missing_base"] {
+    let mut failures = Vec::new();
+    for (mode, data) in [("temp_home", None), ("temp_host_data", Some("host-data")), ("axiom_data_home", Some("custom-data")), ("axiom_data_inside_home", Some("non-temp-home")), ("missing_base", None)] {
         let root = tempfile::tempdir().unwrap();
         let tmp = root.path().join("tmp");
         std::fs::create_dir_all(&tmp).unwrap();
@@ -841,19 +840,15 @@ fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
                 .env("XDG_DATA_HOME", &host)
                 .env("HOME", root.path().join("host-home"));
         }
-        if mode == "axiom_data_home" {
-            cmd.env("AXIOM_DATA_HOME", root.path().join("custom-data"));
-        } else if mode == "axiom_data_inside_home" {
-            cmd.env("AXIOM_DATA_HOME", root.path().join("non-temp-home"));
+        if let Some(data) = data {
+            cmd.env("AXIOM_DATA_HOME", root.path().join(data));
         }
         let output = cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "mode={mode}\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        if !output.status.success() {
+            failures.push(format!("{mode}: {}", String::from_utf8_lossy(&output.stderr)));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
