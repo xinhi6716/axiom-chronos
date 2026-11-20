@@ -216,7 +216,7 @@ pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
         }
     }
     let attempt_usage = crate::usage::Ledger::attempt_summary(attempts.iter().map(|row| {
-        let usage = row.usage.as_ref();
+        let usage = row.usage.as_ref().map(|u| &u.common);
         (
             row.claim.attempt_id.as_str(),
             row.claim.model.as_str(),

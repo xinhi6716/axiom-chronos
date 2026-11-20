@@ -38,6 +38,16 @@ pub struct Usage {
     pub price_version: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
+pub(crate) struct ReceiptUsage {
+    #[serde(flatten)]
+    pub(crate) common: Usage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_write: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_write_1h: Option<u64>,
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
@@ -55,7 +65,7 @@ pub(crate) struct Receipt {
     pid: u32,
     ended_ms: Option<u64>,
     end: Option<AttemptEnd>,
-    pub(crate) usage: Option<Usage>,
+    pub(crate) usage: Option<ReceiptUsage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     evidence_errors: BTreeMap<String, String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -373,55 +383,58 @@ fn checkpoint(store: &Path, row: &mut Receipt) -> Value {
         .unwrap_or_default()
 }
 
-fn price_usage(model: &str, mut u: Usage) -> Usage {
-    let incoming = u
-        .usd
-        .zip(u.price_version.take())
-        .filter(|(cost, version)| cost.is_finite() && *cost >= 0.0 && !version.trim().is_empty());
-    u.usd = None;
-    if let (Some(cached), Some(uncached), Some(output)) =
-        (u.input_cached, u.input_uncached, u.output)
-    {
-        if let Some(total) = cached.checked_add(uncached) {
-            let (usd, version) = if model.starts_with("claude-") {
-                (
-                    price::usd(
-                        model,
-                        &price::CallUsage {
-                            input: uncached,
-                            cache_read: cached,
-                            output,
-                            ..Default::default()
-                        },
-                    ),
-                    price::PRICES_AS_OF,
-                )
-            } else {
-                (
-                    price::codex_usd(
-                        model,
-                        &price::CodexUsage {
-                            input: total,
-                            cached_input: cached,
-                            output,
-                        },
-                    ),
-                    price::CODEX_PRICES_AS_OF,
-                )
-            };
-            if let Some(usd) = usd {
-                u.usd = Some(usd);
-                u.price_version = Some(version.to_owned());
+fn price_usage(model: &str, usage: &mut ReceiptUsage) {
+    let u = &mut usage.common;
+    let priced = (|| {
+        let (cached, uncached, output) = (u.input_cached?, u.input_uncached?, u.output?);
+        let total = cached.checked_add(uncached)?;
+        let (usd, version) = if model.starts_with("claude-") {
+            let cache_write = usage.cache_write?;
+            let cache_write_1h = usage.cache_write_1h.unwrap_or_default();
+            if cache_write_1h > cache_write {
+                return None;
             }
-        }
+            total.checked_add(cache_write)?;
+            (
+                price::usd(
+                    model,
+                    &price::CallUsage {
+                        input: uncached,
+                        cache_read: cached,
+                        cache_write,
+                        cache_write_1h,
+                        output,
+                        ..Default::default()
+                    },
+                ),
+                price::PRICES_AS_OF,
+            )
+        } else {
+            (
+                price::codex_usd(
+                    model,
+                    &price::CodexUsage {
+                        input: total,
+                        cached_input: cached,
+                        output,
+                    },
+                ),
+                price::CODEX_PRICES_AS_OF,
+            )
+        };
+        Some((usd?, version))
+    })();
+    if let Some((usd, version)) = priced {
+        u.usd = Some(usd);
+        u.price_version = Some(version.to_owned());
+    } else if !u
+        .usd
+        .zip(u.price_version.as_deref())
+        .is_some_and(|(cost, version)| cost.is_finite() && cost >= 0.0 && !version.trim().is_empty())
+    {
+        u.usd = None;
+        u.price_version = None;
     }
-    if u.usd.is_none() {
-        if let Some((cost, version)) = incoming {
-            u.usd = Some(cost);
-            u.price_version = Some(version);
-        }
-    }
-    u
 }
 
 fn experiment_path(dir: &Path, id: &str) -> PathBuf {
@@ -433,8 +446,12 @@ fn token_field(tokens: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|key| tokens[*key].as_u64())
 }
 
-fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> Usage {
-    let mut u = base.clone();
+fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> ReceiptUsage {
+    let mut usage = ReceiptUsage {
+        common: base.clone(),
+        ..Default::default()
+    };
+    let u = &mut usage.common;
     let input = token_field(tokens, &["inputTokens", "input_tokens"]);
     let output = token_field(tokens, &["outputTokens", "output_tokens"]);
     if model.starts_with("claude-") {
@@ -448,6 +465,18 @@ fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> Usage {
         );
         u.input_cached = u.input_cached.or(cached);
         u.input_uncached = u.input_uncached.or(input);
+        usage.cache_write = token_field(
+            tokens,
+            &["cacheCreationInputTokens", "cache_creation_input_tokens"],
+        );
+        usage.cache_write_1h = ["cacheCreation", "cache_creation"]
+            .iter()
+            .find_map(|key| {
+                token_field(
+                    &tokens[*key],
+                    &["ephemeral1hInputTokens", "ephemeral_1h_input_tokens"],
+                )
+            });
     } else {
         let cached = token_field(tokens, &["cachedInputTokens"]);
         u.input_cached = u.input_cached.or(cached);
@@ -456,7 +485,7 @@ fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> Usage {
             .or_else(|| input?.checked_sub(cached?));
     }
     u.output = u.output.or(output);
-    u
+    usage
 }
 
 fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Receipt {
@@ -470,9 +499,9 @@ fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value
             *dest = text.to_string();
         }
     }
-    let u = recover_usage(&row.claim.model, u, &report["usage"]);
-    let usage = price_usage(&row.claim.model, u);
-    row.usage = (usage != Usage::default()).then_some(usage);
+    let mut usage = recover_usage(&row.claim.model, u, &report["usage"]);
+    price_usage(&row.claim.model, &mut usage);
+    row.usage = (usage != ReceiptUsage::default()).then_some(usage);
     row.kind = Kind::Settle;
     row.end = Some(end);
     row.ended_ms = Some(
