@@ -1,8 +1,12 @@
 use axiom::prose::{against_digest, lint, Hit, Profile};
 use std::{fs, process::Command};
 
+#[path = "fixtures/prose/adoption_map.rs"]
+mod adoption_map;
 #[path = "fixtures/prose/digest.rs"]
 mod digest;
+#[path = "fixtures/prose/repo_names.rs"]
+mod repo_names;
 #[path = "fixtures/prose/unslop.rs"]
 mod unslop;
 use unslop::{fixtures, upstream_unslop};
