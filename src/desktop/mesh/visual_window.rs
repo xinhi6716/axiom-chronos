@@ -5,7 +5,7 @@ use axiom::desktop::{
     theme, ux::{seams::paper::FakePaper, DualCore, DualCoreSource}, Shell, Store,
 };
 use gpui_kit::{
-    component::ThemeMode, px, size, test::TestWindowExt as _, AnyWindowHandle, AppContext as _,
+    component::ThemeMode, px, size, test::{TestQueryExt as _, TestWindowExt as _}, AnyWindowHandle, AppContext as _,
     Bounds, ElementId, Point, TestAppContext, WindowBounds, WindowOptions,
 };
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
