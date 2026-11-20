@@ -9,7 +9,7 @@ use axiom::desktop::{
     },
     Store,
 };
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 use std::{
     sync::{
