@@ -56,9 +56,6 @@ fn evidence(store: &Path, unit: &str) -> Res<Vec<Evidence>> {
     base::require_slug("unit", unit)?;
     report_evidence(store, unit)
 }
-fn full_evidence(store: &Path) -> Res<Vec<Evidence>> {
-    report_evidence(store, "_full")
-}
 fn cut(text: &str, max: usize) -> (String, bool) {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max).collect();
@@ -545,7 +542,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
         }
     }
     if module.is_none() {
-        let full = full_evidence(store)?
+        let full = super::evidence::full_evidence(store)?
             .into_iter()
             .filter(|r| r.kind == "full")
             .last();
