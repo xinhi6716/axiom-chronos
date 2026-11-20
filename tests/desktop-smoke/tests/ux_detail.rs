@@ -16,7 +16,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext};
 use std::sync::Arc;
 
-fn click(cx: &mut TestAppContext, w: AnyWindowHandle, id: &'static str) {
+fn click(cx: &mut TestAppContext, w: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(w, |_, w, cx| w.click(id, cx)).unwrap();
     ux_support::capture(cx, w);
 }
@@ -25,14 +25,15 @@ fn press(cx: &mut TestAppContext, w: AnyWindowHandle, key: &str) {
     ux_support::capture(cx, w);
 }
 fn input(cx: &mut TestAppContext, w: AnyWindowHandle, id: &'static str, text: &str) {
-    click(cx, w, id);
+    let editor: ElementId = (ElementId::from(id), "input").into();
+    click(cx, w, editor.clone());
     cx.update_window(w, |_, w, cx| w.input(text, cx)).unwrap();
     ux_support::capture(cx, w);
     let value = cx
         .update_window(w, |_, w, _| {
             w.elements()
                 .into_iter()
-                .find(|e| e.path().contains(&id.into()) && e.value().is_some())
+                .find(|e| e.path().contains(&editor) && e.value().is_some())
                 .and_then(|e| e.value().map(str::to_owned))
         })
         .unwrap();
@@ -313,11 +314,15 @@ fn watch_session_opens_the_selected_worker_session(cx: &mut TestAppContext, lang
     s.selection = Selection::Unit(index);
     s.ux.seams.sessions = Some(sessions);
     let (w, state) = ux_support::open(cx, lang, s, Screen::Run);
-    shows(
-        cx,
-        w,
-        "watch-session",
-        tr(lang, "Watch session", "觀看工作階段"),
+    let label = cx.update_window(w, |_, w, _| {
+        w.try_find("watch-session")
+            .filter(|button| button.visible())
+            .and_then(|button| button.label().map(str::to_owned))
+    }).unwrap();
+    assert_eq!(
+        label.as_deref(),
+        Some(tr(lang, "Watch session", "觀看工作階段")),
+        "{lang:?}: the visible Watch action must expose its localized name"
     );
     click(cx, w, "watch-session");
     assert_eq!(
