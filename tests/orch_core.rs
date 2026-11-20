@@ -193,6 +193,22 @@ fn rank_guard_catches_reversed_orders_and_spawn_guard_blocks_children() {
         !include_str!("../src/orch/lifecycle.rs").contains("base::proc::cmd(\"git\")"),
         "lifecycle git calls must go through checked_cmd so moving dirty under store fails T9"
     );
+    let store = dir.path().join("home/orchestrate/ranks");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir(&repo).unwrap();
+    assert!(std::process::Command::new("git").current_dir(&repo).args(["init", "-q"]).status().unwrap().success());
+    let brief = store.join("u0.brief");
+    fs::write(&brief, "GOAL g\nSCOPE file\nVERIFY echo ok\n").unwrap();
+    fs::write(repo.join("file"), "already dirty").unwrap();
+    fs::write(store.join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu0\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    let result = orch::begin_unit(&store, "u0", "sol", &repo, false);
+    assert!(matches!(&result, Ok(orch::Begin::Run { .. })),
+        "T9 begin must acquire its dirty baseline outside the store guard: {:?}", result.as_ref().err());
+    if let Ok(orch::Begin::Run { attempt_id, .. }) = result {
+        orch::release_claim(&store, "u0", &attempt_id).unwrap();
+    }
 }
 
 

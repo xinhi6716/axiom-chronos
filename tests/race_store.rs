@@ -87,7 +87,13 @@ mod p3 {
         thread::spawn({ let store = store.clone(); let slow = slow.clone(); move || {
             let _ = tx.send(orch::begin_unit(&store, "u0", "sol", &slow, false).map(|_| ()));
         }});
-        wait_for(&slow.join(".git/entered"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !slow.join(".git/entered").exists() {
+            let ended = rx.try_recv();
+            assert!(matches!(ended, Err(mpsc::TryRecvError::Empty)) && Instant::now() < deadline,
+                "T1 begin must enter the slow git child outside the store guard: {ended:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
         if change_evidence {
             let reserved = fs::read_to_string(store.join("claims.tsv")).unwrap().lines().any(|l| l.starts_with("u0\t"));
             orch::append_evidence(&store, "u0", &row("note", "arrived during git")).unwrap();
