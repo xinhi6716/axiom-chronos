@@ -531,6 +531,21 @@ impl Neighbours for PoolFixture {
 }
 
 #[test]
+fn supervised_worker_uses_the_lease_attempt() {
+    let f = PoolFixture::new(1, 1, "");
+    let (status, outcome) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    outcome.unwrap();
+    assert_eq!(status["steps"]["u0"]["stage"], "done", "{status}");
+    let checkpoint: Value = serde_json::from_slice(
+        &fs::read(f.store.join("checkpoints/u0.json")).unwrap(),
+    ).unwrap();
+    assert_eq!(
+        checkpoint["attempt_id"], status["steps"]["u0"]["lease"]["attempt_id"],
+        "the worker checkpoint and supervisor lease must identify the same attempt"
+    );
+}
+
+#[test]
 fn stale_token_finish_refused() {
     let f = PoolFixture::new(1, 1, "stale");
     let (status, _) = f.run_until(|s| s["steps"]["u0"]["lease"]["attempt_id"] == "successor");
