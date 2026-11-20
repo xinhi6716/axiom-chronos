@@ -299,13 +299,21 @@ pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: 
 }
 
 pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
+    if check_final_matrix(store, unit, repo, attempt)? {
+        hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<bool> {
     let brief = unit_brief(store, unit)?;
     let entries = crate::orch::brief_gate::matrix_rows(&brief);
-    if entries.is_empty() { return Ok(()); }
+    if entries.is_empty() {
+        return Ok(false);
+    }
     run_head_rows(store, unit, repo, attempt, &brief, &entries)?;
-    proof_inputs::record(store,unit)?;
-    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
-    Ok(())
+    proof_inputs::record(store, unit)?;
+    Ok(true)
 }
 
 fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &Brief, entries: &[TestRow]) -> Res<()> {

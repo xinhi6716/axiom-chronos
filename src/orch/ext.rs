@@ -1,7 +1,13 @@
+use crate::base::{Failure, Res};
+use serde_json::Value;
+use std::path::Path;
+
 type SteerCommand = fn(&str, &[String]) -> i32;
 type LintCommand = fn(&[String]) -> Option<i32>;
+type SetupCommand = fn(&Path, &[String]) -> Option<Res<Value>>;
 static STEER: std::sync::OnceLock<SteerCommand> = std::sync::OnceLock::new();
 static LINT: std::sync::OnceLock<LintCommand> = std::sync::OnceLock::new();
+static SETUP: std::sync::OnceLock<SetupCommand> = std::sync::OnceLock::new();
 
 pub(crate) fn install_steer(command: SteerCommand) {
     STEER.set(command).expect("steer command already installed");
@@ -9,6 +15,16 @@ pub(crate) fn install_steer(command: SteerCommand) {
 
 pub(crate) fn install_lint(command: LintCommand) {
     LINT.set(command).expect("lint command already installed");
+}
+
+pub(crate) fn install_setup(command: SetupCommand) {
+    SETUP.set(command).expect("setup command already installed");
+}
+
+pub(crate) fn setup(store: &Path, args: &[String]) -> Res<Value> {
+    SETUP.get().and_then(|run| run(store, args)).ok_or_else(|| {
+        Failure::new("seam_not_installed", "install the setup command during CLI composition")
+    })?
 }
 
 type Command = fn(&[String]) -> i32;

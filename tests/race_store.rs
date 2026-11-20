@@ -1157,6 +1157,7 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
     for repo in [&fast_repo, &slow_repo] {
         assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
     }
+    let revision = completion_fixture::revision(&fast_repo);
     assert!(Command::new("git")
         .args(["config", "core.fsmonitor", ".git/slow-monitor"])
         .current_dir(&slow_repo)
@@ -1271,6 +1272,8 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
     )
     .unwrap();
     assert_eq!(finished.state, "built");
+    let tree = orch::snapshot(&fast_repo, &["a.txt".into()]);
+    completion_fixture::quality_receipt(&store, "u0", &u0_id, &revision, &tree);
 
     // Part B: slow ACCEPT + immediate accept_running single-flight.
     let (acc_tx, acc_rx) = std::sync::mpsc::channel();

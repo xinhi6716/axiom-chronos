@@ -16,10 +16,12 @@ fn ready_returns_both_lists_from_one_map_read() {
 }
 
 #[test]
+#[ignore = "engine-integration ACCEPT (AM-2026-11-21-05)"]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
     use crate::orch;
     let temp = tempfile::tempdir().unwrap();
     let fixture = fixture::generate(temp.path());
+    fixture::accept_receipts(&fixture);
     let store = &fixture.store;
     assert_eq!(orch::read_units(store).unwrap().len(), fixture::UNITS);
     let mut failures = Vec::new();

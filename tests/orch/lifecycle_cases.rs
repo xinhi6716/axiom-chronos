@@ -4,6 +4,7 @@ use std::{fs, path::Path, process::Command};
 
 #[path = "../../src/orch/lifecycle/core/completion_fixture.rs"]
 mod completion_fixture;
+use completion_fixture::revision;
 
 fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
@@ -52,6 +53,11 @@ fn attempt(store: &Path, unit: &str) -> String {
         .find(|cols| cols[0] == unit)
         .unwrap()[1]
         .to_string()
+}
+
+fn receipt(store: &Path, unit: &str, revision: &str, tree: &str) {
+    let attempt = current_attempt(store, unit).unwrap().unwrap_or_else(|| "1".into());
+    completion_fixture::quality_receipt(store, unit, &attempt, revision, tree);
 }
 #[test]
 fn legacy_bare_verify_identity_is_read_but_not_reused() {
@@ -591,6 +597,8 @@ fn dependencies_require_verified_unit() {
 #[test]
 fn extra_commands_preserve_output_and_failures() {
     let (store, repo) = setup();
+    let revision = revision(&repo);
+    receipt(&store, "a", &revision, &snapshot(&repo, &["a.txt".into()]));
     fs::write(
         store.join("modules.md"),
         "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `exit 7`\n",
@@ -618,10 +626,11 @@ fn extra_commands_preserve_output_and_failures() {
     assert!(full.stdout.contains("fulltest\texit=0\nfull-ok"));
     assert_eq!(full.stderr, "");
     assert!(matches!(begin(&store, &repo), Begin::Run { .. }));
+    let attempt_id = attempt(&store, "a");
     finish_unit(
         &store,
         "a",
-        &attempt(&store, "a"),
+        &attempt_id,
         &repo,
         "worker",
         "gpt-worker",
@@ -641,6 +650,7 @@ fn extra_commands_preserve_output_and_failures() {
         .unwrap()
         .commit
         .clone();
+    completion_fixture::quality_receipt(&store, "a", &attempt_id, &revision, &verify_commit);
     let verdict = store.join("verdict.json");
     fs::write(
         &verdict,
@@ -648,16 +658,8 @@ fn extra_commands_preserve_output_and_failures() {
             .to_string(),
     )
     .unwrap();
-    assert_eq!(
-        call(vec![
-            "review-pack".into(),
-            "a".into(),
-            "--repo".into(),
-            repo.to_string_lossy().into_owned(),
-        ])
-        .exit_code,
-        0
-    );
+    let pack = call(vec!["review-pack".into(), "a".into(), "--repo".into(), repo.to_string_lossy().into_owned()]);
+    assert_eq!(pack.exit_code, 0, "{}", pack.stderr);
     let review = call(vec![
         "review".into(),
         "a".into(),
@@ -837,6 +839,7 @@ OUT OF SCOPE P2 later
 #[test]
 fn verify_command_refreshes_a_stale_unit() {
     let (store, repo) = setup();
+    let revision = revision(&repo);
     fs::write(
         store.join("modules.md"),
         "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
@@ -879,6 +882,7 @@ fn verify_command_refreshes_a_stale_unit() {
         "{}",
         stale.message
     );
+    receipt(&store, "a", &revision, &snapshot(&repo, &["a.txt".into()]));
     let out = verify(false);
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert_eq!(
@@ -1049,6 +1053,7 @@ fn ready_lists_waiting_units_with_next_step() {
 #[test]
 fn review_is_bound_to_unit_and_reviewer() {
     let (store, repo) = setup();
+    let revision = revision(&repo);
     assert!(matches!(begin(&store, &repo), Begin::Run { .. }));
     finish_unit(
         &store,
@@ -1111,6 +1116,8 @@ fn review_is_bound_to_unit_and_reviewer() {
         json!({"unit":"a","tree":tree,"verdict":"pass","findings":[]}).to_string(),
     )
     .unwrap();
+    receipt(&store, "a", &revision, &tree);
+    hooks::reviewer_start(&store, &hooks::UnitId::new("a"), &repo).unwrap();
     fs::remove_file(pack_path(&store, "a")).unwrap();
     assert!(call(&["a"], "chronos:reviewer", false)
         .stderr
@@ -1137,6 +1144,7 @@ fn tracks_dependencies_and_auto_accept() {
     };
 
     let (store, repo) = setup();
+    let revision = revision(&repo);
     assert!(
         matches!(accept_if_ready(&store, "a", &repo).unwrap(), AutoAccept::Skipped { reason, .. } if reason == "not_module")
     );
@@ -1198,6 +1206,9 @@ fn tracks_dependencies_and_auto_accept() {
         &json!({"status":"completed"}),
     )
     .unwrap();
+    for (unit, path) in [("a", "a.txt"), ("fix", "fix.txt")] {
+        receipt(&store, unit, &revision, &snapshot(&repo, &[path.into()]));
+    }
     let results = thread::scope(|scope| {
         let (store, repo) = (&store, &repo);
         let first = scope.spawn(move || accept_if_ready(store, "a", repo).unwrap());
@@ -1453,6 +1464,7 @@ fn completion_setup(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
     let home = tempfile::tempdir().unwrap();
     let (store, repo) = completion_setup(home.path());
+    let revision = revision(&repo);
     add_replacements(&store, &repo);
     fail_run(&store, &repo, "a");
     let before = evidence(&store, "a").unwrap().len();
@@ -1481,6 +1493,7 @@ fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
         "c waits on fix (pending; next run); ready now: fix"
     );
     build(&store, &repo, "fix");
+    receipt(&store, "fix", &revision, &snapshot(&repo, &["a.txt".into()]));
     assert!(
         matches!(accept_if_ready(&store, "fix", &repo).unwrap(),
             AutoAccept::Ran { exit_code: 0, states, .. } if states == vec![("fix".to_string(), "built".to_string())]),

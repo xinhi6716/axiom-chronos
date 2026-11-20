@@ -28,6 +28,33 @@ pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     (orch::store_for_goal(home, &goal).unwrap(), repo)
 }
 
+#[allow(dead_code)]
+pub fn revision(repo: &Path) -> String {
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(repo).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+#[allow(dead_code)]
+pub fn quality_receipt(store: &Path, unit: &str, attempt: &str, revision: &str, tree: &str) {
+    orch::proof::record(store, unit, &json!({
+        "v":1, "unit":unit, "attempt_id":attempt, "tree":tree,
+        "e01_revision":{"status":"PASS","commit":revision},
+        "e02_repro":{"status":"NOT_RUN"},
+        "e03_run":[
+            {"kind":"types","status":"PASS","command":"echo types","exit":0},
+            {"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0},
+            {"kind":"matrix","status":"PASS","command":"echo ok","exit":0}
+        ],
+        "e04_proof":{"kind":"log","status":"PASS","artifact":format!("reports/{unit}.verify.txt")},
+        "e05_limits":{"status":"PASS","not_run":[]}
+    })).unwrap();
+}
+
 pub fn full_passes(store: &Path, repo: &Path, sample: impl FnMut() -> String) {
     let latest = orch::read_units(store)
         .unwrap()

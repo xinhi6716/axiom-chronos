@@ -1,48 +1,15 @@
 use axiom::orch;
 use std::{fs, path::Path, sync::Barrier};
 
-#[path = "../src/orch/lifecycle/core/command_cost_fixture.rs"]
-mod command_cost_fixture;
+#[path = "fixtures/orch_command_cost.rs"]
+mod orch_command_cost;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
 
 #[test]
 fn p95_on_150_units() {
-    use command_cost_fixture::{commands, generate, label, UNITS};
-    use std::{collections::BTreeMap, io::Write, process::Command, time::{Duration, Instant}};
-    const SAMPLES: usize = 30;
-    let mut timings = BTreeMap::<String, Vec<Duration>>::new();
-    let mut failures = Vec::new();
-    for sample in 1..=SAMPLES {
-        let temp = tempfile::tempdir().unwrap();
-        let fixture = generate(temp.path());
-        assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
-        let home = temp.path().join("home");
-        for args in commands(&fixture) {
-            let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
-            cli.current_dir(&fixture.repo).env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
-                .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&fixture.store).arg("--json").args(&args);
-            let start = Instant::now();
-            let out = cli.output().unwrap();
-            let elapsed = start.elapsed();
-            let name = label(&args);
-            if !out.status.success() {
-                failures.push(format!("{name} sample {sample}: {} {} ({elapsed:?})", out.status, String::from_utf8_lossy(&out.stderr)));
-            }
-            timings.entry(name).or_default().push(elapsed);
-        }
-    }
-    for (command, mut samples) in timings {
-        let raw: Vec<_> = samples.iter().map(Duration::as_micros).collect();
-        samples.sort_unstable();
-        assert_eq!(samples.len(), SAMPLES, "{command} must retain every sample");
-        let percentile = |p: usize| samples[(p * SAMPLES).div_ceil(100) - 1];
-        let max = *samples.last().unwrap();
-        writeln!(std::io::stderr().lock(), "A11 {command} n={SAMPLES} p50={:?} p95={:?} p99={:?} max={max:?} samples_us={raw:?}",
-            percentile(50), percentile(95), percentile(99)).unwrap();
-        if percentile(95) >= Duration::from_secs(2) || max > Duration::from_secs(60) {
-            failures.push(format!("{command}: p95 {:?}, maximum {max:?}", percentile(95)));
-        }
-    }
-    assert!(failures.is_empty(), "150-unit commands must succeed with p95 < 2 seconds and maximum <= 60 seconds:\n{}", failures.join("\n"));
+    orch_command_cost::p95_on_150_units(false);
 }
 
 fn call(store: &Path, args: &[&str]) -> orch::Output {
@@ -603,6 +570,7 @@ fn departure8_claims_single_writer_pins_accept_single_flight() {
         .status()
         .unwrap()
         .success());
+    let revision = completion_fixture::revision(&repo);
     let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into());
     let python = python.replace('\\', "/");
     let script = dir.path().join("slow_accept.py");
@@ -637,6 +605,8 @@ fn departure8_claims_single_writer_pins_accept_single_flight() {
         &serde_json::json!({"status": "completed"}),
     )
     .unwrap();
+    let tree = orch::snapshot(&repo, &["a.txt".into()]);
+    completion_fixture::quality_receipt(&store, "a", &attempt_id, &revision, &tree);
     let barrier = Barrier::new(6);
     let outcomes: Vec<_> = std::thread::scope(|s| {
         (0..6)

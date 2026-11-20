@@ -66,6 +66,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         "schedule",
         "activity",
         "selfcheck",
+        "setup",
     ]
     .contains(&cmd)
     {
@@ -85,6 +86,10 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         };
         let has = |name: &str| args.iter().any(|s| s == name);
         match cmd {
+            "setup" => {
+                let value = super::ext::setup(store, args)?;
+                Ok((0, value.to_string(), value))
+            }
             "supervise" => {
                 let value = match args.get(1).map(String::as_str) {
                     Some("start") => serde_json::json!(super::supervise::start(store, Path::new(option("--repo")?))?),

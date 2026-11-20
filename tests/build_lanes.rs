@@ -154,18 +154,6 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
             "{unit}\t{module}\tpending\t\t\t\t{}\n",
             brief.display()
         ));
-        orch::append_evidence(
-            &f.store,
-            unit,
-            &orch::Evidence {
-                kind: "run".into(),
-                command: "worker".into(),
-                exit_code: 0,
-                commit: "".into(),
-                ts: "now".into(),
-            },
-        )
-        .unwrap();
     }
     fs::write(f.store.join("units.tsv"), rows).unwrap();
     fs::write(
@@ -188,7 +176,35 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
             "{operation} must run in a numbered warm target, used {observed:?}"
         );
     };
+
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "u2", "terra", &f.repo, false).unwrap()
+    else {
+        panic!("RED needs a real attempt");
+    };
+    let red = orch::lifecycle::record_red(&f.store, "u2", &attempt_id, &f.repo).unwrap_err();
+    assert_eq!(red.kind, "red_invalid", "{red:?}");
+    assert!(red.message.contains("did not fail its named assertion"), "{red:?}");
+    let red_log = fs::read_to_string(&log).unwrap();
+    assert_eq!(red_log.lines().count(), 1, "RED must run the candidate subprocess");
+    let red_lane = normalize(&shared.join("lanes/alpha"));
+    assert_eq!(normalize(Path::new(red_log.trim())), red_lane, "engine RED keeps the module's storage lane");
+    assert!(!f.store.join(format!("reports/u2.{attempt_id}.red.m1.txt")).exists());
+    assert!(orch::abort_unit(&f.store, "u2", &attempt_id));
+
     for unit in ["u1", "u2", "u3"] {
+        orch::append_evidence(
+            &f.store,
+            unit,
+            &orch::Evidence {
+                kind: "run".into(),
+                command: "worker".into(),
+                exit_code: 0,
+                commit: "".into(),
+                ts: "now".into(),
+            },
+        )
+        .unwrap();
         assert_numbered(
             &format!("VERIFY {unit}"),
             target(orch::record_verify(&f.store, unit, &f.repo).unwrap()),
@@ -209,19 +225,6 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
         normalize(Path::new(matrix_targets.trim())),
     );
 
-    let red = orch::lifecycle::record_red(&f.store, "u2", "a1", &f.repo).unwrap_err();
-    assert_eq!(
-        red.kind, "red_invalid",
-        "a passing row is not RED: {}",
-        red.message
-    );
-    let red_output = f.store.join("reports/u2.a1.red.m1.txt");
-    let red_lane = normalize(&shared.join("lanes/alpha"));
-    assert_eq!(
-        normalize(Path::new(fs::read_to_string(red_output).unwrap().trim())),
-        red_lane,
-        "engine RED keeps the module's storage lane"
-    );
     for module in ["alpha", "beta"] {
         assert_numbered(
             &format!("ACCEPT {module}"),

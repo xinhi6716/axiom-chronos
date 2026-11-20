@@ -137,6 +137,20 @@ fn releasing_last_unit_claim_notifies_a_verified_module() {
         "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu\ta1\tx\tt\tm\tdemo\t0\t\n",
     )
     .unwrap();
+    orch::hooks::on_claim(
+        &store,
+        &orch::attempts::AttemptOpen {
+            unit: Some("u".into()),
+            attempt_id: "a1".into(),
+            stage: "codex".into(),
+            role: "terra".into(),
+            model: "gpt-6.1-terra".into(),
+            effort: "high".into(),
+            reason: "fixture".into(),
+            claimed_ms: 100,
+        },
+    )
+    .unwrap();
     for (kind, command) in [
         ("run", "terra"),
         ("verify", "verify"),
@@ -276,6 +290,30 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         .rev()
         .find(|e| e.kind == "verify")
         .unwrap();
+    let attempt = orch::current_attempt(&store, "fast")
+        .unwrap()
+        .unwrap_or_else(|| "1".into());
+    orch::proof::record(
+        &store,
+        "fast",
+        &json!({
+            "v": 1, "unit": "fast", "attempt_id": attempt, "tree": verify.commit,
+            "e01_revision": {"status":"PASS", "commit":verify.commit},
+            "e02_repro": {"status":"NOT_RUN"},
+            "e03_run": [
+                {"kind":"types", "status":"PASS", "command":"cargo check", "exit":0},
+                {"kind":"lint", "status":"PASS", "command":"axiom lint --code", "exit":0},
+                {"kind":"matrix", "status":"PASS", "command":"echo ok", "exit":0}
+            ],
+            "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/fast.evidence.tsv"},
+            "e05_limits": {"status":"PASS", "not_run":[]}
+        }),
+    )
+    .unwrap();
+    let accept = call(&bridge, "orch", &json!({"project":"demo","args":["--json","accept","fast","--repo",repo]}))["structuredContent"].clone();
+    assert_eq!(accept["status"], "completed", "{accept}");
+    let pack = call(&bridge, "orch", &json!({"project":"demo","args":["--json","review-pack","fast","--repo",repo]}))["structuredContent"].clone();
+    assert_eq!(pack["status"], "completed", "{pack}");
     let verdict = store.join("fast.verdict.json");
     fs::write(
         &verdict,
@@ -702,6 +740,7 @@ fn scheduled_workers_respect_codex_slot_cap() {
 
 #[test]
 fn setup_commands_route_through_the_bridge() {
+    axiom::cli::compose::compose();
     let temp = common::temp();
     let home = temp.path();
     let repo = home.join("repo");

@@ -218,7 +218,7 @@ fn unit_reply(
             let id = attempt_id.as_str().map(str::to_owned)
                 .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
-            orch::lifecycle::final_matrix(root, unit, repo, &id)?;
+            crate::engine::self_check::finish_matrix(root, unit, repo, &id)?;
         }
     }
     if !reused
