@@ -193,8 +193,21 @@ fn models_and_binary_configuration() {
     assert_eq!(marketplace["plugins"][0]["source"], "./engine");
     assert_eq!(marketplace["plugins"][0]["version"], "3.0.0-beta.1");
     for (path, text) in engine::FILES {
-        for forbidden in ["AXIOM_PYTHON", "bun", "vendor", "orch.ts"] {
+        for forbidden in ["AXIOM_PYTHON", "orch.ts"] {
             assert!(!text.contains(forbidden), "{path}: {forbidden}");
+        }
+        if path.starts_with("pstack/") || path.starts_with("pstack-map/") {
+            assert!(
+                *path == "pstack/NOTICE" || matches!(
+                    Path::new(path).extension().and_then(|ext| ext.to_str()),
+                    Some("md" | "toml" | "tsv")
+                ),
+                "Pstack ships documentation and data assets: {path}"
+            );
+        } else {
+            for forbidden in ["bun", "vendor"] {
+                assert!(!text.contains(forbidden), "{path}: {forbidden}");
+            }
         }
     }
 }
@@ -328,4 +341,21 @@ fn plugin_files_are_compared_by_content_but_not_line_endings() {
         engine::check_plugin(&root).unwrap().differing,
         ["DISPATCH.md", "agents/critic.md"]
     );
+}
+#[test]
+fn pstack_skill_loads_embedded_references_and_rejects_unsafe_paths() {
+    let skill = engine::pstack::skill;
+    assert!(skill("typescript-best-practices").is_ok());
+    assert!(skill("typescript-best-practices/references/patterns.md").is_ok());
+    for path in [
+        "/typescript-best-practices/references/patterns.md",
+        "typescript-best-practices/references/./patterns.md",
+        "typescript-best-practices/references/../SKILL.md",
+        "typescript-best-practices/references//patterns.md",
+        "typescript-best-practices/references/C:/patterns.md",
+        "typescript-best-practices/references/..\\SKILL.md",
+        "typescript-best-practices/SKILL.md",
+    ] {
+        assert_eq!(skill(path).unwrap_err().kind, "unknown_skill", "{path}");
+    }
 }

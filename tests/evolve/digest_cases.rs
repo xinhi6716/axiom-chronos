@@ -393,6 +393,8 @@ fn ledger(rows: Vec<AgentRow>) -> Ledger {
         by_agent: rows,
         instances: vec![],
         codex: vec![],
+        gemini: vec![],
+        gemini_unreadable: vec![],
         codex_missing_models: Default::default(),
         codex_runs_without_usage: 0,
         warnings: vec![],

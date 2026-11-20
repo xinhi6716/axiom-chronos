@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use crate::proof_fixture;
 use axiom::{
     bridge::{call, Bridge, Config},
     orch,
@@ -200,7 +201,22 @@ impl Workload {
         let current = brief.to_path_buf();
         for n in 0..=self.rules["max_fix_attempts"].as_u64().unwrap() {
             let input=json!({"project":self.project,"unit":unit,"role":"sol","cwd":self.repo,"cycle":true,"track":unit,"brief_file":current});
-            let result = self.invoke("codex_run", input);
+            let mut result = self.invoke("codex_run", input.clone());
+            if result["error"]["kind"] == "selfcheck_required" {
+                let pass = json!({"status":"pass","changed":false,"fixed":0,"findings":[]});
+                let text = fs::read_to_string(&current).unwrap();
+                let answered = text.lines().map(|line| {
+                    if line.starts_with("FAKE_SELFCHECK ") {
+                        format!("FAKE_SELFCHECK {pass}")
+                    } else {
+                        line.to_owned()
+                    }
+                }).collect::<Vec<_>>().join("\n");
+                fs::write(&current, answered + "\n").unwrap();
+                let retried = self.orch(json!(["selfcheck", unit, "--repo", self.repo]));
+                assert_eq!(retried["selfcheck"], "pass", "{retried}");
+                result = self.invoke("codex_run", input);
+            }
             assert!(
                 result["status"] == "completed" || result["next"] == "fix",
                 "{unit}: {result}"
@@ -269,30 +285,12 @@ fn workload(seeds: &Path, routed: bool) -> Workload {
     let rules: Value =
         serde_json::from_slice(&fs::read(seeds.parent().unwrap().join("driver.json")).unwrap())
             .unwrap();
+    proof_fixture::compose();
     let home = crate::common::temp();
     let repo = home.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     fs::write(repo.join("README"), "fixture\n").unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec!["add", "README"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "fixture",
-        ],
-    ] {
-        assert!(Command::new("git")
-            .args(args)
-            .current_dir(&repo)
-            .status()
-            .unwrap()
-            .success());
-    }
+    proof_fixture::init_repo(&repo);
     let project = "phase7".to_string();
     let store = orch::store_for(home.path(), &project).unwrap();
     fs::create_dir_all(store.join("inbox")).unwrap();
@@ -305,6 +303,7 @@ fn workload(seeds: &Path, routed: bool) -> Workload {
     let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
     for p in &paths {
         let name = p.file_stem().unwrap().to_str().unwrap();
+        fs::write(repo.join(format!("{name}.txt")), "stub\n").unwrap();
         let brief = store.join(format!("{name}.md"));
         fs::copy(p, &brief).unwrap();
         let test_path = format!(" tests/{name}.py");
@@ -316,19 +315,22 @@ fn workload(seeds: &Path, routed: bool) -> Workload {
             // file::case target; supply an executable matrix in the store only.
             let seed = fs::read_to_string(&brief).unwrap();
             let seed = seed.replace(&format!("SCOPE {name}.txt"), &format!("SCOPE {name}.txt tests/{name}.py"));
+            let verify = proof_fixture::verify_with_quality(&store, name, "echo ok");
+            let seed = seed.replace("VERIFY echo ok", &format!("VERIFY {verify}"));
             let contract = seed.lines().find(|s| s.starts_with("CONTRACT ")).unwrap();
             let command = format!("\"{}\" tests/{name}.py",crate::common::python());
             let header = format!("TIER {tier}\nEFFORT {effort}\n{contract}\n  FAKE_MATRIX_STUB tests/{name}.py {name}.txt\nTEST_MATRIX {name} | failure | tests/{name}.py::test_seed_result | checks required result | {command}\n");
             let pos = seed.find("CONTEXT").unwrap();
             let finding = if name == "vacuous" {"vacuous_check"} else {"untested"};
-            let report = json!({"status":"pass","changed":true,"fixed":1,"findings":[{"kind":finding,"reference":format!("{name}.txt::seed_result"),"detail":"fixed seed check","fixed":true}]});
-            fs::write(&brief,format!("{}{header}{}\nFAKE_SELFCHECK {report}\nFAKE_SELFCHECK_WRITE {name}.txt\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",&seed[..pos],&seed[pos..])).unwrap();
+            let report = json!({"status":"fail","changed":false,"fixed":0,"findings":[{"kind":finding,"reference":format!("{name}.txt::seed_result"),"detail":"seed check requires a second look","fixed":false}]});
+            fs::write(&brief,format!("{}{header}{}\nFAKE_SELFCHECK {report}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",&seed[..pos],&seed[pos..])).unwrap();
         }
         units.push_str(&format!(
             "{name}\t{name}\tpending\t\t\t\t{}\n",
             brief.display()
         ));
     }
+    proof_fixture::baseline(&repo);
     fs::write(store.join("modules.md"), modules).unwrap();
     if routed {orch::parse::parse_map(&fs::read_to_string(store.join("modules.md")).unwrap()).unwrap();}
     if !routed {axiom::engine::policy::set(&store, "reviewer", "claude").unwrap();}

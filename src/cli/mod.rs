@@ -751,6 +751,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         "status" => status::command(rest),
         "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
+        "bench" => usage("bench: not implemented"),
         "memory" => memory_command(rest),
         "lint" => lint_command(rest),
         "usage" => usage_command(rest),

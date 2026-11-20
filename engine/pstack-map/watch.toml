@@ -1,44 +1,144 @@
+# PL-119 is canonical in worktrees.toml. Watch reports stalls through
+# tests/no_silent_waits.rs::stalled_merge_candidate_alerts.
+# PO-142 uses the watch pause mechanism. PO-67 uses the forensics capture.
+# Their canonical dispositions live in the Potato index.
+
+[[entry]]
+id = "PM-20"
 module = "watch"
-reference = "0.15.42"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::each_tick_appends_trail_row_with_predicate_state", first = "beta1-red" }]
 
-[[mechanism]]
-rows = ["PM-20", "PL-003", "PL-006", "PL-014", "PL-059", "PL-087", "PO-142"]
-implementation = "src/orch/watch.rs"
-tests = "tests/no_silent_waits.rs"
-deviation = "Provisional per-site deadlines; the investigation did not publish p99s. Supervisor consumes fenced recovery recommendations."
+[[entry]]
+id = "PL-003"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::dropped_completion_notification_detected_within_2min", first = "beta1-red" }]
 
-[[mechanism]]
-rows = ["SK-27", "GD-45", "GD-64", "GD-84"]
-implementation = "src/cli/status.rs"
-tests = "tests/no_silent_waits.rs"
+[[entry]]
+id = "PL-006"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::each_tick_appends_trail_row_with_predicate_state", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-014"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::hung_codex_worker_detected_and_replaced", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::status_only_changes_raise_alert", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-059"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::status_only_changes_raise_alert", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-087"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/watch.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::failed_workers_get_cause_specific_fenced_recommendations", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::two_distinct_failed_fixes_rebrief_across_attempts", first = "beta1-red" }]
+deviation = "Provisional per-site deadlines. Supervisor consumes fenced recovery recommendations."
+
+[[entry]]
+id = "SK-27"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/cli/status.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::status_lists_every_pending_approval_and_person_request", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::status_lists_visible_surface_and_captures", first = "beta1-red" }]
 deviation = "Status does not own narrator, orch report, or video."
 
-[[mechanism]]
-rows = ["PL-105", "PL-106", "PL-121", "PL-160", "PL-161", "PO-67"]
-implementation = "src/orch/forensics.rs"
-tests = "tests/no_silent_waits.rs"
-deviation = "Heap retainer chains, offline minidump metadata, debugger-backed minidump unwinding, and non-invasive Windows WinDbg (cdbX64.exe/cdb.exe) live stack capture are implemented (PB-42 PD7). Linux kernel stack reads require /proc permission."
+[[entry]]
+id = "GD-45"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/cli/status.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::inconclusive_checks_listed_in_status_and_report", first = "beta1-red" }]
 
-[[mechanism]]
-rows = ["PM-37", "PM-42", "PL-119"]
-implementation = "src/orch/watch.rs"
-tests = "tests/no_silent_waits.rs"
-deviation = "PB-8 Rust adaptation. The status watch-pr command implements single, stack and frozen-queue verdicts. The engine records GitHub run logs and classifies failures before an authorized fresh run. Tests use fake GitHub commands and clocks."
+[[entry]]
+id = "GD-64"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/cli/status.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::status_json_lists_pending_calls_with_pick_evidence_risk", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::since_lists_only_the_published_items_after_the_cursor", first = "beta1-red" }]
 
-[[upstream_reference]]
-path = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
-sha256 = "e58e3c386f88e26b3e8a9e8255c97f33fdda05b818321f34be4f72305a54c01c"
-port = "ported"
-rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack"
+[[entry]]
+id = "GD-84"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/cli/status.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::plain_summary_generated_without_model", first = "beta1-red" }]
 
-[[upstream_reference]]
-path = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
-sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
-port = "ported"
-rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping"
+[[entry]]
+id = "PL-105"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/forensics.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::stall_alert_captures_artifact", first = "beta1-red" }]
+deviation = "Linux kernel stack reads require /proc permission. Windows debugger capture follows PB-42 PD7."
 
-[[upstream_reference]]
-path = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
-sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
-port = "ported"
-rust_test = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines"
+[[entry]]
+id = "PL-106"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/forensics.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::forensics_summary_bounded", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-121"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["tools/forensics/query.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::events_and_receipts_loaded_one_row_per_record", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-160"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["tools/forensics/query.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::test_format_detected_and_large_artifact_never_inlined", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-161"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["tools/forensics/query.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::test_hot_path_query_recorded_with_result_rows", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::heap_query_finds_a_strong_shortest_retainer_chain", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-37"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["tools/forensics/ci.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::fake_gh_classifies_before_one_fresh_retrigger_and_records_logs", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-42"
+module = "watch"
+state = "mechanism"
+adds_change = true
+code = ["tools/forensics/watch_pr/mod.rs"]
+tests = [{ fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" }]
+deviation = "PB-8 Rust adaptation. Tests use fake GitHub commands and clocks."

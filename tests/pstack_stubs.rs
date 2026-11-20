@@ -120,8 +120,6 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
             "uncomposed lint extension must not dispatch {mode}"
         );
     }
-    compose();
-    compose();
     let root = tempfile::tempdir().unwrap();
     seams::observe_verdict(root.path(), &Value::Null);
     assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
@@ -129,6 +127,11 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
     for error in [seams::claude_call().err(), seams::repo_ops().err(), seams::graph_tx().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
+    compose();
+    compose();
+    assert!(seams::claude_call().is_ok(), "compose installs ClaudeCall");
+    assert!(seams::repo_ops().is_ok(), "compose installs RepoOps");
+    assert_eq!(seams::graph_tx().err().unwrap().kind, "seam_not_installed");
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);
@@ -464,65 +467,85 @@ fn orch_arena_close_reaches_stub() {
 }
 
 #[test]
-fn axiom_help_reaches_stub() {
+fn axiom_help_requires_a_question() {
     let cli = Cli::new();
-    assert_stub("axiom help", cli.run(&["help"]));
+    let output = cli.run(&["help"]);
+    assert_eq!(output.status.code(), Some(2), "{}", combined(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(combined(&output).trim(), "usage: axiom help <question>");
 }
 
 #[test]
-fn axiom_sharpen_reaches_stub() {
+fn axiom_sharpen_requires_a_wish() {
     let cli = Cli::new();
-    assert_stub("axiom sharpen", cli.run(&["sharpen"]));
+    let output = cli.run(&["sharpen"]);
+    assert_eq!(output.status.code(), Some(2), "{}", combined(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(combined(&output).trim(), "usage: axiom sharpen <wish>");
+}
+
+fn assert_missing_wish(command: &str) {
+    let output = Cli::new().run(&[command]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "axiom {command}: {stderr}");
+    assert!(stderr.contains("invalid_argument"), "axiom {command}: {stderr}");
+    assert!(stderr.contains("expected --wish <id>"), "axiom {command}: {stderr}");
 }
 
 #[test]
 fn axiom_attach_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom attach", cli.run(&["attach"]));
+    assert_missing_wish("attach");
 }
 
 #[test]
 fn axiom_steer_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom steer", cli.run(&["steer"]));
+    assert_missing_wish("steer");
 }
 
 #[test]
 fn axiom_release_reaches_stub() {
+    assert_missing_wish("release");
+}
+
+fn assert_prose_diagnostic(profile: Option<&str>, text: &str, diagnostic: &str) {
     let cli = Cli::new();
-    assert_stub("axiom release", cli.run(&["release"]));
+    std::fs::write(cli.root.path().join("text.md"), text).unwrap();
+    let mut args = vec!["lint", "--prose", "text.md"];
+    if let Some(profile) = profile {
+        args.extend(["--profile", profile]);
+    }
+    let output = cli.run(&args);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    assert!(output.stderr.is_empty(), "{}", combined(&output));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains(diagnostic), "expected {diagnostic}: {stdout}");
 }
 
 #[test]
-fn axiom_lint_prose_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom lint --prose x", cli.run(&["lint", "--prose", "x"]));
+fn axiom_lint_prose_reports_a_style_violation() {
+    assert_prose_diagnostic(None, "The check passed.\nIt works — now.", "2: 13");
 }
 
 #[test]
-fn axiom_lint_prose_docs_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile docs x",
-        cli.run(&["lint", "--prose", "--profile", "docs", "x"]),
+fn axiom_lint_prose_docs_requires_a_mode() {
+    assert_prose_diagnostic(Some("docs"), "The check passed.", "1: docs-mode:");
+}
+
+#[test]
+fn axiom_lint_prose_pr_body_reports_a_sha_list() {
+    assert_prose_diagnostic(
+        Some("pr-body"),
+        "Commits: 8f913d2 cfd921b 4c7fcd30",
+        "1: pr-sha-list:",
     );
 }
 
 #[test]
-fn axiom_lint_prose_pr_body_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile pr-body x",
-        cli.run(&["lint", "--prose", "--profile", "pr-body", "x"]),
-    );
-}
-
-#[test]
-fn axiom_lint_prose_epistemics_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile epistemics x",
-        cli.run(&["lint", "--prose", "--profile", "epistemics", "x"]),
+fn axiom_lint_prose_epistemics_reports_an_unsupported_claim() {
+    assert_prose_diagnostic(
+        Some("epistemics"),
+        "The check passed because the file changed.",
+        "1: epistemics-citation:",
     );
 }
 
@@ -778,14 +801,17 @@ fn confidence_has_three_tiers() {
 #[test]
 fn prose_unknown_profile_refused() {
     let cli = Cli::new();
-    let output = cli.run(&["lint", "--prose", "--profile", "unknown"]);
+    std::fs::write(cli.root.path().join("text.md"), "mode: reference\n\nThe check passed.\n").unwrap();
+    let output = cli.run(&["lint", "--prose", "text.md", "--profile", "unknown"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "axiom: lint --prose: unknown profile unknown");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().next(), Some("axiom: lint --prose: unknown profile unknown"));
+    assert!(stderr.lines().nth(1).unwrap().starts_with("usage: axiom lint --prose <file>"));
     for profile in ["en", "zh-tw", "owner", "docs", "pr-body", "epistemics"] {
-        let output = cli.run(&["lint", "--prose", "--profile", profile]);
-        assert_eq!(output.status.code(), Some(2));
+        let output = cli.run(&["lint", "--prose", "text.md", "--profile", profile]);
+        assert_eq!(output.status.code(), Some(0), "{profile}: {}", combined(&output));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("not_implemented"));
+        assert!(output.stderr.is_empty());
     }
 }

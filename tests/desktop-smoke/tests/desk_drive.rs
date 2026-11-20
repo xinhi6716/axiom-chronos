@@ -214,9 +214,14 @@ fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
 fn verify_skill_is_complete_and_its_map_resolves() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
     let skill = std::fs::read_to_string(root.join("SKILL.md")).expect("verify-chronos/SKILL.md");
-    assert!(skill.starts_with("---
-name: verify-chronos
-description: "), "frontmatter must register the skill");
+    let mut lines = skill.lines();
+    assert!(
+        lines.next() == Some("---")
+            && lines.next() == Some("name: verify-chronos")
+            && lines.next().and_then(|line| line.strip_prefix("description: "))
+                .is_some_and(|description| !description.trim().is_empty()),
+        "frontmatter must register the skill"
+    );
     for section in ["## Launch", "## Doctor", "## Drive", "## Evidence", "## Cleanup", "## Helpers"] {
         assert!(skill.contains(section), "SKILL.md must have {section}");
     }

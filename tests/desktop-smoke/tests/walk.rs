@@ -254,8 +254,7 @@ fn wish_row_height(cx: &mut TestAppContext, window: AnyWindowHandle) -> gpui_kit
         window
             .elements()
             .into_iter()
-            .filter(|e| e.path().len() < descendant.path().len() && descendant.path().starts_with(e.path()))
-            .max_by_key(|e| e.path().len())
+            .find(|e| e.role() == Some(gpui_kit::Role::ListItem) && descendant.path().starts_with(e.path()))
             .expect("registered ListItem enclosing wish 0")
             .bounds()
             .size
@@ -1565,13 +1564,13 @@ fn wishes_hover_lift_changes_the_painted_card(cx: &mut TestAppContext) {
     store.settings.reduce_motion = Some(true); // deterministic immediate hover level
     let (window, _) = open_with(cx, store, |s| { seed_pair(s); s.view = Screen::Wishes; });
     let card_y = |cx: &mut TestAppContext| cx.update_window(window, |_, window, cx| {
-        let leaf = window.find(("wish-progress-ring", 0_usize));
+        let card = window.find(("wish-row", 0_usize)).bounds();
         let scale = window.scale_factor();
-        let point = leaf.bounds().center();
         window.painted_quads().into_iter().find(|q| q.background.as_solid() == Some(cx.global::<theme::Tokens>().raised)
             && q.bounds.size.width.0 > 700. * scale
-            && q.bounds.origin.y.0 < f32::from(point.y) * scale
-            && q.bounds.origin.y.0 + q.bounds.size.height.0 > f32::from(point.y) * scale)
+            && (q.bounds.origin.x.0 - f32::from(card.origin.x) * scale).abs() <= 1.
+            && (q.bounds.origin.y.0 - f32::from(card.origin.y) * scale).abs() <= 1.
+            && (q.bounds.size.height.0 - f32::from(card.size.height) * scale).abs() <= 1.)
             .expect("painted raised wish card").bounds.origin.y.0 / scale
     }).unwrap();
     let before = card_y(cx);
@@ -1580,7 +1579,8 @@ fn wishes_hover_lift_changes_the_painted_card(cx: &mut TestAppContext) {
         window.pointer_move(position, None, cx);
     }).unwrap();
     frame(cx, window);
-    assert!(card_y(cx) < before, "hover must lift the real painted card");
+    let hovered = card_y(cx);
+    assert!(hovered < before, "hover must lift the real painted card from {before}px, got {hovered}px");
     cx.update_window(window, |_, window, cx| window.pointer_move(gpui_kit::point(px(1400.), px(880.)), None, cx)).unwrap();
     frame(cx, window);
     assert_eq!(card_y(cx), before, "leaving removes the lift");

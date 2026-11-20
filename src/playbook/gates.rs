@@ -4,6 +4,7 @@ use super::{
 };
 use crate::base::{Failure, Res};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -651,8 +652,14 @@ fn checkpoint(s: &Path) -> Res<()> {
     let approval: Option<Approval> = record(s, "checkpoint.json")?;
     let map = read(&s.join("modules.md"))?;
     ensure(
-        approval.is_some_and(|a| a.approved && a.kind == "design_checkpoint" && nonempty(&a.approved_by)
-            && map.is_some_and(|map| nonempty(&map) && crate::seams::sha256_hex(map.as_bytes()) == a.map_sha256)),
+        approval.is_some_and(|a| {
+            a.approved
+                && a.kind == "design_checkpoint"
+                && nonempty(&a.approved_by)
+                && map.is_some_and(|map| {
+                    nonempty(&map) && format!("{:x}", Sha256::digest(map.as_bytes())) == a.map_sha256
+                })
+        }),
         "checkpoint_required",
         "the requested design checkpoint needs sign-off on the current modules.md before implementation",
     )

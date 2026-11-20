@@ -1,0 +1,100 @@
+related = [
+    { id = "PR-10", owner = "worktrees + orch-core", state = "mechanism", code = ["src/base/locks.rs::file"], tests = [{ fn = "tests/race_store.rs::t4_foreign_runs_and_routing_holders_time_out_naming_holder", first = "beta1-red" }] },
+    { id = "PR-22", source = "principle-separate-before-serializing-shared-state", owner = "worktrees + orch-core", state = "mechanism", code = ["src/orch/lifecycle/core/reservation.rs::validate"], tests = [{ fn = "tests/race_store.rs::begin_conflicts_on_changed_evidence_after_reserving", first = "beta1-red" }] },
+    { id = "PR-14", source = "principle-make-operations-idempotent", owner = "supervise + receipts + accept-gate", state = "mechanism", scope = "orch-core replays an interrupted claim release exactly once.", code = ["src/orch/lifecycle/core/claims_impl.rs::replay_release"], tests = [{ fn = "tests/race_store.rs::release_replays_missing_event_exactly_once", first = "beta1-red" }] },
+    { id = "PL-107", source = "runtime-forensics", owner = "playbook-router + investigate", state = "mechanism", scope = "orch-core injects slow Git and observes a peer during begin. The investigation proof field belongs to the matrix owners.", code = ["src/orch/lifecycle/core/claims_impl.rs::begin_inner"], tests = [{ fn = "tests/race_store.rs::p3_slow_git_under_begin_does_not_block_peers", first = "beta1-red" }] },
+    { id = "PO-71", owner = "orch-core", state = "mechanism", code = ["src/orch/store/cli.rs::preview"], tests = [{ fn = "tests/cli.rs::dry_run_makes_no_network_call", first = "beta1-red" }, { fn = "tests/cli.rs::dry_run_writes_nothing", first = "beta1-red" }] },
+    { id = "PO-87", owner = "orch-core", state = "mechanism", code = ["src/orch/decide.rs::validate_citations"], tests = [{ fn = "tests/decision_log.rs::principle_not_in_session_packet_refused", first = "beta1-red" }, { fn = "tests/decision_log.rs::unknown_principle_id_refused", first = "beta1-red" }] },
+    { id = "PO-109", owner = "orch-core", state = "mechanism", code = ["src/orch/lifecycle/core/matrix.rs::baseline"], tests = [{ fn = "tests/test_first.rs::rerun_does_not_wedge_red", first = "beta1-red" }, { fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }] },
+    { id = "PO-112", owner = "orch-core", state = "mechanism", code = ["src/base/locks.rs::file"], tests = [{ fn = "tests/race_store.rs::t5_store_lock_same_and_foreign_process_time_out_without_patient_scope", first = "beta1-red" }] },
+    { id = "PM-21", owner = "registry + orch-core", state = "mechanism", code = ["src/orch/decide.rs::validate_citations"], tests = [{ fn = "tests/decision_log.rs::unknown_principle_id_refused", first = "beta1-red" }] },
+    { id = "PL-168", owner = "playbook-router + orch-core", state = "planned", remaining = "Route a failed refactor pin to a separate bug-fix or feature unit." },
+    { id = "PM-03", owner = "prompts + orch-core", state = "planned", remaining = "Log the decision class and evidence before escalating a fork." },
+    { id = "GD-88", owner = "playbook-router + orch-core", state = "planned", remaining = "Audit unattended forks against decision rows." },
+]
+
+
+[[entry]]
+id = "SK-15"
+module = "orch-core"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/orch/lifecycle/core/matrix.rs::record_red", "src/orch/lifecycle/core/matrix.rs::validate_red", "src/orch/lifecycle/core/matrix.rs::final_matrix"]
+tests = [{ fn = "tests/test_first.rs::red_then_implement_order", first = "pre-existing" }, { fn = "tests/test_first.rs::red_tampered", first = "pre-existing" }, { fn = "tests/test_first.rs::new_row_must_fail_on_the_original_base", first = "beta1-red" }, { fn = "tests/test_first.rs::recorded_red_output_is_bound_to_its_row", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-62"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/decide.rs::decide"]
+tests = [{ fn = "tests/decision_log.rs::decision_row_without_evidence_refused", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-22"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+scope = "orch decide writes and sanitizes the decision row."
+remaining = "orch-core and prompts own the shared row's session startup, write guard and evidence-pointer reporting requirements."
+adds_change = true
+code = ["src/orch/decide.rs::decide"]
+tests = [{ fn = "tests/decision_log.rs::cells_sanitized_and_formula_quoted", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-031"
+module = "orch-core"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::validate_red", "src/orch/lifecycle/core/matrix_history.rs::find"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }, { fn = "tests/test_first.rs::rerun_does_not_wedge_red", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-101"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::pin_row_passing_on_base_accepted", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-16"
+module = "orch-core"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::validate_red"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::check_row_records_base_output", first = "beta1-red" }, { fn = "tests/test_first.rs::rerun_does_not_trigger_red_tampered_when_content_unchanged", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-104"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::pins_after_verify", "src/orch/lifecycle/core/matrix.rs::final_matrix"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::pin_rows_rerun_each_verify", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-40"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::command_row_red_recorded_and_required", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-51"
+module = "orch-core"
+today = "partial"
+state = "mechanism"
+scope = "The tested destructive orch commands have a dry run that preserves the store and stays offline."
+remaining = "orch-core and registry own the full command inventory, actionable failure messages and JSON coverage."
+adds_change = true
+code = ["src/orch/store/cli.rs::preview"]
+tests = [{ fn = "tests/cli.rs::dry_run_writes_nothing", first = "beta1-red" }, { fn = "tests/cli.rs::dry_run_makes_no_network_call", first = "beta1-red" }]

@@ -1,5 +1,5 @@
 use crate::{
-    base::{Failure, Res},
+    base::{goal, Failure, Res},
     orch::{self, events},
     seams::{self, ConflictVerdict},
 };
@@ -109,7 +109,7 @@ fn legacy_holds(store: &Path) -> ScheduleInputs {
     };
     if matches!(inputs.interjection_paused, Ok(None)) {
         inputs.goal_hold = store_home_project(store)
-            .and_then(|(home, project)| crate::goal::accept_hold(home, project));
+            .and_then(|(home, project)| goal::accept_hold(home, project));
     }
     inputs
 }
@@ -122,14 +122,47 @@ fn legacy_inputs(store: &Path) -> ScheduleInputs {
                 .file_name()
                 .and_then(|s| s.to_str())
                 .filter(|s| orch::is_wish_id(s));
-            inputs.repo = crate::goal::find_active(home, project)
+            inputs.repo = active_goal(home, project)
                 .ok()
                 .flatten()
-                .filter(|(_, g)| wish.is_none() || g.wish_id.as_deref() == wish)
-                .and_then(|(_, g)| g.cwd.map(PathBuf::from));
+                .filter(|g| wish.is_none() || g.wish_id.as_deref() == wish)
+                .and_then(|g| g.cwd.map(PathBuf::from));
         }
     }
     inputs
+}
+
+fn active_goal(home: &Path, project: &str) -> Res<Option<goal::Goal>> {
+    let io = |error: std::io::Error| Failure::new("io", error.to_string());
+    let entries = match std::fs::read_dir(home.join("goals")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    let mut newest = None;
+    for entry in entries {
+        let entry = entry.map_err(io)?;
+        let file = entry.path();
+        if file.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(session) = file.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if goal::path(home, session).is_err() {
+            continue;
+        }
+        let Some(goal) = goal::load(home, session)? else {
+            continue;
+        };
+        if goal.status == "active" && goal.project.as_deref() == Some(project) {
+            let modified = entry.metadata().and_then(|m| m.modified()).map_err(io)?;
+            if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+                newest = Some((modified, goal));
+            }
+        }
+    }
+    Ok(newest.map(|(_, goal)| goal))
 }
 
 #[derive(Default)]
