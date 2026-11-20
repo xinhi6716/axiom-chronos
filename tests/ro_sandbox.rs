@@ -177,6 +177,13 @@ fn fake_cli() {
                 .parse()
                 .unwrap();
             let namespaced = std::env::var_os("AXIOM_TEST_SANDBOX_NAMESPACED").is_some();
+            if namespaced {
+                assert_eq!(
+                    unsafe { libc::getppid() },
+                    1,
+                    "the role is a child of the PID namespace init"
+                );
+            }
             let mut subprocess = proc::cmd(std::env::args_os().next().unwrap())
                 .args(["--exact", "fake_cli", "--nocapture"])
                 .env(MODE, "wait")
@@ -201,14 +208,22 @@ fn fake_cli() {
                 assert_eq!(result, -1, "legacy mode restricts positive PIDs");
                 assert_eq!(error.raw_os_error(), Some(libc::EACCES));
             }
-            let outside_error = if namespaced { libc::ESRCH } else { libc::EACCES };
+            let outside_error = if namespaced {
+                libc::ESRCH
+            } else {
+                libc::EACCES
+            };
             assert_eq!(unsafe { libc::kill(outside, 0) }, -1);
             assert_eq!(
                 io::Error::last_os_error().raw_os_error(),
                 Some(outside_error),
                 "the sandbox cannot signal a live outside process by PID"
             );
-            assert_eq!(unsafe { libc::syscall(libc::SYS_tgkill, outside, outside, 0) }, -1);
+            assert_eq!(
+                unsafe { libc::syscall(libc::SYS_tgkill, outside, outside, 0) },
+                -1,
+                "the thread-directed syscall must refuse the live outside process"
+            );
             assert_eq!(
                 io::Error::last_os_error().raw_os_error(),
                 Some(outside_error),
@@ -530,8 +545,54 @@ fn sandbox_child_can_signal_its_process_group() {
 #[cfg(target_os = "linux")]
 #[test]
 fn sandbox_process_signals_respect_pid_boundary() {
+    check_pid_boundary(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_reports_and_restricts_signals_when_pid_namespaces_are_blocked() {
+    use libc::*;
+
+    let instruction = |code: u32, k, jt, jf| sock_filter {
+        code: code as u16,
+        k,
+        jt,
+        jf,
+    };
+    let mut filters = [
+        instruction(BPF_LD | BPF_W | BPF_ABS, 0, 0, 0),
+        instruction(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone as u32, 0, 3),
+        instruction(BPF_LD | BPF_W | BPF_ABS, 16, 0, 0),
+        instruction(BPF_JMP | BPF_JSET | BPF_K, CLONE_NEWPID as u32, 0, 1),
+        instruction(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM as u32, 0, 0),
+        instruction(BPF_RET | BPF_K, SECCOMP_RET_ALLOW, 0, 0),
+    ];
+    let program = sock_fprog {
+        len: filters.len() as u16,
+        filter: filters.as_mut_ptr(),
+    };
+    assert_eq!(unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }, 0);
+    assert_eq!(
+        unsafe { syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program) },
+        0
+    );
+    check_pid_boundary(true);
+    sandbox_child_can_signal_its_process_group();
+}
+
+#[cfg(target_os = "linux")]
+fn check_pid_boundary(expect_groups_only: bool) {
     use std::process::Stdio;
 
+    let mechanism = sandbox::available().unwrap();
+    println!("{mechanism}");
+    let groups_only = mechanism.contains("process-group signals only (PID namespaces unavailable");
+    if expect_groups_only {
+        assert!(
+            groups_only,
+            "availability reports the restricted signal mode when the kernel refuses PID namespaces: {mechanism}"
+        );
+    }
     let fixture = Fixture::new(false);
     let mut outside = fixture
         .command("wait")
@@ -540,10 +601,9 @@ fn sandbox_process_signals_respect_pid_boundary() {
         .spawn()
         .unwrap();
     assert_eq!(unsafe { libc::kill(outside.id() as libc::pid_t, 0) }, 0);
-    let mechanism = sandbox::available().unwrap();
     let mut cmd = fixture.command("signals_by_pid");
     cmd.env("AXIOM_TEST_SANDBOX_OUTSIDE_PID", outside.id().to_string());
-    if !mechanism.contains("PID namespaces unavailable") {
+    if !groups_only {
         cmd.env("AXIOM_TEST_SANDBOX_NAMESPACED", "1");
     } else {
         cmd.env_remove("AXIOM_TEST_SANDBOX_NAMESPACED");
@@ -551,13 +611,21 @@ fn sandbox_process_signals_respect_pid_boundary() {
     let (mut child, _guard) = fixture.spawn(cmd, "PID boundary test sandbox starts");
     let status = child.wait().unwrap();
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
     assert!(
         outside.try_wait().unwrap().is_none(),
         "outside control remains alive during the signal checks"
     );
     assert!(outside.wait().unwrap().success());
-    assert!(status.success(), "PID boundary holds ({mechanism}): {status}\n{stderr}");
+    assert!(
+        status.success(),
+        "PID boundary holds ({mechanism}): {status}\n{stderr}"
+    );
 }
 
 #[cfg(windows)]
