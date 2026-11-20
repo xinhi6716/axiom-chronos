@@ -5,7 +5,7 @@ today = "mechanism"
 state = "mechanism"
 adds_change = false
 code = ["src/orch/lifecycle/core/matrix.rs::record_red", "src/orch/lifecycle/core/matrix.rs::validate_red", "src/orch/lifecycle/core/matrix.rs::final_matrix"]
-tests = [{ fn = "tests/test_first.rs::red_then_implement_order", first = "pre-existing" }, { fn = "tests/test_first.rs::red_tampered", first = "pre-existing" }]
+tests = [{ fn = "tests/test_first.rs::red_then_implement_order", first = "pre-existing" }, { fn = "tests/test_first.rs::red_tampered", first = "pre-existing" }, { fn = "tests/test_first.rs::new_row_must_fail_on_the_original_base", first = "beta1-red" }, { fn = "tests/test_first.rs::recorded_red_output_is_bound_to_its_row", first = "beta1-red" }]
 
 [[entry]]
 id = "GD-62"
