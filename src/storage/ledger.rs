@@ -237,7 +237,7 @@ impl Ledger {
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            match conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, class TEXT NOT NULL, project TEXT NOT NULL, wish TEXT, created_ms INTEGER NOT NULL, last_used_ms INTEGER NOT NULL, size_bytes INTEGER, measured_ms INTEGER, state TEXT NOT NULL, meta TEXT NOT NULL); CREATE TABLE IF NOT EXISTS ledger_leases (id INTEGER PRIMARY KEY, path TEXT NOT NULL, pid INTEGER NOT NULL);") {
+            match conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, class TEXT NOT NULL, project TEXT NOT NULL, wish TEXT, created_ms INTEGER NOT NULL, last_used_ms INTEGER NOT NULL, size_bytes INTEGER, measured_ms INTEGER, state TEXT NOT NULL, meta TEXT NOT NULL); CREATE TABLE IF NOT EXISTS ledger_leases (id INTEGER PRIMARY KEY, path TEXT NOT NULL, pid INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ledger_retention (token TEXT PRIMARY KEY, item TEXT NOT NULL);") {
                 Ok(()) => break,
                 Err(rusqlite::Error::SqliteFailure(e, _))
                     if matches!(
@@ -254,6 +254,9 @@ impl Ledger {
     }
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+    pub(super) fn retention_lock_path(&self, token: &str) -> PathBuf {
+        self.db.with_file_name(format!("retention-{token}.lock"))
     }
     fn transaction<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
@@ -524,11 +527,13 @@ impl Ledger {
 
     pub fn lease(&self, path: &Path) -> Res<Lease> {
         let _paths = self.lock_paths()?;
+        let path_key = key(path);
+        super::retention::check_claim(self, Path::new(&path_key))?;
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         conn.execute(
             "INSERT INTO ledger_leases(path,pid) VALUES(?1,?2)",
-            params![key(path), std::process::id()],
+            params![path_key, std::process::id()],
         )
         .map_err(err)?;
         let id = conn.last_insert_rowid();
@@ -597,7 +602,9 @@ impl Ledger {
                     let mut v = Vec::new();
                     for x in rd {
                         let x = x.map_err(err)?;
-                        if x.file_type().map_err(err)?.is_dir() {
+                        if !super::retention::is_tombstone(&x.file_name())
+                            && x.file_type().map_err(err)?.is_dir()
+                        {
                             v.push(x.path());
                         }
                     }
