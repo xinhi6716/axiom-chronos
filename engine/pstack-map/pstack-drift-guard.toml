@@ -1008,22 +1008,34 @@ id = "PM-42"
 module = "pstack-drift-guard"
 today = "absent"
 state = "planned"
+pending_owner = "briefs"
 adds_change = true
-code = ["tools/pstack/validate.rs::validate_port"]
+code = ["tools/pstack/validate.rs::validate_port", "src/orch/watch.rs", "src/orch/brief_gate.rs::pre_review_lint"]
 tests = [
   { fn = "tests/pstack_drift.rs::fixture_pm42_requires_sha_linked_rust_ports", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_rendering_and_main_behaviors", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_closed_enums_and_bugbot_pagination", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_context_stack_and_fake_gh_fork_identity", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_readiness_truth_table_and_snapshot_planning", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_tier_major_stack_and_draft_gate", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines", first = "beta1-red" },
+  { fn = "tests/brief_gate.rs::pstack_check_plan", first = "beta1-red" },
 ]
 
 [[entry]]
 id = "GD-02"
 module = "pstack-drift-guard"
 today = "deviation"
-state = "deviation"
-adds_change = false
-code = []
+state = "planned"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
 tests = [
+  { fn = "tests/models_policy.rs::budget_dial_moves_effort_not_spend", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
 ]
-deviation = { reason = "Worker model and effort are resolved by routing with terra as the floor. The owner forbids pinned worker models; role budgets and aliases apply to non-worker roles.", evidence = ["tests/model_floor.rs::missing_and_partial_routing_refused_and_claim_released"], ruling = "R13" }
 
 [[entry]]
 id = "GD-16"
@@ -1051,12 +1063,14 @@ deviation = { reason = "Chronos has no Grok Bot integration or webhook trigger; 
 id = "PK-03"
 module = "pstack-drift-guard"
 today = "deviation"
-state = "deviation"
-adds_change = false
-code = []
+state = "planned"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
 tests = [
+  { fn = "tests/models_policy.rs::unavailable_slug_gives_notice_not_fallback", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
 ]
-deviation = { reason = "Worker model and effort come from routing, never a role-line pin. Core-stage role configuration remains supported.", evidence = ["tests/model_floor.rs::missing_and_partial_routing_refused_and_claim_released"], ruling = "R13" }
 
 [[entry]]
 id = "PK-08"
@@ -1150,10 +1164,12 @@ deviation = { reason = "Chronos has no Cursor or Grok Bot webhook routines; the 
 id = "PL-124"
 module = "pstack-drift-guard"
 today = "mechanism"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["tests/desktop-smoke/tests/png_capture.rs", "tests/ui_baseline.rs"]
+code = ["tests/desktop-smoke/tests/png_support/ready.rs::capture_when_ready", "tests/ui_baseline.rs"]
 tests = [
+  { fn = "tests/ui_baseline.rs::baseline_is_valid", first = "pre-existing" },
+  { fn = "tests/ui_baseline.rs::rejects_invalid_baselines", first = "pre-existing" },
   { fn = "tests/desktop-smoke/tests/png_capture.rs::waits_for_content_ready", first = "beta1-red", platforms = ["windows"] },
 ]
 
@@ -1161,33 +1177,35 @@ tests = [
 id = "PL-067"
 module = "pstack-drift-guard"
 today = "mechanism"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["tests/desktop-smoke/tests/isolation.rs", "tests/desktop-smoke/tests/png_capture.rs"]
+code = ["tests/desktop-smoke/tests/isolation.rs", "tests/desktop-smoke/tests/png_support/ready.rs::capture_when_ready"]
 tests = [
+  { fn = "tests/desktop-smoke/tests/isolation.rs::harness_uses_only_isolated_launch_and_posted_input", first = "pre-existing", platforms = ["windows"] },
   { fn = "tests/desktop-smoke/tests/png_capture.rs::waits_for_content_ready", first = "beta1-red", platforms = ["windows"] },
 ]
 
 [[rust_port]]
 upstream = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
 sha256 = "e58e3c386f88e26b3e8a9e8255c97f33fdda05b818321f34be4f72305a54c01c"
-port = "tests/watch.rs::pstack_cli"
-state = "planned"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack"
+state = "ported"
 
 [[rust_port]]
 upstream = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
 sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
-port = "tests/watch.rs::pstack_github"
-state = "planned"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping"
+state = "ported"
 
 [[rust_port]]
 upstream = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
 sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
-port = "tests/watch.rs::pstack_policy"
-state = "planned"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines"
+state = "ported"
 
 [[rust_port]]
 upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
 sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
 port = "tests/brief_gate.rs::pstack_check_plan"
 state = "planned"
+pending_owner = "briefs"

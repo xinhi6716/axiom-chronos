@@ -34,9 +34,10 @@ values fail. Other owner fragments cannot supply the global crosswalk.
 Each PM-42 `[[rust_port]]` has `upstream` relative to the Pstack root, the raw
 `sha256` of that upstream test file, a `port` Rust test reference and `state`.
 Only `ported` passes the guard. All four upstream files are mandatory when PM-42
-is mapped. The initial machine fragment explicitly leaves the four ports
-`planned`: watch and briefs must supply and review the actual Rust ports before
-changing their state. The guard's own tests are not substitutes for those ports.
+is mapped. The three watch-pr sources link to the reviewed suites executed by
+`cargo test --locked --offline --test no_silent_waits watch_pr_port_tests::watch_pr_`.
+PM-42 names all eight watch cases for release evidence. The check-plan port
+remains `planned` pending the briefs plan lint.
 
 For the upstream gate, CI first obtains the current manifest from
 `https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json` using

@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, fs, path::Path};
 mod enumeration;
 #[path = "map.rs"]
 mod map;
+#[path = "test_ref.rs"]
+mod test_ref;
 #[path = "validate.rs"]
 mod validate;
 pub use enumeration::enumerate;

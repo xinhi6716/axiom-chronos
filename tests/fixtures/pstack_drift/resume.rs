@@ -86,7 +86,12 @@ fn fixture_watch_ports_reference_reviewed_tests() {
             port["state"], "ported",
             "reviewed {source} port must be recorded"
         );
-        assert_eq!(port["port"], format!("{prefix}{}", cases[0]));
+        assert!(
+            cases
+                .iter()
+                .any(|case| port["port"] == format!("{prefix}{case}")),
+            "{source} must link to a test in its reviewed Rust suite"
+        );
         for case in cases {
             let reference = format!("{prefix}{case}");
             assert!(

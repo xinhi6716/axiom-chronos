@@ -2,16 +2,16 @@ use super::{
     enumerate, files,
     map::{parse_map, Mapping},
     sha,
+    test_ref::{path_in, relative_path, rust_test},
 };
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
 };
-use syn::spanned::Spanned;
 
 fn string<'a>(value: &'a Map<String, Value>, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
@@ -22,70 +22,27 @@ fn list(value: Option<&Value>) -> Vec<&str> {
         .map(|v| v.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
 }
-fn path_in(repo: &Path, path: &str) -> Option<PathBuf> {
-    let path = Path::new(path);
-    if path.as_os_str().is_empty()
-        || path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return None;
+fn function_text(repo: &Path, reference: &str) -> Option<String> {
+    let (file, name) = reference.split_once("::")?;
+    if file.ends_with(".py") && file.starts_with("tools/") {
+        let text = fs::read_to_string(path_in(repo, file)?).ok()?;
+        let pattern = format!(r"(?m)^\s*def\s+{}\s*\(", regex::escape(name));
+        return Regex::new(&pattern).ok()?.is_match(&text).then_some(text);
     }
-    let target = repo.join(path).canonicalize().ok()?;
-    if target.starts_with(repo.canonicalize().ok()?) {
-        Some(target)
+    if file.starts_with("tests/") {
+        rust_test(repo, reference).map(|(body, _)| body)
     } else {
         None
     }
 }
-fn function_text(repo: &Path, reference: &str) -> Option<String> {
-    let (file, name) = reference.split_once("::")?;
-    let text = fs::read_to_string(path_in(repo, file)?).ok()?;
-    if file.ends_with(".py") && file.starts_with("tools/") {
-        let pattern = format!(r"(?m)^\s*def\s+{}\s*\(", regex::escape(name));
-        return Regex::new(&pattern).ok()?.is_match(&text).then_some(text);
-    }
-    if !file.starts_with("tests/") || !file.ends_with(".rs") {
-        return None;
-    }
-    let parsed = syn::parse_file(&text).ok()?;
-    fn find(items: &[syn::Item], name: &str) -> Option<(usize, usize)> {
-        let (first, rest) = name.split_once("::").unwrap_or((name, ""));
-        for item in items {
-            match item {
-                syn::Item::Fn(f)
-                    if rest.is_empty()
-                        && f.sig.ident == first
-                        && f.attrs.iter().any(|a| a.path().is_ident("test")) =>
-                {
-                    return Some((f.span().start().line, f.span().end().line));
-                }
-                syn::Item::Mod(m) => {
-                    if let Some((_, items)) = &m.content {
-                        if m.ident == first && !rest.is_empty() {
-                            if let Some(v) = find(items, rest) {
-                                return Some(v);
-                            }
-                        } else if rest.is_empty() {
-                            if let Some(v) = find(items, name) {
-                                return Some(v);
-                            }
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        None
-    }
-    let (start, end) = find(&parsed.items, name)?;
-    Some(
-        text.lines()
-            .skip(start.saturating_sub(1))
-            .take(end - start + 1)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+
+fn named_test_path(reference: &str) -> bool {
+    reference.split_once("::").is_some_and(|(file, name)| {
+        ((file.starts_with("tests/") && file.ends_with(".rs"))
+            || (file.starts_with("tools/") && file.ends_with(".py")))
+            && relative_path(Path::new(file))
+            && name.split("::").all(|part| !part.trim().is_empty())
+    })
 }
 fn exists(repo: &Path, reference: &str) -> bool {
     if reference.contains("::") {
@@ -171,6 +128,12 @@ fn validate_entry(
         }
         for reference in &code {
             let (file, symbol) = reference.split_once("::").unwrap_or((reference, ""));
+            if state == "planned" {
+                if !relative_path(Path::new(file)) || reference.ends_with("::") {
+                    findings.push(format!("{id}: invalid planned code path {reference}"));
+                }
+                continue;
+            }
             if let Some(path) = path_in(repo, file).filter(|p| p.is_file()) {
                 if !symbol.is_empty() {
                     let text = fs::read_to_string(path).unwrap_or_default();
@@ -218,7 +181,7 @@ fn validate_entry(
     }
     for test in &tests {
         let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
-        if function_text(repo, name).is_none() {
+        if !named_test_path(name) || (state != "planned" && function_text(repo, name).is_none()) {
             findings.push(format!("{id}: missing named test {name}"));
         }
         if !matches!(
@@ -437,10 +400,7 @@ fn validate_port(root: &Path, repo: &Path, port: &Map<String, Value>, findings: 
         findings.push(format!("Rust port stale upstream {upstream}"));
     }
     let target = string(port, "port");
-    if !target.starts_with("tests/")
-        || !target.split("::").next().unwrap_or("").ends_with(".rs")
-        || function_text(repo, target).is_none()
-    {
+    if !target.starts_with("tests/") || rust_test(repo, target).is_none() {
         findings.push(format!("missing Rust port {target} for {upstream}"));
     }
     if string(port, "state") != "ported" {
