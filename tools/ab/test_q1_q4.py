@@ -15,7 +15,7 @@ from test_ab import (AB_DIR, FIXTURES, event, file_sha256, runtime_pin,
 
 class FreezeAmendments(unittest.TestCase):
     def verify_command(self, root, thresholds=(10, 21), *, arms=("A", "B"),
-                       pin_change=None):
+                       pin_change=None, manifest_change=None):
         stop = dict(signed_by_owner=True, arms=list(arms),
                     progress_event_kinds=["unit_state", "module_verified", "module_released"],
                     no_progress_s=thresholds[0], no_module_progress_s=thresholds[1])
@@ -28,11 +28,14 @@ class FreezeAmendments(unittest.TestCase):
         if pin_change:
             pin_change(pin)
         manifest = root / "manifest.json"
-        write_json(manifest, {"version": 1, "fin_store_sha256": tree_sha256(fin),
-                              "interpreter": pin,
-                              **{name + "_sha256": file_sha256(root / name_with_ext)
-                                 for name, name_with_ext in (("rules", "rules.md"),
-                                     ("scoring", "scoring.md"), ("tariff", "tariff.json"))}})
+        frozen = {"version": 1, "fin_store_sha256": tree_sha256(fin),
+                  "interpreter": pin, "stop_rule": json.loads(json.dumps(stop)),
+                  **{name + "_sha256": file_sha256(root / name_with_ext)
+                     for name, name_with_ext in (("rules", "rules.md"),
+                         ("scoring", "scoring.md"), ("tariff", "tariff.json"))}}
+        if manifest_change:
+            manifest_change(frozen)
+        write_json(manifest, frozen)
         return legacy.ABContractMatrix().command([
             sys.executable, "-B", AB_DIR / "freeze.py", "--verify",
             "--manifest", manifest, "--fin-store", fin,
@@ -150,6 +153,100 @@ class FreezeAmendments(unittest.TestCase):
                     self.assertEqual(result.returncode, 1,
                                      f"AM-15: verification rejects interpreter {field} mismatch")
                     self.assertIn("interpreter", result.stderr)
+
+    def test_force_preserves_other_platform_pin_and_signed_policy(self):
+        import freeze
+        helper = legacy.ABContractMatrix()
+        other = "linux" if sys.platform == "win32" else "win32"
+        other_digest = "a" * 64
+        current = runtime_pin()
+        expected = {sys.platform: {"version": current["version"],
+                                   "sha256": current["sha256"][sys.platform]},
+                    other: {"version": "3.12.0", "sha256": other_digest}}
+        signed = {"signed_by_owner": True, "arms": ["A", "B"],
+                  "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
+                  "no_progress_s": 15000, "no_module_progress_s": 66000}
+        with temporary_directory(prefix="ab-refreeze-") as tmp:
+            case = helper.freeze_case(Path(tmp))
+            case["manifest"].with_name("rules.md").write_text(
+                "```json\n" + json.dumps({"stop_rule": signed}) + "\n```\n", encoding="utf-8")
+            write_json(case["manifest"], {"interpreter": {
+                "version": "3.12.0", "sha256": {sys.platform: "0" * 64, other: other_digest},
+            }})
+            for layout in ("legacy", "per-platform"):
+                with self.subTest(previous_layout=layout):
+                    result = helper.freeze_command(freeze, case, force=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    manifest = helper.read_json(case["manifest"])
+                    self.assertEqual(manifest.get("interpreter"), expected,
+                                     "AM-48: --force keeps the foreign pin and refreshes the local one")
+                    self.assertEqual(manifest.get("stop_rule"), signed,
+                                     "AM-48: --force binds the signed thresholds in the manifest")
+                    verified = helper.command([
+                        sys.executable, "-B", AB_DIR / "freeze.py", "--verify",
+                        "--manifest", case["manifest"], "--fin-store", case["out"] / "fin-store",
+                    ])
+                    self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_force_refuses_invalid_prior_pins_and_policy_before_publish(self):
+        import freeze
+        helper = legacy.ABContractMatrix()
+        with temporary_directory(prefix="ab-refreeze-invalid-") as tmp:
+            root = Path(tmp)
+            for fault in ("malformed manifest", "invalid digest", "malformed rule"):
+                with self.subTest(fault=fault):
+                    case = helper.freeze_case(root / fault)
+                    manifest = case["manifest"]
+                    rules = manifest.with_name("rules.md")
+                    stop = {"signed_by_owner": True, "arms": ["A", "B"],
+                            "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
+                            "no_progress_s": 15000, "no_module_progress_s": 66000}
+                    rules.write_text("```json\n" + json.dumps({"stop_rule": stop}) + "\n```\n",
+                                     encoding="utf-8")
+                    pin = runtime_pin()
+                    if fault == "malformed manifest":
+                        manifest.write_text("{", encoding="utf-8")
+                    else:
+                        if fault == "invalid digest":
+                            pin["sha256"]["other"] = "invalid"
+                        else:
+                            stop["no_progress_s"] = True
+                            rules.write_text("```json\n" + json.dumps({"stop_rule": stop}) + "\n```\n",
+                                             encoding="utf-8")
+                        write_json(manifest, {"interpreter": pin})
+                    fin = case["out"] / "fin-store"
+                    fin.mkdir(parents=True)
+                    (fin / "existing.txt").write_text("Existing freeze", encoding="utf-8")
+                    before = legacy.snapshot(root / fault)
+                    result = helper.freeze_command(freeze, case, force=True)
+                    self.assertEqual(result.returncode, 1, f"AM-48: --force refuses {fault}")
+                    self.assertEqual(legacy.snapshot(root / fault), before,
+                                     "AM-48: invalid inputs leave the previous freeze intact")
+
+    def test_verify_rejects_missing_or_changed_manifest_stop_rule(self):
+        with temporary_directory(prefix="ab-stop-binding-") as tmp:
+            root = Path(tmp)
+            write_jsonl(root / "fin/events.jsonl", [
+                event(1, "module_released"), event(2, "module_verified"),
+            ])
+            for fault, change in (
+                ("missing", lambda manifest: manifest.pop("stop_rule")),
+                ("changed T1", lambda manifest: manifest["stop_rule"].update(no_progress_s=11)),
+                ("changed T2", lambda manifest: manifest["stop_rule"].update(no_module_progress_s=22)),
+                ("changed signature", lambda manifest: manifest["stop_rule"].update(signed_by_owner=1)),
+            ):
+                with self.subTest(fault=fault):
+                    result = self.verify_command(root, manifest_change=change)
+                    self.assertEqual(result.returncode, 1,
+                                     f"AM-48: --verify refuses a {fault} in the manifest stop rule")
+                    self.assertIn("manifest.stop_rule", result.stderr)
+
+    def test_committed_stop_rule_has_core_signed_thresholds(self):
+        manifest = legacy.ABContractMatrix().read_json(AB_DIR / "manifest.json")
+        signed = manifest.get("stop_rule", {})
+        self.assertEqual((signed.get("signed_by_owner"), signed.get("no_progress_s"),
+                          signed.get("no_module_progress_s")), (True, 15000, 66000),
+                         "AM-48: the manifest records the core-signed 15000/66000 second pair")
 
     def test_scorer_refuses_other_minor_versions(self):
         import score
