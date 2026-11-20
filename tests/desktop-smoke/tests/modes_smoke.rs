@@ -1,7 +1,14 @@
 mod ux_support;
-use axiom::desktop::{demo, i18n::Lang, model::Screen, ux::Page};
+use axiom::{
+    base::{Failure, Res},
+    desktop::{demo, i18n::Lang, model::Screen, ux::{real::routines::StoreRoutines, seams::{RoutineRow, RoutineSeam}, Page}},
+    routines::{self, store::Store, FakeLauncher, LaunchRequest, Routine, Schedule, WishLauncher},
+    seams::{FakeApproval, FakeClock},
+    service::scheduler::SchedulerConfig,
+};
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext};
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     let id: ElementId = id.to_owned().into();
@@ -28,94 +35,21 @@ fn routine_is_reachable_from_mode_picker(cx: &mut TestAppContext) {
         "Routine page must render after picker selection");
 }
 
-#[gpui_kit::test]
-fn routine_page_shows_refusals_failures_and_scheduler_retry(cx: &mut TestAppContext) {
-    use axiom::{
-        base::{Failure, Res},
-        desktop::ux::real::routines::StoreRoutines,
-        routines::{self, store::Store, FakeLauncher, LaunchRequest, Routine, Schedule, WishLauncher},
-        seams::{FakeApproval, FakeClock},
-        service::scheduler::SchedulerConfig,
-    };
-    use std::{sync::Arc, time::{Duration, Instant}};
-    struct Fail;
-    impl WishLauncher for Fail {
-        fn launch(&self, _: &LaunchRequest) -> Res<String> {
-            Err(Failure::new("fixture_failure", "fixture launch failed"))
-        }
-    }
-    for denied in [true, false] {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::open(home.path()).unwrap();
-        store.put(&Routine { id: "audit".into(), project_dir: home.path().into(), wish: "Review changes".into(),
-            enabled: true, schedule: Some(Schedule { every_minutes: 10, start_ms: 0 }), triggers: vec![] }).unwrap();
-        let clock = Arc::new(FakeClock::new(0));
-        let launcher = Arc::new(FakeLauncher::new());
-        if denied {
-            routines::runner::tick(&store, &*clock, &[], &*launcher, &FakeApproval::denying()).unwrap();
-        } else {
-            routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
-        }
-        let mut app = demo::state();
-        app.ux.page = Some(Page::Routine);
-        app.ux.seams.routines = Some(Arc::new(StoreRoutines::with_scheduler(home.path().into(), SchedulerConfig {
-            clock, launcher: Some(launcher.clone()), approval: Arc::new(FakeApproval::approving()), interval: Duration::from_secs(60),
-        })));
-        let (window, _) = ux_support::open(cx, Lang::En, app, Screen::Run);
-        let expected = if denied { "denied" } else { "failed" };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut shown = false;
-        while Instant::now() < deadline {
-            let lines = ux_support::capture(cx, window);
-            shown = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains(expected));
-            if shown { break; }
-            std::thread::yield_now();
-        }
-        assert!(shown, "Routine page must show the stored {expected} launch");
-        let lines = ux_support::capture(cx, window);
-        assert!(lines.iter().any(|line| line.path.iter().any(|id| id == "routine-launch-error")),
-            "Routine page must show the refusal or failure reason");
-        click(cx, window, "action:routine.retry:audit");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut launched = false;
-        while Instant::now() < deadline {
-            cx.executor().advance_clock(Duration::from_millis(60));
-            let lines = ux_support::capture(cx, window);
-            launched = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched"));
-            if launched { break; }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(launched, "Routine page must settle to launched after retry");
-        assert_eq!(launcher.launched().len(), 1, "one Routine retry click must use the scheduler once");
-        assert_eq!(store.state().unwrap().log.len(), 2);
-        click(cx, window, "action:routine.retry:audit");
-        let settle_deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < settle_deadline {
-            cx.executor().advance_clock(Duration::from_millis(60));
-            ux_support::capture(cx, window);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(launcher.launched().len(), 1, "a completed retry must not relaunch after settling");
-        assert_eq!(store.state().unwrap().log.len(), 2);
+struct FailedLaunch;
+impl WishLauncher for FailedLaunch {
+    fn launch(&self, _: &LaunchRequest) -> Res<String> {
+        Err(Failure::new("fixture_failure", "fixture launch failed"))
     }
 }
 
-#[gpui_kit::test]
-fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut TestAppContext) {
-    use axiom::{
-        base::{Failure, Res},
-        desktop::ux::real::routines::StoreRoutines,
-        routines::{self, store::Store, FakeLauncher, LaunchRequest, Routine, Schedule, WishLauncher},
-        seams::{FakeApproval, FakeClock},
-        service::scheduler::{self, SchedulerConfig},
-    };
-    use std::{sync::Arc, time::{Duration, Instant}};
-    struct Fail;
-    impl WishLauncher for Fail {
-        fn launch(&self, _: &LaunchRequest) -> Res<String> {
-            Err(Failure::new("fixture_failure", "fixture launch failed"))
-        }
-    }
+struct RoutineFixture {
+    _home: tempfile::TempDir,
+    store: Store,
+    launcher: Arc<FakeLauncher>,
+    service: Arc<StoreRoutines>,
+}
+
+fn routine_fixture(denied: bool) -> RoutineFixture {
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();
     store.put(&Routine {
@@ -127,43 +61,106 @@ fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut Te
         triggers: vec![],
     }).unwrap();
     let clock = Arc::new(FakeClock::new(0));
+    let approval = if denied { FakeApproval::denying() } else { FakeApproval::approving() };
+    routines::runner::tick(&store, &*clock, &[], &FailedLaunch, &approval).unwrap();
     let launcher = Arc::new(FakeLauncher::new());
-    routines::runner::tick(&store, &*clock, &[], &Fail, &FakeApproval::approving()).unwrap();
-    let mk_sched = || SchedulerConfig {
-        clock: clock.clone(),
+    let service = Arc::new(StoreRoutines::with_scheduler(home.path().into(), SchedulerConfig {
+        clock,
         launcher: Some(launcher.clone()),
         approval: Arc::new(FakeApproval::approving()),
         interval: Duration::from_secs(60),
-    };
+    }));
+    RoutineFixture { _home: home, store, launcher, service }
+}
+
+fn open_routine(cx: &mut TestAppContext, service: Arc<dyn RoutineSeam>) -> AnyWindowHandle {
     let mut app = demo::state();
     app.ux.page = Some(Page::Routine);
-    app.ux.seams.routines = Some(Arc::new(StoreRoutines::with_scheduler(home.path().into(), mk_sched())));
-    let (window, _) = ux_support::open(cx, Lang::En, app, Screen::Run);
+    app.ux.seams.routines = Some(service);
+    ux_support::open(cx, Lang::En, app, Screen::Run).0
+}
+
+fn settled_row(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    status: &str,
+    refusal: Option<&str>,
+) -> Vec<ux_support::CaptureLine> {
     let deadline = Instant::now() + Duration::from_secs(3);
-    let mut shown = false;
-    while Instant::now() < deadline {
-        let lines = ux_support::capture(cx, window);
-        shown = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("failed"));
-        if shown { break; }
-        std::thread::yield_now();
-    }
-    assert!(shown, "Routine page must show the stored failed launch before retry");
-    scheduler::retry_routine(home.path(), &mk_sched(), "audit").unwrap();
-    assert_eq!(launcher.launched().len(), 1);
-    click(cx, window, "action:routine.retry:audit");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut refused = false;
-    let mut launched = false;
-    while Instant::now() < deadline {
+    loop {
         cx.executor().advance_clock(Duration::from_millis(60));
         let lines = ux_support::capture(cx, window);
-        refused = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-error") && line.text.contains("already retried"));
-        launched = lines.iter().any(|line| line.path.iter().any(|id| id == "routine-status") && line.text.contains("launched"));
-        if refused && launched { break; }
-        std::thread::sleep(Duration::from_millis(5));
+        if ux_support::shows(&lines, "routine-status", status)
+            && refusal.is_none_or(|text| ux_support::shows(&lines, "routine-error", text))
+            && cx.update_window(window, |_, w, _| {
+                w.find("action:routine.edit:audit").disabled() == Some(false)
+            }).unwrap()
+        {
+            return lines;
+        }
+        assert!(Instant::now() < deadline,
+            "Routine ticket must settle with visible status {status} and refusal {refusal:?}");
+        std::thread::yield_now();
     }
-    assert!(refused, "second retry click on an already-retried slot must surface a visible already_retried refusal");
-    assert!(launched, "Routine status must settle to launched after refusal");
-    assert_eq!(launcher.launched().len(), 1, "already-retried click must not relaunch");
-    assert_eq!(store.state().unwrap().log.len(), 2);
+}
+
+#[gpui_kit::test]
+fn routine_page_shows_refusals_failures_and_scheduler_retry(cx: &mut TestAppContext) {
+    for denied in [true, false] {
+        let fixture = routine_fixture(denied);
+        let window = open_routine(cx, fixture.service.clone());
+        let lines = settled_row(cx, window, if denied { "denied" } else { "failed" }, None);
+        assert!(ux_support::shows(&lines, "routine-launch-error", if denied { "denied" } else { "fixture launch failed" }),
+            "Routine page must show the stored launch refusal or failure");
+        click(cx, window, "action:routine.retry:audit");
+        settled_row(cx, window, "launched", None);
+        cx.update_window(window, |_, w, _| {
+            assert_eq!(w.find("action:routine.retry:audit").disabled(), Some(true),
+                "Retry must be disabled once the launch and its ticket have settled");
+        }).unwrap();
+        click(cx, window, "action:routine.retry:audit");
+        settled_row(cx, window, "launched", None);
+        assert_eq!(fixture.launcher.launched().len(), 1, "a completed retry must not relaunch");
+        assert_eq!(fixture.store.state().unwrap().log.len(), 2);
+    }
+}
+
+struct StaleRoutineList {
+    service: Arc<StoreRoutines>,
+    displayed: Mutex<Option<Vec<RoutineRow>>>,
+}
+impl RoutineSeam for StaleRoutineList {
+    fn list(&self) -> Res<Vec<RoutineRow>> {
+        match self.displayed.lock().unwrap().as_ref() {
+            Some(rows) => Ok(rows.clone()),
+            None => self.service.list(),
+        }
+    }
+    fn put(&self, row: &RoutineRow) -> Res<()> { self.service.put(row) }
+    fn set_enabled(&self, id: &str, on: bool) -> Res<()> { self.service.set_enabled(id, on) }
+    fn remove(&self, id: &str) -> Res<()> { self.service.remove(id) }
+    fn retry(&self, id: &str) -> Res<()> {
+        let outcome = self.service.retry(id);
+        self.displayed.lock().unwrap().take();
+        outcome
+    }
+}
+
+#[gpui_kit::test]
+fn routine_page_surfaces_already_retried_refusal_without_relaunching(cx: &mut TestAppContext) {
+    let fixture = routine_fixture(false);
+    let current = open_routine(cx, fixture.service.clone());
+    let stale = open_routine(cx, Arc::new(StaleRoutineList {
+        displayed: Mutex::new(Some(fixture.service.list().unwrap())),
+        service: fixture.service.clone(),
+    }));
+    settled_row(cx, current, "failed", None);
+    settled_row(cx, stale, "failed", None);
+    click(cx, current, "action:routine.retry:audit");
+    settled_row(cx, current, "launched", None);
+    assert_eq!(fixture.launcher.launched().len(), 1);
+    click(cx, stale, "action:routine.retry:audit");
+    settled_row(cx, stale, "launched", Some("already retried"));
+    assert_eq!(fixture.launcher.launched().len(), 1, "a stale retry click must not relaunch");
+    assert_eq!(fixture.store.state().unwrap().log.len(), 2);
 }

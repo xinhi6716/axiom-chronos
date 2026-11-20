@@ -555,6 +555,52 @@ fn orphaned_retry_claim_from_dead_process_is_reconciled_and_retryable_once() {
     assert_eq!(launcher.launched().len(), 1);
 }
 #[test]
+fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
+    const CHILD_HOME: &str = "AXIOM_TEST_RETRY_EXIT_HOME";
+    const APPROVAL_EXIT: i32 = 29;
+    struct ExitDuringApproval;
+    impl PersonApproval for ExitDuringApproval {
+        fn decide(&self, _: &ApprovalRequest) -> Decision {
+            std::process::exit(APPROVAL_EXIT)
+        }
+    }
+    let clock = Arc::new(FakeClock::new(1_000));
+    let launcher = Arc::new(routines::FakeLauncher::new());
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let cfg = config(clock, launcher, Arc::new(ExitDuringApproval));
+        let _ = retry_routine(Path::new(&home), &cfg, "test");
+        return;
+    }
+    let temp = common::temp();
+    let store = Store::open(temp.path()).unwrap();
+    let mut routine = routine(true);
+    store.put(&routine).unwrap();
+    let approval = Arc::new(FakeApproval::approving());
+    routines::runner::tick(&store, &*clock, &[], &Fail, &*approval).unwrap();
+    let request = store.state().unwrap().launch_requests[&0].clone();
+    let child = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", "retry_recovers_the_saved_request_after_a_process_exits_during_approval"])
+        .env(CHILD_HOME, temp.path())
+        .env("AXIOM_HOME", temp.path())
+        .env("AXIOM_DATA_HOME", temp.path())
+        .status().unwrap();
+    assert_eq!(child.code(), Some(APPROVAL_EXIT), "child must exit at the approval boundary");
+    assert_eq!(store.state().unwrap().pending_retries["test"].request, request);
+    routine.wish = "Edited after the interruption".into();
+    store.put(&routine).unwrap();
+    let reopened = Store::open(temp.path()).unwrap();
+    let row = status(&reopened, &*clock).unwrap().remove(0);
+    assert!(row.last_error.as_deref().is_some_and(|e| e.contains("interrupted")),
+        "a process that exited before approval must leave a recoverable interrupted retry");
+    let cfg = config(clock, launcher.clone(), approval);
+    retry_routine(temp.path(), &cfg, "test").unwrap();
+    assert_eq!(retry_routine(temp.path(), &cfg, "test").unwrap_err().kind, "already_retried");
+    assert_eq!(launcher.launched(), vec![request], "the recovered request must launch exactly once");
+    let state = reopened.state().unwrap();
+    assert!(state.pending_retries.is_empty());
+    assert!(matches!(&state.log[1].outcome, Outcome::Failed { message } if message.contains("interrupted")));
+}
+#[test]
 fn ipc_remains_responsive_during_launch_and_shutdown_joins() {
     let temp = common::temp();
     Store::open(temp.path())
