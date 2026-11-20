@@ -31,7 +31,9 @@ fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
                 test(cx);
             }));
             *outcome.lock().unwrap() = Some(result);
-            cx.quit();
+            cx.spawn(async |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
         });
         let _ = completed.send(());
         if let Err(panic) = result
