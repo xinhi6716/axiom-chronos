@@ -304,6 +304,31 @@ fn applied_principle_loads_leaf_in_decision_packet() {
 }
 
 #[test]
+fn pending_unit_selects_its_shipped_risk_skill() {
+    use axiom::{engine::pstack, seams::contracts::PacketManifest, session::decision::prepare_packet};
+    let (home, store) = fixture("fix the bug");
+    let brief = store.join("machine.md");
+    fs::write(&brief, "GOAL fix the transitions\nRISK state_machine\nSCOPE src/steps.rs\nVERIFY echo ok\n").unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tcore\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    fs::write(store.join("adjudication.pending"), "fix_rounds u1\n").unwrap();
+    let packet = prepare_packet(&store, &home.path().join("demo"), "scoped", pstack::select, pstack::skill).unwrap();
+    let leaf = include_str!("../third_party/pstack/skills/principle-model-the-domain/SKILL.md");
+    assert!(packet.contains(leaf), "the pending unit's state-machine risk selects the shipped model-the-domain leaf");
+    let m: PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/scoped.json")).unwrap()).unwrap();
+    assert!(m.leaves.iter().any(|row| row.path == "skills/principle-model-the-domain/SKILL.md" && row.sha256 == axiom::seams::sha256_hex(leaf.as_bytes())));
+}
+
+#[test]
+fn oversized_selected_skill_has_a_reference_without_read_credit() {
+    let (_home, store) = fixture("select a skill");
+    let large = "x".repeat(4500);
+    let packet = orch::packet::packet_for_session(&store, "bounded", &[("architect", &large)]).unwrap();
+    assert!(packet.contains("skills/architect/SKILL.md"), "a selected leaf too large to inline keeps its exact file reference");
+    let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/bounded.json")).unwrap()).unwrap();
+    assert!(m.leaves.is_empty() && !packet.contains(&large));
+}
+
+#[test]
 fn problems_include_superseded_and_reverted() {
     let (_home, store) = fixture("fix earlier failure");
     fs::create_dir_all(store.join("reports")).unwrap();

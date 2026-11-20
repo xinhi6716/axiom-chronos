@@ -16,6 +16,16 @@ fn goal_persists_classified_playbook() {
     );
 }
 
+#[test]
+fn persisted_forensics_mode_follows_the_live_router() {
+    let home = tempfile::tempdir().unwrap();
+    goal::open(home.path(), "s", "capture a live profile", home.path().to_str()).unwrap();
+    goal::set_mode(home.path(), "s", "change").unwrap();
+    let g = goal::load(home.path(), "s").unwrap().unwrap();
+    assert_eq!(g.mode.as_deref(), Some("answer"), "a runtime-forensics goal persists the router's answer mode");
+    assert_eq!(g.other["playbook"], "runtime-forensics");
+}
+
 fn close_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let home = tempfile::tempdir().unwrap();
     let g = goal::open(home.path(), "s", "test closure", home.path().to_str()).unwrap();
