@@ -1,6 +1,9 @@
 use axiom::{goal, orch};
 use std::fs;
 
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
+
 #[test]
 fn legacy_and_interjections() {
     let temp = tempfile::tempdir().unwrap();
@@ -150,6 +153,7 @@ fn done_requires_verified_units_and_current_evidence() {
         "not_done"
     );
     fs::remove_file(store.join("reports/unit.evidence.tsv")).unwrap();
+    completion_fixture::assert_current_evidence(&store, std::path::Path::new("project"));
     assert_eq!(
         goal::set_status(home, "s", "done", None).unwrap()["status"],
         "completed"

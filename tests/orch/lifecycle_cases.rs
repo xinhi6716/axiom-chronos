@@ -2,6 +2,9 @@ use axiom::orch::*;
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
+#[path = "../../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
+
 fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "orch-life-{}-{}",
@@ -1492,6 +1495,7 @@ fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
     record_accept(&store, "n", &repo).unwrap();
     pass_review(&store, &repo, "c");
     future_full_test(&store);
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
@@ -1533,6 +1537,7 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
         blocked.message
     );
     set_unit_state(&store, "fix", "verified").unwrap();
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     let rows = fs::read_to_string(store.join("units.tsv")).unwrap();
     fs::write(
@@ -1794,6 +1799,7 @@ fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
     assert_eq!(supersede(&store, "a", "later").exit_code, 0);
     pass_review(&store, &repo, "later");
     future_full_test(&store);
+    completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
