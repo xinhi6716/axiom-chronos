@@ -24,6 +24,87 @@ pub trait CoreSession {
     fn close(self) -> Res<()>;
 }
 
+fn match_vendored_line_endings(id: &str, text: &mut String) {
+    static SOURCE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let source = SOURCE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../third_party/pstack/SOURCE.json"))
+            .expect("valid vendored Pstack source manifest")
+    });
+    let path = format!("skills/{id}/SKILL.md");
+    let Some(expected) = source["files"][&path].as_str() else {
+        return;
+    };
+    if crate::seams::sha256_hex(text.as_bytes()) == expected {
+        return;
+    }
+    let alternate = if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.replace('\n', "\r\n")
+    };
+    if crate::seams::sha256_hex(alternate.as_bytes()) == expected {
+        *text = alternate;
+    }
+}
+
+fn decision_attrs(store: &Path, goal: &base::goal::Goal) -> Res<UnitAttrs> {
+    let mut attrs = UnitAttrs {
+        risk: Vec::new(),
+        area: goal
+            .other
+            .get("playbook")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        scope: Vec::new(),
+        mode: goal.mode.clone().unwrap_or_else(|| "decision".into()),
+        role: "core".into(),
+        unattended: true,
+    };
+    let queue = match std::fs::read_to_string(store.join("adjudication.pending")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(attrs),
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    match queue
+        .lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .and_then(|s| s.split_once(' '))
+    {
+        Some(("fix_rounds", unit))
+            if store
+                .join("units.tsv")
+                .try_exists()
+                .map_err(|e| Failure::new("io", e.to_string()))? =>
+        {
+            match crate::orch::unit_brief(store, unit.trim()) {
+                Ok(brief) => {
+                    attrs.risk.extend(brief.risk);
+                    attrs.scope = brief.scope;
+                }
+                Err(e) if matches!(e.kind.as_str(), "no_brief" | "not_found") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Some(("stuck", module)) => {
+            attrs.area = Some(module.trim().into());
+            match std::fs::read_to_string(store.join("modules.md")) {
+                Ok(text) => {
+                    let map = crate::orch::parse_map(&text)
+                        .map_err(|e| Failure::new("invalid_map", e))?;
+                    if let Some(row) = map.modules.into_iter().find(|m| m.id == module.trim()) {
+                        attrs.scope = row.paths;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Failure::new("io", e.to_string())),
+            }
+        }
+        _ => {}
+    }
+    Ok(attrs)
+}
+
 pub fn prepare_packet(
     store: &Path,
     repo: &Path,
@@ -66,14 +147,15 @@ pub fn prepare_packet(
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
     }
-    let selected = select(&UnitAttrs {
-        risk: Vec::new(),
-        area: None,
-        scope: Vec::new(),
-        mode: goal.mode.unwrap_or_else(|| "decision".into()),
-        role: "core".into(),
-        unattended: true,
-    });
+    let mut selected = select(&decision_attrs(store, &goal)?);
+    let principles = pstack::principle_ids();
+    for item in &mut selected {
+        if principles.contains(&item.skill) {
+            item.skill = format!("principle-{}", item.skill);
+        }
+        match_vendored_line_endings(&item.skill, &mut item.text);
+    }
+    selected.sort_by_key(|item| !item.skill.starts_with("principle-"));
     let mut steer = std::collections::BTreeMap::new();
     for e in crate::orch::events::read_events(store, 0)?
         .into_iter()
@@ -85,9 +167,13 @@ pub fn prepare_packet(
             .flatten()
             .filter_map(|v| v.as_str())
         {
-            let leaf = format!("principle-{}", name.strip_prefix("principle-").unwrap_or(name));
+            let leaf = format!(
+                "principle-{}",
+                name.strip_prefix("principle-").unwrap_or(name)
+            );
             if !steer.contains_key(&leaf) {
-                let text = skill(&leaf)?;
+                let mut text = skill(&leaf)?;
+                match_vendored_line_endings(&leaf, &mut text);
                 steer.insert(leaf, text);
             }
         }

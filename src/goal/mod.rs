@@ -66,9 +66,8 @@ pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Go
     Ok(goal)
 }
 
-fn route(wish: &str, mode: &str) -> Value {
-    use crate::playbook::{classify, id, Playbook};
-    id(classify(wish, mode).unwrap_or(Playbook::FigureItOut)).into()
+fn route(wish: &str, mode: &str) -> crate::playbook::Playbook {
+    crate::playbook::classify(wish, mode).unwrap_or(crate::playbook::Playbook::FigureItOut)
 }
 
 fn fresh(home: &Path, wish: &str, cwd: Option<&str>) -> Goal {
@@ -96,7 +95,7 @@ fn fresh(home: &Path, wish: &str, cwd: Option<&str>) -> Goal {
         queued: vec![],
         interjection_counter: 0,
         provenance: vec![],
-        other: Map::from_iter([("playbook".into(), route(wish, ""))]),
+        other: Map::from_iter([("playbook".into(), crate::playbook::id(route(wish, "")).into())]),
     }
 }
 fn mint_wish_id(home: &Path) -> String {
@@ -439,9 +438,10 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
     if goal.mode_locked {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
-    goal.mode = Some(mode.into());
+    let playbook = route(&goal.wish, mode);
+    goal.mode = Some(crate::playbook::effective_mode(playbook, mode, &goal.wish)?.into());
     goal.other
-        .insert("playbook".into(), route(&goal.wish, mode));
+        .insert("playbook".into(), crate::playbook::id(playbook).into());
     goal.mode_locked = true;
     save(home, session, &goal)?;
     Ok(goal)

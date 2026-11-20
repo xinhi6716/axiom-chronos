@@ -313,7 +313,7 @@ fn pending_unit_selects_its_shipped_risk_skill() {
     fs::write(store.join("adjudication.pending"), "fix_rounds u1\n").unwrap();
     let packet = prepare_packet(&store, &home.path().join("demo"), "scoped", pstack::select, pstack::skill).unwrap();
     let leaf = include_str!("../third_party/pstack/skills/principle-model-the-domain/SKILL.md");
-    assert!(packet.contains(leaf), "the pending unit's state-machine risk selects the shipped model-the-domain leaf");
+    assert!(packet.contains(leaf), "the pending unit's state-machine risk selects the shipped model-the-domain leaf\n{packet}");
     let m: PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/scoped.json")).unwrap()).unwrap();
     assert!(m.leaves.iter().any(|row| row.path == "skills/principle-model-the-domain/SKILL.md" && row.sha256 == axiom::seams::sha256_hex(leaf.as_bytes())));
 }

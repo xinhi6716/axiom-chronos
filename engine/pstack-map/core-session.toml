@@ -2,7 +2,8 @@
 id = "PM-30"
 module = "core-session"
 today = "partial"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/session/decision.rs::run_pending"]
 tests = [{ fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" }]
@@ -20,7 +21,8 @@ tests = [{ fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_st
 id = "PL-110"
 module = "core-session"
 today = "mechanism"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/orch/packet.rs::wish_record"]
 tests = [{ fn = "tests/core_packet.rs::packet_deterministic_for_store_state", first = "beta1-red" }]
@@ -29,7 +31,8 @@ tests = [{ fn = "tests/core_packet.rs::packet_deterministic_for_store_state", fi
 id = "PR-12"
 module = "core-session"
 today = "partial"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/session/decision.rs::run_pending", "src/orch/packet.rs::build"]
 tests = [{ fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" }]
@@ -39,6 +42,7 @@ id = "SK-26"
 module = "core-session"
 today = "partial"
 state = "planned"
+owner = "pstack-gates"
 adds_change = true
 code = ["src/session/recall.rs::sweep", "src/orch/packet.rs::module_tag"]
 tests = [{ fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and_lists_skips", first = "beta1-red" }, { fn = "tests/core_packet.rs::waiting_tags_follow_live_dependencies_and_claims", first = "beta1-red" }]
@@ -47,7 +51,8 @@ tests = [{ fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and
 id = "GD-22"
 module = "core-session"
 today = "mechanism"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/session/decision.rs::run_pending", "src/goal/mod.rs::set_status"]
 tests = [{ fn = "tests/core_packet.rs::kill_at_three_points_resumes_without_repeating_runs", first = "beta1-red" }, { fn = "tests/goal.rs::done_routes_to_repository_validation", first = "beta1-red" }]
@@ -57,6 +62,7 @@ id = "PL-050"
 module = "core-session"
 today = "mechanism"
 state = "planned"
+owner = "registry"
 adds_change = true
 code = ["src/orch/packet.rs::build"]
 tests = [{ fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" }]
@@ -119,7 +125,8 @@ tests = [{ fn = "tests/goal.rs::blocked_close_without_write_up_refused", first =
 id = "GD-73"
 module = "core-session"
 today = "absent"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/engine/interjections.rs::apply", "src/session/decision.rs::prepare_packet"]
 tests = [{ fn = "tests/interjection_receipts.rs::principle_name_interjection_requires_changed_decision", first = "beta1-red" }, { fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" }]
@@ -147,7 +154,8 @@ tests = [{ fn = "tests/core_packet.rs::resume_records_verdict", first = "beta1-r
 id = "GD-21"
 module = "core-session"
 today = "prompt only"
-state = "mechanism"
+state = "planned"
+owner = "supervise"
 adds_change = true
 code = ["src/session/recall.rs::collect"]
 tests = [{ fn = "tests/core_packet.rs::packet_includes_project_digest", first = "beta1-red" }]
@@ -157,6 +165,11 @@ id = "GD-82"
 module = "core-session"
 today = "mechanism"
 state = "planned"
+owner = "supervise"
 adds_change = true
-code = ["src/engine/interjections.rs::classify", "src/session/decision.rs::prepare_packet"]
-tests = [{ fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" }]
+code = ["src/engine/interjections.rs::classify", "src/session/decision.rs::prepare_packet", "src/session/run/output.rs::lint_requested_output"]
+tests = [
+  { fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" },
+  { fn = "tests/interjection_receipts.rs::applied_named_principle_attests_the_vendored_leaf", first = "aac542db" },
+  { fn = "tests/session.rs::applied_unslop_lints_only_the_next_owner_output", first = "aac542db" },
+]

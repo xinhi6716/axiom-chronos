@@ -121,7 +121,11 @@ pub(crate) fn wish_record(store: &Path) -> Res<(PathBuf, Goal)> {
 }
 
 fn append(text: &mut String, section: &str) -> bool {
-    if text.len().checked_add(section.len()).is_none_or(|len| len > PACKET_BYTES) {
+    if text
+        .len()
+        .checked_add(section.len())
+        .is_none_or(|len| len > PACKET_BYTES)
+    {
         return false;
     }
     text.push_str(section);
@@ -306,15 +310,17 @@ fn build(
     let mut seen = BTreeSet::new();
     for &(id, skill) in candidates {
         base::require_slug("skill", id)?;
-        if !skill.trim().is_empty()
-            && !seen.contains(id)
-            && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n"))
-        {
+        if !seen.insert(id) {
+            continue;
+        }
+        let path = format!("skills/{id}/SKILL.md");
+        if !skill.trim().is_empty() && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n")) {
             leaves.push(PacketLeaf {
-                path: format!("skills/{id}/SKILL.md"),
+                path,
                 sha256: format!("{:x}", Sha256::digest(skill)),
             });
-            seen.insert(id);
+        } else {
+            append(&mut text, &format!("SKILL reference: {path}\n"));
         }
     }
     let map = optional(&store.join("modules.md"))?
