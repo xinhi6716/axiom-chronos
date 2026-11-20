@@ -21,7 +21,7 @@ enum Phase {
 }
 
 impl Phase {
-    fn of(step: &str) -> Self {
+    fn of(step: &str, declared: bool, mode: &str) -> Self {
         match step {
             "plan" => Self::Plan,
             "map" | "architect" => Self::Map,
@@ -31,6 +31,8 @@ impl Phase {
             "verify" | "accept" | "self-check" => Self::Verify,
             "ship" | "land" | "merge" | "push" | "open-pr" => Self::Ship,
             "done" | "close" => Self::Close,
+            "red" | "ground" | "grounding" | "how" | "why" => Self::Other,
+            _ if mode == "change" && !declared => Self::Build,
             _ => Self::Other,
         }
     }
@@ -57,17 +59,15 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn run(&self, step: &str, phase: Phase) -> Res<()> {
+    fn run(&self, step: &str, phase: Phase, mode: &str, declared: bool) -> Res<()> {
         let p = self.entry.playbook;
-        let mode = intake::effective_mode(p, &self.goal.mode, &self.goal.wish)?;
         let build = matches!(
             phase,
             Phase::Dispatch | Phase::Build | Phase::Verify | Phase::Ship
         );
         let close = phase == Phase::Close;
         if mode == "answer" {
-            let declared_read_only =
-                self.entry.mode == "answer" && self.entry.steps.iter().any(|s| s.id == step);
+            let declared_read_only = self.entry.mode == "answer" && declared;
             let read_only = close
                 || declared_read_only
                 || matches!(
@@ -743,14 +743,16 @@ pub(super) fn visual_diff(s: &Path) -> Res<Visual> {
 
 pub(super) fn check_step(store: &Path, step: &str) -> Res<()> {
     let step = step.trim().to_ascii_lowercase();
-    let phase = Phase::of(&step);
     let ctx = Context::load(store)?;
-    ctx.run(&step, phase)?;
+    let spec = ctx.entry.steps.iter().find(|s| s.id == step);
+    let mode = intake::effective_mode(ctx.entry.playbook, &ctx.goal.mode, &ctx.goal.wish)?;
+    let phase = Phase::of(&step, spec.is_some(), mode);
+    ctx.run(&step, phase, mode, spec.is_some())?;
     if phase == Phase::Close {
         ctx.audit_journal()?;
         return check_reply(store);
     }
-    if let Some(spec) = ctx.entry.steps.iter().find(|s| s.id == step) {
+    if let Some(spec) = spec {
         ctx.gate(spec.gate)?;
     }
     Ok(())

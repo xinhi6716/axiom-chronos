@@ -357,7 +357,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_fields_come_from_the_paired_measurement", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_requires_the_paired_benchmark_even_with_prefilled_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::perf_reply_fields_come_from_the_paired_measurement", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_requires_the_paired_benchmark_even_with_prefilled_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-147"

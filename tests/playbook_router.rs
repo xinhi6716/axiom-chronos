@@ -224,13 +224,27 @@ requires!(
 #[test]
 fn unlisted_change_steps_require_a_vetted_baseline() {
     let s = store("perf-issue");
+    let p = s.path();
+    assert!(playbook::check_step(p, "how").is_ok());
     for step in ["commit", "apply", "patch", "refactor", "deploy"] {
         denies(
-            playbook::check_step(s.path(), step),
+            playbook::check_step(p, step),
             "baseline_required",
             "unlisted change step still requires a vetted benchmark",
         );
     }
+    put(p, "bench/results.json", good_bench());
+    assert!(
+        playbook::check_step(p, "baseline").is_ok(),
+        "the catalog's prerequisite step can run before grounding"
+    );
+    denies(
+        playbook::check_step(p, "apply"),
+        "grounding_required",
+        "an unlisted change also needs grounding",
+    );
+    grounded(p);
+    assert!(playbook::check_step(p, "apply").is_ok());
 }
 
 #[test]
@@ -1098,6 +1112,7 @@ fn design_checkpoint_blocks_implementation_until_approved() {
     );
     put(p, "checkpoint.json", approval);
     assert!(playbook::check_step(p, "dispatch").is_ok());
+    assert!(playbook::check_step(p, "apply").is_ok());
     fs::write(p.join("modules.md"), map.replace("library", "binary")).unwrap();
     denies(
         playbook::check_step(p, "implement"),

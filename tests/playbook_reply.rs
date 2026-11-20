@@ -45,20 +45,7 @@ fn each_reply_contract_refuses_a_missing_field() {
     );
     for entry in playbook::catalog().unwrap() {
         let id = playbook::id(entry.playbook);
-        if matches!(
-            id,
-            "authoring-a-skill"
-                | "autonomous-run"
-                | "bug-fix"
-                | "hillclimb"
-                | "investigation"
-                | "perf-issue"
-                | "prototype"
-                | "refactoring"
-                | "runtime-forensics"
-                | "trace-forensics"
-                | "visual-parity"
-        ) {
+        if id == "perf-issue" {
             continue;
         }
         fs::write(
@@ -67,6 +54,25 @@ fn each_reply_contract_refuses_a_missing_field() {
         )
         .unwrap();
         let fields = playbook::try_reply_fields(entry.playbook).unwrap();
+        if matches!(
+            id,
+            "authoring-a-skill"
+                | "autonomous-run"
+                | "bug-fix"
+                | "hillclimb"
+                | "investigation"
+                | "prototype"
+                | "refactoring"
+                | "runtime-forensics"
+                | "trace-forensics"
+                | "visual-parity"
+        ) {
+            fs::write(path.join("reply-evidence.json"), "{}").unwrap();
+            let err = playbook::check_reply(path).unwrap_err();
+            assert_eq!(err.kind, "missing_reply_field");
+            assert_eq!(err.message, format!("{id}: missing {}", fields[0]));
+            continue;
+        }
         for missing in &fields {
             let records: serde_json::Map<_, _> = fields
                 .iter()
@@ -180,7 +186,11 @@ fn skill_reply_requires_validation() {
 
 #[test]
 fn autonomous_reply_requires_iteration_record() {
-    refuses_prefilled_engine_fields("autonomous-run", "Keep working\nDONE: tests pass", "iterations");
+    refuses_prefilled_engine_fields(
+        "autonomous-run",
+        "Keep working\nDONE: tests pass",
+        "iterations",
+    );
 }
 
 #[test]
@@ -205,7 +215,11 @@ fn runtime_forensics_reply_requires_answer() {
 
 #[test]
 fn trace_forensics_reply_requires_answer() {
-    refuses_prefilled_engine_fields("trace-forensics", "Explain hot frames", "artifact_and_format");
+    refuses_prefilled_engine_fields(
+        "trace-forensics",
+        "Explain hot frames",
+        "artifact_and_format",
+    );
 }
 
 #[test]
