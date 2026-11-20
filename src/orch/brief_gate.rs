@@ -43,6 +43,7 @@ pub fn for_attempt(
     settings: impl FnOnce() -> Res<String>,
 ) -> Res<crate::codex::routing::RoutingSnapshot> {
     use crate::codex::routing;
+    check_input(store, &brief.text)?;
     dispatch_evidence(store, unit, &brief.text)?;
     if let Some(s) = routing::read_snapshot(store, unit)?.filter(|s| s.attempt_id == attempt) {
         routing::check_floor(s.tier, &s.model)?;
@@ -134,7 +135,7 @@ pub(super) fn parse_matrix(
     }
     Ok(rows)
 }
-pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
+fn check_input(store: &Path, text: &str) -> Res<()> {
     let chars = text.chars().count();
     if chars > CODEX_INPUT_LIMIT {
         return Err(Failure::new(
@@ -142,7 +143,11 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
             format!("brief has {chars} characters (limit {CODEX_INPUT_LIMIT})"),
         ));
     }
-    check_wish_goal(store, text)?;
+    check_wish_goal(store, text)
+}
+
+pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
+    check_input(store, text)?;
     let map_path = store.join("modules.md");
     let map_text = match std::fs::read_to_string(&map_path) {
         Ok(text) => text,
@@ -459,7 +464,22 @@ pub fn pre_review_lint_with(
             ))
         }
     };
-    if changed.is_empty() && !store.join("modules.md").exists() {
+    let verified = super::premise::capture_candidate(store, unit, repo)?;
+    let mut paths: std::collections::BTreeSet<_> =
+        changed.iter().map(|path| normalized_path(path)).collect();
+    if let Some((base, head)) = &verified {
+        let names = super::report::git(
+            repo,
+            &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head],
+        )?;
+        let names = std::str::from_utf8(&names)
+            .map_err(|e| Failure::new("invalid_evidence", format!("changed paths: {e}")))?;
+        paths.extend(names.split_terminator('\0').map(normalized_path));
+    }
+    let map_path = store.join("modules.md");
+    if paths.is_empty()
+        && !map_path.try_exists().map_err(|e| Failure::new("io", e.to_string()))?
+    {
         return Ok(Vec::new());
     }
     let track = super::read_units(store)?
@@ -467,7 +487,7 @@ pub fn pre_review_lint_with(
         .find(|row| row.id == unit)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?
         .track;
-    let module = match std::fs::read_to_string(store.join("modules.md")) {
+    let module = match std::fs::read_to_string(map_path) {
         Ok(text) => parse_map(&text)
             .map_err(|e| Failure::new("invalid_argument", e))?
             .modules
@@ -480,14 +500,11 @@ pub fn pre_review_lint_with(
     if let Some(module) = &module {
         architecture_lint(repo, &module.accept_command, &mut findings)?;
     }
-    super::premise::capture_candidate(store, unit, repo)?;
-    if changed.is_empty() {
+    if paths.is_empty() {
         return Ok(findings);
     }
     let brief = super::unit_brief(store, unit)?;
-    let mut base_tree = None;
-    let paths: std::collections::BTreeSet<_> =
-        changed.iter().map(|path| normalized_path(path)).collect();
+    let mut base_tree = verified.as_ref().map(|(base, _)| base.clone());
     for path in &paths {
         let outside_scope = !covers(&brief.scope, &path);
         let outside_paths = module
@@ -512,7 +529,10 @@ pub fn pre_review_lint_with(
                 .scope
                 .iter()
                 .any(|entry| &normalized_path(entry) == path)
-            && repo.join(&path).is_file()
+            && match &verified {
+                Some((_, head)) => path_in_tree(repo, head, path)?,
+                None => repo.join(path).is_file(),
+            }
         {
             if base_tree.is_none() {
                 let tree = super::evidence(store, unit)?
@@ -531,18 +551,7 @@ pub fn pre_review_lint_with(
                     })?;
                 base_tree = Some(tree);
             }
-            let existing = super::report::git(
-                repo,
-                &[
-                    "--literal-pathspecs",
-                    "ls-tree",
-                    "-z",
-                    base_tree.as_deref().unwrap(),
-                    "--",
-                    &path,
-                ],
-            )?;
-            if !existing.is_empty() {
+            if path_in_tree(repo, base_tree.as_deref().unwrap(), path)? {
                 continue;
             }
             "new Markdown file must be named explicitly in unit SCOPE"
@@ -551,7 +560,9 @@ pub fn pre_review_lint_with(
         };
         findings.push(serde_json::json!({"kind": "scope", "path": path, "message": message}));
     }
-    if paths.iter().any(|p| {
+    let lint_trees = if verified.is_some() {
+        verified
+    } else if paths.iter().any(|p| {
         covers(&brief.scope, p) && super::parse::repo_path_exists(repo, p) && repo.join(p).is_file()
     }) {
         let tree = super::evidence(store, unit)?
@@ -571,6 +582,11 @@ pub fn pre_review_lint_with(
         };
         let base = sha(&tree.commit)?;
         let head = sha(&super::snapshot(repo, &brief.scope))?;
+        Some((base, head))
+    } else {
+        None
+    };
+    if let Some((base, head)) = lint_trees {
         super::findings::lint_suppressions(repo, &base, &head, &paths, &mut findings)?;
         let record = match std::fs::read(repo.join("docs/investigation/council/record.json")) {
             Ok(bytes) => Some(
@@ -688,6 +704,14 @@ fn architecture_lint(repo: &Path, accept: &str, findings: &mut Vec<Value>) -> Re
         }
     }
     Ok(())
+}
+
+fn path_in_tree(repo: &Path, tree: &str, path: &str) -> Res<bool> {
+    let entry = super::report::git(
+        repo,
+        &["--literal-pathspecs", "ls-tree", "-z", tree, "--", path],
+    )?;
+    Ok(!entry.is_empty())
 }
 
 fn normalized_path(path: &str) -> String {

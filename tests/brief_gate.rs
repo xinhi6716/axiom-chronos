@@ -148,6 +148,7 @@ fn architecture_groups_run_on_candidate_before_review() {
     fs::write(p.join("tests/desktop_architecture.rs"), "mod deps { #[test] #[ignore] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:7: view dependency\"); } } }\nmod tokens { #[test] fn panels() { if std::path::Path::new(\"bad\").exists() { panic!(\"src/desktop/usage.rs:9: token literal\"); } } }\n#[test] fn unrelated() { panic!(); }\n").unwrap();
     fs::write(p.join("bad"), "").unwrap();
     fs::write(store.path().join("modules.md"), MAP.replace("cargo test --test smoke", "cargo test --locked --offline --test desktop_architecture -- deps::panels tokens::panels --include-ignored && never-run-this")).unwrap();
+    axiom::orch::proof::record(store.path(), "u", &proof_receipt("u", "tree:fixture")).unwrap();
     let rows = axiom::orch::hooks::before_review(store.path(), "u", p).unwrap();
     for (rule, line) in [("view dependency", 7), ("token literal", 9)] {
         assert!(rows.iter().any(|r| r["rule"] == rule && r["line"] == line && r["path"] == "src/desktop/usage.rs" && r["cause"] == "engine" && r["message"].as_str().is_some_and(|m| m.contains("Use "))), "pre-review must run the selected normal and ignored groups with actionable diagnostics: {rows:?}");

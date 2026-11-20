@@ -222,6 +222,7 @@ pub(super) fn dispatch_evidence(store: &Path, unit: &str, brief: &str) -> Res<()
         }
     }
     for path in [
+        "evidence/proof.jsonl",
         "receipts/runs.jsonl",
         "receipts/routing.jsonl",
         "alerts.jsonl",

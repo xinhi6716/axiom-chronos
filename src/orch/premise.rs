@@ -45,10 +45,14 @@ fn trees(rows: &[super::Evidence]) -> Option<(&str, &str)> {
     Some((oid(&rows[run].commit)?, oid(head)?))
 }
 
-pub(super) fn capture_candidate(store: &Path, unit: &str, repo: &Path) -> Res<()> {
+pub(super) fn capture_candidate(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+) -> Res<Option<(String, String)>> {
     let rows = super::evidence(store, unit)?;
     let Some((base, head)) = trees(&rows) else {
-        return Ok(());
+        return Ok(None);
     };
     let units = super::read_units(store)?;
     let mut id = unit.to_string();
@@ -83,7 +87,7 @@ pub(super) fn capture_candidate(store: &Path, unit: &str, repo: &Path) -> Res<()
             diff: String::from_utf8(diff).map_err(io)?,
         },
     )?;
-    Ok(())
+    Ok(Some((base.to_owned(), head.to_owned())))
 }
 
 pub fn record(store: &Path, unit: &str, premise: &str, check: &str) -> Res<Value> {
