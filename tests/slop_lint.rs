@@ -352,6 +352,26 @@ fn s03_catches_explicit_and_imported_paths_inside_macros() {
 }
 
 #[test]
+fn s03_reports_the_added_prefix_of_a_grouped_use() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "mod a; mod b; mod c;");
+    repo.write("src/b.rs", "pub fn run() {}");
+    repo.write("src/c.rs", "pub fn run() {}");
+    let (base, head) = repo.diff(
+        "src/a.rs",
+        "use crate::c::{\n    run,\n};\n",
+        "use crate::b::{\n    run,\n};\n",
+    );
+    let mut tiers = layers();
+    tiers[0]["modules"] = json!(["a", "c"]);
+    let got = lint(&repo, &base, &head, Some(&tiers));
+    assert!(
+        got.iter().any(|row| row.rule_id == "S03" && row.line == 1),
+        "a changed grouped-use prefix must be reported at its added line"
+    );
+}
+
+#[test]
 fn graph_scans_the_production_source_tree() {
     fn copy_rs(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
@@ -426,6 +446,46 @@ fn s05_new_fixed_delay_flagged() {
         found,
         vec![2, 3],
         "S05 detects an aliased sleep and awaited gpui timer only"
+    );
+}
+
+#[test]
+fn s05_recognizes_executor_aliases_and_their_shadowing() {
+    let repo = Repo::new();
+    let after = concat!(
+        "async fn draw(cx: Context) {\n",
+        "    let clock = cx.background_executor().clone();\n",
+        "    let alias = clock.clone();\n",
+        "    alias.timer(dur()).await;\n",
+        "    let alias = custom_clock();\n",
+        "    alias.timer(dur()).await;\n",
+        "}\n",
+    );
+    let (base, head) = repo.diff("src/a.rs", "", after);
+    let lines: Vec<_> = lint(&repo, &base, &head, None)
+        .into_iter()
+        .filter(|row| row.rule_id == "S05")
+        .map(|row| row.line)
+        .collect();
+    assert_eq!(
+        lines,
+        [4],
+        "only the timer on the locally aliased gpui executor triggers S05"
+    );
+}
+
+#[test]
+fn normal_lint_rejects_an_inventory_expansion_without_code_changes() {
+    let repo = Repo::new();
+    repo.write(INV, "[]");
+    let base = repo.commit();
+    repo.write(INV, &json!([
+        {"file": "src/a.rs", "line": 1, "snippet": "std::thread::sleep(delay())", "class": "event_poll"}
+    ]).to_string());
+    let head = repo.commit();
+    assert!(
+        lint_diff(repo.path(), &base, &head, None).is_err_and(|e| e.kind == "slop_inventory"),
+        "a committed candidate cannot expand the inventory with an unchanged Rust tree"
     );
 }
 
