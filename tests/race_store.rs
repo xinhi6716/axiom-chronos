@@ -336,7 +336,11 @@ fn distinct_units_claimed_by_many_processes_all_hold() {
             &dir.join("repo"),
             false,
         );
-        assert!(matches!(begun, Ok(Begin::Run { .. })), "{:?}", begun.err());
+        assert!(
+            matches!(begun, Ok(Begin::Run { .. })),
+            "each competing worker must claim its unit with a Git baseline: {:?}",
+            begun.err()
+        );
         return;
     }
     let t = tempfile::tempdir().unwrap();

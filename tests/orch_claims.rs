@@ -99,7 +99,13 @@ impl Fixture {
         .unwrap();
     }
     fn begin(&self) -> String {
-        match orch::begin_unit(&self.store, "a", "worker", &self.repo, false).unwrap() {
+        let begun = orch::begin_unit(&self.store, "a", "worker", &self.repo, false);
+        assert!(
+            begun.is_ok(),
+            "claims fixture requires a readable Git baseline: {:?}",
+            begun.as_ref().err()
+        );
+        match begun.unwrap() {
             Begin::Run { attempt_id, .. } => attempt_id,
             Begin::Reused => panic!("unexpected reuse"),
         }

@@ -691,7 +691,31 @@ fn non_git_and_reported_paths() {
     let (store, repo) = setup();
     let plain = store.parent().unwrap().join("plain");
     fs::create_dir(&plain).unwrap();
-    assert!(matches!(begin(&store, &plain), Begin::Run { .. }));
+    let units = fs::read(store.join("units.tsv")).unwrap();
+    let refused = begin_unit(&store, "a", "worker", &plain, false);
+    assert_eq!(
+        refused.err().map(|err| err.kind).as_deref(),
+        Some("dirty_baseline"),
+        "begin must reject a plain directory without a Git baseline"
+    );
+    assert!(unit_owner(&store, "a").unwrap().is_none());
+    for path in [
+        "checkpoints/a.json",
+        "receipts/attempts.jsonl",
+        "reports/a.evidence.tsv",
+        "events.jsonl",
+    ] {
+        assert!(!store.join(path).exists(), "rejected begin wrote {path}");
+    }
+    assert_eq!(fs::read(store.join("units.tsv")).unwrap(), units);
+    assert!(fs::read_dir(&plain).unwrap().next().is_none());
+
+    let begun = begin_unit(&store, "a", "worker", &plain, false);
+    assert!(
+        matches!(begun, Ok(Begin::Run { .. })),
+        "reported paths require a successful worker claim: {:?}",
+        begun.err()
+    );
     let result = finish_unit(
         &store,
         "a",
