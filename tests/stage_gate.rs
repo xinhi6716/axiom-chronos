@@ -215,7 +215,23 @@ fn review_round_3_goal_uses_its_own_wish_repository() {
         Some(other.to_str().unwrap()),
     )
     .unwrap();
-    f.full(&f.passes());
+    let suite = "cargo test --locked --offline --no-fail-fast";
+    fs::write(f.store.join("modules.md"), format!("FULL TEST {suite}\n")).unwrap();
+    fs::write(
+        f.repo.join("engine/registry/gates.json"),
+        json!({"version":1, "ci_suites":[suite], "entries":[]}).to_string(),
+    )
+    .unwrap();
+    let [windows, _] = f.passes();
+    f.full(&[windows]);
+    orch::validation::fulltest_with_linux_runner(&f.store, &f.repo, Some("linux"), &|_, _, _| {
+        Ok(axiom::base::proc::ShellRun {
+            exit_code: 0,
+            output: "fixture toolchain and test output".into(),
+            timed_out: false,
+        })
+    })
+    .unwrap();
     f.completed();
 }
 
