@@ -274,6 +274,7 @@ impl AppServer {
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
+        let mut previous_total: Option<Value> = None;
         loop {
         let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
         if read_access.is_some() { turn["permissions"] = json!("axiom-evidence"); }
@@ -388,6 +389,7 @@ impl AppServer {
             report["service_tier"] = tier;
         }
         let mut turn_completed = false;
+        let mut last_usage = Value::Null;
         // extreme-mode end
         slot_wait(&mut report, &wait, limit);
         let mut ending: Option<Instant> = None;
@@ -466,8 +468,9 @@ impl AppServer {
             match method {
                 "thread/tokenUsage/updated" => {
                     report["usage"] = params["tokenUsage"]["total"].clone();
-                    let total = report["usage"]["totalTokens"].as_u64().unwrap_or(0);
-                    if ending.is_none() && token_cap.is_some_and(|cap| total >= cap) {
+                    last_usage = params["tokenUsage"]["last"].clone();
+                    if let Some(total) = report["usage"]["totalTokens"].as_u64()
+                        .filter(|total| ending.is_none() && token_cap.is_some_and(|cap| *total >= cap)) {
                         self.interrupt(&thread_id, turn_id);
                         report["status"] = json!("token_cap");
                         report["error"] = json!({"kind":"token_cap","message":format!("turn reached {total} tokens and was interrupted")});
@@ -541,9 +544,22 @@ impl AppServer {
         self.unregister_turn(&thread_id, turn_id);
         let ended_ms = run_ended_ms.inspect_err(|_| self.unsubscribe(&thread_id))?;
         run_times(&mut report, run_started_ms, ended_ms);
+        if last_usage.is_null() {
+            last_usage = report["usage"].clone();
+            if let Some(previous) = &previous_total {
+                if let Some(counts) = last_usage.as_object_mut() {
+                    for (key, value) in counts.iter_mut() {
+                        *value = json!(value.as_u64().zip(previous[key].as_u64())
+                            .and_then(|(total, old)| total.checked_sub(old)));
+                    }
+                }
+            }
+        }
+        previous_total = Some(report["usage"].clone());
         // extreme-mode begin
         if extreme && turn_completed {
-            let usage = &report["usage"];
+            let result = if let (Some(input),Some(cached),Some(output)) = (last_usage["inputTokens"].as_u64(),
+                last_usage["cachedInputTokens"].as_u64(),last_usage["outputTokens"].as_u64()) {
             crate::usage::extensions::append(
                 &self.slots_home,
                 &crate::usage::extensions::ExtRecord {
@@ -552,15 +568,21 @@ impl AppServer {
                     model: Some(req.model.clone()),
                     tier: crate::usage::extensions::Tier::Extreme,
                     turn: Some(turn_id.to_owned()),
-                    input_tokens: usage["inputTokens"].as_u64().unwrap_or(0),
-                    cached_input_tokens: usage["cachedInputTokens"].as_u64().unwrap_or(0),
-                    output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
+                    input_tokens: input,
+                    cached_input_tokens: cached,
+                    output_tokens: output,
                     ..Default::default()
                 },
-            )?;
+            )
+            } else {
+                let detail = json!({"status":"unknown","provider":"codex","model":req.model,"turn":turn_id,"reported":last_usage});
+                report["extension_usage"] = detail.clone();
+                store.map_or(Ok(()), |root| base::events::append_event(root,"extension_usage_unknown",None,None,detail).map(|_|()))
+            };
+            if let Err(e) = result { self.unsubscribe(&thread_id); return Err(e); }
         }
         // extreme-mode end
-        usage.push(report["usage"].clone());
+        usage.push(last_usage);
         if report["status"] == "completed" && !cancelled() {
             if let Some(next) = next.as_deref_mut() {
                 match next(&report) {

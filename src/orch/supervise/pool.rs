@@ -399,8 +399,23 @@ fn accept_verified(
                 _ => Err(Failure::new("accept_blocked", outcome.to_string())),
             };
         }
-        match outcome.get("Ran").unwrap_or(&outcome)["exit_code"].as_i64() {
-            Some(0) => Ok(()),
+        let ran = outcome.get("Ran").unwrap_or(&outcome);
+        match ran["exit_code"].as_i64() {
+            Some(0) => {
+                let units: Vec<(String,String)> = match ran.get("states") {
+                    Some(value) => serde_json::from_value(value.clone()).map_err(|e|Failure::new("invalid_accept",e.to_string()))?,
+                    None => Vec::new(),
+                };
+                state::checkpoint(store,unit,lease,Stage::Accept, |_|())?;
+                for (review_unit,status) in units {
+                    if status != "built" { continue; }
+                    base::require_slug("review unit",&review_unit)?;
+                    let id=format!("review/{}/{review_unit}",lease.attempt_id);
+                    orch::events::append_event(store,"review_pending",Some(&writer.module),Some(&review_unit),
+                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id}))?;
+                }
+                Ok(())
+            }
             Some(code) => Err(Failure::new(
                 "accept_failed",
                 format!("ACCEPT for {unit} exited {code}"),
