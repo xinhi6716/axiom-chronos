@@ -423,7 +423,7 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
     const CHILD_HOME: &str = "AXIOM_GRAPH_TX_FIXTURE_HOME";
     let Some(home) = std::env::var_os(CHILD_HOME) else {
         let (_temp, home, _) = fixture();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "cli_migration_and_both_typed_writes_use_the_registered_transaction",
@@ -645,11 +645,16 @@ fn lint_reports_bad_graph() {
         )
         .unwrap();
     }
-    let kinds: Vec<_> = graph::lint::check(&s, &p)
-        .unwrap()
-        .into_iter()
-        .map(|x| x.kind)
-        .collect();
+    let diagnostics = |items: Vec<axiom::memory::lint::Problem>| {
+        items.into_iter().map(|item| (item.kind, item.message)).collect::<Vec<_>>()
+    };
+    let direct = diagnostics(graph::lint::check(&s, &p).unwrap());
+    let combined = Memory::open(&h).unwrap().lint("p", &p).map(diagnostics);
+    assert_eq!(
+        combined.as_ref().ok(), Some(&direct),
+        "memory lint must retain every built-in graph finding unchanged: {combined:?}"
+    );
+    let kinds: Vec<_> = direct.iter().map(|(kind, _)| *kind).collect();
     for kind in [
         "missing_endpoint",
         "bad_kind_pair",

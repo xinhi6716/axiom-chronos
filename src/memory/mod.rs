@@ -306,7 +306,7 @@ impl Memory {
             tx.execute("INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![args.project, args.unit, args.title.trim(), args.summary.trim(), args.body.trim(), args.symbols.join(" "), args.wish.trim(), serde_json::to_string(&files).map_err(err)?, args.project_dir, created, created]).map_err(err)?;
             tx.last_insert_rowid()
         };
-        let graph = typed
+        let graph_report = typed
             .map(|write| {
                 let input = serde_json::to_value(write).map_err(err)?;
                 self.graph_tx.apply_typed(&tx, root, id, &input)
@@ -315,8 +315,8 @@ impl Memory {
         tx.commit().map_err(err)?;
         let mut reply =
             json!({"status":"completed", "id":id, "files":files, "duplicate":duplicate.is_some(), "error":null});
-        if let Some(g) = graph {
-            reply["graph"] = g;
+        if let Some(report) = graph_report {
+            reply["graph"] = report;
         }
         Ok(reply)
     }
@@ -589,14 +589,44 @@ impl Memory {
                 }
             }
         }
-        problems.extend(crate::graph::lint::check(
-            &crate::graph::GraphStore::open_existing(&self.home)?
-                .ok_or_else(|| err("memory database missing"))?,
-            project_dir,
-        )?);
+        for finding in self.graph_tx.lint(&self.home, project_dir)? {
+            problems.push(graph_lint_problem(finding)?);
+        }
         Ok(problems)
     }
 }
+
+fn graph_lint_problem(value: Value) -> Res<lint::Problem> {
+    #[derive(serde::Deserialize)]
+    struct Finding {
+        kind: String,
+        message: String,
+    }
+    let finding: Finding = serde_json::from_value(value)
+        .map_err(|error| Failure::new("invalid_graph_lint", error.to_string()))?;
+    let kind = [
+        "missing_endpoint",
+        "bad_kind_pair",
+        "cross_project",
+        "alias_cycle",
+        "stale_source",
+        "removed_source",
+        "over_limit",
+    ]
+    .into_iter()
+    .find(|&kind| kind == finding.kind)
+    .ok_or_else(|| {
+        Failure::new(
+            "invalid_graph_lint",
+            format!("unknown graph finding {}: {}", finding.kind, finding.message),
+        )
+    })?;
+    Ok(lint::Problem {
+        kind,
+        message: finding.message,
+    })
+}
+
 const HOT_LINES: usize = 12;
 const HOT_LINE_CHARS: usize = 240;
 fn refuse_bad_quotes(parts: &[(&str, &str)], root: &Path) -> Res<()> {
