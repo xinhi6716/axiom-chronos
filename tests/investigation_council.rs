@@ -40,12 +40,6 @@ fn nonempty(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.trim().is_empty())
 }
 
-fn sha256(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
 fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -101,12 +95,67 @@ const INPUTS: [&str; 4] = [
 
 const CONFIGURED_MODEL: &str = "Configured Plan B seat; archived answer has no model receipt";
 const FABLE_MODEL_RECEIPT: &str = "Claude JSON modelUsage";
+const ANSWER_DIGESTS: [[&str; 3]; 4] = [
+    [
+        "ed2b218cd69c1c70784b0e46d0fdd652e00c8415b1c84a29c7fecd163968a1b0",
+        "44c5cff26a0a542a9e984325b09cfabefafab61bd7faf70dc35d9201c3168d1a",
+        "7028a868a103c0ba2ce5c3c4f3e07ffb0509b2e6afeb19db57306369e5594d7a",
+    ],
+    [
+        "ecde4cbc1ff7bb21717b4bec796f74cc87a26d50ba099795fa0c91ad1a5b1987",
+        "4dc8304dc3c292a650cbdac1b26cab2afba17e5675dfe7679716438fd2fced53",
+        "b95f91f10349342653a03f8e35c8c50aae0a5e7928b4376b831cc066c2411a2d",
+    ],
+    [
+        "d03a936d8cd3813474fab86dda96aa7d271673fb42d6b8fdc07e815638226b4d",
+        "965f4aeee341802a301378ec49b65a6e1e55fd38a770e65eae7dcabf43e6f3e0",
+        "f506f709d5fd157514c809f216386e413d4327ac4f196fb96e309240db9961f8",
+    ],
+    [
+        "76eb9f6691a92dd66103a94c8c6704bec21bfeabe3565200ba9dc305f840e69a",
+        "00007128fd5c71d100fcbc609e4f8ada3fa7f03d43395899b7350137e9a99e36",
+        "a180ac681101b777d13f90359acde6a2767f69d40c377a9a506ddf42250e26f0",
+    ],
+];
+const FOLLOWUP_INPUT: &str = "9898ca4c7d6e9f6a60032e48e03504f8b756f2e0786db125c45667ff6ef80d26";
+const FOLLOWUP_ANSWER: &str = "3a77013fe4636d1b96d3e9bee4b976761ddd677183ff51f001c6b5beaec70f84";
+const OPUS_REVIEW: &str = "d68d630b592def5d35c60c25e7b80cacfc58284509380dba681c846e9d4a7611";
+const WINDOWS_VALIDATOR: &str = "33307c37d671f9b4b8ffe6ae19a78ed9a70209a6d9a3138b334ffac1a0205ac3";
+const WSL_VALIDATOR: &str = "e8eb23c306cd101eb4c7869c8149101c46a3d8200cd6000ed45ff7132f62860a";
 
 #[test]
 fn round_three_retains_astras_followup_and_metering() {
     let record = data(RECORD);
     let attempts = list(&record["rounds"][2]["follow_up_attempts"]);
     assert_eq!(attempts.len(), 1, "record Astra's round 3 follow-up");
+    let mut bad = record.clone();
+    bad["rounds"][2]["follow_up_attempts"] = json!([]);
+    assert_eq!(
+        validate_rounds(&bad),
+        Err("round 3 must keep Astra's follow-up attempt")
+    );
+    for (field, wrong) in [
+        ("input_sha256", json!(INPUTS[2])),
+        ("answer_sha256", json!(ANSWER_DIGESTS[2][0])),
+        ("status", json!("empty")),
+        ("usd", json!(3.9106988)),
+        ("model_source", json!(FABLE_MODEL_RECEIPT)),
+        ("d1_requirements", json!([])),
+    ] {
+        let mut bad = record.clone();
+        bad["rounds"][2]["follow_up_attempts"][0][field] = wrong;
+        assert_eq!(
+            validate_rounds(&bad),
+            Err("Astra's follow-up must match its archived evidence and D1 ruling"),
+            "reject a changed follow-up field {field}"
+        );
+    }
+    let mut bad = record.clone();
+    bad["rounds"][2]["follow_up_attempts"][0]["tokens"]["output_tokens"] = json!(1);
+    assert_eq!(
+        validate_rounds(&bad),
+        Err("Astra's follow-up must match its archived evidence and D1 ruling")
+    );
 }
 
 #[test]
@@ -126,6 +175,20 @@ fn council_model_labels_distinguish_configuration_from_receipts() {
             );
         }
     }
+    for (seat, source) in [(0, FABLE_MODEL_RECEIPT), (1, CONFIGURED_MODEL), (2, "")] {
+        let mut bad = record.clone();
+        bad["rounds"][3]["members"][seat]["model_source"] = json!(source);
+        assert_eq!(
+            validate_rounds(&bad),
+            Err("each seat must identify its archived model source")
+        );
+    }
+    let mut bad = record.clone();
+    bad["rounds"][3]["failed_attempts"][0]["model_source"] = json!(FABLE_MODEL_RECEIPT);
+    assert_eq!(
+        validate_rounds(&bad),
+        Err("round 4 must keep Neon's first empty attempt")
+    );
 }
 
 #[test]
@@ -177,6 +240,33 @@ fn validate_usage(member: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn validate_astra_followup(attempt: &Value) -> Result<(), &'static str> {
+    let requirements = list(&attempt["d1_requirements"]);
+    if attempt["name"] != "astra"
+        || attempt["cli"] != "opencode"
+        || attempt["model"] != "gpt-6.2-astra"
+        || attempt["model_source"] != CONFIGURED_MODEL
+        || attempt["status"] != "ok"
+        || attempt["nonempty_answer"] != true
+        || attempt["input_sha256"] != FOLLOWUP_INPUT
+        || attempt["answer_sha256"] != FOLLOWUP_ANSWER
+        || attempt["tokens"]
+            != json!({
+                "input_tokens": 38_070,
+                "output_tokens": 1_424,
+                "reasoning_tokens": 90,
+                "cache_read_input_tokens": 91_064,
+                "cache_write_input_tokens": 46_626
+            })
+        || attempt["usd"] != 0.8678056
+        || requirements.len() != 3
+        || !requirements.iter().all(nonempty)
+    {
+        return Err("Astra's follow-up must match its archived evidence and D1 ruling");
+    }
+    validate_usage(attempt)
+}
+
 fn validate_rounds(record: &Value) -> Result<(), &'static str> {
     let rounds = list(&record["rounds"]);
     if record["runner"] != "Plan B council runner" || rounds.len() != INPUTS.len() {
@@ -187,8 +277,36 @@ fn validate_rounds(record: &Value) -> Result<(), &'static str> {
             return Err("each round must match its archived input digest");
         }
         let gemini = if index == 3 { "neon" } else { "argon" };
-        let astra_cli = if index == 2 { "opencode" } else { "codex exec" };
-        let expected = BTreeMap::from([("astra", astra_cli), ("fable", "claude"), (gemini, "agy")]);
+        let (astra_cli, astra_model) = match index {
+            0 | 1 => ("codex exec", "gpt-6-astra"),
+            2 => ("opencode", "gpt-6.2-astra"),
+            _ => ("codex exec", "gpt-6.2-astra"),
+        };
+        let gemini_model = if index == 3 {
+            "gemini-4-neon-xhigh"
+        } else {
+            "gemini-4-argon-high"
+        };
+        let [astra_answer, fable_answer, gemini_answer] = ANSWER_DIGESTS[index];
+        let expected = BTreeMap::from([
+            (
+                "astra",
+                (astra_cli, astra_model, CONFIGURED_MODEL, astra_answer),
+            ),
+            (
+                "fable",
+                (
+                    "claude",
+                    "claude-fable-5-2",
+                    FABLE_MODEL_RECEIPT,
+                    fable_answer,
+                ),
+            ),
+            (
+                gemini,
+                ("agy", gemini_model, CONFIGURED_MODEL, gemini_answer),
+            ),
+        ]);
         let members = list(&round["members"]);
         if members.len() != expected.len() {
             return Err("each round must include the three distinct seats");
@@ -196,16 +314,30 @@ fn validate_rounds(record: &Value) -> Result<(), &'static str> {
         let mut seen = BTreeSet::new();
         for member in members {
             let name = member["name"].as_str().unwrap_or_default();
-            if !seen.insert(name) || expected.get(name).is_none_or(|cli| member["cli"] != *cli) {
+            let Some(&(cli, model, source, answer)) = expected.get(name) else {
+                return Err("each round must include the three distinct seats");
+            };
+            if !seen.insert(name) || member["cli"] != cli {
                 return Err("each round must include the three distinct seats");
             }
             if member["status"] != "ok" || member["nonempty_answer"] != true {
                 return Err("a degraded round cannot pass");
             }
-            if !nonempty(&member["model"]) || !sha256(&member["answer_sha256"]) {
-                return Err("each successful seat needs a resolved model and response digest");
+            if member["answer_sha256"] != answer {
+                return Err("each successful seat must match its archived answer digest");
+            }
+            if member["model"] != model || member["model_source"] != source {
+                return Err("each seat must identify its archived model source");
             }
             validate_usage(member)?;
+        }
+        if index == 2 {
+            let [astra] = list(&round["follow_up_attempts"]) else {
+                return Err("round 3 must keep Astra's follow-up attempt");
+            };
+            validate_astra_followup(astra)?;
+        } else if round.get("follow_up_attempts").is_some() {
+            return Err("unexpected follow-up attempts outside round 3");
         }
         let attempts = list(&round["failed_attempts"]);
         if index == 3 {
@@ -216,6 +348,7 @@ fn validate_rounds(record: &Value) -> Result<(), &'static str> {
                 || attempts[0]["attempt"] != 1
                 || attempts[0]["cli"] != "agy"
                 || attempts[0]["model"] != "gemini-4-neon-xhigh"
+                || attempts[0]["model_source"] != CONFIGURED_MODEL
                 || attempts[0]["answer_sha256"] != format!("{:x}", Sha256::digest(b""))
             {
                 return Err("round 4 must keep Neon's first empty attempt");
@@ -284,11 +417,11 @@ fn validate_approval(record: &Value) -> Result<(), &'static str> {
         || approval["core_verified"] != true
         || approval["reviewer"]["family"] != "Claude"
         || approval["reviewer"]["verdict"] != "pass"
-        || !sha256(&approval["reviewer"]["review_sha256"])
+        || approval["reviewer"]["review_sha256"] != OPUS_REVIEW
         || approval["validator"]["windows"] != "pass"
         || approval["validator"]["wsl"] != "pass"
-        || !sha256(&approval["validator"]["windows_sha256"])
-        || !sha256(&approval["validator"]["wsl_sha256"])
+        || approval["validator"]["windows_sha256"] != WINDOWS_VALIDATOR
+        || approval["validator"]["wsl_sha256"] != WSL_VALIDATOR
         || approval["confirmed"]
             != json!((1..=9)
                 .map(|number| format!("R{number}"))

@@ -26,6 +26,7 @@
           "name": "fable",
           "cli": "claude",
           "model": "claude-fable-5-2",
+          "model_source": "Claude JSON modelUsage",
           "tokens": {
             "input_tokens": 30,
             "output_tokens": 26712,
@@ -71,6 +72,7 @@
           "name": "astra",
           "cli": "codex exec",
           "model": "gpt-6-astra",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 1598532,
             "cached_input_tokens": 1452672,
@@ -89,6 +91,7 @@
           "name": "fable",
           "cli": "claude",
           "model": "claude-fable-5-2",
+          "model_source": "Claude JSON modelUsage",
           "tokens": {
             "input_tokens": 22,
             "output_tokens": 30701,
@@ -107,6 +110,7 @@
           "name": "argon",
           "cli": "agy",
           "model": "gemini-4-argon-high",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 546938,
             "output_tokens": 49783,
@@ -133,6 +137,7 @@
           "name": "astra",
           "cli": "opencode",
           "model": "gpt-6.2-astra",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 106596,
             "output_tokens": 10453,
@@ -151,6 +156,7 @@
           "name": "fable",
           "cli": "claude",
           "model": "claude-fable-5-2",
+          "model_source": "Claude JSON modelUsage",
           "tokens": {
             "input_tokens": 28,
             "output_tokens": 27862,
@@ -169,6 +175,7 @@
           "name": "argon",
           "cli": "agy",
           "model": "gemini-4-argon-high",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 437810,
             "output_tokens": 34044,
@@ -184,6 +191,32 @@
           "vote": "approve"
         }
       ],
+      "follow_up_attempts": [
+        {
+          "name": "astra",
+          "cli": "opencode",
+          "model": "gpt-6.2-astra",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
+          "input_sha256": "9898ca4c7d6e9f6a60032e48e03504f8b756f2e0786db125c45667ff6ef80d26",
+          "answer_sha256": "3a77013fe4636d1b96d3e9bee4b976761ddd677183ff51f001c6b5beaec70f84",
+          "status": "ok",
+          "nonempty_answer": true,
+          "tokens": {
+            "input_tokens": 38070,
+            "output_tokens": 1424,
+            "reasoning_tokens": 90,
+            "cache_read_input_tokens": 91064,
+            "cache_write_input_tokens": 46626
+          },
+          "usd": 0.8678056,
+          "unknown_usage": false,
+          "d1_requirements": [
+            "Establish local membership by matching the store, unit and attempt ID in RUNNING. PID liveness may block takeover.",
+            "Before finish, cleanup or settle commits, recheck the disk claim's attempt ID under the store lock and drop any stale local entry.",
+            "On resume, resample the dirty baseline outside all locks and adopt it only after rechecking the reservation under the store lock."
+          ]
+        }
+      ],
       "gate": "pass",
       "disposition": "Revise"
     },
@@ -195,6 +228,7 @@
           "name": "astra",
           "cli": "codex exec",
           "model": "gpt-6.2-astra",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 2949738,
             "cached_input_tokens": 2774656,
@@ -213,6 +247,7 @@
           "name": "fable",
           "cli": "claude",
           "model": "claude-fable-5-2",
+          "model_source": "Claude JSON modelUsage",
           "tokens": {
             "input_tokens": 58,
             "output_tokens": 66790,
@@ -231,6 +266,7 @@
           "name": "neon",
           "cli": "agy",
           "model": "gemini-4-neon-xhigh",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "tokens": {
             "input_tokens": 1123256,
             "output_tokens": 80891,
@@ -251,6 +287,7 @@
           "name": "neon",
           "cli": "agy",
           "model": "gemini-4-neon-xhigh",
+          "model_source": "Configured Plan B seat; archived answer has no model receipt",
           "attempt": 1,
           "status": "empty",
           "nonempty_answer": false,

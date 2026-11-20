@@ -6,6 +6,8 @@ The core recorded approval for `cadced0c` on 2026-11-21 at 06:04 (UTC+08). A cro
 
 The [council record](council/record.json) binds the SHA-256 digests of the [investigation](3.0.0.md) and [A20 evidence](../architecture/a20-evidence.md). It records the Round 2 structure and the separate Round 4 crate map. Digests use UTF-8 with LF for in-tree documents and answers, and the original bytes for prompts and validator logs.
 
+Fable's four model names come from Claude's archived `modelUsage` receipts. The Astra, Argon and Neon names come from the Plan B seat configuration. Their archived answers have no model receipt.
+
 ## Round 1
 
 Start gate adopted. The three seats returned nonempty answers. Input SHA-256 `2704d811a60f7f9e5b4ed2cb9aa6f8b7c217471c304e8a3bdf1dddc394b8c170`.
@@ -36,9 +38,9 @@ Structure ruled. The three seats returned nonempty answers. Input SHA-256 `d0410
 
 | Member | CLI | Model | Status | Vote | Usage |
 | --- | --- | --- | --- | --- | --- |
-| astra | `codex exec` | gpt-6-astra | ok | revise | 1,598,532 input and 21,593 output tokens, USD unknown |
+| astra | `codex exec` | gpt-6-astra (configured) | ok | revise | 1,598,532 input and 21,593 output tokens, USD unknown |
 | fable | `claude` | claude-fable-5-2 | ok | revise | 22 input and 30,701 output tokens, $2.57 |
-| argon | `agy` | gemini-4-argon-high | ok | revise | 546,938 input and 49,783 output tokens, USD unknown |
+| argon | `agy` | gemini-4-argon-high (configured) | ok | revise | 546,938 input and 49,783 output tokens, USD unknown |
 
 | Finding | Concern | Resolution |
 | --- | --- | --- |
@@ -65,9 +67,12 @@ Revise. The three seats returned nonempty answers. Input SHA-256 `e57f5b228b70ab
 
 | Member | CLI | Model | Status | Vote | Usage |
 | --- | --- | --- | --- | --- | --- |
-| astra | `opencode` | gpt-6.2-astra | ok | revise | 106,596 input and 10,453 output tokens, $3.91 |
+| astra | `opencode` | gpt-6.2-astra (configured) | ok | revise | 106,596 input and 10,453 output tokens, $3.91 |
 | fable | `claude` | claude-fable-5-2 | ok | revise | 28 input and 27,862 output tokens, $3.93 |
-| argon | `agy` | gemini-4-argon-high | ok | approve | 437,810 input and 34,044 output tokens, USD unknown |
+| argon | `agy` | gemini-4-argon-high (configured) | ok | approve | 437,810 input and 34,044 output tokens, USD unknown |
+| astra follow-up | `opencode` | gpt-6.2-astra (configured) | ok | keep claims as a leaf lock | 38,070 input and 1,424 output tokens, $0.8678056 across five steps |
+
+The D1 addendum adopts three requirements from Astra's follow-up. The record keeps the separate prompt and answer digests and all metered token counters for that call.
 
 | Finding | Concern | Resolution |
 | --- | --- | --- |
@@ -81,6 +86,9 @@ Revise. The three seats returned nonempty answers. Input SHA-256 `e57f5b228b70ab
 | R3-fable-B3 | The report misses child calls under locks. | P3 lists the additional call sites. D1 requires releasing locks before launch. |
 | R3-fable-B4 | Other lock waits are unbounded. | P3 and D1 include events, runs, routing and the remaining waits. |
 | R3-fable-B5 | Release classification requires per-row evidence and a second reader. | R4 records the reader’s disagreements and limitations. Round 4 rules on the original reasons. |
+| Astra follow-up | PID reuse can make an abandoned claim look live. | D1 requires a matching store, unit and attempt ID in `RUNNING` to establish local membership. PID liveness may block takeover. |
+| Astra follow-up | A foreign release can leave a stale local entry. | D1 requires finish, cleanup and settle to recheck the disk attempt ID under the store lock before committing and drop any stale local entry. |
+| Astra follow-up | A stale dirty baseline can blame the worker for pre-existing edits. | D1 requires resume to resample outside all locks and adopt the baseline after rechecking the reservation under the store lock. |
 
 ## Round 4
 
@@ -88,9 +96,9 @@ Approve after confirmation. The three seats returned nonempty answers. Input SHA
 
 | Member | CLI | Model | Status | Vote | Usage |
 | --- | --- | --- | --- | --- | --- |
-| astra | `codex exec` | gpt-6.2-astra | ok | revise | 2,949,738 input and 40,675 output tokens, USD unknown |
+| astra | `codex exec` | gpt-6.2-astra (configured) | ok | revise | 2,949,738 input and 40,675 output tokens, USD unknown |
 | fable | `claude` | claude-fable-5-2 | ok | revise | 58 input and 66,790 output tokens, $5.23 |
-| neon | `agy` | gemini-4-neon-xhigh | ok | revise | 1,123,256 input and 80,891 output tokens, USD unknown |
+| neon | `agy` | gemini-4-neon-xhigh (configured) | ok | revise | 1,123,256 input and 80,891 output tokens, USD unknown |
 
 Neon’s first agy invocation returned an empty answer after Bash access was denied. Its metering is retained. The second answer is counted above. The seats voted to revise, and the core approved after confirming the corrected report.
 
