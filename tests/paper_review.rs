@@ -607,11 +607,14 @@ fn reviewer_is_isolated() {
     assert_eq!(call.readable, vec![input.clone()]);
     assert_eq!(call.out_dir, paper_dir(c.store()).join("review"));
     assert_eq!(call.timeout_s, c.cfg.timeout_s);
-    assert_eq!(
-        call.schema,
-        serde_json::from_str::<Value>(include_str!("../engine/paper/reviewer.schema.json"))
-            .unwrap()
-    );
+    let mut legacy_schema: Value =
+        serde_json::from_str(include_str!("../engine/paper/reviewer.schema.json")).unwrap();
+    legacy_schema["properties"].as_object_mut().unwrap().remove("scores");
+    legacy_schema["properties"]["findings"]["items"]["properties"]["category"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|category| category != "contribution_novelty");
+    assert_eq!(call.schema, legacy_schema, "legacy reviewer schema changed");
     let files = review::input_files(c.store()).unwrap();
     assert_eq!(
         files.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
@@ -639,10 +642,11 @@ fn reviewer_is_isolated() {
             fs::read(source).unwrap()
         );
     }
-    let mut expected_prompt = format!(
-        "{}\n\n",
-        axiom::engine::asset("paper/prompts/review.md").unwrap()
-    );
+    let (instructions, _) = axiom::engine::asset("paper/prompts/review.md")
+        .unwrap()
+        .split_once("<!-- venue review -->")
+        .unwrap();
+    let mut expected_prompt = format!("{instructions}\n\n");
     for (name, source) in &files {
         let bytes = fs::read(source).unwrap();
         if name == "manuscript.pdf" {
@@ -661,9 +665,7 @@ fn reviewer_is_isolated() {
         call.prompt.trim_end_matches('\n'),
         expected_prompt.trim_end_matches('\n')
     );
-    assert!(call
-        .prompt
-        .contains(axiom::engine::asset("paper/prompts/review.md").unwrap()));
+    assert!(call.prompt.contains(instructions));
     assert!(call
         .prompt
         .contains(&fs::read_to_string(readiness::final_manuscript_path(c.store())).unwrap()));
