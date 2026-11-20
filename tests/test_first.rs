@@ -103,6 +103,15 @@ fn unrouted_store_needs_no_matrix() {
     RunFixture::matrix("passing").failure("red_invalid");
 }
 
+#[test]
+fn checkpointed_worker_keeps_its_lease_through_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["status"], "completed", "checkpointed finish must keep the lease through VERIFY and ACCEPT: {result}");
+    assert_eq!(result["accept"]["ran"], true, "the normal cycle must execute its automatic ACCEPT: {result}");
+    assert_eq!(f.rows().iter().filter(|r| r.kind == "accept").count(), 1);
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
