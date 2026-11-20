@@ -39,9 +39,9 @@ pub fn generate(root: &Path) -> Fixture {
     fs::write(store.join("modules.md"), map).unwrap();
     fs::write(store.join("units.tsv"), units).unwrap();
     fs::write(store.join("events.jsonl"), events).unwrap();
-    assert!(crate::base::proc::cmd("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    assert!(super::base::proc::cmd("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
     let git = |args: &[&str]| {
-        let out = crate::base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
+        let out = super::base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };

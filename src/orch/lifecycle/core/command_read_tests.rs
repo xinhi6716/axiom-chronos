@@ -1,3 +1,5 @@
+use crate::base;
+
 #[path = "command_cost_fixture.rs"]
 mod fixture;
 

@@ -21,6 +21,7 @@ pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     (orch::store_for_goal(home, &goal).unwrap(), repo)
 }
 
+#[allow(dead_code)]
 pub fn compose() {
     cli::compose::compose();
 }
