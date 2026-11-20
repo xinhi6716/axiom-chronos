@@ -137,6 +137,7 @@ impl Fixture {
             "fixture map",
         )
         .unwrap();
+        fs::write(project.join(axiom::routines::benny_config::ROUTING_MAP), "").unwrap();
         project
     }
     fn routine(&self, id: &str) -> Routine {
@@ -749,7 +750,10 @@ fn scheduler_uses_only_typed_services_for_enabled_builtins() {
         "benny_enable_required"
     );
     let result = run.enable_benny(&project, "octo/project");
-    assert!(result.is_ok(), "the shipped Benny templates load for enablement: {result:?}");
+    assert!(
+        result.is_ok(),
+        "the shipped Benny templates load for enablement: {result:?}"
+    );
     f.store.set_enabled("laya-distill", true).unwrap();
     let records = runner::tick(
         &f.store,
@@ -795,7 +799,10 @@ fn scheduler_uses_only_typed_services_for_enabled_builtins() {
         wishes[1].1.contains("Check GitHub issue 19 in octo/project"),
         "the shipped repro prompt receives the frozen issue coordinates"
     );
-    assert!(wishes.iter().all(|(_, body)| !body.contains("{{ISSUE_NUMBER}}")));
+    assert!(wishes
+        .iter()
+        .all(|(_, body)| !body.contains("{{ISSUE_NUMBER}}")));
+    drop(wishes);
     assert_eq!(
         *f.work.commands.lock().unwrap(),
         vec![vec!["laya", "distill"]]

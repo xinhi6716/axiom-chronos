@@ -185,7 +185,10 @@ impl BennyConfig {
         if fs::symlink_metadata(project.join(ROUTING_MAP))
             .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
         {
-            return Ok(Routes::default());
+            return Err(Failure::new(
+                "missing_routing_map",
+                format!("a project-owned {ROUTING_MAP} is required"),
+            ));
         }
         let file = local_file(project, ROUTING_MAP, "invalid_routing")?;
         let text = fs::read_to_string(file)

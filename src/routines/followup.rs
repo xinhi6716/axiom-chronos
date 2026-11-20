@@ -176,7 +176,20 @@ pub enum Mode {
 
 pub trait RoutineWork: Send + Sync {
     fn skill(&self, name: &str) -> Res<String> {
-        crate::engine::pstack::skill(name)
+        let template = match name {
+            "benny/triage-automation-prompt" => {
+                "pstack/automations/benny/templates/triage-automation-prompt.md"
+            }
+            "benny/reproduce-automation-prompt" => {
+                "pstack/automations/benny/templates/reproduce-automation-prompt.md"
+            }
+            _ => return crate::engine::pstack::skill(name),
+        };
+        crate::engine::pstack_files::FILES
+            .iter()
+            .find(|(path, _)| *path == template)
+            .map(|(_, text)| (*text).to_owned())
+            .ok_or_else(|| Failure::new("missing_template", format!("missing shipped {template}")))
     }
     fn check_verify_harness(&self, _: &Path) -> Res<()> {
         Err(Failure::new(
@@ -321,13 +334,9 @@ impl Run<'_> {
         };
         super::benny_config::BennyConfig::load(project, &source.issue, self.work)?;
         self.gh.check_repo(repo)?;
+        self.issue_wish(&source, "triage-automation-prompt")?;
+        self.issue_wish(&source, "reproduce-automation-prompt")?;
         self.work.check_benny_rehearsal(project, repo)?;
-        self.issue_wish(&source, "triage-automation-prompt", "triage-issue-reports")?;
-        self.issue_wish(
-            &source,
-            "reproduce-automation-prompt",
-            "reproduce-and-fix-issues",
-        )?;
         self.approve(
             &format!("benny:{repo}"),
             "enable_benny",

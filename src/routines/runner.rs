@@ -419,7 +419,12 @@ pub(crate) fn tick_while(
             let request = LaunchRequest {
                 routine: routine.id.clone(),
                 project_dir: routine.project_dir.clone(),
-                wish: format!("{}\n\n{}\n{}", routine.wish, event.title, event.url),
+                wish: format!(
+                    "{}\n\n{}\n{}",
+                    routine.wish,
+                    event.title.replace(['\r', '\n'], " "),
+                    event.url
+                ),
                 cause: Cause::Event {
                     id: event.id.clone(),
                     kind: event.kind.clone(),
@@ -464,10 +469,20 @@ fn run_inner(
     approval: &dyn PersonApproval,
     pending_token: Option<&str>,
 ) -> Res<LaunchRecord> {
-    if let Some(playbook) = crate::playbook::classify(&request.wish, "routine") {
-        if let Err(error) = followup::check_playbook(crate::playbook::id(playbook)) {
-            return append_launch(store, now, request, result_outcome(Err(error)), pending_token);
-        }
+    let configured_wish = match &request.cause {
+        Cause::Schedule { .. } => Some(request.wish.as_str()),
+        Cause::Event { url, .. } => request
+            .wish
+            .strip_suffix(url)
+            .and_then(|wish| wish.strip_suffix('\n'))
+            .and_then(|wish| wish.rsplit_once("\n\n"))
+            .map(|(wish, _)| wish),
+    };
+    let playbook = configured_wish
+        .and_then(|wish| crate::playbook::classify(wish, "routine"))
+        .map_or("", crate::playbook::id);
+    if let Err(error) = followup::check_playbook(playbook) {
+        return append_launch(store, now, request, result_outcome(Err(error)), pending_token);
     }
     let serialized =
         serde_json::to_vec(&request).map_err(|e| Failure::new("json", e.to_string()))?;
