@@ -152,6 +152,100 @@ fn read_only_stats_do_not_block_on_or_create_store_lock() {
     );
 }
 
+fn append(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).open(path).unwrap().write_all(bytes).unwrap();
+}
+
+#[test]
+fn snapshot_keeps_the_previous_route_until_the_writer_finishes_its_line() {
+    use axiom::orch::receipts::{record_routing, RoutingReceipt};
+    use std::sync::mpsc::sync_channel;
+
+    let home = common::temp();
+    let store = store(home.path(), "w-1234567890123-abcdef");
+    units(&store, &[("pending", "pending")]);
+    let mut route = RoutingReceipt {
+        unit: "pending".into(), attempt: "1".into(), tier: None, effort: None, risk: None,
+        model_assigned: "first".into(), model_used: None, rule: "test".into(),
+        reason: String::new(), settings_version: None,
+    };
+    record_routing(&store, &route).unwrap();
+    route.model_used = Some("second".into());
+    let path = store.join("receipts/routing.jsonl");
+    let (written, ready) = sync_channel(0);
+    let (resume, next) = sync_channel(0);
+    let states = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let bytes = serde_json::to_vec(&route).unwrap();
+            for chunk in [&bytes[..1], &bytes[1..], b"\n"] {
+                append(&path, chunk);
+                written.send(()).unwrap();
+                next.recv().unwrap();
+            }
+        });
+        (0..3).map(|_| {
+            ready.recv().unwrap();
+            let result = collect_first_pass(std::slice::from_ref(&store))
+                .map(|rows| rows.into_iter().map(|r| r.worker_model).collect::<Vec<_>>());
+            resume.send(()).unwrap();
+            result
+        }).collect::<Vec<_>>()
+    });
+    for (actual, expected) in states.iter().zip(["first", "first", "second"]) {
+        assert_eq!(
+            actual.as_deref().ok(), Some([expected.to_owned()].as_slice()),
+            "a routing snapshot must expose only newline-terminated receipts during append: {actual:?}"
+        );
+    }
+    append(&store.join("receipts/routing.jsonl"), b"invalid\n");
+    assert!(collect_first_pass(&[store]).is_err(), "a malformed complete routing receipt must surface");
+}
+
+#[test]
+fn snapshot_waits_for_unit_and_event_line_terminators() {
+    let home = common::temp();
+    let store = root_sample(home.path(), "project", "first");
+    let stores = std::slice::from_ref(&store);
+    let event_path = store.join("events.jsonl");
+    let unit_path = store.join("units.tsv");
+    let second = worker(2, "r2", "v", "second", "high", "parser", true);
+    append(&event_path, second.to_string().as_bytes());
+    append(&unit_path, b"v\tm\tpending\t\t\t\tmissing");
+    let first = collect_first_pass(stores).unwrap();
+    assert_eq!(
+        first.iter().map(|row| (row.worker_model.as_str(), row.unfinished)).collect::<Vec<_>>(),
+        [("first", 0)], "an unterminated unit or event must not enter first-pass statistics"
+    );
+    append(&unit_path, b"\n");
+    assert_eq!(collect_first_pass(stores).unwrap().iter().map(|r| r.unfinished).sum::<u64>(), 1);
+    append(&event_path, b"\n");
+    assert!(astra_summary(home.path(), "project").contains("model=second"));
+    append(&unit_path, b"broken\t\xff");
+    assert!(collect(stores).is_ok(), "incomplete UTF-8 in the unit tail must not discard completed reviews");
+    append(&unit_path, b"\n");
+    assert!(collect(stores).is_err(), "a malformed complete unit must surface");
+}
+
+#[test]
+fn snapshot_waits_for_fix_evidence_line_terminators() {
+    let home = common::temp();
+    let store = store(home.path(), "w-1234567890123-abcdef");
+    write_events(&store, &[review(1, "r", "reviewer", "r", "m", "original", &["src/"], true, 0)]);
+    fix(&store, "src/lib.rs", "2025-01-01T00:00:00.000Z");
+    let path = store.join("reports/fix.evidence.tsv");
+    let stores = std::slice::from_ref(&store);
+    append(&path, b"fixes\toriginal\t0\t\t2026-01-02T00:00:00.000Z");
+    assert_eq!(
+        collect(stores).unwrap()[0].escapes, 0,
+        "an unterminated evidence row must not count as a review escape"
+    );
+    append(&path, b"\n");
+    assert_eq!(collect(stores).unwrap()[0].escapes, 1);
+    append(&path, b"broken\n");
+    assert!(collect(stores).is_err(), "a malformed complete evidence row must surface");
+}
+
 #[test]
 fn caller_owned_snapshots_match_the_file_collectors() {
     use axiom::base::events::read_events;

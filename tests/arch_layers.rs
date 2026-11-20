@@ -67,6 +67,7 @@ const OWNED: &[&str] = &[
     "src/provenance/mod.rs",
     "src/storage/preflight.rs",
     "src/usage/review_stats.rs",
+    "src/usage/laya.rs",
     "src/engine/calls.rs",
     "src/graph/feedback.rs",
     "src/graph/launch.rs",
@@ -75,6 +76,7 @@ const OWNED: &[&str] = &[
     "src/graph/ingest/research.rs",
     "src/laya/curate/",
     "src/laya/router/",
+    "src/laya/pipeline.rs",
     "src/laya/shadow/",
     "src/review/roles.rs",
     "src/modes/runners.rs",
@@ -264,6 +266,57 @@ fn engine_calls_do_not_name_council() {
     assert_no_uses(
         "R2-3 #19: engine calls must not depend on council",
         uses().iter().filter(|u| matches_rule(u, RULED[2])),
+    );
+}
+
+#[test]
+fn claude_adapter_belongs_to_the_council_member_module() {
+    assert!(
+        uses().iter().any(|u| u.from == "council" && u.to == "seams"
+            && in_scope(&u.file, "src/council/member/") && u.symbol.contains("ClaudeCall")),
+        "R2-3 #19: the council member module must implement the ClaudeCall seam"
+    );
+}
+
+#[test]
+fn claude_stream_deduplicates_cache_and_settles_reported_output() {
+    use axiom::seams::{claude_call, ClaudeRequest};
+    use serde_json::json;
+
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    axiom::cli::compose::compose();
+    let home = common::temp();
+    let adapter = claude_call().unwrap();
+    let invoke = |closing_output: u64| {
+        let assistant = |id: &str, usage| json!({
+            "type": "assistant", "message": {"id": id, "usage": usage}
+        });
+        let stream = [
+            assistant("a", json!({"input_tokens": 10, "cache_read_input_tokens": 4})),
+            assistant("a", json!({"input_tokens": 10, "cache_creation_input_tokens": 3})),
+            assistant("b", json!({"input_tokens": 2})),
+            json!({"type": "result", "is_error": false, "result": "{\"ok\":true}",
+                "usage": {"input_tokens": 19, "output_tokens": closing_output}}),
+        ].map(|event| event.to_string()).join("\n");
+        let request = ClaudeRequest {
+            command: vec![common::python(), "-I".into(), "-c".into(),
+                "import sys; sys.stdin.read(); print(sys.argv[1])".into(), stream],
+            model: "claude-experimental-x".into(),
+            prompt: "test".into(),
+            cwd: home.path().into(),
+            schema: json!({"type": "object", "required": ["ok"]}),
+            timeout: std::time::Duration::from_secs(15),
+        };
+        let (answer, usage) = adapter.call(&request).unwrap();
+        assert_eq!(answer, json!({"ok": true}));
+        (usage.input_tokens, usage.output_tokens)
+    };
+    assert_eq!(invoke(7), (Some(19), Some(7)), "deduplicated input includes cache reads and writes");
+    assert_eq!(
+        invoke(0), (Some(19), Some(0)),
+        "a closing result reporting zero output must settle that field even when every assistant omitted it"
     );
 }
 
