@@ -104,6 +104,7 @@ fn finish_inner(
         let peers = disk.len() > 1 || disk.iter().any(|d| !d.peers.is_empty() && d.unit == unit);
         Ok((c.dirty, peers, c.base))
     })?;
+    let tree = dirty(repo)?.difference(&before).cloned().collect();
     let mut release = (!keep_claim).then(|| Release {
         store,
         unit,
@@ -120,7 +121,7 @@ fn finish_inner(
         model,
         report,
         &brief,
-        before,
+        tree,
         had_peers,
         base_tree,
         &mut committing,
@@ -155,7 +156,7 @@ fn finish_body(
     model: &str,
     report: &Value,
     brief: &Brief,
-    before: BTreeSet<String>,
+    tree: BTreeSet<String>,
     had_peers: bool,
     base_tree: String,
     committing: &mut bool,
@@ -253,7 +254,6 @@ fn finish_body(
         super::store::push_inbox_locked(store, role, unit, status, Some(&md.to_string_lossy()))?;
         Ok(())
     })?;
-    let tree: BTreeSet<String> = dirty(repo)?.difference(&before).cloned().collect();
     let mut paths: BTreeSet<String> = report_paths(report, repo).into_iter().collect();
     if !had_peers {
         paths.extend(tree.iter().cloned());

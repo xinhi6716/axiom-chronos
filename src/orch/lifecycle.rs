@@ -267,9 +267,6 @@ pub fn unit_owner(store: &Path, unit: &str) -> Res<Option<Owner>> {
     })
 }
 fn dirty(repo: &Path) -> Res<BTreeSet<String>> {
-    dirty_sample(repo, false)
-}
-fn dirty_sample(repo: &Path, required: bool) -> Res<BTreeSet<String>> {
     let out = base::proc::checked_cmd("git")?
         .current_dir(repo)
         .args([
@@ -282,8 +279,7 @@ fn dirty_sample(repo: &Path, required: bool) -> Res<BTreeSet<String>> {
         .output()
         .map_err(|e| Failure::new("process", e.to_string()))?;
     if !out.status.success() {
-        if required { return Err(Failure::new("dirty_baseline", String::from_utf8_lossy(&out.stderr))); }
-        return Ok(BTreeSet::new());
+        return Err(Failure::new("dirty_baseline", String::from_utf8_lossy(&out.stderr)));
     }
     let prefix = super::report::project_prefix(repo)?;
     let project: Vec<_> = prefix.split('/').filter(|p| !p.is_empty()).collect();

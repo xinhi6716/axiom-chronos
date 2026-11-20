@@ -20,7 +20,7 @@ impl PreparedTree {
         let bytes = std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
-        let dirty = need_dirty.then(|| dirty_sample(repo, true));
+        let dirty = need_dirty.then(|| dirty(repo));
         let tree = snapshot(repo, &brief.scope);
         Ok(Self { path, bytes, brief, tree, dirty })
     }
@@ -80,8 +80,7 @@ fn begin_inner(
     let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
     #[cfg(test)]
     hooks::recovery_tests::after_reservation(store);
-    let prepared = PreparedTree::read(store, unit, repo, reservation.resume()).and_then(|mut p| {
-        if !reservation.resume() { p.dirty = Some(dirty(repo)); }
+    let prepared = PreparedTree::read(store, unit, repo, true).and_then(|p| {
         let original = if !reservation.resume() && !p.brief.test_matrix.is_empty() {
             proof_inputs::head_commit(repo)?
         } else { None };
