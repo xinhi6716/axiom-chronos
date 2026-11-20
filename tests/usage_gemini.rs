@@ -312,12 +312,16 @@ fn gemini_tally_overflow_preserves_other_fields_and_instances() {
 }
 
 fn claude_log(calls: &[Value]) -> String {
+    claude_log_by_model(calls.iter().map(|usage| ("claude-opus-5-5", usage)))
+}
+
+fn claude_log_by_model<'a>(calls: impl IntoIterator<Item = (&'a str, &'a Value)>) -> String {
     let mut lines = vec![CLAUDE.lines().next().unwrap().to_owned()];
-    for (i, usage) in calls.iter().enumerate() {
+    for (i, (model, usage)) in calls.into_iter().enumerate() {
         lines.push(
             json!({
                 "type": "assistant", "timestamp": format!("2026-11-16T0{i}:00:00Z"),
-                "message": {"id": i.to_string(), "model": "claude-opus-5-5",
+                "message": {"id": i.to_string(), "model": model,
                             "content": [], "usage": usage}
             })
             .to_string(),
@@ -428,6 +432,103 @@ fn assert_unknown_count(row: &Value, field: &str) {
             .as_array()
             .is_some_and(|list| list.contains(&json!(field))),
         "{field} must be listed in unknown: {row}"
+    );
+}
+
+fn assert_unpriced_gap_rewrite(model: &str, pricing_field: Option<(&str, &str)>) {
+    let priced_model = "claude-opus-5-5";
+    let first = json!({"input_tokens": 1_000_000, "cache_read_input_tokens": 0,
+                       "cache_creation_input_tokens": 0, "output_tokens": 0});
+    let mut unpriced = json!({"input_tokens": 1, "cache_read_input_tokens": 0,
+                              "cache_creation_input_tokens": 50_000, "output_tokens": 2});
+    if let Some((field, value)) = pricing_field {
+        unpriced[field] = json!(value);
+    }
+    let last = json!({"input_tokens": 0, "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 100_000, "output_tokens": 0});
+    let log = claude_log_by_model([(priced_model, &first), (model, &unpriced), (priced_model, &last)]);
+    let (_home, loc) = fixture(&[&log]);
+    let run = usage_cli_json(&loc, "an unpriced gap rewrite must return a usage report");
+    for (label, row, rewrites, tokens) in [
+        ("totals", &run["totals"], 2, 150_000),
+        ("agent", agent_row(&run, model), 1, 50_000),
+        ("instance", &run["instances"][0], 2, 150_000),
+    ] {
+        assert_eq!(
+            row.get("gap_rewrite_usd"),
+            Some(&Value::Null),
+            "an unpriced gap rewrite must leave {label} gap_rewrite_usd null for {model} {pricing_field:?}"
+        );
+        assert_unknown_count(row, "gap_rewrite_usd");
+        assert_eq!(row.get("usd"), Some(&Value::Null));
+        assert_eq!(row["unpriced_calls"], 1);
+        assert_eq!(row["gap_rewrites"], rewrites);
+        assert_eq!(row["gap_rewrite_tokens"], tokens);
+    }
+    assert_eq!(run["totals"]["priced_usd"], 4.5);
+    let priced = agent_row(&run, priced_model);
+    assert_eq!(priced["usd"], 4.5);
+    assert_eq!(priced["gap_rewrite_usd"], 0.5);
+    assert!(
+        run["warnings"].as_array().unwrap().iter().all(|warning| {
+            warning["kind"] != "cache_rewrites_after_gap"
+                || warning.get("usd") == Some(&Value::Null)
+        }),
+        "an unpriced rewrite must never appear in a warning with a numeric total"
+    );
+    let text = run_usage_cli(&loc, false, "unpriced gap rewrites must render");
+    assert!(
+        text.lines().any(|line| line.starts_with("Large cache writes after a gap")
+            && line.contains("150,000 tokens, unknown cost")),
+        "the CLI must retain the rewrite count and show its cost as unknown: {text}"
+    );
+}
+
+#[test]
+fn usage_cost_unknown_model_keeps_gap_rewrites_unpriced() {
+    assert_unpriced_gap_rewrite("claude-future-model", None);
+}
+
+#[test]
+fn usage_cost_unknown_service_tier_keeps_gap_rewrites_unpriced() {
+    assert_unpriced_gap_rewrite("claude-sonnet-5-5", Some(("service_tier", "future-tier")));
+}
+
+#[test]
+fn usage_cost_unpriced_fast_mode_keeps_gap_rewrites_unpriced() {
+    assert_unpriced_gap_rewrite("claude-sonnet-5-5", Some(("speed", "fast")));
+}
+
+#[test]
+fn usage_cost_subtotal_without_priced_calls_is_unknown() {
+    let (_home, loc) = fixture(&[AGY]);
+    let run = usage_cli_json(&loc, "unpriced Gemini calls must return a usage report");
+    for row in [
+        &run["totals"],
+        agent_row(&run, "gemini-4-argon-high"),
+        &run["instances"][0],
+    ] {
+        assert_eq!(
+            row.get("priced_usd"),
+            Some(&Value::Null),
+            "a row with no priced calls must report a null priced_usd subtotal"
+        );
+        assert_eq!(row.get("usd"), Some(&Value::Null));
+        assert_eq!(row["calls"], 1);
+        assert_eq!(row["unpriced_calls"], 1);
+        assert_eq!(row["input"], 16_250);
+    }
+    let period = serde_json::to_value(usage::period(&loc, NOW_MS, 1).unwrap()).unwrap();
+    assert_eq!(
+        period["history"][0].get("priced_usd"),
+        Some(&Value::Null),
+        "period history must retain the unknown subtotal"
+    );
+    let text = run_usage_cli(&loc, false, "unpriced Gemini calls must render");
+    assert!(text.contains("have no known price"));
+    assert!(
+        !text.contains("$0.00"),
+        "unpriced calls must not render as zero dollars: {text}"
     );
 }
 
@@ -705,6 +806,37 @@ fn extension_records(ext: &usage::extensions::ExtRecord) -> Vec<usage::extension
     let (records, skipped) = read(home.path()).unwrap();
     assert_eq!((records.len(), skipped), (2, 0));
     records
+}
+
+#[test]
+fn usage_cost_extension_totals_keep_unpriced_records_unknown() {
+    use usage::extensions::{self, ExtRecord, Tier};
+    use usage::price::CodexUsage;
+
+    let usd = extensions::codex_usd("gpt-6.1-sol", Tier::Extreme, &CodexUsage::default());
+    let mut records = extension_records(&ExtRecord {
+        tier: Tier::Extreme,
+        input_tokens: 3,
+        usd,
+        ..ExtRecord::default()
+    });
+    let unpriced = serde_json::to_value(&extensions::by_module(&records)["module"]).unwrap();
+    assert_eq!(
+        unpriced.get("priced_usd"),
+        Some(&Value::Null),
+        "extension rows without priced records must report a null priced_usd subtotal"
+    );
+    assert_eq!(unpriced.get("usd"), Some(&Value::Null));
+    assert_eq!(unpriced["input_tokens"], 6);
+    assert_eq!(unpriced["unpriced_records"], 2);
+
+    records[0].usd = Some(0.0);
+    let mixed = serde_json::to_value(extensions::total(&records)).unwrap();
+    assert_eq!(mixed.get("usd"), Some(&Value::Null));
+    assert_eq!(mixed["priced_usd"], 0.0, "an explicitly recorded zero is known");
+    assert_eq!(mixed["unpriced_records"], 1);
+    let priced = serde_json::to_value(extensions::total(&records[..1])).unwrap();
+    assert_eq!(priced["usd"], 0.0);
 }
 
 #[test]
