@@ -284,6 +284,10 @@ mod tests {
         assert_eq!(rows[0].data["input_tokens"], 7000);
         assert_eq!(rows[0].data["output_tokens"], Value::Null);
         assert_eq!(
+            rows[0].data["usage_unknown"], true,
+            "a partially observed Claude receipt must mark usage unknown and preserve the observed input"
+        );
+        assert_eq!(
             seams::claude_call().err().map(|e| e.kind),
             Some("seam_not_installed".into()),
             "engine::calls unit test must not install into the process-global ClaudeCall OnceLock"

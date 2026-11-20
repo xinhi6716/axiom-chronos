@@ -1,5 +1,7 @@
+mod common;
+
 use serde::Deserialize;
-use std::{collections::HashMap, path::Path, process::Command, sync::OnceLock};
+use std::{collections::{BTreeSet, HashMap}, path::Path, process::Command, sync::OnceLock};
 
 #[derive(Deserialize)]
 struct Use {
@@ -170,13 +172,85 @@ fn upward_edge_filter_flags_seeded_violations_across_owned_files() {
         Use { from: "review".into(), to: "cli".into(), file: "src/review/roles.rs".into(), line: 1, symbol: "cli".into() },
         Use { from: "modes".into(), to: "cli".into(), file: "src/modes/runners.rs".into(), line: 1, symbol: "cli".into() },
         Use { from: "modes".into(), to: "base".into(), file: "src/modes/runners.rs".into(), line: 2, symbol: "base".into() },
+        Use { from: "graph".into(), to: "modes".into(), file: "src/graph/unowned.rs".into(), line: 1, symbol: "modes".into() },
     ];
     let flagged = unexpected_upward_uses(&seeded_upward, &ranks);
+    let locations: BTreeSet<_> = flagged.iter().map(|u| (u.file.as_str(), u.line)).collect();
     assert_eq!(
-        flagged.len(),
-        10,
-        "seeded upward uses across every non-ruled owned area must be caught while downward base use is allowed"
+        locations,
+        BTreeSet::from([
+            ("src/provenance/mod.rs", 1),
+            ("src/graph/feedback.rs", 1),
+            ("src/graph/launch.rs", 1),
+            ("src/graph/measure.rs", 1),
+            ("src/graph/ingest/orch.rs", 1),
+            ("src/graph/ingest/research.rs", 1),
+            ("src/laya/curate/mod.rs", 1),
+            ("src/laya/router/observer.rs", 1),
+            ("src/review/roles.rs", 1),
+            ("src/modes/runners.rs", 1),
+        ]),
+        "the filter must report exactly the seeded upward locations in owned files"
     );
+}
+
+#[test]
+#[should_panic(expected = "ruled_r2.json has no layer for unruled at src/graph/feedback.rs:17")]
+fn upward_edge_filter_identifies_the_unruled_module_and_file() {
+    let edge = Use {
+        from: "graph".into(),
+        to: "unruled".into(),
+        file: "src/graph/feedback.rs".into(),
+        line: 17,
+        symbol: "unruled".into(),
+    };
+    unexpected_upward_uses(&[edge], &layer_ranks());
+}
+
+#[test]
+fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
+    use axiom::{engine::{budgets::Role, calls::{claude_quick, EngineCall}}, usage::review_stats};
+    use serde_json::json;
+
+    let home = common::temp();
+    let run = std::thread::current();
+    let name = run.name().unwrap();
+    if std::env::var("AXIOM_UNCOMPOSED_TEST").as_deref() != Ok(name) {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("AXIOM_UNCOMPOSED_TEST", name)
+            .env("AXIOM_HOME", home.path())
+            .env("AXIOM_DATA_HOME", home.path())
+            .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_member")).to_string())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
+        assert!(
+            stderr.lines().any(|line| line.contains("Astra review summary") && line.contains("seam_not_installed")),
+            "the missing review store must produce an Astra review summary diagnostic on stderr: {stderr}"
+        );
+        return;
+    }
+
+    let store = home.path().to_owned();
+    let call = EngineCall {
+        role: Role::Reviewer,
+        case: "uncomposed",
+        pack: String::new(),
+        cwd: &store,
+        schema: json!({"type": "object"}),
+        timeout_s: 10,
+    };
+    let claude = claude_quick(&store, &call, "claude-experimental-x");
+    assert_eq!(claude.unwrap_err().kind, "seam_not_installed", "uncomposed Claude call");
+    let stores = std::slice::from_ref(&store);
+    assert_eq!(review_stats::collect(stores).unwrap_err().kind, "seam_not_installed", "uncomposed review collection");
+    assert_eq!(review_stats::collect_first_pass(stores).unwrap_err().kind, "seam_not_installed", "uncomposed first-pass collection");
+    assert_eq!(review_stats::command(&store, &["--json".into()]), 1, "uncomposed review command");
+    assert_eq!(review_stats::command(&store, &["--bad".into()]), 2);
+    assert!(review_stats::astra_summary(&store, "project").is_empty(), "adapter errors must stay out of the Astra brief");
 }
 
 #[test]
@@ -266,4 +340,12 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     assert!(spends[1].data["usd"].is_null(), "unknown usd must remain null");
     assert!(spends[1].data["input_tokens"].is_null(), "unknown input_tokens must be null, never 0");
     assert!(spends[1].data["output_tokens"].is_null(), "unknown output_tokens must be null, never 0");
+    let receipt = &spends[1].data;
+    assert_eq!(receipt["usage_unknown"], true, "unobserved Claude usage must mark role_spend as unknown");
+    for key in ["usd", "input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "unpriced_tokens"] {
+        assert_eq!(receipt.get(key), Some(&Value::Null), "the unknown Claude receipt must contain an explicit null for {key}");
+    }
+    assert_eq!(receipt["model"], "claude-experimental-x");
+    assert_eq!(receipt["role"], "reviewer");
+    assert_eq!(receipt["call"], "compose-check");
 }

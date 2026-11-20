@@ -148,7 +148,7 @@ fn lint(args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seams::{ClaudeCall, ClaudeRequest};
+    use crate::seams::ClaudeRequest;
     use serde_json::{json, Value};
     use std::time::Duration;
 
@@ -174,6 +174,8 @@ mod tests {
 
     #[test]
     fn council_claude_adapter_invokes_cli_and_preserves_unknown_usage() {
+        compose();
+        let adapter = crate::seams::claude_call().expect("compose installs ClaudeCall");
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("script.json");
         let log = dir.path().join("log.jsonl");
@@ -201,7 +203,7 @@ mod tests {
             schema: json!({"type":"object","required":["answer"]}),
             timeout: Duration::from_secs(15),
         };
-        let (answer, usage) = CouncilClaudeCall.call(&request).unwrap();
+        let (answer, usage) = adapter.call(&request).unwrap();
         assert_eq!(answer, json!({"answer":"ok"}));
         assert_eq!(usage.model, "claude-experimental-x");
         assert_eq!(usage.usd, None);
@@ -214,7 +216,7 @@ mod tests {
             command: no_usage_cmd,
             ..request
         };
-        let (answer2, usage2) = CouncilClaudeCall.call(&no_usage_request).unwrap();
+        let (answer2, usage2) = adapter.call(&no_usage_request).unwrap();
         assert_eq!(answer2, json!({"answer":"ok"}));
         assert_eq!(usage2.usd, None);
         assert_eq!(usage2.input_tokens, None);
