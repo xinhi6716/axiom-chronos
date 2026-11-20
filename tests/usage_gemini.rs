@@ -428,6 +428,28 @@ fn generic_event_fields_do_not_identify_corrupt_claude_as_gemini() {
 }
 
 #[test]
+fn session_metadata_needs_a_gemini_marker() {
+    let complete = r#"{"sessionId":"foreign","startTime":"2026-11-16T00:00:00Z","messages":[{"type":"assistant","model":"claude-opus-5-5"}]}"#;
+    let truncated =
+        r#"{"sessionId":"foreign-partial","startTime":"2026-11-16T00:00:00Z","messages":["#;
+    let gemini = r#"{"sessionId":"gemini-partial","messages":[{"type" : "gemini","tokens":{"#;
+    let (_home, loc) = fixture(&[complete, truncated, gemini]);
+    let sessions: Vec<_> = usage::chronos_sessions(&loc.home)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        sessions,
+        ["gemini-partial"],
+        "shared session metadata needs an explicit Gemini marker"
+    );
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_eq!(period.history.len(), 1);
+    assert_eq!(period.history[0].session, "gemini-partial");
+    assert!(period.history[0].usd.is_none());
+}
+
+#[test]
 fn named_agy_log_with_unparseable_contents_keeps_usage_unknown() {
     let (_home, loc) = fixture(&[]);
     fs::write(
