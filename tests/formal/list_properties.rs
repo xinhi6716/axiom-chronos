@@ -107,3 +107,29 @@ fn scroll_to_a_small_positive_last_row() {
         "scroll_to(1) must show a positive fitting last row after cumulative f32 rounding"
     );
 }
+
+fn check_small_domain(_property: Property, _end: End) -> Result<(), String> {
+    Err("not_implemented: finite virtual-list domain".into())
+}
+
+#[test]
+fn exhaustive_small_domain_holds() {
+    for (property, _) in CONTROLS {
+        assert_eq!(
+            check_small_domain(property, End::Actual),
+            Ok(()),
+            "the public handle satisfies {property:?} throughout the small domain"
+        );
+    }
+}
+
+#[test]
+fn exhaustive_small_domain_rejects_off_by_one() {
+    for (property, mutation) in CONTROLS {
+        let result = check_small_domain(property, mutation);
+        assert!(
+            result.as_ref().is_err_and(|why| why.starts_with("counterexample: ")),
+            "the same small domain exposes off-by-one for {property:?}: {result:?}"
+        );
+    }
+}

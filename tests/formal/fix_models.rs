@@ -348,3 +348,39 @@ fn sync_cannot_point_off_the_current_history() {
     r.sync_commit = repo.git(&["commit-tree", "HEAD^{tree}", "-m", "orphan with same files"]);
     assert_eq!(refusal_code(&repo, &r), "sync_commit_unknown");
 }
+
+#[test]
+fn sync_in_sync_requires_a_passing_check() {
+    let (repo, mut record) = fixture_with_model();
+    record.as_is = vec![("Fenced".into(), "breaks".into())];
+    assert_eq!(
+        refusal_code(&repo, &record),
+        "outcome_result_mismatch",
+        "in_sync cannot bless a failed as-is run"
+    );
+}
+
+#[test]
+fn sync_updated_requires_success_or_a_bug_outcome() {
+    let (repo, mut record) = fixture_with_model();
+    record.outcomes = vec!["updated".into()];
+    record.rerun = vec![("Fenced".into(), "breaks".into())];
+    record.broken_rerun = record.rerun.clone();
+    assert_eq!(
+        refusal_code(&repo, &record),
+        "outcome_result_mismatch",
+        "updated alone cannot certify a failed rerun"
+    );
+}
+
+#[test]
+fn sync_bug_requires_a_failing_check() {
+    let (repo, mut record) = fixture_with_model();
+    record.outcomes = vec!["updated".into(), "bug".into()];
+    record.rerun = record.as_is.clone();
+    assert_eq!(
+        refusal_code(&repo, &record),
+        "outcome_result_mismatch",
+        "a bug outcome requires a failed property on its latest run"
+    );
+}
