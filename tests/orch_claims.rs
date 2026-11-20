@@ -193,34 +193,54 @@ fn persisted_claim_is_unknown_in_another_process_and_release_checks_id() {
 #[test]
 fn vanished_claim_blocks_overlap_and_stale_attempt_cannot_release_newer() {
     let f = Fixture::new();
-    fs::write(
-        f.store.join("claims.tsv"),
-        "unit\tattempt\tscope\tstarted\r\na\t1-vanished\ta.txt\t2026-01-01T00:00:00Z\r\n",
-    )
-    .unwrap();
+    f.add_overlapping_unit();
+    let attempt = "1-vanished";
+    let claims = f.store.join("claims.tsv");
+    let original =
+        format!("unit\tattempt\tscope\tstarted\r\na\t{attempt}\ta.txt\t2026-01-01T00:00:00Z\r\n");
+    fs::write(&claims, &original).unwrap();
     let err = orch::begin_unit(&f.store, "a", "worker", &f.repo, false)
         .err()
         .unwrap();
     assert_eq!(err.kind, "outcome_unknown");
-    assert!(err.message.contains("1-vanished"));
+    assert!(err.message.contains(attempt));
+    let overlap = orch::begin_unit(&f.store, "b", "worker", &f.repo, false)
+        .err()
+        .expect("the vanished claim must block a unit with overlapping scope");
+    assert_eq!(overlap.kind, "busy");
     assert!(orch::ready_units(&f.store).unwrap().is_empty());
-    assert!(f
-        .cli(&["release", "a", "--attempt", "1-vanished"])
-        .status
-        .success());
+
+    let err = orch::release_claim(&f.store, "a", attempt)
+        .expect_err("release must reject a claim without an open receipt");
+    assert_eq!(err.kind, "attempt_not_open");
+    assert_eq!(
+        fs::read(&claims).unwrap(),
+        original.as_bytes(),
+        "release without a receipt must preserve every byte of the claim"
+    );
+
+    let release = f.cli(&["release", "a", "--attempt", attempt]);
+    assert!(
+        release.status.success(),
+        "release must succeed on retry with the matching receipt: {}",
+        String::from_utf8_lossy(&release.stderr)
+    );
     let newer = f.begin();
-    assert!(!orch::abort_unit(&f.store, "a", "1-vanished"));
+    assert!(!orch::abort_unit(&f.store, "a", attempt));
     assert!(orch::finish_unit(
         &f.store,
         "a",
-        "1-vanished",
+        attempt,
         &f.repo,
         "worker",
         "model",
         &json!({"status":"completed"})
     )
     .is_err());
-    assert_eq!(orch::waiting_units(&f.store).unwrap()[0].next, "running");
+    assert!(orch::waiting_units(&f.store)
+        .unwrap()
+        .iter()
+        .any(|w| w.unit == "a" && w.next == "running"));
     assert!(orch::abort_unit(&f.store, "a", &newer));
 }
 
