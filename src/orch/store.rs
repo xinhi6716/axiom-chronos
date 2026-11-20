@@ -174,6 +174,8 @@ fn required(s: &str, name: &str) -> Res<String> {
     }
 }
 fn read_file(store: &Path, name: &str) -> Res<String> {
+    #[cfg(test)]
+    if name == "modules.md" { crate::orch::evidence::read_count::map(); }
     std::fs::read_to_string(store.join(name)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             fail(format!(
@@ -322,6 +324,8 @@ fn validate_add_brief(store: &Path, row: &Unit) -> Res<()> {
         let b = parse_brief(&text).map_err(|why| fail(format!("brief {} {why}", row.brief)))?;
         let path = store.join("modules.md");
         if path.exists() {
+            #[cfg(test)]
+            crate::orch::evidence::read_count::map();
             let map = crate::orch::parse_map(&std::fs::read_to_string(path).map_err(io)?)
                 .map_err(fail)?;
             if let Some(module) = map.modules.iter().find(|m| m.id == row.track) {

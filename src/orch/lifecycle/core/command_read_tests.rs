@@ -2,18 +2,33 @@
 mod fixture;
 
 #[test]
+fn ready_returns_both_lists_from_one_map_read() {
+    use crate::orch;
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture::generate(temp.path());
+    orch::evidence::read_count::take();
+    let out = orch::run(&fixture.store, &["ready".into()], true, false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let rows: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert!(rows["ready"].as_array().unwrap().iter().any(|id| id == "u000"));
+    assert!(rows["waiting"].as_array().unwrap().iter().any(|u| u["unit"] == "u030"));
+    assert_eq!(orch::evidence::read_count::take().1, 1, "ready and waiting must use the same modules.md read");
+}
+
+#[test]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
     use crate::orch;
     let temp = tempfile::tempdir().unwrap();
-    let (store, repo) = fixture::generate(temp.path());
-    assert_eq!(orch::read_units(&store).unwrap().len(), fixture::UNITS);
+    let fixture = fixture::generate(temp.path());
+    let store = &fixture.store;
+    assert_eq!(orch::read_units(store).unwrap().len(), fixture::UNITS);
     let mut failures = Vec::new();
-    for args in fixture::commands(&repo) {
+    for args in fixture::commands(&fixture) {
         let name = fixture::label(&args);
         let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         orch::evidence::read_count::take();
         crate::base::events::take_test_reads();
-        let result = orch::run(&store, &args, true, false);
+        let result = orch::run(store, &args, true, false);
         let (_, maps) = orch::evidence::read_count::take();
         let events = crate::base::events::take_test_reads();
         eprintln!("A11 {name} modules.md={maps} metered reads, events.jsonl={events} reads");

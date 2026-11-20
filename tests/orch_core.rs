@@ -6,19 +6,20 @@ mod command_cost_fixture;
 
 #[test]
 fn p95_on_150_units() {
-    use command_cost_fixture::{commands, generate, label, SAMPLES, UNITS};
+    use command_cost_fixture::{commands, generate, label, UNITS};
     use std::{collections::BTreeMap, process::Command, time::{Duration, Instant}};
+    const SAMPLES: usize = 30;
     let mut timings = BTreeMap::<String, Vec<Duration>>::new();
     let mut failures = Vec::new();
     for sample in 1..=SAMPLES {
         let temp = tempfile::tempdir().unwrap();
-        let (store, repo) = generate(temp.path());
-        assert_eq!(orch::read_units(&store).unwrap().len(), UNITS);
+        let fixture = generate(temp.path());
+        assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
         let home = temp.path().join("home");
-        for args in commands(&repo) {
+        for args in commands(&fixture) {
             let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
-            cli.current_dir(&repo).env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
-                .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&store).arg("--json").args(&args);
+            cli.current_dir(&fixture.repo).env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
+                .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&fixture.store).arg("--json").args(&args);
             let start = Instant::now();
             let out = cli.output().unwrap();
             let elapsed = start.elapsed();
