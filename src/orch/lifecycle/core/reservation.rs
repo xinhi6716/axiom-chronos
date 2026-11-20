@@ -48,27 +48,23 @@ impl Reservation {
             if lock_claims()?.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt) || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
                 return Err(Failure::new("already_running", format!("unit {unit} is already running: {description}")));
             }
-            let checkpoint = read_checkpoint(store, unit).ok().filter(|cp| cp.unit == unit);
-            if let Some(cp) = checkpoint.filter(|cp| {
-                cp.attempt_id == c.attempt || committed_id(&c.attempt).as_ref() == Some(&cp.attempt_id)
-            }) {
+            let reserved_id = committed_id(&c.attempt);
+            let checkpoint = read_checkpoint(store, unit).ok().filter(|cp|
+                cp.unit == unit && (cp.attempt_id == c.attempt || Some(&cp.attempt_id) == reserved_id.as_ref()));
+            if let Some(cp) = checkpoint {
                 let marker = disk[i].attempt.clone();
                 if marker != cp.attempt_id {
                     disk[i].attempt.clone_from(&cp.attempt_id);
                     replace_peer_id(&mut disk, &marker, &cp.attempt_id);
                 }
-                let fence = Fence::read(store, u)?;
-                let old_pid = Some(std::mem::replace(&mut disk[i].pid, pid));
-                let row = disk[i].clone();
-                save_claims(store, &disk)?;
-                return Ok(Self { row, fence, old_pid });
-            }
-            if !c.attempt.split_once('-').is_some_and(|(_, tail)| tail.starts_with("reserve-")) {
+            } else if reserved_id.is_none() {
                 return Err(Failure::new("outcome_unknown", format!("claim outcome unknown: {description}")));
             }
-            let dead = disk.remove(i);
-            for peer in &mut disk { peer.peers.retain(|a| a != &dead.attempt); }
+            let fence = Fence::read(store, u)?;
+            let old_pid = Some(std::mem::replace(&mut disk[i].pid, pid));
+            let row = disk[i].clone();
             save_claims(store, &disk)?;
+            return Ok(Self { row, fence, old_pid });
         }
         let brief = match unit_brief(store, unit) {
             Ok(brief) => brief,
@@ -91,14 +87,22 @@ impl Reservation {
         Ok(Self { row, fence, old_pid:None })
     }
 
-    pub(super) fn resume(&self) -> bool { self.old_pid.is_some() }
+    pub(super) fn resume(&self) -> bool { self.old_pid.is_some() && committed_id(self.id()).is_none() }
     pub(super) fn id(&self) -> &str { &self.row.attempt }
-    pub(super) fn previous_end(&self) -> attempts::AttemptEnd {
-        if self.old_pid.as_deref() == Some("") {
+    pub(super) fn recover_period(&self, store: &Path, cp: &mut Checkpoint, evidence_count: usize) -> Res<()> {
+        let Some(old_pid) = &self.old_pid else { return Ok(()) };
+        let end = if old_pid.is_empty() {
             attempts::AttemptEnd::Interrupted
         } else {
             attempts::AttemptEnd::Crashed
+        };
+        match hooks::on_settle(store, cp.accounting_id(), end, &attempts::Usage::default()) {
+            Ok(()) => cp.receipt_id = Some(base::unique()),
+            Err(e) if e.kind == "attempt_not_open" && cp.stage == "claimed"
+                && cp.worker_result.is_none() && cp.finished.is_none() && cp.evidence_start == evidence_count => {}
+            Err(e) => return Err(e),
         }
+        Ok(())
     }
     pub(super) fn restore_checkpoint(&self, store: &Path) -> Res<()> {
         let path = checkpoint_path(store, &self.row.unit);

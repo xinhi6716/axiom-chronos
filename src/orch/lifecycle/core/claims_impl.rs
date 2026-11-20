@@ -76,6 +76,7 @@ fn begin_inner(
     _cycle: bool,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
+    hooks::reconcile_attempts(store)?;
     let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
     #[cfg(test)]
     hooks::recovery_tests::after_reservation(store);
@@ -102,7 +103,7 @@ fn begin_inner(
             let i = disk.iter().position(|c| c.unit == unit).unwrap();
             past_peers = disk.remove(i).peers;
         }
-        let (brief, cp, before) = if let Some(index) = disk.iter().position(|c| c.unit == unit) {
+        let (brief, mut cp, before) = if let Some(index) = disk.iter().position(|c| c.unit == unit) {
             let c = &disk[index];
             let owner = claim_owner(store, c, &units);
             let text = owner_text(&owner);
@@ -124,8 +125,6 @@ fn begin_inner(
             let before = prepared.dirty.expect("begin requests dirty paths")?;
             disk[index].pid = std::process::id().to_string();
             let mut cp = cp;
-            hooks::on_settle(store, cp.accounting_id(), reservation.previous_end(), &attempts::Usage::default())?;
-            cp.receipt_id = Some(base::unique());
             cp.pid = std::process::id();
             cp.updated = base::now_iso();
             (brief, cp, before)
@@ -247,6 +246,7 @@ fn begin_inner(
         let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, original_commit, red_rows: Default::default(), base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
         (brief, cp, before)
         };
+        reservation.recover_period(store, &mut cp, rows.len())?;
         let stage = match cp.stage.as_str() {
             "worker_done" => "verify",
             "verified" | "selfchecked" | "reviewed" => "review",

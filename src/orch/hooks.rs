@@ -43,6 +43,11 @@ pub fn on_settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res
     recovery_tests::settle_fault(attempt)?;
     attempts::settle(store, attempt, end, u)
 }
+pub(crate) fn reconcile_attempts(store: &Path) -> Res<()> {
+    #[cfg(test)]
+    recovery_tests::before_reconcile()?;
+    attempts::reconcile(store).map(|_| ())
+}
 #[cfg(test)]
 #[path = "lifecycle/core/recovery_tests.rs"]
 pub(crate) mod recovery_tests;
