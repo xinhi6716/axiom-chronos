@@ -113,6 +113,8 @@ pub struct Workbench {
     pending: Option<ResearchRef>,
     loading_prefs: bool,
     generation: u64,
+    saves: Option<mpsc::Sender<SessionCommand>>,
+    pending_saves: Vec<SessionUpdate>,
     notice_text: Option<String>,
 }
 impl Workbench {
@@ -142,8 +144,8 @@ impl Workbench {
         let port: Arc<dyn crate::desktop::ux::seams::research::ResearchPort> =
             Arc::new(adapter.clone());
         let loading_prefs = seams.research_home.is_some();
-        if let Some(home) = seams.research_home.as_deref() {
-            let queue = session_queue(home);
+        let saves = seams.research_home.as_deref().map(session_queue);
+        if let Some(queue) = &saves {
             let (reply, response) = mpsc::channel();
             let _ = queue.send(SessionCommand::Load(reply));
             let task = cx.background_spawn(async move { response.recv().unwrap_or_default() });
@@ -187,35 +189,40 @@ impl Workbench {
             pending: None,
             loading_prefs,
             generation: 0,
+            saves,
+            pending_saves: Vec::new(),
             notice_text: None,
         }
     }
     fn save(&mut self, change: SessionUpdate, cx: &mut Context<Self>) {
-        if self.seams.research_home.is_none() {
+        let Some(queue) = &self.saves else {
+            return;
+        };
+        if !self.persistence_safe {
+            if matches!(self.load, LoadState::Indexing { .. }) {
+                self.pending_saves.push(change);
+            }
             return;
         }
         let (reply, response) = mpsc::channel();
-        let sent = self.map_adapter.save_preferences(change, reply);
-        let task = cx.background_spawn(async move {
-            if !sent {
-                return Err(crate::base::Failure::new(
+        let sent = queue.send(SessionCommand::Update(change, reply));
+        let adapter = self.map_adapter.clone();
+        cx.background_spawn(async move {
+            let result = if sent.is_err() {
+                Err(crate::base::Failure::new(
                     "session_save",
                     "session writer stopped",
-                ));
-            }
-            response.recv().map_err(|_| {
-                crate::base::Failure::new(
-                    "session_save",
-                    "session writer did not acknowledge the save",
-                )
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await {
-                let _ = this.update(cx, |this, cx| {
-                    let notice = preference_save_notice(*cx.global::<Lang>(), &error.message);
-                    this.notice(notice, cx);
-                });
+                ))
+            } else {
+                response.recv().unwrap_or_else(|_| {
+                    Err(crate::base::Failure::new(
+                        "session_save",
+                        "session writer did not acknowledge the save",
+                    ))
+                })
+            };
+            if let Err(error) = result {
+                adapter.report_preference_error(error);
             }
         })
         .detach();
@@ -225,6 +232,7 @@ impl Workbench {
     }
     pub fn open(&mut self, r: ResearchRef, cx: &mut Context<Self>) {
         self.notice_text = None;
+        self.pending_saves.clear();
         self.map_pending = true;
         if self.loading_prefs {
             self.pending = Some(r);
@@ -342,8 +350,12 @@ impl Workbench {
                                 this.blocker = Some((blocker_en, blocker_zh));
                                 this.persistence_safe = safe;
                                 this.load = LoadState::Ready;
+                                for change in std::mem::take(&mut this.pending_saves) {
+                                    this.save(change, cx);
+                                }
                             }
                             OpenEvent::Failed(e) => {
+                                this.pending_saves.clear();
                                 this.load = LoadState::Failed {
                                     kind: e.kind,
                                     message: e.message,

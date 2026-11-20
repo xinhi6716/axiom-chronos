@@ -76,11 +76,6 @@ impl Worker {
                     self.set_view(tab, view);
                     self.update_tab(tab);
                 }
-                Command::SavePreferences(change, reply) => {
-                    let result = self.save_preferences(change);
-                    self.record_session_update(result);
-                    let _ = reply.send(());
-                }
                 Command::Sample(node, count, seed) => self.sample(node, count, seed),
                 Command::Correct(c) => self.correct(c),
                 Command::Export(action, dest) => self.export(action, dest),

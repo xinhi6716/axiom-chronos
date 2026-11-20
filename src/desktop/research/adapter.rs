@@ -300,7 +300,6 @@ enum Command {
     Entity(String),
     View(dto::Tab, dto::TabView, bool),
     Filters(dto::Tab, Vec<dto::Filter>),
-    SavePreferences(SessionUpdate, mpsc::Sender<()>),
 }
 impl ResearchAdapter {
     pub fn new(
@@ -344,10 +343,11 @@ impl ResearchAdapter {
         &self,
         cx: &mut gpui_kit::App,
     ) -> crate::desktop::data::Feed<Vec<String>> {
+        const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.preferences",
             self.outputs.preference_notices.source(),
-            Duration::from_millis(100),
+            Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
     }
@@ -437,14 +437,8 @@ impl ResearchAdapter {
     pub(super) fn view_saved(&self, tab: dto::Tab, view: dto::TabView) {
         self.send(Command::View(tab, view, false));
     }
-    pub(super) fn save_preferences(
-        &self,
-        change: SessionUpdate,
-        reply: mpsc::Sender<()>,
-    ) -> bool {
-        self.sender
-            .send(Command::SavePreferences(change, reply))
-            .is_ok()
+    pub(super) fn report_preference_error(&self, error: Failure) {
+        self.outputs.preference_notices.replace(vec![error.message]);
     }
     #[cfg(test)]
     pub(super) fn flush(&self) {

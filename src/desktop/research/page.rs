@@ -54,6 +54,7 @@ impl ResearchPage {
         let current = wb.tab;
         let ready = matches!(wb.load, LoadState::Ready);
         let no_research = matches!(wb.load, LoadState::NoResearch);
+        let show_empty = no_research && current != Tab::Exports;
         let view_state = view_state_text(&wb.tab_view(current), lang);
         let recent = wb.prefs.recent.clone();
         let notice = wb.visible_notice(lang);
@@ -187,10 +188,10 @@ impl ResearchPage {
                     )))
                     .test_support()
                     .w_full()
-                    .when(no_research, |container| {
+                    .when(show_empty, |container| {
                         container.child(marked("research-load", load))
                     })
-                    .when(!no_research, |container| container.child(panel)),
+                    .when(!show_empty, |container| container.child(panel)),
             )
             .child(tr(lang, "Research folder"))
             .child({

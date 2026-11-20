@@ -101,8 +101,7 @@ impl ExportsPanel {
                 tr(lang, "Vault and memory are not in this version").into(),
             ));
         if !matches!(wb.load, LoadState::Ready) {
-            return panel
-                .child(tr(lang, "No research open").test_text(tr(lang, "No research open")));
+            return panel.child(marked("research-load", tr(lang, "No research open").into()));
         }
         let dest_input = self.dest.clone();
         let left_content = div()
