@@ -1,5 +1,6 @@
 use super::{io, now_ms, process::Owner, LEASE_MS};
 use crate::base::{self, Failure, Res};
+use crate::orch::{attempts::Usage, worktrees::Writer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -12,11 +13,11 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Stage { Claimed, Worker, Verify, ReadyAccept, Accept, Done, Interrupted, Failed, Held, Released }
+pub(super) enum Stage { Claimed, PrepareWriter, Worker, Verify, ReadyAccept, Accept, Settling, Done, Interrupted, Failed, Held, Released }
 
 impl Stage {
     pub fn active(self) -> bool {
-        matches!(self, Self::Claimed | Self::Worker | Self::Verify | Self::ReadyAccept | Self::Accept)
+        matches!(self, Self::Claimed | Self::PrepareWriter | Self::Worker | Self::Verify | Self::ReadyAccept | Self::Accept | Self::Settling)
     }
 }
 
@@ -34,6 +35,14 @@ pub(super) struct Entry {
     pub lease: Lease,
     pub stage: Stage,
     pub message: Option<String>,
+    #[serde(default)]
+    pub writer: Option<Writer>,
+    #[serde(default)]
+    pub receipt_open: bool,
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub completed: Vec<Stage>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -112,21 +121,31 @@ pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Op
         let fence = j.next_fence.checked_add(1).ok_or_else(|| Failure::new("fence_exhausted", "supervisor fencing counter exhausted"))?;
         j.next_fence = fence;
         let lease = Lease { owner: owner.clone(), attempt_id: base::unique(), fence, expires_ms: now.saturating_add(LEASE_MS) };
-        j.entries.insert(unit.into(), Entry { lease: lease.clone(), stage: Stage::Claimed, message: None });
+        j.entries.insert(unit.into(), Entry { lease: lease.clone(), stage: Stage::Claimed, message: None,
+            writer: None, receipt_open: false, usage: Usage::default(), completed: vec![] });
         Ok((Some(lease), true))
     })
 }
 
-pub(super) fn transition(store: &Path, unit: &str, lease: &Lease, from: Stage, to: Stage, message: Option<String>) -> Res<()> {
+pub(super) fn checkpoint(store: &Path, unit: &str, lease: &Lease, from: Stage, change: impl FnOnce(&mut Entry)) -> Res<()> {
     update(store, |j| {
-        let entry = j.entries.get_mut(unit).filter(|e| e.lease.fence == lease.fence && e.lease.owner == lease.owner && e.stage == from)
+        let entry = j.entries.get_mut(unit).filter(|e| e.lease.fence == lease.fence && e.lease.owner == lease.owner
+            && e.lease.attempt_id == lease.attempt_id && e.lease.expires_ms > now_ms() && e.stage == from)
             .ok_or_else(|| Failure::new("conflict", format!("stale supervisor lease or step for {unit}")))?;
-        if (j.held || j.stopped) && matches!(to, Stage::Worker | Stage::Verify | Stage::Accept) {
+        let previous = entry.stage;
+        change(entry);
+        if previous != entry.stage && (j.held || j.stopped) && matches!(entry.stage, Stage::PrepareWriter | Stage::Worker | Stage::Verify | Stage::Accept) {
             return Err(Failure::new("interrupted", "supervisor held or stopped"));
         }
+        Ok(((), true))
+    })
+}
+
+pub(super) fn transition(store: &Path, unit: &str, lease: &Lease, from: Stage, to: Stage, message: Option<String>) -> Res<()> {
+    checkpoint(store, unit, lease, from, |entry| {
+        if message.is_none() && to != Stage::Interrupted && !entry.completed.contains(&from) { entry.completed.push(from); }
         entry.stage = to;
         entry.message = message;
-        Ok(((), true))
     })
 }
 
@@ -140,15 +159,23 @@ fn maintain_at(store: &Path, owner: &Owner, renew: bool, now: u64) -> Res<Vec<(S
         let mut lost = vec![];
         for (unit, entry) in &mut j.entries {
             if !entry.stage.active() { continue; }
-            if entry.lease.owner == *owner {
+            if entry.lease.expires_ms > now && entry.lease.owner == *owner {
                 if renew {
                     entry.lease.expires_ms = now.saturating_add(LEASE_MS);
                     changed = true;
                 }
-            } else if entry.lease.expires_ms <= now && !entry.lease.owner.alive() {
-                lost.push((unit.clone(), entry.clone()));
+            } else if entry.lease.expires_ms <= now {
+                if entry.stage == Stage::ReadyAccept && entry.writer.is_some() {
+                    j.next_fence = j.next_fence.checked_add(1).ok_or_else(|| Failure::new("fence_exhausted", "supervisor fencing counter exhausted"))?;
+                    entry.lease.fence = j.next_fence;
+                    entry.lease.owner = owner.clone();
+                    entry.lease.expires_ms = now.saturating_add(LEASE_MS);
+                    changed = true;
+                    continue;
+                }
+                if entry.receipt_open && entry.stage != Stage::Settling { lost.push((unit.clone(), entry.clone())); }
                 entry.stage = if entry.stage == Stage::Claimed { Stage::Released } else { Stage::Interrupted };
-                entry.message = Some("lease expired after supervisor exit".into());
+                entry.message = Some("lease expired".into());
                 changed = true;
             }
         }

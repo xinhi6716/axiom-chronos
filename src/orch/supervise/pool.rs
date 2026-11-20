@@ -42,7 +42,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
             let refresh = Instant::now() >= renew;
             if refresh { renew = Instant::now() + Duration::from_secs(10); }
             for (_, abandoned) in state::maintain(store, &owner, refresh)? {
-                n.settle(store, &abandoned.lease.attempt_id, AttemptEnd::Crashed, &Usage::default())?;
+                n.settle(store, &abandoned.lease.attempt_id, AttemptEnd::Crashed, &abandoned.usage)?;
             }
             n.tick(store)?;
             let journal = state::load(store)?;
@@ -50,6 +50,19 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                 for task in tasks.0.values() { task.stop.store(true, Ordering::Release); }
                 if journal.stopped && tasks.0.is_empty() { return Ok(()); }
             } else {
+                for (unit, entry) in &journal.entries {
+                    if entry.stage != Stage::ReadyAccept || entry.lease.owner != owner || tasks.0.contains_key(unit) { continue; }
+                    let writer = entry.writer.clone().ok_or_else(|| Failure::new("supervisor_state", "verified unit is missing its writer"))?;
+                    let lease = entry.lease.clone();
+                    let (opened, usage) = (entry.receipt_open, entry.usage.clone());
+                    let unit = unit.clone();
+                    let tx = tx.clone();
+                    tasks.0.insert(unit.clone(), Arc::new(Task { stop: AtomicBool::new(false), codex_running: AtomicBool::new(false) }));
+                    scope.spawn(move || {
+                        let result = accept_verified(store, repo, n, &unit, &lease, &writer, opened, &usage);
+                        let _ = tx.send(Wake::Finished(unit, result));
+                    });
+                }
                 let cap = codex::slots::cap(&home)?.min(usize::MAX as u64) as usize;
                 let used = tasks.0.values().filter(|task| task.codex_running.load(Ordering::Acquire)).count();
                 let free = cap.saturating_sub(used);
@@ -84,7 +97,9 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
             if let Ok(event) = rx.recv_timeout(Duration::from_millis(250)) {
                 if let Wake::Finished(unit, result) = event {
                     tasks.0.remove(&unit);
-                    result?;
+                    if let Err(e) = result {
+                        if e.kind != "conflict" { return Err(e); }
+                    }
                 }
             }
         }
@@ -115,8 +130,11 @@ fn unit_cycle(
     let mut writer = None;
     let result = (|| {
         super::preflight(&[("brief", input)])?;
+        state::transition(store, unit, lease, stage, Stage::PrepareWriter, None)?;
+        stage = Stage::PrepareWriter;
         let w = n.writer_for(store, repo, unit)?;
         writer = Some(w.clone());
+        state::checkpoint(store, unit, lease, stage, |entry| entry.writer = Some(w.clone()))?;
         let _seat = WriterSeat::new(paths, &w.path)?;
         n.check_brief(store, &w.module, input)?;
         let events = store.to_path_buf();
@@ -137,41 +155,59 @@ fn unit_cycle(
                     model, effort, reason, claimed_ms: lease.expires_ms.saturating_sub(super::LEASE_MS),
                 })?;
                 opened = true;
+                state::checkpoint(store, unit, lease, Stage::Worker, |entry| entry.receipt_open = true)?;
                 Ok(())
             }, &mut usage, &mut || {
                 free();
                 step(Stage::Verify)
             })?;
             free();
+            state::checkpoint(store, unit, lease, Stage::Verify, |entry| entry.usage = usage.clone())?;
             step(Stage::ReadyAccept)?;
-            step(Stage::Accept)?;
-            cycle::progress("ACCEPT start");
-            let accept = n.accept(store, &w.path, unit);
-            cycle::progress("ACCEPT end");
-            let accept = accept?;
-            let ran = accept.get("Ran").unwrap_or(&accept);
-            if ran["exit_code"].as_i64().is_some_and(|code| code != 0) || accept["status"] == "failed" {
-                return Err(Failure::new("accept_failed", format!("ACCEPT failed for {unit}")));
-            }
-            if accept.get("Skipped").and_then(|v| v["reason"].as_str())
-                .is_some_and(|reason| !matches!(reason, "already_accepted" | "already_passed" | "not_module" | "units_pending" | "units_running" | "claimed")) {
-                return Err(Failure::new("accept_blocked", accept.to_string()));
-            }
             Ok(report)
         })
     })();
     free();
+    if result.is_ok() {
+        return accept_verified(store, repo, n, unit, lease, writer.as_ref().unwrap(), opened, &usage);
+    }
+    settle(store, repo, n, unit, lease, stage, opened, &usage, writer.is_some(), result.map(|_| ()))
+}
+
+fn accept_verified(store: &Path, repo: &Path, n: &dyn Neighbours, unit: &str, lease: &Lease, writer: &Writer, opened: bool, usage: &Usage) -> Res<()> {
+    state::transition(store, unit, lease, Stage::ReadyAccept, Stage::Accept, None)?;
+    cycle::progress("ACCEPT start");
+    let result = n.accept(store, &writer.path, unit).and_then(|outcome| {
+        if let Some(reason) = outcome["Skipped"]["reason"].as_str() {
+            return match reason {
+                "already_accepted" | "already_passed" | "not_module" | "units_pending" | "units_running" | "claimed" => Ok(()),
+                _ => Err(Failure::new("accept_blocked", outcome.to_string())),
+            };
+        }
+        match outcome.get("Ran").unwrap_or(&outcome)["exit_code"].as_i64() {
+            Some(0) => Ok(()),
+            Some(code) => Err(Failure::new("accept_failed", format!("ACCEPT for {unit} exited {code}"))),
+            None => Err(Failure::new("invalid_accept", format!("ACCEPT for {unit} has no exit or skip reason"))),
+        }
+    });
+    cycle::progress("ACCEPT end");
+    settle(store, repo, n, unit, lease, Stage::Accept, opened, usage, true, result)
+}
+
+fn settle(store: &Path, repo: &Path, n: &dyn Neighbours, unit: &str, lease: &Lease, stage: Stage, opened: bool, usage: &Usage, writer: bool, result: Res<()>) -> Res<()> {
     let (target, end) = match &result {
-        Ok(_) => (Stage::Done, AttemptEnd::Completed),
+        Ok(()) => (Stage::Done, AttemptEnd::Completed),
         Err(e) if e.kind == "writer_busy" => (Stage::Released, AttemptEnd::Interrupted),
         Err(e) if e.kind == "interrupted" && stage == Stage::Claimed => (Stage::Held, AttemptEnd::Interrupted),
         Err(e) if matches!(e.kind.as_str(), "interrupted" | "codex_exited") => (Stage::Interrupted, AttemptEnd::Interrupted),
         Err(e) if e.kind == "timeout" => (Stage::Interrupted, AttemptEnd::Timeout),
         Err(_) => (Stage::Failed, AttemptEnd::Failed),
     };
-    if opened { n.settle(store, &lease.attempt_id, end, &usage)?; }
-    if writer.is_some() && matches!(target, Stage::Done | Stage::Failed | Stage::Released) { n.release_writer(store, repo, unit)?; }
-    state::transition(store, unit, lease, stage, target, result.as_ref().err().map(|e| e.message.clone()))?;
+    let message = result.as_ref().err().map(|e| e.message.clone());
+    state::transition(store, unit, lease, stage, Stage::Settling, message.clone())?;
+    if opened { n.settle(store, &lease.attempt_id, end, usage)?; }
+    if writer && matches!(target, Stage::Done | Stage::Failed | Stage::Released) { n.release_writer(store, repo, unit)?; }
+    state::transition(store, unit, lease, Stage::Settling, target, message)?;
     if let Err(e) = result {
         if e.kind == "security_403" {
             orch::events::append_event(store, "supervisor_alert", None, Some(unit), e.to_json())?;

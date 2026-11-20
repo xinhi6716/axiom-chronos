@@ -346,7 +346,14 @@ fn a_finished_registration_is_not_a_live_supervisor() {
     let f = PoolFixture::new(0, 1, "");
     f.run_until(|s| s["running"] == true).1.unwrap();
     let observation = fs::OpenOptions::new().read(true).write(true).open(f.store.join("supervise.run.lock")).unwrap();
-    observation.try_lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match observation.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => thread::yield_now(),
+            Err(e) => panic!("ended runner must release the observation lock: {e}"),
+        }
+    }
     assert_eq!(supervise::status(&f.store).unwrap()["running"],false,
         "a transient reader of a released lock must not resurrect a finished registration");
 }
