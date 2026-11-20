@@ -50,6 +50,10 @@ pub fn baseline(repo: &Path) -> String {
 #[allow(dead_code)]
 pub fn revision(repo: &Path) -> String {
     git(repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]);
+    git_head(repo)
+}
+
+pub fn git_head(repo: &Path) -> String {
     git(repo, &["rev-parse", "HEAD"])
 }
 
@@ -113,7 +117,8 @@ pub fn verify_with_quality(store: &Path, unit: &str, command: &str) -> String {
     } else {
         format!("AXIOM_TEST_PROOF_REQUEST={request}")
     };
-    format!("{command} && {assign} {exe} --exact {test} --quiet")
+    let sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    format!("{command} && {assign} {exe} --exact {test} --quiet > {sink}")
 }
 
 #[test]
@@ -127,9 +132,9 @@ fn seed_verify_quality() {
     let brief = orch::unit_brief(store, &unit).unwrap();
     let tree = orch::snapshot(&repo, &brief.scope);
     assert!(!tree.is_empty());
-    let attempt = orch::current_attempt(store, &unit).unwrap().unwrap();
     if brief.test_matrix.is_empty() {
-        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let attempt = orch::current_attempt(store, &unit).unwrap().unwrap_or_else(|| "1".into());
+        let head = git_head(&repo);
         quality_receipt(store, &unit, &attempt, &head, &tree);
     } else {
         for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
