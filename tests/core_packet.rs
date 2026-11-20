@@ -403,6 +403,44 @@ fn named_target_packet_runs_source_sweep_and_lists_skips() {
 }
 
 #[test]
+fn named_target_uses_shipped_roster_and_probes_github() {
+    let (home, store) = fixture("investigate file src/missing.rs");
+    if let Ok(scenario) = std::env::var("CORE_SESSION_TEST_SOURCE_SCENARIO") {
+        let repo = home.path().join("demo");
+        fs::write(repo.join(".mcp.json"), r#"{"mcpServers":{"incident":{}}}"#).unwrap();
+        let packet = decision_text(&store, &repo);
+        let expected = match scenario.as_str() {
+            "hit" => "SOURCE github: #7 Still reproducible",
+            "empty" => "SOURCE github: null result",
+            "unavailable" => "SOURCE github: skipped (no connector)",
+            _ => "SOURCE github: skipped (query failed)",
+        };
+        assert!(packet.contains(expected), "the GitHub roster probe preserves its {scenario} outcome\n{packet}");
+        assert!(packet.contains("SOURCE incident: skipped (connector not queried)") && !packet.contains("SOURCE incidents:"), "use the configured server ID in the shipped roster");
+        return;
+    }
+    let script = home.path().join("fake_gh.py");
+    fs::write(&script, r#"import json, os, sys
+args = sys.argv[1:]
+case = os.environ["CORE_SESSION_TEST_SOURCE_SCENARIO"]
+if args == ["auth", "status"]:
+    sys.exit(1 if case == "unavailable" else 0)
+if args[:2] != ["issue", "list"] or "src/missing.rs" not in args or case in ("unavailable", "failed"):
+    sys.exit(2)
+print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still reproducible", "url": "https://example.invalid/7"}]))
+"#).unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    for scenario in ["hit", "empty", "unavailable", "failed"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "named_target_uses_shipped_roster_and_probes_github", "--nocapture"])
+            .env("CORE_SESSION_TEST_SOURCE_SCENARIO", scenario)
+            .env("AXIOM_GH_CMD", json!([python, script]).to_string())
+            .output().unwrap();
+        assert!(output.status.success(), "query the shared roster with the scoped fake GitHub CLI for {scenario}\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
 fn core_session_map_has_owned_rows() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map/core-session.toml");
     let map = fs::read_to_string(path).unwrap_or_default();
