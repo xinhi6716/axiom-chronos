@@ -573,19 +573,19 @@ impl Memory {
             }
         }
         let research = store_for(&self.home, project)?.join("research");
-        if let Ok(dir) = std::fs::read_dir(&research) {
-            let mut files: Vec<PathBuf> = dir
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "md"))
-                .collect();
-            files.sort();
-            for file in files {
-                let text = std::fs::read_to_string(&file).map_err(err)?;
-                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                for mut p in lint::check_quotes(&text, project_dir, &name) {
-                    p.message = format!("research {}", p.message);
-                    problems.push(p);
-                }
+        let mut files = match std::fs::read_dir(research) {
+            Ok(dir) => dir.map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>().map_err(err)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(err(e)),
+        };
+        files.sort();
+        for file in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "md")) {
+            let text = std::fs::read_to_string(&file).map_err(err)?;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            for mut p in lint::check_quotes(&text, project_dir, &name) {
+                p.message = format!("research {}", p.message);
+                problems.push(p);
             }
         }
         for finding in self.graph_tx.lint(&self.home, project_dir)? {
