@@ -1494,7 +1494,7 @@ fn a_superseded_unit_keeps_its_history_and_stands_on_its_replacement() {
     .unwrap();
     record_accept(&store, "n", &repo).unwrap();
     pass_review(&store, &repo, "c");
-    completion_fixture::full_passes(&store, &repo);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
 }
@@ -1517,7 +1517,7 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
     .unwrap();
     fail_run(&store, &repo, "a");
     assert_eq!(supersede(&store, "a", "fix").exit_code, 0);
-    completion_fixture::full_passes(&store, &repo);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
     let blocked = done_gate(&store, false).unwrap_err();
     assert_eq!(blocked.kind, "not_done");
     assert!(
@@ -1541,7 +1541,7 @@ fn a_superseded_unit_blocks_done_until_its_replacement_is_verified() {
     pass_review(&store, &repo, "fix");
     assert_eq!(column(&store, "fix"), "verified");
     assert_eq!(done_gate(&store, false).unwrap_err().kind, "not_done");
-    completion_fixture::full_passes(&store, &repo);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
     let rows = fs::read_to_string(store.join("units.tsv")).unwrap();
@@ -1803,7 +1803,7 @@ fn a_rebuilt_unit_can_be_superseded_once_its_files_really_changed() {
     assert_eq!(column(&store, "a"), "built");
     assert_eq!(supersede(&store, "a", "later").exit_code, 0);
     pass_review(&store, &repo, "later");
-    completion_fixture::full_passes(&store, &repo);
+    completion_fixture::full_passes(&store, &repo, axiom::base::now_iso);
     completion_fixture::assert_current_evidence(&store, &repo);
     done_gate(&store, false).unwrap();
 }

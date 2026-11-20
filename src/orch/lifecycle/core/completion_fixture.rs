@@ -5,6 +5,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
@@ -27,15 +28,54 @@ pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     (orch::store_for_goal(home, &goal).unwrap(), repo)
 }
 
-pub fn full_passes(store: &Path, repo: &Path) {
-    full_passes_with_clock(store, repo, base::now_iso);
+pub fn full_passes(store: &Path, repo: &Path, sample: impl FnMut() -> String) {
+    let latest = orch::read_units(store)
+        .unwrap()
+        .into_iter()
+        .flat_map(|u| orch::evidence(store, &u.id).unwrap())
+        .map(|r| r.ts)
+        .max()
+        .unwrap_or_default();
+    write_full(store, repo, || observed_after(&latest, sample));
 }
 
-pub fn full_passes_with_clock(store: &Path, repo: &Path, mut sample: impl FnMut() -> String) {
+fn observed_after(previous: &str, mut sample: impl FnMut() -> String) -> String {
+    let start = Instant::now();
+    loop {
+        let now = sample();
+        if now.as_str() > previous {
+            return now;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "fixture clock {now} did not advance past {previous}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+pub fn write_full(store: &Path, repo: &Path, timestamp: impl FnOnce() -> String) {
     let command = "git diff --check";
-    let run = orch::record_full(store, repo, Some(command)).unwrap();
-    assert_eq!(run.exit_code, 0, "{}", run.output);
+    let run = Command::new("git")
+        .args(["diff", "--check"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
     let tree = orch::snapshot(repo, &[".".into()]);
+    let ts = timestamp();
+    orch::append_evidence(
+        store,
+        "_full",
+        &orch::Evidence {
+            kind: "full".into(),
+            command: command.into(),
+            exit_code: run.status.code().unwrap(),
+            commit: tree.clone(),
+            ts: ts.clone(),
+        },
+    )
+    .unwrap();
     let dir = store.join("evidence");
     fs::create_dir_all(&dir).unwrap();
     let mut journal = fs::OpenOptions::new()
@@ -45,7 +85,7 @@ pub fn full_passes_with_clock(store: &Path, repo: &Path, mut sample: impl FnMut(
         .unwrap();
     for platform in ["windows", "linux"] {
         let row = json!({"tree": tree, "platform": platform, "toolchain": format!("{platform} fixture"),
-            "command": command, "exit": 0, "provenance": "local", "ts": sample()});
+            "command": command, "exit": run.status.code(), "provenance": "local", "ts": ts});
         writeln!(journal, "{row}").unwrap();
     }
 }
@@ -85,7 +125,12 @@ pub fn assert_current_evidence(store: &Path, repo: &Path) {
             );
         }
     }
-    let now = base::now_iso();
+    let last_full = records
+        .iter()
+        .filter_map(|r| r["ts"].as_str())
+        .max()
+        .unwrap();
+    let now = observed_after(last_full, base::now_iso);
     for platform in ["windows", "linux"] {
         assert!(records.iter().rfind(|r| r["platform"] == platform && r["tree"] == tree).is_some_and(|r|
             r["exit"] == 0 && r["ts"].as_str().is_some_and(|ts| ts > latest.as_str() && ts <= now.as_str())),
