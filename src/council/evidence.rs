@@ -314,6 +314,8 @@ pub(super) struct PlanTemp {
     path: PathBuf,
 }
 impl PlanTemp {
+    pub(super) fn path(&self) -> &Path { &self.path }
+
     pub(super) fn open(child: &mut Command, cwd: &Path, schema: &Path) -> std::io::Result<Self> {
         let path = scratch(cwd, schema, ".agy-plan-temp-")?;
         for key in ["TMP", "TEMP", "TMPDIR"] { child.env(key, &path); }

@@ -218,6 +218,10 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
     };
+    let _guard = match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, _temp.path()) {
+        Ok(guard) => guard,
+        Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
+    };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
         child,
@@ -331,6 +335,10 @@ fn ask_agy_stdin_direct(
     let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
+    };
+    let _guard = match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, _temp.path()) {
+        Ok(guard) => guard,
+        Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
     };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(

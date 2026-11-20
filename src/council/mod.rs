@@ -93,6 +93,8 @@ pub struct Member {
     pub model: String,
     pub family: String,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
     pub tokens: u64,
     pub usd: Option<f64>,
     #[serde(default)]
@@ -208,6 +210,10 @@ pub struct Council {
     #[serde(default)]
     pub dropped: usize,
     pub degraded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_alert: Option<sandbox_guard::OwnerAlert>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -435,6 +441,7 @@ pub fn switch_remembered(home: &Path, session: &str) -> bool {
 
 struct Seat {
     name: &'static str,
+    opted_out: bool,
     model: String,
     status: Status,
     tokens: u64,
@@ -447,6 +454,7 @@ impl Seat {
     fn new(name: &'static str, model: &str) -> Self {
         Self {
             name,
+            opted_out: false,
             model: model.into(),
             status: Status::Ok,
             tokens: 0,
@@ -480,6 +488,14 @@ fn load_council(path: &Path) -> Option<Council> {
 }
 fn save_council(path: &Path, council: &Council) -> Res<()> {
     let bytes = serde_json::to_vec_pretty(council).map_err(io)?;
+    let work = path.with_file_name("council");
+    std::fs::create_dir_all(&work).map_err(io)?;
+    base::atomic_write(&work.join("record.json"), &bytes).map_err(io)?;
+    let mut readiness = stage_note(council);
+    if let Some(alert) = &council.owner_alert {
+        readiness.push_str(&format!("\n{}\n", alert.message));
+    }
+    base::atomic_write(&work.join("readiness.md"), readiness.as_bytes()).map_err(io)?;
     base::atomic_write(path, &bytes).map_err(io)
 }
 fn finish(dir: &Path, council: &Council, reused: bool) -> Res<Value> {

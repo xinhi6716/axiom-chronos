@@ -14,6 +14,7 @@ pub(super) fn isolated_home(full_name: &str) -> bool {
     let name = full_name.split_once("::").unwrap().1;
     if std::env::var("AXIOM_LIB_HOME_CHILD").as_deref() == Ok(name) { return false; }
     let home = tempfile::tempdir().unwrap();
+    crate::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let mut command = base::proc::cmd(std::env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"])
         .env("AXIOM_LIB_HOME_CHILD", name).env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());

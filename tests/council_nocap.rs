@@ -27,6 +27,7 @@ const CAPS: [&str; 3] = [
 
 fn child(name: &str, nan: bool, snapshot: Option<&Path>) -> Output {
     let temp = common::temp();
+    council::sandbox_guard::set_opt_out(temp.path(), true).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--nocapture"])

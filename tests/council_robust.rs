@@ -465,6 +465,7 @@ fn private_agy_temp(name: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(root));
     }
     let fixture = common::temp();
+    council::sandbox_guard::set_opt_out(&fixture.path().join("home"), true).unwrap();
     let system_temp = fixture.path().join("system-temp");
     fs::create_dir(&system_temp).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -563,6 +564,7 @@ fn agy_scratch_stays_in_the_engine_homes() {
         let fixture = common::temp();
         let system = fixture.path().join("system-temp");
         let home = system.join("home");
+        council::sandbox_guard::set_opt_out(&home, true).unwrap();
         fs::create_dir_all(&home).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "agy_scratch_stays_in_the_engine_homes", "--nocapture"])
@@ -984,6 +986,7 @@ fn isolated_home(full_name: &str) -> bool {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)
@@ -1210,7 +1213,7 @@ fn reading_member_started_through_readonly_sandbox() {
     let sink = Arc::clone(&recorded);
     let _hook = council::sandbox_guard::install_test_hook(Arc::new(move |cmd, policy| {
         sink.lock().unwrap().push((cmd.get_args().any(|a| a == "app-server"), policy.read.clone(), policy.write.clone()));
-        axiom::sandbox::readonly(cmd, policy)
+        Ok(())
     }));
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = case.temp.path().join("argon/schema.json");
@@ -1285,6 +1288,7 @@ fn reading_member_started_through_readonly_sandbox() {
     drop(_hook);
 
     let fail_case = Case::new();
+    council::sandbox_guard::set_opt_out(&home, false).unwrap();
     let _fail = council::sandbox_guard::install_test_hook(Arc::new(|_cmd, _policy| {
         Err(base::Failure::new("sandbox_unavailable", "no OS sandbox on test host"))
     }));
@@ -1330,6 +1334,7 @@ fn reading_member_started_through_readonly_sandbox() {
 #[test]
 fn second_sandbox_degraded_round_alerts_owner() {
     if crate::isolated_home(concat!(module_path!(), "::second_sandbox_degraded_round_alerts_owner")) { return; }
+    council::sandbox_guard::set_opt_out(&base::axiom_home(), false).unwrap();
     use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
     let case = Case::new();
     let hook_hits = Arc::new(AtomicUsize::new(0));

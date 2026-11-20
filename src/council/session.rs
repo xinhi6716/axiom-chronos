@@ -89,8 +89,17 @@ pub fn run_with_events(
         identity.push_str(&sha256(leaves.content.as_bytes()));
     }
     let key = sha256(identity.as_bytes());
+    let previous = sandbox_guard::record(&work)?.filter(|record| record.key == key);
+    let opt_out = sandbox_guard::owner_opt_out(&base::axiom_home())?;
+    if let Some(halted) = previous.as_ref().filter(|c| c.owner_alert.is_some() && !opt_out) {
+        events(&sandbox_guard::alert_event(halted.owner_alert.as_ref().unwrap()));
+        save_council(&council_path, halted)?;
+        return finish(&dir, halted, true);
+    }
     if let Some(existing) = load_council(&council_path).filter(|c| c.key == key
-        && c.members.iter().all(|m| m.status != Status::BudgetCut) && c.cost.cut.is_empty()) {
+        && c.sandbox_unavailable.is_none()
+        && c.members.iter().all(|m| m.status != Status::BudgetCut && (opt_out || m.sandbox.is_none()))
+        && c.cost.cut.is_empty()) {
         return finish(&dir, &existing, true);
     }
     for name in MEMBERS {
@@ -158,6 +167,7 @@ pub fn run_with_events(
     let mut phases = Vec::new();
     let cut = Vec::new();
     let mut objections = Vec::new();
+    let mut sandbox_reason = None;
     for phase in ["A", "B", "C"] {
         if phase == "C" && objections.is_empty() {
             break;
@@ -235,7 +245,7 @@ pub fn run_with_events(
                 };
                 let raw_path = work.join(format!("{phase}-r{n}-{}.raw.txt", seat.name));
                 let argon_run = argon_meter.lock().unwrap_or_else(|e| e.into_inner()).next_run();
-                let mut answer = if index == 0 {
+                let (mut answer, protection) = sandbox_guard::observe(|| if index == 0 {
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         astra(&CrossRequest {
                             prompt: format!("{prompt}{}", leaves.content),
@@ -278,7 +288,8 @@ pub fn run_with_events(
                     } else {
                         call_argon(ask)
                     }
-                };
+                });
+                protection.record(&mut seat.opted_out, &mut sandbox_reason);
                 if index == 0 {
                     if let Some(raw) = &answer.raw {
                         base::atomic_write(&raw_path, raw.as_bytes()).map_err(io)?;
@@ -352,7 +363,7 @@ pub fn run_with_events(
                     );
                     let repair_path =
                         work.join(format!("{phase}-r{n}-{}.repair.raw.txt", seat.name));
-                    let mut repaired = call_argon(Ask {
+                    let (mut repaired, protection) = sandbox_guard::observe(|| call_argon(Ask {
                         prompt: repair_prompt,
                         cwd: &request.cwd,
                         readable: &readable,
@@ -360,7 +371,8 @@ pub fn run_with_events(
                         timeout,
                         stop,
                         raw_path: Some(&repair_path),
-                    });
+                    }));
+                    protection.record(&mut seat.opted_out, &mut sandbox_reason);
                     seat.tokens = seat.tokens.saturating_add(repaired.tokens);
                     if repaired.status == Status::Ok {
                         let error = repaired.output.as_ref().map_or_else(
@@ -530,6 +542,9 @@ pub fn run_with_events(
     let usage_unknown = seats.iter().any(|s| s.usage_unknown);
     let unpriced_tokens = seats.iter().map(|s| s.unpriced_tokens).sum();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
+    let owner_alert = sandbox_reason.as_deref()
+        .filter(|reason| previous.as_ref().and_then(|c| c.sandbox_unavailable.as_deref()) == Some(*reason))
+        .map(sandbox_guard::OwnerAlert::new);
     let council = Council {
         key,
         question: request.brief.clone(),
@@ -540,6 +555,7 @@ pub fn run_with_events(
                 family: family(&s.model).into(),
                 model: s.model,
                 status: s.status,
+                sandbox: s.opted_out.then(|| "opted_out".into()),
                 tokens: s.tokens,
                 usd: s.usd,
                 unpriced_tokens: s.unpriced_tokens,
@@ -559,7 +575,12 @@ pub fn run_with_events(
         },
         dropped,
         degraded,
+        sandbox_unavailable: sandbox_reason,
+        owner_alert,
     };
     save_council(&council_path, &council)?;
+    if let Some(alert) = &council.owner_alert {
+        events(&sandbox_guard::alert_event(alert));
+    }
     finish(&dir, &council, false)
 }
