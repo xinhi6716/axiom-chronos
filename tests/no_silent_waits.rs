@@ -62,7 +62,7 @@ impl Store {
         .unwrap();
     }
     fn tick(&self, at: u64, alive: bool) -> Vec<Value> {
-        watch::tick_at(self.path(), at, |_| Some(alive)).unwrap_or_default()
+        watch::tick_at(self.path(), at, |_| Some(alive)).unwrap()
     }
     fn status(&self) -> Value {
         serde_json::from_slice(&fs::read(self.path().join("status.json")).unwrap_or_default())
@@ -255,6 +255,169 @@ fn same_slop_rule_three_times_pauses() {
         s.event("verify_end", START + i, json!({"attempt":"a1","detail":{"check_id":i,"slop":{"rule_id":"C50","location":"src/lib.rs:9"}}}));
     }
     fault(&s, START + 4, true, "repeated_slop", "pause");
+}
+
+#[test]
+fn review_round_missing_patch_source_cannot_pause() {
+    let s = Store::new();
+    let at = START + 30 * 60_000;
+    s.event("wait_started", START, json!({"id":"wait-1","attempt":"a1","site":"codex","pid":42,"lease_until_ms":at + 60_000}));
+    s.event("wait_progress", at - 1, json!({"id":"wait-1","attempt":"a1"}));
+    let rows = s.tick(at, true);
+    assert!(rows.is_empty(), "an active wait without patch-id observations must not pause: {rows:?}");
+}
+
+#[test]
+fn review_round_receipt_alone_does_not_prove_progress_is_stale() {
+    let s = Store::new();
+    s.receipt("open", None);
+    let rows = s.tick(FALLBACK, true);
+    assert!(rows.is_empty(), "an open receipt alone must not trigger a no-progress recovery: {rows:?}");
+    s.event("worker_started", FALLBACK, json!({"attempt":"a1","detail":{"pid":42}}));
+    fault(&s, FALLBACK + 90_000, true, "no_progress", "reclaim");
+}
+
+#[test]
+fn review_round_new_patch_resets_the_pause_window() {
+    let s = Store::new();
+    let at = START + 30 * 60_000;
+    s.event("wait_started", START, json!({"id":"wait-1","attempt":"a1","site":"codex","pid":42,"lease_until_ms":at + 60_000}));
+    s.event("worker_patch", START, json!({"attempt":"a1","patch_id":"first"}));
+    s.event("worker_patch", at - 1, json!({"attempt":"a1","patch_id":"second"}));
+    let rows = s.tick(at, true);
+    assert!(rows.is_empty(), "a new patch-id must restart the pause window: {rows:?}");
+}
+
+#[test]
+fn review_round_different_or_clean_verify_resets_the_slop_run() {
+    for interruption in [json!({"rule_id":"C50","location":"other.rs:1"}), Value::Null] {
+        let s = Store::new();
+        s.start("codex");
+        for i in 1..=6 {
+            let slop = if i == 3 { interruption.clone() } else { json!({"rule_id":"C50","location":"src/lib.rs:9"}) };
+            s.event("verify_end", START + i, json!({"attempt":"a1","detail":{"check_id":i,"slop":slop}}));
+        }
+        let rows = s.tick(START + 5, true);
+        assert!(rows.is_empty(), "a different location or clean VERIFY must break the slop streak: {rows:?}");
+        fault(&s, START + 6, true, "repeated_slop", "pause");
+    }
+}
+
+#[test]
+fn review_round_production_pause_failure_is_an_alert() {
+    let s = Store::new();
+    s.event("wait_started", START, json!({"id":"wait-1","attempt":"a1","site":"codex"}));
+    for i in 1..=3 {
+        s.event("verify_end", START + i, json!({"attempt":"a1","detail":{"check_id":i,"slop":{"rule_id":"C50","location":"src/lib.rs:9"}}}));
+    }
+    let rows = watch::tick(s.path()).unwrap();
+    let row = rows.iter().find(|r| r["why"] == "repeated_slop");
+    assert!(row.is_some_and(|r| r["kind"] == "alert" && r["pause_error"] == "not_implemented"),
+        "a failed production pause must raise an explicit alert: {rows:?}");
+    assert!(s.status()["summary"].as_str().unwrap().contains("Pause unconfirmed"),
+        "plain status must disclose that the pause is unconfirmed");
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+mod review_round_runtime {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Child, Stdio},
+        sync::mpsc::{self, Receiver},
+        time::{Duration, Instant},
+    };
+
+    struct FixtureChild(Child);
+
+    impl Drop for FixtureChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn waiting_child() -> FixtureChild {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = axiom::base::proc::cmd("cmd.exe");
+            cmd.args(["/d", "/q"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "read line"]);
+            cmd
+        };
+        FixtureChild(cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+    }
+
+    #[test]
+    fn review_round_tick_detects_a_killed_child_and_pid_reuse() {
+        let mut child = waiting_child();
+        let pid = child.0.id();
+        let token = axiom::orch::forensics::process_start_token(pid).unwrap();
+        let s = Store::new();
+        s.event("wait_started", START, json!({"id":"reused","attempt":"a1","site":"dispatcher","pid":pid,"pid_start":token ^ 1}));
+        let rows = watch::tick(s.path()).unwrap();
+        assert!(rows.iter().any(|r| r["id"] == "reused" && r["why"] == "process_gone" && r["action"] == "restart_fresh"),
+            "production tick must reject a live PID with the wrong creation token: {rows:?}");
+        assert!(child.0.try_wait().unwrap().is_none(), "the reused PID fixture must still be running");
+
+        let s = Store::new();
+        s.event("wait_started", START, json!({"id":"killed","attempt":"a1","site":"dispatcher","pid":pid,"pid_start":token}));
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        let rows = watch::tick(s.path()).unwrap();
+        assert!(rows.iter().any(|r| r["id"] == "killed" && r["why"] == "process_gone" && r["action"] == "restart_fresh"),
+            "production tick must detect a child killed with no exit event: {rows:?}");
+    }
+
+    fn follow(s: &Store) -> (FixtureChild, Receiver<String>) {
+        let home = tempfile::tempdir_in(s.path()).unwrap().keep();
+        let mut child = FixtureChild(axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .env("AXIOM_HOME", home)
+            .args(["status", "--plain", "--follow", "--store"])
+            .arg(s.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn().unwrap());
+        let stdout = child.0.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() { break; }
+            }
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("initial summary"),
+            "status --follow must print its initial snapshot");
+        (child, rx)
+    }
+
+    #[test]
+    fn review_round_status_follow_wakes_on_atomic_replacement() {
+        let s = Store::new();
+        let path = s.path().join("status.json");
+        fs::write(&path, r#"{"version":1,"summary":"initial summary"}"#).unwrap();
+        let (_child, lines) = follow(&s);
+        axiom::base::atomic_write(&path, br#"{"version":1,"summary":"native wake"}"#).unwrap();
+        assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("native wake"),
+            "status --follow must reprint on a file event before fallback");
+    }
+
+    #[test]
+    fn review_round_status_follow_reprints_without_file_notification() {
+        let s = Store::new();
+        let outside = Store::new();
+        let alias = outside.path().join("status-alias.json");
+        fs::write(&alias, r#"{"version":1,"summary":"initial summary"}"#).unwrap();
+        fs::hard_link(&alias, s.path().join("status.json")).unwrap();
+        let (_child, lines) = follow(&s);
+        let changed = Instant::now();
+        fs::write(&alias, r#"{"version":1,"summary":"fallback wake"}"#).unwrap();
+        assert_eq!(lines.recv_timeout(Duration::from_millis(watch::FALLBACK_MS + 5_000)).as_deref(), Ok("fallback wake"),
+            "status --follow must rescan without a file notification within the fallback interval");
+        assert!(changed.elapsed() >= Duration::from_millis(watch::FALLBACK_MS - 2_000),
+            "the out-of-directory write must be observed by the fallback, after {:?}", changed.elapsed());
+    }
 }
 
 #[test]
