@@ -456,3 +456,66 @@ fn departure8_runs_and_routing_locks_pin_shared_jsonl_framing() {
         assert_eq!(rows.len(), 12, "{label}.jsonl must contain all 12 uncorrupted rows");
     }
 }
+
+
+#[test]
+fn pb40_open_before_dispatch_and_settle_before_remove_order() {
+    let claims = include_str!("../src/orch/lifecycle/core/claims_impl.rs");
+    let finish = include_str!("../src/orch/lifecycle/core/finish_impl.rs");
+
+    let begin_section = claims
+        .split("fn begin_inner(")
+        .nth(1)
+        .expect("begin_inner must exist")
+        .split("pub fn resume_built(")
+        .next()
+        .unwrap();
+    let on_claim_pos = begin_section
+        .find("open_attempt_receipt(")
+        .or_else(|| begin_section.find("hooks::on_claim("))
+        .expect("begin_inner must open attempt receipt");
+    let write_cp_pos = begin_section
+        .rfind("write_checkpoint(store, &cp)")
+        .expect("begin_inner must write checkpoint");
+    let save_claims_pos = begin_section
+        .rfind("save_claims(store, &disk)")
+        .expect("begin_inner must save claims");
+    assert!(
+        on_claim_pos < write_cp_pos && on_claim_pos < save_claims_pos,
+        "PB-41: attempt receipt must open BEFORE checkpoint and claims.tsv are persisted (on_claim={on_claim_pos}, write_cp={write_cp_pos}, save_claims={save_claims_pos})"
+    );
+
+    let clear_section = claims
+        .split("fn clear_claim(")
+        .nth(1)
+        .expect("clear_claim must exist")
+        .split("fn complete_release(")
+        .next()
+        .unwrap();
+    let clear_settle_pos = clear_section
+        .find("settle_attempt_receipt(")
+        .or_else(|| clear_section.find("hooks::on_settle("));
+    let clear_save_pos = clear_section
+        .find("save_claims(store, &disk)")
+        .expect("clear_claim must save claims");
+    assert!(
+        clear_settle_pos.is_some_and(|p| p < clear_save_pos),
+        "PB-40: clear_claim must settle the attempt BEFORE removing it from claims.tsv (settle={clear_settle_pos:?}, save_claims={clear_save_pos})"
+    );
+
+    let finish_tail = finish
+        .split("let finished = Finished {")
+        .nth(1)
+        .expect("finish_body commit section must exist");
+    let fin_settle_pos = finish_tail
+        .find("settle_attempt_receipt(")
+        .or_else(|| finish_tail.find("hooks::on_settle("))
+        .expect("finish_body must settle attempt");
+    let fin_cp_pos = finish_tail
+        .find("write_checkpoint(store, &cp)")
+        .expect("finish_body must write checkpoint");
+    assert!(
+        fin_settle_pos < fin_cp_pos,
+        "PB-40: finish must settle the attempt BEFORE persisting cp.finished to the checkpoint (settle={fin_settle_pos}, write_cp={fin_cp_pos})"
+    );
+}

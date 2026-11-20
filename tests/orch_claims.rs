@@ -426,3 +426,64 @@ fn legacy_stores_and_handoff_fields() {
     let dispatcher = include_str!("../engine/agents/dispatcher.md");
     assert!(dispatcher.contains("A downstream brief's CONTEXT carries only the HANDOFF blocks of the units its module DEPENDS on for upstream unit results."));
 }
+
+#[test]
+fn pb41_committed_claim_closes_reservation_and_resume_allocates_fresh_accounting_id() {
+    let f = Fixture::new();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&f.repo).status().unwrap().success());
+    let cp_path = f.store.join("checkpoints/a.json");
+    let crash = || {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dead_baseline_owner"])
+            .env("BASELINE_STORE", &f.store)
+            .env("BASELINE_REPO", &f.repo)
+            .status().unwrap();
+        assert!(status.success(), "child must acquire or resume the claim");
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&cp_path).unwrap()).unwrap()
+    };
+    let original = crash();
+    let logical = original["attempt_id"].as_str().unwrap();
+    assert!(!logical.contains("-reserve-"), "committed attempt_id must replace the pre-dispatch reservation marker: {logical}");
+    let first = crash();
+    let second = crash();
+    assert_eq!(first["attempt_id"], logical, "first resume must retain the logical attempt");
+    assert_eq!(second["attempt_id"], logical, "second resume must retain the logical attempt");
+    let account = first["receipt_id"].as_str();
+    let next = second["receipt_id"].as_str();
+    assert!(account.is_some_and(|id| id != logical), "crash resume must open a distinct accounting receipt");
+    assert!(next.is_some_and(|id| id != logical && Some(id) != account), "every ownership period needs its own accounting receipt");
+    assert!(f.cli(&["release", "a", "--attempt", logical]).status.success());
+}
+
+#[test]
+fn d1_unverified_release_waits_for_events_before_mutating() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let claims = f.store.join("claims.tsv");
+    let cp = f.store.join("checkpoints/a.json");
+    let before = (fs::read(&claims).unwrap(), fs::read(&cp).unwrap());
+    let holder = fs::File::create(f.store.join("events.lock")).unwrap();
+    holder.lock().unwrap();
+    let result = axiom::base::locks::with_test_tick(std::time::Duration::from_millis(10), || {
+        orch::release_claim(&f.store, "a", &id)
+    });
+    assert!(result.is_err_and(|e| e.kind == "lock_timeout"), "unverified release must obtain events.lock before removing a claim");
+    assert_eq!((fs::read(&claims).unwrap(), fs::read(&cp).unwrap()), before);
+    drop(holder);
+    orch::release_claim(&f.store, "a", &id).unwrap();
+}
+
+#[test]
+fn d1_reconcile_completes_intent_even_if_claim_still_exists() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let cp_path = f.store.join("checkpoints/a.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    cp["stage"] = json!("releasing");
+    cp["release_end"] = json!("interrupted");
+    fs::write(&cp_path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    assert_eq!(orch::reconcile_releases(&f.store).unwrap(), 1, "release intent must replay on either side of the claims.tsv write");
+    assert!(!cp_path.exists());
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&id));
+    assert_eq!(orch::reconcile_releases(&f.store).unwrap(), 0);
+}
