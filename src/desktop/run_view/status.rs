@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 const TEXT: Table = &[
     ("status not available", "狀態暫不可用"),
-    ("Running: {} · {} · {}", "執行中：{} · {} · {}"),
+    ("Running: {}", "執行中：{}"),
     ("Stuck: {} — {} — {}", "卡住：{} — {} — {}"),
     ("Remaining: {} units, {} modules", "剩餘：{} 個單元、{} 個模組"),
     ("ETA: {}–{} min", "預估：{}–{} 分鐘"),
@@ -28,7 +28,12 @@ pub(super) struct Status {
     summary: String,
 }
 #[derive(Deserialize)]
-struct Running { unit: String, module: String, stage: String, since_ms: u64 }
+struct Running {
+    unit: Option<String>,
+    module: Option<String>,
+    stage: String,
+    since_ms: u64,
+}
 #[derive(Deserialize)]
 struct Stuck { what: String, why: String, since_ms: u64, action: String }
 #[derive(Deserialize)]
@@ -61,8 +66,14 @@ fn current(snapshot: &Snapshot<Value>) -> Option<Status> {
 }
 pub(super) fn panel_text(snapshot: &Snapshot<Value>, lang: Lang) -> PanelText {
     let Some(s) = current(snapshot) else { return unavailable(lang); };
+    let running_format = translate(lang, TEXT, "Running: {}");
+    let running = s.running.iter().map(|r| {
+        let parts = [r.unit.as_deref(), r.module.as_deref(), Some(r.stage.as_str())];
+        let label = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        fill(running_format, &[&label])
+    }).collect();
     PanelText {
-        running: s.running.iter().map(|r| fill(translate(lang, TEXT, "Running: {} · {} · {}"), &[&r.unit, &r.module, &r.stage])).collect(),
+        running,
         stuck: s.stuck.iter().map(|r| fill(translate(lang, TEXT, "Stuck: {} — {} — {}"), &[&r.what, &r.why, &r.action])).collect(),
         remaining: fill(translate(lang, TEXT, "Remaining: {} units, {} modules"), &[&s.remaining.units.to_string(), &s.remaining.modules.to_string()]),
         eta: s.eta.map(|e| fill(translate(lang, TEXT, "ETA: {}–{} min"), &[&e.low_min.to_string(), &e.high_min.to_string()])),
