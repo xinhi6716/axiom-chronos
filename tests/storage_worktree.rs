@@ -524,9 +524,10 @@ fn worktree_not_created_by_engine_never_removed() {
     worktree::adopt(&f.home, &f.repo).unwrap();
     let result = worktree::remove(&f.home, &p, true, now());
     assert!(
-        result.is_err() && p.exists(),
-        "PL-129: a discovered manual worktree is audit-only"
+        matches!(&result, Err(e) if e.kind == "not_engine_worktree"),
+        "PL-129: confirmed removal must return not_engine_worktree: {result:?}"
     );
+    assert!(p.is_dir(), "PL-129: the manual worktree directory must survive");
 }
 
 fn code_of(src: &str) -> String {
