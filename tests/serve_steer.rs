@@ -294,18 +294,20 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
     until("the resumed wish to run", || {
         client.snapshot().unwrap().wishes[0].state == "running"
     });
-    assert_eq!(
-        kind(attach(&handle, "second")),
-        "ok",
-        "a resumed wish starts with fresh steering ownership"
-    );
-    assert_eq!(
-        kind(attach(&handle, "first")),
-        "attached_elsewhere",
-        "the previous owner no longer holds the resumed wish"
-    );
+    let new_owner = kind(attach(&handle, "second"));
+    let previous_owner = kind(attach(&handle, "first"));
     client.quit(true).unwrap();
     assert_eq!(server.wait(), 0);
     std::env::remove_var("FAKE_CLAUDE_SCENARIO");
     std::env::remove_var("FAKE_CLAUDE_RECORD");
+    assert_eq!(
+        new_owner,
+        "ok",
+        "a resumed wish starts with fresh steering ownership"
+    );
+    assert_eq!(
+        previous_owner,
+        "attached_elsewhere",
+        "the previous owner no longer holds the resumed wish"
+    );
 }

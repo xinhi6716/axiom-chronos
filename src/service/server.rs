@@ -413,7 +413,7 @@ impl State {
         if self.items[i].wish.as_ref().is_some_and(|w| w.is_running()) {
             return Err(Failure::new("running", "wish is already running"));
         }
-        self.items[i].steering = Steering::default();
+        self.pump();
         let result = if let Some(id) = self.items[i].view.session.clone() {
             host::Wish::resume((self.config)(), &id, note, None)
         } else if let Some(req) = self.items[i].request.as_ref() {
