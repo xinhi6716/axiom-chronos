@@ -197,6 +197,8 @@ struct DocumentUse<'a> {
     has_text_input: bool,
     splits_text: bool,
     deserializes: bool,
+    desk_scope: bool,
+    desk_verify: bool,
 }
 
 impl DocumentUse<'_> {
@@ -208,7 +210,10 @@ impl DocumentUse<'_> {
                 _ => None,
             },
             Expr::Reference(r) => self.path_value(&r.expr),
-            Expr::Path(p) => self.paths.get(&p.path.get_ident()?.to_string()).cloned(),
+            Expr::Path(p) => {
+                let name = p.path.get_ident()?.to_string();
+                Some(self.paths.get(&name).cloned().unwrap_or(name))
+            }
             Expr::MethodCall(m) if m.method == "join" => {
                 let suffix = self.path_value(m.args.first()?)?;
                 Some(match self.path_value(&m.receiver) {
@@ -280,7 +285,7 @@ impl<'ast> Visit<'ast> for DocumentUse<'_> {
                     let mut parts = path.rsplit('/');
                     let doc = match (parts.next(), parts.next()) {
                         (Some("policy.json"), Some("storage")) => Some(StoragePolicy),
-                        (Some("policy.json"), None | Some("store")) => Some(EnginePolicy),
+                        (Some("policy.json"), Some("store")) => Some(EnginePolicy),
                         _ => None,
                     };
                     self.documents.extend(doc);
@@ -292,6 +297,18 @@ impl<'ast> Visit<'ast> for DocumentUse<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
+        if method == "strip_prefix" {
+            match call
+                .args
+                .first()
+                .and_then(|arg| self.path_value(arg))
+                .as_deref()
+            {
+                Some("SCOPE ") => self.desk_scope = true,
+                Some("VERIFY ") => self.desk_verify = true,
+                _ => {}
+            }
+        }
         self.has_text_input |= method == "lines";
         self.splits_text |= matches!(
             method.as_str(),
@@ -340,6 +357,8 @@ impl ParserSites<'_> {
             paths: BTreeMap::new(),
             splits_text: false,
             deserializes: false,
+            desk_scope: false,
+            desk_verify: false,
             has_text_input: sig.inputs.iter().any(|arg| {
                 let syn::FnArg::Typed(arg) = arg else { return false };
                 let ty = match arg.ty.as_ref() {
@@ -351,6 +370,9 @@ impl ParserSites<'_> {
         };
         usage.visit_return_type(&sig.output);
         usage.visit_block(body);
+        if usage.desk_scope && usage.desk_verify {
+            usage.documents.insert(DeskBriefForm);
+        }
         let decodes_text = usage.has_text_input && usage.splits_text;
         for document in usage.documents {
             let decodes = match document {
