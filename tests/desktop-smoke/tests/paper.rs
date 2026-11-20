@@ -446,6 +446,59 @@ fn cannot_start_without_chosen_journal(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn selected_review_venue_is_sent_to_paper_start(cx: &mut TestAppContext) {
+    let _home = Home::new();
+    let mut s = status();
+    s.shortlist = Some(shortlist(true));
+    s.choice = Some(choice());
+    s.estimate = Some(estimate());
+    let (window, fake, session) = setup(cx, Lang::En, s);
+    assert!(shown(cx, window, "paper-review-venue-iclr"), "ICLR must be selectable before Start");
+    click(cx, window, "paper-review-venue-iclr");
+    click(cx, window, "paper-ack");
+    click(cx, window, "paper-start");
+    assert!(
+        fake.calls().contains(&PaperCall::StartWithVenue(
+            session, "estimate-digest".into(), "iclr".into()
+        )),
+        "paper start must carry the selected review venue",
+    );
+}
+
+#[gpui_kit::test]
+fn review_score_is_visible_with_its_finding(cx: &mut TestAppContext) {
+    use axiom::desktop::ux::seams::{PaperView, ReviewScoreRow};
+
+    let _home = Home::new();
+    let fake = Arc::new(FakePaper::new());
+    let (state, session) = state(&fake, true);
+    fake.set_status(
+        &session,
+        PaperView {
+            review_scores: vec![ReviewScoreRow {
+                title: "Contribution · 2 · fair".into(),
+                findings: vec!["manuscript.json: intro/p · Novelty is unclear".into()],
+            }],
+            ..PaperView::default()
+        },
+    );
+    let (window, _) = open(cx, Lang::En, state, Screen::Run);
+    let lines = capture(cx, window);
+    assert!(
+        shows(&lines, "paper-review-score", "Contribution · 2 · fair"),
+        "paper must display the selected rubric's score",
+    );
+    assert!(
+        shows(
+            &lines,
+            "paper-review-finding",
+            "manuscript.json: intro/p · Novelty is unclear"
+        ),
+        "the score must display its cited finding",
+    );
+}
+
+#[gpui_kit::test]
 fn top_rank_not_preselected(cx: &mut TestAppContext) {
     let _home = Home::new();
     for lang in [Lang::En, Lang::ZhTw] {

@@ -321,6 +321,7 @@ impl From<PaperStatus> for dto::PaperView {
             running: s.running,
             last_error: s.last_error,
             steps,
+            review_scores: Vec::new(),
         }
     }
 }
