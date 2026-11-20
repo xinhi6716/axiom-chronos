@@ -112,6 +112,28 @@ fn retention_only_plans_installed_children_of_the_engine_directory() {
 }
 
 #[test]
+fn cleanup_skips_an_engine_directory_replaced_after_planning() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let old = register(home, "engine/old", Class::EngineCopy, json!({}));
+    let previous = register(home, "engine/previous", Class::EngineCopy, json!({}));
+    ledger.touch(&old, 10).unwrap();
+    ledger.touch(&previous, 20).unwrap();
+    let plan = retention::plan(home, &Policy::default(), Mode::Routine, 100, "active").unwrap();
+    assert_eq!(plan.items.len(), 1);
+    fs::remove_dir(&old).unwrap();
+    fs::write(&old, "replacement").unwrap();
+    let result = retention::execute(home, &plan, 101, &AtomicBool::new(false)).unwrap();
+    assert!(
+        fs::read_to_string(&old).is_ok_and(|text| text == "replacement"),
+        "cleanup must preserve a regular file that replaced a planned engine directory"
+    );
+    assert_eq!(result.records.len(), 1);
+    assert_ne!(result.records[0].outcome, "done");
+}
+
+#[test]
 fn pressure_cleanup_only_removes_safe_classes() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path();
