@@ -185,6 +185,32 @@ fn held_worktree_refuses_second_writer() {
 }
 
 #[test]
+fn release_writer_retries_after_repo_is_restored() {
+    let f = Fixture::new();
+    let writer = f.writer("a");
+    let ledger = Ledger::open(&f.home).unwrap();
+    let moved = f.repo.with_file_name("repo-away");
+    fs::rename(&f.repo, &moved).unwrap();
+    let release = wt::release_writer(&f.store, &f.repo, "a");
+    fs::rename(&moved, &f.repo).unwrap();
+    assert!(
+        matches!(&release, Err(e) if e.kind == "writer_held"),
+        "release must report a retryable held writer while its repo is missing: {release:?}"
+    );
+    assert!(ledger.in_use(&writer.path).unwrap(), "failed release lost the ledger lease");
+    assert!(
+        matches!(wt::writer_for_with(&f.store, &f.repo, "a", &pass), Err(e) if e.kind == "writer_held"),
+        "failed release lost the writer lock"
+    );
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    assert!(!ledger.in_use(&writer.path).unwrap(), "successful retry kept the ledger lease");
+    assert!(!writer.path.exists(), "successful retry kept the disposable worktree");
+    let next = f.writer("a");
+    assert_eq!(next.path, writer.path);
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+#[test]
 fn writer_worktrees_register_in_storage_ledger() {
     let f = Fixture::new();
     let writer = f.writer("a");
