@@ -326,6 +326,71 @@ fn status_reports_next_and_last_run() {
 }
 
 #[test]
+fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
+    use axiom::{
+        seams::{ApprovalRequest, Decision, PersonApproval},
+        service::scheduler::{retry_routine, SchedulerConfig},
+    };
+    const CHILD_HOME: &str = "AXIOM_TEST_RETRY_EXIT_HOME";
+    const APPROVAL_EXIT: i32 = 29;
+
+    struct ExitDuringApproval;
+    impl PersonApproval for ExitDuringApproval {
+        fn decide(&self, _: &ApprovalRequest) -> Decision {
+            std::process::exit(APPROVAL_EXIT)
+        }
+    }
+
+    let mut routine = routine();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let launcher = Arc::new(FakeLauncher::new());
+    let config = |approval: Arc<dyn PersonApproval>| SchedulerConfig {
+        clock: clock.clone(),
+        launcher: Some(launcher.clone()),
+        approval,
+        interval: std::time::Duration::from_millis(25),
+    };
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let _ = retry_routine(home.as_ref(), &config(Arc::new(ExitDuringApproval)), &routine.id);
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    store.put(&routine).unwrap();
+    let approval = Arc::new(FakeApproval::approving());
+    let failing = FailingLauncher(AtomicUsize::new(0));
+    tick(&store, &*clock, &[], &failing, &*approval).unwrap();
+    let request = store.state().unwrap().launch_requests[&0].clone();
+    let child = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", "retry_recovers_the_saved_request_after_a_process_exits_during_approval"])
+        .env(CHILD_HOME, home.path())
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .status()
+        .unwrap();
+    assert_eq!(child.code(), Some(APPROVAL_EXIT), "child must exit at the approval boundary");
+    assert_eq!(store.state().unwrap().pending_retries[&routine.id].request, request);
+
+    routine.wish = "Edited after the interruption".into();
+    store.put(&routine).unwrap();
+    let reopened = Store::open(home.path()).unwrap();
+    let row = status(&reopened, &*clock).unwrap().remove(0);
+    assert!(
+        row.last_error.as_deref().is_some_and(|e| e.contains("interrupted")),
+        "a process that exited before approval must leave a recoverable interrupted retry"
+    );
+    let cfg = config(approval);
+    retry_routine(home.path(), &cfg, &routine.id).unwrap();
+    let duplicate = retry_routine(home.path(), &cfg, &routine.id).unwrap_err();
+    assert_eq!(duplicate.kind, "already_retried");
+    assert_eq!(launcher.launched(), vec![request], "the recovered request must launch exactly once");
+    let state = reopened.state().unwrap();
+    assert!(state.pending_retries.is_empty());
+    assert!(matches!(&state.log[1].outcome, Outcome::Failed { message } if message.contains("interrupted")));
+}
+
+#[test]
 fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();

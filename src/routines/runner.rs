@@ -47,7 +47,7 @@ fn is_pending_live(pending: &PendingRetry) -> bool {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&pending.token)
     } else {
-        pending.pid != 0 && base::proc::pid_alive(pending.pid)
+        pending.pid != 0
     }
 }
 
