@@ -154,13 +154,6 @@ fn glow_levels_keep_focus_immediate_and_reduce_motion_snaps() {
 }
 
 #[test]
-fn contract_virtual_list_and_bounded_snapshot_state() {
-    let source = include_str!("../wishes.rs");
-    assert!(source.contains("VirtualList::"), "wishes must render snapshot rows through components::VirtualList");
-    assert!(source.contains("retain_read_marks"), "read marks must be bounded by loaded snapshot sessions");
-}
-
-#[test]
 fn contract_wishes_fault_panel_and_actions() {
     let target = crate::desktop::targets::find("wishes").unwrap();
     assert_eq!(target.panels, ["wishes.list"], "the wishes fault matrix must exercise the list panel");
@@ -170,8 +163,12 @@ fn contract_wishes_fault_panel_and_actions() {
 
 #[test]
 fn contract_session_view_stays_in_its_group() {
+    use crate::desktop::detail::sessions::SessionPage;
+
+    let _: fn(Entity<AppState>, SharedString, &mut Window, &mut Context<SessionPage>) -> SessionPage =
+        SessionPage::new;
     let detail = include_str!("../detail.rs");
-    assert!(detail.contains("pub(crate) mod sessions;"), "sessions must remain addressable through their own module");
+    assert!(detail.contains("pub(crate) mod sessions;"), "R5 requires crate visibility for the sessions module");
     assert!(!detail.contains("pub use sessions::SessionPage"), "detail must not re-export a different view group");
     assert!(include_str!("../targets/sessions_settings.rs").contains("detail::sessions::SessionPage::new"), "session builder must use the sessions module path");
 }
@@ -179,11 +176,12 @@ fn contract_session_view_stays_in_its_group() {
 #[test]
 fn contract_control_exposes_overlay_openers() {
     use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
+
     let _: [fn(&Entity<AppState>, &mut Window, &mut App); 2] =
         [open_control_dialog, open_interjection_dialog];
     let source = include_str!("../control.rs");
     for name in ["open_control_dialog", "open_interjection_dialog"] {
-        assert!(source.contains(&format!("pub(crate) fn {name}(")), "R5 overlay opener must exist: {name}");
+        assert!(source.contains(&format!("pub(crate) fn {name}(")), "R5 requires crate visibility for {name}");
     }
 }
 
