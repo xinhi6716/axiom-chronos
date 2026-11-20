@@ -367,10 +367,10 @@ fn graph_scans_the_production_source_tree() {
         }
     }
     let repo = Repo::new();
-    repo.commit();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
     copy_rs(&source.join("src"), &repo.path().join("src"));
     copy_rs(&source.join("tests"), &repo.path().join("tests"));
+    let commit = repo.commit();
     let got = edges(repo.path());
     assert!(
         got.is_ok(),
@@ -378,6 +378,7 @@ fn graph_scans_the_production_source_tree() {
         got.err()
     );
     let graph = got.unwrap();
+    assert_eq!(graph["commit"], commit, "graph identifies the tested snapshot");
     assert!(
         graph["edges"]
             .as_array()
