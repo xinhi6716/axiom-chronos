@@ -309,6 +309,12 @@ mod production {
         case.drop_change.store(true, Ordering::Relaxed);
         assert_eq!(case.run().unwrap()["complete"], true);
         assert!(!fs::read_to_string(dir.join("plan-final.md")).unwrap().contains("Check shape"));
+        let delivered: Value = serde_json::from_slice(&fs::read(dir.join("plan.json")).unwrap()).unwrap();
+        assert_eq!(delivered["changes"], json!([]), "the dispatchable plan must omit the dropped item");
+        let draft = axiom::research_program::program_dir(&case.temp.path().join("store"))
+            .join(Stage::Synthesis.artifact());
+        let original: Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
+        assert_eq!(original["plan"], case.audit);
         assert!(fs::read_to_string(dir.join("ruling.md")).unwrap().contains("too broad"));
     }
 
