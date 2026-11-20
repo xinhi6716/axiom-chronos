@@ -24,7 +24,7 @@ fn token_count(value: &Value) -> Option<u64> {
     let input = find(&["promptTokenCount", "input_tokens", "inputTokens"]);
     let output = find(&["candidatesTokenCount", "output_tokens", "outputTokens"]);
     if input.is_some() || output.is_some() {
-        return Some(input.unwrap_or(0) + output.unwrap_or(0));
+        return input.unwrap_or(0).checked_add(output.unwrap_or(0));
     }
     match value {
         Value::Object(map) => map.values().find_map(token_count),

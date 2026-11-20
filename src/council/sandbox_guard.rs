@@ -1,6 +1,16 @@
-use crate::{base::{self, Failure, Res}, sandbox};
+use crate::{
+    base::{self, Failure, Res},
+    sandbox,
+};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, fs, io::ErrorKind, path::{Path, PathBuf}, process::Command, sync::Arc};
+use std::{
+    cell::RefCell,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 
 pub const OPT_OUT_SETTING: &str = "sandbox.opt_out";
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable";
@@ -21,7 +31,9 @@ pub(super) struct Observation {
 impl Observation {
     pub(super) fn record(self, opted_out: &mut bool, reason: &mut Option<String>) {
         *opted_out |= self.opted_out;
-        if reason.is_none() { *reason = self.unavailable; }
+        if reason.is_none() {
+            *reason = self.unavailable;
+        }
     }
 }
 
@@ -63,12 +75,17 @@ pub struct HookGuard {
 }
 
 impl Drop for HookGuard {
-    fn drop(&mut self) { HOOK.set(self.previous.take()); }
+    fn drop(&mut self) {
+        HOOK.set(self.previous.take());
+    }
 }
 
 #[doc(hidden)]
 pub fn install_test_hook(hook: Arc<HookFn>) -> HookGuard {
-    HookGuard { previous: HOOK.replace(Some(hook)), _local: Default::default() }
+    HookGuard {
+        previous: HOOK.replace(Some(hook)),
+        _local: Default::default(),
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -76,13 +93,18 @@ struct Settings {
     opt_out: bool,
 }
 
-fn settings_path(home: &Path) -> PathBuf { home.join("settings/sandbox.json") }
+fn settings_path(home: &Path) -> PathBuf {
+    home.join("settings/sandbox.json")
+}
 
-pub fn opted_out(home: &Path) -> bool { owner_opt_out(home).unwrap_or(false) }
+pub fn opted_out(home: &Path) -> bool {
+    owner_opt_out(home).unwrap_or(false)
+}
 
 pub(super) fn owner_opt_out(home: &Path) -> Res<bool> {
     match fs::read(settings_path(home)) {
-        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).map(|s| s.opt_out)
+        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes)
+            .map(|s| s.opt_out)
             .map_err(|e| Failure::new("sandbox_settings", e.to_string())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(super::io(e)),
@@ -95,13 +117,25 @@ pub fn set_opt_out(home: &Path, enabled: bool) -> Res<()> {
     base::atomic_write(&settings_path(home), &bytes).map_err(super::io)
 }
 
-pub(crate) fn attach(cmd: &mut Command, cwd: &Path, readable: &[PathBuf], staging: &Path) -> Res<Option<sandbox::Guard>> {
+pub(crate) fn attach(
+    cmd: &mut Command,
+    cwd: &Path,
+    readable: &[PathBuf],
+    staging: &Path,
+) -> Res<Option<sandbox::Guard>> {
     fs::create_dir_all(staging).map_err(super::io)?;
     let mut read = readable.to_vec();
-    if !read.iter().any(|p| p == cwd) { read.push(cwd.to_owned()); }
-    let policy = sandbox::Policy { read, write: vec![staging.to_owned()], network: true };
+    if !read.iter().any(|p| p == cwd) {
+        read.push(cwd.to_owned());
+    }
+    let policy = sandbox::Policy {
+        read,
+        write: vec![staging.to_owned()],
+        network: true,
+    };
     let hook = HOOK.with_borrow(Clone::clone);
-    let applied = hook.map_or(Ok(()), |check| check(cmd, &policy))
+    let applied = hook
+        .map_or(Ok(()), |check| check(cmd, &policy))
         .and_then(|_| sandbox::available().map_err(|why| Failure::new(SANDBOX_UNAVAILABLE, why)))
         .and_then(|_| sandbox::readonly(cmd, &policy));
     match applied {
@@ -110,11 +144,18 @@ pub(crate) fn attach(cmd: &mut Command, cwd: &Path, readable: &[PathBuf], stagin
             let opted_out = owner_opt_out(&base::axiom_home())?;
             OBSERVATION.with_borrow_mut(|slot| {
                 if let Some(observed) = slot {
-                    if opted_out { observed.opted_out = true; }
-                    else { observed.unavailable = Some(e.message.clone()); }
+                    if opted_out {
+                        observed.opted_out = true;
+                    } else {
+                        observed.unavailable = Some(e.message.clone());
+                    }
                 }
             });
-            if opted_out { Ok(None) } else { Err(e) }
+            if opted_out {
+                Ok(None)
+            } else {
+                Err(e)
+            }
         }
         Err(e) => Err(e),
     }
@@ -123,7 +164,8 @@ pub(crate) fn attach(cmd: &mut Command, cwd: &Path, readable: &[PathBuf], stagin
 pub(super) fn record(work: &Path) -> Res<Option<super::Council>> {
     let path = work.join("record.json");
     match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some)
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
             .map_err(|e| Failure::new("council_record", format!("{}: {e}", path.display()))),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(super::io(e)),

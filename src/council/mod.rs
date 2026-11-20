@@ -95,7 +95,9 @@ pub struct Member {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packet_session: Option<String>,
+    pub tokens: Option<u64>,
     pub usd: Option<f64>,
     #[serde(default)]
     pub usage_unknown: bool,
@@ -451,6 +453,11 @@ struct Seat {
     usage_unknown: bool,
 }
 impl Seat {
+    fn count_tokens(&mut self, tokens: u64) {
+        if let Some(total) = self.tokens.checked_add(tokens) { self.tokens = total; }
+        else { self.usage_unknown = true; }
+    }
+
     fn new(name: &'static str, model: &str) -> Self {
         Self {
             name,

@@ -47,7 +47,7 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         raw: None,
         tokens: 0,
         model: None,
-        detail: Some(e.to_string()),
+        detail: Some(if e.kind == council::sandbox_guard::SANDBOX_UNAVAILABLE { e.to_string() } else { e.message }),
     };
     let home = b.home().unwrap_or(store);
     let mut readable = council::evidence_dirs(std::path::Path::new(cwd), home, Some(store), &request.prompt);

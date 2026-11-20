@@ -102,9 +102,8 @@ pub fn run_with_events(
         && c.cost.cut.is_empty()) {
         return finish(&dir, &existing, true);
     }
-    for name in MEMBERS {
-        leaves.write(store, &format!("council-{name}"))?;
-    }
+    let packet_sessions = MEMBERS.into_iter().map(|name| leaves.member_session(store, name, &key))
+        .collect::<Res<Vec<_>>>()?;
     let mut meter = Meter::open(
         &dir.join("council-spend.json"),
         &sha256(request.brief.as_bytes()),
@@ -117,11 +116,7 @@ pub fn run_with_events(
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
         let mut answer = member::ask_argon_with_leaves(&setup.argon, ask, &schema2_path, &leaves.content);
-        let receipt = crate::usage::receipt::UsageReceipt::from_raw(
-            answer.raw.as_deref(),
-            ARGON_MODEL,
-            answer.tokens,
-        );
+        let receipt = member::turn_usage(&answer, ARGON_MODEL);
         argon_meter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -307,7 +302,7 @@ pub fn run_with_events(
                         }
                     }
                 }
-                seat.tokens = seat.tokens.saturating_add(answer.tokens);
+                seat.count_tokens(answer.tokens);
                 if answer.status == Status::Ok {
                     if let Some(value) = &answer.output {
                         let complete = if index == 1 || index == 2 {
@@ -373,7 +368,7 @@ pub fn run_with_events(
                         raw_path: Some(&repair_path),
                     }));
                     protection.record(&mut seat.opted_out, &mut sandbox_reason);
-                    seat.tokens = seat.tokens.saturating_add(repaired.tokens);
+                    seat.count_tokens(repaired.tokens);
                     if repaired.status == Status::Ok {
                         let error = repaired.output.as_ref().map_or_else(
                             || Some("no position was returned".to_owned()),
@@ -439,7 +434,11 @@ pub fn run_with_events(
                     seat.model = model.to_owned();
                 }
                 let unknown = receipt.get("unpriced_tokens").and_then(Value::as_u64).unwrap_or(0);
-                seat.unpriced_tokens += unknown;
+                if let Some(total) = seat.unpriced_tokens.checked_add(unknown) {
+                    seat.unpriced_tokens = total;
+                } else {
+                    seat.usage_unknown = true;
+                }
                 seat.usage_unknown |= receipt.get("usage_unknown") == Some(&json!(true));
                 if unknown > 0 || seat.usage_unknown { seat.usd = None; }
                 else if seat.unpriced_tokens == 0 {
@@ -536,11 +535,12 @@ pub fn run_with_events(
         converge::settle(claim);
     }
     seats[1].tokens = meter.tokens();
-    seats[1].usd = meter.priced().then_some(meter.spent_usd());
+    seats[1].usd = (meter.priced() && !seats[1].usage_unknown).then_some(meter.spent_usd());
     seats[1].unpriced_tokens = meter.unpriced_tokens();
     let seat_usd: f64 = seats.iter().filter_map(|s| s.usd).sum();
-    let usage_unknown = seats.iter().any(|s| s.usage_unknown);
-    let unpriced_tokens = seats.iter().map(|s| s.unpriced_tokens).sum();
+    let unpriced = seats.iter().map(|s| s.unpriced_tokens).try_fold(0u64, u64::checked_add);
+    let usage_unknown = unpriced.is_none() || seats.iter().any(|s| s.usage_unknown);
+    let unpriced_tokens = unpriced.unwrap_or_default();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
     let owner_alert = sandbox_reason.as_deref()
         .filter(|reason| previous.as_ref().and_then(|c| c.sandbox_unavailable.as_deref()) == Some(*reason))
@@ -550,13 +550,15 @@ pub fn run_with_events(
         question: request.brief.clone(),
         members: seats
             .into_iter()
-            .map(|s| Member {
+            .zip(packet_sessions)
+            .map(|(s, packet_session)| Member {
                 name: s.name.into(),
                 family: family(&s.model).into(),
                 model: s.model,
                 status: s.status,
                 sandbox: s.opted_out.then(|| "opted_out".into()),
-                tokens: s.tokens,
+                packet_session: Some(packet_session),
+                tokens: (!s.usage_unknown).then_some(s.tokens),
                 usd: s.usd,
                 unpriced_tokens: s.unpriced_tokens,
                 usage_unknown: s.usage_unknown,

@@ -270,6 +270,10 @@ pub fn digest(council: &Council, path: &std::path::Path, reused: bool) -> Value 
         "council_path": path,
     });
     for (row, member) in result["members"].as_array_mut().unwrap().iter_mut().zip(&council.members) {
+        if member.usage_unknown {
+            row["tokens"] = Value::Null;
+            row["usage_unknown"] = json!(true);
+        }
         if let Some(mode) = &member.sandbox { row["sandbox"] = json!(mode); }
     }
     if let Some(alert) = &council.owner_alert { result["owner_alert"] = json!(alert); }
