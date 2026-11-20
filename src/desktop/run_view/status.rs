@@ -97,3 +97,7 @@ pub(super) fn panel(text: PanelText, cx: &gpui_kit::App) -> gpui_kit::AnyElement
             .into_any_element()
     }).into_any_element()
 }
+
+#[cfg(test)]
+#[path = "status_accept.rs"]
+mod accept;
