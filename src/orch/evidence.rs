@@ -404,6 +404,7 @@ fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
 }
 mod runner;
 pub(crate) use runner::guard_verify;
+pub(super) use runner::record_accept_with_lane;
 pub use runner::{
     accept_output_path, module_lane, record_accept, record_verify, scratch_dir, unit_lane,
     REQUIRED_REVIEWS,
@@ -423,7 +424,7 @@ pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<Shel
                 .ok_or_else(|| invalid("missing FULL TEST command"))?
         }
     };
-    let result = run_scratch(
+    let (result, _) = run_scratch(
         store,
         &command,
         repo,
@@ -768,7 +769,7 @@ pub fn record_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Re
     let brief = unit_brief(store, unit)?;
     let module = unit_module(store, unit)?;
     for entry in &brief.test_matrix {
-        let result = run_scratch(
+        let (result, _) = run_scratch(
             store,
             &entry.command,
             repo,

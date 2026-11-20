@@ -135,8 +135,11 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
         &k,
         &|k| Ok(validation::key_for(store, module, repo)? == *k),
         &mut || {
-            let result = super::record_accept(store, module, repo)?;
-            let value = json!({"exit_code": result.exit_code, "output": result.output, "timed_out": result.timed_out});
+            let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
+            let value = json!({
+                "exit_code": result.exit_code, "output": result.output,
+                "timed_out": result.timed_out, "lane": lane
+            });
             ran = Some(result);
             Ok(value)
         },

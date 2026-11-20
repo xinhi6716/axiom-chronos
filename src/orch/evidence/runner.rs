@@ -52,7 +52,7 @@ pub(super) fn run_scratch(
     repo: &Path,
     dir: &Path,
     build: Build,
-) -> Res<ShellRun> {
+) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store);
     crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
     let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
@@ -68,7 +68,7 @@ pub(super) fn run_scratch(
             &store.join("evidence/environment.jsonl"),
             &serde_json::json!({"command": command,"scratch":dir,"runtime":runtime}),
         )?;
-        let _lane = match build {
+        let lane = match build {
             Build::Shared => {
                 env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
                 None
@@ -81,7 +81,8 @@ pub(super) fn run_scratch(
             Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
             Build::Lane(_) => base::proc::run_shell_env,
         };
-        run(command, repo, Duration::from_secs(1800), &env)
+        let result = run(command, repo, Duration::from_secs(1800), &env)?;
+        Ok((result, lane.map(|(number, _lease)| number)))
     })();
     drop(lease);
     let cleanup =
@@ -93,6 +94,14 @@ pub(super) fn run_scratch(
 }
 
 pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
+    record_accept_with_lane(store, module, repo).map(|(result, _)| result)
+}
+
+pub(in crate::orch) fn record_accept_with_lane(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+) -> Res<(ShellRun, Option<usize>)> {
     let m = map(store)?
         .modules
         .into_iter()
@@ -110,7 +119,7 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
         })
         .collect::<Res<Vec<_>>>()?;
     let candidate = snapshot(repo, &m.paths);
-    let result = run_scratch(
+    let (result, lane) = run_scratch(
         store,
         &m.accept_command,
         repo,
@@ -146,7 +155,7 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
             ),
         )?;
     }
-    Ok(result)
+    Ok((result, lane))
 }
 pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
     let (home, owner) = crate::orch::store::storage_context(store);
@@ -328,6 +337,7 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
             &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
             Build::Lane(&module),
         )
+        .map(|(result, _)| result)
     };
     let mut result = match cached {
         Some(pass) => ShellRun {
