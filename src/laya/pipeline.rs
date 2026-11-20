@@ -331,8 +331,35 @@ pub fn dry_run_json(home: &Path) -> Res<String> {
     serde_json::to_string_pretty(&report).map_err(|e| Failure::new("json", e.to_string()))
 }
 
+const LAYA_USAGE: &str = "unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run|distill";
+
+fn distill_args(home: &Path, args: &[String]) -> Result<(), CliError> {
+    let mut stores = Vec::new();
+    let mut out = None;
+    let mut apply = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = |args: &mut std::slice::Iter<'_, String>| {
+            args.next().filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .map(PathBuf::from).ok_or_else(|| usage(format!("{arg} needs a path")))
+        };
+        match arg.as_str() {
+            "--receipts" => stores.push(value(&mut args)?),
+            "--out" if out.is_none() => out = Some(value(&mut args)?),
+            "--apply" if !apply => apply = true,
+            _ => return Err(usage(format!("invalid distill option {arg}"))),
+        }
+    }
+    if stores.is_empty() {
+        return Err(usage("--receipts required"));
+    }
+    let out = out.ok_or_else(|| usage("--out required"))?;
+    Ok(crate::laya::distill::run(home, &stores, &out, apply)?)
+}
+
 fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
     match sub {
+        "distill" => distill_args(home, args)?,
         "status" => {
             flags(args, &[])?;
             print!("{}", status_text(home)?);
@@ -393,18 +420,18 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
             if args != ["--dry-run"] { return Err(usage("real runs need curate, bundle, eval and promote separately")); }
             println!("{}", dry_run_json(home)?);
         }
-        _ => return Err(usage("unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run")),
+        _ => return Err(usage(LAYA_USAGE)),
     }
     Ok(())
 }
 pub fn cli(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("");
     if ![
-        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run",
+        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run", "distill",
     ]
     .contains(&sub)
     {
-        eprintln!("axiom: laya: unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run");
+        eprintln!("axiom: laya: {LAYA_USAGE}");
         return 2;
     }
     let Some(home) = std::env::var_os("AXIOM_DATA_HOME")
