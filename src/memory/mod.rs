@@ -81,6 +81,7 @@ pub struct Memory {
     home: PathBuf,
     root: PathBuf,
     db_path: PathBuf,
+    graph_tx: &'static dyn crate::seams::GraphTx,
 }
 pub struct MemoryReader {
     db: Connection,
@@ -131,12 +132,18 @@ impl Memory {
     }
 
     pub fn open(home: &Path) -> Res<Self> {
+        let graph_tx = match crate::seams::graph_tx() {
+            Ok(adapter) => adapter,
+            Err(e) if e.kind == "seam_not_installed" => &crate::graph::store::GraphTxAdapter,
+            Err(e) => return Err(e),
+        };
         let root = home.join("memory");
         std::fs::create_dir_all(&root).map_err(err)?;
         let m = Self {
             home: home.to_path_buf(),
             db_path: root.join("memory.db"),
             root,
+            graph_tx,
         };
         m.migrate()?;
         Ok(m)
@@ -171,7 +178,7 @@ impl Memory {
             [],
         )
         .map_err(err)?;
-        crate::graph::store::migrate(&tx)?;
+        self.graph_tx.migrate(&tx)?;
         tx.commit().map_err(err)
     }
     fn connect(&self) -> Res<Connection> {
@@ -286,48 +293,30 @@ impl Memory {
             }
             found
         };
-        if let Some(id) = duplicate {
+        let id = if let Some(id) = duplicate {
             // Recording the same verified files again re-confirms the entry.
             tx.execute(
                 "UPDATE entries SET confirmed = ? WHERE id = ?",
                 params![now(), id],
             )
             .map_err(err)?;
-            let graph = typed
-                .map(|t| crate::graph::store::apply_typed(&tx, root, id, t))
-                .transpose()?;
-            if graph.is_some() {
-                tx.execute(
-                    "UPDATE g_meta SET revision=revision+1 WHERE singleton=1",
-                    [],
-                )
-                .map_err(err)?;
-            }
-            tx.commit().map_err(err)?;
-            let mut reply = json!({"status":"completed", "id":id, "files":files, "duplicate":true, "error":null});
-            if let Some(g) = graph {
-                reply["graph"] = json!(g);
-            }
-            return Ok(reply);
-        }
-        let created = now();
-        tx.execute("INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![args.project, args.unit, args.title.trim(), args.summary.trim(), args.body.trim(), args.symbols.join(" "), args.wish.trim(), serde_json::to_string(&files).map_err(err)?, args.project_dir, created, created]).map_err(err)?;
-        let id = tx.last_insert_rowid();
+            id
+        } else {
+            let created = now();
+            tx.execute("INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![args.project, args.unit, args.title.trim(), args.summary.trim(), args.body.trim(), args.symbols.join(" "), args.wish.trim(), serde_json::to_string(&files).map_err(err)?, args.project_dir, created, created]).map_err(err)?;
+            tx.last_insert_rowid()
+        };
         let graph = typed
-            .map(|t| crate::graph::store::apply_typed(&tx, root, id, t))
+            .map(|write| {
+                let input = serde_json::to_value(write).map_err(err)?;
+                self.graph_tx.apply_typed(&tx, root, id, &input)
+            })
             .transpose()?;
-        if graph.is_some() {
-            tx.execute(
-                "UPDATE g_meta SET revision=revision+1 WHERE singleton=1",
-                [],
-            )
-            .map_err(err)?;
-        }
         tx.commit().map_err(err)?;
         let mut reply =
-            json!({"status":"completed", "id":id, "files":files, "duplicate":false, "error":null});
+            json!({"status":"completed", "id":id, "files":files, "duplicate":duplicate.is_some(), "error":null});
         if let Some(g) = graph {
-            reply["graph"] = json!(g);
+            reply["graph"] = g;
         }
         Ok(reply)
     }
