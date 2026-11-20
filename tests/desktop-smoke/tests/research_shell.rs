@@ -188,6 +188,31 @@ fn corrupt_session_preferences_keep_research_usable(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn preferences_leave_overlapping_research_source_unchanged(cx: &mut TestAppContext) {
+    let copy = fixture_copy("rram");
+    let root = copy.join("project");
+    let before = tree_hash(&copy);
+    let (window, _) = open_research(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        &root,
+        seams(&root),
+    );
+    click(cx, window, "research-tab-dataset");
+    assert!(
+        shows(&capture(cx, window), "research-load", "Ready"),
+        "a read-only research source must remain usable"
+    );
+    assert_eq!(
+        tree_hash(&copy),
+        before,
+        "research preference saves must leave an overlapping source unchanged"
+    );
+}
+
+#[gpui_kit::test]
 fn research_navigation_is_selected(cx: &mut TestAppContext) {
     let (window, _) = open_shell(
         cx,
