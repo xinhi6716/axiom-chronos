@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fmt::Write};
 const INSTANCE_LINES: usize = 10;
 const WARNING_LINES: usize = 15;
 
-#[derive(Default, Serialize)]
+#[derive(Serialize)]
 struct AttemptTotals {
     #[serde(serialize_with = "token_total")]
     input_cached: Option<u128>,
@@ -18,6 +18,19 @@ struct AttemptTotals {
     usd: Option<f64>,
     known_usd: Option<f64>,
     unknown_count: usize,
+}
+
+impl Default for AttemptTotals {
+    fn default() -> Self {
+        Self {
+            input_cached: Some(0),
+            input_uncached: Some(0),
+            output: Some(0),
+            usd: None,
+            known_usd: None,
+            unknown_count: 0,
+        }
+    }
 }
 
 fn token_total<S: Serializer>(total: &Option<u128>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -43,9 +56,7 @@ impl AttemptTotals {
             (&mut self.input_uncached, uncached),
             (&mut self.output, output),
         ] {
-            if let Some(n) = value {
-                *total = Some(total.unwrap_or_default() + u128::from(n));
-            }
+            *total = total.zip(value).map(|(sum, count)| sum + u128::from(count));
         }
         if let Some(usd) = usd {
             self.known_usd = Some(self.known_usd.unwrap_or_default() + usd);
