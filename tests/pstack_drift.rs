@@ -1301,10 +1301,10 @@ tests = []
     finding(&fixture.check(), &["parser_must_keep_this_name"]);
 }
 
-fn real_root() -> PathBuf {
+fn real_root(repo: &Path) -> PathBuf {
     let root = env::var_os("AXIOM_PSTACK_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| repo().join("third_party/pstack"));
+        .unwrap_or_else(|| repo.join("third_party/pstack"));
     let required = guard::require_root(&root);
     assert!(
         required.is_ok(),
@@ -1315,11 +1315,10 @@ fn real_root() -> PathBuf {
     root
 }
 
-fn real_tree_check() {
-    let root = real_root();
-    let repo = repo();
+fn real_tree_check(repo: &Path) {
+    let root = real_root(repo);
     assert_clean(
-        &guard::check_tree(&root, &repo.join("engine/pstack-map"), &repo),
+        &guard::check_tree(&root, &repo.join("engine/pstack-map"), repo),
         "real vendored tree",
     );
 }
@@ -1327,13 +1326,13 @@ fn real_tree_check() {
 #[test]
 #[ignore]
 fn real_tree_every_unit_has_entry() {
-    real_tree_check();
+    real_tree_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn real_tree_enumeration_matches_fixture() {
-    let root = real_root();
+    let root = real_root(&repo());
     let expected = frozen_units();
     let actual: BTreeSet<_> = units(&root).into_keys().collect();
     let missing: Vec<_> = expected.difference(&actual).collect();
@@ -1349,25 +1348,25 @@ fn real_tree_enumeration_matches_fixture() {
 #[test]
 #[ignore]
 fn real_tree_deviation_entries_have_reason_and_evidence() {
-    real_tree_check();
+    real_tree_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn real_tree_versions_and_hashes_match() {
-    real_tree_check();
+    real_tree_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn real_tree_unit_hashes_current() {
-    real_tree_check();
+    real_tree_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn real_tree_emit_unit_hashes() {
-    let root = real_root();
+    let root = real_root(&repo());
     let text = guard::emit_hashes(&root);
     let expected = units(&root);
     let mut emitted = BTreeMap::new();
@@ -1391,8 +1390,8 @@ fn real_tree_emit_unit_hashes() {
     }
 }
 
-fn real_release_check() {
-    let root = real_root();
+fn real_release_check(repo: &Path) {
+    let root = real_root(repo);
     let _lock = RELEASE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let evidence = env::var_os("AXIOM_PSTACK_EVIDENCE")
         .expect("AXIOM_PSTACK_EVIDENCE must name evidence JSON lines");
@@ -1401,7 +1400,6 @@ fn real_release_check() {
         "evidence file does not exist: {:?}",
         evidence
     );
-    let repo = repo();
     let readiness = repo.join("docs/release-readiness-3.0.0.md");
     let text = fs::read_to_string(&readiness).expect("read release readiness");
     for section in ["## Fail-first evidence", "## Pstack adoption"] {
@@ -1412,7 +1410,7 @@ fn real_release_check() {
         );
     }
     assert_clean(
-        &guard::check_release(&root, &repo.join("engine/pstack-map"), &repo),
+        &guard::check_release(&root, &repo.join("engine/pstack-map"), repo),
         "release checks 9 through 12",
     );
 }
@@ -1420,25 +1418,25 @@ fn real_release_check() {
 #[test]
 #[ignore]
 fn release_every_unit_has_mechanism_or_deviation() {
-    real_release_check();
+    real_release_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn release_named_tests_ran_green_on_each_platform() {
-    real_release_check();
+    real_release_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn release_fail_first_evidence_listed() {
-    real_release_check();
+    real_release_check(&repo());
 }
 
 #[test]
 #[ignore]
 fn release_pstack_adoption_lists_deviations() {
-    real_release_check();
+    real_release_check(&repo());
 }
 
 #[test]

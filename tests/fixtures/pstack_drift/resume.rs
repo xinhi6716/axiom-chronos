@@ -193,3 +193,74 @@ fn fixture_po113_names_the_release_gate() {
         "PO-113 must name an executable release test"
     );
 }
+
+#[test]
+fn fixture_manual_gates_require_the_vendored_tree() {
+    const CHILD_GATE: &str = "AXIOM_PSTACK_FIXTURE_GATE";
+    if let Ok(gate) = env::var(CHILD_GATE) {
+        let repo = env::current_dir().unwrap();
+        match gate.as_str() {
+            "integration" => real_tree_check(&repo),
+            "release" => real_release_check(&repo),
+            _ => panic!("unknown fixture gate {gate:?}"),
+        }
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let alternate = fixture._tmp.path().join("alternate-pstack");
+    fs::rename(&fixture.root, &alternate).unwrap();
+    let evidence = fixture.evidence(&["windows", "linux"]);
+    let missing = format!("missing Pstack tree {}", fixture.root.display());
+    let mut failures = Vec::new();
+    for gate in ["integration", "release"] {
+        let run = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "fixture_manual_gates_require_the_vendored_tree"])
+            .current_dir(&fixture.repo)
+            .env(CHILD_GATE, gate)
+            .env("AXIOM_PSTACK_ROOT", &alternate)
+            .env("AXIOM_PSTACK_EVIDENCE", &evidence)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        if run.status.success() || !stdout.contains(&missing) {
+            failures.push(format!("{gate}: {}\n{stdout}", run.status));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "integration and release must reject absent vendoring despite the alternate root:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn fixture_release_red_evidence_requires_the_exact_test_row() {
+    let fixture = Fixture::new();
+    let evidence = fixture.evidence(&["windows", "linux"]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "release RED row names the exact test");
+    let readiness = fixture.repo.join("docs/release-readiness-3.0.0.md");
+    let valid = fs::read_to_string(&readiness).unwrap();
+    for wrong in [
+        valid.replace(NAMED_TEST, &format!("{NAMED_TEST}_sibling")),
+        valid
+            .replace(NAMED_TEST, "tests/fixture_gate.rs::another_test")
+            .replace("demo_is_enforced", NAMED_TEST),
+        valid.replace("| FAIL |", "| PASS |").replace(
+            "demo_is_enforced",
+            "FAIL appears in the assertion text",
+        ),
+    ] {
+        fs::write(&readiness, wrong).unwrap();
+        fixture.evidence(&["windows", "linux"]);
+        let expected = format!(
+            "{ROW}: {NAMED_TEST} lacks named-assertion fail-first evidence on stub tree"
+        );
+        assert_eq!(
+            fixture.release(),
+            vec![expected],
+            "only a failed stub-tree row for the exact test can supply its RED evidence"
+        );
+    }
+}
