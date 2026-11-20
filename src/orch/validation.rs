@@ -1,4 +1,7 @@
-use crate::base::{self, proc::ShellRun, Failure, Res};
+use crate::{
+    base::{self, proc::ShellRun, Failure, Res},
+    storage::{self, Class, Lease, Ledger, Owner},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -63,31 +66,66 @@ pub fn lookup(store: &Path, k: &ValidationKey) -> Res<Option<Value>> {
 pub fn lanes() -> usize {
     2
 }
+const BUILD_LANES_DIR: &str = "build-lanes";
+
 pub fn lane_target(lane: usize) -> PathBuf {
-    crate::base::data_home()
-        .unwrap_or_else(|error| {
-            eprintln!("build lane {lane}: {error}; using config home for build-lanes");
-            crate::base::axiom_home()
-        })
-        .join("build-lanes")
+    build_lane_home(lane)
+        .join(BUILD_LANES_DIR)
         .join(lane.to_string())
+}
+
+fn build_lane_home(lane: usize) -> PathBuf {
+    base::data_home().unwrap_or_else(|error| {
+        eprintln!("build lane {lane}: {error}; using config home for build-lanes");
+        base::axiom_home()
+    })
+}
+
+pub(super) struct BuildLaneLease {
+    _ledger: Lease,
+    _slot: File,
 }
 
 pub(super) fn lease_build_lane(
     repo: &Path,
     module: &str,
     env: &mut Vec<(String, String)>,
-) -> Res<Option<(usize, File)>> {
+) -> Res<Option<(usize, BuildLaneLease)>> {
     if !repo.join("Cargo.toml").try_exists().map_err(io)? {
         return Ok(None);
     }
     let count = lanes();
     let preferred = usize::from(Sha256::digest(module.as_bytes())[0]) % count;
+    let home = std::path::absolute(build_lane_home(preferred)).map_err(io)?;
+    let home = storage::ledger::normalize(&home);
+    let pool = home.join(BUILD_LANES_DIR);
+    fs::create_dir_all(&pool).map_err(io)?;
+    let ledger = Ledger::open(&home)?;
+    let owner = Owner {
+        project: storage::SYSTEM_PROJECT.into(),
+        wish: None,
+    };
+    let meta = json!({"lane": true});
     let mut slots = Vec::with_capacity(count);
     for offset in 0..count {
         let number = (preferred + offset) % count;
-        let target = std::path::absolute(lane_target(number)).map_err(io)?;
-        fs::create_dir_all(&target).map_err(io)?;
+        let target = pool.join(number.to_string());
+        let normalized = storage::ledger::normalize(&target);
+        let same_path = if cfg!(windows) {
+            normalized.as_os_str().eq_ignore_ascii_case(target.as_os_str())
+        } else {
+            normalized == target
+        };
+        if !same_path {
+            return Err(invalid(format!(
+                "build lane resolves to another path: {}",
+                target.display()
+            )));
+        }
+        if target.try_exists().map_err(io)? && ledger.get(&target)?.is_none() {
+            fs::create_dir_all(&target).map_err(io)?;
+            ledger.register(&target, Class::BuildCache, &owner, meta.clone())?;
+        }
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -101,12 +139,21 @@ pub(super) fn lease_build_lane(
         for (index, (_, _, lock)) in slots.iter().enumerate() {
             match lock.try_lock() {
                 Ok(()) => {
-                    let (number, target, lease) = slots.swap_remove(index);
+                    let (number, target, slot) = slots.swap_remove(index);
+                    let lease = ledger.lease(&target)?;
+                    fs::create_dir_all(&target).map_err(io)?;
+                    ledger.register(&target, Class::BuildCache, &owner, meta)?;
                     env.push((
                         "CARGO_TARGET_DIR".into(),
                         target.to_string_lossy().into_owned(),
                     ));
-                    return Ok(Some((number, lease)));
+                    return Ok(Some((
+                        number,
+                        BuildLaneLease {
+                            _ledger: lease,
+                            _slot: slot,
+                        },
+                    )));
                 }
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(error)) => return Err(io(error)),
