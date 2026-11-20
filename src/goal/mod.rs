@@ -470,11 +470,10 @@ pub fn set_status_with_batch(
         ));
     }
     if status == "done" {
+        crate::orch::require_change_project(&goal)?;
         if goal.project.is_some() {
-            crate::orch::done_gate(
-                &crate::orch::store_for_goal(home, &goal)?,
-                goal.mode.as_deref() == Some("change"),
-            )?;
+            let store = crate::orch::store_for_goal(home, &goal)?;
+            crate::orch::done_gate(&store, goal.mode.as_deref() == Some("change"))?;
         }
     }
     let mut note = note.unwrap_or("").to_string();
