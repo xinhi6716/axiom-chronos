@@ -144,3 +144,52 @@ fn fixture_errata_rows_match_map() {
         }
     }
 }
+
+#[test]
+fn fixture_potato_index_is_separate_from_pstack_fragments() {
+    let fixture = Fixture::new();
+    put(
+        &fixture.maps,
+        "potato.toml",
+        "[[entry]]\nid = \"PO-01\"\ndisposition = \"reference\"\nowner = \"demo\"\nreason = \"Reference unit\"\n",
+    );
+    assert_clean(
+        &fixture.check(),
+        "the separate Potato index leaves Pstack coverage intact",
+    );
+}
+
+#[test]
+fn fixture_real_tree_hash_check_needs_no_output_file() {
+    let fixture = Fixture::new();
+    let run = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "real_tree_emit_unit_hashes"])
+        .env("AXIOM_PSTACK_ROOT", &fixture.root)
+        .env_remove("AXIOM_PSTACK_EMIT")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "real-tree hash check must run with no output filename:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+#[test]
+fn fixture_po113_names_the_release_gate() {
+    let run = std::process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--list",
+            "release_every_unit_has_mechanism_or_deviation",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success()
+            && String::from_utf8_lossy(&run.stdout)
+                .lines()
+                .any(|line| { line == "release_every_unit_has_mechanism_or_deviation: test" }),
+        "PO-113 must name an executable release test"
+    );
+}
