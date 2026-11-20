@@ -9,29 +9,144 @@ fn configured(home: &Path) -> io::Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err),
     };
-    let mut lines = text
-        .lines()
-        .map(|line| {
-            line.split_once('#')
-                .map_or(line, |(content, _)| content)
-                .trim()
-        })
-        .filter(|line| !line.is_empty());
-    let table = lines.next();
-    let setting = lines.next().and_then(|line| line.split_once('='));
-    match (table, setting, lines.next()) {
-        (Some("[sandbox]"), Some((key, value)), None) if key.trim() == "allow_unsandboxed" => {
-            match value.trim() {
-                "true" => Ok(true),
-                "false" => Ok(false),
-                _ => Err(io::Error::other("allow_unsandboxed must be a boolean")),
+    let mut table = Vec::new();
+    let mut found_table = false;
+    let mut setting = None;
+    for statement in statements(&text)? {
+        if let Some(header) = statement.strip_prefix('[') {
+            let (header, array) = match header.strip_prefix('[') {
+                Some(header) => (header.strip_suffix("]]"), true),
+                None => (header.strip_suffix(']'), false),
+            };
+            let (key, rest) = key_path(header.ok_or_else(invalid_config)?)?;
+            if !rest.is_empty() {
+                return Err(invalid_config());
+            }
+            if key.first().is_some_and(|name| name == "sandbox") {
+                if key.len() == 1 {
+                    if array || found_table {
+                        return Err(invalid_config());
+                    }
+                    found_table = true;
+                } else if key[1] == "allow_unsandboxed" {
+                    return Err(invalid_config());
+                }
+            }
+            table = key;
+        } else {
+            let (key, rest) = key_path(statement)?;
+            let value = rest.strip_prefix('=').ok_or_else(invalid_config)?.trim();
+            if value.is_empty() || (table.is_empty() && key[0] == "sandbox") {
+                return Err(invalid_config());
+            }
+            if table == ["sandbox"] && key[0] == "allow_unsandboxed" {
+                if setting.is_some() || key.len() != 1 {
+                    return Err(invalid_config());
+                }
+                setting = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(io::Error::other("allow_unsandboxed must be a boolean")),
+                });
             }
         }
-        (None, None, None) => Ok(false),
-        _ => Err(io::Error::other(
-            "expected the [sandbox] allow_unsandboxed setting",
-        )),
     }
+    Ok(setting.unwrap_or(false))
+}
+
+fn invalid_config() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "malformed or ambiguous sandbox configuration")
+}
+
+fn key_path(mut text: &str) -> io::Result<(Vec<String>, &str)> {
+    let mut keys = Vec::new();
+    loop {
+        text = text.trim_start();
+        let end = match text.as_bytes().first() {
+            Some(b'\'' | b'"') => string_end(text.as_bytes(), 0, false)?,
+            _ => text
+                .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+                .unwrap_or(text.len()),
+        };
+        if end == 0 {
+            return Err(invalid_config());
+        }
+        let (key, tail) = text.split_at(end);
+        let value = if let Some(literal) = key.strip_prefix('\'') {
+            literal.strip_suffix('\'').ok_or_else(invalid_config)?.to_owned()
+        } else if key.starts_with('"') {
+            serde_json::from_str(key).map_err(io::Error::other)?
+        } else {
+            key.to_owned()
+        };
+        keys.push(value);
+        match tail.trim_start().strip_prefix('.') {
+            Some(next) => text = next,
+            None => return Ok((keys, tail.trim_start())),
+        }
+    }
+}
+
+fn string_end(bytes: &[u8], start: usize, allow_multiline: bool) -> io::Result<usize> {
+    let quote = bytes[start];
+    let multiline = allow_multiline && bytes.get(start..start + 3) == Some(&[quote; 3]);
+    let mut at = start + if multiline { 3 } else { 1 };
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\\' if quote == b'"' => at += 2,
+            b'\n' | b'\r' if !multiline => return Err(invalid_config()),
+            byte if byte == quote && !multiline => return Ok(at + 1),
+            byte if byte == quote && bytes.get(at..at + 3) == Some(&[quote; 3]) => {
+                let end = at + bytes[at..].iter().take_while(|&&byte| byte == quote).count();
+                return if end - at <= 5 { Ok(end) } else { Err(invalid_config()) };
+            }
+            _ => at += 1,
+        }
+    }
+    Err(invalid_config())
+}
+
+fn statements(text: &str) -> io::Result<Vec<&str>> {
+    let bytes = text.as_bytes();
+    let mut brackets = Vec::new();
+    let mut statements = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\'' | b'"' => {
+                at = string_end(bytes, at, true)?;
+                continue;
+            }
+            b'[' => brackets.push(b']'),
+            b'{' => brackets.push(b'}'),
+            b']' | b'}' if brackets.pop() != Some(byte) => return Err(invalid_config()),
+            b'\n' | b'#' if brackets.is_empty() => {
+                let statement = text[start..at].trim();
+                if !statement.is_empty() {
+                    statements.push(statement);
+                }
+                if byte == b'#' {
+                    at += bytes[at..].iter().position(|&byte| byte == b'\n')
+                        .unwrap_or(bytes.len() - at);
+                }
+                start = (at + 1).min(bytes.len());
+            }
+            b'#' => {
+                at += bytes[at..].iter().position(|&byte| byte == b'\n')
+                    .unwrap_or(bytes.len() - at);
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if !brackets.is_empty() {
+        return Err(invalid_config());
+    }
+    let last = text[start..].trim();
+    if !last.is_empty() {
+        statements.push(last);
+    }
+    Ok(statements)
 }
 
 pub(super) fn record(home: &Path, program: &OsStr, reason: &str) -> Res<()> {

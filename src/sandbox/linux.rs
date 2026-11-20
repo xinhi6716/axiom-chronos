@@ -138,7 +138,7 @@ fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     }
 }
 
-fn filter(network: bool) -> Vec<libc::sock_filter> {
+fn filter(network: bool) -> (Vec<libc::sock_filter>, usize) {
     use libc::*;
     const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
     const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -175,7 +175,6 @@ fn filter(network: bool) -> Vec<libc::sock_filter> {
         SYS_ptrace,
         SYS_process_vm_writev,
         SYS_pidfd_getfd,
-        SYS_kill,
         SYS_tkill,
         SYS_rt_sigqueueinfo,
         SYS_rt_tgsigqueueinfo,
@@ -204,16 +203,30 @@ fn filter(network: bool) -> Vec<libc::sock_filter> {
         program.push(jump(BPF_JMP | BPF_JEQ | BPF_K, syscall as u32, 0, 1));
         program.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32));
     }
-    program.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
-    program
+    program.extend([
+        jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_kill as u32, 0, 4),
+        stmt(BPF_LD | BPF_W | BPF_ABS, 16),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 2, 0),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    ]);
+    let group_operand = program.len() - 3;
+    (program, group_operand)
 }
 
 pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
     available().map_err(unavailable)?;
     let ruleset = ruleset(policy).map_err(|err| unavailable(format!("Landlock rules: {err}")))?;
-    let filters = filter(policy.network);
+    let (mut filters, group_operand) = filter(policy.network);
+    cmd.process_group(0);
     unsafe {
         cmd.pre_exec(move || {
+            let pid = libc::getpid();
+            if libc::getpgrp() != pid {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
+            filters[group_operand].k = (-pid) as u32;
             check(libc::syscall(
                 libc::SYS_close_range,
                 3u32,
@@ -228,7 +241,7 @@ pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
             ))?;
             let program = libc::sock_fprog {
                 len: filters.len() as u16,
-                filter: filters.as_ptr().cast_mut(),
+                filter: filters.as_mut_ptr(),
             };
             check(libc::syscall(
                 libc::SYS_seccomp,
