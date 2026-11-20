@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(crate) mod clock;
 pub mod events;
 pub mod goal;
 pub mod ipc;
