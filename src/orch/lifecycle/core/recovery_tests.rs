@@ -76,6 +76,16 @@ impl Fixture {
     fn checkpoint(&self, unit: &str) -> Value {
         serde_json::from_slice(&fs::read(self.store.join(format!("checkpoints/{unit}.json"))).unwrap()).unwrap()
     }
+
+    fn journal(&self, id: &str) -> Vec<Value> {
+        let path = self.store.join("receipts/attempts.jsonl");
+        match fs::read_to_string(path) {
+            Ok(text) => text.lines().map(|s| serde_json::from_str::<Value>(s).unwrap())
+                .filter(|r| r["attempt_id"] == id).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => panic!("could not read the receipt journal: {e}"),
+        }
+    }
 }
 
 #[test]
@@ -119,12 +129,47 @@ fn restart_after_claim_before_open_dispatches_once_for_the_reserved_work() {
     assert_ne!(marker, logical);
     let id = f.begin("a").unwrap();
     assert_eq!(id, logical, "a pre-open crash must recover the same reserved work before dispatch");
+    let cp = f.checkpoint("a");
+    let period = cp["receipt_id"].as_str().unwrap_or(&id);
+    let open = f.journal(period);
+    assert!(open.len() == 1 && open[0]["kind"] == "open" && open[0]["pid"] == std::process::id(),
+        "recovered receipt must be durable for the dispatching owner before the worker starts");
     assert_eq!(f.begin("a").unwrap_err().kind, "already_running");
     let finished = orch::finish_unit(&f.store, "a", &id, &f.repo, "sol", "gpt-worker", &json!({"status":"completed"})).unwrap();
     assert_eq!(finished.verify_exit, Some(0));
     let rows = orch::evidence(&f.store, "a").unwrap();
     assert_eq!(rows.iter().filter(|r| r.kind == "run").count(), 1);
     assert_eq!(rows.iter().filter(|r| r.kind == "verify").count(), 1);
+    let rows = f.journal(period);
+    assert!(rows.len() == 2 && rows[1]["end"] == "completed", "finish and cleanup must publish one terminal receipt");
+}
+
+#[test]
+fn restart_reconciles_dead_periods_while_preserving_live_owners() {
+    let f = Fixture::new();
+    let live = f.begin("b").unwrap();
+    f.child("claimed");
+    let first = f.checkpoint("a")["attempt_id"].as_str().unwrap().to_owned();
+    assert_eq!(f.begin("b").unwrap_err().kind, "already_running");
+    let rows = f.journal(&first);
+    assert!(rows.len() == 2 && rows[1]["end"] == "crashed",
+        "restarting a different unit must settle the dead owner exactly once");
+    f.child("worker_done");
+    let cp = f.checkpoint("a");
+    let second = cp["receipt_id"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(cp["attempt_id"], first);
+    assert_eq!(f.begin("b").unwrap_err().kind, "already_running");
+    assert_eq!(f.begin("b").unwrap_err().kind, "already_running");
+    let rows = f.journal(second);
+    assert!(rows.len() == 2 && rows[1]["end"] == "crashed", "the second accounting period must settle once");
+    assert_eq!(f.journal(&first).len(), 2);
+    let live_rows = f.journal(&live);
+    assert!(live_rows.len() == 1 && live_rows[0]["kind"] == "open", "restart must preserve the matching live owner");
+    assert_eq!(f.begin("a").unwrap(), first);
+    assert_eq!(lifecycle::checkpoint_worker(&f.store, "a", &first, None).unwrap(), Some(json!({"status":"completed"})));
+    orch::release_claim(&f.store, "a", &first).unwrap();
+    orch::release_claim(&f.store, "b", &live).unwrap();
 }
 
 #[test]
