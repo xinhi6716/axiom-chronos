@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 struct RunFixture {
     _temp: tempfile::TempDir,
     repo: std::path::PathBuf,
@@ -8,39 +11,23 @@ struct RunFixture {
 }
 impl RunFixture {
     fn new(route: &str, settings: &str) -> Self {
-        use std::{fs, process::Command};
+        use std::fs;
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         let store = axiom::orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
         let path = store.join("u1.brief");
+        let verify = proof_fixture::verify_with_quality(&store, "u1", "echo ok");
         let risk = if route.is_empty() { "RISK trivial\n" } else { "" };
         fs::write(
             &path,
-            format!("GOAL build\n{risk}SCOPE src/mod.py\nVERIFY echo ok\n{settings}\n"),
+            format!("GOAL build\n{risk}SCOPE src/mod.py\nVERIFY {verify}\n{settings}\n"),
         )
         .unwrap();
         fs::write(
@@ -265,7 +252,8 @@ unittest.main(verbosity=2)
 "#;
         std::fs::write(f._temp.path().join("test-template"), test).unwrap();
         let command = format!("\"{}\" tests/matrix.py {mode}", common::python());
-        std::fs::write(f.store.join("u1.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/ tests/\nVERIFY echo verified > verified.txt\nCONTRACT matrix behavior is protected\nTEST_MATRIX\na | behaviour | tests/matrix.py::test_case | checks implementation | {command}\nb | edge | tests/matrix.py::test_case | checks again | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n")).unwrap();
+        let verify = proof_fixture::verify_with_quality(&f.store, "u1", "echo verified > verified.txt");
+        std::fs::write(f.store.join("u1.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/ tests/\nVERIFY {verify}\nCONTRACT matrix behavior is protected\nTEST_MATRIX\na | behaviour | tests/matrix.py::test_case | checks implementation | {command}\nb | edge | tests/matrix.py::test_case | checks again | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n")).unwrap();
         let wrapper = f._temp.path().join("fake.py");
         let original = std::fs::read_to_string(&wrapper).unwrap();
         let hook = format!(r#"
@@ -305,7 +293,7 @@ sys.stdin = Input()
 fn verified_unit_never_refused() {
     let f=RunFixture::new("ROUTING\n  default sol/xhigh parser reason", "");
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"run".into(),command:"gpt-6-terra".into(),exit_code:0,commit:String::new(),ts:"now".into()}).unwrap();
-    axiom::orch::record_verify(&f.store,"u1",&f.repo).unwrap();
+    assert_eq!(axiom::orch::record_verify(&f.store,"u1",&f.repo).unwrap().exit_code, 0);
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"accept".into(),command:"echo ok".into(),exit_code:0,commit:axiom::orch::snapshot(&f.repo,&["src/mod.py".into()]),ts:"now".into()}).unwrap();
     assert!(matches!(axiom::orch::begin_unit(&f.store,"u1","sol",&f.repo,true).unwrap(),axiom::orch::Begin::Reused));
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"review".into(),command:"engine-astra:gpt-6-astra".into(),exit_code:0,commit:axiom::orch::snapshot(&f.repo,&["src/mod.py".into()]),ts:"now".into()}).unwrap();
