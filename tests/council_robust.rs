@@ -1191,6 +1191,16 @@ fn member_pack_writes_packet_manifest() {
         status: Status::Failed, output: None, raw: None, tokens: 0, model: None, detail: None
     }, &AtomicBool::new(false)).unwrap();
     assert_eq!(rerun["reused"], false, "PO-87: changed leaf bytes invalidate the saved session");
+    for member in ["astra", "fable", "argon"] {
+        let old = council::packet::manifest_path(&store, &format!("council-{member}"));
+        let manifest: PacketManifest = serde_json::from_slice(&fs::read(old).unwrap()).unwrap();
+        assert_eq!(manifest.leaves[0].sha256, expected_sha, "PO-87: a later run must preserve the original session evidence");
+        let record = serde_json::from_slice::<Value>(&fs::read(request.plan_path.with_file_name("council.json")).unwrap()).unwrap();
+        let seat = record["members"].as_array().unwrap().iter().find(|s| s["name"] == member).unwrap();
+        let session = seat["packet_session"].as_str().expect("member must name its producing packet");
+        let next: PacketManifest = serde_json::from_slice(&fs::read(council::packet::manifest_path(&store, session)).unwrap()).unwrap();
+        assert_eq!(next.leaves[0].sha256, sha256_hex(b"# changed leaf\n"));
+    }
     fs::write(&leaf, [0xff]).unwrap();
     let invalid = council::packet::build_member_pack(&store, "invalid-leaf", "", &[leaf], Some(&home));
     assert!(invalid.is_err() && !council::packet::manifest_path(&store, "invalid-leaf").exists(),
@@ -1317,6 +1327,11 @@ fn reading_member_started_through_readonly_sandbox() {
     let (digest, _) = opt_case.run(&opt_case.setup("no-claims", "raw-valid"));
     assert_eq!(digest["degraded"], false, "PO-143: explicit opt-out allows the round to run: {digest}");
     let stored = opt_case.stored();
+    let work = opt_case.temp.path().join("council");
+    let record: Value = serde_json::from_slice(&fs::read(work.join("record.json")).unwrap()).unwrap();
+    assert_eq!(record["members"], stored["members"], "PO-143: the durable record preserves each member's sandbox mode");
+    assert!(fs::read_to_string(work.join("readiness.md")).unwrap().contains("sandbox: opted_out"),
+        "PO-143: the readiness document records the explicit opt-out");
     for member in ["fable", "argon"] {
         let seat = stored["members"].as_array().unwrap().iter().find(|m| m["name"] == member).unwrap();
         assert_eq!(seat["sandbox"], "opted_out", "PO-143: record must show sandbox: opted_out for {member}: {seat}");
