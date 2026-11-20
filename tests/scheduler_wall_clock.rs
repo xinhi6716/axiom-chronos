@@ -433,6 +433,15 @@ fn wave_barrier_when_wall_clock_is_behind_persisted_verification() {
     orch_call(&f.bridge, json!(["schedule", "claim", "C"]));
     f.dispatch("C".into()).join().unwrap();
     check_barrier(&f, &receipts::compute(&f.store, 8).unwrap());
+    let run = receipts::read_runs(&f.store).unwrap().into_iter().find(|r| r.unit == "c1").unwrap();
+    assert!(run.ended_ms >= run.started_ms && run.ended_ms >= 4_102_444_800_000,
+        "C run end must use the persisted clock: {run:?}");
+    let evidence = orch::evidence(&f.store, "c1").unwrap();
+    assert!(!evidence.is_empty());
+    for row in evidence {
+        assert!(row.ts.as_str() >= "2100-01-01T00:00:00.000Z",
+            "C {} evidence must use the persisted clock: {}", row.kind, row.ts);
+    }
 }
 
 #[test]
