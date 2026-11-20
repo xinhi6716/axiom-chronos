@@ -361,7 +361,7 @@ fn matrix_runs_after_verify() {
     assert_eq!(turns[0]["params"]["outputSchema"]["title"],"axiom.self_check.v1");
 }
 #[test]
-fn every_codex_turn_of_a_unit_builds_in_its_module_lane() {
+fn writing_turns_build_in_the_module_lane_and_selfcheck_is_read_only() {
     let f = RunFixture::matrix("normal");
     std::fs::write(f.repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
     for args in [
@@ -379,16 +379,21 @@ fn every_codex_turn_of_a_unit_builds_in_its_module_lane() {
         .filter(|v: &serde_json::Value| v["method"] == "thread/start")
         .collect();
     assert_eq!(starts.len(), 3, "tests-first worker, worker and self-check: {log}");
-    let targets: Vec<&str> = starts
+    let (workers, selfcheck) = starts.split_at(2);
+    let targets: Vec<&str> = workers
         .iter()
         .map(|s| s["params"]["config"]["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"].as_str().unwrap_or("missing"))
         .collect();
     assert!(targets.iter().all(|t| *t == targets[0]), "{targets:?}");
     assert!(std::path::Path::new(targets[0]).ends_with(std::path::Path::new("lanes").join("m")), "{targets:?}");
-    for s in &starts {
+    for s in workers {
         let roots = s["params"]["config"]["sandbox_workspace_write"]["writable_roots"].as_array().unwrap();
         assert!(roots.iter().any(|root| root == targets[0]), "{s}");
     }
+    let review = &selfcheck[0]["params"];
+    assert_eq!(review["sandbox"], "read-only", "{review}");
+    assert!(review["config"]["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"].is_null(), "{review}");
+    assert!(review["config"]["sandbox_workspace_write"].is_null(), "{review}");
 }
 #[test]
 fn matrix_failed_and_not_run() {

@@ -62,7 +62,7 @@ fn dispatcher_background_matches_hook() {
     ];
     check(&wish, &requirements);
     assert!(!contains_all(&wish.replace(requirements[0], ""), &requirements));
-    let hook = read("src/hook/mod.rs");
+    let hook = read("src/hook/events.rs");
     check(&hook, &["store.join(\"modules.md\").is_file()", "Target::Module(m)", "claimed_modules(&store)", "claims.contains(&m)", "Run {} in the foreground; waiting needs no polling.", "subagent.unwrap_or(\"this agent\")"]);
     let docs = read("docs/bridge.md");
     check(&docs, &["The hook allows `chronos:dispatcher` with `run_in_background: true` only for an engine-claimed module: the goal store has `modules.md` and the target module is claimed. Otherwise it must run in the foreground."]);

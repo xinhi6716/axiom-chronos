@@ -296,7 +296,8 @@ fn a_handoff_is_written_and_read_back_intact() {
         );
     }
     assert!(
-        resume.stdout.contains("DIGEST\nunits: 1 (failed 1)"),
+        resume.stdout.contains("DIGEST\n")
+            && resume.stdout.contains("\nunits: 1 (failed 1)\n"),
         "{}",
         resume.stdout
     );
@@ -381,7 +382,8 @@ fn a_fresh_dispatcher_prompt_carries_the_digest_and_the_handoff() {
     assert!(prompt.starts_with("Carry out module m1. Project dir given."));
     assert!(prompt.contains("HANDOFF for module m1"));
     assert!(prompt.contains("next: dispatch fix unit a1-fix"));
-    assert!(prompt.contains("DIGEST\nunits: 1 (failed 1)"));
+    assert!(prompt.contains("DIGEST\n"));
+    assert!(prompt.contains("\nunits: 1 (failed 1)\n"));
     assert!(prompt.contains("a1  failed"));
 
     dispatcher_runs(&r, prompt);
@@ -651,7 +653,8 @@ fn compaction_brings_back_the_work_state() {
         .get("permissionDecision")
         .is_none());
     assert!(text.contains("HANDOFF for module m1"));
-    assert!(text.contains("DIGEST\nunits: 1 (failed 1)"));
+    assert!(text.contains("DIGEST\n"));
+    assert!(text.contains("\nunits: 1 (failed 1)\n"));
     assert!(call(&r, &read).is_none(), "once per compaction");
 
     lines.push_str(&boundary("c2"));
