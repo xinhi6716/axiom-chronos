@@ -43,12 +43,17 @@ fn unslop_rule_ids_detected() {
 }
 
 fn upstream_unslop(root: &std::path::Path) -> (&'static str, String) {
-    let vendored = root.join("third_party/pstack/skills/unslop/SKILL.md");
+    let vendor_dir = root.join("third_party/pstack");
+    let vendored = vendor_dir.join("skills/unslop/SKILL.md");
     match fs::read_to_string(&vendored) {
         Ok(text) => ("vendored", text),
         Err(err)
             if err.kind() == std::io::ErrorKind::NotFound
-                && !root.join("third_party/pstack").is_dir() =>
+                && !vendor_dir.try_exists().expect("inspect vendor directory")
+                && !root
+                    .join("engine/pstack-triggers.toml")
+                    .try_exists()
+                    .expect("inspect pstack-skills manifest") =>
         {
             (
                 "snapshot",
@@ -206,12 +211,19 @@ fn every_vendored_unslop_rule_id_detected_or_judgment() {
     let judgment = axiom::prose::judgment_rules().expect("judgment catalog must load");
     let (source, upstream) = upstream_unslop(root);
     eprintln!("unslop rule source: {source}");
-    if root.join("third_party/pstack").is_dir() {
-        assert_eq!(
-            source, "vendored",
-            "vendored pstack present must be the source"
-        );
-    }
+    let skill_present = root
+        .join("third_party/pstack/skills/unslop/SKILL.md")
+        .try_exists()
+        .expect("inspect vendored skill");
+    assert_eq!(
+        source,
+        if skill_present {
+            "vendored"
+        } else {
+            "snapshot"
+        },
+        "source of unslop rule coverage"
+    );
     let rules = upstream
         .lines()
         .filter_map(|line| {

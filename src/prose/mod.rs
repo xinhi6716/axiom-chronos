@@ -33,7 +33,7 @@ pub fn lint_in_repo(text: &str, p: Profile, project: &Path) -> Vec<Hit> {
 }
 
 fn run(text: &str, p: Profile, project: Option<&Path>, source: Option<&Path>) -> Vec<Hit> {
-    let doc = Markdown::new(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let doc = Markdown::new(text);
     let mut out = Vec::new();
     style::run(&doc, &p, &mut out);
     visuals::run(&doc, &mut out);
@@ -63,28 +63,35 @@ pub fn judgment_rules() -> Result<Vec<(String, String)>, String> {
 }
 
 fn parse_judgment_rules(catalog: &str) -> Result<Vec<(String, String)>, String> {
+    let mut entries = catalog
+        .lines()
+        .enumerate()
+        .map(|(n, line)| (n + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    if !matches!(entries.next(), Some((_, "[judgment]"))) {
+        return Err("unslop_judgment.toml: expected [judgment]".into());
+    }
     let mut rules = Vec::new();
-    for (n, line) in catalog.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line == "[judgment]" {
-            continue;
-        }
-        let quoted = |s: &str| {
-            s.trim()
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .map(str::to_owned)
-        };
-        let (id, reason) = line
-            .split_once(" = ")
-            .and_then(|(id, reason)| Some((quoted(id)?, quoted(reason)?)))
+    for (line, entry) in entries {
+        let fields = text::rx!(r#"^"([0-9]+)"\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?$"#)
+            .captures(entry)
             .ok_or_else(|| {
-                format!(
-                    "unslop_judgment.toml line {}: expected \"id\" = \"reason\"",
-                    n + 1
-                )
+                format!("unslop_judgment.toml line {line}: expected a quoted numeric ID and reason")
             })?;
-        rules.push((id, reason));
+        let id = &fields[1];
+        let reason: String = serde_json::from_str(&fields[2])
+            .map_err(|e| format!("unslop_judgment.toml line {line}: {e}"))?;
+        if reason.trim().is_empty() {
+            return Err(format!(
+                "unslop_judgment.toml line {line}: empty reason for {id}"
+            ));
+        }
+        if rules.iter().any(|(seen, _)| seen == id) {
+            return Err(format!(
+                "unslop_judgment.toml line {line}: duplicate ID {id}"
+            ));
+        }
+        rules.push((id.to_owned(), reason));
     }
     if rules.is_empty() {
         return Err("unslop_judgment.toml lists no rules".into());
@@ -136,7 +143,7 @@ mod tests {
 }
 
 pub fn against_digest(text: &str, digest: &str) -> Vec<Hit> {
-    let doc = Markdown::new(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let doc = Markdown::new(text);
     let mut out = Vec::new();
     visuals::run(&doc, &mut out);
     digest::run(&doc, digest, &mut out);

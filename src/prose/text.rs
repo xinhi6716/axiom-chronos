@@ -39,6 +39,7 @@ pub(super) struct Markdown<'a> {
 
 impl<'a> Markdown<'a> {
     pub fn new(input: &'a str) -> Self {
+        let input = input.strip_prefix('\u{feff}').unwrap_or(input);
         let lines: Vec<_> = input.lines().collect();
         let mut prose = Vec::new();
         let mut fences = Vec::new();
