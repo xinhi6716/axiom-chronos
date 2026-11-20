@@ -395,7 +395,7 @@ Owner rule: 依授權與契約提供唯讀邊界；不把 prompt 限制當成 OS
 
 `engine/arch/baseline.json` 由 `measure.py --ratchet --rules tools/arch/ruled_r2.json` 產生，含正式 layers、24 條 upward 及 owners、所有 34 個模組的 fan_out_targets。後續 `--ratchet` 只刪除已解除的債務，不能重新加入向上邊、提高 targets，owners 與 owner_files 只能經 `--rules` 延伸。`--reference <integrator-baseline>` 檢查候選 baseline 相對整合器副本只縮小。`--merging <owner>` 要求該 owner 的向上 import 已消失，共同責任邊以 owner_files 分別檢查 importer 檔案。`--final` 要求完整 DAG 及最終 fan-out。
 
-整合器執行 `tests/arch_gates.rs` 時，以 `AXIOM_ARCH_BASELINE` 指向目前整合基準的獨立副本。`AXIOM_ARCH_MERGING_MODULES` 以逗號分隔本次合併的 owner，`AXIOM_ARCH_FINAL=1` 啟用最終檢查。指定至少一個 owner 或啟用最終檢查時，缺少副本就會失敗。
+整合器與 Linux 佇列必須匯出 `AXIOM_ARCH_BASELINE`，讓 `tests/arch_gates.rs` 讀取目前整合基準的獨立副本。`AXIOM_ARCH_MERGING_MODULES` 以逗號分隔本次合併的 owner，`AXIOM_ARCH_FINAL=1` 啟用最終檢查。指定至少一個 owner 或啟用最終檢查時，缺少副本就會失敗。
 
 本地單獨執行且未提供副本時，測試讀取 HEAD 與 `AXIOM_ARCH_BASE_REF`（預設 `r13/official`）的 Git 共同祖先所保存的 `engine/arch/baseline.json`。共同祖先可能保留整合分支在分岔後已清除的債務，因此本地檢查較弱。無法取得共同祖先的基準時，測試會報錯。只有本地檢查可用 `AXIOM_ARCH_NO_REFERENCE=1` 明確跳過比較，並輸出跳過原因。
 
