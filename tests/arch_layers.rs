@@ -108,10 +108,14 @@ fn layer_ranks() -> HashMap<String, usize> {
 
 fn unexpected_upward_uses<'a>(all: &'a [Use], ranks: &HashMap<String, usize>) -> Vec<&'a Use> {
     all.iter()
+        .filter(|u| OWNED.iter().any(|scope| in_scope(&u.file, scope)))
         .filter(|u| {
-            OWNED.iter().any(|scope| in_scope(&u.file, scope))
-                && ranks[u.from.as_str()] < ranks[u.to.as_str()]
-                && !RULED.iter().any(|rule| matches_rule(u, *rule))
+            let rank = |module: &str| {
+                ranks.get(module).unwrap_or_else(|| {
+                    panic!("ruled_r2.json has no layer for {module} at {}:{}", u.file, u.line)
+                })
+            };
+            rank(&u.from) < rank(&u.to) && !RULED.iter().any(|rule| matches_rule(u, *rule))
         })
         .collect()
 }
