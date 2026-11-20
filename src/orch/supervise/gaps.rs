@@ -5,17 +5,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-pub(super) fn consume(store: &Path, cursor: &mut u64) -> Res<()> {
-    for event in orch::events::read_events(store, *cursor)? {
-        if event.kind == "tool_gap" {
-            handle(store, &event)?;
-        }
-        *cursor = event.seq;
-    }
-    Ok(())
-}
-
-fn handle(store: &Path, event: &orch::events::Event) -> Res<()> {
+pub(super) fn handle(store: &Path, event: &orch::events::Event) -> Res<()> {
     let unit = event
         .unit
         .as_deref()

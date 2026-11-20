@@ -44,6 +44,7 @@ impl Drop for Running {
 enum Wake {
     Slot,
     Finished(String, Res<()>),
+    Decision(Res<()>),
 }
 
 pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
@@ -63,6 +64,8 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
         let mut renew = Instant::now();
         let mut prepared = BTreeMap::new();
         let mut event_cursor = 0;
+        let mut decisions = super::decisions::Queue::default();
+        let mut deciding = 0usize;
         loop {
             let refresh = Instant::now() >= renew;
             if refresh {
@@ -90,11 +93,34 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                 for task in tasks.0.values() {
                     task.stop.store(true, Ordering::Release);
                 }
-                if journal.stopped && tasks.0.is_empty() {
+                if journal.stopped && tasks.0.is_empty() && deciding == 0 {
                     return Ok(());
                 }
             } else {
-                super::gaps::consume(store, &mut event_cursor)?;
+                for event in orch::events::read_events(store, event_cursor)? {
+                    if event.kind == "tool_gap" {
+                        super::gaps::handle(store, &event)?;
+                    }
+                    event_cursor = event.seq;
+                    decisions.observe(&event);
+                }
+                decisions.adjudications(store)?;
+                if !decisions.is_empty() {
+                    let limit = super::decisions::limit()?;
+                    while deciding < limit {
+                        let Some(ticket) = decisions.pop() else {
+                            break;
+                        };
+                        let tx = tx.clone();
+                        let home = &home;
+                        deciding += 1;
+                        scope.spawn(move || {
+                            let result =
+                                super::decisions::dispatch(store, repo, home, limit, &ticket);
+                            let _ = tx.send(Wake::Decision(result));
+                        });
+                    }
+                }
                 for (unit, entry) in &journal.entries {
                     if entry.stage != Stage::ReadyAccept
                         || entry.lease.owner != owner
@@ -202,11 +228,18 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                 }
             }
             if let Ok(event) = rx.recv_timeout(Duration::from_millis(250)) {
-                if let Wake::Finished(unit, result) = event {
-                    tasks.0.remove(&unit);
-                    if let Err(e) = result {
-                        if e.kind != "conflict" {
-                            return Err(e);
+                match event {
+                    Wake::Slot => (),
+                    Wake::Decision(result) => {
+                        deciding -= 1;
+                        result?;
+                    }
+                    Wake::Finished(unit, result) => {
+                        tasks.0.remove(&unit);
+                        if let Err(e) = result {
+                            if e.kind != "conflict" {
+                                return Err(e);
+                            }
                         }
                     }
                 }
@@ -407,6 +440,9 @@ fn settle(
 ) -> Res<()> {
     let (target, end) = match &result {
         Ok(()) => (Stage::Done, AttemptEnd::Completed),
+        Err(e) if e.kind == "worker_bootstrap_exited" => {
+            (Stage::WaitingExpiry, AttemptEnd::Crashed)
+        }
         Err(e) if e.kind == "writer_busy" => (Stage::Released, AttemptEnd::Interrupted),
         Err(e) if e.kind == "interrupted" && stage == Stage::Claimed => {
             (Stage::Held, AttemptEnd::Interrupted)
@@ -422,7 +458,12 @@ fn settle(
     if opened {
         n.settle(store, &lease.attempt_id, end, usage)?;
     }
-    if writer && matches!(target, Stage::Done | Stage::Failed | Stage::Released) {
+    if writer
+        && matches!(
+            target,
+            Stage::Done | Stage::Failed | Stage::Released | Stage::WaitingExpiry
+        )
+    {
         n.release_writer(store, repo, unit)?;
     }
     state::transition(store, unit, lease, Stage::Settling, target, message)?;
@@ -483,7 +524,18 @@ fn worker(
         role,
         &brief,
         None,
-    )?;
+    )
+    .map_err(|e| {
+        if e.kind == "codex_exited"
+            || (!server.alive()
+                && e.message
+                    .contains("handshake: codex app-server exited during initialize"))
+        {
+            Failure::new("worker_bootstrap_exited", e.message)
+        } else {
+            e
+        }
+    })?;
     lifecycle::checkpoint_routing(store, unit, &routing)?;
     let effort = routing.effort.map(|v| format!("{v:?}").to_lowercase());
     open(

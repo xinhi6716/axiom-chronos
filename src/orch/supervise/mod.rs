@@ -7,6 +7,7 @@ use std::{
 };
 
 pub(crate) mod cycle;
+mod decisions;
 mod gaps;
 mod pool;
 mod process;

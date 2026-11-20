@@ -368,7 +368,7 @@ fn supervisor_starts_only_registered_roles() {
     emit("unregistered", "general-purpose");
     emit("registered", "adjudicator");
     let start=Instant::now();
-    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="registered") || start.elapsed()>Duration::from_secs(3)).1.unwrap();
+    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().filter(|e|e.kind=="supervisor_decision" && e.data["status"]=="NOT_RUN").count()==2 || start.elapsed()>Duration::from_secs(3)).1.unwrap();
     let events=axiom::orch::events::read_events(&f.store,0).unwrap();
     assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="unregistered" && e.data["reason"]=="unknown_role"),"a role outside the engine registry must be refused before a model starts");
     assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="registered" && e.data["reason"]=="not_implemented" && e.data["status"]=="NOT_RUN"),"a registered adjudicator with no decision packet must leave an actionable result");
@@ -458,17 +458,18 @@ fn eligible_slot_idle_and_refill() {
     for id in &f.units {
         let path=f.store.join(format!("{id}.brief"));
         let original=fs::read_to_string(&path).unwrap();
-        fs::write(path,original.replace("CONTEXT\n","CONTEXT\nFAKE_DELAY_MS 10000\n")).unwrap();
+        fs::write(path,original.replace("CONTEXT\n","CONTEXT\nFAKE_DELAY_MS 5000\n")).unwrap();
     }
     let ready=monotonic();
     let (status,result)=f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"]=="done"));
     result.unwrap();
-    assert!(f.units.iter().all(|id|status["steps"][id]["stage"]=="done"));
+    assert!(f.units.iter().all(|id|status["steps"][id]["stage"]=="done"),"eligible backlog must settle: {}",status["steps"]);
     let rows=f.rpc();
     let times=|method:&str| rows.iter().filter(|r|r["method"]==method).map(|r|r["time"].as_f64().unwrap()).collect::<Vec<_>>();
     let starts=times("turn/start");
     let ends=times("fake/complete");
     assert_eq!((starts.len(),ends.len()),(3,3));
+    for i in 0..3 { assert!(ends[i]-starts[i]>=10.0,"both five-second fake work phases must finish"); }
     let gaps=[starts[0]-ready,starts[1]-ends[0],starts[2]-ends[1]];
     let elapsed=starts[2]-ready;
     assert!(elapsed>0. && gaps.iter().all(|s|*s>=0.));

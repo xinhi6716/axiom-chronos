@@ -21,6 +21,7 @@ pub(super) enum Stage {
     ReadyAccept,
     Accept,
     Settling,
+    WaitingExpiry,
     Done,
     Interrupted,
     Failed,
@@ -258,6 +259,11 @@ fn maintain_at(store: &Path, owner: &Owner, renew: bool, now: u64) -> Res<Vec<(S
         let mut changed = false;
         let mut lost = vec![];
         for (unit, entry) in &mut j.entries {
+            if entry.stage == Stage::WaitingExpiry && entry.lease.expires_ms <= now {
+                entry.stage = Stage::Released;
+                changed = true;
+                continue;
+            }
             if !entry.stage.active() {
                 continue;
             }
