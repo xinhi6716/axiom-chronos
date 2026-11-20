@@ -1,4 +1,4 @@
-use super::{append_row, invalid, io, load_rows, parse_portable, toolchain, tree_for, LinuxRunner};
+use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxRunner};
 use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -83,15 +83,15 @@ fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<S
 struct FullRow {
     tree: String,
     platform: String,
-    toolchain: String,
+    toolchain: Option<String>,
     command: String,
-    exit: i32,
+    exit: Option<i32>,
     provenance: String,
     #[serde(default)]
     release_gates: Vec<String>,
 }
 
-fn suites(repo: &Path, platform: &str) -> Vec<String> {
+fn suites(repo: &Path) -> Vec<String> {
     let mut suites = vec![
         "python tools/render_readme_workflow.py --check".into(),
         "python -m unittest discover -s tests -p test_readme_workflow_assets.py".into(),
@@ -100,28 +100,8 @@ fn suites(repo: &Path, platform: &str) -> Vec<String> {
         "cargo run --locked --offline -- --version".into(),
         CT.into(),
         format!("{CT} --features app --lib desktop::"),
+        format!("{CT} --manifest-path tests/desktop-smoke/Cargo.toml -j 1"),
     ];
-    let smoke = format!("{CT} --manifest-path tests/desktop-smoke/Cargo.toml -j 1");
-    if platform == "windows" {
-        suites.push(smoke.clone());
-    } else if let Ok(entries) = fs::read_dir(repo.join("tests/desktop-smoke/tests")) {
-        let mut targets: Vec<_> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let stem = path.file_stem()?.to_str()?;
-                (path.extension()?.to_str()? == "rs"
-                    && !["isolation", "png_capture", "png_gates", "perf_run"].contains(&stem))
-                .then(|| stem.to_owned())
-            })
-            .collect();
-        targets.sort();
-        suites.extend(
-            targets
-                .into_iter()
-                .map(|name| format!("{smoke} --test {name}")),
-        );
-    }
     for tool in ["ab", "bench", "arch", "pstack", "investigate"] {
         if repo.join("tools").join(tool).is_dir() {
             suites.push(format!(
@@ -142,6 +122,7 @@ fn suites(repo: &Path, platform: &str) -> Vec<String> {
             ["formal_models", "formal_verify", "statechart"]
                 .map(|target| format!("{CT} --test {target}")),
         );
+        suites.push(format!("{CT} --features app --test formal_virtual_list"));
     }
     suites
 }
@@ -194,7 +175,22 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
 }
 
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
-    fulltest_with_linux_runner(store, repo, platform, &default_linux_validation)
+    let platform = platform.unwrap_or(std::env::consts::OS);
+    if platform == "linux" && cfg!(windows) {
+        return run_fulltest(store, repo, platform, &default_linux_validation);
+    }
+    if platform != std::env::consts::OS {
+        return run_fulltest(store, repo, platform, &|_, _, _| {
+            Err(Failure::new("platform_unavailable", format!("{platform} runner is unavailable")))
+        });
+    }
+    let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
+    let (env, _) = super::isolated_env(&home, repo)?;
+    let result = run_fulltest(store, repo, platform, &|dir, text, timeout| {
+        super::run_portable(&parse_portable(text)?, dir, timeout, &env)
+    });
+    let _ = fs::remove_dir_all(home);
+    result
 }
 
 pub fn fulltest_with_linux_runner(
@@ -204,73 +200,78 @@ pub fn fulltest_with_linux_runner(
     linux_runner: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
 ) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
+    if platform == "linux" {
+        run_fulltest(store, repo, platform, linux_runner)
+    } else {
+        fulltest(store, repo, Some(platform))
+    }
+}
+
+fn run_fulltest(
+    store: &Path,
+    repo: &Path,
+    platform: &str,
+    run: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
+) -> Res<Value> {
     if !PLATFORMS.contains(&platform) {
         return Err(invalid("platform must be windows or linux"));
     }
-    let suites = suites(repo, platform);
-    validate_coverage(store, repo, platform, &suites)?;
+    let suites = suites(repo);
     let tree = tree_for(repo, &[".".into()])?;
-    let command = suites.join(" && ");
-    let remote = platform == "linux" && cfg!(windows);
-    if platform != std::env::consts::OS && !remote {
-        return Err(Failure::new(
-            "platform_unavailable",
-            format!("{platform} runner is unavailable"),
-        ));
-    }
-    let toolchain = if remote {
-        let result = linux_runner(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
-        if result.exit_code != 0 || result.output.trim().is_empty() {
+    let mut row = json!({"tree": tree, "platform": platform, "toolchain": null,
+        "command": suites.join(" && "), "status": "missing", "provenance": "local"});
+    let mut log = String::new();
+    let outcome = (|| {
+        validate_coverage(store, repo, platform, &suites)?;
+        let version = run(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
+        if version.timed_out || version.exit_code != 0 || version.output.trim().is_empty() {
             return Err(Failure::new(
                 "platform_unavailable",
-                "Linux Rust toolchain is unavailable",
+                format!("{platform} Rust toolchain is unavailable: {}", version.output.trim()),
             ));
         }
-        result.output.trim().to_owned()
-    } else {
-        toolchain(repo)?
-    };
-    super::check_build_space()?;
-    let result = if remote {
-        linux_runner(repo, &command, Duration::from_secs(1800))?
-    } else {
-        let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
-        let (env, _) = super::isolated_env(&home, repo)?;
-        let result = super::run_portable(
-            &parse_portable(&command)?,
-            repo,
-            Duration::from_secs(1800),
-            &env,
-        );
-        let _ = fs::remove_dir_all(&home);
-        result?
-    };
-    let _lock = super::acquire(&store.join("evidence/full-commit.lock"))?;
+        row["toolchain"] = json!(version.output.trim());
+        for step in &suites {
+            row["failed_step"] = json!(step);
+            super::check_build_space()?;
+            let result = run(repo, step, Duration::from_secs(1800))?;
+            log.push_str(&format!("$ {step}\n{}\n", result.output));
+            if result.timed_out || result.exit_code != 0 {
+                let exit = if result.timed_out && result.exit_code == 0 { 124 } else { result.exit_code };
+                let cause = if result.timed_out { "deadline" } else { "exit" };
+                row["exit"] = json!(exit);
+                row["status"] = json!("fail");
+                row["cause"] = json!(cause);
+                return Err(Failure::new("fulltest_failed", format!("{platform} {cause} {exit} in {step}")));
+            }
+        }
+        row.as_object_mut().unwrap().remove("failed_step");
+        row["exit"] = json!(0);
+        row["status"] = json!("pass");
+        Ok(())
+    })();
+    if let Err(error) = &outcome {
+        if row["cause"].is_null() {
+            row["cause"] = json!(error.kind);
+        }
+        log.push_str(&error.message);
+    }
+    let _commit = super::Flight::reserve(store.join("evidence/full-commit.publish"))?;
     if tree_for(repo, &[".".into()])? != tree {
         return Err(Failure::new(
             "stale_validation",
             "candidate tree changed during FULL TEST",
         ));
     }
-    let exit = if result.timed_out && result.exit_code == 0 {
-        124
-    } else {
-        result.exit_code
-    };
-    let hash = super::digest(result.output.as_bytes());
+    let hash = super::digest(log.as_bytes());
     let path = store.join("evidence/full-logs").join(&hash);
     fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
-    base::atomic_write(&path, result.output.as_bytes()).map_err(io)?;
-    let row = json!({"tree": tree, "platform": platform, "toolchain": toolchain, "command": command,
-        "exit": exit, "provenance": "local", "log_sha256": hash });
+    base::atomic_write(&path, log.as_bytes()).map_err(io)?;
+    row["log_sha256"] = json!(hash);
     append_row(&store.join("evidence/full.jsonl"), &row)?;
-    if exit != 0 {
-        return Err(Failure::new(
-            "fulltest_failed",
-            format!("{platform} suite exited {exit}; see {}", path.display()),
-        ));
-    }
-    Ok(row)
+    outcome.map(|()| row).map_err(|error| {
+        Failure::new(&error.kind, format!("{}; see {}", error.message, path.display()))
+    })
 }
 
 fn records(store: &Path) -> Res<Vec<FullRow>> {
@@ -287,10 +288,10 @@ fn require_passes<'a>(rows: &'a [FullRow], tree: &str) -> Res<Vec<&'a FullRow>> 
             rows.iter()
                 .rfind(|row| row.tree == tree && row.platform == platform)
                 .filter(|row| {
-                    row.exit == 0
+                    row.exit == Some(0)
                         && row.provenance == "local"
                         && !row.command.trim().is_empty()
-                        && !row.toolchain.trim().is_empty()
+                        && row.toolchain.as_deref().is_some_and(|s| !s.trim().is_empty())
                 })
                 .ok_or_else(|| {
                     Failure::new(
