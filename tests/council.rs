@@ -1773,7 +1773,6 @@ fn the_bridge_process_serves_the_tool_only_with_the_switch() {
 }
 
 #[test]
-#[ignore = "needs the scaffold S1 cap-flag hunk in src/cli/mod.rs (D14)"]
 fn cli_rejects_removed_cap_flags() {
     if crate::isolated_home(concat!(module_path!(), "::", "cli_rejects_removed_cap_flags")) { return; }
     for flag in ["--fable-cap", "--astra-cap", "--argon-cap"] {
