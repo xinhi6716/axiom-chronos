@@ -367,8 +367,14 @@ fn plain_summary_generated_without_model() {
 
 #[test]
 fn continuation_watch_source_size_follows_pd8() {
-    for (name, source) in [("watch", include_str!("../src/orch/watch.rs")), ("forensics", include_str!("../src/orch/forensics.rs"))] {
-        assert!(source.lines().count() <= 800, "{name} exceeds the PD8 limit of 800 source lines");
+    for (name, source) in [
+        ("watch", include_str!("../src/orch/watch.rs")),
+        ("forensics", include_str!("../src/orch/forensics.rs")),
+    ] {
+        assert!(
+            source.lines().count() <= 800,
+            "{name} exceeds the PD8 limit of 800 source lines"
+        );
     }
 }
 
@@ -384,27 +390,51 @@ fn units(s: &Store, states: &[(&str, &str, &str)]) {
 fn continuation_eta_uses_verified_throughput_and_journals_revisions_once() {
     let s = Store::new();
     let minute = 60_000;
-    let latest = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let latest = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let at = |minute_of_run| latest - 12 * minute + minute_of_run * minute;
-    let mut rows = vec![("a","verified",""),("b","verified",""),("c","verified",""),("d","built",""),("e","built","")];
+    let mut rows = vec![
+        ("a", "verified", ""),
+        ("b", "verified", ""),
+        ("c", "verified", ""),
+        ("d", "built", ""),
+        ("e", "built", ""),
+    ];
     units(&s, &rows);
-    for (id, end) in [("a",1),("b",3),("c",7)] {
+    for (id, end) in [("a", 1), ("b", 3), ("c", 7)] {
         s.unit_event("unit_state", at(end), id, json!({"state":"verified"}));
     }
-    for (id, stage, start, end) in [("build","codex",1,2),("quota","quota",2,4),("fix","rework",4,5),("review","review",5,7)] {
+    for (id, stage, start, end) in [
+        ("build", "codex", 1, 2),
+        ("quota", "quota", 2, 4),
+        ("fix", "rework", 4, 5),
+        ("review", "review", 5, 7),
+    ] {
         let fields = json!({"id":id,"attempt":"a1","site":stage});
         s.event("wait_started", at(start), fields.clone());
         s.event("wait_finished", at(end), fields);
     }
     s.tick(at(7), true);
     let status = s.status();
-    assert_eq!(status["eta"], json!({"low_min":4,"high_min":8}), "two remaining units must use the observed 2–4 minute completion cadence");
+    assert_eq!(
+        status["eta"],
+        json!({"low_min":4,"high_min":8}),
+        "two remaining units must use the observed 2–4 minute completion cadence"
+    );
     let basis = &status["eta_basis"];
     assert_eq!(basis["samples"], 2);
-    assert_eq!(basis["observed_ms"], json!({"work":minute,"quota":2*minute,"rework":minute,"review":2*minute,"unattributed":0}));
+    assert_eq!(
+        basis["observed_ms"],
+        json!({"work":minute,"quota":2*minute,"rework":minute,"review":2*minute,"unattributed":0})
+    );
     assert!(status["summary"].as_str().unwrap_or("").contains("4–8 min"));
     for part in ["work 1 min", "quota wait 2 min", "rework 1 min", "review 2 min"] {
-        assert!(status["summary"].as_str().unwrap_or("").contains(part), "plain ETA must expose its measured time breakdown: {part}");
+        assert!(
+            status["summary"].as_str().unwrap_or("").contains(part),
+            "plain ETA must expose its measured time breakdown: {part}"
+        );
     }
     s.tick(at(8), true);
     rows[3].1 = "verified";
@@ -413,93 +443,196 @@ fn continuation_eta_uses_verified_throughput_and_journals_revisions_once() {
     s.tick(at(12), true);
     let revised = s.status();
     watch::write_status(s.path()).unwrap();
-    let revisions: Vec<Value> = fs::read_to_string(s.path().join("eta-revisions.jsonl")).unwrap().lines()
-        .map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(revisions.len(), 2, "unchanged refreshes must not duplicate an ETA revision");
+    let revisions: Vec<Value> = fs::read_to_string(s.path().join("eta-revisions.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        revisions.len(),
+        2,
+        "unchanged refreshes must not duplicate an ETA revision"
+    );
     assert_eq!(revisions[1]["previous"], status["eta"]);
     assert_eq!(revisions[1]["eta"], json!({"low_min":2,"high_min":5}));
-    assert!(revisions[1]["reason"].as_str().is_some_and(|reason| reason.contains("remaining") && reason.contains("cadence")));
-    assert!(revised["summary"].as_str().is_some_and(|t| t.contains("4–8 min") && t.contains("2–5 min") && t.contains("remaining unit count changed")),
-            "plain ETA must keep the previous range and the reason for the latest revision");
+    assert!(revisions[1]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("remaining") && reason.contains("cadence")));
+    assert!(
+        revised["summary"].as_str().is_some_and(|t| t.contains("4–8 min")
+            && t.contains("2–5 min")
+            && t.contains("remaining unit count changed")),
+        "plain ETA must keep the previous range and the reason for the latest revision"
+    );
 }
 
 #[test]
 fn eta_supervisor_lease_alone_is_unattributed_time() {
     let s = Store::new();
-    units(&s, &[("a","verified",""),("b","verified",""),("c","verified",""),("d","built","")]);
+    units(
+        &s,
+        &[
+            ("a", "verified", ""),
+            ("b", "verified", ""),
+            ("c", "verified", ""),
+            ("d", "built", ""),
+        ],
+    );
     let lease = json!({"id":"scheduler","attempt":"a1","site":"supervisor"});
-    s.event("wait_started",60_000,lease.clone());
-    for (id,end) in [("a",1),("b",3),("c",7)] {
-        s.unit_event("unit_state",end*60_000,id,json!({"state":"verified"}));
+    s.event("wait_started", 60_000, lease.clone());
+    for (id, end) in [("a", 1), ("b", 3), ("c", 7)] {
+        s.unit_event("unit_state", end * 60_000, id, json!({"state":"verified"}));
     }
-    s.event("wait_finished",7*60_000,lease);
-    s.tick(7*60_000,true);
-    assert_eq!(s.status()["eta_basis"]["observed_ms"]["unattributed"],6*60_000,
-               "a supervisor lease does not prove six minutes of active work");
+    s.event("wait_finished", 7 * 60_000, lease);
+    s.tick(7 * 60_000, true);
+    assert_eq!(
+        s.status()["eta_basis"]["observed_ms"]["unattributed"],
+        6 * 60_000,
+        "a supervisor lease does not prove six minutes of active work"
+    );
 }
 
 #[test]
 fn eta_countdown_expires_without_silently_moving_the_finish() {
     let s = Store::new();
-    units(&s, &[("a","verified",""),("b","verified",""),("c","verified",""),("d","built",""),("e","built","")]);
-    for (id,end) in [("a",1),("b",3),("c",7)] {
-        s.unit_event("unit_state",end*60_000,id,json!({"state":"verified"}));
+    units(
+        &s,
+        &[
+            ("a", "verified", ""),
+            ("b", "verified", ""),
+            ("c", "verified", ""),
+            ("d", "built", ""),
+            ("e", "built", ""),
+        ],
+    );
+    for (id, end) in [("a", 1), ("b", 3), ("c", 7)] {
+        s.unit_event("unit_state", end * 60_000, id, json!({"state":"verified"}));
     }
-    s.tick(7*60_000,true);
-    s.tick(8*60_000,true);
-    assert_eq!(s.status()["eta"],json!({"low_min":3,"high_min":7}), "a minute without progress must count down against the same finish window");
-    s.tick(16*60_000,true);
-    assert!(s.status()["eta"].is_null(), "an elapsed upper estimate needs fresh measurements");
-    s.tick(17*60_000,true);
+    s.tick(7 * 60_000, true);
+    s.tick(8 * 60_000, true);
+    assert_eq!(
+        s.status()["eta"],
+        json!({"low_min":3,"high_min":7}),
+        "a minute without progress must count down against the same finish window"
+    );
+    s.tick(16 * 60_000, true);
+    assert!(
+        s.status()["eta"].is_null(),
+        "an elapsed upper estimate needs fresh measurements"
+    );
+    s.tick(17 * 60_000, true);
     let journal = fs::read_to_string(s.path().join("eta-revisions.jsonl")).unwrap();
-    assert_eq!(journal.lines().count(), 2, "the countdown is not a revision and expiry is recorded once");
+    assert_eq!(
+        journal.lines().count(),
+        2,
+        "the countdown is not a revision and expiry is recorded once"
+    );
     let revision: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
-    assert!(revision["reason"].as_str().unwrap_or("").contains("without a new verified unit"));
+    assert!(revision["reason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("without a new verified unit"));
 }
 
 #[test]
 fn continuation_eta_excludes_reopened_future_and_duplicate_completions() {
     let s = Store::new();
-    units(&s, &[("a","verified",""),("b","verified",""),("c","verified",""),("d","built","")]);
-    for (id, minute, state) in [("a",1,"verified"),("a",2,"verified"),("b",3,"verified"),("b",4,"built"),("b",5,"verified"),("c",7,"verified"),("d",100,"verified")] {
+    units(
+        &s,
+        &[
+            ("a", "verified", ""),
+            ("b", "verified", ""),
+            ("c", "verified", ""),
+            ("d", "built", ""),
+        ],
+    );
+    for (id, minute, state) in [
+        ("a", 1, "verified"),
+        ("a", 2, "verified"),
+        ("b", 3, "verified"),
+        ("b", 4, "built"),
+        ("b", 5, "verified"),
+        ("c", 7, "verified"),
+        ("d", 100, "verified"),
+    ] {
         s.unit_event("unit_state", minute * 60_000, id, json!({"state":state}));
     }
     s.tick(4 * 60_000, true);
-    assert!(s.status()["eta"].is_null(), "unknown or reopened work cannot support a measured range");
+    assert!(
+        s.status()["eta"].is_null(),
+        "unknown or reopened work cannot support a measured range"
+    );
     s.tick(7 * 60_000, true);
-    assert_eq!(s.status()["eta"], json!({"low_min":2,"high_min":4}), "reopening replaces the old completion and a duplicate cannot reset its clock");
+    assert_eq!(
+        s.status()["eta"],
+        json!({"low_min":2,"high_min":4}),
+        "reopening replaces the old completion and a duplicate cannot reset its clock"
+    );
 }
 
 #[test]
 fn status_lists_visible_surface_and_captures() {
     let s = Store::new();
     let brief = s.path().join("brief.md");
-    fs::write(&brief, "GOAL status\nSCOPE src/cli/status.rs\nVERIFY cargo test\n").unwrap();
-    units(&s, &[("m/01","built",brief.to_str().unwrap())]);
+    fs::write(
+        &brief,
+        "GOAL status\nSCOPE src/cli/status.rs\nVERIFY cargo test\n",
+    )
+    .unwrap();
+    units(&s, &[("m/01", "built", brief.to_str().unwrap())]);
     fs::create_dir(s.path().join("captures")).unwrap();
     fs::write(s.path().join("captures/status.png"), b"fixture").unwrap();
     s.event("capture_recorded", START, json!({"path":"captures/status.png"}));
     s.event("capture_recorded", START, json!({"path":"captures/missing.png"}));
     s.tick(START, true);
-    assert_eq!(s.status()["units"][0]["visible_surface"], true, "a CLI or desktop scope must be visible in the catch-up");
-    assert_eq!(s.status()["units"][0]["captures"], json!(["captures/status.png"]), "only present, unit-attributed capture artifacts belong in status");
+    assert_eq!(
+        s.status()["units"][0]["visible_surface"],
+        true,
+        "a CLI or desktop scope must be visible in the catch-up"
+    );
+    assert_eq!(
+        s.status()["units"][0]["captures"],
+        json!(["captures/status.png"]),
+        "only present, unit-attributed capture artifacts belong in status"
+    );
 }
 
 #[test]
 fn status_lists_every_pending_approval_and_person_request() {
     let s = Store::new();
-    s.event("approval_requested", START, json!({"id":"ap-1","reason":"publish release","digest":"signed-1"}));
-    s.event("approval_requested", START, json!({"id":"ap-2","reason":"apply update"}));
+    s.event(
+        "approval_requested",
+        START,
+        json!({"id":"ap-1","reason":"publish release","digest":"signed-1"}),
+    );
+    s.event(
+        "approval_requested",
+        START,
+        json!({"id":"ap-2","reason":"apply update"}),
+    );
     s.event("approval_denied", START, json!({"id":"ap-2"}));
-    s.event("person_request", START, json!({"case":"review","reason":"choose a target"}));
+    s.event(
+        "person_request",
+        START,
+        json!({"case":"review","reason":"choose a target"}),
+    );
     s.tick(START, true);
     let state = s.status();
     let items = state["waiting_on_owner"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["evidence"], "signed-1", "a real approval's stored action digest must survive in pending evidence");
-    assert_eq!(items[1]["evidence"], "events.jsonl#4", "a person request without a separate evidence link must cite its own event");
+    assert_eq!(
+        items[0]["evidence"], "signed-1",
+        "a real approval's stored action digest must survive in pending evidence"
+    );
+    assert_eq!(
+        items[1]["evidence"], "events.jsonl#4",
+        "a person request without a separate evidence link must cite its own event"
+    );
     let summary = state["summary"].as_str().unwrap_or("");
-    assert!(summary.contains("publish release") && summary.contains("choose a target"), "plain catch-up must name every outstanding owner decision");
+    assert!(
+        summary.contains("publish release") && summary.contains("choose a target"),
+        "plain catch-up must name every outstanding owner decision"
+    );
 }
 
 #[test]
@@ -916,7 +1049,11 @@ fn continuation_ci_observes_workflows_beyond_the_first_page() {
         _ => Err(axiom::base::Failure::new("fixture","unexpected gh operation")),
     }).unwrap();
     let records = fs::read_to_string(s.path().join("ci-evidence.jsonl")).unwrap_or_default();
-    assert_eq!(records.lines().count(), 101, "every matching workflow run, including later pages, must have evidence");
+    assert_eq!(
+        records.lines().count(),
+        101,
+        "every matching workflow run, including later pages, must have evidence"
+    );
 }
 
 #[test]
@@ -1015,7 +1152,12 @@ mod watch_pr_port_tests {
         let (dir, mut gh) = http_failure(403);
         let failure = pr::resolve_checks(&mut gh, &ctx(1)).unwrap_err();
         assert!(
-            !failure.retryable && fs::read_to_string(dir.path().join("calls")).unwrap().lines().count() == 1,
+            !failure.retryable
+                && fs::read_to_string(dir.path().join("calls"))
+                    .unwrap()
+                    .lines()
+                    .count()
+                    == 1,
             "a forbidden checks query must stop before a fallback or another poll: {failure:?}"
         );
     }
@@ -1031,7 +1173,7 @@ mod watch_pr_port_tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path,fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         GhGitHubReader::new(path.to_string_lossy())
     }
@@ -1039,30 +1181,66 @@ mod watch_pr_port_tests {
     #[test]
     fn transport_discovers_the_stack_beyond_three_hundred_open_prs() {
         let dir = tempfile::tempdir().unwrap();
-        let list: Vec<_> = (1..=301).map(|n| json!({"number":n,"isCrossRepository":false,
-            "baseRefName":format!("b{}",n-1),"headRefName":format!("b{n}")})).collect();
-        fs::write(dir.path().join("first.json"),serde_json::to_vec(&list[..300]).unwrap()).unwrap();
-        fs::write(dir.path().join("all.json"),serde_json::to_vec(&list).unwrap()).unwrap();
+        let list: Vec<_> = (1..=301)
+            .map(|n| {
+                json!({"number":n,"isCrossRepository":false,
+            "baseRefName":format!("b{}",n-1),"headRefName":format!("b{n}")})
+            })
+            .collect();
+        fs::write(
+            dir.path().join("first.json"),
+            serde_json::to_vec(&list[..300]).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.path().join("all.json"), serde_json::to_vec(&list).unwrap()).unwrap();
         let stack = pr::discover_stack(&mut file_gh(dir.path()), &ctx(1)).unwrap();
-        assert_eq!(stack.last().map(|p| p.number), Some(301), "a fixed PR-list limit must not remove the end of a connected stack");
+        assert_eq!(
+            stack.last().map(|p| p.number),
+            Some(301),
+            "a fixed PR-list limit must not remove the end of a connected stack"
+        );
     }
 
     #[test]
     fn transport_retains_the_first_byte_of_large_forge_output() {
         let dir = tempfile::tempdir().unwrap();
         let v = json!({"number":1,"url":"https://github.com/owner/repo/pull/1","extra":"x".repeat(axiom::base::proc::OUTPUT_CAP+32)});
-        fs::write(dir.path().join("first.json"),serde_json::to_vec(&v).unwrap()).unwrap();
+        fs::write(dir.path().join("first.json"), serde_json::to_vec(&v).unwrap()).unwrap();
         let got = file_gh(dir.path()).current_pr(None);
-        assert!(got.is_ok_and(|pr| pr == ctx(1)), "complete forge evidence must retain its leading bytes beyond the process log-tail limit");
+        assert!(
+            got.is_ok_and(|pr| pr == ctx(1)),
+            "complete forge evidence must retain its leading bytes beyond the process log-tail limit"
+        );
     }
 
     #[test]
     fn transport_cli_help_exposes_the_status_entry_and_options() {
         let dir = tempfile::tempdir().unwrap();
-        let help = Command::new(env!("CARGO_BIN_EXE_axiom")).args(["status","--help"]).env("AXIOM_HOME",dir.path()).output().unwrap();
-        assert!(String::from_utf8_lossy(&help.stdout).contains("watch-pr"), "status help must expose its PR watcher entry point");
+        let help = Command::new(env!("CARGO_BIN_EXE_axiom"))
+            .args(["status", "--help"])
+            .env("AXIOM_HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&help.stdout).contains("watch-pr"),
+            "status help must expose its PR watcher entry point"
+        );
         let (_, text) = pr::parse_args(&["--help"]).unwrap_err();
-        for flag in ["--pr","--repo","--owner","--stack","--queued-stack","--stack-prs","--interval","--sweep-interval","--timeout","--max-query-errors","--allow-draft","--status-only","--pretty"] {
+        for flag in [
+            "--pr",
+            "--repo",
+            "--owner",
+            "--stack",
+            "--queued-stack",
+            "--stack-prs",
+            "--interval",
+            "--sweep-interval",
+            "--timeout",
+            "--max-query-errors",
+            "--allow-draft",
+            "--status-only",
+            "--pretty",
+        ] {
             assert!(text.contains(flag), "watch-pr help must document {flag}");
         }
     }
@@ -1072,54 +1250,137 @@ mod watch_pr_port_tests {
         for (timeout, sleep, calls, verdict) in [(0.0, 123.0, 2, "BLOCKER"), (5.0, 5.0, 1, "TIMEOUT")] {
             let (dir, mut gh) = http_failure(429);
             let mut clock = FakeClock::stepping(None, "");
-            let opts = PollingOptions { timeout, max_query_errors: 2, ..default_opts() };
-            let got = pr::run_simple(&mut gh, &mut clock, &mut |_| {}, &[ctx(1)], "single", false, &opts).unwrap();
-            assert_eq!(clock.sleeps, vec![sleep], "the PR CLI must honor Retry-After even when its default backoff is shorter");
+            let opts = PollingOptions {
+                timeout,
+                max_query_errors: 2,
+                ..default_opts()
+            };
+            let got = pr::run_simple(
+                &mut gh,
+                &mut clock,
+                &mut |_| {},
+                &[ctx(1)],
+                "single",
+                false,
+                &opts,
+            )
+            .unwrap();
+            assert_eq!(
+                clock.sleeps,
+                vec![sleep],
+                "the PR CLI must honor Retry-After even when its default backoff is shorter"
+            );
             assert_eq!(got["kind"], verdict);
-            assert_eq!(fs::read_to_string(dir.path().join("calls")).unwrap().lines().count(), calls,
-                       "an expired deadline must not send an early rate-limited request");
+            assert_eq!(
+                fs::read_to_string(dir.path().join("calls"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                calls,
+                "an expired deadline must not send an early rate-limited request"
+            );
         }
     }
 
     #[test]
     fn continuation_incomplete_pages_cannot_publish_ready() {
         let bad = json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}}}}});
-        assert!(pr::parse_review_thread_page(&bad).is_err(), "a promised review page needs a usable cursor");
+        assert!(
+            pr::parse_review_thread_page(&bad).is_err(),
+            "a promised review page needs a usable cursor"
+        );
         let mut reader = FakeReader::new();
         reader.fast_path = ChecksFastPath::Checks(vec![]);
-        reader.rollup_pages = vec![RollupPage {checks: vec![passing("ci")], end_cursor: Some("same".into())}; 2];
-        assert!(pr::resolve_checks(&mut reader, &ctx(1)).is_err(), "a repeated rollup cursor cannot certify readiness");
-        reader.thread_pages = vec![ReviewThreadPage {threads: vec![], end_cursor: Some("same".into())}; 2];
-        assert!(pr::resolve_review_threads(&mut reader, &ctx(1)).is_err(), "a repeated review cursor cannot certify readiness");
+        reader.rollup_pages = vec![
+            RollupPage {
+                checks: vec![passing("ci")],
+                end_cursor: Some("same".into())
+            };
+            2
+        ];
+        assert!(
+            pr::resolve_checks(&mut reader, &ctx(1)).is_err(),
+            "a repeated rollup cursor cannot certify readiness"
+        );
+        reader.thread_pages = vec![
+            ReviewThreadPage {
+                threads: vec![],
+                end_cursor: Some("same".into())
+            };
+            2
+        ];
+        assert!(
+            pr::resolve_review_threads(&mut reader, &ctx(1)).is_err(),
+            "a repeated review cursor cannot certify readiness"
+        );
     }
 
     #[test]
     fn continuation_pr_progress_reaches_stdout_before_the_wait() {
         struct Observer<'a>(&'a std::cell::Cell<bool>);
         impl WatchClock for Observer<'_> {
-            fn now(&self) -> f64 { 0.0 }
-            fn observed_at(&self) -> String { "2026-11-20T00:00:00Z".into() }
+            fn now(&self) -> f64 {
+                0.0
+            }
+            fn observed_at(&self) -> String {
+                "2026-11-20T00:00:00Z".into()
+            }
             fn sleep(&mut self, _: f64) -> Result<(), String> {
-                assert!(self.0.get(), "the queued PR verdict must reach stdout before polling sleeps");
+                assert!(
+                    self.0.get(),
+                    "the queued PR verdict must reach stdout before polling sleeps"
+                );
                 Err("fixture stop".into())
             }
         }
         let observed = std::cell::Cell::new(false);
-        let code = pr::main_to(&["--queued-stack", "--stack-prs", "1", "--owner", "o", "--repo", "r"],
-            &mut FakeReader::new(), &mut Observer(&observed), &mut |line| {
-                if serde_json::from_str::<Value>(line).unwrap()["kind"] == "WAITING" { observed.set(true); }
-            }, &mut |_| {});
-        assert!(code == 1 && observed.get(), "a nonterminal verdict must stream from the CLI");
+        let code = pr::main_to(
+            &[
+                "--queued-stack",
+                "--stack-prs",
+                "1",
+                "--owner",
+                "o",
+                "--repo",
+                "r",
+            ],
+            &mut FakeReader::new(),
+            &mut Observer(&observed),
+            &mut |line| {
+                if serde_json::from_str::<Value>(line).unwrap()["kind"] == "WAITING" {
+                    observed.set(true);
+                }
+            },
+            &mut |_| {},
+        );
+        assert!(
+            code == 1 && observed.get(),
+            "a nonterminal verdict must stream from the CLI"
+        );
     }
 
     #[test]
     fn continuation_pretty_verdicts_identify_frontier_and_blocker_evidence() {
         let showing = |value| pr::render_pretty(&value);
-        assert_eq!(showing(json!({"kind":"QUEUE","queue":[ctx(20),ctx(21)]})), "QUEUE: captured 2 PRs bottom-to-top: #20,#21\n", "pretty queue output must identify the frozen stack");
-        assert_eq!(showing(json!({"kind":"WAITING","frontier":ctx(20),"reason":{"kind":"pending-checks","pending":[{}]}})), "WAITING: frontier=#20; 1 check pending\n");
-        let blocker = showing(json!({"kind":"BLOCKER","blocker":{"kind":"failing-checks","pr":ctx(20),"ci":{"kind":"ci-github-rejected","github":{"mergeStateStatus":"BLOCKED","headRollupState":"FAILURE"}}}}));
+        assert_eq!(
+            showing(json!({"kind":"QUEUE","queue":[ctx(20),ctx(21)]})),
+            "QUEUE: captured 2 PRs bottom-to-top: #20,#21\n",
+            "pretty queue output must identify the frozen stack"
+        );
+        assert_eq!(
+            showing(
+                json!({"kind":"WAITING","frontier":ctx(20),"reason":{"kind":"pending-checks","pending":[{}]}})
+            ),
+            "WAITING: frontier=#20; 1 check pending\n"
+        );
+        let blocker = showing(
+            json!({"kind":"BLOCKER","blocker":{"kind":"failing-checks","pr":ctx(20),"ci":{"kind":"ci-github-rejected","github":{"mergeStateStatus":"BLOCKED","headRollupState":"FAILURE"}}}}),
+        );
         assert!(blocker.contains("pr=20") && blocker.contains("headRollupState=FAILURE"));
-        assert_eq!(showing(json!({"kind":"TIMEOUT","reason":{"kind":"status-unavailable"}})), "TIMEOUT: GitHub status remained unavailable\n");
+        assert_eq!(
+            showing(json!({"kind":"TIMEOUT","reason":{"kind":"status-unavailable"}})),
+            "TIMEOUT: GitHub status remained unavailable\n"
+        );
     }
 
     fn check(kind: &str, name: &str, state: &str) -> Check {
@@ -2229,8 +2490,20 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
 #[test]
 fn continuation_debugger_banner_alone_is_inconclusive() {
     let s = Store::new();
-    let dbg = s.path().join(if cfg!(windows) { "empty-cdb.cmd" } else { "empty-cdb" });
-    fs::write(&dbg, if cfg!(windows) { "@echo off\r\necho Windows Debugger\r\n" } else { "#!/bin/sh\necho 'Windows Debugger'\n" }).unwrap();
+    let dbg = s.path().join(if cfg!(windows) {
+        "empty-cdb.cmd"
+    } else {
+        "empty-cdb"
+    });
+    fs::write(
+        &dbg,
+        if cfg!(windows) {
+            "@echo off\r\necho Windows Debugger\r\n"
+        } else {
+            "#!/bin/sh\necho 'Windows Debugger'\n"
+        },
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2238,16 +2511,24 @@ fn continuation_debugger_banner_alone_is_inconclusive() {
     }
     let pid = std::process::id();
     let token = axiom::orch::forensics::process_start_token(pid).unwrap();
-    let dir = axiom::orch::forensics::capture_with_debugger(s.path(), &Value::Null, Some((pid,token)), Some(&dbg)).unwrap();
+    let dir =
+        axiom::orch::forensics::capture_with_debugger(s.path(), &Value::Null, Some((pid, token)), Some(&dbg))
+            .unwrap();
     let readout: Value = serde_json::from_slice(&fs::read(dir.join("capture.json")).unwrap()).unwrap();
-    assert_ne!(readout["stacks"]["status"], "captured", "a successful debugger exit without a stack frame must stay inconclusive");
-    let mut header = [0u8;32];
+    assert_ne!(
+        readout["stacks"]["status"], "captured",
+        "a successful debugger exit without a stack frame must stay inconclusive"
+    );
+    let mut header = [0u8; 32];
     header[..4].copy_from_slice(b"MDMP");
     header[4..8].copy_from_slice(&0xa793_u32.to_le_bytes());
     let dump = s.path().join("empty.dmp");
     fs::write(&dump, header).unwrap();
     let inspected = axiom::orch::forensics::query::inspect_with_debugger(&dump, &dbg).unwrap();
-    assert_ne!(inspected["symbolization"]["status"], "captured", "an empty debugger stream cannot prove dump symbolization");
+    assert_ne!(
+        inspected["symbolization"]["status"], "captured",
+        "an empty debugger stream cannot prove dump symbolization"
+    );
 }
 
 #[test]

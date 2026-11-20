@@ -514,12 +514,19 @@ pub fn order_stack(context: &PrContext, open: &[OpenPullRequest]) -> Vec<PrConte
     let mut pending = vec![start];
     while let Some(next) = pending.pop() {
         if next.number != start.number {
-            if !seen.insert(next.number) { continue; }
+            if !seen.insert(next.number) {
+                continue;
+            }
             up.push(next);
         }
         if !next.is_cross_repository {
             if let Some(list) = children.get(next.head_ref_name.as_str()) {
-                pending.extend(list.iter().rev().copied().filter(|p| !seen.contains(&p.number)));
+                pending.extend(
+                    list.iter()
+                        .rev()
+                        .copied()
+                        .filter(|p| !seen.contains(&p.number)),
+                );
             }
         }
     }

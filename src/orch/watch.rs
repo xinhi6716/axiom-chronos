@@ -438,7 +438,9 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
     let mut checks = BTreeMap::new();
     for e in &snapshot.events {
         let data = &e.data;
-        let id = text(data, "id").map(str::to_owned).unwrap_or_else(|| e.seq.to_string());
+        let id = text(data, "id")
+            .map(str::to_owned)
+            .unwrap_or_else(|| e.seq.to_string());
         let kind = match e.kind.as_str() {
             "approval_requested" => "approval",
             "person_request" => "person_request",
@@ -466,22 +468,37 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
             }
             _ => continue,
         };
-        let evidence = data.get("evidence").or_else(|| data.get("digest")).cloned()
+        let evidence = data
+            .get("evidence")
+            .or_else(|| data.get("digest"))
+            .cloned()
             .unwrap_or_else(|| json!(format!("events.jsonl#{}", e.seq)));
         pending.insert((kind, id.clone()), json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":evidence,"risk":data.get("risk"),"pick":data.get("pick")}));
     }
-    (pending.into_values().collect(), checks.into_values().filter(|c| c["status"] == "inconclusive").collect())
+    (
+        pending.into_values().collect(),
+        checks
+            .into_values()
+            .filter(|c| c["status"] == "inconclusive")
+            .collect(),
+    )
 }
 
 fn unit_surfaces(store: &Path, snapshot: &Snapshot) -> Vec<Value> {
     let mut captures = BTreeMap::<&str, BTreeSet<&str>>::new();
     let root = store.canonicalize().ok();
     for e in snapshot.events.iter().filter(|e| e.kind == "capture_recorded") {
-        let (Some(unit), Some(path)) = (e.unit.as_deref(), text(&e.data, "path")) else { continue };
+        let (Some(unit), Some(path)) = (e.unit.as_deref(), text(&e.data, "path")) else {
+            continue;
+        };
         let artifact = store.join(path);
-        if !Path::new(path).is_absolute() && root.as_ref().is_some_and(|root| {
-            artifact.canonicalize().is_ok_and(|p| p.starts_with(root) && p.is_file())
-        }) {
+        if !Path::new(path).is_absolute()
+            && root.as_ref().is_some_and(|root| {
+                artifact
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(root) && p.is_file())
+            })
+        {
             captures.entry(unit).or_default().insert(path);
         }
     }
@@ -511,17 +528,29 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
     };
     let mut summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
     for decision in &pending {
-        summary.push_str(&format!(" {}: {}.", decision["id"].as_str().unwrap_or("Decision"), decision["what_changes"].as_str().unwrap_or("Decision requested")));
-        for (key, label) in [("pick", "Suggested choice"), ("evidence", "Evidence"), ("risk", "Risk")] {
-            if let Some(detail) = text(decision, key) { summary.push_str(&format!(" {label}: {detail}.")); }
+        summary.push_str(&format!(
+            " {}: {}.",
+            decision["id"].as_str().unwrap_or("Decision"),
+            decision["what_changes"].as_str().unwrap_or("Decision requested")
+        ));
+        for (key, label) in [
+            ("pick", "Suggested choice"),
+            ("evidence", "Evidence"),
+            ("risk", "Risk"),
+        ] {
+            if let Some(detail) = text(decision, key) {
+                summary.push_str(&format!(" {label}: {detail}."));
+            }
         }
     }
-    let (eta, basis) = eta::estimate(snapshot);
-    if !eta.is_null() {
-        summary.push_str(&format!(" Estimated time remaining: {}–{} min from {} observed completion intervals.", eta["low_min"], eta["high_min"], basis["samples"]));
-    }
+    let (eta, basis) = eta::estimate(snapshot, now);
+    let revision = eta::record(store, now, &eta, &basis)?;
+    summary.push_str(&eta::summary(&eta, &basis, &revision));
     let ci = if let Some(seq) = armed_ci(&snapshot.events, now).map(|e| e.seq) {
-        let latest = json_lines(&store.join("ci-watch.jsonl"))?.into_iter().rev().find(|r| r["source_seq"] == seq);
+        let latest = json_lines(&store.join("ci-watch.jsonl"))?
+            .into_iter()
+            .rev()
+            .find(|r| r["source_seq"] == seq);
         if let Some(row) = latest {
             if let Some(label) = text(&row, "status") {
                 summary.push_str(&format!(" GitHub PR watch: {}.", label.replace('_', " ")));
@@ -544,10 +573,28 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
         })
         .filter(|at| *at <= now)
         .max();
-    let value = json!({"version":1,"wish":base::wish_of_store(store),"generated_ms":now,"seq":snapshot.events.last().map_or(0, |e| e.seq),"running":running,"stuck":stuck,"remaining":{"units":snapshot.remaining_units,"modules":snapshot.remaining_modules},"eta":eta,"eta_basis":basis,"units":unit_surfaces(store,snapshot),"alerts":alerts,"summary":summary,"latest_activity_at":latest_progress(snapshot),"latest_receipt_ms":latest_receipt,"waiting_on_owner":pending,"inconclusive_checks":checks,"done_gate":snapshot.done_gate,"ci_watch":ci});
+    let value = json!({
+        "version": 1,
+        "wish": base::wish_of_store(store),
+        "generated_ms": now,
+        "seq": snapshot.events.last().map_or(0, |e| e.seq),
+        "running": running,
+        "stuck": stuck,
+        "remaining": {"units":snapshot.remaining_units, "modules":snapshot.remaining_modules},
+        "eta": eta,
+        "eta_basis": basis,
+        "units": unit_surfaces(store, snapshot),
+        "alerts": alerts,
+        "summary": summary,
+        "latest_activity_at": latest_progress(snapshot),
+        "latest_receipt_ms": latest_receipt,
+        "waiting_on_owner": pending,
+        "inconclusive_checks": checks,
+        "done_gate": snapshot.done_gate,
+        "ci_watch": ci,
+    });
     let path = store.join("status.json");
     let bytes = serde_json::to_vec(&value).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
-    eta::record(store, now, &eta, &basis)?;
     base::atomic_write(&path, &bytes).map_err(io_error)?;
     Ok(path)
 }
