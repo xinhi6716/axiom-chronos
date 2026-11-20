@@ -60,7 +60,7 @@ pub(super) fn append(path: &Path, row: &Value) -> Res<()> {
         .open(path)
         .map_err(io_error)?;
     let mut end = f.seek(SeekFrom::End(0)).map_err(io_error)?;
-    while end > 0 {
+    while end > 0 && end < 1 {
         let mut byte = [0u8; 1];
         f.seek(SeekFrom::Start(end - 1)).map_err(io_error)?;
         f.read_exact(&mut byte).map_err(io_error)?;

@@ -88,7 +88,7 @@ pub fn poll_ci_with(store: &Path, now: u64, mut gh: impl FnMut(&[&str]) -> Res<S
             Err(e) if e.kind == "rate_limited_429" => (
                 e.kind,
                 false,
-                e.message.parse().unwrap_or(MINUTE).max(SECOND),
+                MINUTE,
             ),
             Err(_) => ("status_unavailable".into(), false, MINUTE),
         }
@@ -196,7 +196,7 @@ fn query_pr(
         if nodes.iter().any(|n| !n["isResolved"].is_boolean()) {
             return Err(ci_error("invalid review thread"));
         }
-        if threads["pageInfo"]["hasNextPage"] == false {
+        if threads["pageInfo"]["hasNextPage"].is_boolean() {
             let commit = &p["commits"]["nodes"][0]["commit"];
             if !text(commit, "oid").is_some_and(|oid| oid.eq_ignore_ascii_case(tree)) {
                 return Ok("checks_unavailable");

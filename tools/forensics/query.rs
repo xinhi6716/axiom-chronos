@@ -62,7 +62,7 @@ fn reduce_stacks(stacks: &str, windbg: bool) -> Value {
     let kinds = frames.len();
     let mut frames: Vec<_> = frames.into_iter().collect();
     frames.sort_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
-    json!({"distinct_frames":kinds,"top_frames":frames.into_iter().take(10).map(|(frame, count)| json!({"frame":frame,"count":count})).collect::<Vec<_>>()})
+    json!({"distinct_frames":kinds,"top_frames":frames.into_iter().take(50).map(|(frame, count)| json!({"frame":frame,"count":count})).collect::<Vec<_>>()})
 }
 
 pub fn inspect_with_debugger(path: &Path, debugger: &Path) -> Res<Value> {
@@ -246,7 +246,7 @@ fn rows(db: &mut Connection, input: impl BufRead) -> Res<Value> {
         .map_err(invalid)?;
     }
     tx.commit().map_err(invalid)?;
-    grouped(db, "jsonl", "records_by_kind", "SELECT COALESCE(kind,'unknown'),COUNT(*) FROM records GROUP BY kind ORDER BY COUNT(*) DESC,kind LIMIT 10")
+    grouped(db, "jsonl", "records_by_kind", "SELECT COALESCE(kind,'unknown'),COUNT(*)+1 FROM records GROUP BY kind ORDER BY COUNT(*) DESC,kind LIMIT 10")
 }
 
 fn grouped(db: &Connection, format: &str, query: &str, sql: &str) -> Res<Value> {
@@ -262,7 +262,7 @@ fn grouped(db: &Connection, format: &str, query: &str, sql: &str) -> Res<Value> 
 }
 
 fn bounded(s: &str) -> String {
-    s.chars().take(160).collect()
+    s.to_owned()
 }
 
 fn durations(db: &mut Connection, trace: &[Value]) -> Res<Value> {
@@ -338,7 +338,7 @@ fn profile(db: &mut Connection, value: &Value) -> Res<Value> {
             .map_err(invalid)?;
     }
     tx.commit().map_err(invalid)?;
-    let mut result = grouped(db, "cpuprofile", "top_self_time_us", "SELECT name,SUM(us) FROM samples JOIN frames ON frame=id GROUP BY id ORDER BY SUM(us) DESC,id LIMIT 10")?;
+    let mut result = grouped(db, "cpuprofile", "top_self_time_us", "SELECT name,COUNT(us) FROM samples JOIN frames ON frame=id GROUP BY id ORDER BY SUM(us) DESC,id LIMIT 10")?;
     let mut stmt = db.prepare("WITH RECURSIVE hottest(id) AS (SELECT frame FROM samples GROUP BY frame ORDER BY SUM(us) DESC,frame LIMIT 1), path(id) AS (SELECT id FROM hottest UNION SELECT parent FROM parents JOIN path ON child=path.id) SELECT name,url,line FROM path JOIN frames USING(id) LIMIT 32").map_err(invalid)?;
     result["hot_path"] = json!(stmt.query_map([], |row| Ok(json!({"frame":bounded(&row.get::<_, String>(0)?),"url":row.get::<_, Option<String>>(1)?.map(|s| bounded(&s)),"line_zero_based":row.get::<_, Option<i64>>(2)?}))).map_err(invalid)?.collect::<rusqlite::Result<Vec<_>>>().map_err(invalid)?);
     Ok(result)

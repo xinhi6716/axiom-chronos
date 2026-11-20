@@ -384,28 +384,34 @@ fn units(s: &Store, states: &[(&str, &str, &str)]) {
 fn continuation_eta_uses_verified_throughput_and_journals_revisions_once() {
     let s = Store::new();
     let minute = 60_000;
+    let latest = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let at = |minute_of_run| latest - 12 * minute + minute_of_run * minute;
     let mut rows = vec![("a","verified",""),("b","verified",""),("c","verified",""),("d","built",""),("e","built","")];
     units(&s, &rows);
     for (id, end) in [("a",1),("b",3),("c",7)] {
-        s.unit_event("unit_state", minute * end, id, json!({"state":"verified"}));
+        s.unit_event("unit_state", at(end), id, json!({"state":"verified"}));
     }
     for (id, stage, start, end) in [("build","codex",1,2),("quota","quota",2,4),("fix","rework",4,5),("review","review",5,7)] {
         let fields = json!({"id":id,"attempt":"a1","site":stage});
-        s.event("wait_started", minute * start, fields.clone());
-        s.event("wait_finished", minute * end, fields);
+        s.event("wait_started", at(start), fields.clone());
+        s.event("wait_finished", at(end), fields);
     }
-    s.tick(minute * 7, true);
+    s.tick(at(7), true);
     let status = s.status();
     assert_eq!(status["eta"], json!({"low_min":4,"high_min":8}), "two remaining units must use the observed 2–4 minute completion cadence");
     let basis = &status["eta_basis"];
     assert_eq!(basis["samples"], 2);
     assert_eq!(basis["observed_ms"], json!({"work":minute,"quota":2*minute,"rework":minute,"review":2*minute,"unattributed":0}));
     assert!(status["summary"].as_str().unwrap_or("").contains("4–8 min"));
-    s.tick(minute * 8, true);
+    for part in ["work 1 min", "quota wait 2 min", "rework 1 min", "review 2 min"] {
+        assert!(status["summary"].as_str().unwrap_or("").contains(part), "plain ETA must expose its measured time breakdown: {part}");
+    }
+    s.tick(at(8), true);
     rows[3].1 = "verified";
     units(&s, &rows);
-    s.unit_event("unit_state", minute * 12, "d", json!({"state":"verified"}));
-    s.tick(minute * 12, true);
+    s.unit_event("unit_state", at(12), "d", json!({"state":"verified"}));
+    s.tick(at(12), true);
+    let revised = s.status();
     watch::write_status(s.path()).unwrap();
     let revisions: Vec<Value> = fs::read_to_string(s.path().join("eta-revisions.jsonl")).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -413,6 +419,42 @@ fn continuation_eta_uses_verified_throughput_and_journals_revisions_once() {
     assert_eq!(revisions[1]["previous"], status["eta"]);
     assert_eq!(revisions[1]["eta"], json!({"low_min":2,"high_min":5}));
     assert!(revisions[1]["reason"].as_str().is_some_and(|reason| reason.contains("remaining") && reason.contains("cadence")));
+    assert!(revised["summary"].as_str().is_some_and(|t| t.contains("4–8 min") && t.contains("2–5 min") && t.contains("remaining unit count changed")),
+            "plain ETA must keep the previous range and the reason for the latest revision");
+}
+
+#[test]
+fn eta_supervisor_lease_alone_is_unattributed_time() {
+    let s = Store::new();
+    units(&s, &[("a","verified",""),("b","verified",""),("c","verified",""),("d","built","")]);
+    let lease = json!({"id":"scheduler","attempt":"a1","site":"supervisor"});
+    s.event("wait_started",60_000,lease.clone());
+    for (id,end) in [("a",1),("b",3),("c",7)] {
+        s.unit_event("unit_state",end*60_000,id,json!({"state":"verified"}));
+    }
+    s.event("wait_finished",7*60_000,lease);
+    s.tick(7*60_000,true);
+    assert_eq!(s.status()["eta_basis"]["observed_ms"]["unattributed"],6*60_000,
+               "a supervisor lease does not prove six minutes of active work");
+}
+
+#[test]
+fn eta_countdown_expires_without_silently_moving_the_finish() {
+    let s = Store::new();
+    units(&s, &[("a","verified",""),("b","verified",""),("c","verified",""),("d","built",""),("e","built","")]);
+    for (id,end) in [("a",1),("b",3),("c",7)] {
+        s.unit_event("unit_state",end*60_000,id,json!({"state":"verified"}));
+    }
+    s.tick(7*60_000,true);
+    s.tick(8*60_000,true);
+    assert_eq!(s.status()["eta"],json!({"low_min":3,"high_min":7}), "a minute without progress must count down against the same finish window");
+    s.tick(16*60_000,true);
+    assert!(s.status()["eta"].is_null(), "an elapsed upper estimate needs fresh measurements");
+    s.tick(17*60_000,true);
+    let journal = fs::read_to_string(s.path().join("eta-revisions.jsonl")).unwrap();
+    assert_eq!(journal.lines().count(), 2, "the countdown is not a revision and expiry is recorded once");
+    let revision: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert!(revision["reason"].as_str().unwrap_or("").contains("without a new verified unit"));
 }
 
 #[test]
