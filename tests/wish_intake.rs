@@ -188,3 +188,17 @@ fn a_read_only_feature_description_is_not_a_no_change_directive() {
         );
     }
 }
+
+#[test]
+fn an_explicit_no_change_clause_applies_after_a_build_request() {
+    for wish in [
+        "Fix the counter but don't change any code yet",
+        "Investigate the counter and do not change code",
+    ] {
+        assert_eq!(
+            playbook::effective_mode(Playbook::BugFix, "change", wish).unwrap(),
+            "answer",
+            "a joined no-change instruction must keep work read-only: {wish}"
+        );
+    }
+}

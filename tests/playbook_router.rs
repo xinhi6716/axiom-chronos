@@ -746,6 +746,14 @@ fn visual_parity_comparison_needs_distinct_zero_diff_captures() {
     );
     put(p, "visual-parity.json", record.clone());
     assert!(playbook::check_step(p, "ship").is_ok());
+    put(p, "reply-evidence.json", json!({"remaining":"none"}));
+    let reply = playbook::resolved_reply(p);
+    assert!(
+        reply.as_ref().is_ok_and(|fields| fields
+            .contains(&("component_diffs", "button: 0 px".into()))
+            && fields.contains(&("baseline_harness", "harness.sh".into()))),
+        "the visual-parity reply must cite the measured component and capture harness: {reply:?}"
+    );
     let baseline_defects: Edits = vec![
         ("missing harness", vec![("/harness", json!("nope.sh"))]),
         ("empty harness", vec![("/harness", json!("empty.sh"))]),
@@ -800,6 +808,7 @@ fn visual_parity_comparison_needs_distinct_zero_diff_captures() {
             "capture_diff_required",
             label,
         );
+        denies(playbook::check_reply(p), "capture_diff_required", label);
     }
 }
 
@@ -818,6 +827,16 @@ fn prototype_writes_are_contained_in_scratch() {
         json!({"scratch_path":"scratch/p1","changed":["scratch/p1/a.rs"]}),
     );
     assert!(playbook::check_step(p, "GREEN").is_ok());
+    put(
+        p,
+        "reply-evidence.json",
+        json!({"variants":"one","evidence":"fixture","tradeoffs":"none","recommendation":"discard"}),
+    );
+    let reply = playbook::resolved_reply(p);
+    assert!(reply.as_ref().is_ok_and(|fields|
+        fields.contains(&("scratch_path", "scratch/p1".into()))
+            && fields.iter().any(|(key, value)| *key == "throwaway" && value.contains("throwaway"))),
+        "the prototype reply must name the checked scratch directory and its throwaway status: {reply:?}");
     let defects = [
         (
             "path outside scratch",
@@ -851,6 +870,7 @@ fn prototype_writes_are_contained_in_scratch() {
     for (label, record) in defects {
         put(p, "prototype.json", record);
         denies(playbook::check_step(p, "GREEN"), "scratch_required", label);
+        denies(playbook::check_reply(p), "scratch_required", label);
     }
 }
 
