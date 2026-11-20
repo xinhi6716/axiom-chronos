@@ -21,6 +21,7 @@ mod logic;
 mod row;
 use row::WishRow;
 #[cfg(test)] mod accept;
+#[cfg(test)] mod split_accept;
 use super::theme::Tokened as _;
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::input::{InputEvent, InputState, MoveDown};
