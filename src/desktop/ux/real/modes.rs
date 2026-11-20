@@ -102,12 +102,6 @@ impl Drop for PlazaScratch {
     fn drop(&mut self) {
         if self.ephemeral {
             let _ = fs::remove_dir_all(&self.root);
-            if let Some(plaza_dir) = self.root.parent() {
-                let _ = fs::remove_dir(plaza_dir);
-                if let Some(app_dir) = plaza_dir.parent() {
-                    let _ = fs::remove_dir(app_dir);
-                }
-            }
         }
     }
 }
@@ -153,6 +147,10 @@ fn normalize_path(path: &Path) -> Res<PathBuf> {
 }
 fn default_plaza_root(home: &Path) -> Res<(PathBuf, bool)> {
     let norm_home = normalize_path(home)?;
+    let temp = std::env::temp_dir();
+    if normalize_path(&temp).is_ok_and(|dir| norm_home != dir && norm_home.starts_with(dir)) {
+        return Ok((temp.join(format!("axiom-plaza-{}", base::unique())), true));
+    }
     let hash = norm_home.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     });
@@ -165,13 +163,6 @@ fn default_plaza_root(home: &Path) -> Res<(PathBuf, bool)> {
     if let Some(data_home) = var("AXIOM_DATA_HOME").map(PathBuf::from) {
         if outside_home(&data_home)? {
             return Ok((data_home.join(&suffix), false));
-        }
-    }
-    let temp = std::env::temp_dir();
-    if let Ok(norm_temp) = normalize_path(&temp) {
-        if norm_home.starts_with(&norm_temp) && norm_home != norm_temp && outside_home(&temp)? {
-            let unique = Path::new("axiom-chronos").join("plaza").join(format!("{hash:016x}-{}", base::unique()));
-            return Ok((temp.join(unique), true));
         }
     }
     let base = if cfg!(windows) {
