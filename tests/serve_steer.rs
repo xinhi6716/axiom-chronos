@@ -37,9 +37,9 @@ fn inject(client: &str) -> SteerMessage {
     }
 }
 
-fn release(client: &str) -> SteerMessage {
+fn release(wish: &str, client: &str) -> SteerMessage {
     SteerMessage {
-        request: SteerRequest::ReleaseToDaemon { wish: WISH.into() },
+        request: SteerRequest::ReleaseToDaemon { wish: wish.into() },
         client: client.into(),
     }
 }
@@ -66,7 +66,7 @@ fn second_attach_refused() {
         "another client can append while the first retains control"
     );
     assert!(
-        matches!(send(&mut steering, release("second")), Err(e) if e.kind == "attached_elsewhere")
+        matches!(send(&mut steering, release(WISH, "second")), Err(e) if e.kind == "attached_elsewhere")
     );
 }
 
@@ -105,7 +105,7 @@ fn release_returns_control_to_daemon() {
     for _ in 0..2 {
         assert!(
             steering
-                .handle(home.path(), Some(WISH), &release("owner"))
+                .handle(home.path(), Some(WISH), &release(WISH, "owner"))
                 .is_ok(),
             "release and replay hand back control without error"
         );
@@ -467,6 +467,58 @@ fn bare_cli_steer_appends_without_attach() {
                 .status
                 .success(),
             "appending leaves control available for a new client"
+        );
+    });
+}
+
+#[test]
+fn release_replays_after_wish_end() {
+    with_running_wish(|home, client, handle| {
+        let attach = ["attach", "--wish", handle];
+        let release_as = |wish: &str, who: &str| steer::request(home, &release(wish, who));
+        assert!(cli(home, Some("first"), &attach).status.success());
+        assert!(release_as(handle, "first").unwrap().interjection.is_none());
+        client.stop(handle).unwrap();
+        until("the wish to end before replaying release", || {
+            client.snapshot().unwrap().wishes[0].state == "ended"
+        });
+
+        for key in [handle, SESSION] {
+            let reply = release_as(key, "first");
+            assert!(
+                matches!(&reply, Ok(r) if r.interjection.is_none()),
+                "replaying release on the ended wish succeeds without an interjection: {reply:?}"
+            );
+        }
+        assert_eq!(client.snapshot().unwrap().wishes[0].state, "ended");
+        assert_eq!(kind(release_as("unknown-wish", "first")), "not_found");
+        assert_eq!(kind(release_as(handle, "bad/id")), "invalid_argument");
+        cli_error(
+            cli(
+                home,
+                None,
+                &["steer", "--wish", handle, "--text", "Late note"],
+            ),
+            1,
+            "not_running",
+            "an ended wish still rejects appends",
+        );
+
+        client.resume(handle, None).unwrap();
+        until("the resumed wish to run before attaching", || {
+            client.snapshot().unwrap().wishes[0].state == "running"
+        });
+        assert!(cli(home, Some("second"), &attach).status.success());
+        assert_eq!(
+            kind(release_as(handle, "first")),
+            "attached_elsewhere",
+            "a stale release cannot take control from the resumed wish's owner"
+        );
+        cli_error(
+            cli(home, Some("first"), &attach),
+            1,
+            "attached_elsewhere",
+            "the resumed wish keeps its new owner after the stale release",
         );
     });
 }
