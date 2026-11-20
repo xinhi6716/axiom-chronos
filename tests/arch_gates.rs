@@ -400,11 +400,6 @@ fn candidate_baseline_edit_is_caught_without_integrator_variable() {
 
 #[test]
 fn default_reference_uses_isolated_temp_paths() {
-    if std::env::var_os("AXIOM_ARCH_BASELINE").is_some()
-        || std::env::var("AXIOM_ARCH_NO_REFERENCE").as_deref() == Ok("1")
-    {
-        return;
-    }
     let first = default_reference(false);
     let second = default_reference(false);
     let (Some(first), Some(second)) = (first, second) else {
@@ -413,7 +408,7 @@ fn default_reference_uses_isolated_temp_paths() {
     assert_ne!(
         first.as_path(),
         second.as_path(),
-        "E2: parallel test threads must write extracted git references to isolated temp paths"
+        "E2: Git reference extractions must use distinct temp paths even with an integrator baseline configured"
     );
 }
 
@@ -659,6 +654,10 @@ fn evidence_doc_matches_baseline() {
     assert!(
         text.lines().any(|line| line == "## Baseline"),
         "docs/architecture/a20-evidence.md: evidence: missing ## Baseline"
+    );
+    assert!(
+        text.contains("整合器與 Linux 佇列必須匯出 `AXIOM_ARCH_BASELINE`"),
+        "docs/architecture/a20-evidence.md: E2 must require AXIOM_ARCH_BASELINE for the integrator and Linux queue"
     );
     for (prefix, count) in [("K", 4), ("P", 7), ("S", 7), ("X", 7)] {
         for number in 1..=count {
