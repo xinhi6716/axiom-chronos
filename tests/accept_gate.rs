@@ -1809,3 +1809,73 @@ fn release_gate_with_an_unknown_platform_is_not_verified() {
         "a release gate without any matching platform evidence must block done"
     );
 }
+
+#[test]
+fn cached_accept_requires_current_measurement_for_a_worker_ceiling_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    repo(work.path());
+    let scope = orch::snapshot(work.path(), &["candidate.txt".into()]);
+    unit_with_run(&store, "candidate.txt", "echo ok", &scope);
+    fs::write(
+        store.join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+    let accept = || {
+        orch::run(
+            &store,
+            &["accept".into(), "m".into(), "--repo".into(), work.path().display().to_string()],
+            false,
+            false,
+        )
+    };
+    assert_eq!(accept().exit_code, 0, "ordinary module output can pass");
+    fs::write(
+        store.join("reports/u.md"),
+        "No further gain is possible. The hardware ceiling has been reached.",
+    )
+    .unwrap();
+    let missing = accept();
+    let measurement = store.join("bench.json");
+    fs::write(&measurement, r#"{"p95_ms":12.4}"#).unwrap();
+    let record = |tree: &str| {
+        let proof = json!({
+            "v": 1, "unit": "u", "attempt_id": "1-fixture", "tree": tree,
+            "e04_proof": {"status": "PASS", "kind": "profile_pair", "artifact": measurement,
+                "base": "base-profile", "change": "change-profile", "method_sha256": "a".repeat(64)}
+        });
+        fs::write(store.join("evidence/proof.jsonl"), format!("{proof}\n")).unwrap();
+    };
+    record("tree:other-revision");
+    let stale = accept();
+    record(&scope);
+    let measured = accept();
+    assert!(
+        missing.exit_code != 0 && missing.stderr.contains("measurement artifact")
+            && stale.exit_code != 0 && measured.exit_code == 0,
+        "even a cached ACCEPT must refuse a worker ceiling claim until this unit has a current measurement artifact"
+    );
+}
+
+#[test]
+fn accept_and_fulltest_produce_the_same_portable_quoted_words() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    repo(work.path());
+    let command = r#"echo "first & second" && echo "third word""#;
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    fs::write(
+        store.join("modules.md"),
+        format!("FULL TEST {command}\n## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n"),
+    ).unwrap();
+    let accepted = orch::record_accept(&store, "m", work.path()).unwrap();
+    let full = orch::record_full(&store, work.path(), None).unwrap();
+    let portable = |output: &str| output.lines().collect::<Vec<_>>() == ["first & second", "third word"];
+    assert!(
+        accepted.exit_code == 0 && full.exit_code == 0 && portable(&accepted.output) && portable(&full.output),
+        "ACCEPT and FULL TEST must pass parsed words literally and identically on every host"
+    );
+}
