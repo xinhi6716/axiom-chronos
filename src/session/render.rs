@@ -216,7 +216,7 @@ pub struct Renderer {
     result: Option<Value>,
     agents: BTreeMap<String, String>,
     calls: BTreeMap<String, (String, usize)>,
-    usage: BTreeMap<String, (u64, u64, u64)>,
+    usage: BTreeMap<String, [Option<u64>; 3]>,
     missing_usage: usize,
 }
 impl Renderer {
@@ -230,6 +230,14 @@ impl Renderer {
         Self::default()
     }
     pub fn event(&mut self, event: &Value, out: &mut dyn Write) {
+        self.event_with_owner(event, out, |_, _| Ok(())).expect("plain renderer has no fallible callback");
+    }
+    pub(super) fn event_with_owner(
+        &mut self,
+        event: &Value,
+        out: &mut dyn Write,
+        mut before_owner: impl FnMut(&str, &mut dyn Write) -> Res<()>,
+    ) -> Res<()> {
         match s(&event["type"]) {
             "system" if s(&event["subtype"]) == "init" => {
                 let bridge = event["mcp_servers"]
@@ -272,6 +280,7 @@ impl Renderer {
                             line(out, 0, &format!("< {agent} finished"));
                             if agent == "chronos:narrator" {
                                 if let Some(text) = content_text(&b["content"]) {
+                                    before_owner(&text, out)?;
                                     let _ = write!(out, "\n{text}\n\n");
                                     let _ = out.flush();
                                 }
@@ -285,10 +294,12 @@ impl Renderer {
             }
             "result" => {
                 self.result = Some(event.clone());
+                before_owner(s(&event["result"]), out)?;
                 let _ = write!(out, "\n{}\n", s(&event["result"]));
             }
             _ => {}
         }
+        Ok(())
     }
     fn codex_result(&mut self, block: &Value, role: &str, depth: usize, out: &mut dyn Write) {
         let Some(text) = content_text(&block["content"]) else {
@@ -324,33 +335,33 @@ impl Renderer {
                 .as_str()
                 .filter(|x| !x.is_empty())
                 .unwrap_or(role);
-            let v = self.usage.entry(model.into()).or_default();
-            v.0 += u.get("inputTokens").and_then(Value::as_u64).unwrap_or(0);
-            v.1 += u
-                .get("cachedInputTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            v.2 += u.get("outputTokens").and_then(Value::as_u64).unwrap_or(0);
+            let totals = self.usage.entry(model.into()).or_insert([Some(0); 3]);
+            for (total, key) in totals.iter_mut().zip(["inputTokens", "cachedInputTokens", "outputTokens"]) {
+                *total = total.and_then(|n| n.checked_add(u.get(key)?.as_u64()?));
+            }
         } else {
             self.missing_usage += 1;
         }
     }
     pub fn summary(&self, out: &mut dyn Write) {
         if let Some(result) = &self.result {
-            let duration = result["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
-            let cost = result["total_cost_usd"].as_f64().unwrap_or(0.0);
+            let duration = result["duration_ms"].as_f64().map_or_else(
+                || "duration unknown".into(), |ms| format!("{:.0}s", ms / 1000.0));
+            let cost = |value: &Value| value.as_f64().filter(|n| *n >= 0.0)
+                .map_or_else(|| "cost unknown".into(), |n| format!("${n:.2}"));
             let models = result["modelUsage"]
                 .as_object()
                 .map(|m| {
                     m.iter()
-                        .map(|(k, v)| format!("{k} ${:.2}", v["costUSD"].as_f64().unwrap_or(0.0)))
+                        .map(|(k, v)| format!("{k} {}", cost(&v["costUSD"])))
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
                 .unwrap_or_default();
             let _ = writeln!(
                 out,
-                "\n{duration:.0}s · ${cost:.2}{}",
+                "\n{duration} · {}{}",
+                cost(&result["total_cost_usd"]),
                 if models.is_empty() {
                     String::new()
                 } else {
@@ -362,12 +373,10 @@ impl Renderer {
             let totals = self
                 .usage
                 .iter()
-                .map(|(m, (i, c, o))| {
+                .map(|(m, fields)| {
+                    let [i, c, o] = fields.map(|n| n.map_or_else(|| "unknown".into(), comma));
                     format!(
-                        "{m} {} in ({} cached) / {} out",
-                        comma(*i),
-                        comma(*c),
-                        comma(*o)
+                        "{m} {i} in ({c} cached) / {o} out"
                     )
                 })
                 .collect::<Vec<_>>()

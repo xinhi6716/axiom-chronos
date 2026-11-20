@@ -77,6 +77,11 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
         .as_ref()
         .map(|p| super::pstack::resolve_principles(&p.prompt))
         .unwrap_or_default();
+    let output_lint = pending.as_ref().and_then(|p| {
+        p.prompt.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .any(|word| word.eq_ignore_ascii_case("unslop"))
+            .then_some("unslop")
+    });
     let result = goal::classify(home, session, kind)?;
     if let Some(id) = pending.and_then(|i| i.id) {
         events::append_event(
@@ -84,7 +89,7 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
             "interjection_classified",
             None,
             None,
-            json!({"id": id, "kind": kind, "principles": principles}),
+            json!({"id": id, "kind": kind, "principles": principles, "output_lint": output_lint}),
         )?;
         if matches!(kind, "answer" | "stop" | "new_task") {
             events::append_event(
@@ -92,7 +97,7 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
                 "interjection_applied",
                 None,
                 None,
-                json!({"id": id, "links": {"status": result.status, "wish": result.wish_id}}),
+                json!({"id": id, "links": {"status": result.status, "wish": result.wish_id}, "output_lint": output_lint}),
             )?;
         }
     }
@@ -119,9 +124,11 @@ pub fn apply(home: &Path, session: &str, id: &str, links: Links) -> Res<Event> {
     let _store_lock = orch::lock_store(&store)?;
     let history = events::read_events(&store, 0)?;
     let kind = classified_kind(&history, id)?;
-    let principles = history
+    let classified = history
         .iter()
-        .rfind(|e| e.kind == "interjection_classified" && e.data["id"] == id)
+        .rfind(|e| e.kind == "interjection_classified" && e.data["id"] == id);
+    let output_lint = classified.and_then(|e| e.data["output_lint"].as_str());
+    let principles = classified
         .and_then(|e| e.data["principles"].as_array())
         .cloned()
         .unwrap_or_default();
@@ -169,7 +176,7 @@ pub fn apply(home: &Path, session: &str, id: &str, links: Links) -> Res<Event> {
         "interjection_applied",
         None,
         None,
-        json!({"id": id, "links": links, "principles": principles, "decision_changed": changed}),
+        json!({"id": id, "links": links, "principles": principles, "decision_changed": changed, "output_lint": output_lint}),
     )
 }
 

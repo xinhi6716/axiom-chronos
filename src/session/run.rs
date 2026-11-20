@@ -19,6 +19,7 @@ use std::{
 };
 
 mod drive;
+mod output;
 mod spawn;
 use spawn::spawn_internal;
 pub use spawn::{spawn, spawn_with};

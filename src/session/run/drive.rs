@@ -397,7 +397,10 @@ fn drive_once(
                     }
                 }
                 if event["type"] != "result" {
-                    renderer.event(&event, out);
+                    if let Err(e) = super::output::render(&mut renderer, &event, out, &config.home, shared_session) {
+                        tree.kill(&mut child);
+                        break Err(e);
+                    }
                     observe(&event);
                 }
                 if event["parent_tool_use_id"].is_null() {
@@ -424,34 +427,22 @@ fn drive_once(
                 if event["type"] != "result" {
                     continue;
                 }
-                if let Some(total) = event["total_cost_usd"].as_f64() {
+                {
                     let _guard = writer.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(store) = session_store(&config.home, shared_session) {
-                        let usage = event["modelUsage"].as_object();
-                        let result_model = usage
-                            .and_then(|m| (m.len() == 1).then(|| m.keys().next().unwrap().as_str()))
-                            .unwrap_or(&model);
-                        let tokens = |key: &str, fallback: &str| {
-                            usage
-                                .map(|m| m.values().filter_map(|v| v[key].as_u64()).sum())
-                                .unwrap_or_else(|| event["usage"][fallback].as_u64().unwrap_or(0))
-                        };
-                        if let Err(e) = budgets::record(
-                            &store,
-                            Role::Core,
-                            result_model,
-                            Some(total - previous_cost),
-                            tokens("inputTokens", "input_tokens"),
-                            tokens("outputTokens", "output_tokens"),
-                            "session",
-                        ) {
+                        if let Err(e) = super::output::record_spend(&store, &event, &model, previous_cost) {
                             tree.kill(&mut child);
                             break Err(e);
                         }
                     }
-                    previous_cost = total;
+                    if let Some(total) = event["total_cost_usd"].as_f64() {
+                        previous_cost = total;
+                    }
                 }
-                renderer.event(&event, out);
+                if let Err(e) = super::output::render(&mut renderer, &event, out, &config.home, shared_session) {
+                    tree.kill(&mut child);
+                    break Err(e);
+                }
                 observe(&event);
                 // Results still account for usage above, but are not turn boundaries for
                 // continuation while the CLI can inject background completion turns.
