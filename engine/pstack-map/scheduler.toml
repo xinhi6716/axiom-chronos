@@ -1,3 +1,11 @@
+contributions = [
+  { id = "PL-164", module = "scheduler", owner = "worktrees", state = "mechanism", code = ["src/orch/dag.rs::prerequisites"], tests = [{ fn = "tests/unit_dag.rs::removal_units_run_before_build_units_on_same_paths", first = "beta1-red" }] },
+  { id = "PR-09", module = "scheduler", owner = "briefs", state = "mechanism", code = ["src/orch/dag.rs::prerequisites"], tests = [{ fn = "tests/unit_dag.rs::feature_units_wait_for_scaffold_accept", first = "pre-existing" }, { fn = "tests/unit_dag.rs::scaffold_and_removal_units_ordered_before_features", first = "beta1-red" }] },
+  { id = "SK-05", module = "scheduler", owner = "briefs", state = "mechanism", code = ["src/orch/dag.rs::ready_units"], tests = [{ fn = "tests/unit_dag.rs::modules_depending_only_on_scaffold_ready_in_parallel", first = "beta1-red" }] },
+  { id = "SK-14", module = "scheduler", owner = "council", state = "mechanism", code = ["src/orch/dag.rs::risk"], tests = [{ fn = "tests/unit_dag.rs::riskiest_unknown_first_among_equal_critical_path", first = "beta1-red" }] },
+  { id = "SK-43", module = "scheduler", owner = "playbook-router", state = "planned", pending = "Expose the map-bound checkpoint decision for each scheduling candidate." },
+]
+
 [[entry]]
 id = "PM-06"
 module = "scheduler"
@@ -40,6 +48,7 @@ id = "SK-09"
 module = "scheduler"
 today = "partial"
 state = "planned"
+pending = "scheduler and supervise own the immutable pre-spawn arm routes and selection. accept-gate owns result aggregation."
 adds_change = true
 code = ["src/orch/dag.rs::ready_units"]
 tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]
@@ -49,6 +58,7 @@ id = "GD-26"
 module = "scheduler"
 today = "partial"
 state = "planned"
+pending = "supervise owns execution and dropouts. Scheduler readiness already supplies disjoint units to the free slots."
 adds_change = true
 code = ["src/orch/dag.rs::ready_units"]
 tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]

@@ -1,6 +1,6 @@
 use super::{
-    derive_state, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
-    standing_unit, Brief, Map, Unit,
+    derive_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
+    standing_unit, Brief, Map, Module, Unit,
 };
 use crate::base::{Failure, Res};
 use std::{
@@ -15,6 +15,7 @@ struct Node {
     brief: Option<Brief>,
     module: Option<usize>,
     phase: Phase,
+    risk: usize,
 }
 
 pub(crate) fn owned_path_overlap(a: &str, b: &str) -> bool {
@@ -130,11 +131,14 @@ impl Dag {
                 })?)
             };
             let phase = Phase::from_brief(brief.as_ref(), &unit.track);
+            let map_module = map.as_ref().zip(module).map(|(m, i)| &m.modules[i]);
+            let risk = risk(&unit.id, map_module, brief.as_ref());
             nodes.push(Node {
                 unit,
                 brief,
                 module,
                 phase,
+                risk,
             });
         }
         Ok(Self {
@@ -244,8 +248,13 @@ fn critical_paths(pending: &[bool], edges: &[Prerequisites]) -> Vec<usize> {
     chain
 }
 
-fn risk(brief: Option<&Brief>) -> usize {
-    match brief.and_then(|b| b.risk.as_deref()) {
+fn risk(unit: &str, module: Option<&Module>, brief: Option<&Brief>) -> usize {
+    let route = module.and_then(|m| {
+        m.routing.iter().find(|r| r.key == unit)
+            .or_else(|| m.routing.iter().find(|r| r.key == "default"))
+    });
+    let risk = route.map(|r| r.risk.as_str()).or_else(|| brief.and_then(|b| b.risk.as_deref()));
+    match risk {
         Some("novel") => 4,
         Some("prior_failure") => 3,
         Some("state_machine") => 2,
@@ -255,6 +264,17 @@ fn risk(brief: Option<&Brief>) -> usize {
 }
 
 pub fn ready_units(store: &Path, free: usize) -> Res<Vec<String>> {
+    if free == 0 {
+        return Ok(vec![]);
+    }
+    ready_units_with_states(store, free, &super::lifecycle::scheduler::states(store)?)
+}
+
+pub(super) fn ready_units_with_states(
+    store: &Path,
+    free: usize,
+    states: &HashMap<String, String>,
+) -> Res<Vec<String>> {
     if free == 0 {
         return Ok(vec![]);
     }
@@ -277,6 +297,7 @@ pub fn ready_units(store: &Path, free: usize) -> Res<Vec<String>> {
         verified[i] = !running && derive_state(&rows, false) == "verified";
         pending[i] = !verified[i];
         runnable[i] = !running
+            && states.get(&node.unit.track).is_none_or(|s| s != events::MODULE_RELEASED)
             && node.unit.state != "verified"
             && matches!(state.as_str(), "pending" | "failed")
             && rows.iter().filter(|r| r.kind == "run").take(2).count() < 2;
@@ -287,7 +308,7 @@ pub fn ready_units(store: &Path, free: usize) -> Res<Vec<String>> {
     order.sort_unstable_by_key(|&i| {
         (
             Reverse(chains[i]),
-            Reverse(risk(dag.nodes[i].brief.as_ref())),
+            Reverse(dag.nodes[i].risk),
             dag.nodes[i].module.unwrap_or(usize::MAX),
             i,
         )

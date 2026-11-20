@@ -248,7 +248,7 @@ fn record_fallback(store: &Path, module: &str, reason: &str) -> Res<()> {
 /// until the core claims it, so a failing dispatcher is not restarted in a loop. Any other release
 /// (made while a dependency was unverified, or by an engine that did not record `ready`) leaves
 /// the module unclaimed, so `schedule next` claims it again once its DEPENDS are verified.
-fn states(store: &Path) -> Res<HashMap<String, String>> {
+pub(in crate::orch) fn states(store: &Path) -> Res<HashMap<String, String>> {
     let mut result = HashMap::new();
     for e in events::read_events(store, 0)? {
         if let Some(m) = e.module {
@@ -587,7 +587,7 @@ fn next_using(
             let cap = crate::codex::slots::cap(home)?;
             let occupied = crate::codex::slots::in_use(home)?;
             let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            orch::dag::ready_units(store, free)?
+            orch::dag::ready_units_with_states(store, free, &state)?
         } else {
             Vec::new()
         };
