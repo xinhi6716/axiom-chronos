@@ -55,6 +55,58 @@ fn redispatch_brief_missing_new_evidence_refused() {
     assert!(brief_gate::dispatch_evidence(p, "u", &text).is_ok());
 }
 
+fn proof_receipt(unit: &str, tree: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "unit": unit,
+        "attempt_id": "fixture-attempt",
+        "tree": tree,
+        "e01_revision": {"status": "PASS", "commit": tree},
+        "e02_repro": {"status": "NOT_RUN"},
+        "e03_run": [
+            {"status": "PASS", "kind": "types", "command": "cargo check", "exit": 0},
+            {"status": "PASS", "kind": "lint", "command": "axiom lint --code", "exit": 0},
+            {"status": "PASS", "kind": "matrix", "command": "echo ok", "exit": 0}
+        ],
+        "e04_proof": {"status": "PASS", "kind": "log", "artifact": "fixture.log"},
+        "e05_limits": {"status": "PASS", "not_run": []}
+    })
+}
+
+#[test]
+fn redispatch_requires_the_current_proof_receipt() {
+    let store = lint_store("src/");
+    let p = store.path();
+    brief_gate::dispatch_evidence(p, "u", BASIC).unwrap();
+    let mut receipt = proof_receipt("u", "tree:fixture");
+    axiom::orch::proof::record(p, "u", &receipt).unwrap();
+    let path = "evidence/proof.jsonl";
+    let row = format!("{path}#L1");
+    let digest = || axiom::seams::sha256_hex(&fs::read(p.join(path)).unwrap());
+    let first = digest();
+    assert!(
+        brief_gate::dispatch_evidence(p, "u", BASIC)
+            .is_err_and(|e| e.kind == "brief_stale_evidence" && e.message.contains(&format!("{row} {first}"))),
+        "redispatch must cite the exact newly recorded proof receipt"
+    );
+    let with_first = format!("{BASIC}CONTEXT\n  EVIDENCE {row} {first}\n");
+    brief_gate::dispatch_evidence(p, "u", &with_first).unwrap();
+    receipt["e04_proof"]["artifact"] = "different.log".into();
+    axiom::orch::proof::record(p, "u", &receipt).unwrap();
+    let next = digest();
+    assert!(
+        brief_gate::dispatch_evidence(p, "u", &with_first)
+            .is_err_and(|e| e.kind == "brief_stale_evidence" && e.message.contains(&format!("{row} {next}"))),
+        "replacing a receipt must invalidate the old digest"
+    );
+    brief_gate::dispatch_evidence(
+        p,
+        "u",
+        &format!("{BASIC}CONTEXT\n  EVIDENCE {row} {next}\n"),
+    )
+    .unwrap();
+}
+
 #[test]
 fn architecture_groups_run_on_candidate_before_review() {
     if std::env::var_os("P5_FIXTURE_CHILD").is_none() {
@@ -240,6 +292,44 @@ fn diff_outside_paths_yields_scope_finding() {
             .is_empty(),
         "changes inside both fences must pass"
     );
+}
+
+#[test]
+fn verified_diff_finds_new_markdown_omitted_from_changed_report() {
+    let store = lint_store("src/");
+    let repo = tempfile::tempdir().unwrap();
+    let p = store.path();
+    let r = repo.path();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(r)
+        .status()
+        .unwrap()
+        .success());
+    fs::create_dir(r.join("src")).unwrap();
+    fs::write(r.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+    let scope = ["src/".into()];
+    let base = axiom::orch::snapshot(r, &scope);
+    fs::write(r.join("src/unlisted.md"), "unlisted\n").unwrap();
+    let head = axiom::orch::snapshot(r, &scope);
+    assert_ne!(base, head);
+    fs::write(
+        p.join("reports/u.evidence.tsv"),
+        format!("kind\tcommand\texit_code\tcommit\tts\nrun\tfake\t0\t{base}\tfixture\nverify\techo ok\t0\t{head}\tfixture\n"),
+    )
+    .unwrap();
+    axiom::orch::proof::record(p, "u", &proof_receipt("u", &head)).unwrap();
+    let rows = axiom::orch::hooks::before_review(p, "u", r).unwrap();
+    assert!(
+        rows.iter().any(|row| row["kind"] == "scope" && row["path"] == "src/unlisted.md"),
+        "the verified diff must be linted even when the changed-path report is missing: {rows:?}"
+    );
+    fs::write(
+        p.join("unit.brief"),
+        "GOAL lint fixture\nSCOPE src/ src/unlisted.md\nVERIFY echo ok\n",
+    )
+    .unwrap();
+    assert!(axiom::orch::hooks::before_review(p, "u", r).unwrap().is_empty());
 }
 
 #[test]
