@@ -1,3 +1,4 @@
+mod common;
 use axiom::orch::{anchor_text, brief_gate, parse, Anchor};
 use axiom::seams::contracts::RowKind;
 use std::fs;
@@ -157,6 +158,63 @@ fn architecture_groups_run_on_candidate_before_review() {
     assert!(axiom::orch::hooks::before_review(store.path(), "u", p)
         .unwrap()
         .is_empty());
+}
+
+fn verified_review_fixture() -> (tempfile::TempDir, tempfile::TempDir, String) {
+    use axiom::orch::{self, Evidence};
+    let store = lint_store("src/");
+    let repo = tempfile::tempdir().unwrap();
+    let p = repo.path();
+    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(p).status().unwrap().success());
+    fs::create_dir(p.join("src")).unwrap();
+    let scope = ["src/".into()];
+    let base = orch::snapshot(p, &scope);
+    fs::write(p.join("src/unlisted.md"), "# new\n").unwrap();
+    let tree = orch::snapshot(p, &scope);
+    for (kind, commit) in [("run", base), ("verify", tree.clone())] {
+        orch::append_evidence(store.path(), "u", &Evidence {
+            kind: kind.into(), command: "echo ok".into(), exit_code: 0,
+            commit, ts: "fixture".into(),
+        }).unwrap();
+    }
+    orch::proof::record(store.path(), "u", &proof_receipt("u", &tree)).unwrap();
+    fs::write(store.path().join("reports/u.verify.txt"), "ok\n").unwrap();
+    (store, repo, tree)
+}
+
+#[test]
+fn review_pack_command_rejects_lint_before_publishing() {
+    let (store, repo, _) = verified_review_fixture();
+    let pack = axiom::orch::pack_path(store.path(), "u");
+    let args = ["review-pack", "u", "--repo", repo.path().to_str().unwrap()].map(str::to_owned);
+    let rejected = axiom::orch::run(store.path(), &args, false, false);
+    assert!(
+        rejected.exit_code != 0 && rejected.stderr.contains("pre_review_lint")
+            && rejected.stderr.contains("src/unlisted.md") && !pack.exists(),
+        "review-pack must refuse a violating tree before publishing a pack: {rejected:?}"
+    );
+    fs::write(store.path().join("unit.brief"), "GOAL lint fixture\nSCOPE src/unlisted.md\nVERIFY echo ok\n").unwrap();
+    let allowed = axiom::orch::run(store.path(), &args, false, false);
+    assert_eq!(allowed.exit_code, 0, "{allowed:?}");
+    assert!(pack.is_file());
+}
+
+#[test]
+fn direct_reviewer_rechecks_lint_with_an_existing_pack() {
+    use axiom::{codex::AppServer, engine::policy, orch, review::roles};
+    let (store, repo, tree) = verified_review_fixture();
+    let p = store.path();
+    policy::set(p, "reviewer", "astra-max").unwrap();
+    fs::write(orch::pack_path(p, "u"), format!("Tree reviewed: {tree}\n")).unwrap();
+    let log = p.join("fake.jsonl");
+    let fake = AppServer::new(common::fake_codex(&[&format!("--fake-log={}", log.display())]))
+        .with_slots_home(p.join("slots"));
+    let review = roles::engine_review_with_home(&fake, Some(p), p, "u", repo.path());
+    assert!(
+        review.is_err_and(|e| e.kind == "pre_review_lint" && e.message.contains("src/unlisted.md"))
+            && !log.exists(),
+        "direct reviewer must recheck the current tree before opening a fake model connection"
+    );
 }
 
 #[test]

@@ -3,6 +3,20 @@ use axiom::orch::{
 };
 use std::path::Path;
 
+#[test]
+fn scaffold_kind_parses_and_dependents_start_together() {
+    let text = section("foundation", "src/base/", "none", "KIND scaffold", "echo ok")
+        + &section("feature", "src/feature/", "foundation", "", "echo ok");
+    let map = axiom::orch::parse_map(&text).unwrap();
+    assert_eq!(
+        map.module_kind("foundation"), Some("scaffold"),
+        "the parsed map must expose scaffold KIND for an arbitrary id before registration"
+    );
+    assert_eq!(map.module_kind("feature"), None);
+    assert_eq!(map.module_kind("missing"), None);
+    assert_eq!(map.modules[1].depends, ["foundation"]);
+}
+
 fn section(id: &str, paths: &str, deps: &str, extra: &str, command: &str) -> String {
     format!("## {id}\nPURPOSE purpose\nPATHS {paths}\nDEPENDS {deps}\nCONTRACT contract\nACCEPT test, `{command}`\n{extra}\n")
 }

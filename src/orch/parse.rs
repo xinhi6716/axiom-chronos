@@ -70,6 +70,11 @@ pub struct Map {
     #[serde(default)]
     pub out_of_scope: Vec<OutOfScope>,
 }
+impl Map {
+    pub fn module_kind(&self, _id: &str) -> Option<&str> {
+        None
+    }
+}
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const TIERS: [&str; 3] = ["terra", "sol", "astra"];
 const RISKS: [&str; 11] = [
