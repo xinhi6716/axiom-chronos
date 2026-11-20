@@ -321,6 +321,7 @@ impl From<PaperStatus> for dto::PaperView {
             running: s.running,
             last_error: s.last_error,
             steps,
+            review_scores: Vec::new(),
         }
     }
 }
@@ -435,6 +436,34 @@ impl SessionPaper {
         }
         Ok(())
     }
+    fn start_review(
+        &self,
+        session: &str,
+        input: dto::StartInput,
+        venue: Option<String>,
+    ) -> Res<()> {
+        let digest = input.estimate_digest;
+        let session = self.session(session)?;
+        {
+            let map = lock_jobs()?;
+            busy(&map, &session.store)?;
+            Self::validate_start(&session, &digest)?;
+        }
+        self.spawn(
+            session,
+            move |s, stop| {
+                let bridge = Bridge::new(Config::from_env());
+                let setup = council::Setup::new(
+                    base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
+                    base::resolve_command("AXIOM_AGY_CMD", "agy"),
+                );
+                let members = ProductionMembers::new(&bridge, &setup, &s.store, &s.project_root);
+                s.write_with_venue(&members.members(), &digest, &stop, &|_| {}, venue.as_deref())
+                    .map(|_| ())
+            },
+            false,
+        )
+    }
     fn spawn(
         &self,
         session: PaperSession,
@@ -514,7 +543,18 @@ impl PaperService for SessionPaper {
         if map.contains_key(&session.store) {
             status.running = true;
         }
-        Ok(status.into())
+        drop(map);
+        let mut view: dto::PaperView = status.into();
+        if let Some(scores) = paper::review::current_scores(&session.store) {
+            view.review_scores = scores
+                .into_iter()
+                .map(|score| dto::ReviewScoreRow {
+                    title: score.title,
+                    findings: score.findings,
+                })
+                .collect();
+        }
+        Ok(view)
     }
     fn request_shortlist(&self, session: &str, input: dto::ShortlistInput) -> Res<()> {
         let session = self.session(session)?;
@@ -554,28 +594,10 @@ impl PaperService for SessionPaper {
             == digest)
     }
     fn start(&self, session: &str, input: dto::StartInput) -> Res<()> {
-        let digest = &input.estimate_digest;
-        let session = self.session(session)?;
-        {
-            let map = lock_jobs()?;
-            busy(&map, &session.store)?;
-            Self::validate_start(&session, digest)?;
-        }
-        let digest = digest.to_owned();
-        self.spawn(
-            session,
-            move |s, stop| {
-                let bridge = Bridge::new(Config::from_env());
-                let setup = council::Setup::new(
-                    base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
-                    base::resolve_command("AXIOM_AGY_CMD", "agy"),
-                );
-                let members = ProductionMembers::new(&bridge, &setup, &s.store, &s.project_root);
-                s.write(&members.members(), &digest, &stop, &|_| {})
-                    .map(|_| ())
-            },
-            false,
-        )
+        self.start_review(session, input, None)
+    }
+    fn start_with_venue(&self, session: &str, input: dto::StartInput, venue: &str) -> Res<()> {
+        self.start_review(session, input, Some(venue.to_owned()))
     }
     fn cancel(&self, session: &str) -> Res<()> {
         let store = super::session_store(&self.home, session)?;

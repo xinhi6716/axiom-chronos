@@ -854,7 +854,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     roots.extend(lane_roots.iter().cloned());
                     env.extend(lane_env.iter().cloned());
                 }
-                server.run_with_scratch(&req, &env, &roots)
+                server.run_with_store(&req, Some(root), Some(&env), &roots)
             })();
             drop(lease);
             if unit.is_none() || result.is_err() {

@@ -1,4 +1,4 @@
-use crate::base::{self, Failure, Res};
+use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -35,7 +35,7 @@ fn io(e: std::io::Error) -> Failure {
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
-fn lock(store: &Path) -> Res<File> {
+pub(super) fn lock(store: &Path) -> Res<File> {
     fs::create_dir_all(store).map_err(io)?;
     let f = OpenOptions::new()
         .read(true)
@@ -86,9 +86,8 @@ fn append_locked(
             .checked_add(1)
             .ok_or_else(|| invalid("event sequence overflow"))
     })?;
-    let ts = base::now_iso();
-    let ts_ms = super::parse_timestamp(&ts)
-        .ok_or_else(|| invalid("invalid current timestamp"))?;
+    let ts_ms = super::clock::event_ms_locked(store, events)?;
+    let ts = super::iso_ms(ts_ms);
     let event = Event {
         seq,
         ts,
@@ -360,6 +359,7 @@ pub fn latest_activity_at(store: &Path) -> Res<Option<String>> {
 pub fn heartbeat(store: &Path) -> Res<Event> {
     let _lock = lock(store)?;
     let (events, len) = load(store)?;
+    let emitted_at = super::iso_ms(super::clock::event_ms_locked(store, &events)?);
     append_locked(
         store,
         &events,
@@ -367,7 +367,7 @@ pub fn heartbeat(store: &Path) -> Res<Event> {
         HEARTBEAT,
         None,
         None,
-        json!({"emitted_at": base::now_iso(), "latest_activity_at": latest(&events)}),
+        json!({"emitted_at": emitted_at, "latest_activity_at": latest(&events)}),
     )
 }
 
