@@ -152,7 +152,7 @@ mod production {
         base::Res,
         council::Status,
         research_program::{
-            adjudication::{Adjudication, Adjudicator, Finding},
+            adjudication::{Adjudication, Adjudicator, Finding, Ruling, RulingDecision},
             investigation::{MemberCall, MemberReply, ResearchMember},
             runner::{self, CouncilStage, Members, ProgramConfig},
             state::{self, StageStatus},
@@ -166,6 +166,8 @@ mod production {
         audit: Value,
         planning_prompt: Mutex<String>,
         judgments: AtomicUsize,
+        complexity: bool,
+        drop_change: AtomicBool,
     }
 
     struct SecondInvestigator<'a>(&'a Run);
@@ -182,6 +184,7 @@ mod production {
             Self {
                 temp: tempfile::tempdir().unwrap(), audit,
                 planning_prompt: Mutex::default(), judgments: AtomicUsize::new(0),
+                complexity: false, drop_change: AtomicBool::new(false),
             }
         }
 
@@ -201,7 +204,8 @@ mod production {
         fn name(&self) -> &str { "fixture" }
         fn call(&self, call: &MemberCall, _: &AtomicBool) -> MemberReply {
             let output = match call.stage.as_str() {
-                "investigate" => json!({"items":[{"claim":"c","source":"src/a","confidence":"high","evidence":"e"}]}),
+                "investigate" => json!({"items":[{"claim":"c","source":"src/a:2","confidence":"high","evidence":"e"}]}),
+                "red_team" if self.complexity => json!({"verdict":"revise","findings":[{"check":"complexity","item":"C1","reason":"too broad"}]}),
                 "red_team" => json!({"verdict":"pass","findings":[]}),
                 "pre_mortem" => json!({"failures":[]}),
                 "synthesis" => {
@@ -223,9 +227,14 @@ mod production {
 
     impl Adjudicator for Run {
         fn adjudicate(&self, _: &Value, findings: &[Finding], _: &AtomicBool) -> Res<Adjudication> {
-            assert!(findings.is_empty());
             self.judgments.fetch_add(1, Ordering::Relaxed);
-            Ok(Adjudication { model: "judge".into(), rulings: vec![], dropped_changes: vec![] })
+            Ok(Adjudication {
+                model: "judge".into(),
+                rulings: findings.iter().map(|finding| Ruling {
+                    finding: finding.id.clone(), decision: RulingDecision::Upheld, reason: "too broad".into(),
+                }).collect(),
+                dropped_changes: if self.drop_change.load(Ordering::Relaxed) { vec!["C1".into()] } else { vec![] },
+            })
         }
     }
 
@@ -286,5 +295,60 @@ mod production {
             assert!(prompt.contains(&id) && prompt.contains(trigger),
                 "Astra's planning packet must carry the vendored trigger for {id}");
         }
+    }
+
+    #[test]
+    fn upheld_complexity_requires_a_changed_plan_before_publication() {
+        let mut case = Run::new(plan());
+        case.complexity = true;
+        let result = case.run();
+        assert!(result.is_err_and(|e| e.kind == "malformed" && e.message.contains("C1")),
+            "an upheld complexity finding must prevent publication of its unchanged item");
+        let dir = case.temp.path().join("store/astra");
+        assert!(!dir.join("plan.json").exists());
+        case.drop_change.store(true, Ordering::Relaxed);
+        assert_eq!(case.run().unwrap()["complete"], true);
+        assert!(!fs::read_to_string(dir.join("plan-final.md")).unwrap().contains("Check shape"));
+        assert!(fs::read_to_string(dir.join("ruling.md")).unwrap().contains("too broad"));
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let result = axiom::base::proc::cmd("git").current_dir(root)
+            .args(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+                "-c","commit.gpgsign=false","-c","core.hooksPath=disabled-hooks"])
+            .args(args).output().unwrap();
+        assert!(result.status.success(), "fixture git failed: {}", String::from_utf8_lossy(&result.stderr));
+        String::from_utf8(result.stdout).unwrap().trim().into()
+    }
+
+    #[test]
+    fn planning_receives_commit_evidence_for_the_named_lines() {
+        let case = Run::new(plan());
+        let root = case.temp.path();
+        git(root, &["init","-q"]);
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/a"), "first\nsecond\n").unwrap();
+        git(root, &["add","--","src/a"]);
+        git(root, &["commit","-qm","Introduce parser","-m","Keep parity with v1 records."]);
+        let origin = git(root, &["rev-parse","HEAD"]);
+        fs::write(root.join("src/a"), "different\nsecond\n").unwrap();
+        git(root, &["commit","-qam","Unrelated header edit"]);
+        assert_eq!(case.run().unwrap()["complete"], true);
+        let prompt = case.planning_prompt.lock().unwrap();
+        assert!(prompt.contains(&origin) && prompt.contains("Keep parity with v1 records."),
+            "the planning packet must cite the commit and rationale for src/a:2");
+        assert!(!prompt.contains("Unrelated header edit"));
+    }
+
+    #[test]
+    fn broken_history_is_distinct_from_no_record() {
+        let case = Run::new(plan());
+        let root = case.temp.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/a"), "first\nsecond\n").unwrap();
+        fs::write(root.join(".git"), "gitdir: missing-fixture-repo\n").unwrap();
+        assert!(case.run().is_err_and(|e| e.kind == "history_unavailable"),
+            "failed git history must be reported before asking for a plan");
+        assert!(case.planning_prompt.lock().unwrap().is_empty());
     }
 }
