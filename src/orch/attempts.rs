@@ -3,7 +3,7 @@ use crate::usage::price;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions, TryLockError},
     io::{ErrorKind, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -56,6 +56,8 @@ pub(crate) struct Receipt {
     ended_ms: Option<u64>,
     end: Option<AttemptEnd>,
     pub(crate) usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    evidence_errors: BTreeMap<String, String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     experiment: Option<Experiment>,
 }
@@ -92,6 +94,23 @@ fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(e)),
     }
+}
+
+fn read_evidence<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    source: &str,
+    errors: &mut BTreeMap<String, String>,
+) -> Option<T> {
+    let message = match read_optional(path) {
+        Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
+            Ok(evidence) => return Some(evidence),
+            Err(error) => error.to_string(),
+        },
+        Ok(None) => return None,
+        Err(error) => error.message,
+    };
+    errors.insert(source.to_owned(), message);
+    None
 }
 
 struct AttemptLock {
@@ -332,26 +351,26 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
         ended_ms: None,
         end: None,
         usage: None,
+        evidence_errors: BTreeMap::new(),
         experiment: None,
     }])
 }
 
-fn checkpoint(store: &Path, row: &Receipt) -> Res<Value> {
+fn checkpoint(store: &Path, row: &mut Receipt) -> Value {
     let Some(unit) = &row.claim.unit else {
-        return Ok(Value::Null);
+        return Value::Null;
     };
     let mut parts = Path::new(unit).components();
     if !matches!(parts.next(), Some(Component::Normal(part)) if part == unit.as_str())
         || parts.next().is_some()
         || unit.contains(['/', '\\', ':'])
     {
-        return Ok(Value::Null);
+        return Value::Null;
     }
-    let value = read_optional(&store.join("checkpoints").join(format!("{unit}.json")))?
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    Ok(value
+    let path = store.join("checkpoints").join(format!("{unit}.json"));
+    read_evidence::<Value>(&path, "checkpoint", &mut row.evidence_errors)
         .filter(|cp| cp["attempt_id"] == row.claim.attempt_id && cp["unit"] == *unit)
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 fn price_usage(model: &str, mut u: Usage) -> Usage {
@@ -440,8 +459,7 @@ fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> Usage {
     u
 }
 
-fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Res<Receipt> {
-    let mut row = row.clone();
+fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Receipt {
     let report = &cp["worker_result"];
     for (dest, src) in [
         (&mut row.claim.model, &report["resolved_model"]),
@@ -464,10 +482,12 @@ fn terminal(dir: &Path, row: &Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -
             .as_millis() as u64)
             .max(row.claim.claimed_ms),
     );
-    row.experiment = read_optional(&experiment_path(dir, &row.claim.attempt_id))?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string())))
-        .transpose()?;
-    Ok(row)
+    row.experiment = read_evidence(
+        &experiment_path(dir, &row.claim.attempt_id),
+        "experiment",
+        &mut row.evidence_errors,
+    );
+    row
 }
 
 pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
@@ -480,13 +500,14 @@ pub fn settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()
     if row.kind == Kind::Settle {
         return Ok(());
     }
-    let cp = checkpoint(store, row)?;
+    let mut row = row.clone();
+    let cp = checkpoint(store, &mut row);
     let end = match cp["worker_result"]["status"].as_str() {
         Some("timeout") if end == AttemptEnd::Failed => AttemptEnd::Timeout,
         Some("interrupted") if end == AttemptEnd::Failed => AttemptEnd::Interrupted,
         _ => end,
     };
-    journal.append(&[terminal(&dir, row, end, u, &cp)?])
+    journal.append(&[terminal(&dir, row, end, u, &cp)])
 }
 
 pub fn reconcile(store: &Path) -> Res<Vec<String>> {
@@ -518,7 +539,8 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
             if base::proc::pid_alive(pid) {
                 continue;
             }
-            let cp = checkpoint(store, row)?;
+            let mut row = row.clone();
+            let cp = checkpoint(store, &mut row);
             let end = if cp["side_effect_in_flight"] == true
                 || cp["worker_result"]["status"] == "interrupted"
             {
@@ -526,7 +548,7 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
             } else {
                 AttemptEnd::Crashed
             };
-            settled.push(terminal(&dir, row, end, &Usage::default(), &cp)?);
+            settled.push(terminal(&dir, row, end, &Usage::default(), &cp));
         }
         journal.append(&settled)?;
         Ok(settled
