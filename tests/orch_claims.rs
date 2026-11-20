@@ -219,6 +219,17 @@ fn vanished_claim_blocks_overlap_and_stale_attempt_cannot_release_newer() {
         "release without a receipt must preserve every byte of the claim"
     );
 
+    let receipt = orch::attempts::AttemptOpen {
+        unit: Some("a".into()),
+        attempt_id: attempt.into(),
+        stage: "claimed".into(),
+        role: "worker".into(),
+        model: "unknown".into(),
+        effort: "unknown".into(),
+        reason: "unknown".into(),
+        claimed_ms: 1_767_225_600_000,
+    };
+    orch::attempts::open(&f.store, &receipt).unwrap();
     let release = f.cli(&["release", "a", "--attempt", attempt]);
     assert!(
         release.status.success(),
