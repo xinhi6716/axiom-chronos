@@ -67,7 +67,7 @@ pub const WAIT_SITES: &[WaitSite] = &[
     site("core", 120 * SECOND, 90 * SECOND, "session pid or lease", "decision receipt", "restart_fresh"),
     site("dispatcher", 120 * SECOND, 90 * SECOND, "child pid or lease", "dispatch receipt", "restart_fresh"),
     site("codex", 60 * MINUTE, 90 * SECOND, "child pid or claim lease", "attempt receipt, patch-id or typed progress", "reclaim"),
-    site("build_test", 60 * MINUTE, PATCH_STALL_MS, "child pid or command lease", "check or matrix receipt", "mark_interrupted"),
+    site("build_test", 60 * MINUTE, 30 * MINUTE, "child pid or command lease", "check or matrix receipt", "mark_interrupted"),
     site("bridge", 90 * SECOND, 90 * SECOND, "host pid or request lease", "call result", "alert"),
     site("mcp", 90 * SECOND, 90 * SECOND, "transport heartbeat or request lease", "call result", "restart_fresh"),
     site("orch", 90 * SECOND, 90 * SECOND, "host pid or operation lease", "journal result", "mark_interrupted"),
@@ -280,9 +280,7 @@ impl Wait {
             ("lease_expired", self.site.recovery, self.lease?)
         } else if now.saturating_sub(self.start) >= self.site.deadline_ms {
             ("deadline_elapsed", self.site.recovery, self.start + self.site.deadline_ms)
-        } else if let Some(at) = progress.filter(|at| {
-            self.site.name == "codex" && now.saturating_sub(*at) >= self.site.stall_ms
-        }) {
+        } else if let Some(at) = progress.filter(|at| now.saturating_sub(*at) >= self.site.stall_ms) {
             ("no_progress", self.site.recovery, at + self.site.stall_ms)
         } else {
             return None;
