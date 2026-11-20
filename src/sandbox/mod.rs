@@ -133,8 +133,6 @@ fn spawn_with_probe(
     match support {
         Ok(()) => platform::spawn(&mut cmd, policy, home),
         Err(reason) => {
-            #[cfg(windows)]
-            platform::validate_fallback_inputs(policy, home)?;
             opt_out::record(home, cmd.get_program(), &reason)?;
             let (child, mut guard) = platform::spawn_unrestricted(&mut cmd)?;
             guard.opted_out = Some(reason);
@@ -160,6 +158,50 @@ fn unavailable(reason: impl Into<String>) -> Failure {
 mod tests {
     use super::*;
     use std::{fs, io::Read};
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_probe_refuses_over_limit_even_with_owner_opt_out() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[sandbox]\nallow_unsandboxed=true\nmax_input_bytes=3\n",
+        )
+        .unwrap();
+        let input = home.path().join("packet");
+        fs::write(&input, b"four").unwrap();
+        let policy = Policy {
+            read: vec![input],
+            write: vec![],
+            network: false,
+        };
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        let mut command = crate::base::proc::cmd(exe);
+        command
+            .args(["/D", "/C", "echo ran>fake-cli-ran"])
+            .current_dir(home.path())
+            .env("AXIOM_HOME", home.path());
+        let failure = match spawn_with_probe(command, &policy, Err("probe unavailable".into()), home.path()) {
+            Ok((mut child, _guard)) => {
+                child.wait().unwrap();
+                None
+            }
+            Err(err) => Some(err.kind),
+        };
+        assert_eq!(
+            failure.as_deref(),
+            Some("sandbox_input_limit_exceeded"),
+            "over-limit input refuses the unavailable sandbox opt-out"
+        );
+        assert!(
+            !home.path().join("sandbox/events.jsonl").exists(),
+            "refusal records no opt-out event"
+        );
+        assert!(
+            !home.path().join("fake-cli-ran").exists(),
+            "refusal starts no fake CLI"
+        );
+    }
 
     #[test]
     fn unavailable_probe_refuses_or_runs_with_recorded_owner_opt_out() {

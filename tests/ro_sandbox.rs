@@ -169,6 +169,53 @@ fn fake_cli() {
             );
         }
         #[cfg(target_os = "linux")]
+        "signals_by_pid" => {
+            use std::{os::unix::process::ExitStatusExt, process::Stdio};
+
+            let outside: libc::pid_t = std::env::var("AXIOM_TEST_SANDBOX_OUTSIDE_PID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let namespaced = std::env::var_os("AXIOM_TEST_SANDBOX_NAMESPACED").is_some();
+            let mut subprocess = proc::cmd(std::env::args_os().next().unwrap())
+                .args(["--exact", "fake_cli", "--nocapture"])
+                .env(MODE, "wait")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let own = subprocess.id() as libc::pid_t;
+            assert_ne!(own, outside);
+            let result = unsafe { libc::kill(own, libc::SIGKILL) };
+            let error = io::Error::last_os_error();
+            if result != 0 {
+                subprocess.stdin.take();
+            }
+            let status = subprocess.wait().unwrap();
+            if namespaced {
+                assert_eq!(
+                    result, 0,
+                    "a namespaced role can signal its subprocess by PID: {error}"
+                );
+                assert_eq!(status.signal(), Some(libc::SIGKILL));
+            } else {
+                assert_eq!(result, -1, "legacy mode restricts positive PIDs");
+                assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+            }
+            let outside_error = if namespaced { libc::ESRCH } else { libc::EACCES };
+            assert_eq!(unsafe { libc::kill(outside, 0) }, -1);
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(outside_error),
+                "the sandbox cannot signal a live outside process by PID"
+            );
+            assert_eq!(unsafe { libc::syscall(libc::SYS_tgkill, outside, outside, 0) }, -1);
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(outside_error),
+                "the thread-directed syscall cannot target the live outside process"
+            );
+        }
+        #[cfg(target_os = "linux")]
         "signals" => {
             let group = unsafe { libc::getpgrp() };
             let other: libc::pid_t = std::env::var("AXIOM_TEST_SANDBOX_PARENT_GROUP")
@@ -478,6 +525,39 @@ fn sandbox_child_can_signal_its_process_group() {
         status.success(),
         "own-group signalling works: {status}\n{stderr}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_process_signals_respect_pid_boundary() {
+    use std::process::Stdio;
+
+    let fixture = Fixture::new(false);
+    let mut outside = fixture
+        .command("wait")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(outside.id() as libc::pid_t, 0) }, 0);
+    let mechanism = sandbox::available().unwrap();
+    let mut cmd = fixture.command("signals_by_pid");
+    cmd.env("AXIOM_TEST_SANDBOX_OUTSIDE_PID", outside.id().to_string());
+    if !mechanism.contains("PID namespaces unavailable") {
+        cmd.env("AXIOM_TEST_SANDBOX_NAMESPACED", "1");
+    } else {
+        cmd.env_remove("AXIOM_TEST_SANDBOX_NAMESPACED");
+    }
+    let (mut child, _guard) = fixture.spawn(cmd, "PID boundary test sandbox starts");
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(
+        outside.try_wait().unwrap().is_none(),
+        "outside control remains alive during the signal checks"
+    );
+    assert!(outside.wait().unwrap().success());
+    assert!(status.success(), "PID boundary holds ({mechanism}): {status}\n{stderr}");
 }
 
 #[cfg(windows)]
