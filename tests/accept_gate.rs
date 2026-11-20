@@ -1869,7 +1869,7 @@ fn accept_and_fulltest_produce_the_same_portable_quoted_words() {
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
     fs::write(
         store.join("modules.md"),
-        format!("FULL TEST {command}\n## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n"),
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\nFULL TEST {command}\n"),
     ).unwrap();
     let accepted = orch::record_accept(&store, "m", work.path()).unwrap();
     let full = orch::record_full(&store, work.path(), None).unwrap();
