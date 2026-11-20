@@ -335,12 +335,9 @@ fn unit_cycle(
         let begin = lifecycle::begin_supervised(store, unit, "sol", &lease.attempt_id, || {
             let w = n.writer_for(store, repo, unit)?;
             writer = Some(w.clone());
-            state::checkpoint(store, unit, lease, stage, |entry| {
-                entry.writer = Some(w.clone())
-            })?;
             seat = Some(WriterSeat::new(&resources.writers, &w.path)?);
             n.check_brief(store, &w.module, input)?;
-            state::transition(store, unit, lease, stage, Stage::Worker, None)?;
+            state::writer_ready(store, unit, lease, w.clone())?;
             stage = Stage::Worker;
             Ok(w.path)
         })?;
@@ -383,10 +380,8 @@ fn unit_cycle(
                     Ok(())
                 },
                 &mut usage,
-                &mut || {
-                    free();
-                    step(Stage::Verify)
-                },
+                &free,
+                &mut || step(Stage::Verify),
             )?;
             free();
             state::checkpoint(store, unit, lease, Stage::Verify, |entry| {
@@ -584,6 +579,7 @@ fn worker(
     stop: &AtomicBool,
     open: &mut dyn FnMut(String, String, String) -> Res<()>,
     usage: &mut Usage,
+    free: &dyn Fn(),
     verifying: &mut dyn FnMut() -> Res<()>,
 ) -> Res<Value> {
     let role = "sol";
@@ -673,6 +669,10 @@ fn worker(
         Ok(report)
     })?;
     let mut report = cycle::implement(&server, &req, store, unit, repo, Some(stop), &env, &roots)?;
+    if report["status"] == "completed" {
+        resources.checkin(&command, server);
+        free();
+    }
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
     *usage = meter(&req.model, &report);
     if report["error"]["kind"] == "codex_exited" {
@@ -697,9 +697,6 @@ fn worker(
             "security_403",
             "Codex reported security 403; supervisor stopped",
         ));
-    }
-    if report["status"] == "completed" {
-        resources.checkin(&command, server);
     }
     lifecycle::checkpoint_worker(store, unit, &attempt, Some(&report))?;
     verifying()?;

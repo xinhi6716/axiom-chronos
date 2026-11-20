@@ -252,6 +252,16 @@ pub(super) fn transition(
     })
 }
 
+pub(super) fn writer_ready(store: &Path, unit: &str, lease: &Lease, writer: Writer) -> Res<()> {
+    checkpoint(store, unit, lease, Stage::PrepareWriter, |entry| {
+        entry.writer = Some(writer);
+        if !entry.completed.contains(&Stage::PrepareWriter) {
+            entry.completed.push(Stage::PrepareWriter);
+        }
+        entry.stage = Stage::Worker;
+    })
+}
+
 pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(String, Entry)>> {
     update(store, |j| {
         let mut changed = false;
