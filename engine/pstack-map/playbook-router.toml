@@ -14,7 +14,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::reply_table_matches_vendored_reply_lines", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::reply_table_matches_vendored_reply_lines", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_text_fills_only_non_engine_fields_with_a_digest", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_cannot_supply_engine_owned_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-039"
@@ -96,7 +96,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/answers.rs"]
-tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::confirmed_forensics_needs_an_independent_capture_or_fault_injection", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-138"
@@ -357,7 +357,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_fields_come_from_the_paired_measurement", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_text_fills_only_non_engine_fields_with_a_digest", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::narrator_cannot_supply_engine_owned_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_fields_come_from_the_paired_measurement", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::perf_reply_requires_the_paired_benchmark_even_with_prefilled_fields", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-147"
@@ -429,7 +429,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/answers.rs"]
-tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_reply.rs::investigation_reply_renders_only_a_validated_answer_shape", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-047"

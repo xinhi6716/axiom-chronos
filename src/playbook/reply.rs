@@ -4,19 +4,18 @@ use std::{collections::BTreeMap, path::Path};
 
 type Fields = BTreeMap<String, String>;
 
-#[cfg(test)]
-fn resolve_with_lint(
-    store: &Path,
-    _: fn(&str, &str) -> Vec<crate::prose::Hit>,
-) -> Res<Vec<(&'static str, String)>> {
-    resolved_reply(store)
-}
-
 pub fn check_reply(store: &Path) -> Res<()> {
     resolved_reply(store).map(|_| ())
 }
 
 pub fn resolved_reply(store: &Path) -> Res<Vec<(&'static str, String)>> {
+    resolve_with_lint(store, crate::prose::against_digest)
+}
+
+fn resolve_with_lint(
+    store: &Path,
+    against_digest: fn(&str, &str) -> Vec<crate::prose::Hit>,
+) -> Res<Vec<(&'static str, String)>> {
     let goal = Goal::load(store)?;
     let entry = goal.entry()?;
     if entry.fields.is_empty() {
@@ -39,8 +38,7 @@ pub fn resolved_reply(store: &Path) -> Res<Vec<(&'static str, String)>> {
                 .map(|(k, v)| format!("{k}: {v}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            if crate::prose::against_digest(&format!("{prior}\n{key}: {text}"), &digest).is_empty()
-            {
+            if against_digest(&format!("{prior}\n{key}: {text}"), &digest).is_empty() {
                 result.push((key, text.clone()));
             } else {
                 return Err(Failure::new(
@@ -111,13 +109,20 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
                 put("decision_log", "decision.tsv".into());
             }
         }
-        Playbook::PerfIssue if store.join("bench/results.json").is_file() => {
-            if let Some((baseline, after, delta)) = gates::bench(store)?.paired() {
-                put("baseline", baseline);
-                put("post_fix", after);
-                put("delta", delta);
-                put("artifact_path", "bench/results.json".into());
-            }
+        Playbook::PerfIssue => {
+            let pair = if store.join("bench/results.json").is_file() {
+                gates::bench(store)?.paired()
+            } else {
+                None
+            };
+            let (baseline, after, delta) = pair.ok_or_else(|| Failure::new(
+                "missing_reply_field",
+                "baseline, post_fix, delta and artifact_path require paired measurements in bench/results.json",
+            ))?;
+            put("baseline", baseline);
+            put("post_fix", after);
+            put("delta", delta);
+            put("artifact_path", "bench/results.json".into());
         }
         Playbook::Investigation | Playbook::RuntimeForensics | Playbook::TraceForensics
             if store.join("answer.json").is_file() =>

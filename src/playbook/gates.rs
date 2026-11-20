@@ -475,24 +475,30 @@ impl Bench {
 
 pub(super) fn bench(s: &Path) -> Res<Bench> {
     let bench: Bench = required(s, "bench/results.json", "baseline_required")?;
-    ensure(bench.version == 1 && bench.method.repeats >= 5 && bench.method.work_done != 0 && bench.errors.is_empty()
-        && [&bench.method.limiter, &bench.method.tuning, &bench.method.end_to_end].into_iter().all(|v| nonempty(v))
-        && bench.metrics.contains_key("baseline") && bench.metrics.values().all(|m| m.samples.len() == bench.method.repeats && nonempty(&m.unit)
-            && is_median(&m.samples, m.p50)), "baseline_required", "a vetted baseline needs work and error counts, a limiter, tuning, relevance and repeated raw samples")?;
+    ensure(
+        bench.version == 1 && bench.method.repeats >= 5 && bench.method.work_done != 0
+            && bench.errors.is_empty()
+            && [&bench.method.limiter, &bench.method.tuning, &bench.method.end_to_end]
+                .into_iter().all(|v| nonempty(v))
+            && bench.metrics.contains_key("baseline")
+            && bench.metrics.values().all(|m| m.vetted(bench.method.repeats)),
+        "baseline_required",
+        "a vetted baseline needs work and error counts, a limiter, tuning, relevance and repeated raw samples",
+    )?;
     Ok(bench)
 }
 
-fn is_median(samples: &[f64], p50: f64) -> bool {
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let n = sorted.len();
-    match n {
-        0 => false,
-        _ if n % 2 == 1 => sorted[n / 2] == p50,
-        _ => {
-            let (low, high) = (sorted[n / 2 - 1], sorted[n / 2]);
-            p50 == low || p50 == high || (p50 - (low + high) / 2.0).abs() < 1e-9
+impl Metric {
+    fn vetted(&self, repeats: usize) -> bool {
+        if !nonempty(&self.unit)
+            || self.samples.len() < repeats
+            || self.samples.iter().any(|sample| *sample < 0.0)
+        {
+            return false;
         }
+        let mut sorted = self.samples.clone();
+        sorted.sort_unstable_by(f64::total_cmp);
+        self.p50 == sorted[(sorted.len() - 1) / 2]
     }
 }
 

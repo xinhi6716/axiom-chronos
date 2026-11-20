@@ -75,18 +75,22 @@ pub(super) fn validate(store: &Path, goal: &Goal, playbook: Playbook) -> Res<Ans
             "answer_required"
         },
     )?;
-    if forensics {
-        ensure(
-            under(store, &answer.artifact).is_some_and(|p| present(&p)),
-            "artifact_required",
-            "a diagnosis must cite an existing artifact in the store",
-        )?;
+    let artifact = if forensics {
+        let artifact = under(store, &answer.artifact)
+            .filter(|path| present(path))
+            .ok_or_else(|| {
+                Failure::new(
+                    "artifact_required",
+                    "a diagnosis must cite an existing artifact in the store",
+                )
+            })?;
         ensure(
             nonempty(&answer.finding)
                 && (playbook != Playbook::TraceForensics || nonempty(&answer.format)),
             "answer_required",
             "record the reduced finding and trace format",
         )?;
+        Some(artifact)
     } else {
         super::gates::grounding(store, &[])?;
         if motivation(&goal.wish) {
@@ -105,15 +109,8 @@ pub(super) fn validate(store: &Path, goal: &Goal, playbook: Playbook) -> Res<Ans
                 .iter()
                 .zip(how)
                 .all(|(s, h)| s.heading == h && nonempty(&s.text));
-        let tradeoffs = nonempty(&answer.recommendation)
-            && answer.tradeoffs.len() >= 2
-            && answer.tradeoffs.iter().all(|t| {
-                [&t.alternative, &t.benefit, &t.cost]
-                    .into_iter()
-                    .all(|s| nonempty(s))
-            });
         ensure(
-            how_shaped || tradeoffs,
+            how_shaped || answer.has_comparison(),
             "answer_shape",
             "use the five investigation sections in order or a recommendation with tradeoffs",
         )?;
@@ -133,7 +130,8 @@ pub(super) fn validate(store: &Path, goal: &Goal, playbook: Playbook) -> Res<Ans
             "hypotheses_required",
             "record hypotheses with confidence",
         )?;
-    }
+        None
+    };
     ensure(
         !answer.entries.is_empty(),
         "evidence_required",
@@ -150,9 +148,9 @@ pub(super) fn validate(store: &Path, goal: &Goal, playbook: Playbook) -> Res<Ans
             "source_location_required",
             "record file:line or explicitly mark symbols absent",
         )?;
-        if forensics {
-            let paired = entry.paired_capture != answer.artifact
-                && under(store, &entry.paired_capture).is_some_and(|p| present(&p));
+        if let Some(original) = &artifact {
+            let paired = under(store, &entry.paired_capture)
+                .is_some_and(|path| path != *original && present(&path));
             let injection = nonempty(&entry.fault_injection);
             ensure(
                 entry.status == "hypothesis"
@@ -187,9 +185,19 @@ pub fn forensics_follow_up(store: &Path) -> Res<Option<Playbook>> {
 }
 
 impl Answer {
+    fn has_comparison(&self) -> bool {
+        nonempty(&self.recommendation)
+            && self.tradeoffs.len() >= 2
+            && self.tradeoffs.iter().all(|row| {
+                [&row.alternative, &row.benefit, &row.cost]
+                    .into_iter()
+                    .all(|s| nonempty(s))
+            })
+    }
+
     pub fn fields(&self, playbook: Playbook) -> Res<BTreeMap<&'static str, String>> {
         if playbook == Playbook::Investigation {
-            let text = if nonempty(&self.recommendation) && !self.tradeoffs.is_empty() {
+            let text = if self.has_comparison() {
                 let rows: Vec<_> = self
                     .tradeoffs
                     .iter()
