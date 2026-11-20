@@ -199,6 +199,25 @@ fn amendment_passed_inputs_govern_claims_and_replies() {
 }
 
 impl Fixture {
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .args(["orch", "--store"])
+            .arg(&self.store)
+            .arg("--json")
+            .args(args)
+            .env("AXIOM_HOME", self._home.path())
+            .env("AXIOM_DATA_HOME", self._home.path())
+            .env("AXIOM_CODEX_MAX_PARALLEL", "48")
+            .output()
+            .unwrap()
+    }
+
+    fn schedule(&self, args: &[&str]) -> serde_json::Value {
+        let output = self.cli(args);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
     fn new(modules: &[(&str, &str, &str)]) -> Self {
         let home = common::temp();
         let store = home.path().join("orchestrate/demo");
@@ -502,4 +521,79 @@ fn independent_modules_start_in_parallel_one_failing() {
         json!(["pass"]),
         "one failure does not stop independent dispatch"
     );
+}
+
+#[test]
+fn codex_slots_depend_on_base_instead_of_council() {
+    let slots = include_str!("../src/codex/slots.rs");
+    assert!(!slots.contains("council::"), "R2-3 #8: slot parsing has no council dependency");
+}
+
+#[test]
+fn riskiest_unknown_first_among_equal_critical_path() {
+    let f = Fixture::new(&[("m", "src/", "none"), ("n", "lib/", "none")]);
+    let map_path = f.store.join("modules.md");
+    let map = fs::read_to_string(&map_path).unwrap().replace(
+        "## n", "ROUTING\n  default sol/high standard ordinary\n  explore astra/xhigh novel unknown\n## n",
+    );
+    fs::write(map_path, format!("{map}ROUTING\n  default astra/xhigh prior_failure retry\n")).unwrap();
+    f.unit("ordinary", "m", "src/plain", "");
+    f.unit("explore", "m", "src/new", "RISK trivial\n");
+    f.unit("retry", "n", "lib/retry", "");
+    f.unit("root", "m", "src/root", "");
+    f.unit("leaf", "m", "src/leaf", "DEPENDS root\n");
+    let next = f.schedule(&["schedule", "next", "--timeout", "0"]);
+    assert_eq!(next["units_ready"], json!(["root", "explore", "retry", "ordinary"]),
+        "critical path wins first, then the unit route or the module default supplies risk");
+}
+
+#[test]
+fn checkpointed_goal_holds_implementation_until_approval() {
+    let f = Fixture::new(&[("feature", "src/", "none"), ("scaffold", "api/", "none")]);
+    f.unit("build", "feature", "src/lib", "");
+    f.unit("types", "scaffold", "api/types", "");
+    let goal = f.store.join("goal.json");
+    fs::write(&goal, r#"{"wish":"Build a library","design_checkpoint":"requested"}"#).unwrap();
+    fs::write(f.store.join("unit.json"), r#"{"id":"types","kind":"scaffold"}"#).unwrap();
+    let next = || f.schedule(&["schedule", "next", "--timeout", "0"]);
+    let first = next();
+    assert_eq!(first["start"], json!(["scaffold"]),
+        "a requested checkpoint only claims the scaffold before the current map is signed");
+    assert_eq!(first["units_ready"], json!(["types"]));
+    assert_eq!(f.ready(1), ["types"], "held work cannot consume the last ready slot");
+    let attempt = f.cli(&["schedule", "claim", "feature"]);
+    let diagnostic = format!("{}{}", String::from_utf8_lossy(&attempt.stdout), String::from_utf8_lossy(&attempt.stderr));
+    assert!(!attempt.status.success() && diagnostic.contains("checkpoint"), "{diagnostic}");
+
+    let map = fs::read(f.store.join("modules.md")).unwrap();
+    let approval = json!({"kind":"design_checkpoint","approved":true,"approved_by":"user",
+        "map_sha256":axiom::seams::sha256_hex(&map)});
+    let checkpoint = f.store.join("checkpoint.json");
+    fs::write(&checkpoint, approval.to_string()).unwrap();
+    assert_eq!(next()["units_ready"], json!(["build", "types"]), "a matching signature releases the feature");
+    let mut changed = map;
+    changed.extend_from_slice(b"\n");
+    fs::write(f.store.join("modules.md"), changed).unwrap();
+    let stale = next();
+    assert_eq!(stale["units_ready"], json!(["types"]), "an edit withdraws the previous approval");
+    assert_eq!(stale["start"], json!(["scaffold"]), "replaying an older claim cannot bypass a changed map");
+    fs::write(goal, r#"{"wish":"Build a library"}"#).unwrap();
+    assert_eq!(next()["units_ready"], json!(["build", "types"]), "ordinary wishes need no approval");
+}
+
+#[test]
+fn released_module_units_wait_for_explicit_reclaim() {
+    let f = Fixture::new(&[("a", "a/", "none"), ("b", "b/", "none")]);
+    f.unit("a1", "a", "a/lib", "");
+    f.unit("b1", "b", "b/lib", "");
+    let next = || f.schedule(&["schedule", "next", "--timeout", "0"]);
+    assert_eq!(next()["start"], json!(["a", "b"]));
+    f.schedule(&["schedule", "release", "a", "--reason", "dispatcher failed"]);
+    let stuck = next();
+    assert_eq!(stuck["stuck"][0]["module"], "a");
+    assert_eq!(stuck["units_ready"], json!(["b1"]),
+        "a failed dispatcher stays released on the unit scheduling path");
+    assert_eq!(f.ready(1), ["b1"]);
+    f.schedule(&["schedule", "claim", "a"]);
+    assert_eq!(next()["units_ready"], json!(["a1", "b1"]));
 }
