@@ -601,10 +601,7 @@ fn failed_verify_is_dispatched_with_a_new_lease() {
     fs::write(&verifier, "from pathlib import Path\ngate = Path(__file__).with_suffix('.gate')\nif not gate.exists():\n    gate.touch()\n    raise SystemExit(19)\n").unwrap();
     let verify = format!("VERIFY \"{}\" \"{}\"", common::python(), verifier.display());
     fs::write(&brief, content.replace("VERIFY echo verified", &verify)).unwrap();
-    let start = Instant::now();
-    let (last, result) = f.run_until(|s| {
-        s["steps"]["u0"]["stage"] == "done" || start.elapsed() > Duration::from_secs(8)
-    });
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
     assert_eq!(
         last["steps"]["u0"]["stage"], "done",
@@ -623,10 +620,8 @@ fn failed_verify_is_dispatched_with_a_new_lease() {
 fn fix_round_readiness_releases_a_done_entry() {
     let f = PoolFixture::new(1, 1, "real_ready");
     f.expired("done");
-    let start = Instant::now();
     let (last, result) = f.run_until(|s| {
         s["steps"]["u0"]["lease"]["attempt_id"] != "original"
-            || start.elapsed() > Duration::from_secs(8)
     });
     result.unwrap();
     assert_ne!(
@@ -652,23 +647,18 @@ fn adjudication_releases_only_its_interrupted_lease() {
     resolution("stale", 0);
     resolution("original", 0);
     let start = Instant::now();
-    let mut resolved = false;
+    let mut before_resolution = None;
     let (last, result) = f.run_until(|s| {
-        if !resolved && start.elapsed() > Duration::from_millis(650) {
-            assert_eq!(
-                s["steps"]["u0"]["stage"], "interrupted",
-                "a stale ruling must not release the live cut"
-            );
-            assert!(
-                f.rpc().is_empty(),
-                "an unresolved cut must not start a worker"
-            );
+        if before_resolution.is_none() && start.elapsed() > Duration::from_millis(650) {
+            before_resolution = Some((s["steps"]["u0"]["stage"].clone(), f.rpc().is_empty()));
             resolution("original", 1);
-            resolved = true;
         }
-        s["steps"]["u0"]["stage"] == "done" || start.elapsed() > Duration::from_secs(8)
+        before_resolution.is_some() && s["steps"]["u0"]["stage"] == "done"
     });
     result.unwrap();
+    let (stage, no_worker) = before_resolution.expect("the supervisor must observe the stale ruling");
+    assert_eq!(stage, "interrupted", "a stale ruling must not release the live cut");
+    assert!(no_worker, "an unresolved cut must not start a worker");
     assert_eq!(
         last["steps"]["u0"]["stage"], "done",
         "only the matching adjudication may release a cut for a new attempt"
@@ -822,10 +812,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     )
     .unwrap();
     fs::write(f.store.join("u0.brief"), format!("GOAL implement\nRISK trivial\nSCOPE u0.txt tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py u0.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\n", common::python())).unwrap();
-    let start = Instant::now();
-    let (last, result) = f.run_until(|s| {
-        s["steps"]["u0"]["stage"] == "failed" || start.elapsed() > Duration::from_secs(8)
-    });
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "failed");
     result.unwrap();
     let entry = &last["steps"]["u0"];
     assert!(
@@ -860,9 +847,8 @@ fn lint_correction_uses_the_existing_codex_thread() {
             Ok(vec![json!({"for_worker":CORRECTION})])
         }
     };
-    let start = Instant::now();
     let (last, result) = f.run_until_with(
-        |s| s["steps"]["u0"]["stage"] == "done" || start.elapsed() > Duration::from_secs(8),
+        |s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("done" | "failed")),
         || supervise::run_with_lint(&f.store, f.temp.path(), &f, lint),
     );
     result.unwrap();
