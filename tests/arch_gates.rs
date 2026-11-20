@@ -93,7 +93,7 @@ set AXIOM_ARCH_BASELINE to the integrator copy, AXIOM_ARCH_BASE_REF to its ref, 
     })
 }
 
-fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
+fn check(repo: &Path, baseline: &Path, rule: &str, args: &[&str]) -> Output {
     let script = common::repo_root().join("tools/arch/measure.py");
     assert!(
         script.is_file(),
@@ -106,7 +106,8 @@ fn check(repo: &Path, baseline: &Path, rule: &str) -> Output {
         .arg("--check")
         .arg(baseline)
         .arg("--repo")
-        .arg(repo);
+        .arg(repo)
+        .args(args);
     let mut _reference = None;
     if repo == common::repo_root() {
         _reference = default_reference(baseline);
@@ -149,7 +150,7 @@ fn real_tree_not_worse_than_baseline() {
         path.exists(),
         "engine/arch/baseline.json: real-tree ratchet: baseline is missing"
     );
-    let output = check(&repo, &path, "real-tree ratchet");
+    let output = check(&repo, &path, "real-tree ratchet", &[]);
     assert_exit(&output, 0, "engine/arch/baseline.json", "real-tree ratchet");
 }
 
@@ -273,7 +274,10 @@ fn edge_13_fixture() -> tempfile::TempDir {
     for (path, source) in [
         ("src/lib.rs", "mod engine; mod orch;"),
         ("src/engine.rs", ""),
-        ("src/orch/mod.rs", "mod commands; mod evidence; mod ext; mod lifecycle; mod restore;"),
+        (
+            "src/orch/mod.rs",
+            "mod commands; mod evidence; mod ext; mod lifecycle; mod restore;",
+        ),
         ("src/orch/lifecycle/mod.rs", "mod scheduler;"),
         ("src/orch/commands.rs", "use crate::engine;"),
         ("src/orch/evidence.rs", "use crate::engine;"),
@@ -285,8 +289,10 @@ fn edge_13_fixture() -> tempfile::TempDir {
     }
     let rules: Value = serde_json::from_str(include_str!("../tools/arch/ruled_r2.json")).unwrap();
     let edge = rules["upward"]
-        .as_array().expect("ruled upward edges")
-        .iter().find(|edge| edge["from"] == "orch" && edge["to"] == "engine")
+        .as_array()
+        .expect("ruled upward edges")
+        .iter()
+        .find(|edge| edge["from"] == "orch" && edge["to"] == "engine")
         .expect("R2-3 edge 13 must record the orch -> engine ruling");
     let baseline = serde_json::json!({
         "version": 1, "commit": "1111111111111111111111111111111111111111",
@@ -302,41 +308,35 @@ fn edge_13_fixture() -> tempfile::TempDir {
     dir
 }
 
-fn merging_check(repo: &Path, owner: &str) -> Output {
-    let mut command = Command::new(common::python());
-    command
-        .arg(common::repo_root().join("tools/arch/measure.py"))
-        .arg("--check")
-        .arg(repo.join("baseline.json"))
-        .arg("--repo")
-        .arg(repo)
-        .arg("--merging")
-        .arg(owner);
-    let output = command.output().expect("measure.py must launch");
-    assert_exit(&output, 1, owner, "edge 13 owner merge");
-    output
-}
-
 fn assert_edge_13_gate(owner: &str, files: &[&str]) {
     let fixture = edge_13_fixture();
     let repo = fixture.path();
-    let check_owner = || merging_check(repo, owner);
+    let baseline = repo.join("baseline.json");
+    let check_owner = || check(repo, &baseline, "edge 13 owner merge", &["--merging", owner]);
     for (index, file) in files.iter().enumerate() {
         let output = check_owner();
         assert_exit(&output, 1, owner, "edge 13 with an assigned import");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut reported: Vec<_> = blocks(&stdout)
             .into_iter()
-            .filter(|block| block.contains(&"rule: assigned_upward_edge")
-                && block.contains(&"modules: engine, orch"))
+            .filter(|block| {
+                block.contains(&"rule: assigned_upward_edge")
+                    && block.contains(&"modules: engine, orch")
+            })
             .flatten()
             .filter_map(|line| line.strip_prefix("file: "))
             .collect();
         reported.sort_unstable();
-        assert_eq!(reported, files[index..], "{owner}: report exactly its remaining edge 13 files\n{stdout}");
+        assert_eq!(
+            reported, files[index..],
+            "{owner}: report exactly its remaining edge 13 files\n{stdout}"
+        );
         fs::write(repo.join(file), "").unwrap();
     }
-    assert_exit(&check_owner(), 0, owner, "edge 13 cleared while co-owners still import engine");
+    assert_exit(
+        &check_owner(), 0, owner,
+        "edge 13 cleared while co-owners still import engine",
+    );
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn candidate_baseline_edit_is_caught_without_integrator_variable() {
     let tampered = dir.path().join("baseline.json");
     fs::write(&tampered, serde_json::to_string_pretty(&data).expect("serialize"))
         .expect("write tampered baseline");
-    let output = check(&repo, &tampered, "baseline_growth");
+    let output = check(&repo, &tampered, "baseline_growth", &[]);
     assert_exit(&output, 1, "tampered baseline", "baseline_growth");
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("rule: baseline_growth"),
@@ -474,7 +474,7 @@ fn negative_control(case: &str, code: i32, rule: &str, files: &[&str]) {
         "{}: {rule}: fixture baseline is missing",
         baseline.display()
     );
-    let output = check(&root.join("repo"), &baseline, rule);
+    let output = check(&root.join("repo"), &baseline, rule, &[]);
     assert_exit(&output, code, &baseline.to_string_lossy(), rule);
     let stdout = String::from_utf8_lossy(&output.stdout);
     if code == 1 {
