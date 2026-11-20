@@ -183,8 +183,8 @@ pub fn record_ci_observation(
             "CI observation requires non-empty tree, run_id, command and toolchain",
         ));
     }
-    if exit == 0 && !verified {
-        return Err(invalid("unverified external CI pass cannot be accepted"));
+    if exit == 0 {
+        return Err(invalid("external CI pass requires a trusted provenance provider"));
     }
     let row = json!({
         "v": 1,

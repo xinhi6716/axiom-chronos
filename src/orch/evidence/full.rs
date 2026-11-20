@@ -181,7 +181,10 @@ pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value>
     }
     if platform != std::env::consts::OS {
         return run_fulltest(store, repo, platform, &|_, _, _| {
-            Err(Failure::new("platform_unavailable", format!("{platform} runner is unavailable")))
+            Err(Failure::new(
+                "platform_unavailable",
+                format!("{platform} runner is unavailable"),
+            ))
         });
     }
     let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
@@ -227,7 +230,10 @@ fn run_fulltest(
         if version.timed_out || version.exit_code != 0 || version.output.trim().is_empty() {
             return Err(Failure::new(
                 "platform_unavailable",
-                format!("{platform} Rust toolchain is unavailable: {}", version.output.trim()),
+                format!(
+                    "{platform} Rust toolchain is unavailable: {}",
+                    version.output.trim()
+                ),
             ));
         }
         row["toolchain"] = json!(version.output.trim());
@@ -237,12 +243,19 @@ fn run_fulltest(
             let result = run(repo, step, Duration::from_secs(1800))?;
             log.push_str(&format!("$ {step}\n{}\n", result.output));
             if result.timed_out || result.exit_code != 0 {
-                let exit = if result.timed_out && result.exit_code == 0 { 124 } else { result.exit_code };
+                let exit = if result.timed_out && result.exit_code == 0 {
+                    124
+                } else {
+                    result.exit_code
+                };
                 let cause = if result.timed_out { "deadline" } else { "exit" };
                 row["exit"] = json!(exit);
                 row["status"] = json!("fail");
                 row["cause"] = json!(cause);
-                return Err(Failure::new("fulltest_failed", format!("{platform} {cause} {exit} in {step}")));
+                return Err(Failure::new(
+                    "fulltest_failed",
+                    format!("{platform} {cause} {exit} in {step}"),
+                ));
             }
         }
         row.as_object_mut().unwrap().remove("failed_step");
@@ -270,7 +283,10 @@ fn run_fulltest(
     row["log_sha256"] = json!(hash);
     append_row(&store.join("evidence/full.jsonl"), &row)?;
     outcome.map(|()| row).map_err(|error| {
-        Failure::new(&error.kind, format!("{}; see {}", error.message, path.display()))
+        Failure::new(
+            &error.kind,
+            format!("{}; see {}", error.message, path.display()),
+        )
     })
 }
 
@@ -347,22 +363,29 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
         .filter(|u| u.superseded_by().is_none() && u.state == "verified")
     {
         if unit.brief.trim().is_empty() {
-            continue;
+            return Err(Failure::new(
+                "integration_gate",
+                format!("unit {} has no review scope", unit.id),
+            ));
         }
         let brief = super::super::unit_brief(store, &unit.id)?;
         let current = super::super::snapshot(repo, &brief.scope);
         let rows = super::super::evidence(store, &unit.id)?;
         let latest_review = rows.iter().rev().find(|r| r.kind == "review");
-        if let Some(review) = latest_review {
-            if current.is_empty() || !same_tree(&current, &review.commit) || review.exit_code != 0 {
-                return Err(Failure::new(
-                    "integration_gate",
-                    format!(
-                        "unit {} review verdict ({}) does not match candidate scope tree ({current})",
-                        unit.id, review.commit
-                    ),
-                ));
-            }
+        let reviewed = latest_review.is_some_and(|review| {
+            review.exit_code == 0 && !current.is_empty() && same_tree(&current, &review.commit)
+        });
+        if !reviewed
+            || super::super::derive_state(&rows, super::super::needs_accept(store, &unit.id)?)
+                != "verified"
+        {
+            return Err(Failure::new(
+                "integration_gate",
+                format!(
+                    "unit {} needs a passing independent review for {current}",
+                    unit.id
+                ),
+            ));
         }
     }
     Ok(())
@@ -371,19 +394,20 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
 fn check_ci_observations(store: &Path, candidate: &str) -> Res<()> {
     let rows = load_rows(&store.join("evidence/ci.jsonl"))?;
     for platform in PLATFORMS {
-        if let Some(last) = rows
-            .iter()
-            .rfind(|r| r["platform"] == platform && r["tree"].as_str().is_some_and(|t| same_tree(candidate, t)))
-        {
-            if last["exit"] != 0 {
-                return Err(Failure::new(
-                    "integration_gate",
-                    format!(
-                        "CI failure for {candidate} on {platform} (run {}) blocks integration",
-                        last["run_id"].as_str().unwrap_or("unknown")
-                    ),
-                ));
-            }
+        if let Some(failure) = rows.iter().rfind(|row| {
+            row["exit"] != 0
+                && row["platform"] == platform
+                && row["tree"]
+                    .as_str()
+                    .is_some_and(|t| same_tree(candidate, t))
+        }) {
+            return Err(Failure::new(
+                "integration_gate",
+                format!(
+                    "CI failure for {candidate} on {platform} (run {}) blocks integration",
+                    failure["run_id"].as_str().unwrap_or("unknown")
+                ),
+            ));
         }
     }
     Ok(())
@@ -455,7 +479,16 @@ pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
         let id = entry["id"]
             .as_str()
             .ok_or_else(|| invalid("release gate without ID"))?;
-        let platform = entry["value"]["platform"].as_str();
+        let platform = match &entry["value"]["platform"] {
+            Value::Null => None,
+            Value::String(p) if PLATFORMS.contains(&p.as_str()) => Some(p.as_str()),
+            other => {
+                return Err(Failure::new(
+                    "not_done",
+                    format!("invalid platform {other} for release gate: {id}"),
+                ))
+            }
+        };
         if entry["value"]["ignored"] == true
             || entry["value"]["waived"] == true
             || !passes
