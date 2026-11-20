@@ -136,27 +136,29 @@ pub fn capture_with_debugger(
 }
 
 #[doc(hidden)]
+#[cfg(windows)]
+pub fn find_windows_debugger_in(dir: &Path) -> Option<PathBuf> {
+    ["cdbX64.exe", "cdb.exe", "cdbARM64.exe"]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+#[doc(hidden)]
 pub fn find_windows_debugger() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let names = ["cdbX64.exe", "cdb.exe", "cdbARM64.exe"];
         if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                for name in names {
-                    let cand = dir.join(name);
-                    if cand.is_file() {
-                        return Some(cand);
-                    }
-                }
+            if let Some(cdb) =
+                std::env::split_paths(&path_var).find_map(|dir| find_windows_debugger_in(&dir))
+            {
+                return Some(cdb);
             }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let apps = PathBuf::from(local).join("Microsoft").join("WindowsApps");
-            for name in names {
-                let cand = apps.join(name);
-                if cand.is_file() {
-                    return Some(cand);
-                }
+            if let Some(cdb) = find_windows_debugger_in(&apps) {
+                return Some(cdb);
             }
         }
         for root in [

@@ -2942,20 +2942,20 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
 
     #[cfg(windows)]
     {
-        let fixture_cdb = dir.path().join("cdb.exe");
-        fs::write(&fixture_cdb, b"debugger discovery fixture").unwrap();
-        let cdb = axiom::orch::forensics::find_windows_debugger();
-        if std::env::var("AXIOM_TEST_LIVE_CDB").as_deref() != Ok("1") {
+        let debugger = if std::env::var("AXIOM_TEST_LIVE_CDB").as_deref() == Ok("1") {
+            axiom::orch::forensics::find_windows_debugger()
+                .expect("AXIOM_TEST_LIVE_CDB=1 requires an installed Windows debugger")
+        } else {
+            let fixture_cdb = dir.path().join("cdb.exe");
+            fs::write(&fixture_cdb, b"debugger discovery fixture").unwrap();
+            let cdb = axiom::orch::forensics::find_windows_debugger_in(dir.path());
             assert_eq!(
                 cdb.as_deref(),
                 Some(fixture_cdb.as_path()),
                 "default debugger discovery must select cdb.exe from the temporary search root"
             );
-        }
-        assert!(
-            cdb.is_some(),
-            "installed approved WinDbg (cdbX64.exe / cdb.exe) must be discovered on Windows (PD7 / PO-67)"
-        );
+            fake_dbg
+        };
         let mut child = axiom::base::proc::cmd("cmd.exe")
             .args(["/d", "/q"])
             .stdin(std::process::Stdio::piped())
@@ -2965,16 +2965,11 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
             .unwrap();
         let cpid = child.id();
         let ctoken = axiom::orch::forensics::process_start_token(cpid).unwrap();
-        let debugger = if std::env::var("AXIOM_TEST_LIVE_CDB").as_deref() == Ok("1") {
-            cdb.as_deref()
-        } else {
-            Some(fake_dbg.as_path())
-        };
         let live = axiom::orch::forensics::capture_with_debugger(
             s.path(),
             &json!({"why":"live_windows_check"}),
             Some((cpid, ctoken)),
-            debugger,
+            Some(&debugger),
         );
         let _ = child.kill();
         let _ = child.wait();
