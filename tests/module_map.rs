@@ -252,6 +252,35 @@ fn outside_paths_are_unmatched_and_do_not_exist_in_context() {
 }
 
 #[test]
+fn context_carries_the_plans_restated_wish_goal() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path();
+    init(p);
+    write(
+        p,
+        "modules.md",
+        &section("a", "src/", "none", "SERVES X", "cargo test"),
+    );
+    write(p, "astra/plan-final.md", "### X Search\nAdd a search filter.\n");
+    let goal = "Let users find saved work.";
+    write(
+        p,
+        "astra/plan.json",
+        &serde_json::json!({"restated_goal": goal}).to_string(),
+    );
+    let args = ["module-context", "a", "--repo", p.to_str().unwrap()];
+    let json = call(p, &args, true);
+    assert_eq!(json.exit_code, 0, "{}", json.stderr);
+    let object: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(
+        object["restated_goal"], goal,
+        "module context must provide the approved restatement beside the unit plan"
+    );
+    let plain = call(p, &args, false);
+    assert!(plain.stdout.lines().any(|line| line == format!("RESTATED_GOAL {goal}")));
+}
+
+#[test]
 fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
@@ -286,8 +315,14 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
         v
     };
     let expected = |sections: &[(&str, &str)]| {
-        serde_json::Value::Array(sections.iter().map(|(section, source)|
-        serde_json::json!({"section": section, "source": source.split('/').fold(p.to_path_buf(), |path, part| path.join(part)).display().to_string()})).collect())
+        serde_json::Value::Array(sections.iter().map(|(section, source)| {
+            let path = source.split('/').fold(p.to_path_buf(), |path, part| path.join(part));
+            serde_json::json!({
+                "section": section,
+                "source": path.display().to_string(),
+                "sha256": axiom::seams::sha256_hex(&std::fs::read(&path).unwrap()),
+            })
+        }).collect())
     };
 
     write(
@@ -299,7 +334,8 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
     let v = read_context();
     assert_eq!(
         v["incomplete"],
-        expected(&[("plan", "astra/plan-final.md")])
+        expected(&[("plan", "astra/plan-final.md")]),
+        "an over-budget plan must reference the complete source by SHA-256"
     );
     assert!(v["plan"].as_array().unwrap().is_empty());
     assert_eq!(v["decisions"].as_array().unwrap().len(), 1);
@@ -311,7 +347,11 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
         &format!("- {}\n", "decision ".repeat(3000)),
     );
     let v = read_context();
-    assert_eq!(v["incomplete"], expected(&[("decisions", "decisions.md")]));
+    assert_eq!(
+        v["incomplete"],
+        expected(&[("decisions", "decisions.md")]),
+        "over-budget decisions must reference the complete source by SHA-256"
+    );
     assert_eq!(v["plan"].as_array().unwrap().len(), 1);
 
     let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
