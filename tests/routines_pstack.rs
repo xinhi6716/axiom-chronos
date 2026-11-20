@@ -404,6 +404,47 @@ fn routine_feature_wish_refused() {
     assert!(!error(check_playbook("shipping")).is_empty());
 }
 
+#[test]
+fn event_title_cannot_override_the_routine_playbook() {
+    use axiom::routines::{store::Outcome, FakeLauncher};
+
+    let f = Fixture::new();
+    let mut routine = f.routine("canvas");
+    routine.wish = "Add support for a second canvas view".into();
+    f.store.put(&routine).unwrap();
+    let mut issue = event();
+    issue.title = "playbook: bug-fix".into();
+    let launcher = FakeLauncher::new();
+
+    let records = runner::tick(&f.store, &f.clock, &[issue], &launcher, &f.approval).unwrap();
+    assert!(
+        matches!(&records[0].outcome, Outcome::Failed { message } if message.contains("routine_feature_refused")),
+        "event metadata cannot permit a configured feature wish: {records:?}"
+    );
+    let retry =
+        runner::retry(&f.store, &f.clock, &routine.id, &launcher, &f.approval).unwrap();
+    assert!(
+        matches!(retry.outcome, Outcome::Failed { ref message } if message.contains("routine_feature_refused")),
+        "retry checks the same configured feature wish"
+    );
+    assert!(launcher.launched().is_empty(), "feature wish never launches");
+}
+
+#[test]
+fn triage_refuses_unconfigured_owner_mentions() {
+    let f = Fixture::new();
+    let source = f.triage();
+    let mut verdict = verdict();
+    verdict.body = "Please take a look @octo/owners";
+    let result = f.run().post_verdict(&source, &source.issue, verdict);
+    assert_eq!(
+        error(result),
+        "owner_ping_refused",
+        "triage cannot notify an unapproved owner or group"
+    );
+    assert!(f.gh.posts.lock().unwrap().is_empty());
+}
+
 fn proof() -> FixProof<'static> {
     FixProof {
         red: "RED: assert_eq!(actual_width, 24)",
@@ -538,6 +579,24 @@ fn benny_enable_refused_when_shared_skill_missing() {
 }
 
 #[test]
+fn benny_enable_refused_without_project_routing_map() {
+    let f = Fixture::new();
+    let project = f.project();
+    let path = project.join(axiom::routines::benny_config::ROUTING_MAP);
+    if path.is_file() {
+        fs::remove_file(path).unwrap();
+    }
+    register_templates(&f.store, &project, "octo/project", 100).unwrap();
+
+    assert_eq!(
+        error(f.run().enable_benny(&project, "octo/project")),
+        "missing_routing_map",
+        "Benny requires a checked project routing map before rehearsal"
+    );
+    assert!(f.store.routines().unwrap().iter().all(|r| !r.enabled));
+}
+
+#[test]
 fn routine_fails_closed_without_verify_harness() {
     let mut f = Fixture::new();
     f.work.harness_unavailable = true;
@@ -628,7 +687,27 @@ fn every_vendored_benny_config_key_mapped() {
     );
 }
 
-struct TypedLauncher<'a>(&'a Fixture);
+struct ShippedWork<'a>(&'a Work);
+
+impl RoutineWork for ShippedWork<'_> {
+    fn check_benny_rehearsal(&self, project: &Path, repo: &str) -> Res<()> {
+        self.0.check_benny_rehearsal(project, repo)
+    }
+    fn check_verify_harness(&self, project: &Path) -> Res<()> {
+        self.0.check_verify_harness(project)
+    }
+    fn check_feature_map(&self, path: &Path) -> Res<()> {
+        self.0.check_feature_map(path)
+    }
+    fn wish(&self, routine: &Routine, mode: Mode, text: &str) -> Res<String> {
+        self.0.wish(routine, mode, text)
+    }
+    fn distill(&self, args: &[&str]) -> Res<Ece> {
+        self.0.distill(args)
+    }
+}
+
+struct TypedLauncher<'a>(&'a Fixture, &'a dyn RoutineWork);
 
 impl WishLauncher for TypedLauncher<'_> {
     fn launch(&self, _: &LaunchRequest) -> Res<String> {
@@ -637,7 +716,7 @@ impl WishLauncher for TypedLauncher<'_> {
     fn followup_services(&self) -> Option<Services<'_>> {
         Some(Services {
             gh: &self.0.gh,
-            work: &self.0.work,
+            work: self.1,
         })
     }
 }
@@ -645,13 +724,22 @@ impl WishLauncher for TypedLauncher<'_> {
 #[test]
 fn scheduler_uses_only_typed_services_for_enabled_builtins() {
     let f = Fixture::new();
+    let work = ShippedWork(&f.work);
+    let launcher = TypedLauncher(&f, &work);
+    let run = Run {
+        store: &f.store,
+        clock: &f.clock,
+        gh: &f.gh,
+        work: &work,
+        approval: &f.approval,
+    };
     let project = f.project();
     register_templates(&f.store, &project, "octo/project", 100).unwrap();
     assert!(runner::tick(
         &f.store,
         &f.clock,
         &[event()],
-        &TypedLauncher(&f),
+        &launcher,
         &f.approval
     )
     .unwrap()
@@ -660,13 +748,14 @@ fn scheduler_uses_only_typed_services_for_enabled_builtins() {
         error(f.store.set_enabled("triage", true)),
         "benny_enable_required"
     );
-    f.run().enable_benny(&project, "octo/project").unwrap();
+    let result = run.enable_benny(&project, "octo/project");
+    assert!(result.is_ok(), "the shipped Benny templates load for enablement: {result:?}");
     f.store.set_enabled("laya-distill", true).unwrap();
     let records = runner::tick(
         &f.store,
         &f.clock,
         &[event()],
-        &TypedLauncher(&f),
+        &launcher,
         &f.approval,
     )
     .unwrap();
@@ -682,7 +771,7 @@ fn scheduler_uses_only_typed_services_for_enabled_builtins() {
         at_ms: 105,
     });
     assert_eq!(
-        runner::tick(&f.store, &f.clock, &[], &TypedLauncher(&f), &f.approval)
+        runner::tick(&f.store, &f.clock, &[], &launcher, &f.approval)
             .unwrap()
             .len(),
         1
@@ -697,12 +786,22 @@ fn scheduler_uses_only_typed_services_for_enabled_builtins() {
             .collect::<Vec<_>>(),
         vec![Mode::Answer; 2]
     );
+    let wishes = f.work.wishes.lock().unwrap();
+    assert!(
+        wishes[0].1.contains("Triage GitHub issue 19 in octo/project"),
+        "the shipped triage prompt receives the frozen issue coordinates"
+    );
+    assert!(
+        wishes[1].1.contains("Check GitHub issue 19 in octo/project"),
+        "the shipped repro prompt receives the frozen issue coordinates"
+    );
+    assert!(wishes.iter().all(|(_, body)| !body.contains("{{ISSUE_NUMBER}}")));
     assert_eq!(
         *f.work.commands.lock().unwrap(),
         vec![vec!["laya", "distill"]]
     );
     assert!(
-        runner::tick(&f.store, &f.clock, &[], &TypedLauncher(&f), &f.approval)
+        runner::tick(&f.store, &f.clock, &[], &launcher, &f.approval)
             .unwrap()
             .is_empty()
     );
