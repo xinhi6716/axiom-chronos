@@ -105,6 +105,9 @@ fn storage_worktrees_remove_requires_yes() {
         &["worktree", "add", "-b", "feature", wt.to_str().unwrap()],
     );
     fs::create_dir(wt.join("target")).unwrap();
+    let marker = wt.join("target/preview-marker");
+    let contents = b"cached build output";
+    fs::write(&marker, contents).unwrap();
     axiom::storage::worktree::register_engine(
         &home,
         &wt,
@@ -141,6 +144,11 @@ fn storage_worktrees_remove_requires_yes() {
     assert!(out.status.success(), "{:?}", out);
     assert!(text(&out).contains("target"));
     assert!(wt.exists());
+    assert_eq!(
+        fs::read(&marker).ok().as_deref(),
+        Some(contents.as_slice()),
+        "remove preview must preserve the target marker and its contents"
+    );
     let out = command(
         &home,
         &[
