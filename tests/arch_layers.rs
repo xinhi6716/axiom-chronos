@@ -236,7 +236,13 @@ fn shadow_observer_runs_inference_before_locking_the_usage_append() {
         claude: "terra".into(),
     };
     let held = lock_store(&dir).unwrap();
-    observer.observe(&decision);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            axiom::base::locks::with_test_tick(std::time::Duration::from_millis(1), || {
+                observer.observe(&decision);
+            });
+        }).join().unwrap();
+    });
     assert!(
         summarize(home.path()).unwrap().models.is_empty(),
         "a held store must exclude the observer's usage write"

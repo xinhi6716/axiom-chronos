@@ -1,5 +1,3 @@
-pstack_version = "0.15.42"
-
 [[entry]]
 id = "PM-15"
 module = "bench"

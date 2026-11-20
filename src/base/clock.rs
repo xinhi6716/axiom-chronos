@@ -1,4 +1,4 @@
-use super::{events, Failure, Res};
+use super::{events, locks, Failure, Res};
 use std::{
     cell::RefCell,
     fs,
@@ -70,20 +70,25 @@ thread_local! {
 }
 
 pub(crate) fn issue(store: &Path, sampled_ms: i64) -> Res<i64> {
-    let _lock = events::lock(store)?;
-    issue_locked(store, sampled_ms, None)
+    issue_with_history(store, sampled_ms, None)
 }
 
 pub(super) fn event_ms_locked(store: &Path, history: &[events::Event]) -> Res<i64> {
-    issue_locked(store, wall_ms(), Some(history))
+    issue_with_history(store, wall_ms(), Some(history))
 }
 
-/// The caller holds events.lock. Issued times include samples not yet written to a receipt.
-fn issue_locked(
+/// Issued times include samples not yet written to a receipt.
+fn issue_with_history(
     store: &Path,
     sampled_ms: i64,
     history: Option<&[events::Event]>,
 ) -> Res<i64> {
+    let _lock = locks::file(
+        &store.join("timestamp.lock"),
+        locks::Rank::Clock,
+        "issue store timestamp",
+        locks::Rank::Clock.deadline(),
+    )?;
     let path = store.join("timestamp.ms");
     let previous = match fs::read_to_string(&path) {
         Ok(text) => Some(

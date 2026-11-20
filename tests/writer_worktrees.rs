@@ -1,3 +1,6 @@
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::{
     base::{Failure, Res},
     orch::worktrees as wt,
@@ -749,6 +752,9 @@ fn merge_build_is_refused_when_disk_drops_after_checkout() {
 
 fn cargo_fixture() -> Fixture {
     let mut f = Fixture::new();
+    proof_fixture::init_completion_repo(&f.repo);
+    fs::write(f.store.join("modules.md"),
+        "## m\nPURPOSE fixture\nPATHS note.txt src/lib.rs\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n").unwrap();
     fs::create_dir_all(f.repo.join("src")).unwrap();
     fs::write(
         f.repo.join("Cargo.toml"),
@@ -782,11 +788,34 @@ fn real_lane() -> (MutexGuard<'static, ()>, PathBuf) {
     (guard, data.path().join("build-lanes").join("0"))
 }
 
+fn record_candidate_full_passes(f: &Fixture, commit: &str) {
+    use axiom::orch;
+
+    git(&f.repo, &["switch", "--detach", commit]);
+    let brief = f.store.join("a.brief");
+    fs::write(&brief, "GOAL candidate\nSCOPE note.txt\nVERIFY echo ok\n").unwrap();
+    f.units(&[&format!("a\tm\tverified\tgood\t\t{commit}\t{}", brief.display())]);
+    orch::append_evidence(&f.store, "a", &orch::Evidence {
+        kind: "run".into(),
+        command: "gpt-worker".into(),
+        exit_code: 0,
+        commit: String::new(),
+        ts: axiom::base::now_iso(),
+    }).unwrap();
+    assert_eq!(orch::record_verify(&f.store, "a", &f.repo).unwrap().exit_code, 0);
+    proof_fixture::proof_for_verify(&f.store, "a", commit);
+    assert_eq!(orch::record_accept(&f.store, "m", &f.repo).unwrap().exit_code, 0);
+    orch::record_review(&f.store, &["a".into()], "claude-review", true, &f.repo).unwrap();
+    proof_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
+    git(&f.repo, &["switch", "main"]);
+}
+
 #[test]
 fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     let (_lane, _) = real_lane();
     let f = cargo_fixture();
     let good = f.queue("good", "note.txt", "note");
+    record_candidate_full_passes(&f, &good);
     let landed = wt::merge_next(&f.store, &f.repo);
     assert!(
         matches!(&landed, Ok(Some(row)) if row["state"] == "merged"),
@@ -816,6 +845,7 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     let (_lane, lane) = real_lane();
     let f = cargo_fixture();
     let tip = f.queue("good", "note.txt", "note");
+    record_candidate_full_passes(&f, &tip);
     fs::create_dir_all(&lane).unwrap();
     let held = fs::OpenOptions::new()
         .create(true)
@@ -833,7 +863,7 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
     drop(held);
     let landed = wt::merge_next(&f.store, &f.repo);
-    assert!(matches!(&landed, Ok(Some(row)) if row["state"] == "merged"));
+    assert!(matches!(&landed, Ok(Some(row)) if row["state"] == "merged"), "{landed:?}");
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
 }
 

@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 #[path = "phase7/mod.rs"]
 mod phase7;
 
@@ -284,7 +287,7 @@ fn selfcheck_and_astra_review_run_in_engine() {
     for (u, kind) in [("vacuous","vacuous_check"),("missing","untested")] {
         let rows = orch::evidence(&w.store,u).unwrap();
         assert!(rows.iter().position(|r| r.kind == "selfcheck").unwrap() < rows.iter().position(|r| r.kind == "review").unwrap());
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(w.store.join(format!("reports/{u}.selfcheck.json"))).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(w.store.join(format!("reports/{u}.selfcheck.1.json"))).unwrap()).unwrap();
         assert!(v["findings"].as_array().unwrap().iter().any(|f| f["kind"] == kind));
         // Engine-owned reviews are namespaced engine-astra:<resolved model>.
         assert!(events::read_events(&w.store,0).unwrap().iter().any(|e| e.kind == "review_recorded" && e.unit.as_deref() == Some(u) && e.data["reviewer"].as_str().is_some_and(|r| r.strip_prefix("engine-").unwrap_or(r).starts_with("astra"))));

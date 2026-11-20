@@ -9,21 +9,36 @@ fn sample() -> Value {
 }
 #[test]
 fn schemas_strict_and_valid_json() {
-    fn check(v: &Value) {
+    fn check(v: &Value, optional: &[&str]) {
         if v.get("type") == Some(&json!("object")) {
             assert_eq!(v["additionalProperties"], false);
             let props = v["properties"].as_object().unwrap();
             let required = v["required"].as_array().unwrap();
-            assert_eq!(props.len(), required.len());
-            for (key, child) in props { assert!(required.contains(&json!(key))); check(child); }
+            assert_eq!(props.len(), required.len() + optional.len());
+            for (key, child) in props {
+                if optional.contains(&key.as_str()) {
+                    assert!(!required.contains(&json!(key)));
+                } else {
+                    assert!(required.contains(&json!(key)));
+                    check(child, &[]);
+                }
+            }
         }
-        if let Some(items) = v.get("items") { check(items); }
+        if let Some(items) = v.get("items") { check(items, &[]); }
     }
-    check(&schema("pass")); check(&schema("reviewer"));
+    check(&schema("pass"), &[]);
+    let reviewer_schema = schema("reviewer");
+    check(&reviewer_schema, &["scores"]);
+    assert_eq!(reviewer_schema["properties"]["scores"], json!({"type":"object"}));
     let reviewer = json!({"verdict":"revise","findings":[{"location":"x","severity":"major","category":"citation","issue":"x","evidence":"x"}],"checked":["citations"]});
-    assert!(validate(&schema("reviewer"), &reviewer).is_ok());
+    assert!(validate(&reviewer_schema, &reviewer).is_ok());
+    let mut scored = reviewer.clone();
+    scored["scores"] = json!({});
+    assert!(validate(&reviewer_schema, &scored).is_ok());
+    scored["scores"] = json!(1);
+    assert!(validate(&reviewer_schema, &scored).is_err());
     let mut invalid = reviewer; invalid["findings"][0]["extra"] = json!(1);
-    assert!(validate(&schema("reviewer"), &invalid).is_err());
+    assert!(validate(&reviewer_schema, &invalid).is_err());
 }
 #[test]
 fn pass_schema_accepts_sample_and_rejects_extra_field() {

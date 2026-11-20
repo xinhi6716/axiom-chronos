@@ -10,6 +10,9 @@ pub mod events;
 pub mod goal;
 pub mod graph_write;
 pub mod ipc;
+pub mod locks;
+pub mod price;
+pub(crate) mod metering;
 pub mod proc;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -137,16 +140,13 @@ pub fn axiom_home() -> PathBuf {
         })
 }
 pub fn data_home() -> Res<PathBuf> {
+    Ok(configured_data_home().unwrap_or_else(axiom_home))
+}
+pub(crate) fn configured_data_home() -> Option<PathBuf> {
     std::env::var_os("AXIOM_DATA_HOME")
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var_os("CLAUDE_PLUGIN_DATA").filter(|s| !s.is_empty()))
         .map(PathBuf::from)
-        .ok_or_else(|| {
-            Failure::new(
-                "config",
-                "AXIOM_DATA_HOME or CLAUDE_PLUGIN_DATA must be set",
-            )
-        })
 }
 pub fn require_slug(name: &str, value: &str) -> Res<()> {
     let b = value.as_bytes();

@@ -1,11 +1,13 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
     goal, orch,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -16,36 +18,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{accept}`\n")).unwrap();
         let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
         for (id, verify) in units {
             let brief = store.join(format!("{id}.brief"));
+            let verify = proof_fixture::verify_with_quality(&store, id, verify);
             fs::write(
                 &brief,
                 format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"),
@@ -284,13 +270,6 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
     let f = Fixture::new(&[("one", "echo ok")], "echo accepted");
     assert_eq!(f.cycle("one")["next"], "review");
     orch::record_review(&f.store, &["one".into()], "claude-review", true, &f.repo).unwrap();
-    let verify = orch::evidence(&f.store, "one")
-        .unwrap()
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-        .unwrap();
-    orch::append_evidence(&f.store, "one", &verify).unwrap();
     let brief = f.store.join("two.brief");
     fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
     let mut units = fs::read_to_string(f.store.join("units.tsv")).unwrap();
@@ -301,6 +280,7 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
     else {
         panic!()
     };
+    fs::write(f.repo.join("src/mod.py"), "peer edit\n").unwrap();
     orch::finish_unit(
         &f.store,
         "two",
@@ -311,6 +291,12 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
         &json!({"status":"completed"}),
     )
     .unwrap();
+    let revision = proof_fixture::git_head(&f.repo);
+    proof_fixture::proof_for_verify(&f.store, "two", &revision);
+    assert_eq!(orch::record_verify(&f.store, "one", &f.repo).unwrap().exit_code, 0);
+    proof_fixture::proof_for_verify(&f.store, "one", &revision);
+    let evidence = orch::evidence(&f.store, "one").unwrap();
+    assert_eq!(evidence.last().and_then(orch::evidence::carried_by), Some(vec!["two".into()]));
     let r = f.cycle("one");
     assert_eq!(r["accept"]["ran"], true, "{r}");
     assert_eq!(r["next"], "done", "{r}");
@@ -348,7 +334,10 @@ fn resume_rebuilds_pack_older_than_verify() {
 #[test]
 fn accept_error_keeps_next_from_recorded_evidence() {
     let f = Fixture::new(&[("one", "echo ok"), ("two", "echo ok")], "echo ok");
+    let revision = proof_fixture::git_head(&f.repo);
     for unit in ["one", "two"] {
+        fs::write(f.store.join(format!("{unit}.brief")),
+            "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
         let orch::Begin::Run { attempt_id, .. } =
             orch::begin_unit(&f.store, unit, "terra", &f.repo, false).unwrap()
         else {
@@ -364,6 +353,7 @@ fn accept_error_keeps_next_from_recorded_evidence() {
             &json!({"status":"completed"}),
         )
         .unwrap();
+        proof_fixture::proof_for_verify(&f.store, unit, &revision);
     }
     let script = f.temp.path().join("accept.py");
     let second = f.store.join("reports/two.evidence.tsv");
@@ -376,9 +366,9 @@ fn accept_error_keeps_next_from_recorded_evidence() {
     )
     .unwrap();
     fs::write(f.store.join("modules.md"), format!(
-        "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{} \"{}\"`\n",
-        common::python(),
-        script.display()
+        "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `\"{}\" \"{}\"`\n",
+        common::python().replace('\\', "/"),
+        script.to_string_lossy().replace('\\', "/")
     )).unwrap();
     let result = f.cycle("one");
     assert_eq!(result["accept"]["reason"], "error", "{result}");

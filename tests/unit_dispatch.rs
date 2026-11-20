@@ -348,9 +348,10 @@ fn unit_runs_record_receipts_even_on_failure() {
 #[test]
 fn receipt_write_failure_does_not_fail_unit() {
     let f = Fixture::new("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n");
-    fs::write(f.store.join("receipts"), "not a directory").unwrap();
+    fs::create_dir_all(f.store.join("receipts/runs.lock")).unwrap();
     let result = f.run("one", false);
     assert_eq!(result["state"], "built", "{result}");
+    assert!(orch::receipts::read_runs(&f.store).unwrap().is_empty());
 }
 
 #[test]
