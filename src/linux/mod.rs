@@ -24,19 +24,18 @@ pub fn run_validation(
         wsl.arg("--cd").arg(repo).args(["-e", "sh"]);
         wsl
     };
-    let child = shell
+    shell
         .args(["-c", script, "axiom-fulltest", text])
         .current_dir(repo)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            Failure::new(
-                "platform_unavailable",
-                format!("could not start Linux runner: {e}"),
-            )
-        })?;
+        .stderr(Stdio::piped());
+    let child = base::proc::spawn_group(&mut shell).map_err(|e| {
+        Failure::new(
+            "platform_unavailable",
+            format!("could not start Linux runner: {e}"),
+        )
+    })?;
     let run = base::proc::capture(child, timeout)?;
     let mut bytes = run.stdout;
     bytes.extend(run.stderr);

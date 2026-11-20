@@ -1801,8 +1801,14 @@ fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
     let data = root.join("data");
     fs::create_dir(&work).unwrap();
     repo(&work);
-    fs::write(work.join("Cargo.toml"), "[package]\nname='lane'\nversion='0.1.0'\n").unwrap();
-    fs::write(work.join("lane.py"), r#"import json, os, sys, time
+    fs::write(
+        work.join("Cargo.toml"),
+        "[package]\nname='lane'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("lane.py"),
+        r#"import json, os, sys, time
 from pathlib import Path
 root = Path(os.environ["LANE_TEST_DIR"])
 target = Path(os.environ["CARGO_TARGET_DIR"])
@@ -1816,27 +1822,39 @@ while not (root / peer).exists():
     if time.monotonic() > end:
         sys.exit("concurrent validation never entered its lane")
     time.sleep(0.02)
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let invoke = |action: &str, peer: &str| {
         let home = root.join(format!("{action}-home"));
         let store = report_store(&home);
         let command = format!("python lane.py {action} {peer}");
         let tree = orch::snapshot(&work, &["candidate.txt".into()]);
         unit_with_run(&store, "candidate.txt", &command, &tree);
-        fs::write(store.join("modules.md"), format!(
+        fs::write(
+            store.join("modules.md"),
+            format!(
             "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n"
-        )).unwrap();
+        ),
+        )
+        .unwrap();
         let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
         cli.env("AXIOM_HOME", &home)
             .env("AXIOM_DATA_HOME", &data)
             .env("LANE_TEST_DIR", root)
-            .arg("orch").arg("--store").arg(store)
-            .args([action, if action == "verify" { "u" } else { "m" }, "--repo"]).arg(&work);
+            .arg("orch")
+            .arg("--store")
+            .arg(store)
+            .args([action, if action == "verify" { "u" } else { "m" }, "--repo"])
+            .arg(&work);
         cli
     };
     let run = |cli: &mut Command| {
         let output = cli.output().unwrap();
-        assert!(output.status.success(), "validation command failed: {output:?}");
+        assert!(
+            output.status.success(),
+            "validation command failed: {output:?}"
+        );
     };
     let mut verify = invoke("verify", "accept");
     let mut accept = invoke("accept", "verify");
@@ -1856,7 +1874,10 @@ while not (root / peer).exists():
         "overlapping VERIFY and ACCEPT children must receive distinct numbered lane targets under the data home");
     run(&mut verify);
     let (reused, warm) = observed("verify");
-    assert!(warm && targets.contains(&reused), "a later validation must reuse an existing warm target");
+    assert!(
+        warm && targets.contains(&reused),
+        "a later validation must reuse an existing warm target"
+    );
 }
 
 #[test]
@@ -2207,7 +2228,11 @@ mod installed_evidence {
             if digest.contains(text) {
                 return vec![];
             }
-            vec![axiom::prose::Hit { rule: "ungrounded".into(), line: 1, excerpt: text.into() }]
+            vec![axiom::prose::Hit {
+                rule: "ungrounded".into(),
+                line: 1,
+                excerpt: text.into(),
+            }]
         }
     }
 
@@ -2225,24 +2250,45 @@ mod installed_evidence {
             .env("AXIOM_HOME", root.join("home"))
             .env("AXIOM_DATA_HOME", root.join("data"))
             .env_remove("AXIOM_CI_FULL_PROVENANCE_CMD")
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(status.success(), "{test} failed in the isolated process");
     }
 
     fn missing() -> Vec<&'static str> {
         [
-            ("CI_FULL_PROVENANCE", validation::CI_FULL_PROVENANCE.get().is_some()),
+            (
+                "CI_FULL_PROVENANCE",
+                validation::CI_FULL_PROVENANCE.get().is_some(),
+            ),
             ("LINUX_RUNNER", validation::LINUX_RUNNER.get().is_some()),
-            ("REQUIRED_REVIEWS", orch::evidence::REQUIRED_REVIEWS.get().is_some()),
-            ("PLAYBOOK_REPLY_FIELDS", orch::report::PLAYBOOK_REPLY_FIELDS.get().is_some()),
+            (
+                "REQUIRED_REVIEWS",
+                orch::evidence::REQUIRED_REVIEWS.get().is_some(),
+            ),
+            (
+                "PLAYBOOK_REPLY_FIELDS",
+                orch::report::PLAYBOOK_REPLY_FIELDS.get().is_some(),
+            ),
             ("PROSE_CHECK", orch::report::PROSE_CHECK.get().is_some()),
-            ("REVIEW_MATERIAL", orch::report::REVIEW_MATERIAL.get().is_some()),
-        ].into_iter().filter_map(|(name, installed)| (!installed).then_some(name)).collect()
+            (
+                "REVIEW_MATERIAL",
+                orch::report::REVIEW_MATERIAL.get().is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, installed)| (!installed).then_some(name))
+        .collect()
     }
 
     fn ci_and_linux(root: &Path, work: &Path) {
         let runner = validation::LINUX_RUNNER.get().unwrap();
-        let run = runner(work, "test -f candidate.txt && test -d \"$AXIOM_HOME\" && printf linux-gate", Duration::from_secs(30)).unwrap();
+        let run = runner(
+            work,
+            "test -f candidate.txt && test -d \"$AXIOM_HOME\" && printf linux-gate",
+            Duration::from_secs(30),
+        )
+        .unwrap();
         assert!(run.exit_code == 0 && run.output == "linux-gate" && !run.timed_out,
             "the installed Linux runner must execute in the requested repository with a scratch home: {}", run.output);
 
@@ -2256,8 +2302,15 @@ mod installed_evidence {
             record_full_rows(&store, &[windows.clone(), row.clone()]);
             validation::integration_gate(&store, work, &tree)
         };
-        assert!(gate(&ci).is_err(), "a candidate cannot attest its own CI run");
-        fs::write(root.join("authority.json"), json!({"repo":work,"row":ci}).to_string()).unwrap();
+        assert!(
+            gate(&ci).is_err(),
+            "a candidate cannot attest its own CI run"
+        );
+        fs::write(
+            root.join("authority.json"),
+            json!({"repo":work,"row":ci}).to_string(),
+        )
+        .unwrap();
         let verifier = root.join("verifier.py");
         fs::write(&verifier, r#"import json, os, sys
 from pathlib import Path
@@ -2267,32 +2320,62 @@ if not os.path.samefile(sys.argv[1], authority["repo"]) or sys.argv[2:] != [row[
     sys.exit(1)
 print(json.dumps(row))
 "#).unwrap();
-        let python = std::env::var("AXIOM_TEST_PYTHON").ok()
+        let python = std::env::var("AXIOM_TEST_PYTHON")
+            .ok()
             .or_else(|| axiom::base::on_path("python3"))
-            .or_else(|| axiom::base::on_path("python")).expect("fixture Python");
-        std::env::set_var("AXIOM_CI_FULL_PROVENANCE_CMD", json!([python, "-I", verifier]).to_string());
-        assert!(gate(&ci).is_ok(), "the installed CI verifier must accept the independently attested record");
+            .or_else(|| axiom::base::on_path("python"))
+            .expect("fixture Python");
+        std::env::set_var(
+            "AXIOM_CI_FULL_PROVENANCE_CMD",
+            json!([python, "-I", verifier]).to_string(),
+        );
+        assert!(
+            gate(&ci).is_ok(),
+            "the installed CI verifier must accept the independently attested record"
+        );
         ci["release_gates"] = json!(["unsubstantiated"]);
-        assert!(gate(&ci).is_err(), "an attested run ID cannot authorize different release results");
+        assert!(
+            gate(&ci).is_err(),
+            "an attested run ID cannot authorize different release results"
+        );
     }
 
-    fn verify_and_pack(home: &Path, store: &Path, work: &Path) -> String {
+    fn verify_and_pack(home: &Path, store: &Path, work: &Path, patterns: &str) -> String {
         let cmd = "echo verified";
         fs::write(work.join("parser.ts"), "export const count = 1;\n").unwrap();
         let tree = orch::snapshot(work, &["parser.ts".into()]);
         unit_with_run(store, "parser.ts", cmd, &tree);
-        fs::write(store.join("u.brief"), "GOAL parse\nRISK parser\nSCOPE parser.ts\nVERIFY echo verified\n").unwrap();
-        fs::write(store.join("policy.json"), r#"{"reviewer":"both","pm_qa":true}"#).unwrap();
+        fs::write(
+            store.join("u.brief"),
+            "GOAL parse\nRISK parser\nSCOPE parser.ts\nVERIFY echo verified\n",
+        )
+        .unwrap();
+        fs::write(
+            store.join("policy.json"),
+            r#"{"reviewer":"both","pm_qa":true}"#,
+        )
+        .unwrap();
         let run = orch::record_verify(store, "u", work).unwrap();
         assert_eq!(run.exit_code, 0, "{}", run.output);
-        let required: Vec<_> = orch::evidence(store, "u").unwrap().into_iter()
+        let required: Vec<_> = orch::evidence(store, "u")
+            .unwrap()
+            .into_iter()
             .filter(|row| row.kind == "require" && row.commit == tree)
-            .map(|row| row.command).collect();
-        assert_eq!(required, ["chronos:reviewer", "engine-astra:", "chronos:pm-qa"],
-            "VERIFY must record all three reviewers from the effective policy");
+            .map(|row| row.command)
+            .collect();
+        assert_eq!(
+            required,
+            ["chronos:reviewer", "engine-astra:", "chronos:pm-qa"],
+            "VERIFY must record all three reviewers from the effective policy"
+        );
         let pack = fs::read_to_string(orch::review_pack(store, "u", work).unwrap().path).unwrap();
-        assert!(pack.contains("boundary-discipline") && pack.contains("patterns.md"),
-            "a parser and TypeScript review pack must carry both selected sources: {pack}");
+        assert!(
+            pack.contains("boundary-discipline")
+                && pack.contains("patterns.md")
+                && !patterns.trim().is_empty()
+                && pack.contains(patterns.trim()),
+            "a parser and TypeScript review pack must carry both selected sources: {pack}"
+        );
         let goal_path = home.join("goals/session.json");
         let mut goal: Value = serde_json::from_slice(&fs::read(&goal_path).unwrap()).unwrap();
         goal["playbook"] = json!("bug-fix");
@@ -2306,7 +2389,13 @@ print(json.dumps(row))
         fs::create_dir(&work).unwrap();
         repo(&work);
         let home = root.join("home");
-        let goal = axiom::goal::open(&home, "session", "Fix the parser", Some(work.to_str().unwrap())).unwrap();
+        let goal = axiom::goal::open(
+            &home,
+            "session",
+            "Fix the parser",
+            Some(work.to_str().unwrap()),
+        )
+        .unwrap();
         let store = orch::store_for_goal(&home, &goal).unwrap();
         fs::create_dir_all(&store).unwrap();
         (home, store, work)
@@ -2316,9 +2405,11 @@ print(json.dumps(row))
     fn linux_validation_uses_a_scratch_home_on_its_host() {
         let work = tempfile::tempdir().unwrap();
         fs::write(work.path().join("candidate.txt"), "candidate").unwrap();
-        let result = axiom::linux::run_validation(work.path(),
+        let result = axiom::linux::run_validation(
+            work.path(),
             r#"test -f candidate.txt && test -d "$AXIOM_HOME" && test "$AXIOM_HOME" = "$AXIOM_DATA_HOME" && printf isolated"#,
-            Duration::from_secs(30));
+            Duration::from_secs(30),
+        );
         assert!(result.as_ref().is_ok_and(|run| run.exit_code == 0 && run.output == "isolated"),
             "the Linux validation command must run in the supplied repo with an isolated config and data home: {:?}",
             result.map(|run| (run.exit_code, run.output)));
@@ -2326,35 +2417,64 @@ print(json.dumps(row))
 
     #[test]
     fn production_installer_connects_all_six_consumers() {
-        isolated("installed_evidence::production_installer_connects_all_six_consumers", |root| {
-            let result = axiom::install_accept_gates!(axiom::engine::policy, self::skills, self::playbook, self::prose);
-            assert!(result.is_ok() && missing().is_empty(),
+        isolated(
+            "installed_evidence::production_installer_connects_all_six_consumers",
+            |root| {
+                let result = axiom::install_accept_gates!(
+                    axiom::engine::policy,
+                    self::skills,
+                    self::playbook,
+                    self::prose
+                );
+                assert!(result.is_ok() && missing().is_empty(),
                 "one production installation must connect all six evidence gates: {:?}, {result:?}", missing());
-            let (home, store, work) = fixture(root);
-            ci_and_linux(root, &work);
-            let digest = verify_and_pack(&home, &store, &work);
-            assert!(digest.contains("- proof: Fix the parser") && digest.contains("- unverified: inconclusive: no grounded reply record"),
+                let (home, store, work) = fixture(root);
+                ci_and_linux(root, &work);
+                let digest = verify_and_pack(&home, &store, &work, "Parse input as unknown.");
+                assert!(digest.contains("- proof: Fix the parser") && digest.contains("- unverified: inconclusive: no grounded reply record"),
                 "the report must render the playbook fields and withhold the reply rejected by the prose checker: {digest}");
-        });
+            },
+        );
     }
 
     #[test]
     fn int3_real_cli_composes_the_six_evidence_gates() {
-        isolated("installed_evidence::int3_real_cli_composes_the_six_evidence_gates", |root| {
-            assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
-            assert!(missing().is_empty(), "real CLI startup must install all six evidence gates; missing {:?}", missing());
-            let (home, store, work) = fixture(root);
-            ci_and_linux(root, &work);
-            let digest = verify_and_pack(&home, &store, &work);
-            let fields = axiom::playbook::reply_fields(axiom::playbook::Playbook::BugFix);
-            assert!(!fields.is_empty() && fields.iter().all(|field| digest.contains(&format!("- {field}:"))),
-                "the composed report must render the shipped bug-fix reply fields");
-            let check = orch::report::PROSE_CHECK.get().unwrap();
-            let text = "Unit phantom is verified.";
-            let contrary = "phantom: pending";
-            let rules: Vec<_> = axiom::prose::against_digest(text, contrary).into_iter().map(|hit| hit.rule).collect();
-            assert!(!rules.is_empty() && check(text, contrary) == rules,
-                "the composed prose gate must reject an ungrounded status");
-        });
+        isolated(
+            "installed_evidence::int3_real_cli_composes_the_six_evidence_gates",
+            |root| {
+                assert_eq!(
+                    axiom::cli::main(vec!["axiom".into(), "--version".into()]),
+                    0
+                );
+                assert!(
+                    missing().is_empty(),
+                    "real CLI startup must install all six evidence gates; missing {:?}",
+                    missing()
+                );
+                let (home, store, work) = fixture(root);
+                ci_and_linux(root, &work);
+                let patterns = axiom::engine::pstack::skill("typescript-best-practices/references/patterns.md").unwrap();
+                let digest = verify_and_pack(&home, &store, &work, &patterns);
+                let fields = axiom::playbook::reply_fields(axiom::playbook::Playbook::BugFix);
+                assert!(
+                    !fields.is_empty()
+                        && fields
+                            .iter()
+                            .all(|field| digest.contains(&format!("- {field}:"))),
+                    "the composed report must render the shipped bug-fix reply fields"
+                );
+                let check = orch::report::PROSE_CHECK.get().unwrap();
+                let text = "Unit phantom is verified in src/unreported.rs.";
+                let contrary = "phantom: pending";
+                let rules: Vec<_> = axiom::prose::against_digest(text, contrary)
+                    .into_iter()
+                    .map(|hit| hit.rule)
+                    .collect();
+                assert!(
+                    !rules.is_empty() && check(text, contrary) == rules,
+                    "the composed prose gate must reject an ungrounded status"
+                );
+            },
+        );
     }
 }
