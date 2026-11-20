@@ -1,7 +1,22 @@
-use crate::base::{Failure, Res};
+use crate::base::Res;
 use serde_json::Value;
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
+mod ast;
+mod git;
+mod inventory;
+mod metrics;
+mod rules;
+
+use git::{error, Git};
+use rules::{S01, S02, S03, S04, S05};
+
+pub use metrics::edges;
+
+#[derive(Debug)]
 pub struct Violation {
     pub file: String,
     pub line: usize,
@@ -14,14 +29,10 @@ pub struct Violation {
 impl Violation {
     pub fn for_worker(&self) -> String {
         format!(
-            "[AST GATE VIOLATION: {}] at {}:{}\n[WHY]: {}\n[HOW TO FIX]: {}\n",
-            self.rule_id, self.file, self.line, self.why, self.how
+            "[RULE {}] at {}:{}\nWHY: {}\nHOW TO FIX: {}\nEXAMPLE: {}\n",
+            self.rule_id, self.file, self.line, self.why, self.how, self.example
         )
     }
-}
-
-pub fn edges(_repo: &Path) -> Res<Value> {
-    Err(Failure::new("not_implemented", "slop::edges"))
 }
 
 pub fn lint_diff(
@@ -30,12 +41,238 @@ pub fn lint_diff(
     head: &str,
     layers: Option<&Value>,
 ) -> Res<Vec<Violation>> {
-    let _ = (repo, base, head, layers);
-    Ok(vec![])
+    let git = Git(repo);
+    lint(
+        &git,
+        &git.revision(base)?,
+        &git.revision(head)?,
+        layers.map(layer_map).transpose()?.as_ref(),
+    )
+}
+
+fn lint(
+    git: &Git<'_>,
+    base: &str,
+    head: &str,
+    layers: Option<&BTreeMap<String, u64>>,
+) -> Res<Vec<Violation>> {
+    let mut violations = Vec::new();
+    let changes = git.changes(base, head)?;
+    let mut parsed = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    for change in changes.iter().filter(|change| !S01.exempts(&change.path)) {
+        let file = &change.path;
+        let source = git.blob(head, file)?;
+        let lines = source.lines().count();
+        if lines > 800 && !S02.exempts(file) {
+            violations.push(S02.finding(file, change.added.first().map_or(1, |range| range.start)));
+        }
+        if change.added.is_empty() {
+            continue;
+        }
+        for comment in rules::comments(file, &source)? {
+            if change.includes(comment.line) {
+                violations.extend(rules::comment_finding(file, comment));
+            }
+        }
+        parsed.insert(file.clone(), ast::parse(file, &source)?);
+        sources.insert(file.clone(), source);
+    }
+    let index = if layers.is_some() && parsed.keys().any(|file| file.starts_with("src/")) {
+        let root = match parsed.get("src/lib.rs") {
+            Some(_) => None,
+            None => git
+                .optional_blob(head, "src/lib.rs")?
+                .map(|source| ast::parse("src/lib.rs", &source))
+                .transpose()?,
+        };
+        let paths = git.paths(head, "src")?;
+        let mut index = ast::Index::new(
+            paths
+                .iter()
+                .map(String::as_str)
+                .filter(|p| p.ends_with(".rs")),
+            parsed.get("src/lib.rs").or(root.as_ref()),
+        );
+        index.resolve_files(&parsed);
+        Some(index)
+    } else {
+        None
+    };
+    let mut registry = None;
+    let mut inventory = None;
+    for change in changes {
+        let file = &change.path;
+        let Some(ast) = parsed.get(file) else {
+            continue;
+        };
+        let ix = index.as_ref().filter(|_| file.starts_with("src/"));
+        let scan = ast::scan(file, &sources[file], ast, ix)?;
+        if let Some(layers) = layers.filter(|_| !S03.exempts(file)) {
+            for edge in scan
+                .edges
+                .iter()
+                .filter(|e| !e.binary && e.from != "crate" && change.intersects(e.line, e.end_line))
+            {
+                let rank = |module: &str| {
+                    layers.get(module).ok_or_else(|| {
+                        error(
+                            "slop_layers",
+                            format!("missing layer for {module} ({}:{})", edge.file, edge.line),
+                        )
+                    })
+                };
+                if rank(&edge.from)? < rank(&edge.to)? {
+                    violations.push(S03.finding(file, edge.line));
+                }
+            }
+        }
+        for entry in scan
+            .ignores
+            .iter()
+            .filter(|i| !S04.exempts(file) && change.intersects(i.first, i.last))
+        {
+            if registry.is_none() {
+                registry = Some(
+                    git.optional_blob(head, "engine/arch/ignored.toml")?
+                        .map(|text| rules::IgnoreRegistry::parse(&text))
+                        .transpose()?
+                        .unwrap_or_default(),
+                );
+            }
+            let bare = entry.test.rsplit("::").next();
+            let unique = scan
+                .ignores
+                .iter()
+                .filter(|other| other.test.rsplit("::").next() == bare)
+                .count()
+                == 1;
+            if !registry
+                .as_ref()
+                .is_some_and(|reg| reg.contains(file, &entry.test, &entry.reason, unique))
+            {
+                violations.push(S04.finding(file, entry.first));
+            }
+        }
+        if !scan.delays.is_empty() && !S05.exempts(file) {
+            if inventory.is_none() {
+                inventory = Some(inventory::at(git, base)?.unwrap_or_default());
+            }
+            for site in inventory::added(
+                &scan.delays,
+                inventory.as_deref().unwrap_or_default(),
+                &change,
+            ) {
+                violations.push(S05.finding(file, site.line));
+            }
+        }
+    }
+    violations.sort_by(|a, b| (&a.file, a.line, &a.rule_id).cmp(&(&b.file, b.line, &b.rule_id)));
+    violations.dedup_by(|a, b| a.file == b.file && a.line == b.line && a.rule_id == b.rule_id);
+    Ok(violations)
+}
+
+fn layer_map(value: &Value) -> Res<BTreeMap<String, u64>> {
+    let invalid = || error("slop_layers", "invalid architecture layers");
+    let value = value
+        .pointer("/structure/layers")
+        .or_else(|| value.get("layers"))
+        .unwrap_or(value);
+    let mut map = BTreeMap::new();
+    for layer in value.as_array().ok_or_else(invalid)? {
+        let rank = layer
+            .get("layer")
+            .and_then(Value::as_u64)
+            .ok_or_else(invalid)?;
+        for module in layer
+            .get("modules")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?
+        {
+            let name = module
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(invalid)?;
+            if map.insert(name.to_owned(), rank).is_some() {
+                return Err(error("slop_layers", format!("duplicate layer for {name}")));
+            }
+        }
+    }
+    if map.is_empty() {
+        return Err(invalid());
+    }
+    Ok(map)
+}
+
+fn configured_layers(git: &Git<'_>, rev: &str) -> Res<Option<BTreeMap<String, u64>>> {
+    let paths = [
+        "docs/investigation/council/record.json",
+        "engine/arch/baseline.json",
+    ];
+    for path in paths {
+        if let Some(text) = git.optional_blob(rev, path)? {
+            let config = serde_json::from_str(&text)
+                .map_err(|e| error("slop_layers", format!("{path}: {e}")))?;
+            return layer_map(&config).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 pub fn command(args: &[String]) -> i32 {
-    let _ = args;
-    eprintln!("axiom: not_implemented: lint --code");
-    2
+    match run(args) {
+        Ok(code) => code,
+        Err(failure) => {
+            eprintln!("axiom: {failure}");
+            2
+        }
+    }
+}
+
+fn run(args: &[String]) -> Res<i32> {
+    let mut options = args.iter().map(String::as_str);
+    let (mut base, mut head, mut ratchet) = ("HEAD^", "HEAD", false);
+    let mut seen = BTreeSet::new();
+    for _ in 0..args.len() {
+        let Some(option) = options.next() else {
+            break;
+        };
+        if !seen.insert(option) {
+            return Err(error("slop_usage", format!("duplicate option {option}")));
+        }
+        match option {
+            "--code" => {}
+            "--ratchet" => ratchet = true,
+            "--base" | "--head" => {
+                let value = options.next().ok_or_else(|| {
+                    error("slop_usage", format!("missing revision after {option}"))
+                })?;
+                if option == "--base" {
+                    base = value;
+                } else {
+                    head = value;
+                }
+            }
+            _ => return Err(error("slop_usage", format!("unknown option {option}"))),
+        }
+    }
+    let root = Git(Path::new(".")).root()?;
+    let git = Git(&root);
+    let base = git.revision(base)?;
+    let head = git.revision(head)?;
+    let layers = configured_layers(&git, &base)?;
+    if layers.is_none() {
+        eprintln!("axiom lint --code: S03 disabled (no architecture layers)");
+    }
+    let violations = lint(&git, &base, &head, layers.as_ref())?;
+    if !violations.is_empty() {
+        for violation in violations {
+            eprint!("{}", violation.for_worker());
+        }
+        return Ok(1);
+    }
+    if ratchet {
+        inventory::ratchet(&git, &base, &head)?;
+    }
+    Ok(0)
 }
