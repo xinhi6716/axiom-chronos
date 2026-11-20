@@ -54,6 +54,30 @@ fn repeated_schedule_poll_denied() {
 }
 
 #[test]
+fn invalid_poll_cursor_does_not_consume_the_snapshot() {
+    let h = session();
+    denied(call(h.path(), false, ORCH, json!({"args":["schedule","next","--cursor","18446744073709551616"]})), "invalid cursor");
+    denied(call(h.path(), false, ORCH, json!({"args":["schedule","next","--cursor"]})), "invalid cursor");
+    assert!(call(h.path(), false, ORCH, json!({"args":["schedule","next","--cursor","0"]})).is_null(), "invalid cursors must not consume the first snapshot");
+}
+
+#[test]
+fn unreadable_progress_does_not_consume_the_snapshot() {
+    let h = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let opened = goal::open(h.path(), "s", "wish", repo.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(h.path(), &opened).unwrap();
+    let journal = store.join("events.jsonl");
+    fs::create_dir_all(&journal).unwrap();
+    let status = || call(h.path(), false, ORCH, json!({"args":["status"]}));
+    denied(status(), "read engine progress");
+    assert!(fs::read_dir(h.path().join("goals")).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".poll-")), "an unreadable journal must not record a snapshot");
+    fs::remove_dir(journal).unwrap();
+    assert!(status().is_null(), "first snapshot is allowed after the journal is readable");
+    denied(status(), "poll");
+}
+
+#[test]
 fn background_command_without_wakeup_denied() {
     let h = session();
     for input in [json!({"command":"git status","run_in_background":true}), json!({"command":"git status &"})] {
@@ -114,10 +138,10 @@ fn approach_question_refused_with_prototype_route() {
 }
 
 #[test]
-fn hook_module_at_most_1000_lines() {
+fn hook_module_under_800_lines() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hook/mod.rs");
     let lines = fs::read_to_string(path).unwrap().lines().count();
-    assert!(lines <= 1000, "hook/mod.rs exceeds 1000 lines: {lines}");
+    assert!(lines < 800, "hook/mod.rs must stay under 800 lines: {lines}");
 }
 
 #[test]
