@@ -120,8 +120,6 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
             "uncomposed lint extension must not dispatch {mode}"
         );
     }
-    compose();
-    compose();
     let root = tempfile::tempdir().unwrap();
     seams::observe_verdict(root.path(), &Value::Null);
     assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
@@ -133,6 +131,11 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
     for error in [seams::claude_call().err(), seams::repo_ops().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
+    assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
+    compose();
+    assert!(seams::graph_tx().is_ok(), "the CLI entry must install graph transactions");
+    assert!(seams::claude_call().is_ok());
+    assert!(seams::repo_ops().is_ok());
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);
