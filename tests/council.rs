@@ -1306,21 +1306,21 @@ fn streaming_usage_never_cuts_later_turns_or_retries() {
         );
         assert!(case.stored()["cost"]["cut"].as_array().unwrap().is_empty());
         let expected = match scenario {
-            "no-usage" => 0,
-            "r1-near-cap" => 129_500,
-            "result-only" => 150_000,
-            _ => 15_000,
+            "no-usage" => None,
+            "r1-near-cap" => Some(129_500u64),
+            "result-only" => Some(150_000),
+            _ => Some(15_000),
         };
         let stored = case.stored();
         assert_eq!(
-            stored["members"][1]["tokens"], expected,
-            "{scenario}: invocation IDs must not collide"
+            stored["members"][1]["tokens"], json!(expected),
+            "{scenario}: recorded tokens must count distinct calls and stay null for missing usage"
         );
         fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
         let before = case.calls().len();
         case.run(&setup, &Astra::ok()).unwrap();
         assert!(case.calls()[before..].iter().any(|c| c["role"] == "fable"));
-        if expected > 0 {
+        if let Some(expected) = expected {
             let ledger: Value = serde_json::from_slice(
                 &fs::read(case.plan.with_file_name("council-spend.json")).unwrap(),
             )
