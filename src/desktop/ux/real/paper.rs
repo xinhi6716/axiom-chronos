@@ -550,7 +550,7 @@ impl PaperService for SessionPaper {
                 .into_iter()
                 .map(|score| dto::ReviewScoreRow {
                     title: score.title,
-                    findings: Vec::new(),
+                    findings: score.findings,
                 })
                 .collect();
         }

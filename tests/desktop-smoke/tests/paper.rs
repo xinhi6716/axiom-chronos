@@ -22,8 +22,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    path::Path,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -523,9 +522,11 @@ fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
     };
+    let pass: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/paper/runner/pass4.json")).unwrap();
     write(
         &readiness::final_manuscript_path(&store),
-        include_bytes!("../../fixtures/paper/integrity/manuscript.json"),
+        &serde_json::to_vec(&pass["manuscript"]).unwrap(),
     );
     write(
         &paper_dir(&store).join("evidence.json"),
@@ -541,8 +542,18 @@ fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
         write(&path, b"fixture input");
     }
     for step in [
-        Step::Evidence, Step::Shortlist, Step::Journal, Step::Pass1, Step::Pass2, Step::Pass3,
-        Step::Pass4, Step::Figures, Step::Citations, Step::Numbers, Step::Compile, Step::Render,
+        Step::Evidence,
+        Step::Shortlist,
+        Step::Journal,
+        Step::Pass1,
+        Step::Pass2,
+        Step::Pass3,
+        Step::Pass4,
+        Step::Figures,
+        Step::Citations,
+        Step::Numbers,
+        Step::Compile,
+        Step::Render,
         Step::Disclosure,
     ] {
         readiness::record_gate(&store, step, "fixture", true, None).unwrap();
@@ -556,7 +567,7 @@ fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
         input_hash: input_hash.clone(),
         model: None,
         usd: None,
-        tokens: 0,
+        tokens: 10,
         at: "2026-11-20T00:00:00Z".into(),
         venue: Some("iclr".into()),
         scores: Some(fixture["scores"].clone()),
@@ -575,12 +586,25 @@ fn session_paper_shows_fixture_score_with_location_issue_and_evidence() {
     let session = "venue-score";
     let (paper, _) = scored_paper(&home, session);
     let rows = paper.status(session).unwrap().review_scores;
-    assert_eq!(rows.len(), 5, "desktop status must contain all five current ICLR scores");
-    let contribution = rows.iter().find(|row| row.title == "Contribution · 2 · fair");
-    assert!(contribution.is_some(), "desktop status must show Contribution · 2 · fair: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        5,
+        "desktop status must contain all five current ICLR scores",
+    );
+    let contribution = rows
+        .iter()
+        .find(|row| row.title == "Contribution · 2 · fair");
+    assert!(
+        contribution.is_some(),
+        "desktop status must show Contribution · 2 · fair: {rows:?}",
+    );
     assert_eq!(
         contribution.unwrap().findings,
-        ["manuscript.json: intro/p · The introduction repeats the main observation without contrasting it with prior work.\nThe paragraph repeats the abstract's claim that time may increase."],
+        [concat!(
+            "manuscript.json: intro/p · The introduction repeats the main observation ",
+            "without contrasting it with prior work.\n",
+            "The paragraph repeats the abstract's claim that time may increase.",
+        )],
         "desktop status must carry the score's cited location, issue and evidence",
     );
 }
@@ -591,7 +615,10 @@ fn session_paper_hides_scores_after_manuscript_or_review_state_changes() {
     let session = "venue-stale";
     let (paper, store) = scored_paper(&home, session);
     let visible = || !paper.status(session).unwrap().review_scores.is_empty();
-    assert!(visible(), "desktop status must show scores before inputs go stale");
+    assert!(
+        visible(),
+        "desktop status must show scores before inputs go stale",
+    );
 
     let manuscript = readiness::final_manuscript_path(&store);
     let original = fs::read(&manuscript).unwrap();
@@ -612,7 +639,11 @@ fn session_paper_hides_scores_after_manuscript_or_review_state_changes() {
     state::save(&store, &stale).unwrap();
     let after_review_invalidated = visible();
     assert_eq!(
-        [after_manuscript_edit, after_review_hash_mismatch, after_review_invalidated],
+        [
+            after_manuscript_edit,
+            after_review_hash_mismatch,
+            after_review_invalidated,
+        ],
         [false; 3],
         "desktop status must hide scores after a manuscript change, a review hash mismatch, or an invalid review",
     );
@@ -621,7 +652,8 @@ fn session_paper_hides_scores_after_manuscript_or_review_state_changes() {
 #[test]
 fn paper_service_requires_implementations_to_handle_venue_start() {
     let source = include_str!("../../../src/desktop/ux/seams/paper.rs");
-    let declaration_end = source.split_once("fn start_with_venue(")
+    let declaration_end = source
+        .split_once("fn start_with_venue(")
         .and_then(|(_, method)| method.chars().find(|&ch| matches!(ch, ';' | '{')));
     assert_eq!(
         declaration_end,
@@ -1280,6 +1312,9 @@ fn switching_pdf_discards_in_flight_preview(cx: &mut TestAppContext) {
         }
         fn start(&self, s: &str, i: StartInput) -> axiom::base::Res<()> {
             self.fake.start(s, i)
+        }
+        fn start_with_venue(&self, s: &str, i: StartInput, venue: &str) -> axiom::base::Res<()> {
+            self.fake.start_with_venue(s, i, venue)
         }
         fn cancel(&self, s: &str) -> axiom::base::Res<()> {
             self.fake.cancel(s)

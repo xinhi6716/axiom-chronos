@@ -193,9 +193,7 @@ pub trait PaperService: Send + Sync + 'static {
     /// Check the persisted estimate against the current inputs without rewriting it.
     fn estimate_is_fresh(&self, session: &str, digest: &str) -> Res<bool>;
     fn start(&self, session: &str, input: StartInput) -> Res<()>;
-    fn start_with_venue(&self, _session: &str, _input: StartInput, _venue: &str) -> Res<()> {
-        Err(Failure::new("unsupported_venue", "paper service does not support venue reviews"))
-    }
+    fn start_with_venue(&self, session: &str, input: StartInput, venue: &str) -> Res<()>;
     fn cancel(&self, session: &str) -> Res<()>;
     fn preview(&self, session: &str, input: PreviewInput) -> Res<PreviewView>;
     fn open_pdf(&self, session: &str) -> Res<()>;
