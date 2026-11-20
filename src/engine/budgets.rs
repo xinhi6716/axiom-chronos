@@ -143,12 +143,13 @@ pub fn record_in(
     if usd.is_some_and(|v| !v.is_finite() || v < 0.0) {
         return Err(Failure::new("invalid_argument", "invalid spend"));
     }
+    let unpriced = if usd.is_none() { input_tokens.checked_add(output_tokens) } else { Some(0) };
     events::append_event(
         ledger_root,
         kinds::ROLE_SPEND,
         None,
         None,
-        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":output_tokens,"unpriced_tokens":if usd.is_none() {input_tokens.saturating_add(output_tokens)} else {0},"call":call}),
+        json!({"role":role.name(),"model":model,"usd":usd,"input_tokens":input_tokens,"cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":output_tokens,"unpriced_tokens":unpriced,"call":call}),
     )
 }
 pub fn check_model(store: &Path, _home: &Path, role: Role, call: &str, model: &str) -> Res<()> {

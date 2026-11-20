@@ -15,13 +15,14 @@ fn models(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn assert_exceeded(budget: &PaperBudget, store: &Path, member: &str) {
+fn assert_metering_failed(budget: &PaperBudget, store: &Path, member: &str) {
     assert_eq!(
         budget
             .before_call(store, store, member, member)
             .unwrap_err()
             .kind,
-        "budget_exceeded"
+        "metering_failed",
+        "after a failed save, every later call must report the metering failure"
     );
 }
 
@@ -267,7 +268,7 @@ fn failed_save_latches_all_later_calls() {
         .charge(store, store, "argon", "argon", Some(0.1), 10)
         .is_err());
     for member in ["fable", "argon", "reviewer"] {
-        assert_exceeded(&budget, store, member);
+        assert_metering_failed(&budget, store, member);
     }
 }
 
