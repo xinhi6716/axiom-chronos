@@ -111,6 +111,10 @@ pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
     spawn_with_probe(cmd, policy, available(), &crate::base::axiom_home())
 }
 
+pub fn spawn_in(cmd: Command, policy: &Policy, _home: &Path) -> Res<(SandboxChild, Guard)> {
+    spawn(cmd, policy)
+}
+
 fn spawn_with_probe(
     mut cmd: Command,
     policy: &Policy,

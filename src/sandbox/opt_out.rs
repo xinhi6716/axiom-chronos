@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(failure.kind, "sandbox_unavailable");
         fs::write(
             home.path().join("config.toml"),
-            "# test config\n[sandbox]\nallow_unsandboxed = true # owner opt-out\n",
+            "# test config\n[model]\nname = \"role#name\"\n\n[sandbox]\nallow_unsandboxed = true # owner opt-out\n\n[store]\nkeep = 2\n",
         )
         .unwrap();
         let result = record(home.path(), program, reason);
@@ -109,6 +109,8 @@ mod tests {
             "[sandbox]\nallow_unsandboxed=true\nallow_unsandboxed=false",
             "[different]\nallow_unsandboxed=true",
             "example = '''\n[sandbox]\nallow_unsandboxed=true\n'''",
+            "[different]\nexample = \"\"\"\n[sandbox]\nallow_unsandboxed=true\n\"\"\"",
+            "[sandbox]\nallow_unsandboxed=true\n[\"sandbox\"]\nallow_unsandboxed=false",
         ] {
             fs::write(&path, config).unwrap();
             let err = record(home.path(), program, reason).unwrap_err();

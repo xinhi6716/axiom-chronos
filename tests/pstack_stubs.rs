@@ -734,18 +734,20 @@ fn sandbox_readonly_launches_a_managed_child() {
     let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
     #[cfg(not(windows))]
     let shell = std::path::PathBuf::from("/bin/sh");
-    let exe = home.path().join(shell.file_name().unwrap());
+    let input = home.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let exe = input.join(shell.file_name().unwrap());
     std::fs::copy(shell, &exe).unwrap();
     let mut cmd = proc::cmd(&exe);
     #[cfg(windows)]
     cmd.args(["/D", "/C", "echo sandbox fake"]);
     #[cfg(not(windows))]
     cmd.args(["-c", "echo sandbox fake"]);
-    cmd.current_dir(home.path()).env("AXIOM_HOME", home.path());
+    cmd.current_dir(&input).env("AXIOM_HOME", home.path());
     let mechanism = sandbox::available().expect("the test host provides a sandbox");
     assert!(!mechanism.is_empty());
-    let policy = Policy { read: vec![home.path().to_owned()], write: vec![], network: false };
-    let (mut child, guard): (SandboxChild, _) = sandbox::spawn(cmd, &policy).unwrap();
+    let policy = Policy { read: vec![input], write: vec![], network: false };
+    let (mut child, guard): (SandboxChild, _) = sandbox::spawn_in(cmd, &policy, home.path()).unwrap();
     assert!(guard.opted_out_reason().is_none());
     assert!(child.wait().unwrap().success());
     let mut output = String::new();
