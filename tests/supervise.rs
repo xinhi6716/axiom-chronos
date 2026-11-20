@@ -536,12 +536,10 @@ fn supervised_worker_uses_the_lease_attempt() {
     let (status, outcome) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     outcome.unwrap();
     assert_eq!(status["steps"]["u0"]["stage"], "done", "{status}");
-    let checkpoint: Value = serde_json::from_slice(
-        &fs::read(f.store.join("checkpoints/u0.json")).unwrap(),
-    ).unwrap();
     assert_eq!(
-        checkpoint["attempt_id"], status["steps"]["u0"]["lease"]["attempt_id"],
-        "the worker checkpoint and supervisor lease must identify the same attempt"
+        axiom::orch::current_attempt(&f.store, "u0").unwrap().as_deref(),
+        status["steps"]["u0"]["lease"]["attempt_id"].as_str(),
+        "the worker evidence and supervisor lease must identify the same attempt"
     );
 }
 
