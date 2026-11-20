@@ -68,10 +68,12 @@ pub(super) struct Meter {
     model: String,
     anonymous: u64,
     runs: u64,
+    closing_fields: claude::ReportedTokens,
 }
 #[derive(Default, Clone, Copy)]
 struct Call {
     usage: price::CallUsage,
+    reported: claude::ReportedTokens,
     usd: f64,
     unpriced: u64,
     tokens: u64,
@@ -120,6 +122,7 @@ impl Meter {
             model: String::new(),
             anonymous: 0,
             runs: 0,
+            closing_fields: Default::default(),
         })
     }
     pub(super) fn single_call() -> Self {
@@ -138,18 +141,27 @@ impl Meter {
             model: String::new(),
             anonymous: 0,
             runs: 0,
+            closing_fields: Default::default(),
         }
     }
-    fn observe(&mut self, id: Option<&str>, model: &str, usage: price::CallUsage) {
-        self.observe_usage(id, model, Some(usage));
-    }
-    fn observe_usage(&mut self, id: Option<&str>, model: &str, usage: Option<price::CallUsage>) {
-        self.observed = true;
-        self.model = model.to_owned();
-        let id = id.map(str::to_owned).unwrap_or_else(|| {
+    fn call_id(&mut self, id: Option<&str>) -> String {
+        id.map(str::to_owned).unwrap_or_else(|| {
             self.anonymous += 1;
             format!("{}:anonymous-{}", self.runs, self.anonymous)
-        });
+        })
+    }
+    fn observe(&mut self, id: Option<&str>, model: &str, usage: price::CallUsage) -> &mut Call {
+        self.observe_usage(id, model, Some(usage))
+    }
+    fn observe_usage(
+        &mut self,
+        id: Option<&str>,
+        model: &str,
+        usage: Option<price::CallUsage>,
+    ) -> &mut Call {
+        self.observed = true;
+        self.model = model.to_owned();
+        let id = self.call_id(id);
         let call = self.calls.entry(id.clone()).or_default();
         let old = *call;
         call.usage_unknown = usage.is_none();
@@ -263,20 +275,7 @@ impl Meter {
                 eprintln!("council ledger broken ({}): {e}", ledger.display());
             }
         }
-    }
-    fn output_tokens(&self) -> u64 {
-        self.calls.values().map(|c| c.usage.output).sum()
-    }
-    /// Adds whatever output the run's closing total shows beyond what was already metered.
-    fn settle_output(&mut self, output_before: u64, run_total: u64, model: &str) {
-        let metered = self.output_tokens().saturating_sub(output_before);
-        if run_total > metered {
-            let hidden = price::CallUsage {
-                output: run_total - metered,
-                ..Default::default()
-            };
-            self.observe(None, model, hidden);
-        }
+        call
     }
     pub fn observed(&self) -> bool {
         self.observed
@@ -338,11 +337,8 @@ impl Meter {
         let mut priced = true;
         let mut usage_unknown = false;
         for (id, c) in &self.calls {
-            if !id
-                .split_once(':')
-                .and_then(|(n, _)| n.parse::<u64>().ok())
-                .is_some_and(|n| n >= run)
-            {
+            let run_id = id.split_once(':').and_then(|(n, _)| n.parse::<u64>().ok());
+            if !c.observed || !run_id.is_some_and(|n| n >= run) {
                 continue;
             }
             observed = true;

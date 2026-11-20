@@ -76,6 +76,94 @@ impl MemberUsage {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReportedTokens {
+    input: bool,
+    output: bool,
+}
+
+impl ReportedTokens {
+    const BOTH: Self = Self {
+        input: true,
+        output: true,
+    };
+
+    fn from_usage(raw: &Value) -> Self {
+        let input = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .iter()
+        .any(|key| raw[key].as_u64().is_some());
+        Self {
+            input,
+            output: raw["output_tokens"].as_u64().is_some(),
+        }
+    }
+
+    fn include(&mut self, other: Self) {
+        self.input |= other.input;
+        self.output |= other.output;
+    }
+}
+
+impl Meter {
+    fn observe_assistant(&mut self, message: &Value, model: &str) -> bool {
+        let id = message["id"].as_str().map(|id| format!("{}:{id}", self.runs));
+        let raw = &message["usage"];
+        let Some(usage) = usage::call_usage(raw) else {
+            let id = self.call_id(id.as_deref());
+            self.calls.entry(id).or_default();
+            return false;
+        };
+        let model = message["model"].as_str().unwrap_or(model);
+        let call = self.observe(id.as_deref(), model, usage);
+        call.reported.include(ReportedTokens::from_usage(raw));
+        true
+    }
+
+    fn run_totals(&self) -> (price::CallUsage, ReportedTokens) {
+        let prefix = format!("{}:", self.runs);
+        let mut totals = price::CallUsage::default();
+        let mut fields = ReportedTokens::BOTH;
+        let mut any = false;
+        for (_, call) in self.calls.iter().filter(|(id, _)| id.starts_with(&prefix)) {
+            any = true;
+            totals.input += call.usage.input;
+            totals.cache_read += call.usage.cache_read;
+            totals.cache_write += call.usage.cache_write;
+            totals.cache_write_1h += call.usage.cache_write_1h;
+            totals.output += call.usage.output;
+            fields.input &= call.reported.input;
+            fields.output &= call.reported.output;
+        }
+        (totals, if any { fields } else { ReportedTokens::default() })
+    }
+
+    fn settle_result(&mut self, total: price::CallUsage, fields: ReportedTokens) {
+        let (metered, reported) = self.run_totals();
+        let mut delta = price::CallUsage::default();
+        if fields.input && !reported.input {
+            delta.input = total.input.saturating_sub(metered.input);
+            delta.cache_read = total.cache_read.saturating_sub(metered.cache_read);
+            delta.cache_write = total.cache_write.saturating_sub(metered.cache_write);
+            delta.cache_write_1h = total.cache_write_1h
+                .saturating_sub(metered.cache_write_1h)
+                .min(delta.cache_write);
+            if !delta.is_zero() {
+                delta.fast = total.fast;
+                delta.us_only = total.us_only;
+                delta.non_standard_tier = total.non_standard_tier;
+            }
+        }
+        delta.output = total.output.saturating_sub(metered.output);
+        if !delta.is_zero() {
+            self.observe(None, &self.model.clone(), delta).reported = ReportedTokens::BOTH;
+        }
+    }
+}
+
 struct CouncilClaudeCall;
 
 impl crate::seams::ClaudeCall for CouncilClaudeCall {
@@ -83,7 +171,7 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
         &self,
         request: &crate::seams::ClaudeRequest,
     ) -> Res<(serde_json::Value, crate::seams::CallUsage)> {
-        let (value, usage) = claude_call(
+        let (value, usage, fields) = metered_claude_call(
             &Ok(request.command.clone()),
             &request.model,
             request.prompt.clone(),
@@ -95,9 +183,9 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
             value,
             crate::seams::CallUsage {
                 model: usage.model,
-                usd: usage.usd,
-                input_tokens: (usage.input_tokens > 0).then_some(usage.input_tokens),
-                output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
+                usd: usage.usd.filter(|_| fields.input && fields.output),
+                input_tokens: fields.input.then_some(usage.input_tokens),
+                output_tokens: fields.output.then_some(usage.output_tokens),
             },
         ))
     }
@@ -112,6 +200,18 @@ pub fn claude_call(
     schema: &Value,
     timeout: Duration,
 ) -> Res<(Value, MemberUsage)> {
+    let (answer, usage, _) = metered_claude_call(command, model, prompt, cwd, schema, timeout)?;
+    Ok((answer, usage))
+}
+
+fn metered_claude_call(
+    command: &Res<Vec<String>>,
+    model: &str,
+    prompt: String,
+    cwd: &Path,
+    schema: &Value,
+    timeout: Duration,
+) -> Res<(Value, MemberUsage, ReportedTokens)> {
     if let Err(error) = command {
         return Err(error.clone());
     }
@@ -144,17 +244,18 @@ pub fn claude_call(
             answer.detail.unwrap_or_else(|| answer.status.word().into()),
         )
     })?;
-    let usd = (meter.observed
-        && meter.calls.values().all(|call| call.priced)
+    let (totals, mut fields) = meter.run_totals();
+    fields.include(meter.closing_fields);
+    let usd = (meter.priced()
         && price::usd(model, &price::CallUsage::default()).is_some())
     .then_some(meter.spent_usd);
     let usage = MemberUsage {
         model: model.to_owned(),
         usd,
-        input_tokens: meter.calls.values().map(|call| call.usage.context()).sum(),
-        output_tokens: meter.output_tokens(),
+        input_tokens: totals.context(),
+        output_tokens: totals.output,
     };
-    Ok((output, usage))
+    Ok((output, usage, fields))
 }
 
 fn ask_claude(
@@ -166,9 +267,9 @@ fn ask_claude(
 ) -> Answer {
     meter.model = model.to_owned();
     meter.runs += 1;
+    meter.closing_fields = ReportedTokens::default();
     let result_id = format!("{}:result", meter.runs);
     let tokens_before = meter.tokens();
-    let output_before = meter.output_tokens();
     let mut argv = match command {
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
@@ -228,24 +329,18 @@ fn ask_claude(
             };
             match event["type"].as_str() {
                 Some("assistant") => {
-                    let message = &event["message"];
-                    if let Some(u) = usage::call_usage(&message["usage"]) {
-                        usage_in_this_run = true;
-                        let reported_model = message["model"].as_str().unwrap_or(model);
-                        let id = message["id"]
-                            .as_str()
-                            .map(|id| format!("{}:{id}", meter.runs));
-                        meter.observe(id.as_deref(), reported_model, u);
-                    }
+                    usage_in_this_run |= meter.observe_assistant(&event["message"], model);
                 }
                 Some("result") => {
                     if let Some(total) = usage::call_usage(&event["usage"]) {
+                        let fields = ReportedTokens::from_usage(&event["usage"]);
                         if usage_in_this_run {
-                            meter.settle_output(output_before, total.output, &meter.model.clone());
+                            meter.settle_result(total, fields);
                         } else {
                             usage_in_this_run = true;
-                            meter.observe(Some(&result_id), model, total);
+                            meter.observe(Some(&result_id), model, total).reported = fields;
                         }
+                        meter.closing_fields.include(fields);
                     }
                     result = Some(event);
                 }
