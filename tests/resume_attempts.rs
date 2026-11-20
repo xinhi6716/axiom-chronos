@@ -100,13 +100,19 @@ fn dead_claim(f: &Fixture) -> Value {
         .args(["--exact", "claim_child", "--nocapture"])
         .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo).spawn().unwrap();
     let path = f.store.join("checkpoints/one.json");
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let mut opened = false;
     for _ in 0..200 {
-        if path.exists() { break; }
+        opened = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|cp| cp["attempt_id"].as_str().map(str::to_owned))
+            .is_some_and(|id| fs::read_to_string(&journal).unwrap_or_default().contains(&id));
+        if opened { break; }
         if child.try_wait().unwrap().is_some() { break; }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let checkpoint = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
     child.kill().ok(); child.wait().ok();
+    assert!(opened, "child claim must persist an open receipt before being killed");
     checkpoint.expect("child claim must write checkpoint")
 }
 
@@ -420,3 +426,67 @@ fn codex_usage_limit_resumes_same_attempt() { interrupted_attempt_resume("codex"
 
 #[test]
 fn claude_limit_caller_cancel_resumes_same_attempt() { interrupted_attempt_resume("claude_limit_caller_cancel"); }
+
+#[test]
+fn release_without_open_receipt_keeps_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::release_claim(&f.store, "one", &attempt_id).err().expect("release without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed settle must leave the claim in place");
+    assert!(f.store.join("checkpoints/one.json").exists(), "a failed settle must leave the checkpoint in place");
+}
+
+#[test]
+fn release_with_a_corrupt_experiment_settles_and_clears_the_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected claim") };
+    let dir = f.store.join("receipts/experiments");
+    fs::create_dir_all(&dir).unwrap();
+    let hash = axiom::seams::sha256_hex(attempt_id.as_bytes());
+    fs::write(dir.join(format!("{hash}.json")), b"{").unwrap();
+
+    let result = orch::release_claim(&f.store, "one", &attempt_id);
+    assert!(result.is_ok(), "a corrupt experiment must allow release to settle its claim: {result:?}");
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&attempt_id));
+    assert!(!f.store.join("checkpoints/one.json").exists());
+    orch::attempts::settle(&f.store, &attempt_id, orch::attempts::AttemptEnd::Failed,
+        &orch::attempts::Usage::default()).unwrap();
+    let journal = fs::read_to_string(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let rows: Vec<Value> = journal.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "a settlement retry must preserve the first terminal receipt");
+    assert_eq!(rows[1]["attempt_id"], attempt_id);
+    assert_eq!(rows[1]["end"], "interrupted");
+    assert!(rows[1]["evidence_errors"]["experiment"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn finish_without_open_receipt_keeps_claim_and_checkpoint() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::finish_unit(
+        &f.store,
+        "one",
+        &attempt_id,
+        &f.repo,
+        "terra",
+        "gpt-6.1-terra",
+        &json!({"status": "completed", "final_message": "done"}),
+    )
+    .err()
+    .expect("finish without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed finish settle must leave the claim in place");
+    let cp_path = f.store.join("checkpoints/one.json");
+    assert!(cp_path.exists(), "a failed finish settle must leave the checkpoint in place");
+    let cp: Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    assert!(
+        cp.get("finished").is_none_or(Value::is_null),
+        "a failed finish settle must leave checkpoint.finished unset: {cp}"
+    );
+}
