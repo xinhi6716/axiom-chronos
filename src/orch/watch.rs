@@ -7,7 +7,7 @@ use crate::base::{
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
+    fs,
     io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -17,6 +17,9 @@ use std::{
 mod ci;
 #[path = "../../tools/forensics/eta.rs"]
 mod eta;
+#[path = "../../tools/forensics/watch_events.rs"]
+mod watch_events;
+use watch_events::try_lock;
 use ci::{armed_ci, github};
 pub use ci::poll_ci_with;
 pub use super::forensics::watch_pr as pr;
@@ -657,18 +660,6 @@ fn watch_lock(store: &Path) -> Res<fs::File> {
     try_lock(store, "watch.lock", "watch_busy")
 }
 
-fn try_lock(store: &Path, name: &str, busy: &str) -> Res<fs::File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(store.join(name))
-        .map_err(io_error)?;
-    file.try_lock().map_err(|err| Failure::new(busy, err.to_string()))?;
-    Ok(file)
-}
-
 fn run_tick(
     store: &Path,
     now: u64,
@@ -750,6 +741,7 @@ fn run_tick(
         }
         actions.push(row);
     }
+    watch_events::publish(store, &history, &snapshot.events)?;
     if snapshot.events.iter().any(|e| e.kind == "ci_result") {
         match try_lock(store, "ci-watch.lock", "ci_busy") {
             Ok(_lock) => record_ci(store, &snapshot.events)?,
