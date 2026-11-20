@@ -1,9 +1,10 @@
-use crate::base::{self, Failure, Res};
-use serde::{Deserialize, Serialize};
+use crate::base::{self, locks, Failure, Res};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -21,68 +22,67 @@ fn io(e: std::io::Error) -> Failure {
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
-fn parse_runs(bytes: &[u8]) -> Res<(Vec<RunRecord>, usize)> {
+fn read_rows<T: DeserializeOwned>(
+    path: &Path,
+    bytes: std::io::Result<Vec<u8>>,
+) -> Res<(Vec<T>, usize, bool)> {
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Vec::new(), 0, true)),
+        Err(e) => return Err(io(e)),
+    };
     let mut rows = Vec::new();
     let mut offset = 0;
-    for line in bytes.split_inclusive(|b| *b == b'\n') {
-        let end = offset + line.len();
-        let content = line.strip_suffix(b"\n").unwrap_or(line);
-        match serde_json::from_slice(content) {
-            Ok(row) => rows.push(row),
-            Err(_) if end == bytes.len() => break,
-            Err(e) => return Err(invalid(format!("invalid run receipt: {e}"))),
+    let mut newline = true;
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        let terminated = line.ends_with(b"\n");
+        if matches!(line, b"\n" | b"\r\n") {
+            offset += line.len();
+            newline = true;
+            continue;
         }
-        offset = end;
+        match serde_json::from_slice(line) {
+            Ok(row) => rows.push(row),
+            Err(_) if !terminated => break,
+            Err(e) => return Err(invalid(format!("{}:{}: {e}", path.display(), index + 1))),
+        }
+        offset += line.len();
+        newline = terminated;
     }
-    Ok((rows, offset))
+    Ok((rows, offset, newline))
 }
-fn load(store: &Path) -> Res<(Vec<RunRecord>, usize)> {
-    match crate::storage::archive::read(&store.join("receipts/runs.jsonl")) {
-        Ok(bytes) => parse_runs(&bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], 0)),
-        Err(e) => Err(io(e)),
-    }
-}
-pub fn record_run(store: &Path, record: &RunRecord) -> Res<()> {
-    let dir = store.join("receipts");
-    fs::create_dir_all(&dir).map_err(io)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(dir.join("runs.lock"))
-        .map_err(io)?;
-    lock.lock().map_err(io)?;
-    crate::storage::archive::restore(&dir.join("runs.jsonl")).map_err(io)?;
-    let (_, len) = load(store)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(dir.join("runs.jsonl"))
-        .map_err(io)?;
-    if file.metadata().map_err(io)?.len() != len as u64 {
-        file.set_len(len as u64).map_err(io)?;
-    }
-    let needs_newline = if len > 0 {
-        file.seek(SeekFrom::End(-1)).map_err(io)?;
-        let mut last = [0];
-        file.read_exact(&mut last).map_err(io)?;
-        last[0] != b'\n'
-    } else {
-        false
-    };
-    file.seek(SeekFrom::End(0)).map_err(io)?;
+
+fn append_row<T: Serialize>(path: &Path, record: &T, offset: usize, newline: bool) -> Res<()> {
     let mut line = Vec::new();
-    if needs_newline {
+    if !newline {
         line.push(b'\n');
     }
     serde_json::to_writer(&mut line, record).map_err(|e| invalid(e.to_string()))?;
     line.push(b'\n');
-    file.write_all(&line).map_err(io)
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io)?;
+    if file.metadata().map_err(io)?.len() != offset as u64 {
+        file.set_len(offset as u64).map_err(io)?;
+    }
+    file.seek(SeekFrom::End(0)).map_err(io)?;
+    file.write_all(&line).map_err(io)?;
+    file.sync_data().map_err(io)
+}
+
+pub fn record_run(store: &Path, record: &RunRecord) -> Res<()> {
+    let _guard = locks::lock_runs(store, "record_run")?;
+    let path = store.join("receipts/runs.jsonl");
+    crate::storage::archive::restore(&path).map_err(io)?;
+    let (_, offset, newline) = read_rows::<RunRecord>(&path, crate::storage::archive::read(&path))?;
+    append_row(&path, record, offset, newline)
 }
 pub fn read_runs(store: &Path) -> Res<Vec<RunRecord>> {
-    Ok(load(store)?.0)
+    let path = store.join("receipts/runs.jsonl");
+    Ok(read_rows(&path, crate::storage::archive::read(&path))?.0)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -149,20 +149,42 @@ pub struct Receipts {
 
 // Parse the UTC millisecond timestamps emitted by base::now_iso.
 pub(crate) use crate::base::parse_timestamp;
+
+fn accept_tracks(store: &Path) -> Res<HashSet<String>> {
+    let path = store.join("modules.md");
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            #[cfg(test)]
+            super::evidence::read_count::map();
+            let map = super::parse_map(&text).map_err(invalid)?;
+            Ok(map.modules.into_iter().map(|module| module.id).collect())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(io(e)),
+    }
+}
+
 pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
     let all = super::read_units(store)?;
     let runs = read_runs(store)?;
-    let mut verified = Vec::new();
+    let standing: Vec<_> = all.iter().filter(|u| u.superseded_by().is_none()).collect();
+    let tracks = if standing.is_empty() { HashSet::new() } else { accept_tracks(store)? };
+    let mut first_by_id = HashMap::new();
     for unit in &all {
-        if unit.superseded_by().is_some() {
-            continue;
-        }
+        first_by_id.entry(unit.id.as_str()).or_insert(unit);
+    }
+    let mut verified = Vec::new();
+    let mut unverified_modules = HashSet::new();
+    for &unit in &standing {
         let rows = super::evidence(store, &unit.id)?;
-        if super::derive_state(&rows, super::needs_accept(store, &unit.id)?) == "verified" {
+        let needs_accept = tracks.contains(&first_by_id[unit.id.as_str()].track);
+        if super::derive_state(&rows, needs_accept) == "verified" {
             let ts = &rows.last().expect("verified requires evidence").ts;
             let time = parse_timestamp(ts)
                 .ok_or_else(|| invalid(format!("invalid evidence timestamp: {ts}")))?;
             verified.push((unit, time));
+        } else {
+            unverified_modules.insert(unit.track.as_str());
         }
     }
     let n = verified.len();
@@ -203,15 +225,32 @@ pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
     };
     let total = end.saturating_sub(start);
     let attempts = super::attempts::read_latest(store)?;
-    let mut verified_modules = std::collections::HashSet::new();
-    if !attempts.is_empty() {
-        let candidates: std::collections::HashSet<_> = verified
+    let mut verified_modules = HashSet::new();
+    if !attempts.is_empty() && !verified.is_empty() {
+        verified_modules = verified
             .iter()
             .map(|(unit, _)| unit.track.as_str())
+            .filter(|track| !unverified_modules.contains(track))
             .collect();
-        for module in candidates {
-            if super::lifecycle::scheduler::module_verified(store, module)? {
-                verified_modules.insert(module);
+        if !verified_modules.is_empty() {
+            let mut claimed_units = HashSet::new();
+            for claim in super::read_claims(store)? {
+                verified_modules.remove(claim.module.as_str());
+                claimed_units.insert(claim.unit);
+            }
+            for unit in &all {
+                if claimed_units.contains(&unit.id) {
+                    verified_modules.remove(unit.track.as_str());
+                }
+            }
+            for unit in standing {
+                if verified_modules.contains(unit.track.as_str())
+                    && (unit.brief.is_empty()
+                        || !fs::read_to_string(&first_by_id[unit.id.as_str()].brief)
+                            .is_ok_and(|text| super::parse_brief(&text).is_ok()))
+                {
+                    verified_modules.remove(unit.track.as_str());
+                }
             }
         }
     }
@@ -263,38 +302,14 @@ pub struct RoutingReceipt {
     pub settings_version: Option<String>,
 }
 pub fn record_routing(store: &Path, record: &RoutingReceipt) -> Res<()> {
-    let dir = store.join("receipts");
-    fs::create_dir_all(&dir).map_err(io)?;
-    let mut line = serde_json::to_vec(record).map_err(|e| invalid(e.to_string()))?;
-    line.push(b'\n');
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(dir.join("routing.lock"))
-        .map_err(io)?;
-    lock.lock().map_err(io)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("routing.jsonl"))
-        .map_err(io)?;
-    file.write_all(&line).map_err(io)
+    let _guard = locks::lock_routing(store, "record_routing")?;
+    let path = store.join("receipts/routing.jsonl");
+    let (_, offset, newline) = read_rows::<RoutingReceipt>(&path, fs::read(&path))?;
+    append_row(&path, record, offset, newline)
 }
 pub fn read_routing(store: &Path) -> Res<Vec<RoutingReceipt>> {
-    let bytes = match fs::read(store.join("receipts/routing.jsonl")) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(io(e)),
-    };
-    bytes
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            serde_json::from_slice(line)
-                .map_err(|e| invalid(format!("invalid routing receipt: {e}")))
-        })
-        .collect()
+    let path = store.join("receipts/routing.jsonl");
+    Ok(read_rows(&path, fs::read(&path))?.0)
 }
 
 #[cfg(test)]

@@ -364,7 +364,7 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
             .into_iter()
             .find(|c| c.unit == *unit && c.attempt == claim.attempt_id && !c.module.is_empty())
             .map(|c| c.module);
-        if module.is_none() && store.join("units.tsv").is_file() {
+        if module.is_none() && store.join("units.tsv").try_exists().map_err(io)? {
             module = super::read_units(store)?
                 .into_iter()
                 .find(|u| u.id == *unit)
