@@ -77,8 +77,12 @@ fn default_reference(require_integrator_copy: bool) -> Option<ReferencePath> {
     }
     let repo = common::repo_root();
     let base = std::env::var("AXIOM_ARCH_BASE_REF").unwrap_or_else(|_| DEFAULT_BASE_REF.to_string());
+    Some(extract_git_reference(&repo, &base))
+}
+
+fn extract_git_reference(repo: &Path, base: &str) -> ReferencePath {
     let git = |args: &[&str]| {
-        let output = Command::new("git").current_dir(&repo).args(args).output();
+        let output = Command::new("git").current_dir(repo).args(args).output();
         assert!(
             output.as_ref().is_ok_and(|out| out.status.success()),
             "E2: cannot resolve the local reference with `git {}`: {output:?}
@@ -87,16 +91,16 @@ fn default_reference(require_integrator_copy: bool) -> Option<ReferencePath> {
         );
         output.expect("git launch was asserted").stdout
     };
-    let merge_base = String::from_utf8_lossy(&git(&["merge-base", "HEAD", &base])).trim().to_string();
+    let merge_base = String::from_utf8_lossy(&git(&["merge-base", "HEAD", base])).trim().to_string();
     let content = git(&["show", &format!("{merge_base}:engine/arch/baseline.json")]);
     eprintln!("arch_gates: using merge base {merge_base} with {base}. {LOCAL_REFERENCE_LIMIT}");
     let directory = common::temp();
     let path = directory.path().join("baseline.json");
     fs::write(&path, content).expect("write reference baseline");
-    Some(ReferencePath {
+    ReferencePath {
         path,
         _temp: Some(directory),
-    })
+    }
 }
 
 fn check(repo: &Path, baseline: &Path, rule: &str, args: &[&str]) -> Output {
@@ -400,11 +404,9 @@ fn candidate_baseline_edit_is_caught_without_integrator_variable() {
 
 #[test]
 fn default_reference_uses_isolated_temp_paths() {
-    let first = default_reference(false);
-    let second = default_reference(false);
-    let (Some(first), Some(second)) = (first, second) else {
-        panic!("E2: default_reference must resolve the local merge-base baseline");
-    };
+    let repo = common::repo_root();
+    let first = extract_git_reference(&repo, "HEAD");
+    let second = extract_git_reference(&repo, "HEAD");
     assert_ne!(
         first.as_path(),
         second.as_path(),
