@@ -1763,8 +1763,111 @@ fn no_test_can_launch_a_real_member_cli() {
     }
 }
 
-fn budget_refusal_violations(_source: &str) -> Vec<String> {
-    Vec::new()
+fn budget_refusal_violations(source: &str) -> Vec<String> {
+    use syn::{parse::Parser, punctuated::Punctuated, spanned::Spanned, visit::Visit, Expr, Token};
+
+    fn operands(mac: &syn::Macro) -> Vec<Expr> {
+        Punctuated::<Expr, Token![,]>::parse_terminated
+            .parse2(mac.tokens.clone())
+            .map(|items| items.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn literal(expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+            _ => None,
+        }
+    }
+
+    fn decoded_record(expr: &Expr) -> bool {
+        match expr {
+            Expr::MethodCall(m) if m.method == "unwrap" || m.method == "expect" => decoded_record(&m.receiver),
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last()
+                .is_some_and(|s| matches!(s.ident.to_string().as_str(), "decode" | "from_str" | "from_slice" | "from_value"))),
+            _ => false,
+        }
+    }
+
+    #[derive(Default)]
+    struct Scan {
+        errors: std::collections::HashSet<String>,
+        hits: Vec<String>,
+    }
+    impl Scan {
+        fn from_error(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::MethodCall(m) => m.method == "unwrap_err" || m.method == "expect_err" || self.from_error(&m.receiver),
+                Expr::Field(f) => self.from_error(&f.base),
+                Expr::Path(p) => p.path.get_ident().is_some_and(|id| self.errors.contains(&id.to_string())),
+                _ => false,
+            }
+        }
+
+        fn expects_cut(&self, actual: &Expr, expected: &Expr) -> bool {
+            match literal(expected).as_deref() {
+                Some("BudgetCut" | "budget_cut") => !decoded_record(actual),
+                Some("budget_exceeded" | "BUDGET_EXCEEDED") => self.from_error(actual),
+                _ => false,
+            }
+        }
+
+        fn compare(&self, a: &Expr, b: &Expr) -> bool {
+            self.expects_cut(a, b) || self.expects_cut(b, a)
+        }
+
+        fn expects_refusal(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::Binary(b) if matches!(b.op, syn::BinOp::Eq(_)) => self.compare(&b.left, &b.right),
+                Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) =>
+                    self.expects_refusal(&b.left) || self.expects_refusal(&b.right),
+                Expr::Paren(p) => self.expects_refusal(&p.expr),
+                Expr::MethodCall(m) if m.method == "any" || m.method == "all" =>
+                    m.args.iter().any(|a| matches!(a, Expr::Closure(c) if self.expects_refusal(&c.body))),
+                Expr::MethodCall(m) if m.method == "contains" => m.args.first().is_some_and(|v| self.expects_cut(&m.receiver, v)),
+                Expr::Macro(m) if m.mac.path.is_ident("matches") => {
+                    let args = operands(&m.mac);
+                    matches!(args.as_slice(), [a, b, ..] if self.expects_cut(a, b))
+                }
+                _ => false,
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Scan {
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            let outer = self.errors.clone();
+            syn::visit::visit_block(self, block);
+            self.errors = outer;
+        }
+
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let syn::Pat::Ident(p) = &local.pat {
+                let name = p.ident.to_string();
+                if local.init.as_ref().is_some_and(|i| self.from_error(&i.expr)) {
+                    self.errors.insert(name);
+                } else {
+                    self.errors.remove(&name);
+                }
+            }
+            syn::visit::visit_local(self, local);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let name = mac.path.segments.last().map(|s| s.ident.to_string());
+            let bad = match name.as_deref() {
+                Some("assert_eq" | "debug_assert_eq") => matches!(operands(mac).as_slice(), [a, b, ..] if self.compare(a, b)),
+                Some("assert" | "debug_assert") => operands(mac).first().is_some_and(|e| self.expects_refusal(e)),
+                _ => false,
+            };
+            if bad {
+                self.hits.push(format!("{}: assertion expects a budget refusal", mac.span().start().line));
+            }
+        }
+    }
+    let mut scan = Scan::default();
+    scan.visit_file(&syn::parse_file(source).expect("budget guard input must be Rust"));
+    scan.hits
 }
 
 #[test]
@@ -1822,9 +1925,6 @@ fn no_test_asserts_budget_refusal() {
     files.sort();
     let mut violations = Vec::new();
     for file in files {
-        if file.file_name().is_some_and(|n| n == "council_nocap.rs") {
-            continue;
-        }
         let source = fs::read_to_string(&file).unwrap();
         let rel = file.strip_prefix(&root).unwrap().display().to_string();
         for hit in budget_refusal_violations(&source) {
