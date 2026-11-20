@@ -53,8 +53,13 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("pstack-map/pstack-drift-guard.toml", include_str!("../../engine/pstack-map/pstack-drift-guard.toml")),
     ("pstack-map/pstack-skills.toml", include_str!("../../engine/pstack-map/pstack-skills.toml")),
     ("pstack-map/receipts.toml", include_str!("../../engine/pstack-map/receipts.toml")),
+    ("pstack-map/registry.toml", include_str!("../../engine/pstack-map/registry.toml")),
     ("pstack-map/watch.toml", include_str!("../../engine/pstack-map/watch.toml")),
     ("pstack-map/worktrees.toml", include_str!("../../engine/pstack-map/worktrees.toml")),
+    ("registry/ask-by-default.toml", include_str!("../../engine/registry/ask-by-default.toml")),
+    ("registry/bugbot-patterns.toml", include_str!("../../engine/registry/bugbot-patterns.toml")),
+    ("registry/failure-actions.json", include_str!("../../engine/registry/failure-actions.json")),
+    ("registry/gates.json", include_str!("../../engine/registry/gates.json")),
     (
         "roles/adjudicator.md",
         include_str!("../../engine/roles/adjudicator.md"),

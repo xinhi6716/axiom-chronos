@@ -1145,11 +1145,19 @@ fn stubs_behave() {
         ),
     )
     .unwrap();
-    assert!(orch::proof::record(&status_store, "u", &Value::Null).is_err());
+    let err = orch::proof::gate(&status_store, "u").expect_err("gate must require proof");
+    assert_eq!(err.kind, "proof_incomplete");
+    let err = orch::proof::record(&status_store, "u", &Value::Null)
+        .expect_err("proof record must reject an unversioned receipt");
+    assert_eq!(err.kind, "proof_incomplete");
+    assert!(err.message.contains("receipt version"), "{err:?}");
     let tree = orch::snapshot(&repo, &["a.txt".into()]);
     proof_fixture::quality_receipt(&status_store, "u", "1", &revision, &tree);
-    assert!(orch::proof::gate(&status_store, "u").is_ok());
-    assert!(orch::registry::check_change(path, &Value::Null).is_ok());
+    orch::proof::gate(&status_store, "u").expect("passing receipt must open the gate");
+    let err = orch::registry::check_change(path, &json!({"op": "diff"}))
+        .expect_err("registry diff must require a trusted attempt base");
+    assert_eq!(err.kind, "registry_base");
+    assert!(err.message.contains("trusted attempt base"), "{err:?}");
     assert!(orch::watch::tick(path).unwrap().is_empty());
     assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
     assert!(orch::attempts::reconcile(path).unwrap().is_empty());
