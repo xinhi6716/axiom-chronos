@@ -131,6 +131,54 @@ fn pb48_verify_records_engine_observations_before_automatic_accept() {
     assert_eq!(observation["output_sha256"], axiom::seams::sha256_hex(&bytes));
 }
 
+fn claim_matrix(f: &RunFixture) -> String {
+    let axiom::orch::Begin::Run { attempt_id, .. } =
+        axiom::orch::begin_unit(&f.store, "u1", "terra", &f.repo, false).unwrap()
+    else { panic!("fixture must claim its unit") };
+    std::fs::copy(f._temp.path().join("test-template"), f.repo.join("tests/matrix.py")).unwrap();
+    attempt_id
+}
+
+#[test]
+fn new_row_must_fail_on_the_original_base() {
+    let f = RunFixture::matrix("normal");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git")
+        .args(args).current_dir(&f.repo).status().unwrap().success());
+    std::fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    std::fs::write(f.repo.join("verified.txt"), "present").unwrap();
+    git(&["add", "src/mod.py", "verified.txt"]);
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qm","working original"]);
+    let attempt = claim_matrix(&f);
+    std::fs::write(f.repo.join("src/mod.py"), "later break").unwrap();
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qam","different head"]);
+    let result = axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_invalid" && e.message.contains("row a")),
+        "a failure introduced after the claim must not count as original-base RED");
+    assert_eq!(std::fs::read_to_string(f.repo.join("src/mod.py")).unwrap(), "later break");
+}
+
+#[test]
+fn recorded_red_output_is_bound_to_its_row() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join(format!("reports/u1.{attempt}.red.b.txt"));
+    std::fs::write(&path, "FAIL: test_case\nchanged transcript\n").unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_tampered" && e.message.contains("row b")),
+        "a replacement transcript containing the same failure name must be refused for row b");
+}
+
+#[test]
+fn rerun_does_not_wedge_red() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let count = f.rows().len();
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    assert_eq!(f.rows().len(), count, "retrying unchanged RED must reuse its row evidence");
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
