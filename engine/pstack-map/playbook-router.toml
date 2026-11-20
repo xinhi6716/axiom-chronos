@@ -31,9 +31,9 @@ module = "playbook-router"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/playbook/hillclimb.rs"]
+code = ["engine/playbooks.toml", "src/playbook/gates.rs", "src/playbook/hillclimb.rs"]
 tests = [{ fn = "tests/hillclimb.rs::hillclimb_below_target_needs_marginal_ruling", first = "beta1-red", platforms = ["windows", "linux"] }]
-deviation = { reason = "An idle session may stop without closing the goal; only a recorded adjudicated marginal ruling can close below the target.", evidence = ["tests/hillclimb.rs::hillclimb_below_target_needs_marginal_ruling"], ruling = "R13" }
+deviation = { reason = "An idle session may stop without closing the goal. Closing below the frozen target requires an adjudicated marginal ruling.", evidence = ["tests/hillclimb.rs::hillclimb_below_target_needs_marginal_ruling", "tests/hillclimb.rs::frozen_predicate_rejects_each_field_edit_after_attempts"], ruling = "R13" }
 
 [[entry]]
 id = "PL-044"

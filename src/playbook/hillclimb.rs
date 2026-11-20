@@ -1,6 +1,6 @@
-use super::records::{ensure, jsonl, nonempty, record, required, under, Unit};
+use super::records::{ensure, jsonl, nonempty, read, record, required, under, Unit};
 use crate::base::{Failure, Res};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Direction {
     Lower,
@@ -24,7 +24,7 @@ impl Direction {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Config {
     metric: String,
     direction: Direction,
@@ -32,6 +32,37 @@ struct Config {
     min_attempts: usize,
     baseline: f64,
     harness: BTreeMap<String, String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Stage {
+    Freeze,
+    Iterate,
+    Dispatch,
+    Close,
+}
+
+fn verify_digest(frozen: &str, current: &str) -> Res<()> {
+    ensure(
+        frozen == current,
+        "predicate_changed",
+        "the hillclimb predicate or harness manifest differs from the original freeze",
+    )
+}
+
+fn publish_freeze(path: &Path, digest: &str) -> Res<()> {
+    let io_error = |e: io::Error| Failure::new("playbook_io", format!("{}: {e}", path.display()));
+    let staged = path.with_extension(format!("{}.tmp", crate::base::unique()));
+    crate::base::atomic_write(&staged, digest.as_bytes()).map_err(io_error)?;
+    let published = fs::hard_link(&staged, path);
+    let _ = fs::remove_file(staged);
+    match published {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            verify_digest(&fs::read_to_string(path).map_err(io_error)?, digest)
+        }
+        Err(e) => Err(io_error(e)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -132,8 +163,21 @@ impl Summary {
     }
 }
 
-pub(super) fn audit(store: &Path, unit: &Unit, dispatch: bool, close: bool) -> Res<Summary> {
+pub(super) fn audit(store: &Path, unit: &Unit, stage: Stage) -> Res<Summary> {
     let config: Config = required(store, "hillclimb.json", "hillclimb_config_required")?;
+    let bytes = serde_json::to_vec(&config)
+        .map_err(|e| Failure::new("invalid_hillclimb_config", e.to_string()))?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let path = store.join("hillclimb-frozen.sha256");
+    let frozen = read(&path)?;
+    match &frozen {
+        Some(expected) => verify_digest(expected, &digest)?,
+        None => ensure(
+            stage == Stage::Freeze,
+            "predicate_not_frozen",
+            "freeze the hillclimb configuration before starting the loop",
+        )?,
+    }
     ensure(
         nonempty(&config.metric) && config.min_attempts > 0 && !config.harness.is_empty(),
         "invalid_hillclimb_config",
@@ -153,7 +197,7 @@ pub(super) fn audit(store: &Path, unit: &Unit, dispatch: bool, close: bool) -> R
             format!("frozen harness file missing or changed: {file}"),
         )?;
     }
-    let grounding = super::records::read(&store.join("grounding/how.md"))?
+    let grounding = read(&store.join("grounding/how.md"))?
         .filter(|s| nonempty(s))
         .ok_or_else(|| {
             Failure::new(
@@ -162,6 +206,14 @@ pub(super) fn audit(store: &Path, unit: &Unit, dispatch: bool, close: bool) -> R
             )
         })?;
     let rows: Vec<Attempt> = jsonl(store, "attempts.jsonl")?;
+    if frozen.is_none() {
+        ensure(
+            rows.is_empty(),
+            "predicate_not_frozen",
+            "existing attempts require the configuration frozen before the first attempt",
+        )?;
+        publish_freeze(&path, &digest)?;
+    }
     let mut seen = BTreeSet::new();
     let mut final_value = config.baseline;
     let mut kept = Vec::new();
@@ -195,7 +247,7 @@ pub(super) fn audit(store: &Path, unit: &Unit, dispatch: bool, close: bool) -> R
             (Outcome::Reverted, _) => {}
         }
     }
-    if dispatch {
+    if stage == Stage::Dispatch {
         unit.hypothesis
             .as_ref()
             .ok_or_else(|| {
@@ -206,7 +258,7 @@ pub(super) fn audit(store: &Path, unit: &Unit, dispatch: bool, close: bool) -> R
             })?
             .check(&grounding)?;
     }
-    if close {
+    if stage == Stage::Close {
         ensure(
             rows.len() >= config.min_attempts,
             "attempt_floor",

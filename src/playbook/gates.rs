@@ -1,3 +1,4 @@
+use super::hillclimb::Stage;
 use super::{
     answers, catalog::Entry, check_reply, hillclimb, intake, records::*, skills, Playbook,
 };
@@ -192,7 +193,12 @@ impl<'a> Context<'a> {
             self.gate("target-shape")?;
         }
         if p == Hillclimb && (build || close) {
-            hillclimb::audit(self.store, &self.unit, phase == Phase::Dispatch, close)?;
+            let stage = match phase {
+                Phase::Dispatch => Stage::Dispatch,
+                Phase::Close => Stage::Close,
+                _ => Stage::Iterate,
+            };
+            hillclimb::audit(self.store, &self.unit, stage)?;
         }
         if matches!(phase, Phase::Verify | Phase::Ship | Phase::Close) {
             if p == Refactoring {
@@ -249,8 +255,9 @@ impl<'a> Context<'a> {
                 .and_then(|answer| answers::offer(&answer))
                 .map(|_| ()),
             "reply" => check_reply(s),
-            "harness" => hillclimb::audit(s, &self.unit, false, false).map(|_| ()),
-            "hillclimb-stop" => hillclimb::audit(s, &self.unit, false, true).map(|_| ()),
+            "freeze-harness" => hillclimb::audit(s, &self.unit, Stage::Freeze).map(|_| ()),
+            "harness" => hillclimb::audit(s, &self.unit, Stage::Iterate).map(|_| ()),
+            "hillclimb-stop" => hillclimb::audit(s, &self.unit, Stage::Close).map(|_| ()),
             "coverage" => self.coverage(),
             "decisions" => self.decisions(),
             "predicate" => ensure(

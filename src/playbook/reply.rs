@@ -128,7 +128,7 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
             }
         }
         Playbook::Hillclimb if store.join("hillclimb.json").is_file() => {
-            let summary = hillclimb::audit(store, &Unit::default(), false, true)?;
+            let summary = hillclimb::audit(store, &Unit::default(), hillclimb::Stage::Close)?;
             for (key, value) in summary.fields() {
                 put(key, value);
             }
