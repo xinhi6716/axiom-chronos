@@ -211,6 +211,7 @@ fn spawn_worker(f: impl FnOnce() + Send + 'static) {
 #[derive(Default)]
 struct Outputs {
     page: Slot<Vec<()>>,
+    preference_notices: Slot<Vec<String>>,
     map: Slot<dto::MapDisplay>,
     sources: Slot<dto::SourcesDisplay>,
     evidence: Slot<dto::EvidenceDisplay>,
@@ -337,6 +338,17 @@ impl ResearchAdapter {
                 cx,
             ),
         }
+    }
+    pub(super) fn preference_notices(
+        &self,
+        cx: &mut gpui_kit::App,
+    ) -> crate::desktop::data::Feed<Vec<String>> {
+        crate::desktop::data::Feed::spawn(
+            "research.preferences",
+            self.outputs.preference_notices.source(),
+            Duration::from_millis(100),
+            cx,
+        )
     }
     pub(crate) fn dataset_feed(
         &self,

@@ -89,6 +89,7 @@ pub struct Workbench {
     map_adapter: adapter::ResearchAdapter,
     map_pending: bool,
     page_feed: crate::desktop::data::Feed<Vec<()>>,
+    preference_notices: crate::desktop::data::Feed<Vec<String>>,
     pub map_feed: crate::desktop::data::Feed<crate::desktop::ux::seams::research::MapDisplay>,
     pub sources_feed:
         crate::desktop::data::Feed<crate::desktop::ux::seams::research::SourcesDisplay>,
@@ -133,6 +134,8 @@ impl Workbench {
         let adapter = adapter::ResearchAdapter::new(seams.clone(), interjections.clone());
         let feeds = adapter.feeds(cx);
         feeds.page.observe(cx);
+        let preference_notices = adapter.preference_notices(cx);
+        preference_notices.observe(cx);
         feeds.sources.observe(cx);
         feeds.evidence.observe(cx);
         feeds.dataset.observe(cx);
@@ -165,6 +168,7 @@ impl Workbench {
             map_adapter: adapter,
             map_pending: false,
             page_feed: feeds.page,
+            preference_notices,
             map_feed: feeds.map,
             sources_feed: feeds.sources,
             evidence_feed: feeds.evidence,
@@ -209,13 +213,8 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             if let Err(error) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    let lang = *cx.global::<Lang>();
-                    this.notice_text = Some(format!(
-                        "{}: {}",
-                        tr(lang, "Could not save research preferences"),
-                        error.message
-                    ));
-                    cx.notify();
+                    let notice = preference_save_notice(*cx.global::<Lang>(), &error.message);
+                    this.notice(notice, cx);
                 });
             }
         })
@@ -478,6 +477,14 @@ impl Workbench {
         self.notice_text = Some(text);
         cx.notify();
     }
+    fn visible_notice(&self, lang: Lang) -> Option<String> {
+        self.notice_text.clone().or_else(|| {
+            let notices = self.preference_notices.snapshot().value?;
+            notices
+                .first()
+                .map(|error| preference_save_notice(lang, error))
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,6 +556,13 @@ const T: Table = &[
     ("Stalled", "已停滯"),
     ("Recent", "最近開啟"),
 ];
+fn preference_save_notice(lang: Lang, error: &str) -> String {
+    format!(
+        "{}: {error}",
+        tr(lang, "Could not save research preferences")
+    )
+}
+
 fn tr(lang: Lang, key: &'static str) -> &'static str {
     translate(lang, T, key)
 }

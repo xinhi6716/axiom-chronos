@@ -56,7 +56,7 @@ impl ResearchPage {
         let no_research = matches!(wb.load, LoadState::NoResearch);
         let view_state = view_state_text(&wb.tab_view(current), lang);
         let recent = wb.prefs.recent.clone();
-        let notice = wb.notice_text.clone();
+        let notice = wb.visible_notice(lang);
         let panel: AnyElement = match current {
             Tab::Map => self.map.clone().into_any_element(),
             Tab::Sources => self.sources.clone().into_any_element(),

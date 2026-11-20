@@ -33,11 +33,14 @@ fn worker_preference_errors_leave_page_feed_available() {
         adapter.outputs.page.source().poll(Cursor(0)).is_ok(),
         "worker Remember failure must leave the page feed available"
     );
+    let notices = adapter.outputs.preference_notices.snapshot().unwrap();
+    assert_eq!(notices.len(), 1, "worker Remember failure must publish a notice");
 
     std::fs::write(&settings, b"{}").unwrap();
     adapter.open(fixture, None);
     adapter.flush();
     assert!(engine::session::load(temp.path()).last.is_some());
+    assert!(adapter.outputs.preference_notices.snapshot().unwrap().is_empty());
 
     std::fs::write(&settings, b"{not json").unwrap();
     adapter.set_view(dto::Tab::Dataset, dto::TabView::default());
@@ -45,6 +48,11 @@ fn worker_preference_errors_leave_page_feed_available() {
     assert!(
         adapter.outputs.page.source().poll(Cursor(0)).is_ok(),
         "worker View failure must leave the page feed available"
+    );
+    assert_eq!(
+        adapter.outputs.preference_notices.snapshot().unwrap(),
+        notices,
+        "worker View failure must publish the same malformed-settings notice"
     );
     assert_eq!(std::fs::read(settings).unwrap(), b"{not json");
 }

@@ -36,6 +36,7 @@ impl Worker {
                 Command::Open(root, store, signals, observer) => {
                     self.located_items.clear();
                     self.selected_entity = None;
+                    self.outputs.preference_notices.replace(Vec::new());
                     self.outputs.map.replace(Default::default());
                     self.outputs.sources.replace(Default::default());
                     self.outputs.evidence.replace(Default::default());
@@ -113,15 +114,19 @@ impl Worker {
                         view,
                     ),
                 );
-                match result {
-                    Ok(prefs) => self.prefs = prefs,
-                    Err(error) => self.outputs.page.fail(
-                        "session_save",
-                        &format!("Could not save research preferences: {}", error.message),
-                    ),
-                }
+                self.record_session_update(result);
             }
         }
+    }
+    fn record_session_update(&mut self, result: Res<SessionPrefs>) {
+        let notices = match result {
+            Ok(prefs) => {
+                self.prefs = prefs;
+                Vec::new()
+            }
+            Err(error) => vec![error.message],
+        };
+        self.outputs.preference_notices.replace(notices);
     }
     fn notify_preview(signals: &mut Vec<MapSignal>) {
         for signal in std::mem::take(signals) {
@@ -216,19 +221,14 @@ impl Worker {
             Ok(ix) => {
                 if let Some(home) = &self.seams.research_home {
                     if safe_home(home, &ix) {
-                        match session_update(
+                        let result = session_update(
                             home,
                             SessionUpdate::Remember(dto::ResearchRef {
                                 root: reference.root,
                                 store: reference.store,
                             }),
-                        ) {
-                            Ok(prefs) => self.prefs = prefs,
-                            Err(error) => self.outputs.page.fail(
-                                "session_save",
-                                &format!("Could not save research preferences: {}", error.message),
-                            ),
-                        }
+                        );
+                        self.record_session_update(result);
                     }
                 }
                 let mut views = self.outputs.views.lock().unwrap_or_else(|e| e.into_inner());
