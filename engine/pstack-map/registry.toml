@@ -10,6 +10,7 @@ tests = [{ fn = "tests/gate_registry.rs::change_cannot_loosen_own_gate", first =
 [[entry]]
 id = "PL-008"
 module = "registry"
+owner = "supervise"
 today = "partial"
 state = "planned"
 adds_change = true
@@ -22,12 +23,13 @@ module = "registry"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/registry.rs::check_diff"]
+code = ["src/orch/registry/trusted.rs::check_diff"]
 tests = [{ fn = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-026"
 module = "registry"
+owner = "pstack-gates"
 today = "partial"
 state = "planned"
 adds_change = true
@@ -37,6 +39,7 @@ tests = [{ fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entr
 [[entry]]
 id = "PL-103"
 module = "registry"
+owner = "release"
 today = "partial"
 state = "planned"
 adds_change = true
@@ -49,12 +52,13 @@ module = "registry"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/registry.rs::check_diff"]
+code = ["src/orch/registry/trusted.rs::check_diff"]
 tests = [{ fn = "tests/gate_registry.rs::png_threshold_change_refused_without_ruling", first = "beta1-red" }]
 
 [[entry]]
 id = "PM-18"
 module = "registry"
+owner = "pstack-gates"
 today = "mechanism"
 state = "planned"
 adds_change = true
@@ -73,6 +77,7 @@ tests = [{ fn = "tests/gate_registry.rs::ruling_citing_missing_principle_refused
 [[entry]]
 id = "PM-43"
 module = "registry"
+owner = "pstack-gates"
 today = "absent"
 state = "planned"
 adds_change = true
@@ -95,6 +100,7 @@ tests = [{ fn = "tests/gate_registry.rs::every_rule_names_enforcer_and_test", fi
 [[entry]]
 id = "SK-24"
 module = "registry"
+owner = "pstack-gates"
 today = "partial"
 state = "planned"
 adds_change = true
