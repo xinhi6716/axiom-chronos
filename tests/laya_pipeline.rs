@@ -48,6 +48,7 @@ fn init(repo: &Path) {
     git(repo, &["commit", "-m", "init"]);
 }
 fn make_spec(root: &Path) -> PipelineSpec {
+    axiom::cli::compose::compose();
     let repo = root.join("repo");
     init(&repo);
     PipelineSpec {
@@ -368,6 +369,7 @@ impl Drop for Restore {
     }
 }
 fn call(args: &[&str]) -> i32 {
+    axiom::cli::compose::compose();
     pipeline::cli(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
 }
 #[test]
