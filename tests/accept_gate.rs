@@ -1811,7 +1811,7 @@ while not (root / peer).exists():
     time.sleep(0.02)
 "#).unwrap();
     let invoke = |action: &str, peer: &str| {
-        let home = root.join(action);
+        let home = root.join(format!("{action}-home"));
         let store = report_store(&home);
         let command = format!("python lane.py {action} {peer}");
         let tree = orch::snapshot(&work, &["candidate.txt".into()]);
