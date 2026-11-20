@@ -1,5 +1,5 @@
 use crate::{
-    base::{events, Res},
+    base::{events, Failure, Res},
     orch,
     usage::review_stats::{self, FirstPassInput, FixInput, ReviewInput, StoreSource},
 };
@@ -56,6 +56,74 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
 
 struct OrchReviewStoreSource;
 
+fn complete_records(read: std::io::Result<Vec<u8>>) -> Res<Vec<u8>> {
+    let mut bytes = match read {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    bytes.truncate(end);
+    Ok(bytes)
+}
+
+fn table_lines<'a>(
+    bytes: &'a [u8],
+    header: &str,
+    header_error: &str,
+) -> Res<impl Iterator<Item = &'a str>> {
+    let mut lines = std::str::from_utf8(bytes)
+        .map_err(|e| Failure::new("io", e.to_string()))?
+        .lines();
+    if lines.next().is_some_and(|line| line != header) {
+        return Err(Failure::new("invalid_argument", header_error));
+    }
+    Ok(lines.filter(|line| !line.is_empty()))
+}
+
+fn review_units(store: &Path) -> Res<Vec<(String, String, PathBuf)>> {
+    let mut bytes = complete_records(fs::read(store.join("units.tsv")))?;
+    bytes.retain(|&b| b != b'\r');
+    let lines = table_lines(
+        &bytes,
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief",
+        "units.tsv has an invalid header",
+    )?;
+    lines
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [id, _, state, _, _, _, brief] = fields.as_slice() else {
+                return Err(Failure::new("invalid_argument", "units.tsv has a malformed row"));
+            };
+            Ok(((*id).into(), (*state).into(), PathBuf::from(brief)))
+        })
+        .collect()
+}
+
+fn fix_timestamps(store: &Path, unit: &str) -> Res<Vec<i64>> {
+    crate::base::require_slug("unit", unit)?;
+    let path = store.join("reports").join(format!("{unit}.evidence.tsv"));
+    let bytes = complete_records(crate::storage::archive::read(&path))?;
+    let lines = table_lines(
+        &bytes,
+        "kind\tcommand\texit_code\tcommit\tts",
+        "invalid evidence header",
+    )?;
+    let mut timestamps = Vec::new();
+    for line in lines {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [kind, _, exit, _, ts] = fields.as_slice() else {
+            return Err(Failure::new("invalid_argument", "malformed evidence row"));
+        };
+        exit.parse::<i32>()
+            .map_err(|_| Failure::new("invalid_argument", "invalid evidence exit code"))?;
+        if *kind == orch::FIXES_KIND {
+            timestamps.extend(orch::receipts::parse_timestamp(ts));
+        }
+    }
+    Ok(timestamps)
+}
+
 impl StoreSource for OrchReviewStoreSource {
     fn wish_stores(&self, root: &Path) -> Vec<PathBuf> {
         orch::wish_stores(root)
@@ -70,28 +138,26 @@ impl StoreSource for OrchReviewStoreSource {
                 self_check_fixes: HashSet::new(),
             });
         }
-        let units: Vec<_> = if store.join("units.tsv").exists() {
-            orch::read_units(store)?
-                .into_iter()
-                .map(|u| (u.id, u.state))
-                .collect()
-        } else {
-            vec![]
-        };
-        let events = events::read_events(store, 0)?;
-        let routing = orch::receipts::read_routing(store)?
+        let units: Vec<_> = review_units(store)?
             .into_iter()
-            .map(|r| {
-                (
-                    r.unit,
-                    (
-                        r.model_used.unwrap_or(r.model_assigned),
-                        r.effort.unwrap_or_default(),
-                        r.risk.unwrap_or_default(),
-                    ),
-                )
-            })
+            .map(|(id, state, _)| (id, state))
             .collect();
+        let events = events::read_events(store, 0)?;
+        let bytes = complete_records(fs::read(store.join("receipts/routing.jsonl")))?;
+        let mut routing = HashMap::new();
+        for line in bytes.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+            let r: orch::receipts::RoutingReceipt = serde_json::from_slice(line).map_err(|e| {
+                Failure::new("invalid_argument", format!("invalid routing receipt: {e}"))
+            })?;
+            routing.insert(
+                r.unit,
+                (
+                    r.model_used.unwrap_or(r.model_assigned),
+                    r.effort.unwrap_or_default(),
+                    r.risk.unwrap_or_default(),
+                ),
+            );
+        }
         let self_check_fixes = review_stats::self_check_fixes(store, &units, &events);
         Ok(FirstPassInput {
             events,
@@ -110,25 +176,19 @@ impl StoreSource for OrchReviewStoreSource {
         }
         let events = events::read_events(store, 0)?;
         let mut fixes = Vec::new();
-        if events.iter().any(|event| event.kind == "review_recorded")
-            && store.join("units.tsv").exists()
-        {
-            for unit in orch::read_units(store)? {
-                let evidence = orch::evidence(store, &unit.id)?;
-                let Some(brief) = fs::read_to_string(&unit.brief)
+        if events.iter().any(|event| event.kind == "review_recorded") {
+            for (unit, _, brief) in review_units(store)? {
+                let timestamps_ms = fix_timestamps(store, &unit)?;
+                let Some(brief) = fs::read_to_string(brief)
                     .ok()
                     .and_then(|s| orch::parse_brief(&s).ok())
                 else {
                     continue;
                 };
                 fixes.push(FixInput {
-                    unit: unit.id,
+                    unit,
                     scope: brief.scope,
-                    timestamps_ms: evidence
-                        .iter()
-                        .filter(|e| e.kind == orch::FIXES_KIND)
-                        .filter_map(|e| orch::receipts::parse_timestamp(&e.ts))
-                        .collect(),
+                    timestamps_ms,
                 });
             }
         }
