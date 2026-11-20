@@ -29,6 +29,10 @@ pub fn compose() {
     });
 }
 
+pub fn narrator_prose_passes(text: &str, digest: &str) -> bool {
+    crate::prose::against_digest(text, digest).is_empty()
+}
+
 struct OrchReviewStoreSource;
 
 fn complete_records(read: std::io::Result<Vec<u8>>) -> Res<Vec<u8>> {

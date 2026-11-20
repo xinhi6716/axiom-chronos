@@ -13,7 +13,7 @@ use std::path::Path;
 pub use answers::forensics_follow_up;
 pub use catalog::{catalog, reply_fields as try_reply_fields, Entry, Step};
 pub use intake::{design_checkpoint, effective_mode};
-pub use reply::resolved_reply;
+pub use reply::{install_narrator_prose_check, resolved_reply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Playbook {

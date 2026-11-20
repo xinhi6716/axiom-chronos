@@ -261,6 +261,7 @@ fn autonomous_reply_uses_the_recorded_outcome_and_wish_predicate() {
 
 #[test]
 fn narrator_text_fills_only_non_engine_fields_with_a_digest() {
+    playbook::install_narrator_prose_check(axiom::cli::compose::narrator_prose_passes);
     let s = reply_store("feature", "Add a counter");
     let p = s.path();
     fs::write(
