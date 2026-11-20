@@ -765,7 +765,8 @@ fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
     let r = rig();
     let root = r.plaza.path().join("production");
     let engine = production_engine(&r, root.clone());
-    engine.plaza_send("metered", &say("hello", vec![Speaker::Fable])).unwrap();
+    let decision = engine.plaza_send("metered", &say("hello", vec![])).unwrap();
+    assert_eq!(decision.picked, vec![Speaker::Fable], "the production router must select the member returned by the fake CLI");
     let room = engine.plaza("metered");
     assert_eq!(room.messages.len(), 2, "the production provider must answer");
     let spent = room.seats.iter().find(|s| s.member == Speaker::Fable).unwrap().spent_usd;
@@ -852,6 +853,20 @@ fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
 }
 
 #[test]
+fn preexisting_plaza_index_inside_home_is_refused_before_writes() {
+    let r = rig();
+    let root = r._home.path().join("restored-plaza");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("aliases.json"), b"{}").unwrap();
+    let before = tree(r._home.path());
+    let engine = r.engine.with_plaza_root(root);
+    let result = engine.plaza_send("new-room", &say("hello", vec![]));
+    assert!(result.is_err_and(|e| e.kind == "io" && e.message.contains("outside home")),
+        "an existing Plaza index inside home must be refused before creating a room");
+    assert_eq!(tree(r._home.path()), before);
+}
+
+#[test]
 fn damaged_plaza_index_fails_explicitly_without_overwriting() {
     let r = rig();
     r.engine.plaza_send("room", &say("hello", vec![])).unwrap();
@@ -924,10 +939,9 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     }
     impl Provider for MemoryToolProvider {
         fn ask(&self, ask: &Ask) -> Res<Reply> {
-            if ask.context.contains("Tool memory_get:") {
-                if ask.context.contains("Existing memory") && ask.context.contains("UNIQUE_MEMORY_TOKEN_A2D") {
-                    self.found_get.store(true, Ordering::SeqCst);
-                }
+            if let Some((_, answer)) = ask.context.rsplit_once("Tool memory_get: ") {
+                let value = serde_json::from_str::<serde_json::Value>(answer.trim()).unwrap_or_default();
+                self.found_get.store(value["entry"]["body"] == "Body returned only by memory_get", Ordering::SeqCst);
                 return Ok(Reply { text: "checked".into(), tool_requests: vec![], cost_usd: Some(0.01), tokens: None });
             }
             if ask.context.contains("Tool memory_search:") {
@@ -959,7 +973,7 @@ fn plaza_memory_tools_read_existing_memory_without_writing_home() {
     crate::memory::Memory::open(r._home.path()).unwrap();
     let db = rusqlite::Connection::open(r._home.path().join("memory/memory.db")).unwrap();
     db.execute(
-        "INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES ('demo', 'u1', 'Existing memory', 'Seeded UNIQUE_MEMORY_TOKEN_A2D', 'UNIQUE_MEMORY_TOKEN_A2D', '', 'w1', '[]', ?1, 1762000000.0)",
+        "INSERT INTO entries (id, project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES (37, 'demo', 'u1', 'Existing memory', 'Seeded UNIQUE_MEMORY_TOKEN_A2D', 'Body returned only by memory_get', '', 'w1', '[]', ?1, 1762000000.0)",
         rusqlite::params![r._home.path().to_string_lossy().as_ref()],
     )
     .unwrap();
