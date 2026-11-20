@@ -128,6 +128,61 @@ fn cleanup_and_lease_acquisition_share_a_lock() {
     assert!(!path.exists());
 }
 
+fn recover_interrupted_deletion(recreate: bool) {
+    use axiom::storage::{retention, Class, EntryState, Ledger, Owner};
+    use std::{fs, sync::atomic::AtomicBool};
+
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let path = root.join("scratch");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("old"), b"old payload").unwrap();
+    let ledger = Ledger::open(root).unwrap();
+    let owner = Owner { project: "test".into(), wish: None };
+    ledger.register(&path, Class::Scratch, &owner, json!({})).unwrap();
+    let db = rusqlite::Connection::open(root.join("storage/ledger.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_delete BEFORE UPDATE OF state ON ledger_entries
+         WHEN new.state='deleted' BEGIN SELECT RAISE(ABORT, 'interrupted deletion'); END;"
+    ).unwrap();
+    let initial = retention::remove_entry(root, &path, "test", 42);
+    assert!(initial.outcome.contains("interrupted deletion"));
+    db.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    if recreate {
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("replacement"), b"replacement").unwrap();
+        ledger.register(&path, Class::Scratch, &owner, json!({})).unwrap();
+    }
+
+    let execute = || retention::execute(
+        root, &retention::Plan::default(), 43, &AtomicBool::new(false),
+    ).unwrap();
+    let resumed = execute();
+    assert_eq!(resumed.records.iter().map(|rec| rec.outcome.as_str()).collect::<Vec<_>>(),
+        ["done"], "an interrupted deletion must be recovered from its journal");
+    assert!(execute().records.is_empty(), "successful recovery must retire the claim");
+    let audits = fs::read_to_string(retention::audit_log(root)).unwrap();
+    assert_eq!(audits.lines().count(), 2, "audit the failed attempt and one successful recovery");
+    let expected = if recreate { EntryState::Present } else { EntryState::Deleted };
+    assert_eq!(ledger.get(&path).unwrap().unwrap().state, expected);
+    assert!(ledger.lease(&path).is_ok(), "recovery must release the path claim");
+    if recreate {
+        assert_eq!(fs::read(path.join("replacement")).unwrap(), b"replacement");
+    } else {
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn retention_recovers_interrupted_deletion() {
+    recover_interrupted_deletion(false);
+}
+
+#[test]
+fn retention_recovery_preserves_registered_replacement() {
+    recover_interrupted_deletion(true);
+}
+
 fn check_cli_storage_roots(split: bool) {
     use axiom::storage::{Class, Ledger, Owner};
     use std::fs;
