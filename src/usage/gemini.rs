@@ -92,13 +92,16 @@ fn log_name(stem: &str) -> (Option<&str>, &str) {
 
 fn has_gemini_hint(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
-    text.split("\"model\"").skip(1).any(|tail| {
-        tail.trim_start()
-            .strip_prefix(':')
-            .is_some_and(|value| value.trim_start().starts_with("\"gemini-"))
-    }) || text.contains("\"usageMetadata\"")
-        || (text.contains("\"sessionId\"")
-            && (text.contains("\"startTime\"") || text.contains("\"type\":\"gemini\"")))
+    let field_starts_with = |key: &str, prefix: &str| {
+        text.split(key).skip(1).any(|tail| {
+            tail.trim_start()
+                .strip_prefix(':')
+                .is_some_and(|value| value.trim_start().starts_with(prefix))
+        })
+    };
+    field_starts_with("\"model\"", "\"gemini-")
+        || field_starts_with("\"type\"", "\"gemini\"")
+        || field_starts_with("\"usageMetadata\"", "")
 }
 
 fn extract_json_string(bytes: &[u8], key: &str) -> Option<String> {
@@ -125,10 +128,13 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
         Err(_) => return None,
     };
     if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-        if doc["sessionId"].is_string()
-            && (doc["messages"].is_array() || doc["startTime"].is_string())
-        {
-            return Some((doc["sessionId"].as_str()?.to_owned(), None));
+        if let Some(session) = doc["sessionId"].as_str() {
+            let gemini_messages = doc["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.iter().any(|msg| msg["type"] == "gemini"));
+            if named || gemini_messages {
+                return Some((session.to_owned(), None));
+            }
         }
         if doc["conversation_id"].is_string()
             && (model(&doc["model"]).is_some() || (named && doc["usage"].is_object()))
