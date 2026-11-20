@@ -30,7 +30,21 @@ fn oversized_turn_never_reaches_app_server() {
 fn tests_first_records_actual_turns_and_selfcheck_is_confined() {
     let brief = format!("GOAL implement\nRISK trivial\nSCOPE src/mod.py tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py src/mod.py\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\nCONTEXT\nFAKE_WRITE src/mod.py\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n",common::python());
     let f = Fixture::new(&brief);
-    let result = f.run("one",true);
+    let (store, repo) = (f.store.clone(), f.repo.clone());
+    let progress = axiom::base::progress::Progress::new(json!("fixture"), move |event| {
+        if event["params"]["message"] == "VERIFY start" {
+            let brief = orch::unit_brief(&store, "one").unwrap();
+            let tree = orch::snapshot(&repo, &brief.scope);
+            assert!(!tree.is_empty());
+            for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
+                orch::append_evidence(&store, "one", &orch::Evidence {
+                    kind: kind.into(), command: command.into(), exit_code: 0,
+                    commit: tree.clone(), ts: axiom::base::now_iso(),
+                }).unwrap();
+            }
+        }
+    });
+    let result = axiom::base::progress::scope(Some(progress), || f.run("one", true));
     let entries: Vec<Value> = fs::read_to_string(&f.log).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect();
     let turns: Vec<_>=entries.iter().filter(|e|e["method"]=="turn/start").collect();
     assert!(turns.len() >= 2, "RED and implementation must run, {result}");
