@@ -400,7 +400,8 @@ fn finish_body(
         }
     }
     if let (Some(code), Some(tree), Some(output)) = (verify_exit, verify_tree, verify_output.as_deref()) {
-        proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output, &mut saved_report)?;
+        proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output)?;
+        if code == 0 { matrix::pins_after_verify(store, unit, repo, Some(attempt_id))?; }
         proof_inputs::record(store, unit)?;
         if code == 0 {
             match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {

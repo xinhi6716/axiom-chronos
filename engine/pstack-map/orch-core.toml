@@ -31,8 +31,8 @@ module = "orch-core"
 today = "mechanism"
 state = "planned"
 adds_change = true
-code = ["src/orch/lifecycle/core/matrix.rs::validate_red"]
-tests = [{ fn = "tests/test_first.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }]
+code = ["src/orch/lifecycle/core/matrix.rs::validate_red", "src/orch/lifecycle/core/matrix_history.rs::find"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }, { fn = "tests/test_first.rs::rerun_does_not_wedge_red", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-101"
@@ -41,7 +41,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
-tests = [{ fn = "tests/test_first.rs::pin_row_passing_on_base_accepted", first = "beta1-red" }]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::pin_row_passing_on_base_accepted", first = "beta1-red" }]
 
 [[entry]]
 id = "SK-16"
@@ -50,7 +50,7 @@ today = "absent"
 state = "planned"
 adds_change = true
 code = ["src/orch/lifecycle/core/matrix.rs::validate_red"]
-tests = [{ fn = "tests/test_first.rs::check_row_records_base_output", first = "beta1-red" }]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::check_row_records_base_output", first = "beta1-red" }, { fn = "tests/test_first.rs::rerun_does_not_trigger_red_tampered_when_content_unchanged", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-104"
@@ -58,8 +58,8 @@ module = "orch-core"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/lifecycle/core/matrix.rs::final_matrix"]
-tests = [{ fn = "tests/test_first.rs::pin_rows_rerun_each_verify", first = "beta1-red" }]
+code = ["src/orch/lifecycle/core/matrix.rs::pins_after_verify", "src/orch/lifecycle/core/matrix.rs::final_matrix"]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::pin_rows_rerun_each_verify", first = "beta1-red" }]
 
 [[entry]]
 id = "GD-40"
@@ -68,7 +68,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/orch/lifecycle/core/matrix.rs::record_red"]
-tests = [{ fn = "tests/test_first.rs::command_row_red_recorded_and_required", first = "beta1-red" }]
+tests = [{ fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::command_row_red_recorded_and_required", first = "beta1-red" }]
 
 [[entry]]
 id = "GD-51"

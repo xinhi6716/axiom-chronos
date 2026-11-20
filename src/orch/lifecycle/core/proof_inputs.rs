@@ -30,7 +30,7 @@ pub(super) fn head_commit(repo: &Path) -> Res<Option<String>> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe(store: &Path, cp: &Checkpoint, repo: &Path, command: &str, exit: i32,
-    tree: String, output: &Path, report: &mut Value) -> Res<()> {
+    tree: String, output: &Path) -> Res<()> {
     let revision = head_commit(repo)?;
     with_lock(store, false, || {
         check_owner(store, &cp.unit, &cp.attempt_id)?;
@@ -39,9 +39,8 @@ pub(super) fn observe(store: &Path, cp: &Checkpoint, repo: &Path, command: &str,
             tree, revision, command: command.to_owned(), exit,
             output_sha256: crate::seams::sha256_hex(&fs::read(output).map_err(io)?),
         };
-        report["engine_verify"] = json!(observed);
-        let bytes = serde_json::to_vec_pretty(report).map_err(|e| invalid(e.to_string()))?;
-        base::atomic_write(&store.join("reports").join(format!("{}.json", cp.unit)), &bytes).map_err(io)
+        let bytes = serde_json::to_vec_pretty(&observed).map_err(|e| invalid(e.to_string()))?;
+        base::atomic_write(&store.join("reports").join(format!("{}.engine-verify.json", cp.unit)), &bytes).map_err(io)
     })
 }
 
@@ -62,7 +61,7 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
     let brief = unit_brief(store, unit)?;
     let mut repro = json!({"status":"NOT_RUN"});
     let mut limits = Vec::new();
-    for row in &brief.test_matrix {
+    for row in &crate::orch::brief_gate::matrix_rows(&brief) {
         let key = format!("{}|{}|{}", verify.attempt_id, row.id, row.command);
         if let Some(result) = runs.iter().rfind(|r| matches!(r.kind.as_str(), "matrix" | "matrix-not-run") && r.command == key && r.commit == verify.tree) {
             if result.kind == "matrix-not-run" {
@@ -72,14 +71,9 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
                 checks.push(json!({"kind":"matrix","status":status(result.exit_code),"command":row.command,"exit":result.exit_code}));
             }
         }
-        if let Some(red) = runs.iter().rfind(|r| repro["status"] == "NOT_RUN" && r.kind == "red" && r.command == key && r.exit_code != 0) {
-            let log = report_dir.join(format!("{unit}.{}.red.{}.txt", verify.attempt_id, row.id));
-            if let Ok(bytes) = fs::read(log) {
-                let output = String::from_utf8_lossy(&bytes);
-                if matrix::failing_case(&output, &row.case) && !matrix::compile_or_missing(&output, red.exit_code, &row.case) {
-                    repro = json!({"status":"PASS","command":row.command,"red_output_sha256":crate::seams::sha256_hex(&bytes)});
-                }
-            }
+        if repro["status"] == "NOT_RUN" && runs.iter().any(|r| matches!(r.kind.as_str(), "red" | "existing") && r.command == key && r.exit_code != 0) {
+            let hash = matrix::reproduction_digest(store, unit, &verify.attempt_id, row, rows)?;
+            repro = json!({"status":"PASS","command":row.command,"red_output_sha256":hash});
         }
     }
     for (kind, tool) in [("types", "project build"), ("lint", "axiom lint --code")] {
@@ -109,13 +103,11 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
 
 pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
     let candidate = with_lock(store, false, || {
-        let bytes = match fs::read(store.join("reports").join(format!("{unit}.json"))) {
+        let bytes = match fs::read(store.join("reports").join(format!("{unit}.engine-verify.json"))) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             result => result.map_err(io)?,
         };
-        let report: Value = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
-        let Some(value) = report.get("engine_verify") else { return Ok(None) };
-        let verify: Verify = serde_json::from_value(value.clone()).map_err(|e| invalid(e.to_string()))?;
+        let verify: Verify = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
         if verify.tree.is_empty() { return Ok(None); }
         if read_claims(store)?.iter().any(|c| c.unit == unit && c.attempt != verify.attempt_id) {
             return Err(Failure::new("conflict", "proof observation belongs to a previous claim"));

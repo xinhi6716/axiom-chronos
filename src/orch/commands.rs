@@ -295,6 +295,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 }
                 let result = record_verify(store, unit, repo)?;
                 let (pack, pack_error) = if result.exit_code == 0 {
+                    lifecycle::pins_after_verify(store, unit, repo, None)?;
                     match hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo) {
                         Ok(info) => (Some(info.path), None),
                         Err(err) => (None, Some(err.message)),

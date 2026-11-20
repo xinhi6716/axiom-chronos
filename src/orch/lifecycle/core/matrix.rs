@@ -114,37 +114,54 @@ fn passing_tests(output: &str) -> bool {
 pub fn validate_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res<bool> {
     let brief = unit_brief(store, unit)?;
     let entries = crate::orch::brief_gate::matrix_rows(&brief);
+    validate_rows(store, unit, attempt, repo, &entries)
+}
+
+fn validate_rows(store: &Path, unit: &str, attempt: &str, repo: &Path, entries: &[TestRow]) -> Res<bool> {
     if entries.is_empty() { return Ok(true); }
     let cp = matrix_cp(store, unit, attempt)?;
     if cp.red_tree.is_none() { return Ok(false); }
     let rows = evidence(store, unit)?;
-    for row in &entries {
-        let proof = cp.red_rows.get(&row.id).ok_or_else(||
-            row_error("red_invalid", row, "has no original-base receipt"))?;
+    for row in entries {
+        let proof = confirmed(store, &cp, row, &rows)?;
         let file = matrix_base::test_file(repo, &row.file)?;
         let bytes = fs::read(file).map_err(|_| row_error("red_tampered", row, "lost its test file"))?;
-        if proof.obligation != obligation(row) || proof.file_sha256 != sha256_hex(&bytes) {
-            return Err(row_error("red_tampered", row, "test file or obligation changed after RED"));
-        }
-        let kind = evidence_kind(row.kind);
-        let output = fs::read(transcript(store, unit, attempt, row, kind))
-            .map_err(|_| row_error("red_tampered", row, "lost its RED output"))?;
-        if sha256_hex(&output) != proof.output_sha256 {
-            return Err(row_error("red_tampered", row, "output changed after RED"));
-        }
-        let command = format!("{attempt}|{}|{}", row.id, row.command);
-        if proof.kind.unwrap_or(RowKind::New) != row.kind
-            || !rows.iter().skip(cp.evidence_start).any(|r| r.kind == kind && r.command == command
-            && r.commit == proof.tree && r.exit_code == proof.exit_code)
-            || !valid_baseline(row, &String::from_utf8_lossy(&output), proof.exit_code) {
-            return Err(row_error("red_invalid", row, "has no matching original-base evidence"));
-        }
-        if row.kind == RowKind::Existing {
-            let source = proof.source.as_ref().ok_or_else(|| row_error("red_invalid", row, "has no earlier RED reference"))?;
-            history::check_origin(store, &cp, row, &proof.file_sha256, source)?;
+        if proof.file_sha256 != sha256_hex(&bytes) {
+            return Err(row_error("red_tampered", row, "test file changed after RED"));
         }
     }
     Ok(true)
+}
+
+fn confirmed<'a>(store: &Path, cp: &'a Checkpoint, row: &TestRow, rows: &[Evidence]) -> Res<&'a RowProof> {
+    let proof = cp.red_rows.get(&row.id).filter(|_| cp.original_commit.is_some())
+        .ok_or_else(|| row_error("red_invalid", row, "has no original-base receipt"))?;
+    if proof.obligation != obligation(row) {
+        return Err(row_error("red_tampered", row, "obligation changed after RED"));
+    }
+    let kind = evidence_kind(row.kind);
+    let output = fs::read(transcript(store, &cp.unit, &cp.attempt_id, row, kind))
+        .map_err(|_| row_error("red_tampered", row, "lost its baseline output"))?;
+    if sha256_hex(&output) != proof.output_sha256 {
+        return Err(row_error("red_tampered", row, "output changed after RED"));
+    }
+    let command = format!("{}|{}|{}", cp.attempt_id, row.id, row.command);
+    if proof.kind.unwrap_or(RowKind::New) != row.kind
+        || !rows.iter().skip(cp.evidence_start).any(|r| r.kind == kind && r.command == command
+        && r.commit == proof.tree && r.exit_code == proof.exit_code)
+        || !valid_baseline(row, &String::from_utf8_lossy(&output), proof.exit_code) {
+        return Err(row_error("red_invalid", row, "has no matching original-base evidence"));
+    }
+    if row.kind == RowKind::Existing {
+        let source = proof.source.as_ref().ok_or_else(|| row_error("red_invalid", row, "has no earlier RED reference"))?;
+        history::check_origin(store, cp, row, &proof.file_sha256, source)?;
+    }
+    Ok(proof)
+}
+
+pub(super) fn reproduction_digest(store: &Path, unit: &str, attempt: &str, row: &TestRow, rows: &[Evidence]) -> Res<String> {
+    let cp = matrix_cp(store, unit, attempt)?;
+    Ok(confirmed(store, &cp, row, rows)?.output_sha256.clone())
 }
 
 fn named_failure(output: &str, code: i32, row: &TestRow) -> bool {
@@ -263,20 +280,53 @@ fn matrix_fence(store: &Path, unit: &str, attempt: &str) -> Res<(reservation::Fe
     Ok((reservation::Fence::read(store, &row)?, lease))
 }
 
-fn verify_pins(_store: &Path, _unit: &str, _repo: &Path, _attempt: &str, _rows: &[TestRow]) -> Res<()> {
-    Err(Failure::new("not_implemented", "pin verification"))
+pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: Option<&str>) -> Res<()> {
+    let brief = unit_brief(store, unit)?;
+    let pins: Vec<_> = crate::orch::brief_gate::matrix_rows(&brief).into_iter().filter(|r| r.kind == RowKind::Pin).collect();
+    if pins.is_empty() { return Ok(()); }
+    let current;
+    let attempt = match attempt {
+        Some(id) => id,
+        None => {
+            current = match read_claims(store)?.into_iter().find(|c| c.unit == unit) {
+                Some(claim) => Some(claim.attempt),
+                None => current_attempt(store, unit)?,
+            };
+            current.as_deref().ok_or_else(|| row_error("red_invalid", &pins[0], "has no current attempt for VERIFY"))?
+        }
+    };
+    run_head_rows(store, unit, repo, attempt, &brief, &pins)
 }
 
 pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
     let brief = unit_brief(store, unit)?;
-    if brief.test_matrix.is_empty() { return Ok(()); }
-    let before = with_lock(store, false, || matrix_fence(store, unit, attempt))?;
-    if !validate_red(store, unit, attempt, repo)? { return Err(Failure::new("red_invalid","matrix row has no engine RED")); }
-    let tree = snapshot(repo, &brief.scope);
     let entries = crate::orch::brief_gate::matrix_rows(&brief);
+    if entries.is_empty() { return Ok(()); }
+    run_head_rows(store, unit, repo, attempt, &brief, &entries)?;
+    proof_inputs::record(store,unit)?;
+    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
+    Ok(())
+}
+
+fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &Brief, entries: &[TestRow]) -> Res<()> {
+    let before = with_lock(store, false, || matrix_fence(store, unit, attempt))?;
+    if !validate_rows(store, unit, attempt, repo, entries)? { return Err(Failure::new("red_invalid","matrix row has no engine baseline")); }
+    let tree = snapshot(repo, &brief.scope);
     let mut samples = Vec::new();
     let mut failed = None;
-    for row in &entries {
+    let prior = evidence(store, unit)?;
+    let verified = prior.iter().rposition(|r| r.kind == "verify")
+        .filter(|&i| prior[i].exit_code == 0 && prior[i].commit == tree);
+    for row in entries {
+        if row.kind == RowKind::Pin {
+            let command = format!("{attempt}|{}|{}", row.id, row.command);
+            let last = verified.and_then(|i| prior[i + 1..].iter().rfind(|r|
+                matches!(r.kind.as_str(), "matrix" | "matrix-not-run") && r.command == command));
+            if last.is_some_and(|r| r.kind == "matrix" && r.exit_code == 0 && r.commit == tree)
+                && fs::read_to_string(transcript(store, unit, attempt, row, "matrix")).is_ok_and(|s| passing_tests(&s)) {
+                continue;
+            }
+        }
         let result = matrix_command(store, unit, attempt, row, repo, repo, "matrix")?;
         let not_run = result.exit_code == 0 && !matches!(row.kind, RowKind::Command | RowKind::Check) && !passing_tests(&result.output);
         if failed.is_none() {
@@ -288,7 +338,7 @@ pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res
     if tree.is_empty() || tree != snapshot(repo, &brief.scope) {
         return Err(Failure::new("conflict", "matrix scope changed during execution"));
     }
-    validate_red(store, unit, attempt, repo)?;
+    validate_rows(store, unit, attempt, repo, entries)?;
     with_lock(store, false, || {
         if before != matrix_fence(store, unit, attempt)? {
             return Err(Failure::new("conflict", "matrix inputs changed during execution"));
@@ -312,7 +362,5 @@ pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res
         Ok(())
     })?;
     if let Some(error) = failed { return Err(error); }
-    proof_inputs::record(store,unit)?;
-    hooks::reviewer_start(store,&hooks::UnitId::new(unit),repo)?;
     Ok(())
 }
