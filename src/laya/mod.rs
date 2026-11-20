@@ -15,3 +15,4 @@ pub fn home_from_env() -> Option<PathBuf> {
 }
 
 pub use crate::base::laya_dir;
+pub(crate) use distill::install_receipt_reader;

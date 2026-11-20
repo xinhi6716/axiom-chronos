@@ -15,6 +15,8 @@ pub fn compose() {
     COMPOSED.get_or_init(|| {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
+        crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
         for installed in [
             crate::council::MemberUsage::install_claude_call(),
             crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),

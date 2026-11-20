@@ -119,6 +119,9 @@ fn known_pairs_exclude_unverified_and_export_only_safe_features() {
         "routing.jsonl",
         include_str!("fixtures/laya_distill/routing.jsonl"),
     );
+    let old_runs = old.join("receipts/runs.jsonl");
+    axiom::storage::archive::compress(&old_runs).unwrap();
+    assert!(!old_runs.exists() && axiom::storage::archive::archived_path(&old_runs).is_file());
     let result = run(&home, &out, &[&store, &old], false);
     let dataset = artifact(&out, "dataset.jsonl");
     let rows: Vec<Value> = dataset
