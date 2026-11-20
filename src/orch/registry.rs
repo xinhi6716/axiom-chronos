@@ -1,11 +1,10 @@
-use crate::base::{Failure, Res};
+use crate::base::{proc, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
-    process::Command,
 };
 
 const REGISTRY: &str = "engine/registry/gates.json";
@@ -28,7 +27,7 @@ fn conflict(message: impl Into<String>) -> Failure {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Res<String> {
-    let output = Command::new("git")
+    let output = proc::cmd("git")
         .current_dir(repo)
         .args(args)
         .output()
