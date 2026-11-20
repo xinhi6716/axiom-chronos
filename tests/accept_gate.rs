@@ -1400,3 +1400,124 @@ fn internal_rewrite_lib_compile_failure_recorded_not_run() {
         "internal rewrite that fails library compilation must be recorded NOT_RUN, never a pass: {outcomes:?}"
     );
 }
+
+const FULL_CT: &str = "cargo test --locked --offline --no-fail-fast";
+const DESKTOP_SMOKE: &str =
+    "cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml -j 1";
+
+fn fulltest_fixture(work: &Path, store: &Path) {
+    repo(work);
+    fs::create_dir_all(work.join("engine/registry")).unwrap();
+    fs::write(
+        work.join("engine/registry/gates.json"),
+        json!({"version": 1, "ci_suites": [FULL_CT], "entries": []}).to_string(),
+    )
+    .unwrap();
+    fs::write(store.join("modules.md"), format!("FULL TEST {FULL_CT}\n")).unwrap();
+}
+
+fn linux_output() -> axiom::base::proc::ShellRun {
+    axiom::base::proc::ShellRun {
+        exit_code: 0,
+        output: "fixture toolchain and test output\n".into(),
+        timed_out: false,
+    }
+}
+
+#[test]
+fn linux_fulltest_runs_the_entire_desktop_smoke_manifest() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    let tests = work.path().join("tests/desktop-smoke/tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(tests.join("isolation.rs"), "#[test] fn geometry() {}").unwrap();
+    fs::write(tests.join("png_gates.rs"), "#[test] fn evidence() {}").unwrap();
+    let calls = std::cell::RefCell::new(Vec::new());
+    let outcome = validation::fulltest_with_linux_runner(
+        store.path(), work.path(), Some("linux"), &|_, command, _| {
+            calls.borrow_mut().push(command.to_owned());
+            Ok(linux_output())
+        },
+    );
+    assert!(
+        outcome.is_ok() && calls.borrow().iter()
+            .flat_map(|call| call.split(" && ")).any(|step| step == DESKTOP_SMOKE),
+        "Linux must run the complete desktop-smoke manifest so portable tests in Win32-related files execute"
+    );
+}
+
+#[test]
+fn fulltest_includes_the_app_formal_virtual_list_suite() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    fs::create_dir(work.path().join("tests")).unwrap();
+    for name in ["formal_models", "formal_verify", "statechart", "formal_virtual_list"] {
+        fs::write(work.path().join(format!("tests/{name}.rs")), "").unwrap();
+    }
+    let calls = std::cell::RefCell::new(Vec::new());
+    let outcome = validation::fulltest_with_linux_runner(
+        store.path(), work.path(), Some("linux"), &|_, command, _| {
+            calls.borrow_mut().push(command.to_owned());
+            Ok(linux_output())
+        },
+    );
+    let expected = format!("{FULL_CT} --features app --test formal_virtual_list");
+    assert!(
+        outcome.is_ok() && calls.borrow().iter()
+            .flat_map(|call| call.split(" && ")).any(|step| step == expected),
+        "section 8 must run the app-feature virtual-list suite after formal verification lands"
+    );
+}
+
+#[test]
+fn fulltest_step_deadline_records_the_step_and_stops() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    let expired = "cargo build --locked --offline";
+    let calls = std::cell::RefCell::new(Vec::new());
+    let outcome = validation::fulltest_with_linux_runner(
+        store.path(), work.path(), Some("linux"), &|_, command, _| {
+            calls.borrow_mut().push(command.to_owned());
+            Ok(axiom::base::proc::ShellRun {
+                timed_out: command.split(" && ").any(|step| step == expired),
+                ..linux_output()
+            })
+        },
+    );
+    let log = fs::read_to_string(store.path().join("evidence/full.jsonl")).unwrap_or_default();
+    let row = log.lines().last().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    assert!(
+        outcome.is_err_and(|e| e.kind == "fulltest_failed" && e.message.contains("deadline"))
+            && row.is_some_and(|r| r["failed_step"] == expired && r["cause"] == "deadline"
+                && r["exit"].as_i64().is_some_and(|n| n != 0))
+            && calls.borrow().last().is_some_and(|cmd| cmd == expired),
+        "a section 8 deadline must stop at the expired step and publish its name and cause"
+    );
+}
+
+#[test]
+fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    record_full_rows(store.path(), &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)]);
+    let runner = |_: &Path, _: &str, _: Duration| {
+        Err(axiom::base::Failure::new("platform_unavailable", "Linux fixture offline"))
+    };
+    let outcome = validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &runner);
+    let gate = validation::integration_gate(store.path(), work.path(), &tree);
+    assert!(
+        outcome.is_err_and(|e| e.kind == "platform_unavailable")
+            && gate.is_err_and(|e| e.kind == "integration_gate" && e.message.contains("linux")),
+        "an unavailable Linux rerun must invalidate the previous pass for the same candidate"
+    );
+    validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &|_, _, _| {
+        Ok(linux_output())
+    }).unwrap();
+    assert!(validation::integration_gate(store.path(), work.path(), &tree).is_ok(),
+        "a subsequent completed Linux pass must restore eligibility");
+}
