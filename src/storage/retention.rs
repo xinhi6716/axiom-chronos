@@ -3,6 +3,7 @@ use super::{archive, ledger, Class, Entry, EntryState, Ledger, Owner, Policy};
 use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -221,30 +222,52 @@ fn collect_files(
     }
     Ok(())
 }
+fn installed_engine_directory(root: &Path, path: &Path) -> Res<Option<fs::Metadata>> {
+    if !path.parent().is_some_and(|parent| same(parent, root)) {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir().then_some(metadata)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e)),
+    }
+}
+
+fn obsolete_engine_copies(entries: &[Entry], root: &Path, current: &Path) -> Res<HashSet<i64>> {
+    let mut obsolete = HashSet::new();
+    let mut previous = None;
+    for entry in entries.iter().filter(|e| e.class == Class::EngineCopy && !same(&e.path, current)) {
+        let Some(metadata) = installed_engine_directory(root, &entry.path)? else {
+            continue;
+        };
+        let last_used = if entry.last_used_ms > 0 {
+            entry.last_used_ms
+        } else {
+            let modified = metadata.modified().map_err(error)?;
+            let age = modified.duration_since(UNIX_EPOCH).map_err(error)?;
+            age.as_millis().min(i64::MAX as u128) as i64
+        };
+        obsolete.insert(entry.id);
+        if previous.is_none_or(|(at, _)| last_used >= at) {
+            previous = Some((last_used, entry.id));
+        }
+    }
+    if let Some((_, id)) = previous {
+        obsolete.remove(&id);
+    }
+    Ok(obsolete)
+}
+
 pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64, build_id: &str) -> Res<Plan> {
     let ledger = Ledger::open(home)?;
     let entries = ledger.entries()?;
     let mut result = Plan::default();
-    let current = ledger::normalize(&home.join("engine").join(format!(
+    let root = ledger::normalize(&home.join("engine"));
+    let current = ledger::normalize(&root.join(format!(
         "{}-{build_id}",
         env!("CARGO_PKG_VERSION")
     )));
-    let previous = entries
-        .iter()
-        .filter(|e| e.class == Class::EngineCopy && !same(&e.path, &current))
-        .max_by_key(|e| {
-            if e.last_used_ms > 0 {
-                e.last_used_ms
-            } else {
-                fs::metadata(&e.path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-                    .unwrap_or(0)
-            }
-        })
-        .map(|e| e.id);
+    let obsolete = obsolete_engine_copies(&entries, &root, &current)?;
     let system_time = UNIX_EPOCH
         .checked_add(Duration::from_millis(now_ms.max(0) as u64))
         .unwrap_or(UNIX_EPOCH);
@@ -255,7 +278,7 @@ pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64, build_id: &st
                 Some("orphan_scratch")
             }
             Class::BuildCache if !used => cache_reason(e, policy, mode, now_ms),
-            Class::EngineCopy if !used && !same(&e.path, &current) && Some(e.id) != previous => {
+            Class::EngineCopy if !used && obsolete.contains(&e.id) => {
                 Some("engine_retention")
             }
             _ => None,
@@ -343,6 +366,11 @@ fn check(home: &Path, ledger: &Ledger, item: &Planned) -> Res<Option<String>> {
     if item.action == Action::Delete {
         if !SAFE_CLASSES.contains(&item.class) {
             return Ok(Some("class is protected".into()));
+        }
+        if item.class == Class::EngineCopy
+            && installed_engine_directory(&ledger::normalize(&home.join("engine")), &item.path)?.is_none()
+        {
+            return Ok(Some("entry is not an installed engine directory".into()));
         }
         if item.class == Class::BuildCache && shared_busy(e) {
             return Ok(Some("shared cache has users".into()));
