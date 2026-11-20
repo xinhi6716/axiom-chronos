@@ -387,8 +387,8 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             ("unit", "supersede") => {
                 let id = required(arg(args, 2)?, "unit id")?;
                 let by = required(&required_option(args, "--by")?, "--by")?;
-                let row = locked(store, force, &mut note, || supersede(store, &id, &by))?;
-                let next = crate::orch::next_step_for(store, &by)?;
+                let (row, scan) = locked(store, force, &mut note, || supersede(store, &id, &by))?;
+                let next = scan.next_step(&by)?;
                 let mut value = serde_json::to_value(&row).unwrap();
                 value["next"] = serde_json::json!(next);
                 Ok(emit(value, format!("{}\n{next}", unit_line(&row)), json))

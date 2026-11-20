@@ -342,7 +342,7 @@ impl<'a> Scan<'a> {
     pub(crate) fn new(store: &'a Path) -> Res<Self> {
         Ok(Self::with_units(store, read_units(store)?))
     }
-    fn with_units(store: &'a Path, units: Vec<Unit>) -> Self {
+    pub(crate) fn with_units(store: &'a Path, units: Vec<Unit>) -> Self {
         Self {
             store,
             units,
@@ -357,6 +357,9 @@ impl<'a> Scan<'a> {
     }
     pub(crate) fn units(&self) -> &[Unit] {
         &self.units
+    }
+    pub(crate) fn after_unit_change(self, units: Vec<Unit>) -> Self {
+        Self { map: self.map, ..Self::with_units(self.store, units) }
     }
     fn claims(&self) -> Res<&[DiskClaim]> {
         if let Some(claims) = self.claims.get() {

@@ -1,8 +1,10 @@
 use super::*;
+use crate::orch::lifecycle::Scan;
 
-pub(super) fn supersede(store: &Path, id: &str, by: &str) -> Res<Unit> {
-    let mut rows = read_units(store)?;
-    let (out, cross_track) = supersede_rows(store, &mut rows, id, by)?;
+pub(super) fn supersede<'a>(store: &'a Path, id: &str, by: &str) -> Res<(Unit, Scan<'a>)> {
+    let scan = Scan::new(store)?;
+    let mut rows = scan.units().to_vec();
+    let (out, cross_track) = supersede_rows(store, &mut rows, id, by, &scan)?;
     save_units(store, &rows)?;
     if let Some((old_track, new_track, basis)) = cross_track {
         crate::orch::events::append_event(
@@ -13,13 +15,14 @@ pub(super) fn supersede(store: &Path, id: &str, by: &str) -> Res<Unit> {
             serde_json::json!({"old": id, "new": by, "old_track": old_track, "new_track": new_track, "basis": basis}),
         )?;
     }
-    Ok(out)
+    Ok((out, scan.after_unit_change(rows)))
 }
 fn supersede_rows(
     store: &Path,
     rows: &mut [Unit],
     id: &str,
     by: &str,
+    scan: &Scan<'_>,
 ) -> Res<(Unit, Option<(String, String, &'static str)>)> {
     let find = |name: &str| {
         rows.iter()
@@ -48,10 +51,7 @@ fn supersede_rows(
             format!("unit {id} has a running claim; wait for its result or release it, then supersede it"),
         ));
     }
-    let derived = crate::orch::derive_state(
-        &crate::orch::evidence(store, id)?,
-        crate::orch::needs_accept(store, id)?,
-    );
+    let derived = scan.state(old)?;
     if old.state == "verified" || derived == "verified" {
         return Err(fail(format!(
             "unit {id} is verified and cannot be superseded; if its files changed, run orch accept <module> --repo <dir> first"
@@ -60,11 +60,7 @@ fn supersede_rows(
     let cross_track = if old.track != new.track {
         let basis = if new.state == "verified" {
             Some("state")
-        } else if read_units(store)?.iter().any(|u| u.id == by)
-            && crate::orch::derive_state(
-                &crate::orch::evidence(store, by)?,
-                crate::orch::needs_accept(store, by)?,
-            ) == "verified"
+        } else if scan.units().iter().any(|u| u.id == by) && scan.state(new)? == "verified"
         {
             Some("evidence")
         } else {
@@ -176,8 +172,9 @@ pub(super) fn plan_fix(
         .filter(|u| standing_unit(&rows, u).is_some_and(|end| end.id == old))
         .map(|u| u.id.clone())
         .collect::<Vec<_>>();
+    let scan = Scan::with_units(store, rows.clone());
     rows.push(row.clone());
-    supersede_rows(store, &mut rows, old, &row.id)?;
+    supersede_rows(store, &mut rows, old, &row.id, &scan)?;
     let mut fix_units = Vec::new();
     for unit in &chain {
         if fixed_unit(store, unit)?.is_some() {

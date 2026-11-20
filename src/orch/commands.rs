@@ -36,6 +36,17 @@ fn cut(text: &str) -> String {
     result
 }
 
+fn readiness(store: &Path) -> Res<(String, serde_json::Value)> {
+    let scan = lifecycle::Scan::new(store)?;
+    let ids = scan.ready()?;
+    let waiting = scan.waiting()?;
+    let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
+    for w in waiting {
+        text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
+    }
+    Ok((text, serde_json::json!({"ready": ids, "waiting": waiting})))
+}
+
 pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     let cmd = args.first()?.as_str();
     if ![
@@ -268,21 +279,8 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 ))
             }
             "ready" => {
-                let ids = ready_units(store)?;
-                let waiting = waiting_units(store)?;
-                let mut text: String = if ids.is_empty() {
-                    "(none ready)".into()
-                } else {
-                    ids.join("\n")
-                };
-                for w in &waiting {
-                    text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
-                }
-                Ok((
-                    0,
-                    text,
-                    serde_json::json!({"ready": ids, "waiting": waiting}),
-                ))
+                let (text, value) = readiness(store)?;
+                Ok((0, text, value))
             }
             "verify" => {
                 let repo = Path::new(option("--repo")?);
@@ -303,8 +301,11 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 } else {
                     (None, None)
                 };
-                let next = next_step_for(store, unit)?;
-                let state = derive_state(&evidence(store, unit)?, needs_accept(store, unit)?);
+                let scan = lifecycle::Scan::new(store)?;
+                let next = scan.next_step(unit)?;
+                let row = scan.units().iter().find(|u| u.id == *unit)
+                    .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+                let state = scan.state(row)?;
                 let output_file = store.join("reports").join(format!("{unit}.verify.txt"));
                 let mut value = summary::summary(
                     Some(result.exit_code),
@@ -489,16 +490,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     base::atomic_write(&default_path, data.as_bytes())
                         .map_err(|e| Failure::new("io", e.to_string()))?;
                 }
-                let ids = ready_units(store)?;
-                let waiting = waiting_units(store)?;
-                let mut ready_text = if ids.is_empty() {
-                    "(none ready)".into()
-                } else {
-                    ids.join("\n")
-                };
-                for w in &waiting {
-                    ready_text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
-                }
+                let (ready_text, mut value) = readiness(store)?;
                 let mut text = format!("{}\t{}\n{ready_text}", rows[0].0, rows[0].1);
                 let serious: Vec<_> = v.findings.iter().filter(|f| f.is_serious()).collect();
                 if !serious.is_empty() {
@@ -509,11 +501,9 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     text.push_str(&format!("\n  {}", cut(&format!("#{} {severity} {} {}: {}", f.number, f.check, f.location, f.evidence))));
                     serde_json::json!({"number":f.number,"severity":severity,"check":f.check,"location":f.location,"evidence":cut(&f.evidence)})
                 }).collect();
-                Ok((
-                    0,
-                    text,
-                    serde_json::json!({"states": rows, "ready": ids, "waiting": waiting, "findings":findings}),
-                ))
+                value["states"] = serde_json::json!(rows);
+                value["findings"] = serde_json::json!(findings);
+                Ok((0, text, value))
             }
             "waive" => {
                 let unit = args

@@ -7,7 +7,7 @@ mod command_cost_fixture;
 #[test]
 fn p95_on_150_units() {
     use command_cost_fixture::{commands, generate, label, UNITS};
-    use std::{collections::BTreeMap, process::Command, time::{Duration, Instant}};
+    use std::{collections::BTreeMap, io::Write, process::Command, time::{Duration, Instant}};
     const SAMPLES: usize = 30;
     let mut timings = BTreeMap::<String, Vec<Duration>>::new();
     let mut failures = Vec::new();
@@ -31,12 +31,13 @@ fn p95_on_150_units() {
         }
     }
     for (command, mut samples) in timings {
-        eprintln!("A11 {command} samples_us={:?}", samples.iter().map(Duration::as_micros).collect::<Vec<_>>());
+        let raw: Vec<_> = samples.iter().map(Duration::as_micros).collect();
         samples.sort_unstable();
         assert_eq!(samples.len(), SAMPLES, "{command} must retain every sample");
         let percentile = |p: usize| samples[(p * SAMPLES).div_ceil(100) - 1];
         let max = *samples.last().unwrap();
-        eprintln!("A11 {command} n={SAMPLES} p50={:?} p95={:?} p99={:?} max={max:?}", percentile(50), percentile(95), percentile(99));
+        writeln!(std::io::stderr().lock(), "A11 {command} n={SAMPLES} p50={:?} p95={:?} p99={:?} max={max:?} samples_us={raw:?}",
+            percentile(50), percentile(95), percentile(99)).unwrap();
         if percentile(95) >= Duration::from_secs(2) || max > Duration::from_secs(60) {
             failures.push(format!("{command}: p95 {:?}, maximum {max:?}", percentile(95)));
         }
