@@ -26,7 +26,7 @@
     "perf-final": "cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test perf_gates",
     "final": "cargo test --locked --offline --no-fail-fast --test r11_finish --test r11_merge --test release && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test release_gates --test release_evidence"
   },
-  "tariff_sha256": "8b693999a212d535e19070cd97a137970db5703d2b7a4e65884a32f51afab847",
+  "tariff_sha256": "f3a860427bcaa323bddf01432931c18a52ae3d7d85d21647b59e2826e6409b87",
   "rules_sha256": "2b4c780eaab89a80c5d0938a236a75831752351373b841a41becec0602053c0e",
   "scoring_sha256": "4d846a4c811c2d7eaebf9b45046600213bf77cba7ab6599a70c554e0143db58e"
 }

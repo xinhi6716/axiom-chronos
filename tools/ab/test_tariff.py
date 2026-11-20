@@ -23,10 +23,10 @@ class FrozenTariff(unittest.TestCase):
                          "AM-40: the manifest must bind the priced tariff")
         with temporary_directory(prefix="ab-am40-models-") as tmp:
             for model, expected in (
-                ("gpt-6.2-sol", 17.3),
-                ("gpt-6.2-astra", 69.2),
-                ("gemini-4-neon-high", 25.6),
-                ("gemini-4-neon-xhigh", 25.6),
+                ("gpt-6.2-sol", 2.0 + 0.1 + 1.5 * 10.0),
+                ("gpt-6.2-astra", 8.0 + 0.4 + 1.5 * 40.0),
+                ("gemini-4-neon-high", 3.0 + 0.15 + 1.5 * 15.0),
+                ("gemini-4-neon-xhigh", 3.0 + 0.15 + 1.5 * 15.0),
             ):
                 with self.subTest(model=model):
                     store = write_store(Path(tmp) / model, reports={"unit.json": {

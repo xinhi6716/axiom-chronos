@@ -147,6 +147,20 @@
       "input_cached": 1.0,
       "output": 50.0
     },
+    "gpt-6.2-astra": {
+      "input_uncached": 8.0,
+      "input_cached": 0.4,
+      "output": 40.0,
+      "sources": ["docs.litellm.ai/blog/gpt-6-2-astra-sol", "aipricing.guru", "aicatchup.com"],
+      "source_date": "2026-11-20"
+    },
+    "gpt-6.2-sol": {
+      "input_uncached": 2.0,
+      "input_cached": 0.1,
+      "output": 10.0,
+      "sources": ["docs.litellm.ai/blog/gpt-6-2-astra-sol", "aipricing.guru", "aicatchup.com"],
+      "source_date": "2026-11-20"
+    },
     "gpt-6.1-sol": {
       "input_uncached": 2.0,
       "input_cached": 0.1,
@@ -265,6 +279,22 @@
       "input_cached": 0.0,
       "output": 0.0,
       "pooled": true
+    },
+    "gemini-4-neon-high": {
+      "input_uncached": 3.0,
+      "input_cached": 0.15,
+      "output": 15.0,
+      "provisional": true,
+      "sources": ["aiweekly.co", "aimlapi.com", "ai-tldr.dev"],
+      "source_date": "2026-11-21"
+    },
+    "gemini-4-neon-xhigh": {
+      "input_uncached": 3.0,
+      "input_cached": 0.15,
+      "output": 15.0,
+      "provisional": true,
+      "sources": ["aiweekly.co", "aimlapi.com", "ai-tldr.dev"],
+      "source_date": "2026-11-21"
     },
     "gemini-3.8-flash": {
       "input_uncached": 0.0,

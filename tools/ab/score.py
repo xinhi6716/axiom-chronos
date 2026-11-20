@@ -448,6 +448,8 @@ def score(run, tariff) -> dict:
         "codex_uncached_per_verified_module": tokens["uncached"] / len(verified) if verified else None,
         "claude_tokens_per_verified_module": claude_tokens / len(verified) if verified else None,
         "idle_tokens": idle_tokens if idle_known else None,
+        "provisional_tariff_models": sorted(
+            model for model, price in models.items() if price.get("provisional") is True),
     }
 
 
