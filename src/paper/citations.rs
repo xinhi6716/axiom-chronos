@@ -1,7 +1,7 @@
 mod decompositions;
 mod mark_ranges;
 
-use self::{decompositions::DECOMPOSITIONS, mark_ranges::MARK_RANGES};
+use self::{decompositions::deaccent, mark_ranges::MARK_RANGES};
 use crate::{
     base::Res,
     paper::{
@@ -68,13 +68,6 @@ pub fn normalize_openalex(value: &str) -> Option<String> {
     Some(format!("W{}", &s[1..]))
 }
 
-// Canonical decompositions containing combining marks, generated from Unicode data.
-fn deaccent(c: char) -> Option<&'static str> {
-    DECOMPOSITIONS
-        .binary_search_by_key(&c, |entry| entry.0)
-        .ok()
-        .map(|i| DECOMPOSITIONS[i].1)
-}
 fn is_mark(c: char) -> bool {
     let n = c as u32;
     MARK_RANGES
