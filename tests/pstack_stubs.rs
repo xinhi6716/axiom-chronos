@@ -475,22 +475,27 @@ fn axiom_sharpen_reaches_stub() {
     assert_stub("axiom sharpen", cli.run(&["sharpen"]));
 }
 
+fn assert_missing_wish(command: &str) {
+    let output = Cli::new().run(&[command]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "axiom {command}: {stderr}");
+    assert!(stderr.contains("invalid_argument"), "axiom {command}: {stderr}");
+    assert!(stderr.contains("expected --wish <id>"), "axiom {command}: {stderr}");
+}
+
 #[test]
 fn axiom_attach_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom attach", cli.run(&["attach"]));
+    assert_missing_wish("attach");
 }
 
 #[test]
 fn axiom_steer_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom steer", cli.run(&["steer"]));
+    assert_missing_wish("steer");
 }
 
 #[test]
 fn axiom_release_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom release", cli.run(&["release"]));
+    assert_missing_wish("release");
 }
 
 #[test]
