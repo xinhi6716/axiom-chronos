@@ -474,6 +474,21 @@ fn d1_unverified_release_waits_for_events_before_mutating() {
 }
 
 #[test]
+fn failed_peer_finish_does_not_wait_for_an_unrelated_event() {
+    let f = Fixture::new();
+    let units = f.store.join("units.tsv");
+    fs::write(&units, fs::read_to_string(&units).unwrap().replace("\tpending\t", "\tfailed\t")).unwrap();
+    let id = f.begin();
+    let holder = fs::File::create(f.store.join("events.lock")).unwrap();
+    holder.lock().unwrap();
+    let result = axiom::base::locks::with_test_tick(std::time::Duration::from_millis(10), || {
+        orch::finish_unit(&f.store, "a", &id, &f.repo, "sol", "fake", &json!({"status":"failed"}))
+    });
+    assert!(result.is_ok_and(|f| f.state == "failed"), "an already-failed peer must finish while another unit waits to publish its event");
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&id));
+}
+
+#[test]
 fn d1_reconcile_completes_intent_even_if_claim_still_exists() {
     let f = Fixture::new();
     let id = f.begin();
