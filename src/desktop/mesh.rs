@@ -2316,7 +2316,7 @@ impl Mesh {
         };
 
         let lang = *cx.global::<Lang>();
-        let mut make_labels = || -> [Option<AnyElement>; 4] {
+        let label_elements = {
             let research = state.ux.council.get(&run.session).map(|v| v.research_emblem(lang, &t, d));
             let paper = if state.ux.seams.paper.is_some() && research.is_some() {
                 let state = self.state.clone();
@@ -2325,25 +2325,23 @@ impl Mesh {
                     .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Paper(session.clone()), cx)))
                     .into_any_element())
             } else { None };
-            [Some(v_flex().items_center()
-                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child("C H R O N O S"))
-                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone()))
+            let caption = "C H R O N O S";
+            [Some(v_flex().id("mesh-caption").items_center()
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child(caption.test_text(caption)))
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone().test_text(sub)))
                 .into_any_element()), research,
                 state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d)), paper]
         };
-        // GPUI lays an element out once, so measuring and drawing each need a fresh set; the build has no driver side effects.
-        let measured = make_labels();
-        let label_elements = make_labels();
         let menu_id = self.menu.id();
         let menu_entries = self.menu.current().map(|(target, _)| state.menu_entries(target)).unwrap_or_default();
-        let sizes = measured.map(|element| element.map_or((0.0, 0.0), |mut element| {
-            let size = element.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
-            (f32::from(size.width), f32::from(size.height))
-        }));
-        let labels = label_boxes(&graph, view, core, (width, view_h), sizes);
-        let tooltip = self.menu.current().is_none().then(|| {
-            self.state.read(cx).run().and_then(|run| tip_node.and_then(|node| self.tooltip_view(node, run, &t, &labels, cx)))
-        }).flatten();
+        let mesh = this.clone();
+        let tip_node = tip_node.filter(|_| self.menu.current().is_none());
+        let layer = labels::draw_labels(label_elements, move |sizes, cx| {
+            let labels = label_boxes(&graph, view, core, (width, view_h), sizes);
+            let mesh = mesh.read(cx);
+            let tooltip = tip_node.and_then(|node| mesh.tooltip_view(node, mesh.state.read(cx).run()?, &t, &labels, cx));
+            (labels, tooltip)
+        });
         frames.finish(window);
         let dragging = self.drag.is_some_and(|d| d.moved);
         div()
@@ -2397,10 +2395,8 @@ impl Mesh {
                     .when(above, |this| this.child(edge_fade(t, true)))
                     .when(below, |this| this.child(edge_fade(t, false))),
             )
-            .children(label_elements.into_iter().zip(labels).filter_map(|(element, rect)| element.map(|element|
-                div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h)).child(element))))
+            .child(layer)
             .child(self.view_controls(zoom_label, &t, cx))
-            .when_some(tooltip, |this, tip| this.child(tip))
             .when_some(self.menu.current(), |this, (target, position)| {
                 let close = cx.entity().downgrade();
                 let mut menu = PopupMenu::new(menu_id, &t)
