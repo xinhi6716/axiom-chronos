@@ -193,9 +193,28 @@ fn production_uses_scaled_text_and_radii() {
 const COMPONENTS_IMPORT: &str = "use crate::desktop::components::{Button, IconButton, PopupMenu};";
 
 fn foreign_popup_menus(source: &str) -> Vec<String> {
-    source.lines().filter(|line| line.contains("PopupMenu") && line.trim() != COMPONENTS_IMPORT
-        && (line.contains("::PopupMenu") || line.contains("PopupMenu {") || line.trim_start().starts_with("use ")))
-        .map(str::to_string).collect()
+    use proc_macro2::{TokenStream, TokenTree};
+
+    fn scan(stream: TokenStream, found: &mut Vec<String>) {
+        let mut tokens = stream.into_iter().peekable();
+        let mut after_colon = false;
+        while let Some(token) = tokens.next() {
+            match &token {
+                TokenTree::Group(group) => scan(group.stream(), found),
+                TokenTree::Ident(name) if name == "PopupMenu" => {
+                    let bare_path = !after_colon
+                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+                    if !bare_path { found.push(name.to_string()); }
+                }
+                _ => {}
+            }
+            after_colon = matches!(token, TokenTree::Punct(p) if p.as_char() == ':');
+        }
+    }
+
+    let mut found = Vec::new();
+    scan(source.replace(COMPONENTS_IMPORT, "").parse().unwrap(), &mut found);
+    found
 }
 
 #[test]
