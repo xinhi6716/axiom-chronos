@@ -118,6 +118,9 @@ pub fn bind(
 /// Binds the owning modules at the host's composition boundary, before command dispatch.
 #[macro_export]
 macro_rules! install_accept_gates {
+    ($policy:path, $skills:path, $playbook:path, $prose:path, $linux:path) => {{
+        $crate::install_accept_gates!($policy, $skills, $playbook, $prose)
+    }};
     ($policy:path, $skills:path, $playbook:path, $prose:path) => {{
         use $crate::orch::evidence::installation;
         use $playbook as playbook;
