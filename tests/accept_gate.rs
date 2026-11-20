@@ -1,3 +1,9 @@
+mod common;
+
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::orch::{
     self,
     validation::{self, ValidationKey},
@@ -1817,6 +1823,7 @@ fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
     }
     fs::create_dir(&work).unwrap();
     repo(&work);
+    let revision = proof_fixture::baseline(&work);
     fs::write(
         work.join("Cargo.toml"),
         "[package]\nname='lane'\nversion='0.1.0'\n",
@@ -1844,9 +1851,10 @@ while not ((root / peer).exists() and (root / "retention-checked").exists()):
     let invoke = |action: &str, label: &str, peer: &str| {
         let home = root.join(format!("{label}-home"));
         let store = report_store(&home);
-        let command = format!("python lane.py {label} {peer}");
+        let command = format!("\"{}\" lane.py {label} {peer}", common::python());
         let tree = orch::snapshot(&work, &["candidate.txt".into()]);
         unit_with_run(&store, "candidate.txt", &command, &tree);
+        proof_fixture::quality_receipt(&store, "u", "1-fixture", &revision, &tree);
         fs::write(
             store.join("modules.md"),
             format!(
@@ -2002,11 +2010,14 @@ fn verify_command_reuses_accept_only_for_the_same_scope_and_command() {
     fs::write(work.path().join("count.py"),
         "from pathlib import Path\np = Path('runs')\nn = int(p.read_text()) + 1 if p.exists() else 1\np.write_text(str(n))\nprint(n)\n"
     ).unwrap();
+    let command = format!("\"{}\" count.py", common::python());
     fs::write(store.join("modules.md"),
-        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `python count.py`\n"
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n")
     ).unwrap();
     let base = orch::snapshot(work.path(), &["candidate.txt".into()]);
-    unit_with_run(&store, "candidate.txt", "python count.py", &base);
+    unit_with_run(&store, "candidate.txt", &command, &base);
+    let revision = proof_fixture::baseline(work.path());
+    proof_fixture::quality_receipt(&store, "u", "1-fixture", &revision, &base);
     let invoke = |action: &str, id: &str| {
         orch::run(
             &store,
@@ -2047,7 +2058,7 @@ fn verify_command_reuses_accept_only_for_the_same_scope_and_command() {
     fs::write(work.path().join("outside.txt"), "new input").unwrap();
     fs::write(
         store.join("u.brief"),
-        "GOAL fixture\nSCOPE candidate.txt, outside.txt\nVERIFY python count.py\n",
+        format!("GOAL fixture\nSCOPE candidate.txt, outside.txt\nVERIFY {command}\n"),
     )
     .unwrap();
     let wider = invoke("verify", "u");
@@ -2228,6 +2239,8 @@ fn cached_accept_requires_current_measurement_for_a_worker_ceiling_claim() {
     repo(work.path());
     let scope = orch::snapshot(work.path(), &["candidate.txt".into()]);
     unit_with_run(&store, "candidate.txt", "echo ok", &scope);
+    let revision = proof_fixture::baseline(work.path());
+    proof_fixture::quality_receipt(&store, "u", "1-fixture", &revision, &scope);
     fs::write(
         store.join("modules.md"),
         "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
@@ -2256,12 +2269,11 @@ fn cached_accept_requires_current_measurement_for_a_worker_ceiling_claim() {
     let measurement = store.join("bench.json");
     fs::write(&measurement, r#"{"p95_ms":12.4}"#).unwrap();
     let record = |tree: &str| {
-        let proof = json!({
-            "v": 1, "unit": "u", "attempt_id": "1-fixture", "tree": tree,
-            "e04_proof": {"status": "PASS", "kind": "profile_pair", "artifact": measurement,
-                "base": "base-profile", "change": "change-profile", "method_sha256": "a".repeat(64)}
+        let mut proof = proof_fixture::quality_proof(&store, "u", "1-fixture", &revision, tree);
+        proof["e04_proof"] = json!({"status": "PASS", "kind": "profile_pair", "artifact": measurement,
+            "base": "base-profile", "change": "change-profile", "method_sha256": "a".repeat(64)
         });
-        fs::write(store.join("evidence/proof.jsonl"), format!("{proof}\n")).unwrap();
+        orch::proof::record(&store, "u", &proof).unwrap();
     };
     record("tree:other-revision");
     let stale = accept();

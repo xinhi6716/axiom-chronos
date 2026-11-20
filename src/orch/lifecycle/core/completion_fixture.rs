@@ -50,6 +50,10 @@ pub fn revision(repo: &Path) -> String {
 
 #[allow(dead_code)]
 pub fn quality_receipt(store: &Path, unit: &str, attempt: &str, revision: &str, tree: &str) {
+    orch::proof::record(store, unit, &quality_proof(store, unit, attempt, revision, tree)).unwrap();
+}
+
+pub fn quality_proof(store: &Path, unit: &str, attempt: &str, revision: &str, tree: &str) -> Value {
     let brief = orch::unit_brief(store, unit).unwrap();
     let mut runs = vec![
         json!({"kind":"types","status":"PASS","command":"echo types","exit":0}),
@@ -60,14 +64,14 @@ pub fn quality_receipt(store: &Path, unit: &str, attempt: &str, revision: &str, 
     runs.extend(matrix.chain(fallback).map(|command| {
         json!({"kind":"matrix","status":"PASS","command":command,"exit":0})
     }));
-    orch::proof::record(store, unit, &json!({
+    json!({
         "v":1, "unit":unit, "attempt_id":attempt, "tree":tree,
         "e01_revision":{"status":"PASS","commit":revision},
         "e02_repro":{"status":"NOT_RUN"},
         "e03_run":runs,
         "e04_proof":{"kind":"log","status":"PASS","artifact":format!("reports/{unit}.verify.txt")},
         "e05_limits":{"status":"PASS","not_run":[]}
-    })).unwrap();
+    })
 }
 
 #[allow(dead_code)]
