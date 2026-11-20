@@ -46,6 +46,7 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
     ("pstack-map/accept-gate.toml", include_str!("../../engine/pstack-map/accept-gate.toml")),
     ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
+    ("pstack-map/council-gate.toml", include_str!("../../engine/pstack-map/council-gate.toml")),
     ("pstack-map/orch-core.toml", include_str!("../../engine/pstack-map/orch-core.toml")),
     ("pstack-map/playbook-router.toml", include_str!("../../engine/pstack-map/playbook-router.toml")),
     ("pstack-map/prose-lint.toml", include_str!("../../engine/pstack-map/prose-lint.toml")),
