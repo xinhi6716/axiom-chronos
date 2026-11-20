@@ -613,7 +613,7 @@ fn pm_qa_hook_uses_its_own_verdict_and_binding() {
         }
     }
     copy_dir(&f.store, &target);
-    let start = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":f.repo,"agent_id":"dispatcher","agent_type":"chronos:dispatcher","tool_name":"Agent","tool_input":{"subagent_type":"chronos:pm-qa"}});
+    let start = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":f.repo,"agent_id":"dispatcher","agent_type":"chronos:dispatcher","tool_name":"Agent","tool_input":{"subagent_type":"chronos:pm-qa","prompt":"Review the acceptance criteria."}});
     let allowed = axiom::hook::handle(&start, Some(&home), false);
     assert!(allowed
         .as_ref()

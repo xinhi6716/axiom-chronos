@@ -36,10 +36,10 @@ fn prompt(text: &str) -> Value {
     e
 }
 fn question(n: usize) -> Value {
-    tool("AskUserQuestion", json!({"questions":vec![json!({}); n]}))
+    tool("AskUserQuestion", json!({"class":"preference","questions":vec![json!({}); n]}))
 }
 fn dispatch(name: &str) -> Value {
-    tool(name, json!({"subagent_type":"chronos:dispatcher"}))
+    tool(name, json!({"subagent_type":"chronos:dispatcher","prompt":"Decide the next action."}))
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn dispatch_agent_and_task() {
         goal::set_mode(h, "s", "change").unwrap();
         denial(call(h, &sub(dispatch(name))));
         assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
-        assert!(call(h, &dispatch(name)).is_none());
+        assert_eq!(call(h, &dispatch(name)).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
         assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
         denial(call(h, &question(1)));
     }
@@ -226,7 +226,7 @@ fn mode_restrictions() {
                 let e = dispatch(name);
                 let e = if agent { sub(e) } else { e };
                 if mode == Some("change") && !agent {
-                    assert!(call(h, &e).is_none());
+                    assert_eq!(call(h, &e).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
                 } else {
                     denial(call(h, &e));
                 }
@@ -494,7 +494,9 @@ fn hook_process(home: &Path, plugin: Option<&Path>, event: &Value) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
     command
         .arg("hook")
+        .env("AXIOM_HOME", home)
         .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_HEADLESS")
         .env_remove("CLAUDE_PLUGIN_ROOT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -511,7 +513,51 @@ fn hook_process(home: &Path, plugin: Option<&Path>, event: &Value) -> Value {
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0));
-    serde_json::from_slice(&output.stdout).unwrap()
+    if output.stdout.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn dispatcher_agent_prompt_gets_selected_skill_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let plugin = plugin_at(dir.path(), None);
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
+    goal::set_mode(&home, "s", "change").unwrap();
+
+    let text = |path: &str| std::fs::read_to_string(plugin.join(path)).unwrap();
+    let dispatch = text("DISPATCH.md");
+    let mode = text("pstack/skills/poteto-mode/SKILL.md");
+    let how = text("pstack/skills/how/SKILL.md");
+    let no_comments = text("pstack/skills/no-comments/SKILL.md");
+    let show_work = text("pstack/skills/show-me-your-work/SKILL.md");
+    for (agent, role, selected, excluded) in [
+        ("chronos:dispatcher", "coordinator", &how, &no_comments),
+        ("chronos:reviewer", "verifier", &no_comments, &how),
+        ("chronos:astra", "coordinator", &show_work, &how),
+    ] {
+        let original = "Decide the next action.";
+        let input = json!({"subagent_type":agent,"description":"Inspect the evidence","prompt":original});
+        let output = hook_process(&home, Some(&plugin), &tool("Agent", input.clone()));
+        let hook_output = &output["hookSpecificOutput"];
+        assert_eq!(hook_output["permissionDecision"], "allow", "missing contract delivery for {agent}: {output}");
+        let updated = &hook_output["updatedInput"];
+        let prompt = updated["prompt"].as_str().unwrap();
+        let role_text = text(&format!("pstack/roles/{role}.md"));
+        assert!(prompt.starts_with("<chronos-contract>\n"), "missing contract prefix for {agent}");
+        assert!(prompt.contains(&dispatch), "missing installed dispatch contract for {agent}");
+        assert_eq!(prompt.matches(&mode).count(), 1, "missing or repeated poteto-mode skill for {agent}");
+        assert!(prompt.contains(&role_text), "missing installed {role} role for {agent}");
+        assert!(prompt.contains(selected), "missing trigger-selected skill for {agent}");
+        assert!(!prompt.contains(excluded), "unselected skill leaked to {agent}");
+        assert!(prompt.ends_with(&format!("</chronos-contract>\n\n{original}")), "original prompt was changed for {agent}");
+        assert_eq!(updated["description"], input["description"]);
+        assert_eq!(updated["subagent_type"], input["subagent_type"]);
+    }
 }
 #[test]
 fn plugin_of_another_version_stops_the_wish_before_a_goal_opens() {

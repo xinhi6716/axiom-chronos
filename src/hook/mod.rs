@@ -11,10 +11,14 @@ use std::{
 };
 
 pub mod context;
+mod contract;
 mod events;
+mod policy;
+mod pre_tool;
 pub mod review;
 
 pub use events::{handle, handle_from_plugin};
+pub use policy::read_only_bash;
 
 const CODEX: &str = "mcp__plugin_chronos_bridge__codex_run";
 const GOAL: &str = "mcp__plugin_chronos_bridge__goal";
@@ -76,128 +80,6 @@ fn real(path: &Path) -> PathBuf {
 fn inside(home: &Path, path: &str, cwd: Option<&str>) -> bool {
     absolute(path, cwd).is_some_and(|p| real(&p).starts_with(real(&normalize(home))))
 }
-/// Goals, units, claims and evidence change only through the engine's own gates, under the
-/// path as written or the one a link leads to.
-fn engine_state(home: &Path, path: &str, cwd: Option<&str>) -> bool {
-    let Some(path) = absolute(path, cwd) else {
-        return false;
-    };
-    let home = normalize(home);
-    state_file(&home, &path) || state_file(&real(&home), &real(&path))
-}
-fn state_file(home: &Path, path: &Path) -> bool {
-    let fold = |p: &Path| -> PathBuf {
-        if cfg!(windows) {
-            p.to_string_lossy().to_lowercase().into()
-        } else {
-            p.to_path_buf()
-        }
-    };
-    let Ok(rest) = fold(path).strip_prefix(fold(home)).map(Path::to_path_buf) else {
-        return false;
-    };
-    let parts: Vec<_> = rest.iter().map(|c| c.to_string_lossy()).collect();
-    let parts: Vec<&str> = parts.iter().map(|c| c.as_ref()).collect();
-    match parts.as_slice() {
-        ["goals", ..] => true,
-        ["orchestrate", _, file] => {
-            ["units.tsv", "claims.tsv"].contains(file) || file.starts_with(".orch.lock")
-        }
-        ["orchestrate", _, "reports", file] => file.ends_with(".evidence.tsv"),
-        ["orchestrate", _, _, file] => {
-            ["units.tsv", "claims.tsv"].contains(file) || file.starts_with(".orch.lock")
-        }
-        ["orchestrate", _, _, "reports", file] => file.ends_with(".evidence.tsv"),
-        _ => false,
-    }
-}
-/// A variable that chooses which program runs makes even `git diff` a write.
-fn steers_execution(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name == "PATH"
-        || name == "RIPGREP_CONFIG_PATH"
-        || ["GIT_", "LD_", "DYLD_"].iter().any(|p| name.starts_with(p))
-}
-
-pub fn read_only_bash(command: &str) -> bool {
-    if command.contains("$(") || command.contains('`') {
-        return false;
-    }
-    static REDIR: OnceLock<regex::Regex> = OnceLock::new();
-    let redir =
-        REDIR.get_or_init(|| regex::Regex::new(r"2>&1|[12]?>/dev/null(\s|$|[;&|])").unwrap());
-    let cleaned = redir.replace_all(command, "$1");
-    if cleaned.contains('>') || cleaned.contains('<') {
-        return false;
-    }
-    for segment in cleaned.split(['&', '|', ';', '\n', '\r']) {
-        let mut words = segment.split_whitespace().peekable();
-        while words.peek().is_some_and(|w| {
-            w.split_once('=').is_some_and(|(k, _)| {
-                !k.is_empty()
-                    && !steers_execution(k)
-                    && k.chars().enumerate().all(|(i, c)| {
-                        c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                    })
-            })
-        }) {
-            words.next();
-        }
-        let Some(cmd) = words.next() else {
-            if !segment.trim().is_empty() {
-                return false;
-            }
-            continue;
-        };
-        match cmd {
-            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "grep" | "which" | "type" => {
-                ()
-            }
-            "rg" => {
-                if words.any(|w| w == "--pre" || w.starts_with("--pre=")) {
-                    return false;
-                }
-            }
-            "find" => {
-                if words.any(|w| {
-                    w == "-delete"
-                        || w.starts_with("-exec")
-                        || w.starts_with("-fprint")
-                        || w == "-ok"
-                        || w == "-okdir"
-                        || w == "-fls"
-                }) {
-                    return false;
-                }
-            }
-            "git" => {
-                let subcommand = words.next();
-                if !subcommand.is_some_and(|w| {
-                    [
-                        "status",
-                        "diff",
-                        "log",
-                        "show",
-                        "rev-parse",
-                        "ls-files",
-                        "blame",
-                    ]
-                    .contains(&w)
-                }) {
-                    return false;
-                }
-                if matches!(subcommand, Some("diff" | "log" | "show"))
-                    && words.any(|w| w == "--output" || w.starts_with("--output="))
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    !command.trim().is_empty()
-}
-
 pub fn stop_reason(session: &str, goal: &Goal) -> String {
     let mut text = format!("Chronos goal {session} is still active. Take the next step through the chronos agents, or close it with the bridge goal tool: status done once it is verified, status blocked with what only the user can provide.");
     if goal.interjection.is_some() {
@@ -255,13 +137,6 @@ fn agent_running(event: &Value) -> bool {
 
 const MAX_WHOLE_READ: u64 = 256 * 1024;
 pub(crate) use crate::base::MAX_READ_LINES;
-
-fn waiting_loop(input: &Value) -> bool {
-    static WAIT: OnceLock<regex::Regex> = OnceLock::new();
-    let re = WAIT
-        .get_or_init(|| regex::Regex::new(r"(?i)\b(sleep|wait-(process|job|event))\b").unwrap());
-    re.is_match(input.get("command").and_then(Value::as_str).unwrap_or(""))
-}
 
 fn binary_read(path: &Path) -> bool {
     let binary = path
