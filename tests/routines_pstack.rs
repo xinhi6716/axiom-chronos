@@ -75,6 +75,9 @@ impl RoutineWork for Work {
     fn check_feature_map(&self, _: &Path) -> Res<()> {
         Ok(())
     }
+    fn maintenance_directory(&self, _: &Path) -> Res<PathBuf> {
+        Ok("verify".into())
+    }
     fn skill(&self, name: &str) -> Res<String> {
         if self.missing_skill == Some(name) {
             return Err(Failure::new("unknown_skill", name));
@@ -720,6 +723,133 @@ impl WishLauncher for TypedLauncher<'_> {
             work: self.1,
         })
     }
+}
+
+#[test]
+fn routine_status_exposes_the_silent_repro_outcome() {
+    let f = Fixture::new();
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 100).unwrap();
+    f.run().enable_benny(&project, "octo/project").unwrap();
+    let launcher = TypedLauncher(&f, &f.work);
+    runner::tick(&f.store, &f.clock, &[event()], &launcher, &f.approval).unwrap();
+
+    f.clock.set(100 + 45 * 60_000);
+    let tick = runner::tick(&f.store, &f.clock, &[], &launcher, &f.approval).unwrap();
+    assert!(tick.is_empty(), "deadline expiry is silent");
+    let rows = runner::status(&f.store, &f.clock).unwrap();
+    let repro = rows.iter().find(|row| row.routine == "repro").unwrap();
+    assert_eq!(
+        repro.last_outcome.as_deref(),
+        Some("no_verdict"),
+        "the Routine page receives the stored no-verdict outcome"
+    );
+    assert!(f.gh.posts.lock().unwrap().is_empty());
+    assert_eq!(f.work.wishes.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn repro_keeps_the_owned_outcome_if_claimed_during_approval() {
+    use axiom::seams::{ApprovalRequest, Decision, PersonApproval};
+
+    struct ClaimOnApproval<'a>(&'a FakeGh);
+    impl PersonApproval for ClaimOnApproval<'_> {
+        fn decide(&self, request: &ApprovalRequest) -> Decision {
+            if request.action == "launch_repro_investigation" {
+                self.0.report.lock().unwrap().assignees.push("owner".into());
+            }
+            Decision::Approved
+        }
+    }
+
+    let f = Fixture::new();
+    let project = f.project();
+    register_templates(&f.store, &project, "octo/project", 100).unwrap();
+    f.run().enable_benny(&project, "octo/project").unwrap();
+    let launcher = TypedLauncher(&f, &f.work);
+    let issue = event();
+    runner::tick(&f.store, &f.clock, &[issue], &launcher, &f.approval).unwrap();
+    f.gh.report.lock().unwrap().comments.push(Comment {
+        issue: Issue {
+            repo: "octo/project".into(),
+            number: 19,
+        },
+        author: "triage-bot".into(),
+        body: "[chronos:bug]".into(),
+        at_ms: 101,
+    });
+    f.clock.set(110);
+    runner::tick(&f.store, &f.clock, &[], &launcher, &ClaimOnApproval(&f.gh)).unwrap();
+
+    let persisted: serde_json::Value = serde_json::from_str(&f.persisted()).unwrap();
+    assert_eq!(
+        persisted["repro"]["event-19"]["status"],
+        "owned",
+        "a claimant during approval keeps the owned outcome"
+    );
+    assert_eq!(f.work.wishes.lock().unwrap().len(), 1);
+    assert!(f.gh.posts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn routine_status_exposes_the_saved_maintenance_outcome() {
+    let f = Fixture::new();
+    let project = f.project();
+    let verify = Path::new("verify");
+    fs::create_dir(project.join(verify)).unwrap();
+    fs::write(project.join(verify).join("SKILL.md"), "verification fixture").unwrap();
+    register_templates(&f.store, &project, "octo/project", 100).unwrap();
+    f.store.set_enabled("maintain-verify", true).unwrap();
+    let launcher = TypedLauncher(&f, &f.work);
+    runner::tick(&f.store, &f.clock, &[], &launcher, &f.approval).unwrap();
+    assert_eq!(
+        f.run().maintain("fixture-wish", &project, verify, &[]),
+        Ok(Maintenance::Clean)
+    );
+
+    let rows = runner::status(&f.store, &f.clock).unwrap();
+    let row = rows.iter().find(|row| row.routine == "maintain-verify").unwrap();
+    assert_eq!(
+        row.last_outcome.as_deref(),
+        Some("clean"),
+        "the Routine page receives the saved maintenance outcome"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn maintain_verify_fails_closed_on_unreadable_input() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    let routine = f.routine("maintain-verify");
+    let verify = Path::new("verify");
+    let file = routine.project_dir.join(verify).join("SKILL.md");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "original verification skill").unwrap();
+    let handle = f.run().begin_maintenance(&routine, verify).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let read = fs::read(&file);
+    if read.is_ok() {
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        return;
+    }
+    assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+
+    let result = f.run().maintain(
+        &handle,
+        &routine.project_dir,
+        verify,
+        &[(verify.join("SKILL.md"), b"updated skill".to_vec())],
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        error(result),
+        "io",
+        "an unreadable verification file is never replaced"
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), "original verification skill");
+    assert!(f.persisted().contains(r#""outcome": "blocked""#));
 }
 
 #[test]
