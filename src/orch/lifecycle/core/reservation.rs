@@ -48,7 +48,15 @@ impl Reservation {
             if lock_claims()?.get(&key(store, unit)).is_some_and(|a| a.attempt_id == c.attempt) || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
                 return Err(Failure::new("already_running", format!("unit {unit} is already running: {description}")));
             }
-            if read_checkpoint(store, unit).is_ok_and(|cp| cp.attempt_id == c.attempt && cp.unit == unit) {
+            let checkpoint = read_checkpoint(store, unit).ok().filter(|cp| cp.unit == unit);
+            if let Some(cp) = checkpoint.filter(|cp| {
+                cp.attempt_id == c.attempt || committed_id(&c.attempt).as_ref() == Some(&cp.attempt_id)
+            }) {
+                let marker = disk[i].attempt.clone();
+                if marker != cp.attempt_id {
+                    disk[i].attempt.clone_from(&cp.attempt_id);
+                    replace_peer_id(&mut disk, &marker, &cp.attempt_id);
+                }
                 let fence = Fence::read(store, u)?;
                 let old_pid = Some(std::mem::replace(&mut disk[i].pid, pid));
                 let row = disk[i].clone();
@@ -85,6 +93,23 @@ impl Reservation {
 
     pub(super) fn resume(&self) -> bool { self.old_pid.is_some() }
     pub(super) fn id(&self) -> &str { &self.row.attempt }
+    pub(super) fn previous_end(&self) -> attempts::AttemptEnd {
+        if self.old_pid.as_deref() == Some("") {
+            attempts::AttemptEnd::Interrupted
+        } else {
+            attempts::AttemptEnd::Crashed
+        }
+    }
+    pub(super) fn restore_checkpoint(&self, store: &Path) -> Res<()> {
+        let path = checkpoint_path(store, &self.row.unit);
+        match &self.fence.checkpoint {
+            Some(bytes) => base::atomic_write(&path, bytes),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        }.map_err(|e| Failure::new("io", e.to_string()))
+    }
     fn matches(&self, row: &DiskClaim) -> bool {
         let mut expected = self.row.clone();
         expected.peers.clone_from(&row.peers);
@@ -104,5 +129,20 @@ impl Reservation {
             save_claims(store, &disk)?;
         }
         Ok(())
+    }
+}
+
+pub(super) fn committed_id(marker: &str) -> Option<String> {
+    let (number, token) = marker.split_once("-reserve-")?;
+    Some(format!("{number}-{token}"))
+}
+
+pub(super) fn replace_peer_id(claims: &mut [DiskClaim], old: &str, new: &str) {
+    for claim in claims {
+        for peer in &mut claim.peers {
+            if peer == old {
+                *peer = new.to_owned();
+            }
+        }
     }
 }

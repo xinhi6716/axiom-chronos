@@ -110,6 +110,7 @@ fn finish_inner(
         attempt_id,
         armed: true,
     });
+    let mut committing = false;
     let result = finish_body(
         store,
         unit,
@@ -122,6 +123,7 @@ fn finish_inner(
         before,
         had_peers,
         base_tree,
+        &mut committing,
     );
     match result {
         Ok(finished) => {
@@ -132,9 +134,10 @@ fn finish_inner(
             Ok(finished)
         }
         Err(e) => {
-            if matches!(e.kind.as_str(), "conflict" | "lock_timeout") {
-                if let Some(rel) = release.as_mut() {
-                    rel.armed = false;
+            if let Some(rel) = release.as_mut() {
+                rel.armed = false;
+                if !committing && !matches!(e.kind.as_str(), "conflict" | "lock_timeout") {
+                    claims_impl::release_after_finish(store, unit, attempt_id)?;
                 }
             }
             Err(e)
@@ -155,6 +158,7 @@ fn finish_body(
     before: BTreeSet<String>,
     had_peers: bool,
     base_tree: String,
+    committing: &mut bool,
 ) -> Res<Finished> {
     let mut cp: Checkpoint = with_lock(store, false, || {
         check_owner(store, unit, attempt_id)?;
@@ -443,7 +447,6 @@ fn finish_body(
         pack,
         pack_error,
     };
-    let settled = cp.finished.is_some();
     cp.finished = Some(finished.clone());
     cp.finished_tree = snapshot(repo, &brief.scope);
     cp.stage = if finished.verify_exit.is_some() {
@@ -453,18 +456,11 @@ fn finish_body(
     }
     .into();
     cp.updated = base::now_iso();
+    *committing = true;
     with_lock(store, false, || {
         check_owner(store, unit, attempt_id)?;
-        write_checkpoint(store, &cp)?;
-        if !settled {
-            hooks::on_settle(
-                store,
-                attempt_id,
-                hooks::finish_end(&finished),
-                &attempts::Usage::default(),
-            )?;
-        }
-        Ok(())
+        hooks::on_settle(store, cp.accounting_id(), hooks::finish_end(&finished), &attempts::Usage::default())?;
+        write_checkpoint(store, &cp)
     })?;
     Ok(finished)
 }

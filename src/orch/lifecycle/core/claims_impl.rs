@@ -81,7 +81,7 @@ fn begin_inner(
         if !reservation.resume() { p.dirty = Some(dirty(repo)); }
         p
     });
-    let (result, opened) = with_lock(store, false, || { let result = (|| {
+    with_lock(store, false, || { let result = (|| {
         let units = read_units(store)?;
         let u = units
             .iter()
@@ -89,6 +89,7 @@ fn begin_inner(
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         let mut disk = read_claims(store)?;
         reservation.validate(store,u,&disk)?;
+        let reserved = disk.clone();
         u.refuse_superseded()?;
         let rows = evidence(store, unit)?;
         let mut past_peers = Vec::new();
@@ -96,7 +97,7 @@ fn begin_inner(
             let i = disk.iter().position(|c| c.unit == unit).unwrap();
             past_peers = disk.remove(i).peers;
         }
-        if let Some(index) = disk.iter().position(|c| c.unit == unit) {
+        let (brief, cp, before) = if let Some(index) = disk.iter().position(|c| c.unit == unit) {
             let c = &disk[index];
             let owner = claim_owner(store, c, &units);
             let text = owner_text(&owner);
@@ -118,13 +119,12 @@ fn begin_inner(
             let before = prepared.dirty.expect("begin requests dirty paths")?;
             disk[index].pid = std::process::id().to_string();
             let mut cp = cp;
+            hooks::on_settle(store, cp.accounting_id(), reservation.previous_end(), &attempts::Usage::default())?;
+            cp.receipt_id = Some(base::unique());
             cp.pid = std::process::id();
             cp.updated = base::now_iso();
-            write_checkpoint(store, &cp)?;
-            save_claims(store, &disk)?;
-            lock_claims()?.insert(key(store, unit), Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() });
-            return Ok((Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }), None));
-        }
+            (brief, cp, before)
+        } else {
         // A legacy store may have no run evidence; changed trees also do not
         // make an explicitly completed unit eligible for a new execution
         // (tests/resume_201.rs). units.tsv only caches the state, so evidence
@@ -193,7 +193,7 @@ fn begin_inner(
         // A completed unit passed the check above only because it was reusable;
         // it is not checked again, so a later tree change cannot start a worker.
         if completed || reusable(store, u, &rows, &prepared.tree, needs_accept(store, unit)?)? {
-            return Ok((None, None));
+            return Ok(None);
         }
         let count = rows.iter().filter(|r| r.kind == "run").count();
         if astra_required {
@@ -217,13 +217,15 @@ fn begin_inner(
             ));
         }
         let attempt = count as u32 + 1;
-        let attempt_id = reservation.id().to_owned();
+        let attempt_id = reservation::committed_id(reservation.id())
+            .ok_or_else(|| Failure::new("conflict", "fresh claim has no reservation marker"))?;
         let before = prepared.dirty.expect("begin requests dirty paths")?;
         let base = prepared.tree;
         past_peers.extend(disk.iter().map(|c| c.attempt.clone()));
         past_peers.sort();
         past_peers.dedup();
         let peers = past_peers;
+        reservation::replace_peer_id(&mut disk, reservation.id(), &attempt_id);
         for c in &mut disk {
             if !c.peers.contains(&attempt_id) { c.peers.push(attempt_id.clone()); }
         }
@@ -237,32 +239,34 @@ fn begin_inner(
             pid: std::process::id().to_string(),
             peers,
         });
-        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id: attempt_id.clone(), base_tree: base.clone(), brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
-        let opened = hooks::attempt_open(&cp.unit, role, &cp.attempt_id, &cp.stage, &cp.updated)?;
-        write_checkpoint(store, &cp)?;
-        save_claims(store, &disk)?;
-        lock_claims()?.insert(
-            key(store, unit),
-            Claim {
-                dirty: before,
-                attempt_id: attempt_id.clone(),
-                base,
-            },
-        );
-        Ok((Some(Begin::Run { brief, attempt, attempt_id }), Some(opened)))
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
+        (brief, cp, before)
+        };
+        let stage = match cp.stage.as_str() {
+            "worker_done" => "verify",
+            "verified" | "selfchecked" | "reviewed" => "review",
+            _ => "claimed",
+        };
+        let opened = hooks::attempt_open(unit, role, cp.accounting_id(), stage, &cp.updated)?;
+        hooks::on_claim(store, &opened)?;
+        let publish = (|| {
+            write_checkpoint(store, &cp)?;
+            save_claims(store, &disk)?;
+            let claim = Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() };
+            lock_claims()?.insert(key(store, unit), claim);
+            Ok(())
+        })();
+        if let Err(error) = publish {
+            hooks::on_settle(store, cp.accounting_id(), attempts::AttemptEnd::Interrupted, &attempts::Usage::default())?;
+            save_claims(store, &reserved)?;
+            reservation.restore_checkpoint(store)?;
+            return Err(error);
+        }
+        Ok(Some(Begin::Run { brief, attempt: cp.attempt, attempt_id: cp.attempt_id }))
     })();
-        if !matches!(result, Ok((Some(_), _))) { reservation.undo(store)?; }
+        if !matches!(result, Ok(Some(_))) { reservation.undo(store)?; }
         result
-    })?;
-    if let Some(opened) = opened {
-        hooks::on_claim(store, &opened).map_err(|mut error| {
-            if let Err(rollback) = clear_claim(store, unit, &opened.attempt_id, None) {
-                error.message.push_str(&format!("; rollback of {} failed: {rollback}", opened.attempt_id));
-            }
-            error
-        })?;
-    }
-    Ok(result)
+    })
 }
 /// Resume only a built unit whose verified scope still matches and is unclaimed.
 pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
@@ -339,19 +343,15 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         let disk = read_claims(store)?;
         let cp = read_checkpoint(store,unit).ok();
         let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
-        if !disk.iter().any(|c| c.unit == unit) && pending.is_some() {
-            let cp = pending.unwrap();
+        if let Some(cp) = pending {
             let guard = base::events::lock_within(store,"release_claim",std::time::Instant::now())?;
-            return complete_release(store,unit,attempt_id,cp.release_end,cp.release_module.as_deref().map(|m| (&guard,m)));
+            return replay_release(store, cp, disk, &guard);
         }
         let mut disk = check_owner(store, unit, attempt_id)?;
         let index = disk
             .iter()
             .position(|c| c.unit == unit && c.attempt == attempt_id)
             .ok_or_else(|| Failure::new("claim_mismatch", "claim not found or attempt does not match"))?;
-        let end = settle_as.filter(|_| !cp.as_ref().is_some_and(|cp| {
-            cp.unit == unit && cp.attempt_id == attempt_id && cp.finished.is_some()
-        }));
         if cp.as_ref().is_some_and(|cp| cp.attempt_id != attempt_id) {
             discard_local(store, unit, attempt_id)?;
             return Err(Failure::new("conflict", "checkpoint belongs to another attempt"));
@@ -359,10 +359,14 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         let removed = disk.remove(index);
         let verified_candidate = settle_as.is_some() && !removed.module.is_empty() && store.join("modules.md").is_file()
             && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
-        let event_guard = verified_candidate.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
-        if let Some(mut cp) = cp.filter(|_| verified_candidate) {
+        let event_guard = base::events::lock_within(store, "release_claim", std::time::Instant::now())?;
+        let end = settle_as.map(|end| cp.as_ref().and_then(|c| c.finished.as_ref()).map_or(end, hooks::finish_end));
+        if let Some(end) = end {
+            hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
+        }
+        if let Some(mut cp) = cp {
             cp.stage = "releasing".into();
-            cp.release_module = Some(removed.module.clone());
+            cp.release_module = verified_candidate.then(|| removed.module.clone());
             cp.release_end = end;
             write_checkpoint(store,&cp)?;
         }
@@ -372,7 +376,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
             }
         }
         save_claims(store, &disk)?;
-        complete_release(store,unit,attempt_id,end,event_guard.as_ref().map(|g| (g,removed.module.as_str())))
+        complete_release(store,unit,attempt_id,verified_candidate.then_some((&event_guard,removed.module.as_str())))
     }); match result {
         Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => {
             drop(base::events::lock_within(store,"release_claim",deadline)?);
@@ -380,16 +384,30 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
         other => return other,
     }}
 }
-fn complete_release(store:&Path,unit:&str,attempt_id:&str,end:Option<attempts::AttemptEnd>,event:Option<(&base::events::EventLock,&str)>) -> Res<()> {
+fn complete_release(store:&Path,unit:&str,attempt_id:&str,event:Option<(&base::events::EventLock,&str)>) -> Res<()> {
     discard_local(store,unit,attempt_id)?;
     if let Some((guard,module)) = event {
         if scheduler::module_verified(store,module)? { guard.verified_once(module,attempt_id)?; }
     }
-    if let Some(end) = end { hooks::on_settle(store, attempt_id, end, &attempts::Usage::default())?; }
     match std::fs::remove_file(checkpoint_path(store,unit)) {
         Err(e) if e.kind()!=std::io::ErrorKind::NotFound => Err(Failure::new("io",e.to_string())),
         _ => Ok(()),
     }
+}
+fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, guard: &base::events::EventLock) -> Res<()> {
+    let index = claims.iter().position(|claim| claim.unit == cp.unit);
+    if index.is_some_and(|i| claims[i].attempt != cp.attempt_id) {
+        discard_local(store, &cp.unit, &cp.attempt_id)?;
+        return Err(Failure::new("conflict", "release intent belongs to a previous owner"));
+    }
+    if let Some(end) = cp.release_end {
+        hooks::on_settle(store, cp.accounting_id(), end, &attempts::Usage::default())?;
+    }
+    if let Some(i) = index {
+        claims.remove(i);
+        save_claims(store, &claims)?;
+    }
+    complete_release(store, &cp.unit, &cp.attempt_id, cp.release_module.as_deref().map(|m| (guard, m)))
 }
 fn verified_lock_busy(e: &Failure) -> bool { e.kind == "lock_timeout" && e.message.contains("operation=release_claim") }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
@@ -614,7 +632,6 @@ pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Failure::new("io", e.to_string())),
     };
-    let disk = read_claims(store)?;
     let mut reconciled = 0;
     for entry in entries {
         let entry = entry.map_err(|e| Failure::new("io", e.to_string()))?;
@@ -628,29 +645,15 @@ pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
         let Ok(cp) = serde_json::from_slice::<Checkpoint>(&bytes) else {
             continue;
         };
-        if cp.stage != "releasing" || disk.iter().any(|c| c.unit == cp.unit) {
+        if cp.stage != "releasing" || path != checkpoint_path(store, &cp.unit) {
             continue;
         }
-        if let Some(module) = cp.release_module.as_deref() {
-            let guard = base::events::lock_within(
-                store,
-                "reconcile_releases",
-                base::locks::Rank::Events.deadline(),
-            )?;
-            if scheduler::module_verified(store, module)? {
-                guard.verified_once(module, &cp.attempt_id)?;
-            }
+        let claims = read_claims(store)?;
+        if claims.iter().any(|c| c.unit == cp.unit && c.attempt != cp.attempt_id) {
+            continue;
         }
-        if let Some(end) = cp.release_end {
-            hooks::on_settle(store, &cp.attempt_id, end, &attempts::Usage::default())?;
-        }
-        discard_local(store, &cp.unit, &cp.attempt_id)?;
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Failure::new("io", e.to_string()))
-            }
-            _ => {}
-        }
+        let guard = base::events::lock_within(store, "reconcile_releases", std::time::Instant::now())?;
+        replay_release(store, &cp, claims, &guard)?;
         reconciled += 1;
     }
     Ok(reconciled)

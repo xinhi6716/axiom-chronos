@@ -50,6 +50,8 @@ struct Checkpoint {
     unit: String,
     attempt: u32,
     attempt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
     base_tree: String,
     brief_sha256: String,
     routing: Option<crate::codex::routing::RoutingSnapshot>,
@@ -70,6 +72,11 @@ struct Checkpoint {
     release_module: Option<String>,
     #[serde(default, skip_serializing_if="Option::is_none")]
     release_end: Option<attempts::AttemptEnd>,
+}
+impl Checkpoint {
+    fn accounting_id(&self) -> &str {
+        self.receipt_id.as_deref().unwrap_or(&self.attempt_id)
+    }
 }
 pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report: Option<&Value>) -> Res<Option<Value>> {
     with_lock(store, false, || {
