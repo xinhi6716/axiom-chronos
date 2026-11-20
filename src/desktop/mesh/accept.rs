@@ -220,6 +220,16 @@ fn foreign_popup_menus_are_detected() {
 }
 
 #[test]
+fn foreign_grouped_popup_import_cannot_shadow_the_shared_menu() {
+    let source = concat!(
+        "use crate::desktop::components::{Button, IconButton, PopupMenu};\n",
+        "fn draw() { use foreign::{\n    PopupMenu as Other,\n}; Other::new(); }",
+    );
+    assert!(!foreign_popup_menus(source).is_empty(),
+        "the Fin guard must reject a foreign PopupMenu inside a multiline import");
+}
+
+#[test]
 fn panel_visibility_requires_nonzero_dimensions_and_visible_window() {
     assert!(!panel_visible(0.0, 100.0, true));
     assert!(!panel_visible(100.0, 0.0, true));
