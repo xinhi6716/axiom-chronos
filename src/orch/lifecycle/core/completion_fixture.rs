@@ -85,6 +85,6 @@ pub fn assert_current_evidence(store: &Path, repo: &Path) {
     for platform in ["windows", "linux"] {
         assert!(records.iter().rfind(|r| r["platform"] == platform && r["tree"] == tree).is_some_and(|r|
             r["exit"] == 0 && r["ts"].as_str().is_some_and(|ts| ts > latest.as_str() && ts <= now.as_str())),
-            "{platform} completion evidence must pass on the current tree after the latest unit evidence");
+            "{platform} completion evidence must pass on the current tree after the latest unit evidence: tree={tree}, latest={latest}, now={now}, records={records:?}");
     }
 }
