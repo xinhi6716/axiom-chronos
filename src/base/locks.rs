@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Rank { Interjection, Store, Goal, Events, Runs, Routing, Claims, Clock }
+pub enum Rank { InterjectionOutbox, Interjection, Store, Goal, Events, Runs, Routing, Claims, Clock }
 
 thread_local! {
     static HELD: RefCell<Vec<(Rank, Instant)>> = const { RefCell::new(Vec::new()) };
@@ -20,7 +20,7 @@ thread_local! {
 impl Rank {
     pub fn cap(self) -> Duration {
         TICK.get() * match self {
-            Self::Interjection | Self::Store | Self::Goal => 30,
+            Self::InterjectionOutbox | Self::Interjection | Self::Store | Self::Goal => 30,
             Self::Events | Self::Clock => 10, Self::Runs | Self::Routing => 5, Self::Claims => 1,
         }
     }

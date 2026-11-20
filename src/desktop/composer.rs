@@ -1981,7 +1981,7 @@ mod tests {
         runs[3].cwd = None;
         let recent = recent_projects(&runs);
         assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].0.as_ref(), "ml_hfo2");
+        assert_eq!(recent[0], ("sample-lab".into(), PathBuf::from("/demo/sample-lab")));
         let mut many = demo::state().runs;
         for (i, run) in many.iter_mut().enumerate() {
             run.cwd = Some(PathBuf::from(format!("C:\\p{i}")));

@@ -1534,7 +1534,7 @@ mod tests {
         assert_eq!(first_kind("pdftext"), Some(Kind::Module));
         assert_eq!(first_kind("read_batch"), Some(Kind::Unit));
         assert_eq!(first_kind("tiled sheets"), Some(Kind::Memory));
-        assert_eq!(first_kind("電阻式"), Some(Kind::Wish));
+        assert_eq!(first_kind("範例文獻庫"), Some(Kind::Wish));
         let goal = &state.runs[0].goals[0];
         assert_eq!(first_kind(&goal.title), Some(Kind::Goal));
     }
@@ -1543,12 +1543,12 @@ mod tests {
     fn every_word_must_be_found_somewhere() {
         let state = demo::state();
         let items = index(&state, Lang::En, true, &crate::desktop::ux::prefs::UxPrefs::default());
-        let hits = search(&items, "read ml_hfo2", LIMIT);
+        let hits = search(&items, "read sample-lab", LIMIT);
         assert!(!hits.is_empty());
         for hit in &hits {
             let item = &items[hit.item];
             let all = format!("{} {} {} {}", item.title, item.detail, item.place, item.keywords).to_lowercase();
-            assert!(all.contains("ml_hfo2"), "{} lacks the project", item.title);
+            assert!(all.contains("sample-lab"), "{} lacks the project", item.title);
         }
         assert!(search(&items, "read zzzzqq", LIMIT).is_empty());
     }
