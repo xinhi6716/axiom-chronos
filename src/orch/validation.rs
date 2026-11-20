@@ -485,11 +485,28 @@ pub fn verify_reuse_accept(
     repo: &Path,
     command: &str,
 ) -> Res<Option<Value>> {
+    verify_reuse_for_tree(store, module, repo, command, None)
+}
+
+pub(crate) fn verify_reuse_for_tree(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+    command: &str,
+    unit_tree: Option<&str>,
+) -> Res<Option<Value>> {
     let key = key_for(store, module, repo)?;
-    if key.command.trim() != command.trim() {
+    if key.command.trim() != command.trim() || unit_tree.is_some_and(|tree| tree != key.tree) {
         return Ok(None);
     }
-    lookup(store, &key)
+    let pass = lookup(store, &key)?;
+    if pass.is_some() && key_for(store, module, repo)? != key {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "ACCEPT key changed during VERIFY",
+        ));
+    }
+    Ok(pass)
 }
 
 pub type LinuxRunner = fn(&Path, &str, Duration) -> Res<ShellRun>;

@@ -274,27 +274,80 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
         u.refuse_superseded()?;
     }
     let rows = evidence(store, unit)?;
-    if !rows
+    let base = rows
         .iter()
         .rev()
         .find(|r| r.kind == "run")
-        .is_some_and(|r| r.exit_code == 0)
-    {
-        return Err(invalid(format!(
-            "unit {unit} has no completed worker run to verify; dispatch it with codex_run"
-        )));
-    }
+        .filter(|r| r.exit_code == 0)
+        .ok_or_else(|| {
+            invalid(format!(
+                "unit {unit} has no completed worker run to verify; dispatch it with codex_run"
+            ))
+        })?
+        .commit
+        .as_str();
     let brief = unit_brief(store, unit)?;
     guard_verify(store, unit, repo)?;
     let module = unit_module(store, unit)?;
-    let mut result = run_scratch(
-        store,
-        &brief.verify,
-        repo,
-        &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
-        Build::Lane(&module),
-    )?;
     let tree = snapshot(repo, &brief.scope);
+    let cached = if store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
+        crate::orch::validation::verify_reuse_for_tree(
+            store,
+            &module,
+            repo,
+            &brief.verify,
+            Some(&tree),
+        )?
+    } else {
+        None
+    };
+    let run = |command: &str| {
+        run_scratch(
+            store,
+            command,
+            repo,
+            &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
+            Build::Lane(&module),
+        )
+    };
+    let mut result = match cached {
+        Some(pass) => ShellRun {
+            exit_code: 0,
+            output: pass["output"]
+                .as_str()
+                .ok_or_else(|| invalid("cached ACCEPT has no output"))?
+                .into(),
+            timed_out: false,
+        },
+        None => run(&brief.verify)?,
+    };
+    if result.exit_code == 0
+        && !result.timed_out
+        && base.starts_with("tree:")
+        && tree.starts_with("tree:")
+        && base != tree
+    {
+        let targets =
+            crate::orch::validation::caller_verify_targets(repo, base, &tree, &brief.scope)?;
+        if !targets.is_empty() {
+            let mut command = String::from("cargo test --locked --offline --no-fail-fast");
+            for name in targets {
+                if name.contains('"') {
+                    return Err(invalid(format!(
+                        "unrepresentable Cargo test target: {name}"
+                    )));
+                }
+                command.push_str(&format!(" --test \"{name}\""));
+            }
+            crate::orch::validation::parse_portable(&command)?;
+            let callers = run(&command)?;
+            result
+                .output
+                .push_str(&format!("\n$ {command}\n{}", callers.output));
+            result.exit_code = callers.exit_code;
+            result.timed_out = callers.timed_out;
+        }
+    }
     if result.exit_code == 0 && !result.timed_out && !brief.test_matrix.is_empty() {
         let behavior = brief
             .test_matrix
@@ -307,12 +360,6 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let base = rows
-            .iter()
-            .rev()
-            .find(|r| r.kind == "run")
-            .map(|r| r.commit.as_str())
-            .unwrap_or("");
         let outcomes = if base.starts_with("tree:") && tree.starts_with("tree:") {
             mutation::probe(store, unit, repo, base, &tree, &behavior)?
         } else {
@@ -330,12 +377,12 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
             }
             crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
         }
-        if snapshot(repo, &brief.scope) != tree {
-            return Err(Failure::new(
-                "validation_key_stale",
-                "candidate changed during mutation probes",
-            ));
-        }
+    }
+    if snapshot(repo, &brief.scope) != tree {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "candidate changed during VERIFY",
+        ));
     }
     let dir = store.join("reports");
     crate::storage::ensure_dir(
