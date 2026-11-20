@@ -310,6 +310,44 @@ fn complete_brief(contract: &str) -> String {
 }
 
 #[test]
+fn brief_without_restated_wish_goal_refused() {
+    let store = tempfile::tempdir().unwrap();
+    let p = store.path();
+    assert_eq!(axiom::orch::run(p, &["init".into()], false, false).exit_code, 0);
+    fs::write(p.join("modules.md"), MAP).unwrap();
+    fs::create_dir_all(p.join("astra")).unwrap();
+    fs::write(
+        p.join("astra/plan.json"),
+        r#"{"restated_goal":"Let users find saved work."}"#,
+    )
+    .unwrap();
+    let file = p.join("unit.brief");
+    let add = |text: &str| {
+        fs::write(&file, text).unwrap();
+        let args = ["unit", "add", "u", "--track", "component", "--brief", file.to_str().unwrap()]
+            .map(str::to_owned);
+        axiom::orch::run(p, &args, false, true)
+    };
+    let brief = complete_brief("fn run()");
+    for candidate in [
+        brief.clone(),
+        format!("RESTATED_GOAL Let users delete all work.\n{brief}"),
+        format!("{brief}RESTATED_GOAL Let users find saved work.\n"),
+    ] {
+        let result = add(&candidate);
+        assert!(
+            result.exit_code != 0 && result.stderr.contains("RESTATED_GOAL"),
+            "unit add must refuse a missing, different, or pasted wish restatement: {}",
+            result.stderr
+        );
+    }
+    let result = add(&format!("RESTATED_GOAL Let users find saved work.\n{brief}"));
+    assert_eq!(result.exit_code, 0, "plan restatement must pass: {}", result.stderr);
+    let saved = axiom::orch::unit_brief(p, "u").unwrap();
+    assert!(saved.text.starts_with("RESTATED_GOAL Let users find saved work.\nGOAL "));
+}
+
+#[test]
 fn unit_add_warns_on_contract_file_outside_scope() {
     if let Some(root) = std::env::var_os("BRIEF_WARNING_STORE") {
         let p = std::path::Path::new(&root);
