@@ -129,6 +129,56 @@ fn reply_store(playbook_id: &str, wish: &str) -> tempfile::TempDir {
     s
 }
 
+fn refuses_prefilled_engine_fields(playbook_id: &str, wish: &str, missing: &str) {
+    let s = reply_store(playbook_id, wish);
+    let p = s.path();
+    let fields: serde_json::Map<_, _> =
+        playbook::try_reply_fields(playbook::parse(playbook_id).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|key| (key.to_string(), json!("prefilled without a source record")))
+            .collect();
+    for file in ["reply-evidence.json", "reply-narrator.json"] {
+        fs::write(p.join(file), json!(fields).to_string()).unwrap();
+    }
+    if playbook_id == "bug-fix" {
+        fs::create_dir(p.join("grounding")).unwrap();
+        fs::write(p.join("grounding/root-cause.md"), "Initial value was 1").unwrap();
+    }
+    fs::write(p.join("reply-digest.md"), "Recorded results").unwrap();
+    let result = playbook::check_reply(p);
+    assert_eq!(
+        result.as_ref().err().map(|e| e.kind.as_str()),
+        Some("missing_reply_field"),
+        "{playbook_id}: prefilled fields cannot replace the source for {missing}: {result:?}"
+    );
+    assert_eq!(
+        result.unwrap_err().message,
+        format!("{playbook_id}: missing {missing}"),
+        "identify the first missing engine field"
+    );
+}
+
+macro_rules! requires_reply_source {
+    ($name:ident, $playbook:literal, $wish:literal, $key:literal) => {
+        #[test]
+        fn $name() {
+            refuses_prefilled_engine_fields($playbook, $wish, $key);
+        }
+    };
+}
+
+requires_reply_source!(skill_reply_requires_validation, "authoring-a-skill", "Author a skill", "validation_notes");
+requires_reply_source!(autonomous_reply_requires_iteration_record, "autonomous-run", "Keep working\nDONE: tests pass", "iterations");
+requires_reply_source!(bug_fix_reply_requires_repro_record, "bug-fix", "Fix counter", "red_output");
+requires_reply_source!(hillclimb_reply_requires_measurement, "hillclimb", "Reduce latency", "metric");
+requires_reply_source!(investigation_reply_requires_answer, "investigation", "Explain storage", "answer");
+requires_reply_source!(runtime_forensics_reply_requires_answer, "runtime-forensics", "Diagnose a hang", "signal");
+requires_reply_source!(trace_forensics_reply_requires_answer, "trace-forensics", "Explain hot frames", "artifact_and_format");
+requires_reply_source!(refactoring_reply_requires_pin, "refactoring", "Simplify the counter", "pin");
+requires_reply_source!(visual_parity_reply_requires_captures, "visual-parity", "Migrate a component", "components");
+requires_reply_source!(prototype_reply_requires_scratch_record, "prototype", "Compare two options", "scratch_path");
+
 fn field<'a>(reply: &'a [(&'static str, String)], key: &str) -> &'a str {
     &reply.iter().find(|(k, _)| *k == key).unwrap().1
 }

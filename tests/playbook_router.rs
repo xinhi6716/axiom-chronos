@@ -220,6 +220,33 @@ requires!(
     "dispatch",
     "baseline_required"
 );
+
+#[test]
+fn unlisted_change_steps_require_a_vetted_baseline() {
+    let s = store("perf-issue");
+    for step in ["commit", "apply", "patch", "refactor", "deploy"] {
+        denies(
+            playbook::check_step(s.path(), step),
+            "baseline_required",
+            "unlisted change step still requires a vetted benchmark",
+        );
+    }
+}
+
+#[test]
+fn unlisted_change_steps_cannot_bypass_a_design_checkpoint() {
+    let s = store("figure-it-out");
+    put(
+        s.path(),
+        "goal.json",
+        json!({"playbook":"figure-it-out","wish":"Build a counter\nDESIGN_CHECKPOINT: requested"}),
+    );
+    denies(
+        playbook::check_step(s.path(), " Apply "),
+        "checkpoint_required",
+        "an unlisted change step still requires design approval",
+    );
+}
 #[test]
 fn refactoring_goal_requires_baseline_capture() {
     let s = store("refactoring");
