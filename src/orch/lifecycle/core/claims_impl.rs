@@ -77,6 +77,8 @@ fn begin_inner(
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
+    #[cfg(test)]
+    hooks::recovery_tests::after_reservation(store);
     let prepared = PreparedTree::read(store, unit, repo, reservation.resume()).and_then(|mut p| {
         if !reservation.resume() { p.dirty = Some(dirty(repo)); }
         let original = if !reservation.resume() && !p.brief.test_matrix.is_empty() {

@@ -39,8 +39,13 @@ pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
     attempts::open(store, a)
 }
 pub fn on_settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
+    #[cfg(test)]
+    recovery_tests::settle_fault(attempt)?;
     attempts::settle(store, attempt, end, u)
 }
+#[cfg(test)]
+#[path = "lifecycle/core/recovery_tests.rs"]
+pub(crate) mod recovery_tests;
 pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     #[cfg(test)]
     if let Some(rows) = review_fixes::review_rows(unit) {
