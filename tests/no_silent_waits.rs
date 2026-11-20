@@ -78,12 +78,16 @@ fn fault(s: &Store, at: u64, alive: bool, why: &str, action: &str) {
             .any(|r| r["why"] == why && r["action"] == action && r["attempt"] == "a1"),
         "watch must record {why} with {action}, fenced to a1: {rows:?}"
     );
-    assert!(
-        fs::read(s.path().join("events.jsonl"))
-            .unwrap()
-            .starts_with(&original),
-        "fault recovery cannot overwrite source events"
-    );
+    let updated = fs::read(s.path().join("events.jsonl")).unwrap();
+    assert!(updated.starts_with(&original), "fault recovery cannot overwrite source events");
+    let shared = axiom::base::events::read_events(s.path(), 0).unwrap();
+    for row in &rows {
+        assert_eq!(
+            shared.iter().filter(|e| row["kind"] == e.kind && e.data["key"] == row["key"]).count(),
+            1,
+            "fault recovery must append each action to the shared event log exactly once: {row}"
+        );
+    }
 }
 
 #[test]
@@ -419,6 +423,143 @@ fn review_round_production_pause_failure_is_an_alert() {
             .contains("Pause unconfirmed"),
         "a confirmed pause must clear the pending status"
     );
+    let shared = axiom::base::events::read_events(s.path(), 0).unwrap();
+    let transitions: Vec<_> = shared.iter().filter(|e| e.data["key"] == rows[0]["key"]).collect();
+    assert!(
+        matches!(transitions.as_slice(), [failed, ok] if failed.kind == "alert"
+            && failed.data["pause_error"] == "pause_busy" && ok.kind == "stall"
+            && ok.data["pause_confirmed"] == true && failed.seq < ok.seq),
+        "shared readers must see the failed pause and its confirmation exactly once in order: {transitions:?}"
+    );
+}
+
+#[test]
+fn review_round_actions_publish_to_shared_event_log() {
+    let s = Store::new();
+    s.start("orch");
+    let rows = s.tick(FALLBACK, true);
+    let shared = axiom::base::events::read_events(s.path(), 0).unwrap();
+    assert!(
+        shared.iter().any(|e| e.kind == "stall" && e.unit.as_deref() == Some("m/01")
+            && e.module.as_deref() == Some("m") && e.data["key"] == rows[0]["key"]
+            && e.data["action"] == rows[0]["action"]),
+        "watch actions must be visible to shared event readers: {shared:?}"
+    );
+}
+
+#[test]
+fn review_round_3_busy_events_lock_replays_after_resolution_exactly_once() {
+    use axiom::base::events::{append_event, read_events};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let s = Store::new();
+    s.event("wait_started", START, json!({"id":"x","site":"orch","attempt":"a1"}));
+    s.event("wait_exit", START + 1, json!({"id":"x","attempt":"a1"}));
+    let original = fs::read(s.path().join("events.jsonl")).unwrap();
+    let lock = fs::File::create(s.path().join("events.lock")).unwrap();
+    lock.lock().unwrap();
+    let store = s.path().to_owned();
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || tx.send(watch::tick(&store)).ok());
+    let completed = rx.recv_timeout(Duration::from_secs(5));
+    let during = fs::read(s.path().join("events.jsonl")).unwrap();
+    drop(lock);
+    let actions = completed.expect("tick must finish while events.lock is still held").unwrap();
+    worker.join().unwrap();
+    assert_eq!(during, original, "watch must respect the other event writer's lock");
+    assert_eq!(actions.len(), 1, "the contended tick must retain the pending action");
+    assert_eq!(s.status()["stuck"][0]["key"], actions[0]["key"]);
+
+    s.event("wait_finished", START + 2, json!({"id":"x","attempt":"a1"}));
+    let marker = append_event(s.path(), "other_writer", None, None, json!({})).unwrap();
+    let prefix = fs::read(s.path().join("events.jsonl")).unwrap();
+    for _ in 0..2 {
+        assert!(watch::tick(s.path()).unwrap().is_empty(), "a resolved wait has no new action");
+    }
+    let shared = read_events(s.path(), marker.seq).unwrap();
+    assert!(
+        matches!(shared.as_slice(), [e] if e.seq == marker.seq + 1 && e.kind == "stall"
+            && e.data["key"] == actions[0]["key"] && e.data["at_ms"] == actions[0]["at_ms"]),
+        "the pending action must reach shared readers exactly once after unlock, even after resolution: {shared:?}"
+    );
+    assert!(fs::read(s.path().join("events.jsonl")).unwrap().starts_with(&prefix));
+}
+
+#[test]
+fn review_round_3_publication_recovers_an_interrupted_shared_tail() {
+    for tail in [b"{\"seq\":".as_slice(), b"{}\n"] {
+        let s = Store::new();
+        s.start("orch");
+        let path = s.path().join("events.jsonl");
+        let original = fs::read(&path).unwrap();
+        fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(tail).unwrap();
+        let actions = s.tick(FALLBACK, true);
+        let bytes = fs::read(&path).unwrap();
+        let published = bytes.strip_prefix(original.as_slice())
+            .and_then(|suffix| serde_json::from_slice::<Event>(suffix).ok());
+        assert!(
+            published.is_some_and(|e| e.seq == 2 && e.kind == "stall" && e.data["key"] == actions[0]["key"]),
+            "publication must replace only the interrupted shared tail with the next valid event"
+        );
+    }
+}
+
+#[test]
+fn review_round_3_each_observable_site_applies_its_progress_threshold() {
+    let mut missed = Vec::new();
+    for (site, threshold, recovery) in [
+        ("core", 90_000, "restart_fresh"),
+        ("dispatcher", 90_000, "restart_fresh"),
+        ("supervisor", 90_000, "alert"),
+        ("background_agent", 90_000, "alert"),
+        ("build_test", 30 * 60_000, "mark_interrupted"),
+        ("ci", 30 * 60_000, "alert"),
+    ] {
+        let s = Store::new();
+        let progress = START + 5_000;
+        let due = progress + threshold;
+        s.event("wait_started", START, json!({"id":"x","site":site,"attempt":"a1","pid":42}));
+        s.event("wait_progress", progress, json!({"id":"x","attempt":"a1"}));
+        s.event("wait_lease", due - 1, json!({"id":"x","attempt":"a1","lease_until_ms":due+60_000}));
+        assert!(s.tick(due - 1, true).is_empty(), "real progress must reset the {site} threshold");
+        let rows = s.tick(due, true);
+        if !matches!(rows.as_slice(), [r] if r["why"] == "no_progress" && r["since_ms"] == due && r["action"] == recovery) {
+            missed.push(site);
+        }
+    }
+    assert!(missed.is_empty(), "live waits must stall at their own progress thresholds: {missed:?}");
+}
+
+#[test]
+fn review_round_3_standalone_status_clears_a_settled_wait() {
+    let s = Store::new();
+    s.receipt("open", None);
+    let actions = watch::tick(s.path()).unwrap();
+    assert_eq!(actions.len(), 1, "fixture needs a previously journaled incident");
+    s.receipt("settle", Some("completed"));
+    watch::write_status(s.path()).unwrap();
+    let status = s.status();
+    assert!(
+        status["stuck"] == json!([]) && status["running"] == json!([]) && status["alerts"].as_array().unwrap().len() == 1,
+        "standalone status must clear a settled wait and retain its alert history: {status}"
+    );
+}
+
+#[test]
+fn review_round_3_standalone_status_rebuilds_an_active_incident() {
+    let s = Store::new();
+    s.start("bridge");
+    s.event("http_response", START + 1, json!({"id":"wait-1","attempt":"a1","status":403}));
+    let actions = s.tick(START + 2, true);
+    let journal = s.path().join("watch-events.jsonl");
+    let original = fs::read(&journal).unwrap();
+    fs::remove_file(s.path().join("status.json")).unwrap();
+    watch::write_status(s.path()).unwrap();
+    assert_eq!(
+        s.status()["stuck"], json!(actions),
+        "standalone status must reconstruct the active incident and its evidence from the journal"
+    );
+    assert_eq!(fs::read(journal).unwrap(), original, "rendering status cannot replay actions");
 }
 
 #[cfg(any(windows, target_os = "linux"))]
