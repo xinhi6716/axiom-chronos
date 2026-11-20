@@ -330,6 +330,62 @@ fn record_setup(h: &Path, p: &Path) -> Record {
     }
 }
 #[test]
+fn duplicate_reconfirmation_advances_after_a_clock_rollback() {
+    let (_temp, home, project) = fixture();
+    let entry = record_setup(&home, &project);
+    let memory = Memory::open(&home).unwrap();
+    let id = memory.record(&entry).unwrap()["id"].as_i64().unwrap();
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let initial: f64 = db
+        .query_row("SELECT created FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let future = initial + 86_400.0;
+    for (created, confirmed) in [
+        (initial, Some(future)),
+        (future, Some(initial)),
+        (future, None),
+    ] {
+        db.execute(
+            "UPDATE entries SET created=?,confirmed=? WHERE id=?",
+            params![created, confirmed, id],
+        )
+        .unwrap();
+        assert_eq!(memory.record(&entry).unwrap()["duplicate"], true);
+        let stored: (f64, f64) = db
+            .query_row(
+                "SELECT created,confirmed FROM entries WHERE id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored, (created, future.next_up()),
+            "reconfirmation must advance past the persisted time when the wall clock moves backward"
+        );
+    }
+    db.execute(
+        "UPDATE entries SET confirmed=? WHERE id=?",
+        params![f64::MAX, id],
+    )
+    .unwrap();
+    assert!(
+        memory
+            .record(&entry)
+            .err()
+            .is_some_and(|error| error.kind == "invalid_data"),
+        "an exhausted confirmation timestamp must fail without storing infinity"
+    );
+    let stored: f64 = db
+        .query_row("SELECT confirmed FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, f64::MAX);
+}
+
+#[test]
 fn typed_record_is_atomic() {
     let (_t, h, p) = fixture();
     let r = record_setup(&h, &p);
