@@ -948,6 +948,17 @@ fn pstack_skills_map_satisfies_drift_guard_rules() {
             .captures_iter(block)
             .map(|cap| cap[1].to_owned())
             .collect();
+        for target in &test_fns {
+            let exists = target.split_once("::").is_some_and(|(path, name)| {
+                let declaration = format!("fn {name}(");
+                fs::read_to_string(root().join(path)).is_ok_and(|source| {
+                    source.lines().any(|line| line.trim_start().starts_with(&declaration))
+                })
+            });
+            if !exists {
+                violations.push(format!("{id}: mapped test does not exist: {target}"));
+            }
+        }
         if state == "mechanism" && !has_rust_code {
             violations.push(format!(
                 "{id}: state=mechanism must name a Rust code path, not markdown/TOML only: {code_paths:?}"
