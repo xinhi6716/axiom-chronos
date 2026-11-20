@@ -1,9 +1,11 @@
-use super::check;
+use super::{check, step};
 use std::{
-    ffi::c_void,
+    ffi::{c_void, OsString},
+    fs::{self, OpenOptions},
     io,
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
+        fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
@@ -14,14 +16,16 @@ use windows_sys::Win32::{
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            ConvertStringSidToSidW,
+            SetSecurityInfo, SE_FILE_OBJECT,
         },
-        DeriveCapabilitySidsFromName, FreeSid, GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES,
-        SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        DeriveCapabilitySidsFromName, FreeSid, GetSecurityDescriptorDacl, GetTokenInformation,
+        TokenUser, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{
-        CreateDirectoryW, DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-        FILE_GENERIC_WRITE,
+        CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -38,6 +42,12 @@ extern "system" {
         sid: *mut SidRef,
     ) -> i32;
     fn DeleteAppContainerProfile(name: *const u16) -> i32;
+    fn GetAppContainerFolderPath(sid: *const u16, path: *mut *mut u16) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(ptr: *mut c_void);
 }
 
 #[link(name = "advapi32")]
@@ -111,16 +121,6 @@ impl Sid {
         Ok(result)
     }
 
-    pub(super) fn from_string(value: &str) -> io::Result<Self> {
-        let text: Vec<_> = value.encode_utf16().chain([0]).collect();
-        let mut ptr = null_mut();
-        check(unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut ptr) })?;
-        Ok(Self {
-            ptr,
-            derived: false,
-        })
-    }
-
     pub(super) fn raw(&self) -> SidRef {
         self.ptr
     }
@@ -132,15 +132,6 @@ fn entropy() -> io::Result<[u32; 4]> {
         return Err(io::Error::other("could not generate an AppContainer name"));
     }
     Ok(entropy)
-}
-
-pub(super) fn restricting_sid() -> io::Result<Sid> {
-    Sid::from_string(&restricting_name()?)
-}
-
-fn restricting_name() -> io::Result<String> {
-    let [a, b, c, d] = entropy()?;
-    Ok(format!("S-1-0-{a}-{b}-{c}-{d}"))
 }
 
 pub(super) fn package_name() -> io::Result<String> {
@@ -207,6 +198,86 @@ fn sid_text(sid: SidRef) -> io::Result<String> {
     String::from_utf16(units).map_err(io::Error::other)
 }
 
+pub(super) fn protect_profile(profile: &Sid, name: &[u16]) -> io::Result<()> {
+    let sid: Vec<_> = sid_text(profile.raw())?.encode_utf16().chain([0]).collect();
+    let mut path = null_mut();
+    let result = unsafe { GetAppContainerFolderPath(sid.as_ptr(), &mut path) };
+    if result < 0 || path.is_null() {
+        return Err(io::Error::other(format!(
+            "GetAppContainerFolderPath: {result:#x}"
+        )));
+    }
+    let local_data = unsafe {
+        let mut len = 0;
+        while *path.add(len) != 0 {
+            len += 1;
+        }
+        let local_data = OsString::from_wide(std::slice::from_raw_parts(path, len));
+        CoTaskMemFree(path.cast());
+        local_data
+    };
+    let name = OsString::from_wide(&name[..name.len() - 1]);
+    let root = Path::new(&local_data)
+        .parent()
+        .filter(|root| {
+            root.file_name()
+                .is_some_and(|part| part.eq_ignore_ascii_case(&name))
+        })
+        .ok_or_else(|| io::Error::other("unexpected AppContainer profile path"))?;
+    let metadata = fs::symlink_metadata(root)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other(
+            "AppContainer profile is not a plain directory",
+        ));
+    }
+    let descriptor = security_descriptor(&format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{})",
+        current_user()?
+    ))?;
+    let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+    check(unsafe {
+        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+    })?;
+    if present == 0 || dacl.is_null() {
+        return Err(io::Error::other("missing AppContainer profile DACL"));
+    }
+    let mut paths = vec![root.to_owned()];
+    while let Some(path) = paths.pop() {
+        let entry = path.file_name().unwrap_or_default().to_string_lossy();
+        let handle = step(
+            &format!("open fresh AppContainer profile entry {entry}"),
+            OpenOptions::new()
+                .access_mode(READ_CONTROL | WRITE_DAC)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path),
+        )?;
+        let result = unsafe {
+            SetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null_mut(),
+            )
+        };
+        if result != 0 {
+            return step(
+                &format!("set fresh AppContainer profile DACL on {entry}"),
+                Err(io::Error::from_raw_os_error(result as i32)),
+            );
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            for entry in step("list fresh AppContainer profile entries", path.read_dir())? {
+                paths.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn current_user() -> io::Result<String> {
     let mut handle = null_mut();
     check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) })?;
@@ -230,22 +301,27 @@ fn current_user() -> io::Result<String> {
     sid_text(user.User.Sid)
 }
 
-pub(super) fn create_directory(
-    path: &Path,
-    app_container: Option<&Sid>,
-    restricting: Option<&Sid>,
-) -> io::Result<()> {
+pub(super) fn create_directory(path: &Path, app_container: &Sid, writable: bool) -> io::Result<()> {
     let read = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-    let write = read | FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE;
+    let rights = if writable {
+        read | FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE
+    } else {
+        read
+    };
     let user = current_user()?;
-    let mut sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})");
-    if let Some(sid) = app_container {
-        let rights = if restricting.is_some() { write } else { read };
-        sddl.push_str(&format!("(A;OICI;{rights:#x};;;{})", sid_text(sid.raw())?));
-    }
-    if let Some(sid) = restricting {
-        sddl.push_str(&format!("(A;OICI;{write:#x};;;{})", sid_text(sid.raw())?));
-    }
+    let sid = sid_text(app_container.raw())?;
+    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})(A;OICI;{rights:#x};;;{sid})");
+    let descriptor = security_descriptor(&sddl)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    check(unsafe { CreateDirectoryW(path.as_ptr(), &attributes) })
+}
+
+fn security_descriptor(sddl: &str) -> io::Result<Local> {
     let sddl: Vec<_> = sddl.encode_utf16().chain([0]).collect();
     let mut descriptor = null_mut();
     check(unsafe {
@@ -256,12 +332,5 @@ pub(super) fn create_directory(
             null_mut(),
         )
     })?;
-    let _descriptor = Local(descriptor);
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    check(unsafe { CreateDirectoryW(path.as_ptr(), &attributes) })
+    Ok(Local(descriptor))
 }

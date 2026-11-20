@@ -143,12 +143,12 @@ fn fake_cli() {
         "tcp_denied" => {
             let endpoint = std::env::var("AXIOM_TEST_SANDBOX_ENDPOINT").unwrap();
             let endpoint = endpoint.parse::<SocketAddr>().unwrap();
-            assert_eq!(
-                TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(5))
-                    .expect_err("TCP connection must be denied")
-                    .kind(),
-                io::ErrorKind::PermissionDenied,
-                "TCP connection denied by the AppContainer policy"
+            let err = TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(5))
+                .expect_err("TCP connection must be denied");
+            assert!(
+                err.kind() == io::ErrorKind::PermissionDenied
+                    || (endpoint.ip().is_loopback() && err.kind() == io::ErrorKind::TimedOut),
+                "TCP connection denied by the AppContainer policy: {err}"
             );
         }
         "wait" => {
@@ -337,7 +337,9 @@ fn network_off_denies_tcp_and_udp() {
 fn windows_internet_client_allows_only_the_online_connection() {
     let endpoint = "1.1.1.1:443".parse().unwrap();
     let online = Fixture::new(true);
-    let control = network_command(&online, "online", endpoint).output().unwrap();
+    let control = network_command(&online, "online", endpoint)
+        .output()
+        .unwrap();
     assert!(
         control.status.success(),
         "unrestricted fake can reach the public TCP endpoint: {}",
@@ -349,21 +351,49 @@ fn windows_internet_client_allows_only_the_online_connection() {
     );
     let status = child.wait().unwrap();
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert!(status.success(), "online AppContainer connects: {status}\n{stderr}");
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "online AppContainer connects: {status}\n{stderr}"
+    );
 
     let offline = Fixture::new(false);
     let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
-    for (fixture, address) in [(&offline, endpoint), (&online, loopback.local_addr().unwrap())] {
+    let local = loopback.local_addr().unwrap();
+    let control = network_command(&online, "online", local).output().unwrap();
+    assert!(
+        control.status.success(),
+        "unrestricted fake can reach the loopback listener"
+    );
+    loopback.accept().unwrap();
+    for (fixture, address) in [(&offline, endpoint), (&online, local)] {
         let (mut child, _guard) = fixture.spawn(
             network_command(fixture, "tcp_denied", address),
             "AppContainer starts for the denied connection",
         );
         let status = child.wait().unwrap();
         stderr.clear();
-        child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-        assert!(status.success(), "AppContainer denies TCP to {address}: {status}\n{stderr}");
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(
+            status.success(),
+            "AppContainer denies TCP to {address}: {status}\n{stderr}"
+        );
     }
+    loopback.set_nonblocking(true).unwrap();
+    assert_eq!(
+        loopback.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -449,10 +479,17 @@ fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
     let config = fixture.home.path().join("config.toml");
     fs::write(
         &config,
-        format!("[sandbox]\nallow_unsandboxed = true\nmax_input_bytes = {}\n", bytes - 1),
+        format!(
+            "[sandbox]\nallow_unsandboxed = true\nmax_input_bytes = {}\n",
+            bytes - 1
+        ),
     )
     .unwrap();
-    let result = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
+    let result = sandbox::spawn_in(
+        fixture.command("wait"),
+        &fixture.policy,
+        fixture.home.path(),
+    );
     assert_eq!(
         result.err().map(|err| err.kind).as_deref(),
         Some("sandbox_input_limit_exceeded"),
@@ -460,12 +497,18 @@ fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
     );
     assert!(!fixture.home.path().join("sandbox/events.jsonl").exists());
     let stages = fixture.home.path().join("sandbox/windows-staging");
-    assert!(fs::read_dir(stages).map_or_else(
-        |err| err.kind() == io::ErrorKind::NotFound,
-        |mut entries| entries.next().is_none(),
-    ), "a refused launch removes its partial staging");
+    assert!(
+        fs::read_dir(stages).map_or_else(
+            |err| err.kind() == io::ErrorKind::NotFound,
+            |mut entries| entries.next().is_none(),
+        ),
+        "a refused launch removes its partial staging"
+    );
     fs::write(&config, format!("[sandbox]\nmax_input_bytes = {bytes}\n")).unwrap();
-    let (mut child, guard) = fixture.spawn(fixture.command("wait"), "the exact byte limit permits launch");
+    let (mut child, guard) = fixture.spawn(
+        fixture.command("wait"),
+        "the exact byte limit permits launch",
+    );
     assert!(guard.opted_out_reason().is_none());
     assert!(child.wait().unwrap().success());
 }
@@ -475,8 +518,15 @@ fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
 fn windows_staging_has_a_default_input_limit() {
     let fixture = Fixture::new(false);
     let input = fixture.policy.read[0].join("large input");
-    fs::File::create(&input).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
-    let result = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
+    fs::File::create(&input)
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+    let result = sandbox::spawn_in(
+        fixture.command("wait"),
+        &fixture.policy,
+        fixture.home.path(),
+    );
     assert_eq!(
         result.err().map(|err| err.kind).as_deref(),
         Some("sandbox_input_limit_exceeded"),

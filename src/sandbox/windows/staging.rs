@@ -1,8 +1,9 @@
 use super::{access, wait_for_job, Policy};
+use crate::base::Failure;
 use std::{
     ffi::OsStr,
     fs::{self, File, TryLockError},
-    io,
+    io::{self, Read},
     os::windows::{
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -44,17 +45,81 @@ fn directory(path: &Path) -> io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
-fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut input = File::open(source)?;
-    let mut output = File::options()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    io::copy(&mut input, &mut output)?;
+struct InputBudget {
+    limit: u64,
+    remaining: u64,
+}
+
+impl InputBudget {
+    fn new(home: &Path) -> io::Result<Self> {
+        let limit = super::super::opt_out::input_limit(home)
+            .map_err(|err| invalid(format!("config.toml: {err}")))?;
+        Ok(Self {
+            limit,
+            remaining: limit,
+        })
+    }
+
+    fn exceeded(&self) -> io::Error {
+        io::Error::other(Failure::new(
+            "sandbox_input_limit_exceeded",
+            format!(
+                "Windows sandbox inputs exceed [sandbox] max_input_bytes ({})",
+                self.limit
+            ),
+        ))
+    }
+
+    fn count(&mut self, bytes: u64) -> io::Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes)
+            .ok_or_else(|| self.exceeded())?;
+        Ok(())
+    }
+
+    fn copy(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        let mut input = File::open(source)?;
+        if input.metadata()?.len() > self.remaining {
+            return Err(self.exceeded());
+        }
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        let copied = io::copy(&mut (&mut input).take(self.remaining), &mut output)?;
+        if input.read(&mut [0])? != 0 {
+            return Err(self.exceeded());
+        }
+        self.count(copied)
+    }
+}
+
+pub(super) fn validate_fallback_inputs(home: &Path, policy: &Policy) -> io::Result<()> {
+    let mut budget = InputBudget::new(home)?;
+    let mut paths = roots(&policy.read)?;
+    while let Some(path) = paths.pop() {
+        let metadata = plain(&path)?;
+        if metadata.is_dir() {
+            for entry in path.read_dir()? {
+                paths.push(entry?.path());
+            }
+        } else if metadata.is_file() {
+            budget.count(metadata.len())?;
+        } else {
+            return Err(invalid(
+                "sandbox can only copy regular files and directories",
+            ));
+        }
+    }
     Ok(())
 }
 
-fn copy_tree(source: &Path, destination: &Path, copy_back: bool) -> io::Result<()> {
+fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    mut copy_file: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let mut directories = vec![(source.to_owned(), destination.to_owned())];
     while let Some((source, destination)) = directories.pop() {
         for entry in source.read_dir()? {
@@ -66,11 +131,7 @@ fn copy_tree(source: &Path, destination: &Path, copy_back: bool) -> io::Result<(
                 make_directory(&target)?;
                 directories.push((path, target));
             } else if metadata.is_file() {
-                if copy_back {
-                    publish_file(&path, &target)?;
-                } else {
-                    copy_file(&path, &target)?;
-                }
+                copy_file(&path, &target)?;
             } else {
                 return Err(invalid(
                     "sandbox can only copy regular files and directories",
@@ -202,7 +263,8 @@ pub(super) struct Staging {
 }
 
 impl Staging {
-    pub(super) fn new(home: &Path, policy: &Policy, restricting: &access::Sid) -> io::Result<Self> {
+    pub(super) fn new(home: &Path, policy: &Policy) -> io::Result<Self> {
+        let mut budget = InputBudget::new(home)?;
         let read = roots(&policy.read)?;
         let write = roots(&policy.write)?;
         validate_roots(&read, &write)?;
@@ -248,29 +310,37 @@ impl Staging {
                 }
             }
         };
-        staging.profile = Some(access::create_profile(&staging.name)?);
+        let profile = access::create_profile(&staging.name)?;
+        access::protect_profile(&profile, &staging.name)?;
         for (index, input) in read.into_iter().enumerate() {
             let destination = staging.path.join(format!("input-{index}"));
-            access::create_directory(&destination, staging.profile.as_ref(), None)?;
+            access::create_directory(&destination, &profile, false)?;
             let metadata = plain(&input)?;
             if metadata.is_dir() {
-                copy_tree(&input, &destination, false)?;
+                copy_tree(&input, &destination, |source, target| {
+                    budget.copy(source, target)
+                })?;
                 staging.reads.push((input, destination));
-            } else {
+            } else if metadata.is_file() {
                 let destination = destination.join(
                     input
                         .file_name()
                         .ok_or_else(|| invalid("input filename missing"))?,
                 );
-                copy_file(&input, &destination)?;
+                budget.copy(&input, &destination)?;
                 staging.reads.push((input, destination));
+            } else {
+                return Err(invalid(
+                    "sandbox can only copy regular files and directories",
+                ));
             }
         }
         for (index, output) in write.into_iter().enumerate() {
             let destination = staging.path.join(format!("output-{index}"));
-            access::create_directory(&destination, staging.profile.as_ref(), Some(restricting))?;
+            access::create_directory(&destination, &profile, true)?;
             staging.writes.push((output, destination));
         }
+        staging.profile = Some(profile);
         Ok(staging)
     }
 
@@ -314,7 +384,7 @@ impl Staging {
             self.writes.iter().try_for_each(|(target, staged)| {
                 directory(staged)?;
                 make_directory(target)?;
-                copy_tree(staged, target, true)
+                copy_tree(staged, target, publish_file)
             })
         } else {
             Ok(())

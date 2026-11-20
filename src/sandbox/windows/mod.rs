@@ -20,10 +20,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Security::{
-        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, WRITE_RESTRICTED,
-    },
+    Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES},
     System::{
         JobObjects::{
             CreateJobObjectW, JobObjectBasicAccountingInformation,
@@ -33,12 +30,11 @@ use windows_sys::Win32::{
         },
         Pipes::CreatePipe,
         Threading::{
-            CreateProcessAsUserW, DeleteProcThreadAttributeList, GetCurrentProcess,
-            GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
-            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
-            CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
+            WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+            EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
@@ -148,66 +144,34 @@ fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     })
 }
 
-fn token(restricting_sid: access::SidRef) -> io::Result<OwnedHandle> {
-    let mut original = null_mut();
-    step(
-        "OpenProcessToken",
-        check(unsafe {
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
-                &mut original,
-            )
-        }),
-    )?;
-    let original = unsafe { OwnedHandle::from_raw_handle(original) };
-    let sid = SID_AND_ATTRIBUTES {
-        Sid: restricting_sid,
-        Attributes: 0,
-    };
-    let mut restricted = null_mut();
-    step(
-        "CreateRestrictedToken",
-        check(unsafe {
-            CreateRestrictedToken(
-                original.as_raw_handle(),
-                DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
-                0,
-                null(),
-                0,
-                null(),
-                1,
-                &sid,
-                &mut restricted,
-            )
-        }),
-    )?;
-    Ok(unsafe { OwnedHandle::from_raw_handle(restricted) })
+fn capabilities(network: bool) -> io::Result<Vec<access::Sid>> {
+    let mut sids = access::Sid::capability("registryRead")?;
+    if network {
+        sids.extend(access::Sid::capability("internetClient")?);
+    }
+    Ok(sids)
 }
 
 pub(super) fn available() -> Result<String, String> {
-    support(false)
-        .map(|offline| format!("network on unavailable: {CONNECTED_UNAVAILABLE}; network off: {offline}"))
-        .map_err(|offline| format!("network on unavailable: {CONNECTED_UNAVAILABLE}; network off unavailable: {offline}"))
+    support(false)?;
+    let online = match capabilities(true) {
+        Ok(_) => "network on: staged AppContainer + job object + internetClient".into(),
+        Err(err) => format!("network on unavailable: {err}"),
+    };
+    Ok(format!(
+        "{online}; network off: staged AppContainer + job object"
+    ))
 }
 
-const CONNECTED_UNAVAILABLE: &str =
-    "write-restricted token does not enforce the file deletion boundary";
-
-pub(super) fn support(network: bool) -> Result<String, String> {
-    if network {
-        return Err(CONNECTED_UNAVAILABLE.into());
-    }
+pub(super) fn support(network: bool) -> Result<(), String> {
     (|| {
         step("job object", job(None))?;
-        let sid = access::restricting_sid()?;
-        token(sid.raw())?;
         let name = access::profile_name(&access::package_name()?)?;
         let profile = access::create_profile(&name)?;
         drop(profile);
         access::delete_profile(&name)?;
-        access::Sid::capability("registryRead")?;
-        Ok::<_, io::Error>("staged AppContainer + write-restricted token + job object".into())
+        capabilities(network)?;
+        Ok::<_, io::Error>(())
     })()
     .map_err(|err| err.to_string())
 }
@@ -302,23 +266,15 @@ fn launch(
     cmd: &Command,
     protection: Option<(&Policy, &Path)>,
 ) -> io::Result<(SandboxChild, Guard)> {
-    let mut offline = None;
-    let mut restricted = None;
-    if let Some((policy, home)) = protection {
-        if policy.network {
-            return Err(io::Error::other(CONNECTED_UNAVAILABLE));
-        }
-        let sid = access::restricting_sid()?;
-        restricted = Some(token(sid.raw())?);
-        offline = Some(staging::Staging::new(home, policy, &sid)?);
-    }
-    let mut command = command::NativeCommand::new(cmd, offline.as_ref())?;
-    let job = job(offline.as_ref().map(staging::Staging::name))?;
-    let sids = if offline.is_some() {
-        access::Sid::capability("registryRead")?
-    } else {
-        Vec::new()
+    let (staging, sids) = match protection {
+        Some((policy, home)) => (
+            Some(staging::Staging::new(home, policy)?),
+            capabilities(policy.network)?,
+        ),
+        None => (None, Vec::new()),
     };
+    let mut command = command::NativeCommand::new(cmd, staging.as_ref())?;
+    let job = job(staging.as_ref().map(staging::Staging::name))?;
     let mut capabilities: Vec<_> = sids
         .iter()
         .map(|sid| SID_AND_ATTRIBUTES {
@@ -326,7 +282,7 @@ fn launch(
             Attributes: 4,
         })
         .collect();
-    let container = offline.as_ref().map(|stage| SECURITY_CAPABILITIES {
+    let container = staging.as_ref().map(|stage| SECURITY_CAPABILITIES {
         AppContainerSid: stage.profile(),
         Capabilities: capabilities.as_mut_ptr(),
         CapabilityCount: capabilities.len() as u32,
@@ -361,12 +317,9 @@ fn launch(
         check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
     }
     step(
-        "CreateProcessAsUserW",
+        "CreateProcessW",
         check(unsafe {
-            CreateProcessAsUserW(
-                restricted
-                    .as_ref()
-                    .map_or(null_mut(), AsRawHandle::as_raw_handle),
+            CreateProcessW(
                 command.program.as_ptr(),
                 command.args.as_mut_ptr(),
                 null(),
@@ -383,10 +336,7 @@ fn launch(
             )
         }),
     )?;
-    let lifetime = Arc::new(Mutex::new(Some(Lifetime {
-        job,
-        staging: offline,
-    })));
+    let lifetime = Arc::new(Mutex::new(Some(Lifetime { job, staging })));
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
     let inner = Child {
@@ -414,12 +364,18 @@ fn launch(
 }
 
 pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
-    launch(cmd, Some((policy, home))).map_err(|err| {
-        Failure::new(
-            "sandbox_unavailable",
-            format!("Windows sandbox launch: {err}"),
-        )
-    })
+    launch(cmd, Some((policy, home))).map_err(launch_failure)
+}
+
+pub(super) fn validate_fallback_inputs(policy: &Policy, home: &Path) -> Res<()> {
+    staging::validate_fallback_inputs(home, policy).map_err(launch_failure)
+}
+
+fn launch_failure(err: io::Error) -> Failure {
+    err.get_ref()
+        .and_then(|source| source.downcast_ref::<Failure>())
+        .cloned()
+        .unwrap_or_else(|| unavailable(format!("Windows sandbox launch: {err}")))
 }
 
 pub(super) fn spawn_unrestricted(cmd: &mut Command) -> Res<(SandboxChild, Guard)> {

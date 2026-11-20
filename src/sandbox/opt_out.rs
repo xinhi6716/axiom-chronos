@@ -3,15 +3,22 @@ use crate::base::{events, Res};
 use serde_json::json;
 use std::{ffi::OsStr, fs, io, path::Path};
 
-fn configured(home: &Path) -> io::Result<bool> {
+#[derive(Default)]
+struct SandboxConfig {
+    allow_unsandboxed: Option<bool>,
+    #[cfg(windows)]
+    max_input_bytes: Option<u64>,
+}
+
+fn configured(home: &Path) -> io::Result<SandboxConfig> {
     let text = match fs::read_to_string(home.join("config.toml")) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(SandboxConfig::default()),
         Err(err) => return Err(err),
     };
     let mut table = Vec::new();
     let mut found_table = false;
-    let mut setting = None;
+    let mut config = SandboxConfig::default();
     for statement in statements(&text)? {
         if let Some(header) = statement.strip_prefix('[') {
             let (header, array) = match header.strip_prefix('[') {
@@ -28,7 +35,9 @@ fn configured(home: &Path) -> io::Result<bool> {
                         return Err(invalid_config());
                     }
                     found_table = true;
-                } else if key[1] == "allow_unsandboxed" {
+                } else if key[1] == "allow_unsandboxed"
+                    || cfg!(windows) && key[1] == "max_input_bytes"
+                {
                     return Err(invalid_config());
                 }
             }
@@ -39,19 +48,45 @@ fn configured(home: &Path) -> io::Result<bool> {
             if value.is_empty() || (table.is_empty() && key[0] == "sandbox") {
                 return Err(invalid_config());
             }
-            if table == ["sandbox"] && key[0] == "allow_unsandboxed" {
-                if setting.is_some() || key.len() != 1 {
-                    return Err(invalid_config());
+            if table != ["sandbox"] {
+                continue;
+            }
+            match key[0].as_str() {
+                "allow_unsandboxed" => {
+                    if config.allow_unsandboxed.is_some() || key.len() != 1 {
+                        return Err(invalid_config());
+                    }
+                    config.allow_unsandboxed = Some(match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(io::Error::other("allow_unsandboxed must be a boolean")),
+                    });
                 }
-                setting = Some(match value {
-                    "true" => true,
-                    "false" => false,
-                    _ => return Err(io::Error::other("allow_unsandboxed must be a boolean")),
-                });
+                #[cfg(windows)]
+                "max_input_bytes" => {
+                    if config.max_input_bytes.is_some() || key.len() != 1 {
+                        return Err(invalid_config());
+                    }
+                    config.max_input_bytes = Some(value.parse::<u64>().map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "max_input_bytes must be a nonnegative decimal integer",
+                        )
+                    })?);
+                }
+                _ => {}
             }
         }
     }
-    Ok(setting.unwrap_or(false))
+    Ok(config)
+}
+
+#[cfg(windows)]
+pub(super) fn input_limit(home: &Path) -> io::Result<u64> {
+    const DEFAULT_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+    Ok(configured(home)?
+        .max_input_bytes
+        .unwrap_or(DEFAULT_MAX_INPUT_BYTES))
 }
 
 fn invalid_config() -> io::Error {
@@ -168,7 +203,9 @@ fn statements(text: &str) -> io::Result<Vec<&str>> {
 }
 
 pub(super) fn record(home: &Path, program: &OsStr, reason: &str) -> Res<()> {
-    if !configured(home).map_err(|err| unavailable(format!("{reason}; config.toml: {err}")))? {
+    let config =
+        configured(home).map_err(|err| unavailable(format!("{reason}; config.toml: {err}")))?;
+    if config.allow_unsandboxed != Some(true) {
         return Err(unavailable(reason));
     }
     events::append_event(

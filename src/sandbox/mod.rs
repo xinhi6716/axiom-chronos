@@ -112,26 +112,29 @@ pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
 }
 
 /// Starts a managed child using the supplied Axiom home for staging and opt-out evidence.
-/// Windows offline launches stage input and output roots, rewriting the
-/// executable, working directory and standalone
-/// absolute argument or environment paths under those roots. Successful waits publish output.
+/// Windows launches stage declared input and output roots and remap the executable,
+/// working directory, and standalone absolute argument or environment paths under them.
+/// Set `[sandbox] max_input_bytes` in `config.toml` to change the 256 MiB input limit.
+/// Successful waits publish output.
 pub fn spawn_in(cmd: Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
     #[cfg(windows)]
     let support = platform::support(policy.network);
     #[cfg(not(windows))]
-    let support = available();
+    let support = available().map(|_| ());
     spawn_with_probe(cmd, policy, support, home)
 }
 
 fn spawn_with_probe(
     mut cmd: Command,
     policy: &Policy,
-    support: Result<String, String>,
+    support: Result<(), String>,
     home: &Path,
 ) -> Res<(SandboxChild, Guard)> {
     match support {
-        Ok(_) => platform::spawn(&mut cmd, policy, home),
+        Ok(()) => platform::spawn(&mut cmd, policy, home),
         Err(reason) => {
+            #[cfg(windows)]
+            platform::validate_fallback_inputs(policy, home)?;
             opt_out::record(home, cmd.get_program(), &reason)?;
             let (child, mut guard) = platform::spawn_unrestricted(&mut cmd)?;
             guard.opted_out = Some(reason);
