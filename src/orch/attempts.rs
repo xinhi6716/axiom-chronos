@@ -63,6 +63,8 @@ pub(crate) struct Receipt {
     pub(crate) claim: AttemptOpen,
     pub(crate) module: Option<String>,
     pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_start: Option<String>,
     ended_ms: Option<u64>,
     end: Option<AttemptEnd>,
     pub(crate) usage: Option<ReceiptUsage>,
@@ -174,10 +176,10 @@ fn lock(dir: &Path, operation: &str) -> Res<AttemptLock> {
         }
         std::thread::sleep(left.min(Duration::from_millis(5)));
     }
+    let pid = std::process::id();
     let record = format!(
-        "pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",
-        std::process::id(),
-        lock_process_start(),
+        "pid={pid}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",
+        process_start(pid).unwrap_or_else(|| "unknown".into()),
         std::thread::current().id(),
         base::now_iso()
     );
@@ -185,30 +187,48 @@ fn lock(dir: &Path, operation: &str) -> Res<AttemptLock> {
     Ok(AttemptLock { holder, _file: file })
 }
 
-fn lock_process_start() -> String {
+fn process_start(pid: u32) -> Option<String> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{
-            Foundation::FILETIME,
-            System::Threading::{GetCurrentProcess, GetProcessTimes},
+            Foundation::{CloseHandle, FILETIME},
+            System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         };
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
         let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
         let [start, exit, kernel, user] = &mut times;
-        if GetProcessTimes(GetCurrentProcess(), start, exit, kernel, user) != 0 {
-            return ((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
-                .to_string();
-        }
+        let ok = GetProcessTimes(handle, start, exit, kernel, user);
+        CloseHandle(handle);
+        let creation = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
+        (ok != 0).then(|| creation.to_string())
     }
     #[cfg(target_os = "linux")]
-    if let Ok(stat) = fs::read_to_string("/proc/self/stat") {
-        if let Some(start) = stat
-            .rsplit_once(')')
-            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-        {
-            return start.to_owned();
-        }
+    {
+        let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let name_end = stat.iter().rposition(|&byte| byte == b')')?;
+        let fields = std::str::from_utf8(&stat[name_end + 1..]).ok()?;
+        let start = fields.split_ascii_whitespace().nth(19)?.parse::<u64>().ok()?;
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(format!("{}:{start}", boot.trim()))
     }
-    "unknown".into()
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn owner_alive(row: &Receipt, pid: u32) -> bool {
+    if !base::proc::pid_alive(pid) {
+        return false;
+    }
+    match row.process_start.as_deref() {
+        Some(start) if pid == row.pid => process_start(pid).is_none_or(|current| current == start),
+        _ => true,
+    }
 }
 
 struct Journal {
@@ -352,12 +372,14 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
                 .filter(|m| !m.is_empty());
         }
     }
+    let pid = std::process::id();
     journal.append(&[Receipt {
         v: 1,
         kind: Kind::Open,
         claim,
         module,
-        pid: std::process::id(),
+        pid,
+        process_start: process_start(pid),
         ended_ms: None,
         end: None,
         usage: None,
@@ -565,7 +587,7 @@ pub fn reconcile(store: &Path) -> Res<Vec<String>> {
             let pid = claim_pid
                 .and_then(|pid| pid.parse::<u32>().ok().filter(|&pid| pid > 0))
                 .unwrap_or(row.pid);
-            if base::proc::pid_alive(pid) {
+            if owner_alive(row, pid) {
                 continue;
             }
             let mut row = row.clone();
