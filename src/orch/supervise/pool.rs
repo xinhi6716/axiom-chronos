@@ -47,6 +47,33 @@ enum Wake {
     Decision(Res<()>),
 }
 
+#[derive(Default)]
+struct Resources {
+    writers: Mutex<HashSet<PathBuf>>,
+    idle: Mutex<(Vec<String>, Vec<AppServer>)>,
+}
+
+impl Resources {
+    fn checkout(&self, home: &Path, command: &[String]) -> AppServer {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.0 != command {
+            let previous = std::mem::replace(&mut *idle, (command.to_vec(), Vec::new()));
+            drop(idle);
+            drop(previous);
+        } else if let Some(server) = idle.1.pop() {
+            return server;
+        }
+        AppServer::new(command.to_vec()).with_slots_home(home.into())
+    }
+
+    fn checkin(&self, command: &[String], server: AppServer) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.0 == command {
+            idle.1.push(server);
+        }
+    }
+}
+
 pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
     if !store.is_dir() || !repo.is_dir() {
         return Err(Failure::new(
@@ -57,7 +84,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
     let owner = process::Owner::current()?;
     let _run = process::register(store, &owner)?;
     let home = orch::store::storage_context(store).0;
-    let paths = Mutex::new(HashSet::new());
+    let resources = Resources::default();
     let (tx, rx) = mpsc::channel();
     thread::scope(|scope| {
         let mut tasks = Running(BTreeMap::new());
@@ -206,7 +233,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                         });
                         tasks.0.insert(unit.clone(), task.clone());
                         let tx = tx.clone();
-                        let (home, paths) = (&home, &paths);
+                        let (home, resources) = (&home, &resources);
                         scope.spawn(move || {
                             let free = || {
                                 if task.codex_running.swap(false, Ordering::AcqRel) {
@@ -216,7 +243,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                             let result =
                                 cycle::observed(store, &unit, Some(&lease.attempt_id), || {
                                     unit_cycle(
-                                        store, repo, n, home, paths, &unit, &brief, &lease,
+                                        store, repo, n, home, resources, &unit, &brief, &lease,
                                         &task.stop, free,
                                     )
                                 });
@@ -282,7 +309,7 @@ fn unit_cycle(
     repo: &Path,
     n: &dyn Neighbours,
     home: &Path,
-    paths: &Mutex<HashSet<PathBuf>>,
+    resources: &Resources,
     unit: &str,
     input: &str,
     lease: &Lease,
@@ -302,7 +329,7 @@ fn unit_cycle(
         state::checkpoint(store, unit, lease, stage, |entry| {
             entry.writer = Some(w.clone())
         })?;
-        let _seat = WriterSeat::new(paths, &w.path)?;
+        let _seat = WriterSeat::new(&resources.writers, &w.path)?;
         n.check_brief(store, &w.module, input)?;
         let mut step = |to| -> Res<()> {
             state::transition(store, unit, lease, stage, to, None)?;
@@ -315,6 +342,7 @@ fn unit_cycle(
                 store,
                 unit,
                 home,
+                resources,
                 &w,
                 input,
                 stop,
@@ -402,17 +430,25 @@ fn accept_verified(
         let ran = outcome.get("Ran").unwrap_or(&outcome);
         match ran["exit_code"].as_i64() {
             Some(0) => {
-                let units: Vec<(String,String)> = match ran.get("states") {
-                    Some(value) => serde_json::from_value(value.clone()).map_err(|e|Failure::new("invalid_accept",e.to_string()))?,
+                let units: Vec<(String, String)> = match ran.get("states") {
+                    Some(value) => serde_json::from_value(value.clone())
+                        .map_err(|e| Failure::new("invalid_accept", e.to_string()))?,
                     None => Vec::new(),
                 };
-                state::checkpoint(store,unit,lease,Stage::Accept, |_|())?;
-                for (review_unit,status) in units {
-                    if status != "built" { continue; }
-                    base::require_slug("review unit",&review_unit)?;
-                    let id=format!("review/{}/{review_unit}",lease.attempt_id);
-                    orch::events::append_event(store,"review_pending",Some(&writer.module),Some(&review_unit),
-                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id}))?;
+                state::checkpoint(store, unit, lease, Stage::Accept, |_| ())?;
+                for (review_unit, status) in units {
+                    if status != "built" {
+                        continue;
+                    }
+                    base::require_slug("review unit", &review_unit)?;
+                    let id = format!("review/{}/{review_unit}", lease.attempt_id);
+                    orch::events::append_event(
+                        store,
+                        "review_pending",
+                        Some(&writer.module),
+                        Some(&review_unit),
+                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id}),
+                    )?;
                 }
                 Ok(())
             }
@@ -495,6 +531,7 @@ fn worker(
     store: &Path,
     unit: &str,
     home: &Path,
+    resources: &Resources,
     writer: &Writer,
     input: &str,
     stop: &AtomicBool,
@@ -529,7 +566,7 @@ fn worker(
         }
         _ => base::resolve_command("AXIOM_CODEX_CMD", "codex")?,
     };
-    let server = AppServer::new(command).with_slots_home(home.into());
+    let server = resources.checkout(home, &command);
     let routing = codex::routing::for_attempt(
         &server,
         Some(home),
@@ -602,6 +639,9 @@ fn worker(
             "security_403",
             "Codex reported security 403; supervisor stopped",
         ));
+    }
+    if report["status"] == "completed" {
+        resources.checkin(&command, server);
     }
     lifecycle::checkpoint_worker(store, unit, &attempt, Some(&report))?;
     verifying()?;

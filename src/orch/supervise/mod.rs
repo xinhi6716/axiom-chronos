@@ -32,7 +32,38 @@ pub fn stop(store: &Path) -> Res<()> {
 }
 
 pub(crate) fn set_hold(store: &Path, held: bool) -> Res<Value> {
-    state::hold(store, held)
+    const NEXT: &str = "Resume the unit steps recorded in supervise-steps.json.";
+    let lock = state::lock_file(&store.join("supervise-pause.lock"))?;
+    lock.lock().map_err(io)?;
+    if !held {
+        if let Some(note) = crate::orch::read_handoff(store, None)? {
+            if !note.taken && note.next == NEXT {
+                crate::orch::take_delivered(store, &note)?;
+            }
+        }
+        return state::hold(store, false);
+    }
+    let status = state::hold(store, true)?;
+    if crate::orch::read_handoff(store, None)?.is_none_or(|n| n.taken) {
+        let journal = state::load(store)?;
+        let active = journal
+            .entries
+            .values()
+            .filter(|e| e.stage.active())
+            .count();
+        let inflight = format!("{active} active unit steps recorded in supervise-steps.json.");
+        crate::orch::record_handoff(
+            store,
+            &[
+                "handoff".into(),
+                "--next".into(),
+                NEXT.into(),
+                "--in-flight".into(),
+                inflight,
+            ],
+        )?;
+    }
+    Ok(status)
 }
 
 pub fn preflight(sections: &[(&str, &str)]) -> Result<(), InputTooLarge> {

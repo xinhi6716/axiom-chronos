@@ -3,11 +3,23 @@ mod common;
 use axiom::{
     base::Res,
     codex::slots::{self, Runtime},
-    orch::{attempts::{AttemptEnd, AttemptOpen, Usage}, hooks::Neighbours, pause, supervise, worktrees::Writer},
+    orch::{
+        attempts::{AttemptEnd, AttemptOpen, Usage},
+        hooks::Neighbours,
+        pause, supervise,
+        worktrees::Writer,
+    },
     seams::contracts::CODEX_INPUT_LIMIT,
 };
 use serde_json::{json, Value};
-use std::{fs, path::{Path, PathBuf}, process::Command, sync::Mutex, thread, time::{Duration, Instant}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn oversized_input_names_the_section() {
@@ -15,7 +27,9 @@ fn oversized_input_names_the_section() {
     assert!(supervise::preflight(&[("brief", "1234"), ("constraints", &text)]).is_ok());
     let result = supervise::preflight(&[("brief", "12345"), ("constraints", &text)]);
     assert!(
-        result.is_err_and(|e| e.section == "constraints" && e.chars == CODEX_INPUT_LIMIT + 1 && e.limit == CODEX_INPUT_LIMIT),
+        result.is_err_and(|e| e.section == "constraints"
+            && e.chars == CODEX_INPUT_LIMIT + 1
+            && e.limit == CODEX_INPUT_LIMIT),
         "reject the first section that crosses the total scalar-value limit"
     );
 }
@@ -24,7 +38,10 @@ fn oversized_input_names_the_section() {
 fn pause_emits_no_git_operation() {
     let temp = common::temp();
     let held = pause::pause(temp.path());
-    assert!(held.is_ok_and(|v| v["held"] == true), "hold must work in a store without a git checkout");
+    assert!(
+        held.is_ok_and(|v| v["held"] == true),
+        "hold must work in a store without a git checkout"
+    );
     assert_eq!(supervise::status(temp.path()).unwrap()["held"], true);
     assert_eq!(pause::resume(temp.path()).unwrap()["held"], false);
     assert_eq!(supervise::status(temp.path()).unwrap()["held"], false);
@@ -32,20 +49,31 @@ fn pause_emits_no_git_operation() {
 
 #[test]
 fn pause_leaves_an_engine_handoff_for_resume() {
-    let temp=common::temp();
+    let temp = common::temp();
     pause::pause(temp.path()).unwrap();
-    let note=axiom::orch::read_handoff(temp.path(),None).unwrap();
-    assert!(note.as_ref().is_some_and(|n|!n.taken && n.next.contains("supervise-steps.json")),
-        "holding must leave the recorded supervisor journal for the next dispatcher");
+    let note = axiom::orch::read_handoff(temp.path(), None).unwrap();
+    assert!(
+        note.as_ref()
+            .is_some_and(|n| !n.taken && n.next.contains("supervise-steps.json")),
+        "holding must leave the recorded supervisor journal for the next dispatcher"
+    );
     pause::resume(temp.path()).unwrap();
-    assert!(axiom::orch::read_handoff(temp.path(),None).unwrap().unwrap().taken,
-        "resuming must consume the supervisor's own handoff");
+    assert!(
+        axiom::orch::read_handoff(temp.path(), None)
+            .unwrap()
+            .unwrap()
+            .taken,
+        "resuming must consume the supervisor's own handoff"
+    );
 }
 
 #[test]
 fn stopping_an_absent_supervisor_is_idempotent() {
     let temp = common::temp();
-    assert!(supervise::stop(temp.path()).is_ok(), "no live supervisor is a successful stop");
+    assert!(
+        supervise::stop(temp.path()).is_ok(),
+        "no live supervisor is a successful stop"
+    );
     assert!(supervise::stop(temp.path()).is_ok());
     assert_eq!(supervise::status(temp.path()).unwrap()["running"], false);
 }
@@ -55,27 +83,51 @@ fn second_start_returns_live_pid_after_parent_has_exited() {
     let temp = common::temp();
     let store = temp.path().join("store");
     fs::create_dir(&store).unwrap();
-    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    )
+    .unwrap();
     let start = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        cmd
-            .env("AXIOM_HOME", temp.path()).env("AXIOM_CODEX_CMD", "unused-in-empty-store")
-            .args(["orch", "--store"]).arg(&store)
-            .args(["supervise", "start", "--repo"]).arg(temp.path());
+        cmd.env("AXIOM_HOME", temp.path())
+            .env("AXIOM_CODEX_CMD", "unused-in-empty-store")
+            .args(["orch", "--store"])
+            .arg(&store)
+            .args(["supervise", "start", "--repo"])
+            .arg(temp.path());
         let (tx, rx) = std::sync::mpsc::channel();
-        let reader = thread::spawn(move || { let _ = tx.send(cmd.output()); });
+        let reader = thread::spawn(move || {
+            let _ = tx.send(cmd.output());
+        });
         let result = rx.recv_timeout(Duration::from_secs(10));
-        if result.is_err() { supervise::stop(&store).unwrap(); }
+        if result.is_err() {
+            supervise::stop(&store).unwrap();
+        }
         reader.join().unwrap();
-        let output = result.expect("detached supervisor must close the launcher's output pipes").unwrap();
-        assert!(output.status.success(), "start failed: {}", String::from_utf8_lossy(&output.stderr));
+        let output = result
+            .expect("detached supervisor must close the launcher's output pipes")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "start failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice::<u32>(&output.stdout).unwrap()
     };
     struct Stop<'a>(&'a Path);
-    impl Drop for Stop<'_> { fn drop(&mut self) { let _ = supervise::stop(self.0); } }
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = supervise::stop(self.0);
+        }
+    }
     let _cleanup = Stop(&store);
     let pid = start();
-    assert_eq!(supervise::status(&store).unwrap()["running"], true, "parent exit must not end the supervisor");
+    assert_eq!(
+        supervise::status(&store).unwrap()["running"],
+        true,
+        "parent exit must not end the supervisor"
+    );
     assert_eq!(start(), pid, "second start must report the same live PID");
     supervise::stop(&store).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -92,23 +144,49 @@ struct Fake {
 }
 
 impl Neighbours for Fake {
-    fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> { Ok((free != 0).then(|| "one".into()).into_iter().collect()) }
-    fn brief(&self, _: &Path, _: &str) -> Res<String> { Ok(self.brief.clone()) }
-    fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> { Ok(()) }
-    fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
-        Ok(Writer { unit: unit.into(), module: "demo".into(), path: self.repo.clone(), branch: "fixture".into(), base: "fixture".into() })
+    fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> {
+        Ok((free != 0).then(|| "one".into()).into_iter().collect())
     }
-    fn release_writer(&self, _: &Path, _: &Path, _: &str) -> Res<()> { Ok(()) }
+    fn brief(&self, _: &Path, _: &str) -> Res<String> {
+        Ok(self.brief.clone())
+    }
+    fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
+        Ok(Writer {
+            unit: unit.into(),
+            module: "demo".into(),
+            path: self.repo.clone(),
+            branch: "fixture".into(),
+            base: "fixture".into(),
+        })
+    }
+    fn release_writer(&self, _: &Path, _: &Path, _: &str) -> Res<()> {
+        Ok(())
+    }
     fn accept(&self, _: &Path, _: &Path, _: &str) -> Res<Value> {
         self.events.lock().unwrap().push("accept");
         Ok(json!({"exit_code":0}))
     }
-    fn open(&self, _: &Path, _: &AttemptOpen) -> Res<()> { self.events.lock().unwrap().push("open"); Ok(()) }
-    fn settle(&self, _: &Path, _: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
-        self.events.lock().unwrap().push(if end == AttemptEnd::Completed { "settled" } else { "failed" });
+    fn open(&self, _: &Path, _: &AttemptOpen) -> Res<()> {
+        self.events.lock().unwrap().push("open");
         Ok(())
     }
-    fn tick(&self, _: &Path) -> Res<Vec<Value>> { Ok(vec![]) }
+    fn settle(&self, _: &Path, _: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(if end == AttemptEnd::Completed {
+                "settled"
+            } else {
+                "failed"
+            });
+        Ok(())
+    }
+    fn tick(&self, _: &Path) -> Res<Vec<Value>> {
+        Ok(vec![])
+    }
 }
 
 #[test]
@@ -118,19 +196,58 @@ fn restart_resumes_without_repeating_completed_step() {
     let store = temp.path().join("orchestrate/demo");
     fs::create_dir(&repo).unwrap();
     fs::create_dir_all(store.join("inbox")).unwrap();
-    for args in [&["init", "-q"][..], &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"]] {
-        assert!(Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
     }
-    let brief_text = "GOAL fixture\nRISK trivial\nSCOPE a.txt\nCONTEXT\nFAKE_WRITE a.txt\nVERIFY echo built\n";
+    let brief_text =
+        "GOAL fixture\nRISK trivial\nSCOPE a.txt\nCONTEXT\nFAKE_WRITE a.txt\nVERIFY echo built\n";
     let brief = store.join("one.brief");
     fs::write(&brief, brief_text).unwrap();
-    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tdemo\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tdemo\tpending\t\t\t\t{}\n",
+            brief.display()
+        ),
+    )
+    .unwrap();
     let log = temp.path().join("codex.log");
     let mut command = common::fake("fake_codex");
     command.push(format!("--fake-log={}", log.display()));
-    slots::save_runtime(temp.path(), &Runtime { codex_max_parallel: 1, codex_command: command }).unwrap();
-    assert!(std::env::var_os("AXIOM_CODEX_CMD").is_none(), "test must use fixture runtime command, not a global override");
-    let fake = Fake { brief: brief_text.into(), repo: repo.clone(), events: Mutex::new(Vec::new()) };
+    slots::save_runtime(
+        temp.path(),
+        &Runtime {
+            codex_max_parallel: 1,
+            codex_command: command,
+        },
+    )
+    .unwrap();
+    assert!(
+        std::env::var_os("AXIOM_CODEX_CMD").is_none(),
+        "test must use fixture runtime command, not a global override"
+    );
+    let fake = Fake {
+        brief: brief_text.into(),
+        repo: repo.clone(),
+        events: Mutex::new(Vec::new()),
+    };
     for restart in [false, true] {
         if restart {
             let file = store.join("supervise-steps.json");
@@ -143,19 +260,40 @@ fn restart_resumes_without_repeating_completed_step() {
             let deadline = Instant::now() + Duration::from_secs(20);
             let observed = loop {
                 let state = supervise::status(&store).unwrap();
-                if state["running"] == true && state["steps"]["one"]["stage"] == "done" { break state; }
-                if worker.is_finished() || Instant::now() >= deadline || state["steps"]["one"]["stage"] == "failed" { break state; }
+                if state["running"] == true && state["steps"]["one"]["stage"] == "done" {
+                    break state;
+                }
+                if worker.is_finished()
+                    || Instant::now() >= deadline
+                    || state["steps"]["one"]["stage"] == "failed"
+                {
+                    break state;
+                }
                 thread::sleep(Duration::from_millis(25));
             };
             supervise::stop(&store).unwrap();
             worker.join().unwrap().unwrap();
-            assert_eq!(observed["steps"]["one"]["stage"], "done", "supervisor worker did not complete: {observed}");
+            assert_eq!(
+                observed["steps"]["one"]["stage"], "done",
+                "supervisor worker did not complete: {observed}"
+            );
         });
     }
-    assert_eq!(*fake.events.lock().unwrap(), ["open", "accept", "settled"], "restart must not repeat a completed unit despite a stale ready list");
+    assert_eq!(
+        *fake.events.lock().unwrap(),
+        ["open", "accept", "settled"],
+        "restart must not repeat a completed unit despite a stale ready list"
+    );
     let log = fs::read_to_string(log).unwrap();
-    let turn = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|row| row["method"] == "turn/start").unwrap();
-    assert!(!turn["params"].as_object().unwrap().contains_key("serviceTier"));
+    let turn = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["method"] == "turn/start")
+        .unwrap();
+    assert!(!turn["params"]
+        .as_object()
+        .unwrap()
+        .contains_key("serviceTier"));
 }
 
 #[derive(Default)]
@@ -187,24 +325,70 @@ impl PoolFixture {
         for unit in &units {
             let repo = temp.path().join(unit);
             fs::create_dir(&repo).unwrap();
-            for args in [vec!["init","-q"], vec!["-c","user.name=Test","-c","user.email=test@example.com",
-                "commit","--allow-empty","-qm","initial"]] {
-                assert!(Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+            for args in [
+                vec!["init", "-q"],
+                vec![
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "initial",
+                ],
+            ] {
+                assert!(Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
             }
             let path = store.join(format!("{unit}.brief"));
-            let scenario = if fault == "hold" { "WAIT_FOR_INTERRUPT\n" } else { "" };
+            let scenario = if fault == "hold" {
+                "WAIT_FOR_INTERRUPT\n"
+            } else {
+                ""
+            };
             fs::write(&path, format!("GOAL build {unit}\nRISK trivial\nSCOPE {unit}.txt\nCONTEXT\n{scenario}FAKE_WRITE {unit}.txt\nVERIFY echo verified\n")).unwrap();
-            table.push_str(&format!("{unit}\tm{unit}\tpending\t\t\t\t{}\n", path.display()));
+            table.push_str(&format!(
+                "{unit}\tm{unit}\tpending\t\t\t\t{}\n",
+                path.display()
+            ));
         }
         fs::write(store.join("units.tsv"), table).unwrap();
         let mut command = common::fake("fake_codex");
-        command.push(format!("--fake-log={}", temp.path().join("rpc.jsonl").display()));
-        slots::save_runtime(temp.path(), &Runtime { codex_max_parallel: slots, codex_command: command }).unwrap();
-        Self { temp, store, units, calls: Mutex::default(), fault, began: Instant::now() }
+        command.push(format!(
+            "--fake-log={}",
+            temp.path().join("rpc.jsonl").display()
+        ));
+        slots::save_runtime(
+            temp.path(),
+            &Runtime {
+                codex_max_parallel: slots,
+                codex_command: command,
+            },
+        )
+        .unwrap();
+        Self {
+            temp,
+            store,
+            units,
+            calls: Mutex::default(),
+            fault,
+            began: Instant::now(),
+        }
     }
 
     fn writer(&self, unit: &str) -> Writer {
-        Writer { unit: unit.into(), module: format!("m{unit}"), path: self.temp.path().join(unit), branch: "fixture".into(), base: "fixture".into() }
+        Writer {
+            unit: unit.into(),
+            module: format!("m{unit}"),
+            path: self.temp.path().join(unit),
+            branch: "fixture".into(),
+            base: "fixture".into(),
+        }
     }
 
     fn run_until(&self, predicate: impl Fn(&Value) -> bool) -> (Value, Res<()>) {
@@ -213,7 +397,9 @@ impl PoolFixture {
             let deadline = Instant::now() + Duration::from_secs(60);
             let observed = loop {
                 let status = supervise::status(&self.store).unwrap();
-                if predicate(&status) || runner.is_finished() || Instant::now() >= deadline { break status; }
+                if predicate(&status) || runner.is_finished() || Instant::now() >= deadline {
+                    break status;
+                }
                 thread::sleep(Duration::from_millis(15));
             };
             supervise::stop(&self.store).unwrap();
@@ -228,32 +414,53 @@ impl PoolFixture {
                 "lease":{"pid":0,"process_start":0,"expires_ms":0,"fence":1,"attempt_id":"original"}
             }}
         });
-        fs::write(self.store.join("supervise-steps.json"), serde_json::to_vec(&row).unwrap()).unwrap();
+        fs::write(
+            self.store.join("supervise-steps.json"),
+            serde_json::to_vec(&row).unwrap(),
+        )
+        .unwrap();
     }
 
     fn rpc(&self) -> Vec<Value> {
-        fs::read_to_string(self.temp.path().join("rpc.jsonl")).unwrap_or_default().lines()
-            .filter_map(|line| serde_json::from_str(line).ok()).collect()
+        fs::read_to_string(self.temp.path().join("rpc.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 }
 
 impl Neighbours for PoolFixture {
     fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> {
-        if self.fault=="no_ready" { return Ok(vec![]); }
+        if self.fault == "no_ready" {
+            return Ok(vec![]);
+        }
         Ok(self.units.iter().take(free).cloned().collect())
     }
     fn brief(&self, _: &Path, unit: &str) -> Res<String> {
         self.calls.lock().unwrap().briefs.push(unit.into());
         Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
     }
-    fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> { Ok(()) }
+    fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> {
+        Ok(())
+    }
     fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
-        self.calls.lock().unwrap().writers.push((unit.into(),Instant::now()));
-        if self.fault == "merge_cut" { return Err(axiom::base::Failure::new("interrupted","merge outcome unknown")); }
+        self.calls
+            .lock()
+            .unwrap()
+            .writers
+            .push((unit.into(), Instant::now()));
+        if self.fault == "merge_cut" {
+            return Err(axiom::base::Failure::new(
+                "interrupted",
+                "merge outcome unknown",
+            ));
+        }
         Ok(self.writer(unit))
     }
     fn release_writer(&self, _: &Path, _: &Path, unit: &str) -> Res<()> {
-        self.calls.lock().unwrap().releases.push(unit.into()); Ok(())
+        self.calls.lock().unwrap().releases.push(unit.into());
+        Ok(())
     }
     fn accept(&self, _: &Path, _: &Path, unit: &str) -> Res<Value> {
         self.calls.lock().unwrap().accepts.push(unit.into());
@@ -265,27 +472,59 @@ impl Neighbours for PoolFixture {
             entry["lease"]["attempt_id"] = json!("successor");
             axiom::base::atomic_write(&path, &serde_json::to_vec(&journal).unwrap()).unwrap();
         }
-        if self.fault == "invalid_accept" { return Ok(json!({})); }
-        if self.fault == "review" { return Ok(json!({"Ran":{"module":format!("m{unit}"),"exit_code":0,"states":[[unit,"built"]]}})); }
+        if self.fault == "invalid_accept" {
+            return Ok(json!({}));
+        }
+        if self.fault == "review" {
+            return Ok(
+                json!({"Ran":{"module":format!("m{unit}"),"exit_code":0,"states":[[unit,"built"]]}}),
+            );
+        }
         if self.fault == "refill" && unit == "u0" {
             let start = Instant::now();
-            while !self.calls.lock().unwrap().starts.iter().any(|(id,_)| id == "u1") {
-                if start.elapsed() >= Duration::from_secs(30) { return Err(axiom::base::Failure::new("timeout","slot idle during ACCEPT")); }
+            while !self
+                .calls
+                .lock()
+                .unwrap()
+                .starts
+                .iter()
+                .any(|(id, _)| id == "u1")
+            {
+                if start.elapsed() >= Duration::from_secs(30) {
+                    return Err(axiom::base::Failure::new(
+                        "timeout",
+                        "slot idle during ACCEPT",
+                    ));
+                }
                 thread::sleep(Duration::from_millis(10));
             }
         }
         Ok(json!({"Ran":{"module":format!("m{unit}"),"exit_code":0}}))
     }
     fn open(&self, _: &Path, a: &AttemptOpen) -> Res<()> {
-        self.calls.lock().unwrap().starts.push((a.unit.clone().unwrap(), Instant::now())); Ok(())
+        self.calls
+            .lock()
+            .unwrap()
+            .starts
+            .push((a.unit.clone().unwrap(), Instant::now()));
+        Ok(())
     }
     fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
-        self.calls.lock().unwrap().settlements.push((attempt.into(),end)); Ok(())
+        self.calls
+            .lock()
+            .unwrap()
+            .settlements
+            .push((attempt.into(), end));
+        Ok(())
     }
     fn tick(&self, store: &Path) -> Res<Vec<Value>> {
         if self.fault == "security_403" {
-            if self.began.elapsed() > Duration::from_secs(3) { supervise::stop(store)?; }
-            return Ok(vec![json!({"why":"security_403","action":"alert","id":"fixture"})]);
+            if self.began.elapsed() > Duration::from_secs(3) {
+                supervise::stop(store)?;
+            }
+            return Ok(vec![
+                json!({"why":"security_403","action":"alert","id":"fixture"}),
+            ]);
         }
         Ok(vec![])
     }
@@ -297,15 +536,26 @@ fn stale_token_finish_refused() {
     let (status, _) = f.run_until(|s| s["steps"]["u0"]["lease"]["attempt_id"] == "successor");
     assert_eq!(status["steps"]["u0"]["lease"]["attempt_id"], "successor");
     let calls = f.calls.lock().unwrap();
-    assert!(calls.settlements.is_empty() && calls.releases.is_empty(), "a stale finisher must neither settle a receipt nor release a successor's writer");
+    assert!(
+        calls.settlements.is_empty() && calls.releases.is_empty(),
+        "a stale finisher must neither settle a receipt nor release a successor's writer"
+    );
 }
 
 #[test]
 fn interrupted_commit_marked_interrupted_not_retried() {
     let f = PoolFixture::new(1, 1, "merge_cut");
-    let (state, result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("failed"|"held"|"interrupted")));
+    let (state, result) = f.run_until(|s| {
+        matches!(
+            s["steps"]["u0"]["stage"].as_str(),
+            Some("failed" | "held" | "interrupted")
+        )
+    });
     result.unwrap();
-    assert_eq!(state["steps"]["u0"]["stage"], "interrupted", "interrupted writer preparation can already have performed a merge");
+    assert_eq!(
+        state["steps"]["u0"]["stage"], "interrupted",
+        "interrupted writer preparation can already have performed a merge"
+    );
     assert!(f.rpc().is_empty());
 }
 
@@ -313,32 +563,57 @@ fn interrupted_commit_marked_interrupted_not_retried() {
 fn completed_verify_resumes_at_accept_only() {
     let f = PoolFixture::new(1, 1, "");
     f.expired("ready_accept");
-    let (state, result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("interrupted"|"done"|"failed")));
+    let (state, result) = f.run_until(|s| {
+        matches!(
+            s["steps"]["u0"]["stage"].as_str(),
+            Some("interrupted" | "done" | "failed")
+        )
+    });
     result.unwrap();
-    assert_eq!(state["steps"]["u0"]["stage"], "done", "after durable verification a replacement must resume at ACCEPT");
+    assert_eq!(
+        state["steps"]["u0"]["stage"], "done",
+        "after durable verification a replacement must resume at ACCEPT"
+    );
     assert_eq!(f.calls.lock().unwrap().accepts, ["u0"]);
-    assert!(f.rpc().is_empty(), "a verified step must not start another Codex turn");
+    assert!(
+        f.rpc().is_empty(),
+        "a verified step must not start another Codex turn"
+    );
 }
 
 #[test]
 fn malformed_accept_never_completes_a_unit() {
     let f = PoolFixture::new(1, 1, "invalid_accept");
-    let (state,result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("done"|"failed")));
+    let (state, result) =
+        f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("done" | "failed")));
     result.unwrap();
-    assert_eq!(state["steps"]["u0"]["stage"], "failed", "an ACCEPT without an outcome cannot authorize completion");
+    assert_eq!(
+        state["steps"]["u0"]["stage"], "failed",
+        "an ACCEPT without an outcome cannot authorize completion"
+    );
 }
 
 #[test]
 fn killed_worker_lease_expires_and_reclaims_once() {
     let f = PoolFixture::new(1, 1, "");
     f.expired("claimed");
-    let (state,result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    let (state, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
     let calls = f.calls.lock().unwrap();
-    assert_eq!(calls.settlements.len(), 1, "an expired reservation with no receipt must not settle a nonexistent attempt");
+    assert_eq!(
+        calls.settlements.len(),
+        1,
+        "an expired reservation with no receipt must not settle a nonexistent attempt"
+    );
     assert_ne!(state["steps"]["u0"]["lease"]["attempt_id"], "original");
-    assert_eq!(calls.starts.len(),1);
-    assert_eq!(f.rpc().iter().filter(|r| r["method"] == "turn/start").count(),1);
+    assert_eq!(calls.starts.len(), 1);
+    assert_eq!(
+        f.rpc()
+            .iter()
+            .filter(|r| r["method"] == "turn/start")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -348,208 +623,446 @@ fn killed_codex_bootstrap_reclaims_after_expiry() {
     let wrapper = f.temp.path().join("bootstrap.py");
     fs::write(&wrapper, "import os, pathlib, runpy, sys\nmarker = pathlib.Path(sys.argv[1])\nif not marker.exists():\n    marker.write_text(str(os.getpid()))\n    sys.stdin.readline()\n    os._exit(19)\nsys.argv = sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n").unwrap();
     let mut command = common::fake("fake_codex");
-    command.splice(2..2, [wrapper.display().to_string(), marker.display().to_string()]);
-    command.push(format!("--fake-log={}", f.temp.path().join("rpc.jsonl").display()));
-    slots::save_runtime(f.temp.path(), &Runtime { codex_max_parallel:1, codex_command:command }).unwrap();
+    command.splice(
+        2..2,
+        [wrapper.display().to_string(), marker.display().to_string()],
+    );
+    command.push(format!(
+        "--fake-log={}",
+        f.temp.path().join("rpc.jsonl").display()
+    ));
+    slots::save_runtime(
+        f.temp.path(),
+        &Runtime {
+            codex_max_parallel: 1,
+            codex_command: command,
+        },
+    )
+    .unwrap();
     let start = Instant::now();
     let mut old_id = String::new();
     let (status, outcome) = thread::scope(|scope| {
-        let child = scope.spawn(||supervise::run_with(&f.store, f.temp.path(), &f));
+        let child = scope.spawn(|| supervise::run_with(&f.store, f.temp.path(), &f));
         loop {
             let status = supervise::status(&f.store).unwrap();
             let entry = &status["steps"]["u0"];
             if old_id.is_empty() {
-                if let Some(id) = entry["lease"]["attempt_id"].as_str() { old_id = id.into(); }
+                if let Some(id) = entry["lease"]["attempt_id"].as_str() {
+                    old_id = id.into();
+                }
             }
-            if matches!(entry["stage"].as_str(),Some("done"|"failed"|"interrupted")) || child.is_finished() || start.elapsed() > Duration::from_secs(47) {
+            if matches!(
+                entry["stage"].as_str(),
+                Some("done" | "failed" | "interrupted")
+            ) || child.is_finished()
+                || start.elapsed() > Duration::from_secs(47)
+            {
                 supervise::stop(&f.store).unwrap();
-                break (status,child.join().unwrap());
+                break (status, child.join().unwrap());
             }
             thread::sleep(Duration::from_millis(25));
         }
     });
     outcome.unwrap();
     assert!(marker.is_file());
-    assert_eq!(status["steps"]["u0"]["stage"],"done","a dead Codex before any turn was submitted must release its expired lease for one retry");
-    assert_ne!(status["steps"]["u0"]["lease"]["attempt_id"],old_id);
+    assert_eq!(
+        status["steps"]["u0"]["stage"], "done",
+        "a dead Codex before any turn was submitted must release its expired lease for one retry"
+    );
+    assert_ne!(status["steps"]["u0"]["lease"]["attempt_id"], old_id);
     assert!(start.elapsed() >= Duration::from_secs(29));
-    assert_eq!(f.rpc().iter().filter(|r|r["method"]=="turn/start").count(),1);
+    assert_eq!(
+        f.rpc()
+            .iter()
+            .filter(|r| r["method"] == "turn/start")
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn supervisor_starts_only_registered_roles() {
-    let f = PoolFixture::new(0,1,"no_ready");
-    let emit = |id:&str,role:&str| axiom::orch::events::append_event(&f.store,"adjudication_pending",None,None,json!({"id":id,"role":role})).unwrap();
+    let f = PoolFixture::new(0, 1, "no_ready");
+    let emit = |id: &str, role: &str| {
+        axiom::orch::events::append_event(
+            &f.store,
+            "adjudication_pending",
+            None,
+            None,
+            json!({"id":id,"role":role}),
+        )
+        .unwrap()
+    };
     emit("unregistered", "general-purpose");
     emit("registered", "adjudicator");
-    let start=Instant::now();
-    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().filter(|e|e.kind=="supervisor_decision" && e.data["status"]=="NOT_RUN").count()==2 || start.elapsed()>Duration::from_secs(3)).1.unwrap();
-    let events=axiom::orch::events::read_events(&f.store,0).unwrap();
-    assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="unregistered" && e.data["reason"]=="unknown_role"),"a role outside the engine registry must be refused before a model starts");
-    assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="registered" && e.data["reason"]=="not_implemented" && e.data["status"]=="NOT_RUN"),"a registered adjudicator with no decision packet must leave an actionable result");
+    let start = Instant::now();
+    f.run_until(|_| {
+        axiom::orch::events::read_events(&f.store, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "supervisor_decision" && e.data["status"] == "NOT_RUN")
+            .count()
+            == 2
+            || start.elapsed() > Duration::from_secs(3)
+    })
+    .1
+    .unwrap();
+    let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "supervisor_decision"
+            && e.data["id"] == "unregistered"
+            && e.data["reason"] == "unknown_role"),
+        "a role outside the engine registry must be refused before a model starts"
+    );
+    assert!(
+        events.iter().any(|e| e.kind == "supervisor_decision"
+            && e.data["id"] == "registered"
+            && e.data["reason"] == "not_implemented"
+            && e.data["status"] == "NOT_RUN"),
+        "a registered adjudicator with no decision packet must leave an actionable result"
+    );
 }
 
 #[test]
 fn successful_accept_schedules_review_for_returned_units() {
-    let f=PoolFixture::new(1,1,"review");
-    let (status,result)=f.run_until(|s| s["steps"]["u0"]["stage"]=="done");
+    let f = PoolFixture::new(1, 1, "review");
+    let (status, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
-    let id=status["steps"]["u0"]["lease"]["attempt_id"].as_str().unwrap();
-    let events=axiom::orch::events::read_events(&f.store,0).unwrap();
-    assert!(events.iter().any(|e|e.kind=="review_pending" && e.unit.as_deref()==Some("u0") && e.data["attempt"]==id),
-        "a successful ACCEPT naming a built unit must enqueue a fenced reviewer decision");
+    let id = status["steps"]["u0"]["lease"]["attempt_id"]
+        .as_str()
+        .unwrap();
+    let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "review_pending"
+            && e.unit.as_deref() == Some("u0")
+            && e.data["attempt"] == id),
+        "a successful ACCEPT naming a built unit must enqueue a fenced reviewer decision"
+    );
 }
 
 #[test]
 fn killed_launcher_leaves_real_units_progressing() {
     use std::{io::Write, process::Stdio};
-    let f = PoolFixture::new(1,1,"");
-    let home=f.temp.path();
-    let repo=&f.writer("u0").path;
+    let f = PoolFixture::new(1, 1, "");
+    let home = f.temp.path();
+    let repo = &f.writer("u0").path;
     fs::create_dir(repo.join("src")).unwrap();
     fs::write(repo.join("src/lib.rs"), "pub fn ready() -> bool { true }\n").unwrap();
-    fs::write(repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
-    fs::write(repo.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
-    for args in [vec!["add","."],vec!["-c","user.name=Test","-c","user.email=test@example.com","commit","-qm","crate"]] {
-        assert!(Command::new("git").current_dir(repo).args(args).status().unwrap().success());
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "crate",
+        ],
+    ] {
+        assert!(Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
     }
-    let table=f.store.join("units.tsv");
-    let units=fs::read(&table).unwrap();
-    fs::write(&table,"id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
-    let mut parent=Command::new(env!("CARGO_BIN_EXE_axiom")).arg("bridge")
-        .env("AXIOM_HOME",home).env("AXIOM_DATA_HOME",home)
-        .env("AXIOM_CLAUDE_CMD",json!(common::fake("fake_claude")).to_string())
-        .env("FAKE_CLAUDE_RECORD",home.join("claude.json")).env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS","1")
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let mut input=parent.stdin.take().unwrap();
+    let table = f.store.join("units.tsv");
+    let units = fs::read(&table).unwrap();
+    fs::write(&table, "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let mut parent = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .arg("bridge")
+        .env("AXIOM_HOME", home)
+        .env("AXIOM_DATA_HOME", home)
+        .env(
+            "AXIOM_CLAUDE_CMD",
+            json!(common::fake("fake_claude")).to_string(),
+        )
+        .env("FAKE_CLAUDE_RECORD", home.join("claude.json"))
+        .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = parent.stdin.take().unwrap();
     writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"orch","arguments":{"project":"demo","args":["supervise","start","--repo",repo]}}})).unwrap();
-    let deadline=Instant::now()+Duration::from_secs(20);
-    while supervise::status(&f.store).unwrap()["running"]!=true && Instant::now()<deadline { thread::sleep(Duration::from_millis(15)); }
-    let registered=supervise::status(&f.store).unwrap()["running"]==true;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while supervise::status(&f.store).unwrap()["running"] != true && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+    }
+    let registered = supervise::status(&f.store).unwrap()["running"] == true;
     parent.kill().unwrap();
     parent.wait().unwrap();
     drop(input);
-    axiom::base::atomic_write(&table,&units).unwrap();
-    let deadline=Instant::now()+Duration::from_secs(35);
-    let (verified,last)=loop {
-        let last=supervise::status(&f.store).unwrap();
-        let verified=axiom::orch::evidence(&f.store,"u0").unwrap().iter().any(|e|e.kind=="verify" && e.exit_code==0);
-        if !registered || verified || last["running"]!=true || last["steps"]["u0"]["stage"]=="failed" || Instant::now()>=deadline { break (verified,last); }
+    axiom::base::atomic_write(&table, &units).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let (verified, last) = loop {
+        let last = supervise::status(&f.store).unwrap();
+        let verified = axiom::orch::evidence(&f.store, "u0")
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "verify" && e.exit_code == 0);
+        if !registered
+            || verified
+            || last["running"] != true
+            || last["steps"]["u0"]["stage"] == "failed"
+            || Instant::now() >= deadline
+        {
+            break (verified, last);
+        }
         thread::sleep(Duration::from_millis(25));
     };
     supervise::stop(&f.store).unwrap();
-    let deadline=Instant::now()+Duration::from_secs(8);
-    while supervise::status(&f.store).unwrap()["running"]==true && Instant::now()<deadline { thread::sleep(Duration::from_millis(15)); }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while supervise::status(&f.store).unwrap()["running"] == true && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+    }
     assert!(registered && verified,"a ready unit created after its launcher is killed must produce passing VERIFY evidence: {last}");
-    assert!(!home.join("claude.json").exists(),"routine work must not launch a Claude session");
-    assert_eq!(supervise::status(&f.store).unwrap()["running"],false,"the owned detached process must exit");
+    assert!(
+        !home.join("claude.json").exists(),
+        "routine work must not launch a Claude session"
+    );
+    assert_eq!(
+        supervise::status(&f.store).unwrap()["running"],
+        false,
+        "the owned detached process must exit"
+    );
 }
 
 #[test]
 fn slot_refilled_on_settle_within_target() {
     let f = PoolFixture::new(2, 1, "refill");
-    let (state, result) = f.run_until(|s| ["u0","u1"].iter().all(|id| s["steps"][*id]["stage"] == "done"));
+    let (state, result) = f.run_until(|s| {
+        ["u0", "u1"]
+            .iter()
+            .all(|id| s["steps"][*id]["stage"] == "done")
+    });
     result.unwrap();
-    assert_eq!(state["steps"]["u1"]["stage"], "done", "the second worker must start while first ACCEPT is waiting");
-    assert_eq!(f.calls.lock().unwrap().starts.len(),2);
+    assert_eq!(
+        state["steps"]["u1"]["stage"], "done",
+        "the second worker must start while first ACCEPT is waiting"
+    );
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 2);
 }
 
 #[test]
 fn refill_uses_a_fresh_thread_on_an_idle_transport() {
-    let f=PoolFixture::new(2,1,"refill");
-    let (_,result)=f.run_until(|s|f.units.iter().all(|id|s["steps"][id]["stage"]=="done"));
+    let f = PoolFixture::new(2, 1, "refill");
+    let (_, result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
-    let rows=f.rpc();
-    assert_eq!(rows.iter().filter(|r|r["method"]=="initialize").count(),1,"refill must reuse the idle transport without a second subprocess handshake");
-    assert_eq!(rows.iter().filter(|r|r["method"]=="thread/start").count(),2,"every unit still needs a fresh Codex thread");
+    let rows = f.rpc();
+    assert_eq!(
+        rows.iter().filter(|r| r["method"] == "initialize").count(),
+        1,
+        "refill must reuse the idle transport without a second subprocess handshake"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["method"] == "thread/start")
+            .count(),
+        2,
+        "every unit still needs a fresh Codex thread"
+    );
 }
 
 #[test]
 fn eight_free_slots_start_eight_eligible_workers() {
     let f = PoolFixture::new(8, 8, "");
+    let gate = f.temp.path().join("all-started");
+    for id in &f.units {
+        let path = f.store.join(format!("{id}.brief"));
+        let brief = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            brief.replace(
+                "CONTEXT\n",
+                &format!("CONTEXT\nFAKE_GATE {}\n", gate.display()),
+            ),
+        )
+        .unwrap();
+    }
     let ready = monotonic();
-    let (_,result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
+    let (_, result) = f.run_until(|s| {
+        if !gate.exists()
+            && f.rpc()
+                .iter()
+                .filter(|r| r["method"] == "turn/start")
+                .count()
+                == 8
+        {
+            fs::write(&gate, "all eight active").unwrap();
+        }
+        f.units.iter().all(|id| s["steps"][id]["stage"] == "done")
+    });
     result.unwrap();
+    assert!(
+        gate.is_file(),
+        "all eight turns must be active before the first one can complete"
+    );
     let calls = f.calls.lock().unwrap();
-    assert_eq!(calls.starts.len(),8,"every eligible unit gets its own writer and receipt");
-    let mut ready_ms: Vec<_> = calls.starts.iter().map(|(_,t)| t.duration_since(f.began).as_millis()).collect();
+    assert_eq!(
+        calls.starts.len(),
+        8,
+        "every eligible unit gets its own writer and receipt"
+    );
+    let mut ready_ms: Vec<_> = calls
+        .starts
+        .iter()
+        .map(|(_, t)| t.duration_since(f.began).as_millis())
+        .collect();
     ready_ms.sort_unstable();
-    let turns: Vec<_> = f.rpc().into_iter().filter(|r| r["method"] == "turn/start").collect();
-    assert_eq!(turns.len(),8);
-    let codex_p95 = turns.iter().map(|r| r["time"].as_f64().unwrap()-ready).max_by(f64::total_cmp).unwrap();
-    assert!(codex_p95 <= 60.0,"ready-to-Codex p95 exceeded 60 s: {codex_p95}");
-    assert!(ready_ms[7] <= 30_000, "free-slot ready-to-start p95 exceeds 30 seconds: {ready_ms:?}");
-    eprintln!("8 eligible workers: ready-to-receipt p95 {} ms, ready-to-Codex p95 {:.0} ms", ready_ms[7],codex_p95*1000.0);
+    let turns: Vec<_> = f
+        .rpc()
+        .into_iter()
+        .filter(|r| r["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 8);
+    let codex_p95 = turns
+        .iter()
+        .map(|r| r["time"].as_f64().unwrap() - ready)
+        .max_by(f64::total_cmp)
+        .unwrap();
+    assert!(
+        codex_p95 <= 60.0,
+        "ready-to-Codex p95 exceeded 60 s: {codex_p95}"
+    );
+    assert!(
+        ready_ms[7] <= 30_000,
+        "free-slot ready-to-start p95 exceeds 30 seconds: {ready_ms:?}"
+    );
+    eprintln!(
+        "8 eligible workers: ready-to-receipt p95 {} ms, ready-to-Codex p95 {:.0} ms",
+        ready_ms[7],
+        codex_p95 * 1000.0
+    );
 }
 
 fn monotonic() -> f64 {
-    let output=Command::new(common::python()).args(["-I","-c","import time; print(time.monotonic())"]).output().unwrap();
+    let output = Command::new(common::python())
+        .args(["-I", "-c", "import time; print(time.monotonic())"])
+        .output()
+        .unwrap();
     assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().trim().parse().unwrap()
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 #[test]
 fn eligible_slot_idle_and_refill() {
-    let f=PoolFixture::new(3,1,"");
+    let f = PoolFixture::new(3, 1, "");
     for id in &f.units {
-        let path=f.store.join(format!("{id}.brief"));
-        let original=fs::read_to_string(&path).unwrap();
-        fs::write(path,original.replace("CONTEXT\n","CONTEXT\nFAKE_DELAY_MS 5000\n")).unwrap();
+        let path = f.store.join(format!("{id}.brief"));
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            original.replace("CONTEXT\n", "CONTEXT\nFAKE_DELAY_MS 5000\n"),
+        )
+        .unwrap();
     }
-    let ready=monotonic();
-    let origin=Instant::now();
-    let (status,result)=f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"]=="done"));
+    let ready = monotonic();
+    let origin = Instant::now();
+    let (status, result) =
+        f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
-    assert!(f.units.iter().all(|id|status["steps"][id]["stage"]=="done"),"eligible backlog must settle: {}",status["steps"]);
-    let rows=f.rpc();
-    let times=|method:&str| rows.iter().filter(|r|r["method"]==method).map(|r|r["time"].as_f64().unwrap()).collect::<Vec<_>>();
-    let starts=times("turn/start");
-    let ends=times("fake/complete");
-    assert_eq!((starts.len(),ends.len()),(3,3));
-    for i in 0..3 { assert!(ends[i]-starts[i]>=10.0,"both five-second fake work phases must finish"); }
-    let gaps=[starts[0]-ready,starts[1]-ends[0],starts[2]-ends[1]];
-    let elapsed=starts[2]-ready;
-    assert!(elapsed>0. && gaps.iter().all(|s|*s>=0.));
-    let idle=gaps.iter().sum::<f64>()/elapsed;
-    let p95=gaps[1].max(gaps[2]);
-    let calls=f.calls.lock().unwrap();
+    assert!(
+        f.units
+            .iter()
+            .all(|id| status["steps"][id]["stage"] == "done"),
+        "eligible backlog must settle: {}",
+        status["steps"]
+    );
+    let rows = f.rpc();
+    let times = |method: &str| {
+        rows.iter()
+            .filter(|r| r["method"] == method)
+            .map(|r| r["time"].as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let starts = times("turn/start");
+    let ends = times("fake/complete");
+    assert_eq!((starts.len(), ends.len()), (3, 3));
+    for i in 0..3 {
+        assert!(
+            ends[i] - starts[i] >= 10.0,
+            "both five-second fake work phases must finish"
+        );
+    }
+    let gaps = [starts[0] - ready, starts[1] - ends[0], starts[2] - ends[1]];
+    let elapsed = starts[2] - ready;
+    assert!(elapsed > 0. && gaps.iter().all(|s| *s >= 0.));
+    let idle = gaps.iter().sum::<f64>() / elapsed;
+    let p95 = gaps[1].max(gaps[2]);
+    let calls = f.calls.lock().unwrap();
     eprintln!("first writer {:.0} ms, receipt after writer {:.0} ms, initial RPC {:.0} ms, refill gaps {:.0} / {:.0} ms",
         calls.writers[0].1.duration_since(origin).as_secs_f64()*1000.,
         calls.starts[0].1.duration_since(calls.writers[0].1).as_secs_f64()*1000.,
         gaps[0]*1000.,gaps[1]*1000.,gaps[2]*1000.);
-    eprintln!("1 slot, 3 eligible ten-second workers: idle {:.2}%, refill p95 {:.0} ms",idle*100.,p95*1000.);
-    assert!(idle<=0.05,"idle fraction exceeded 5% while another worker was eligible: {idle:.4}");
-    assert!(p95<=30.,"refill p95 exceeded 30 seconds: {p95}");
+    eprintln!(
+        "1 slot, 3 eligible ten-second workers: idle {:.2}%, refill p95 {:.0} ms",
+        idle * 100.,
+        p95 * 1000.
+    );
+    assert!(
+        idle <= 0.05,
+        "idle fraction exceeded 5% while another worker was eligible: {idle:.4}"
+    );
+    assert!(p95 <= 30., "refill p95 exceeded 30 seconds: {p95}");
 }
 
 #[test]
 fn a_finished_registration_is_not_a_live_supervisor() {
     let f = PoolFixture::new(0, 1, "");
     f.run_until(|s| s["running"] == true).1.unwrap();
-    let observation = fs::OpenOptions::new().read(true).write(true).open(f.store.join("supervise.run.lock")).unwrap();
+    let observation = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.store.join("supervise.run.lock"))
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match observation.try_lock() {
             Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => thread::yield_now(),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::yield_now()
+            }
             Err(e) => panic!("ended runner must release the observation lock: {e}"),
         }
     }
-    assert_eq!(supervise::status(&f.store).unwrap()["running"],false,
-        "a transient reader of a released lock must not resurrect a finished registration");
+    assert_eq!(
+        supervise::status(&f.store).unwrap()["running"],
+        false,
+        "a transient reader of a released lock must not resurrect a finished registration"
+    );
 }
 
 #[test]
 fn hold_interrupts_running_worker_and_no_write_lands() {
     let f = PoolFixture::new(1, 1, "hold");
     let (state, result) = f.run_until(|s| {
-            if s["held"] != true && f.rpc().iter().any(|r| r["method"] == "turn/start") {
-                pause::pause(&f.store).unwrap();
-            }
-            s["steps"]["u0"]["stage"] == "interrupted"
+        if s["held"] != true && f.rpc().iter().any(|r| r["method"] == "turn/start") {
+            pause::pause(&f.store).unwrap();
+        }
+        s["steps"]["u0"]["stage"] == "interrupted"
     });
     result.unwrap();
-    assert_eq!(state["steps"]["u0"]["stage"],"interrupted", "a running turn must acknowledge a hold at a journalled boundary");
+    assert_eq!(
+        state["steps"]["u0"]["stage"], "interrupted",
+        "a running turn must acknowledge a hold at a journalled boundary"
+    );
     assert!(!f.writer("u0").path.join("u0.txt").exists());
     assert!(f.rpc().iter().any(|r| r["method"] == "turn/interrupt"));
 }
@@ -557,59 +1070,112 @@ fn hold_interrupts_running_worker_and_no_write_lands() {
 #[test]
 fn worker_progress_is_visible_to_watch() {
     let f = PoolFixture::new(1, 1, "");
-    let (state,result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    let (state, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
-    let id = state["steps"]["u0"]["lease"]["attempt_id"].as_str().unwrap();
+    let id = state["steps"]["u0"]["lease"]["attempt_id"]
+        .as_str()
+        .unwrap();
     let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
     for kind in axiom::base::events::ProgressKind::ALL {
-        assert!(events.iter().any(|e| e.kind == kind.as_str() && e.unit.as_deref() == Some("u0")
-            && e.data["attempt"] == id), "watch needs typed {} with unit and attempt", kind.as_str());
+        assert!(
+            events.iter().any(|e| e.kind == kind.as_str()
+                && e.unit.as_deref() == Some("u0")
+                && e.data["attempt"] == id),
+            "watch needs typed {} with unit and attempt",
+            kind.as_str()
+        );
     }
 }
 
 #[test]
 fn next_brief_is_prepared_while_a_slot_is_busy() {
-    let f = PoolFixture::new(2,1,"hold");
+    let f = PoolFixture::new(2, 1, "hold");
     let began = Instant::now();
-    f.run_until(|_| f.calls.lock().unwrap().briefs.iter().any(|id|id == "u1") && f.rpc().iter().any(|r|r["method"]=="turn/start")
-        || began.elapsed() > Duration::from_secs(5)).1.unwrap();
-    assert!(f.calls.lock().unwrap().briefs.iter().any(|id|id == "u1"),"assemble the next ready brief before the occupied slot is released");
-    assert_eq!(f.calls.lock().unwrap().starts.len(),1);
+    f.run_until(|_| {
+        f.calls.lock().unwrap().briefs.iter().any(|id| id == "u1")
+            && f.rpc().iter().any(|r| r["method"] == "turn/start")
+            || began.elapsed() > Duration::from_secs(5)
+    })
+    .1
+    .unwrap();
+    assert!(
+        f.calls.lock().unwrap().briefs.iter().any(|id| id == "u1"),
+        "assemble the next ready brief before the occupied slot is released"
+    );
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 1);
 }
 
 #[test]
 fn tool_gap_opens_follow_on_unit() {
-    let f = PoolFixture::new(1,1,"no_ready");
-    let post = || axiom::orch::events::append_event(&f.store,"tool_gap",Some("mu0"),Some("u0"),
-        json!({"unit":"u0","check":"journey","class":"C01","missing_tool":"journey recorder"})).unwrap();
-    post(); post();
-    let began=Instant::now();
-    f.run_until(|_| axiom::orch::read_units(&f.store).unwrap().len()>1 || began.elapsed()>Duration::from_secs(3)).1.unwrap();
-    let units=axiom::orch::read_units(&f.store).unwrap();
-    assert_eq!(units.len(),2,"one actionable harness unit must be registered for duplicate tool-gap evidence");
-    let follow=units.iter().find(|u|u.id!="u0").unwrap();
-    assert!(fs::read_to_string(&follow.brief).unwrap().contains("journey recorder"));
+    let f = PoolFixture::new(1, 1, "no_ready");
+    let post = || {
+        axiom::orch::events::append_event(
+            &f.store,
+            "tool_gap",
+            Some("mu0"),
+            Some("u0"),
+            json!({"unit":"u0","check":"journey","class":"C01","missing_tool":"journey recorder"}),
+        )
+        .unwrap()
+    };
+    post();
+    post();
+    let began = Instant::now();
+    f.run_until(|_| {
+        axiom::orch::read_units(&f.store).unwrap().len() > 1
+            || began.elapsed() > Duration::from_secs(3)
+    })
+    .1
+    .unwrap();
+    let units = axiom::orch::read_units(&f.store).unwrap();
+    assert_eq!(
+        units.len(),
+        2,
+        "one actionable harness unit must be registered for duplicate tool-gap evidence"
+    );
+    let follow = units.iter().find(|u| u.id != "u0").unwrap();
+    assert!(fs::read_to_string(&follow.brief)
+        .unwrap()
+        .contains("journey recorder"));
     assert!(f.rpc().is_empty());
 }
 
 #[test]
 fn owner_only_tool_gap_opens_one_person_request() {
-    let f = PoolFixture::new(0,1,"");
+    let f = PoolFixture::new(0, 1, "");
     for _ in 0..2 {
         axiom::orch::events::append_event(&f.store,"tool_gap",Some("m"),Some("missing"),
             json!({"check":"profile_pair","missing_tool":"vendor profiler","requires_download":true})).unwrap();
     }
-    let began=Instant::now();
-    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.kind=="person_request")
-        || began.elapsed()>Duration::from_secs(3)).1.unwrap();
-    let requests: Vec<_>=axiom::orch::events::read_events(&f.store,0).unwrap().into_iter().filter(|e| e.kind=="person_request").collect();
-    assert_eq!(requests.len(),1,"an owner-only tool gap must create exactly one person request");
+    let began = Instant::now();
+    f.run_until(|_| {
+        axiom::orch::events::read_events(&f.store, 0)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "person_request")
+            || began.elapsed() > Duration::from_secs(3)
+    })
+    .1
+    .unwrap();
+    let requests: Vec<_> = axiom::orch::events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "person_request")
+        .collect();
+    assert_eq!(
+        requests.len(),
+        1,
+        "an owner-only tool gap must create exactly one person request"
+    );
     assert!(f.rpc().is_empty());
 }
 
 #[test]
 fn security_event_stops_new_claims() {
-    let f=PoolFixture::new(1,1,"security_403");
-    let result=supervise::run_with(&f.store,f.temp.path(),&f);
-    assert!(result.is_err_and(|e| e.kind=="security_403") && f.rpc().is_empty(),"a watch security refusal stops before any dispatch");
+    let f = PoolFixture::new(1, 1, "security_403");
+    let result = supervise::run_with(&f.store, f.temp.path(), &f);
+    assert!(
+        result.is_err_and(|e| e.kind == "security_403") && f.rpc().is_empty(),
+        "a watch security refusal stops before any dispatch"
+    );
 }

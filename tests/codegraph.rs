@@ -189,7 +189,8 @@ fn lean_settings() -> Value {
 fn codex_worker_uses_the_index_without_an_external_graph_server() {
     let f = fixture(false, false);
     fs::write(f.project.join("reader.py"), "def read():\n    return 1\n").unwrap();
-    let server = json!({"command":env!("CARGO_BIN_EXE_axiom"),"args":["bridge"],"env":{"AXIOM_DATA_HOME":f.root.join("home")},"cwd":f.project,"enabled":true,"enabled_tools":["graph_explore"]});
+    let binary: PathBuf = Path::new(env!("CARGO_BIN_EXE_axiom")).components().collect();
+    let server = json!({"command":binary,"args":["bridge"],"env":{"AXIOM_DATA_HOME":f.root.join("home")},"cwd":f.project,"enabled":true,"enabled_tools":["graph_explore"]});
     for configured in [false, true] {
         let mut expected = lean_settings();
         expected["mcp_servers"]["axiom-graph"] = server.clone();

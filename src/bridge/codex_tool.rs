@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 mod paths;
 mod reply;
-use reply::unit_reply;
-use paths::{brief_has_luna_tier, register};
 pub(super) use paths::destination;
+use paths::{brief_has_luna_tier, register};
+use reply::unit_reply;
 
 #[cfg(test)]
 #[path = "codex_tool/reply_cap.rs"]
@@ -31,19 +31,31 @@ pub fn codex_run(b: &Bridge, a: &Value) -> Value {
     let cycle = a.get("cycle") == Some(&Value::Bool(true)) && string(a, "unit").is_some();
     let root = if string(a, "unit").is_some() {
         string(a, "project").and_then(|p| b.home().ok().and_then(|h| orch::store_for(h, p).ok()))
-    } else { None };
-    let before = root.as_ref().filter(|_|cycle).and_then(|r| summary::cycle_ready(r).ok()).unwrap_or_default();
-    let outcome = match (&root,string(a,"unit")) {
-        (Some(root),Some(unit)) => unit_cycle::observed(root,unit,None,||run(b,a)),
-        _ => run(b,a),
+    } else {
+        None
+    };
+    let before = root
+        .as_ref()
+        .filter(|_| cycle)
+        .and_then(|r| summary::cycle_ready(r).ok())
+        .unwrap_or_default();
+    let outcome = match (&root, string(a, "unit")) {
+        (Some(root), Some(unit)) => unit_cycle::observed(root, unit, None, || run(b, a)),
+        _ => run(b, a),
     };
     let mut result = match outcome {
         Ok(v) => v,
         Err(e) => json!({"status":"bridge_error","error":e.to_json()}),
     };
     if cycle {
-        let ready = root.as_ref().and_then(|r| summary::cycle_ready(r).ok()).unwrap_or_default();
-        result["ready"] = json!(ready.into_iter().filter(|id| !before.contains(id)).collect::<Vec<_>>());
+        let ready = root
+            .as_ref()
+            .and_then(|r| summary::cycle_ready(r).ok())
+            .unwrap_or_default();
+        result["ready"] = json!(ready
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect::<Vec<_>>());
         result["core"] = summary::cycle_core(&result);
         result["handoff"] = json!(summary::cycle_handoff(&result));
     }
@@ -52,7 +64,15 @@ pub fn codex_run(b: &Bridge, a: &Value) -> Value {
 
 struct UnitGuard(Option<(PathBuf, String, String)>);
 fn resumable_cut(kind: &str) -> bool {
-    matches!(kind, "interrupted" | "timeout" | "token_cap" | "usage_limit" | "usageLimitExceeded" | "disk_space")
+    matches!(
+        kind,
+        "interrupted"
+            | "timeout"
+            | "token_cap"
+            | "usage_limit"
+            | "usageLimitExceeded"
+            | "disk_space"
+    )
 }
 impl Drop for UnitGuard {
     fn drop(&mut self) {
@@ -62,14 +82,20 @@ impl Drop for UnitGuard {
     }
 }
 pub(crate) fn crash_point(name: &str) {
-    if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").ok().as_deref() == Some(name) {
+    if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").ok().as_deref() == Some(name)
+    {
         std::process::abort();
     }
 }
 
 fn run(b: &Bridge, a: &Value) -> Res<Value> {
-    orch::supervise::preflight(&[("brief", string(a, "brief").unwrap_or_default()),
-        ("developer_instructions", string(a, "developer_instructions").unwrap_or_default())])?;
+    orch::supervise::preflight(&[
+        ("brief", string(a, "brief").unwrap_or_default()),
+        (
+            "developer_instructions",
+            string(a, "developer_instructions").unwrap_or_default(),
+        ),
+    ])?;
     let role = string(a, "role");
     let cycle = a.get("cycle") == Some(&Value::Bool(true));
     if cycle && string(a, "unit").is_none() {
@@ -331,9 +357,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     explicit,
                 )?;
                 orch::lifecycle::checkpoint_routing(root, u, &snapshot)?;
-                effort = snapshot
-                    .effort
-                    .map(|e| format!("{e:?}").to_lowercase());
+                effort = snapshot.effort.map(|e| format!("{e:?}").to_lowercase());
                 tier = value.tier;
                 brief = value.text;
                 routing_snapshot = Some(snapshot);
@@ -392,7 +416,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             web_search: a.get("web_search") == Some(&Value::Bool(true)),
         };
         let saved_worker = match (&store, unit) {
-            (Some(root), Some(u)) => orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?,
+            (Some(root), Some(u)) => {
+                orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?
+            }
             _ => None,
         };
         let lane = match (&store, unit) {
@@ -447,7 +473,16 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     env.extend(lane_env.iter().cloned());
                 }
                 match unit {
-                    Some(u) => unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots),
+                    Some(u) => unit_cycle::implement(
+                        &server,
+                        &req,
+                        root,
+                        u,
+                        Path::new(cwd),
+                        None,
+                        &env,
+                        &roots,
+                    ),
                     None => server.run_with_store(&req, Some(root), Some(&env), &roots),
                 }
             })();
@@ -490,20 +525,32 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             return Err(e);
         }
     };
-    if unit.is_some() && (resumable_cut(report["status"].as_str().unwrap_or(""))
-        || resumable_cut(report["error"]["kind"].as_str().unwrap_or("")))
+    if unit.is_some()
+        && (resumable_cut(report["status"].as_str().unwrap_or(""))
+            || resumable_cut(report["error"]["kind"].as_str().unwrap_or("")))
     {
         // Keep the existing interruption timing receipt for diagnostics. This is
         // not counting run evidence and never drives fix limits or unit state.
         if report["status"] == "interrupted" {
             if let (Some(root), Some(u), Some(started_ms), Some(ended_ms)) = (
-                &store, unit, report["run_started_ms"].as_i64(), report["run_ended_ms"].as_i64(),
+                &store,
+                unit,
+                report["run_started_ms"].as_i64(),
+                report["run_ended_ms"].as_i64(),
             ) {
-                if orch::receipts::read_runs(root).is_ok_and(|rows| !rows.iter().any(|r| r.unit == u && r.attempt == attempt_id)) {
-                    let _ = orch::receipts::record_run(root, &orch::receipts::RunRecord {
-                        unit: u.into(), attempt: attempt_id.clone(), started_ms, ended_ms,
-                        status: "interrupted".into(),
-                    });
+                if orch::receipts::read_runs(root)
+                    .is_ok_and(|rows| !rows.iter().any(|r| r.unit == u && r.attempt == attempt_id))
+                {
+                    let _ = orch::receipts::record_run(
+                        root,
+                        &orch::receipts::RunRecord {
+                            unit: u.into(),
+                            attempt: attempt_id.clone(),
+                            started_ms,
+                            ended_ms,
+                            status: "interrupted".into(),
+                        },
+                    );
                 }
             }
         }
@@ -511,9 +558,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             orch::lifecycle::suspend_claim(root, u, id)?;
             guard.0 = None;
         }
-        return Ok(json!({"status":"interrupted","error":report["error"],"unit":unit,
+        return Ok(
+            json!({"status":"interrupted","error":report["error"],"unit":unit,
             "attempt":attempt,"attempt_id":attempt_id,"model":model,"next":"wait",
-            "usage":report["usage"]}));
+            "usage":report["usage"]}),
+        );
     }
     if let (Some(root), Some(u)) = (&store, unit) {
         if !orch::lifecycle::validate_red(root, u, &attempt_id, Path::new(cwd))? {
@@ -566,12 +615,21 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             _ => None,
         };
         orch::store::with_lock(root, false, || {
-            let recorded = unit.is_some() && orch::events::read_events(root, 0)?.iter().any(|e|
-                e.kind == crate::engine::kinds::ROLE_SPEND && e.unit.as_deref() == unit
-                    && e.data["attempt_id"] == attempt_id && e.data["call"] == "codex_run");
+            let recorded = unit.is_some()
+                && orch::events::read_events(root, 0)?.iter().any(|e| {
+                    e.kind == crate::engine::kinds::ROLE_SPEND
+                        && e.unit.as_deref() == unit
+                        && e.data["attempt_id"] == attempt_id
+                        && e.data["call"] == "codex_run"
+                });
             if !recorded {
-                orch::events::append_event(root, crate::engine::kinds::ROLE_SPEND, None, unit,
-                     json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}))?;
+                orch::events::append_event(
+                    root,
+                    crate::engine::kinds::ROLE_SPEND,
+                    None,
+                    unit,
+                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}),
+                )?;
             }
             Ok(())
         })?;
@@ -582,31 +640,40 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             report["run_ended_ms"].as_i64(),
             report["status"].as_str(),
         ) {
-            if orch::receipts::read_runs(root).is_ok_and(|rows| !rows.iter().any(|row| row.unit == u && row.attempt == attempt_id)) {
-            let _ = orch::receipts::record_run(
-                root,
-                &orch::receipts::RunRecord {
-                    unit: u.to_owned(),
-                    attempt: attempt_id.clone(),
-                    started_ms,
-                    ended_ms,
-                    status: status.to_owned(),
-                },
-            );
+            if orch::receipts::read_runs(root).is_ok_and(|rows| {
+                !rows
+                    .iter()
+                    .any(|row| row.unit == u && row.attempt == attempt_id)
+            }) {
+                let _ = orch::receipts::record_run(
+                    root,
+                    &orch::receipts::RunRecord {
+                        unit: u.to_owned(),
+                        attempt: attempt_id.clone(),
+                        started_ms,
+                        ended_ms,
+                        status: status.to_owned(),
+                    },
+                );
             }
         }
-        let finished = match unit_cycle::finish(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
-            Ok(finished) => finished,
-            Err(e) if resumable_cut(&e.kind) => {
-                orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
-                guard.0 = None;
-                return Ok(json!({"status":"interrupted", "error":e.to_json(), "unit":u,
+        let finished =
+            match unit_cycle::finish(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
+                Ok(finished) => finished,
+                Err(e) if resumable_cut(&e.kind) => {
+                    orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
+                    guard.0 = None;
+                    return Ok(
+                        json!({"status":"interrupted", "error":e.to_json(), "unit":u,
                     "attempt":attempt, "attempt_id":attempt_id, "model":model, "next":"wait",
-                    "usage":report["usage"]}));
-            }
-            Err(e) => return Err(e),
-        };
-        if finished.verify_exit.is_some() { crash_point("after_verify"); }
+                    "usage":report["usage"]}),
+                    );
+                }
+                Err(e) => return Err(e),
+            };
+        if finished.verify_exit.is_some() {
+            crash_point("after_verify");
+        }
         let graph_sync = match graph::GraphStore::open(b.home()?) {
             Ok(store) => {
                 let options = graph::code::SyncOptions {
