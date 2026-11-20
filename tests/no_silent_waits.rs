@@ -978,6 +978,53 @@ mod watch_pr_port_tests {
         );
     }
 
+    fn file_gh(dir: &Path) -> GhGitHubReader {
+        let path = dir.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
+        let script = if cfg!(windows) {
+            "@echo off\r\necho %* | findstr /C:\"--paginate\" >nul\r\nif errorlevel 1 (type \"%~dp0first.json\") else (type \"%~dp0all.json\")\r\n"
+        } else {
+            "#!/bin/sh\nfolder=$(dirname \"$0\")\ncase \"$*\" in *--paginate*) cat \"$folder/all.json\";; *) cat \"$folder/first.json\";; esac\n"
+        };
+        fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path,fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        GhGitHubReader::new(path.to_string_lossy())
+    }
+
+    #[test]
+    fn transport_discovers_the_stack_beyond_three_hundred_open_prs() {
+        let dir = tempfile::tempdir().unwrap();
+        let list: Vec<_> = (1..=301).map(|n| json!({"number":n,"isCrossRepository":false,
+            "baseRefName":format!("b{}",n-1),"headRefName":format!("b{n}")})).collect();
+        fs::write(dir.path().join("first.json"),serde_json::to_vec(&list[..300]).unwrap()).unwrap();
+        fs::write(dir.path().join("all.json"),serde_json::to_vec(&list).unwrap()).unwrap();
+        let stack = pr::discover_stack(&mut file_gh(dir.path()), &ctx(1)).unwrap();
+        assert_eq!(stack.last().map(|p| p.number), Some(301), "a fixed PR-list limit must not remove the end of a connected stack");
+    }
+
+    #[test]
+    fn transport_retains_the_first_byte_of_large_forge_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = json!({"number":1,"url":"https://github.com/owner/repo/pull/1","extra":"x".repeat(axiom::base::proc::OUTPUT_CAP+32)});
+        fs::write(dir.path().join("first.json"),serde_json::to_vec(&v).unwrap()).unwrap();
+        let got = file_gh(dir.path()).current_pr(None);
+        assert!(got.is_ok_and(|pr| pr == ctx(1)), "complete forge evidence must retain its leading bytes beyond the process log-tail limit");
+    }
+
+    #[test]
+    fn transport_cli_help_exposes_the_status_entry_and_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let help = Command::new(env!("CARGO_BIN_EXE_axiom")).args(["status","--help"]).env("AXIOM_HOME",dir.path()).output().unwrap();
+        assert!(String::from_utf8_lossy(&help.stdout).contains("watch-pr"), "status help must expose its PR watcher entry point");
+        let (_, text) = pr::parse_args(&["--help"]).unwrap_err();
+        for flag in ["--pr","--repo","--owner","--stack","--queued-stack","--stack-prs","--interval","--sweep-interval","--timeout","--max-query-errors","--allow-draft","--status-only","--pretty"] {
+            assert!(text.contains(flag), "watch-pr help must document {flag}");
+        }
+    }
+
     #[test]
     fn continuation_retry_after_respects_the_server_and_deadline() {
         for (timeout, sleep, calls, verdict) in [(0.0, 123.0, 2, "BLOCKER"), (5.0, 5.0, 1, "TIMEOUT")] {
