@@ -820,62 +820,37 @@ fn sharpen_skill_installed_and_runs_in_answer_mode_without_dispatch() {
 
 #[test]
 fn sharpen_output_without_prototype_and_owner_lists_refused() {
-    let (_, valid) = command("sharpen", "Clarify reports");
-    assert!(
-        valid.status.success(),
-        "a real wish is sharpened before validating the rejected case"
+    let wish = "Clarify reports";
+    let complete = "Wish: {wish}\nPrototype choices: a, b\nOwner choices: c";
+    assert_eq!(
+        pstack::render_sharpen(complete, wish).as_deref().ok(),
+        Some("Wish: Clarify reports\nPrototype choices: a, b\nOwner choices: c"),
+        "a complete template preserves both lists and substitutes the wish"
     );
     let (_, invalid) = command("sharpen", "  ");
-    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert!(
+        !invalid.status.success() && invalid.stdout.is_empty(),
+        "the CLI refuses a blank wish without emitting a rewrite"
+    );
+    let blank = pstack::render_sharpen(complete, "  ");
+    assert!(
+        blank.is_err_and(|err| err.kind == "invalid_argument"),
+        "the renderer refuses a blank wish"
+    );
     for (name, template) in [
         ("missing prototype list", "Wish: {wish}\nOwner choices: c"),
         ("missing owner list", "Wish: {wish}\nPrototype choices: a"),
         ("empty prototype list", "Wish: {wish}\nPrototype choices: \nOwner choices: c"),
         ("empty owner list", "Wish: {wish}\nPrototype choices: a\nOwner choices: "),
+        ("no wish slot", "Prototype choices: a\nOwner choices: c"),
+        ("empty template", ""),
     ] {
-        let refused = pstack::render_sharpen(template, "Clarify reports");
+        let refused = pstack::render_sharpen(template, wish);
         assert!(
             refused.as_ref().is_err_and(|err| err.kind == "invalid_template"),
             "sharpen output with {name} must be refused: {refused:?}"
         );
     }
-}
-
-const TEMPLATE: &str = "Wish: {wish}\nPrototype choices: a, b\nOwner choices: c";
-
-#[test]
-fn sharpen_template_validation_rejects_missing_lists() {
-    let rendered = pstack::render_sharpen(TEMPLATE, "Clarify reports");
-    assert!(
-        rendered.as_ref().is_ok_and(|text| text.contains("Wish: Clarify reports")
-            && text.contains("Prototype choices: a, b")
-            && text.contains("Owner choices: c")),
-        "a complete template renders the wish: {rendered:?}"
-    );
-    let no_prototype = "Wish: {wish}\nOwner choices: c";
-    let no_owner = "Wish: {wish}\nPrototype choices: a";
-    let empty_prototype = "Wish: {wish}\nPrototype choices:   \nOwner choices: c";
-    let empty_owner = "Wish: {wish}\nPrototype choices: a\nOwner choices:";
-    let no_wish = "Prototype choices: a\nOwner choices: c";
-    for (name, template) in [
-        ("no prototype list", no_prototype),
-        ("no owner list", no_owner),
-        ("empty prototype list", empty_prototype),
-        ("empty owner list", empty_owner),
-        ("no wish slot", no_wish),
-        ("empty template", ""),
-    ] {
-        let refused = pstack::render_sharpen(template, "Clarify reports");
-        assert!(
-            refused.as_ref().is_err_and(|err| err.kind != "not_implemented"),
-            "template with {name} is refused by validation: {refused:?}"
-        );
-    }
-    let blank = pstack::render_sharpen(TEMPLATE, "  ");
-    assert!(
-        blank.as_ref().is_err_and(|err| err.kind != "not_implemented"),
-        "blank wish is refused by the renderer: {blank:?}"
-    );
 }
 
 #[test]
@@ -897,15 +872,17 @@ fn embedded_sharpen_template_renders() {
 
 #[test]
 fn pstack_skills_map_satisfies_drift_guard_rules() {
+    const CONTRACT_RULINGS: [&str; 2] = ["R13", "R14"];
     let map = fs::read_to_string(root().join("engine/pstack-map/pstack-skills.toml")).unwrap();
     let field = |block: &str, key: &str| -> Option<String> {
-        let pattern = Regex::new(&format!(r#"(?m)^{key}\s*=\s*"([^"]+)"$"#)).unwrap();
+        let pattern = Regex::new(&format!(r#"(?m)^{key}\s*=\s*"([^"]+)"\r?$"#)).unwrap();
         pattern.captures(block).map(|cap| cap[1].to_owned())
     };
     for eol in ["\n", "\r\n"] {
         let entry = format!("id = \"PR-02\"{eol}state = \"mechanism\"{eol}");
         assert_eq!(
-            field(&entry, "id").as_deref(), Some("PR-02"),
+            field(&entry, "id").as_deref(),
+            Some("PR-02"),
             "map entry fields must parse with checkout line ending {eol:?}"
         );
     }
@@ -959,7 +936,9 @@ fn pstack_skills_map_satisfies_drift_guard_rules() {
             let exists = target.split_once("::").is_some_and(|(path, name)| {
                 let declaration = format!("fn {name}(");
                 fs::read_to_string(root().join(path)).is_ok_and(|source| {
-                    source.lines().any(|line| line.trim_start().starts_with(&declaration))
+                    source
+                        .lines()
+                        .any(|line| line.trim_start().starts_with(&declaration))
                 })
             });
             if !exists {
@@ -995,9 +974,9 @@ fn pstack_skills_map_satisfies_drift_guard_rules() {
                 .captures(dev_line)
                 .map(|cap| cap[1].to_owned())
                 .unwrap_or_default();
-            if !matches!(ruling.as_str(), "R13" | "R14") {
+            if !CONTRACT_RULINGS.contains(&ruling.as_str()) {
                 violations.push(format!(
-                    "{id}: deviation ruling must be in approved rulings [R13, R14], got {ruling:?}"
+                    "{id}: ruling {ruling:?} is absent from refs/pstack-adoption.md §4.3 rulings {CONTRACT_RULINGS:?} (refs/planb/ruling.md D11)"
                 ));
             }
         }

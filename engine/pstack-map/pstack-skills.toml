@@ -175,7 +175,6 @@ code = ["src/engine/pstack.rs::sharpen_command"]
 tests = [
   { fn = "tests/pstack_skills.rs::sharpen_skill_installed_and_runs_in_answer_mode_without_dispatch", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::sharpen_output_without_prototype_and_owner_lists_refused", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/pstack_skills.rs::sharpen_template_validation_rejects_missing_lists", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::embedded_sharpen_template_renders", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 

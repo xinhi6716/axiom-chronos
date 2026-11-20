@@ -99,6 +99,7 @@ const POLICY_BOUNDARY: &str = "src/engine/policy.rs";
 struct DocumentUse {
     brief_or_map: bool,
     policy: bool,
+    has_text_input: bool,
     splits_text: bool,
     deserializes: bool,
 }
@@ -110,6 +111,7 @@ impl<'ast> Visit<'ast> for DocumentUse {
                 "Brief" => self.brief_or_map = true,
                 "Map" if last.arguments.is_empty() => self.brief_or_map = true,
                 "Policy" => self.policy = true,
+                "read_to_string" | "from_utf8" | "from_utf8_lossy" => self.has_text_input = true,
                 "from_slice" | "from_str" | "from_reader" | "deserialize" => {
                     self.deserializes = true;
                 }
@@ -120,8 +122,10 @@ impl<'ast> Visit<'ast> for DocumentUse {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let method = call.method.to_string();
+        self.has_text_input |= method == "lines";
         self.splits_text |= matches!(
-            call.method.to_string().as_str(),
+            method.as_str(),
             "lines"
                 | "split"
                 | "split_once"
@@ -158,12 +162,23 @@ impl ParserSites {
         if test_only(attrs) {
             return;
         }
-        let mut usage = DocumentUse::default();
+        let mut usage = DocumentUse {
+            has_text_input: sig.inputs.iter().any(|arg| {
+                let syn::FnArg::Typed(arg) = arg else { return false };
+                let ty = match arg.ty.as_ref() {
+                    syn::Type::Reference(borrow) => borrow.elem.as_ref(),
+                    ty => ty,
+                };
+                matches!(ty, syn::Type::Path(ty) if ty.path.is_ident("str") || ty.path.is_ident("String"))
+            }),
+            ..DocumentUse::default()
+        };
         usage.visit_return_type(&sig.output);
         usage.visit_block(body);
         let named_parser = sig.ident == "parse_brief" || sig.ident == "parse_map";
+        let decodes_text = usage.has_text_input && usage.splits_text;
         self.brief_or_map |=
-            (named_parser || usage.brief_or_map) && (usage.splits_text || usage.deserializes);
+            (named_parser || usage.brief_or_map) && (decodes_text || usage.deserializes);
         self.policy |= usage.policy && usage.deserializes;
     }
 }
