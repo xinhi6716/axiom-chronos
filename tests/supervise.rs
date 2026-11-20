@@ -302,6 +302,7 @@ struct Calls {
     accepts: Vec<String>,
     releases: Vec<String>,
     settlements: Vec<(String, AttemptEnd)>,
+    usage: Vec<Usage>,
     briefs: Vec<String>,
     writers: Vec<(String, Instant)>,
 }
@@ -391,7 +392,7 @@ impl PoolFixture {
         }
     }
 
-    fn run_until(&self, predicate: impl Fn(&Value) -> bool) -> (Value, Res<()>) {
+    fn run_until(&self, mut predicate: impl FnMut(&Value) -> bool) -> (Value, Res<()>) {
         thread::scope(|scope| {
             let runner = scope.spawn(|| supervise::run_with(&self.store, self.temp.path(), self));
             let deadline = Instant::now() + Duration::from_secs(60);
@@ -434,6 +435,9 @@ impl Neighbours for PoolFixture {
     fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> {
         if self.fault == "no_ready" {
             return Ok(vec![]);
+        }
+        if self.fault == "real_ready" {
+            return axiom::orch::dag::ready_units(&self.store, free);
         }
         Ok(self.units.iter().take(free).cloned().collect())
     }
@@ -509,12 +513,10 @@ impl Neighbours for PoolFixture {
             .push((a.unit.clone().unwrap(), Instant::now()));
         Ok(())
     }
-    fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
-        self.calls
-            .lock()
-            .unwrap()
-            .settlements
-            .push((attempt.into(), end));
+    fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, usage: &Usage) -> Res<()> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.settlements.push((attempt.into(), end));
+        calls.usage.push(usage.clone());
         Ok(())
     }
     fn tick(&self, store: &Path) -> Res<Vec<Value>> {
@@ -528,6 +530,146 @@ impl Neighbours for PoolFixture {
         }
         Ok(vec![])
     }
+}
+
+#[test]
+fn failed_verify_is_dispatched_with_a_new_lease() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    let brief = f.store.join("u0.brief");
+    let content = fs::read_to_string(&brief).unwrap();
+    fs::write(&brief, content.replace("VERIFY echo verified", "VERIFY exit 19")).unwrap();
+    let start = Instant::now();
+    let mut first = None;
+    let (last, result) = f.run_until(|s| {
+        let entry = &s["steps"]["u0"];
+        if entry["stage"] == "failed" && first.is_none() {
+            first = Some(entry["lease"].clone());
+            axiom::base::atomic_write(&brief, content.as_bytes()).unwrap();
+        }
+        entry["stage"] == "done" || start.elapsed() > Duration::from_secs(8)
+    });
+    result.unwrap();
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "a ready unit must run again after its first VERIFY failed: {last}");
+    let lease = &last["steps"]["u0"]["lease"];
+    let first = first.expect("first VERIFY failed");
+    assert_ne!(lease["attempt_id"], first["attempt_id"]);
+    assert!(lease["fence"].as_u64().unwrap() > first["fence"].as_u64().unwrap());
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 2);
+}
+
+#[test]
+fn fix_round_readiness_releases_a_done_entry() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.expired("done");
+    let start = Instant::now();
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["lease"]["attempt_id"] != "original" || start.elapsed() > Duration::from_secs(8)
+    });
+    result.unwrap();
+    assert_ne!(last["steps"]["u0"]["lease"]["attempt_id"], "original", "orch readiness must supersede a completed journal entry for a new attempt");
+}
+
+#[test]
+fn adjudication_releases_only_its_interrupted_lease() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.expired("interrupted");
+    let resolution = |attempt: &str, fence: u64| {
+        axiom::orch::events::append_event(&f.store, "adjudication_resolved", None, Some("u0"),
+            json!({"id":format!("interrupted/{attempt}"),"attempt":attempt,"fence":fence})).unwrap();
+    };
+    resolution("stale", 0);
+    let start = Instant::now();
+    let mut resolved = false;
+    let (last, result) = f.run_until(|s| {
+        if !resolved && start.elapsed() > Duration::from_millis(650) {
+            assert_eq!(s["steps"]["u0"]["stage"], "interrupted", "a stale ruling must not release the live cut");
+            assert!(f.rpc().is_empty(), "an unresolved cut must not start a worker");
+            resolution("original", 1);
+            resolved = true;
+        }
+        s["steps"]["u0"]["stage"] == "done" || start.elapsed() > Duration::from_secs(8)
+    });
+    result.unwrap();
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "only the matching adjudication may release a cut for a new attempt");
+    assert_ne!(last["steps"]["u0"]["lease"]["attempt_id"], "original");
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 1);
+}
+
+#[test]
+fn urgent_base_red_unit_uses_default_service_tier() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    for (kind, exit_code) in [("run", 0), ("verify", 1)] {
+        axiom::orch::append_evidence(&f.store, "u0", &axiom::orch::Evidence {
+            kind: kind.into(), command: "base fixture".into(), exit_code,
+            commit: "fixture".into(), ts: axiom::base::now_iso(),
+        }).unwrap();
+    }
+    let (_, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    let rpc = f.rpc();
+    let turn = rpc.iter().find(|r| r["method"] == "turn/start").expect("the base-red unit must start");
+    assert!(turn["params"].get("serviceTier").is_none(), "an urgent base-red unit must use the default service tier: {turn}");
+    let thread = rpc.iter().find(|r| r["method"] == "thread/start").unwrap();
+    let model = thread["params"]["model"].as_str().unwrap();
+    assert!(!model.ends_with("-fast"), "urgency must not select a fast slug: {model}");
+}
+
+#[test]
+fn decision_dispatch_failure_does_not_stop_an_unrelated_worker() {
+    const CHILD: &str = "AXIOM_SUPERVISE_BAD_DECISION_LIMIT_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let home = common::temp();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "decision_dispatch_failure_does_not_stop_an_unrelated_worker", "--nocapture"])
+            .env(CHILD, "1").env("AXIOM_CLAUDE_MAX_PARALLEL", "bad")
+            .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
+            .output().unwrap();
+        assert!(result.status.success(), "decision configuration must not terminate supervision: {}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let f = PoolFixture::new(1, 1, "real_ready");
+    axiom::orch::events::append_event(&f.store, "adjudication_pending", None, Some("broken"),
+        json!({"id":"broken-decision","role":"adjudicator"})).unwrap();
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    assert!(result.is_ok() && last["steps"]["u0"]["stage"] == "done", "the unrelated unit must still verify and accept: {result:?}, {last}");
+    assert!(axiom::orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| e.kind == "supervisor_decision"
+        && e.unit.as_deref() == Some("broken") && e.data["id"] == "broken-decision"
+        && e.data["status"] == "NOT_RUN"), "the failed dispatch must leave a decision-local outcome");
+}
+
+#[test]
+fn implementation_error_does_not_settle_partial_tests_first_usage() {
+    let f = PoolFixture::new(1, 1, "");
+    let wrapper = f.temp.path().join("fake_request_failure.py");
+    fs::write(&wrapper, r#"import json, runpy, sys
+class Requests:
+    def reconfigure(self, **args):
+        sys.__stdin__.reconfigure(**args)
+    def __iter__(self):
+        for line in sys.__stdin__:
+            row = json.loads(line)
+            if row.get('method') == 'turn/start' and not row['params']['input'][0]['text'].startswith('TESTS-FIRST'):
+                print(json.dumps({'id': row['id'], 'error': {'code': -32603, 'message': 'fixture implementation transport failure'}}), flush=True)
+            else:
+                yield line
+sys.stdin = Requests()
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"#).unwrap();
+    let mut command = common::fake("fake_codex");
+    command.insert(2, wrapper.display().to_string());
+    slots::save_runtime(f.temp.path(), &Runtime {codex_max_parallel: 1, codex_command: command}).unwrap();
+    fs::write(f.store.join("u0.brief"), format!("GOAL implement\nRISK trivial\nSCOPE u0.txt tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py u0.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\n", common::python())).unwrap();
+    let start = Instant::now();
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "failed" || start.elapsed() > Duration::from_secs(8));
+    result.unwrap();
+    let entry = &last["steps"]["u0"];
+    assert!(entry["message"].as_str().is_some_and(|s| s.contains("fixture implementation transport failure")), "the implementation request must fail after RED: {entry}");
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.usage.len(), 1);
+    let used = &calls.usage[0];
+    assert!(used.input_uncached.is_none() && used.input_cached.is_none() && used.output.is_none() && used.usd.is_none(),
+        "a failed implementation must never settle tests-first-only usage as the full attempt: {used:?}");
 }
 
 #[test]
