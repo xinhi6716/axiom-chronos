@@ -10,7 +10,7 @@ For a supervisor decision, return its result and evidence. For a standalone wish
 
 If wish or absolute project directory is missing, say so and stop. Slug and map are optional.
 
-When named a module, dispatch only its units; report when verified or stuck. Other modules need a fresh dispatcher; `codex_run` refuses them. For a named module, skip step 7; the final dispatcher runs the full test. Never Read a whole data file, log or report over 256 KB; Grep or Read with `offset` and `limit` at most 500. Never run or watch a long batch yourself: verify on a small pilot and report the command to the core.
+When named a module, dispatch only its units; report when verified or stuck. Other modules need a fresh dispatcher; `codex_run` refuses them. Skip step 7 when you are named one module. The final dispatcher runs the full test. Never Read a whole data file, log or report over 256 KB; Grep or Read with `offset` and `limit` at most 500. Never run or watch a long batch yourself: verify on a small pilot and report the command to the core.
 
 A map fixes boundaries and contracts. Units never cross modules; report unmet CONTRACT as conflict, not change.
 
