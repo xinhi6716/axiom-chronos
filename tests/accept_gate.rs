@@ -1435,7 +1435,10 @@ fn linux_fulltest_runs_the_entire_desktop_smoke_manifest() {
     fs::write(tests.join("png_gates.rs"), "#[test] fn evidence() {}").unwrap();
     let calls = std::cell::RefCell::new(Vec::new());
     let outcome = validation::fulltest_with_linux_runner(
-        store.path(), work.path(), Some("linux"), &|_, command, _| {
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
             calls.borrow_mut().push(command.to_owned());
             Ok(linux_output())
         },
@@ -1453,20 +1456,32 @@ fn fulltest_includes_the_app_formal_virtual_list_suite() {
     let store = tempfile::tempdir().unwrap();
     fulltest_fixture(work.path(), store.path());
     fs::create_dir(work.path().join("tests")).unwrap();
-    for name in ["formal_models", "formal_verify", "statechart", "formal_virtual_list"] {
+    for name in [
+        "formal_models",
+        "formal_verify",
+        "statechart",
+        "formal_virtual_list",
+    ] {
         fs::write(work.path().join(format!("tests/{name}.rs")), "").unwrap();
     }
     let calls = std::cell::RefCell::new(Vec::new());
     let outcome = validation::fulltest_with_linux_runner(
-        store.path(), work.path(), Some("linux"), &|_, command, _| {
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
             calls.borrow_mut().push(command.to_owned());
             Ok(linux_output())
         },
     );
     let expected = format!("{FULL_CT} --features app --test formal_virtual_list");
     assert!(
-        outcome.is_ok() && calls.borrow().iter()
-            .flat_map(|call| call.split(" && ")).any(|step| step == expected),
+        outcome.is_ok()
+            && calls
+                .borrow()
+                .iter()
+                .flat_map(|call| call.split(" && "))
+                .any(|step| step == expected),
         "section 8 must run the app-feature virtual-list suite after formal verification lands"
     );
 }
@@ -1479,7 +1494,10 @@ fn fulltest_step_deadline_records_the_step_and_stops() {
     let expired = "cargo build --locked --offline";
     let calls = std::cell::RefCell::new(Vec::new());
     let outcome = validation::fulltest_with_linux_runner(
-        store.path(), work.path(), Some("linux"), &|_, command, _| {
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
             calls.borrow_mut().push(command.to_owned());
             Ok(axiom::base::proc::ShellRun {
                 timed_out: command.split(" && ").any(|step| step == expired),
@@ -1488,10 +1506,14 @@ fn fulltest_step_deadline_records_the_step_and_stops() {
         },
     );
     let log = fs::read_to_string(store.path().join("evidence/full.jsonl")).unwrap_or_default();
-    let row = log.lines().last().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let row = log
+        .lines()
+        .last()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
     assert!(
         outcome.is_err_and(|e| e.kind == "fulltest_failed" && e.message.contains("deadline"))
-            && row.is_some_and(|r| r["failed_step"] == expired && r["cause"] == "deadline"
+            && row.is_some_and(|r| r["failed_step"] == expired
+                && r["cause"] == "deadline"
                 && r["exit"].as_i64().is_some_and(|n| n != 0))
             && calls.borrow().last().is_some_and(|cmd| cmd == expired),
         "a section 8 deadline must stop at the expired step and publish its name and cause"
@@ -1504,11 +1526,18 @@ fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
     let store = tempfile::tempdir().unwrap();
     fulltest_fixture(work.path(), store.path());
     let tree = orch::snapshot(work.path(), &[".".into()]);
-    record_full_rows(store.path(), &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)]);
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
     let runner = |_: &Path, _: &str, _: Duration| {
-        Err(axiom::base::Failure::new("platform_unavailable", "Linux fixture offline"))
+        Err(axiom::base::Failure::new(
+            "platform_unavailable",
+            "Linux fixture offline",
+        ))
     };
-    let outcome = validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &runner);
+    let outcome =
+        validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &runner);
     let gate = validation::integration_gate(store.path(), work.path(), &tree);
     assert!(
         outcome.is_err_and(|e| e.kind == "platform_unavailable")
@@ -1517,7 +1546,266 @@ fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
     );
     validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &|_, _, _| {
         Ok(linux_output())
-    }).unwrap();
-    assert!(validation::integration_gate(store.path(), work.path(), &tree).is_ok(),
-        "a subsequent completed Linux pass must restore eligibility");
+    })
+    .unwrap();
+    assert!(
+        validation::integration_gate(store.path(), work.path(), &tree).is_ok(),
+        "a subsequent completed Linux pass must restore eligibility"
+    );
+}
+
+fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
+    let brief = store.join("u.brief");
+    fs::write(
+        &brief,
+        format!("GOAL fixture\nSCOPE {scope}\nVERIFY {command}\n"),
+    )
+    .unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n",
+            brief.display()
+        ),
+    )
+    .unwrap();
+    orch::append_evidence(
+        store,
+        "u",
+        &orch::Evidence {
+            kind: "run".into(),
+            command: "gpt-worker".into(),
+            exit_code: 0,
+            commit: base.into(),
+            ts: "1000".into(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn verify_command_reuses_accept_only_for_the_same_scope_and_command() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    repo(work.path());
+    fs::write(work.path().join("count.py"),
+        "from pathlib import Path\np = Path('runs')\nn = int(p.read_text()) + 1 if p.exists() else 1\np.write_text(str(n))\nprint(n)\n"
+    ).unwrap();
+    fs::write(store.join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `python count.py`\n"
+    ).unwrap();
+    let base = orch::snapshot(work.path(), &["candidate.txt".into()]);
+    unit_with_run(&store, "candidate.txt", "python count.py", &base);
+    let invoke = |action: &str, id: &str| {
+        orch::run(
+            &store,
+            &[
+                action.into(),
+                id.into(),
+                "--repo".into(),
+                work.path().display().to_string(),
+            ],
+            false,
+            false,
+        )
+    };
+    let accepted = invoke("accept", "m");
+    assert_eq!(
+        accepted.exit_code, 0,
+        "module ACCEPT fixture: {}",
+        accepted.stderr
+    );
+    let verified = invoke("verify", "u");
+    assert_eq!(
+        verified.exit_code, 0,
+        "unit VERIFY fixture: {}",
+        verified.stderr
+    );
+    let count = || fs::read_to_string(work.path().join("runs")).unwrap();
+    assert_eq!(
+        count(),
+        "1",
+        "public VERIFY must reuse the matching module ACCEPT without a second launch"
+    );
+    assert_eq!(
+        fs::read_to_string(store.join("reports/u.verify.txt"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    fs::write(work.path().join("outside.txt"), "new input").unwrap();
+    fs::write(
+        store.join("u.brief"),
+        "GOAL fixture\nSCOPE candidate.txt, outside.txt\nVERIFY python count.py\n",
+    )
+    .unwrap();
+    let wider = invoke("verify", "u");
+    assert_eq!(wider.exit_code, 0, "wider VERIFY fixture: {}", wider.stderr);
+    assert_eq!(
+        count(),
+        "2",
+        "a unit with another scope tree must execute its own VERIFY"
+    );
+}
+
+#[test]
+fn verify_command_runs_the_regression_test_of_a_changed_public_function() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    let path = work.path();
+    repo(path);
+    fs::create_dir(path.join("src")).unwrap();
+    fs::create_dir(path.join("tests")).unwrap();
+    fs::write(
+        path.join("Cargo.toml"),
+        "[package]\nname='caller_fixture'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname='caller_fixture'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("src/lib.rs"),
+        "pub fn shared_value() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("tests/consumer.rs"),
+        "#[test] fn downstream_value() { assert_eq!(caller_fixture::shared_value(), 1); }\n",
+    )
+    .unwrap();
+    let base = orch::snapshot(path, &["src/lib.rs".into()]);
+    unit_with_run(&store, "src/lib.rs", "echo local-check-passed", &base);
+    fs::write(
+        path.join("src/lib.rs"),
+        "pub fn shared_value() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let checked = orch::record_verify(&store, "u", path).unwrap();
+    assert!(
+        checked.exit_code != 0
+            && checked.output.contains("downstream_value")
+            && orch::evidence(&store, "u")
+                .unwrap()
+                .iter()
+                .any(|r| r.kind == "verify" && r.exit_code != 0),
+        "a failing out-of-scope caller test must turn the actual unit VERIFY red"
+    );
+}
+
+#[test]
+fn a_caller_verified_flag_cannot_clear_a_candidate_ci_failure() {
+    use std::io::Write;
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    let ci = |id, exit| {
+        validation::record_ci_observation(
+            store.path(),
+            &tree,
+            "linux",
+            id,
+            exit,
+            "cargo test",
+            "fixture toolchain",
+            true,
+        )
+    };
+    ci("failed-run", 1).unwrap();
+    let offered = ci("unverified-run", 0);
+    let old_pass = json!({"tree": tree, "platform": "linux", "exit": 0, "run_id": "old-pass", "verified": true});
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(store.path().join("evidence/ci.jsonl"))
+            .unwrap(),
+        "{old_pass}"
+    )
+    .unwrap();
+    assert!(
+        offered.is_err() && validation::integration_gate(store.path(), work.path(), &tree)
+            .is_err_and(|e| e.message.contains("failed-run")),
+        "a caller-supplied verified flag or historical unattested CI pass cannot clear a recorded red"
+    );
+}
+
+#[test]
+fn verified_unit_needs_a_current_independent_review_to_integrate() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = report_store(home.path());
+    let tree = repo(work.path());
+    let scope = orch::snapshot(work.path(), &["candidate.txt".into()]);
+    unit_with_run(&store, "candidate.txt", "echo ok", &scope);
+    let units = store.join("units.tsv");
+    fs::write(
+        &units,
+        fs::read_to_string(&units)
+            .unwrap()
+            .replace("\tbuilt\t", "\tverified\t"),
+    )
+    .unwrap();
+    record_full_rows(
+        &store,
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    let add = |kind: &str, command: &str| {
+        orch::append_evidence(
+            &store,
+            "u",
+            &orch::Evidence {
+                kind: kind.into(),
+                command: command.into(),
+                exit_code: 0,
+                commit: scope.clone(),
+                ts: "2000".into(),
+            },
+        )
+        .unwrap()
+    };
+    add("verify", "echo ok");
+    let missing = validation::integration_gate(&store, work.path(), &tree);
+    add("review", "gpt-worker");
+    let same_family = validation::integration_gate(&store, work.path(), &tree);
+    assert!(
+        missing.is_err() && same_family.is_err(),
+        "a verified state label cannot substitute for an independent review of the current scope"
+    );
+    add("run", "gpt-worker");
+    add("verify", "echo ok");
+    add("review", "claude-review");
+    assert!(
+        validation::integration_gate(&store, work.path(), &tree).is_ok(),
+        "a current verified run with an independent review and both platform passes can integrate"
+    );
+}
+
+#[test]
+fn release_gate_with_an_unknown_platform_is_not_verified() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    fs::write(work.path().join("engine/registry/gates.json"), json!({
+        "version": 1, "ci_suites": [FULL_CT], "entries": [
+            {"id": "release-ui", "kind": "gate", "value": {"release": true, "platform": "windwos"}}
+        ]
+    }).to_string()).unwrap();
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    assert!(
+        validation::done_gate(store.path(), work.path())
+            .is_err_and(|e| e.message.contains("release-ui")),
+        "a release gate without any matching platform evidence must block done"
+    );
 }
