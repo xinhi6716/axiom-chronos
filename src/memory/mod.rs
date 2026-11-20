@@ -2,7 +2,7 @@ pub mod lint;
 use crate::base::{self, graph_write::TypedWrite, Failure, Res};
 use crate::orch::{covers, read_units, store_for, unit_brief};
 use regex::Regex;
-use rusqlite::{params, params_from_iter, Connection, OpenFlags, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -277,9 +277,10 @@ impl Memory {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
         let wanted = file_set(&files)?;
-        let duplicate = {
+        let duplicate: Option<(i64, f64)> = {
             let mut stmt = tx
-                .prepare("SELECT id, files FROM entries WHERE project = ? AND unit = ? ORDER BY id")
+                .prepare("SELECT id, files, max(created, coalesce(confirmed, created), coalesce(corrected, created))
+                          FROM entries WHERE project = ? AND unit = ? ORDER BY id")
                 .map_err(err)?;
             let mut rows = stmt.query(params![args.project, args.unit]).map_err(err)?;
             let mut found = None;
@@ -287,17 +288,17 @@ impl Memory {
                 let stored: String = row.get(1).map_err(err)?;
                 let stored: Vec<Value> = serde_json::from_str(&stored).map_err(err)?;
                 if file_set(&stored)? == wanted {
-                    found = Some(row.get::<_, i64>(0).map_err(err)?);
+                    found = Some((row.get(0).map_err(err)?, row.get(2).map_err(err)?));
                     break;
                 }
             }
             found
         };
-        let id = if let Some(id) = duplicate {
+        let id = if let Some((id, prior)) = duplicate {
             // Recording the same verified files again re-confirms the entry.
             tx.execute(
                 "UPDATE entries SET confirmed = ? WHERE id = ?",
-                params![now(), id],
+                params![next_confirmation(prior)?, id],
             )
             .map_err(err)?;
             id
@@ -475,27 +476,25 @@ impl Memory {
             .chars()
             .take(200)
             .collect();
-        let at = now();
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        let dir: Option<String> = tx
-            .query_row("SELECT project_dir FROM entries WHERE id = ?", [id], |r| r.get(0))
-            .ok();
-        if let Some(dir) = dir {
-            refuse_bad_quotes(&[("text", text)], Path::new(&dir))?;
-        }
-        if tx
-            .execute(
-                "UPDATE entries SET body = ?, summary = ?, corrected = ?, confirmed = ? WHERE id = ?",
-                params![text, summary, at, at, id],
+        let (dir, prior): (String, f64) = tx
+            .query_row(
+                "SELECT project_dir, max(created, coalesce(confirmed, created), coalesce(corrected, created))
+                 FROM entries WHERE id = ?",
+                [id], |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .optional()
             .map_err(err)?
-            == 0
-        {
-            return Err(Failure::new("not_found", format!("no memory entry {id}")));
-        }
+            .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
+        refuse_bad_quotes(&[("text", text)], Path::new(&dir))?;
+        let at = next_confirmation(prior)?;
+        tx.execute(
+            "UPDATE entries SET body = ?, summary = ?, corrected = ?, confirmed = ? WHERE id = ?",
+            params![text, summary, at, at, id],
+        ).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(json!({"status":"completed", "id":id, "corrected":at, "error":null}))
     }
@@ -651,6 +650,14 @@ fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+fn next_confirmation(prior: f64) -> Res<f64> {
+    let at = now().max(prior.next_up());
+    if at.is_finite() {
+        Ok(at)
+    } else {
+        Err(Failure::new("invalid_data", "memory confirmation time cannot advance"))
+    }
 }
 fn confirmed(row: &Row<'_>) -> Res<f64> {
     Ok(row
