@@ -257,3 +257,37 @@ fn fixture_release_red_evidence_requires_the_exact_test_row() {
         );
     }
 }
+
+#[test]
+fn fixture_release_deviation_evidence_requires_exact_identifiers() {
+    let mut fixture = Fixture::new();
+    let reason = "Deliberate fixture difference";
+    fixture.entry.deviation = Some((
+        reason.into(),
+        vec!["docs/fixture-evidence.md".into()],
+        "R13".into(),
+    ));
+    fixture.save_map();
+    let readiness = fixture.repo.join("docs/release-readiness-3.0.0.md");
+    let original = fs::read_to_string(&readiness).unwrap();
+    let write_row = |id: &str, ruling: &str| {
+        fs::write(&readiness, format!("{original}\n{id}: {reason}; {ruling}.\n")).unwrap();
+        fixture.evidence(&["windows", "linux"])
+    };
+    let evidence = write_row(ROW, "R13");
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "release notes list the exact deviation and ruling");
+
+    let findings = [(format!("{ROW}-sibling"), "R13"), (ROW.into(), "R130")].map(
+        |(id, ruling)| {
+            write_row(&id, ruling);
+            fixture.release()
+        },
+    );
+    let expected = vec![format!("{ROW}: deviation missing reason/ruling in Pstack adoption")];
+    assert_eq!(
+        findings,
+        [expected.clone(), expected],
+        "a deviation must name the exact row and ruling identifiers"
+    );
+}
