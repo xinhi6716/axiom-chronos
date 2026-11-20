@@ -46,6 +46,8 @@ mod page;
 mod sources;
 #[cfg(test)]
 mod sources_accept;
+#[cfg(test)]
+mod split_accept;
 
 pub use crate::desktop::ux::seams::research::{
     Filter, LoadState, ManifestSource, ResearchRef, SessionPrefs, Tab, TabView,

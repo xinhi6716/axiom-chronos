@@ -138,18 +138,29 @@ fn corrupt_session_preferences_keep_research_usable(cx: &mut TestAppContext) {
     let settings = home.join("session.json");
     let corrupt = b"{not json";
     std::fs::write(&settings, corrupt).unwrap();
-    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1440., 900.), seams(&home), true);
+    let (window, _) = open_shell(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        seams(&home),
+        true,
+    );
     start_open(cx, window, &copy.join("project"));
 
     let start = std::time::Instant::now();
     loop {
+        cx.executor().advance_clock(Duration::from_millis(250));
         let lines = capture(cx, window);
         let failed_page = cx
             .update_window(window, |_, window, _| {
                 window.try_find("retry:research.page").is_some()
             })
             .unwrap();
-        assert!(!failed_page, "preference save failure must keep the Research panel Ready");
+        assert!(
+            !failed_page,
+            "preference save failure must keep the Research panel Ready"
+        );
         if start.elapsed() >= Duration::from_millis(250)
             && shows(&lines, "research-load", "Ready")
             && shows(&lines, "research-notice", "Could not save research preferences")
