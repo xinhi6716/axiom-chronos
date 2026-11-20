@@ -1160,7 +1160,10 @@ fn stubs_behave() {
     let receipt = quality_receipt("u", "a1", "tree:123");
     orch::proof::record(&proof_store, "u", &receipt).unwrap();
     orch::proof::gate(&proof_store, "u").expect("passing receipt must open the gate");
-    assert!(orch::registry::check_change(path, &Value::Null).is_ok());
+    let err = orch::registry::check_change(path, &json!({"op": "diff"}))
+        .expect_err("registry diff must require a trusted attempt base");
+    assert_eq!(err.kind, "registry_base");
+    assert!(err.message.contains("trusted attempt base"), "{err:?}");
     assert!(orch::watch::tick(path).unwrap().is_empty());
     assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
     assert!(orch::attempts::reconcile(path).unwrap().is_empty());
