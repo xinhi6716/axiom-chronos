@@ -72,6 +72,49 @@ pub fn lane_target(lane: usize) -> PathBuf {
         .join("build-lanes")
         .join(lane.to_string())
 }
+
+pub(super) fn lease_build_lane(
+    repo: &Path,
+    module: &str,
+    env: &mut Vec<(String, String)>,
+) -> Res<Option<File>> {
+    if !repo.join("Cargo.toml").try_exists().map_err(io)? {
+        return Ok(None);
+    }
+    let count = lanes();
+    let preferred = usize::from(Sha256::digest(module.as_bytes())[0]) % count;
+    let mut slots = Vec::with_capacity(count);
+    for offset in 0..count {
+        let target = std::path::absolute(lane_target((preferred + offset) % count)).map_err(io)?;
+        fs::create_dir_all(&target).map_err(io)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(target.with_extension("lock"))
+            .map_err(io)?;
+        slots.push((target, lock));
+    }
+    loop {
+        for (index, (_, lock)) in slots.iter().enumerate() {
+            match lock.try_lock() {
+                Ok(()) => {
+                    let (target, lease) = slots.swap_remove(index);
+                    env.push((
+                        "CARGO_TARGET_DIR".into(),
+                        target.to_string_lossy().into_owned(),
+                    ));
+                    return Ok(Some(lease));
+                }
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(error)) => return Err(io(error)),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 pub fn run_once(
     store: &Path,
     k: &ValidationKey,

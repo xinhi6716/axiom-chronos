@@ -74,9 +74,7 @@ pub(super) fn run_scratch(
                 None
             }
             Build::Lane(module) | Build::Accept(module) => {
-                let lane = module_lane(store, module, repo)?;
-                env.extend(lane.iter().flat_map(|l| l.env()));
-                lane
+                crate::orch::validation::lease_build_lane(repo, module, &mut env)?
             }
         };
         let run = match build {
