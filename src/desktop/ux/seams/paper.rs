@@ -16,6 +16,12 @@ pub struct PaperView {
     pub running: bool,
     pub last_error: Option<(String, String)>,
     pub steps: Vec<GateRow>,
+    pub review_scores: Vec<ReviewScoreRow>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewScoreRow {
+    pub title: String,
+    pub findings: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassRow {
@@ -187,6 +193,7 @@ pub trait PaperService: Send + Sync + 'static {
     /// Check the persisted estimate against the current inputs without rewriting it.
     fn estimate_is_fresh(&self, session: &str, digest: &str) -> Res<bool>;
     fn start(&self, session: &str, input: StartInput) -> Res<()>;
+    fn start_with_venue(&self, session: &str, input: StartInput, venue: &str) -> Res<()>;
     fn cancel(&self, session: &str) -> Res<()>;
     fn preview(&self, session: &str, input: PreviewInput) -> Res<PreviewView>;
     fn open_pdf(&self, session: &str) -> Res<()>;
@@ -201,6 +208,7 @@ pub enum PaperCall {
     ChooseJournal(String, String, String),
     Estimate(String),
     Start(String, String),
+    StartWithVenue(String, String, String),
     Cancel(String),
     Preview(String, u32, u32),
     OpenPdf(String),
@@ -370,6 +378,13 @@ impl PaperService for FakePaper {
         self.record(
             "start",
             PaperCall::Start(session.into(), input.estimate_digest),
+            |_| Ok(()),
+        )
+    }
+    fn start_with_venue(&self, session: &str, input: StartInput, venue: &str) -> Res<()> {
+        self.record(
+            "start",
+            PaperCall::StartWithVenue(session.into(), input.estimate_digest, venue.into()),
             |_| Ok(()),
         )
     }

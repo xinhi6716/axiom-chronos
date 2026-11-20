@@ -1,0 +1,41 @@
+{
+  "iclr": {
+    "label": "ICLR 2025",
+    "numeric": {
+      "soundness": {
+        "label": "Soundness",
+        "criterion": "Technical correctness, research methods and evidence for the main claims.",
+        "labels": {"1": "poor", "2": "fair", "3": "good", "4": "excellent"}
+      },
+      "presentation": {
+        "label": "Presentation",
+        "criterion": "Clarity of the writing, organization and figures or tables.",
+        "labels": {"1": "poor", "2": "fair", "3": "good", "4": "excellent"}
+      },
+      "contribution": {
+        "label": "Contribution",
+        "criterion": "Novelty, significance and value to the research community.",
+        "labels": {"1": "poor", "2": "fair", "3": "good", "4": "excellent"}
+      },
+      "rating": {
+        "label": "Rating",
+        "criterion": "Overall recommendation from the cited strengths and weaknesses.",
+        "labels": {
+          "1": "strong reject",
+          "3": "reject, not good enough",
+          "5": "marginally below the acceptance threshold",
+          "6": "marginally above the acceptance threshold",
+          "8": "accept, good paper",
+          "10": "strong accept, should be highlighted at the conference"
+        }
+      },
+      "confidence": {
+        "label": "Confidence",
+        "criterion": "Certainty in the assessment given what could be checked and what remains uncertain.",
+        "labels": {"1": "low", "2": "somewhat low", "3": "moderate", "4": "high", "5": "very high"}
+      }
+    },
+    "text_fields": ["summary", "strengths", "weaknesses", "questions"],
+    "flag_fields": ["ethics_flag"]
+  }
+}
