@@ -9,16 +9,20 @@ use std::{
 
 pub fn goal_repo(home: &Path) -> (PathBuf, PathBuf) {
     let repo = home.join("repo");
-    init_repo(&repo);
+    init_completion_repo(&repo);
+    let goal = goal::open(home, "s", "test completion", Some(repo.to_str().unwrap())).unwrap();
+    goal::set_mode(home, "s", "change").unwrap();
+    (orch::store_for_goal(home, &goal).unwrap(), repo)
+}
+
+pub fn init_completion_repo(repo: &Path) {
+    init_repo(repo);
     fs::create_dir_all(repo.join("engine/registry")).unwrap();
     fs::write(
         repo.join("engine/registry/gates.json"),
         r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#,
     )
     .unwrap();
-    let goal = goal::open(home, "s", "test completion", Some(repo.to_str().unwrap())).unwrap();
-    goal::set_mode(home, "s", "change").unwrap();
-    (orch::store_for_goal(home, &goal).unwrap(), repo)
 }
 
 #[allow(dead_code)]
@@ -84,6 +88,57 @@ pub fn proof_for_verify(store: &Path, unit: &str, revision: &str) {
     assert!(!verify.commit.is_empty());
     quality_receipt(store, unit, &attempt, revision, &verify.commit);
     orch::proof::gate(store, unit).unwrap();
+}
+
+#[allow(dead_code)]
+pub fn verify_with_quality(store: &Path, unit: &str, command: &str) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::seed_verify_quality");
+    let quote = |path: &Path| {
+        let path = path.to_str().unwrap();
+        if cfg!(windows) {
+            assert!(!path.contains(['"', '%']));
+            format!("\"{path}\"")
+        } else {
+            format!("'{}'", path.replace('\'', "'\"'\"'"))
+        }
+    };
+    let request = store.join(format!("{unit}.quality-fixture"));
+    fs::write(&request, unit).unwrap();
+    let request = quote(&request);
+    let exe = quote(&exe);
+    let assign = if cfg!(windows) {
+        format!("set \"AXIOM_TEST_PROOF_REQUEST={}\" &&", request.trim_matches('"'))
+    } else {
+        format!("AXIOM_TEST_PROOF_REQUEST={request}")
+    };
+    format!("{command} && {assign} {exe} --exact {test} --quiet")
+}
+
+#[test]
+fn seed_verify_quality() {
+    let Some(request) = std::env::var_os("AXIOM_TEST_PROOF_REQUEST").map(PathBuf::from) else {
+        return;
+    };
+    let store = request.parent().unwrap();
+    let unit = fs::read_to_string(&request).unwrap();
+    let repo = std::env::current_dir().unwrap();
+    let brief = orch::unit_brief(store, &unit).unwrap();
+    let tree = orch::snapshot(&repo, &brief.scope);
+    assert!(!tree.is_empty());
+    let attempt = orch::current_attempt(store, &unit).unwrap().unwrap();
+    if brief.test_matrix.is_empty() {
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        quality_receipt(store, &unit, &attempt, &head, &tree);
+    } else {
+        for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
+            orch::append_evidence(store, &unit, &orch::Evidence {
+                kind: kind.into(), command: command.into(), exit_code: 0,
+                commit: tree.clone(), ts: base::now_iso(),
+            }).unwrap();
+        }
+    }
 }
 
 pub fn full_passes(store: &Path, repo: &Path, sample: impl FnMut() -> String) {

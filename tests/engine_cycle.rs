@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -16,36 +19,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{accept}`\n")).unwrap();
         let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
         for (id, verify) in units {
             let brief = store.join(format!("{id}.brief"));
+            let verify = proof_fixture::verify_with_quality(&store, id, verify);
             fs::write(
                 &brief,
                 format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"),
