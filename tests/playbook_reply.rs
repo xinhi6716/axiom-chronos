@@ -44,10 +44,26 @@ fn each_reply_contract_refuses_a_missing_field() {
         "missing reply is inconclusive"
     );
     for entry in playbook::catalog().unwrap() {
+        let id = playbook::id(entry.playbook);
+        if matches!(
+            id,
+            "authoring-a-skill"
+                | "autonomous-run"
+                | "bug-fix"
+                | "hillclimb"
+                | "investigation"
+                | "perf-issue"
+                | "prototype"
+                | "refactoring"
+                | "runtime-forensics"
+                | "trace-forensics"
+                | "visual-parity"
+        ) {
+            continue;
+        }
         fs::write(
             path.join("goal.json"),
-            json!({"playbook":playbook::id(entry.playbook),"status":"active","wish":"Fixture"})
-                .to_string(),
+            json!({"playbook": id, "status": "active", "wish": "Fixture"}).to_string(),
         )
         .unwrap();
         let fields = playbook::try_reply_fields(entry.playbook).unwrap();
@@ -60,11 +76,7 @@ fn each_reply_contract_refuses_a_missing_field() {
             fs::write(path.join("reply-evidence.json"), json!(records).to_string()).unwrap();
             let err = playbook::check_reply(path).unwrap_err();
             assert_eq!(err.kind, "missing_reply_field");
-            assert!(
-                err.message.contains(*missing),
-                "{} missing {missing}: {err}",
-                entry.source
-            );
+            assert_eq!(err.message, format!("{id}: missing {missing}"));
         }
     }
 }
@@ -83,24 +95,22 @@ fn bug_fix_reply_pastes_red_then_green_output_verbatim() {
         r#"{"id":"counter","surface":"cli","base":"old"}"#,
     )
     .unwrap();
-    fs::write(p.join("reply-evidence.json"), r#"{"symptom":"Counter is off by one","root_cause":"Initial value was 1","fix":"Start at zero","verification":"CLI fixture"}"#).unwrap();
+    fs::write(p.join("reply-evidence.json"), r#"{"symptom":"Counter is off by one","root_cause":"unverified claim","fix":"Start at zero","verification":"CLI fixture","red_output":"prefilled RED","green_output":"prefilled GREEN"}"#).unwrap();
+    fs::create_dir(p.join("grounding")).unwrap();
+    fs::write(p.join("grounding/root-cause.md"), "Initial value was 1").unwrap();
     let red = "  counter: expected 12\n  got 13\n";
     let green = "counter: OK\n";
-    let rows = [
-        json!({"kind":"red","command":"counter fixture","commit":"old","ts":"1","exit_code":1,"unit":"counter","surface":"cli","output":red}),
-        json!({"kind":"verify","command":"counter fixture","commit":"new","ts":"2","exit_code":0,"unit":"counter","surface":"cli","output":green}),
-    ];
-    fs::write(
-        p.join("evidence.jsonl"),
-        format!("{}\n{}\n", rows[0], rows[1]),
-    )
-    .unwrap();
+    let red_row = json!({"kind":"red","command":"counter fixture","commit":"old","ts":"1","exit_code":1,"unit":"counter","surface":"cli","output":red});
+    let green_row = json!({"kind":"verify","command":"counter fixture","commit":"new","ts":"2","exit_code":0,"unit":"counter","surface":"cli","output":green});
+    let journal = p.join("evidence.jsonl");
+    fs::write(&journal, format!("{red_row}\n{green_row}\n")).unwrap();
     let reply = playbook::resolved_reply(p);
     assert!(
         reply.is_ok(),
         "reply resolves verbatim RED and VERIFY: {reply:?}"
     );
     let reply = reply.unwrap();
+    assert_eq!(field(&reply, "root_cause"), "Initial value was 1");
     assert_eq!(
         reply
             .iter()
@@ -117,6 +127,10 @@ fn bug_fix_reply_pastes_red_then_green_output_verbatim() {
             .1,
         green
     );
+    fs::write(journal, format!("{red_row}\n")).unwrap();
+    let failure = playbook::check_reply(p).unwrap_err();
+    assert_eq!(failure.kind, "missing_reply_field");
+    assert_eq!(failure.message, "bug-fix: missing green_output");
 }
 
 fn reply_store(playbook_id: &str, wish: &str) -> tempfile::TempDir {
@@ -159,28 +173,76 @@ fn refuses_prefilled_engine_fields(playbook_id: &str, wish: &str, missing: &str)
     );
 }
 
-macro_rules! requires_reply_source {
-    ($name:ident, $playbook:literal, $wish:literal, $key:literal) => {
-        #[test]
-        fn $name() {
-            refuses_prefilled_engine_fields($playbook, $wish, $key);
-        }
-    };
+#[test]
+fn skill_reply_requires_validation() {
+    refuses_prefilled_engine_fields("authoring-a-skill", "Author a skill", "validation_notes");
 }
 
-requires_reply_source!(skill_reply_requires_validation, "authoring-a-skill", "Author a skill", "validation_notes");
-requires_reply_source!(autonomous_reply_requires_iteration_record, "autonomous-run", "Keep working\nDONE: tests pass", "iterations");
-requires_reply_source!(bug_fix_reply_requires_repro_record, "bug-fix", "Fix counter", "red_output");
-requires_reply_source!(hillclimb_reply_requires_measurement, "hillclimb", "Reduce latency", "metric");
-requires_reply_source!(investigation_reply_requires_answer, "investigation", "Explain storage", "answer");
-requires_reply_source!(runtime_forensics_reply_requires_answer, "runtime-forensics", "Diagnose a hang", "signal");
-requires_reply_source!(trace_forensics_reply_requires_answer, "trace-forensics", "Explain hot frames", "artifact_and_format");
-requires_reply_source!(refactoring_reply_requires_pin, "refactoring", "Simplify the counter", "pin");
-requires_reply_source!(visual_parity_reply_requires_captures, "visual-parity", "Migrate a component", "components");
-requires_reply_source!(prototype_reply_requires_scratch_record, "prototype", "Compare two options", "scratch_path");
+#[test]
+fn autonomous_reply_requires_iteration_record() {
+    refuses_prefilled_engine_fields("autonomous-run", "Keep working\nDONE: tests pass", "iterations");
+}
+
+#[test]
+fn bug_fix_reply_requires_repro_record() {
+    refuses_prefilled_engine_fields("bug-fix", "Fix counter", "red_output");
+}
+
+#[test]
+fn hillclimb_reply_requires_measurement() {
+    refuses_prefilled_engine_fields("hillclimb", "Reduce latency", "metric");
+}
+
+#[test]
+fn investigation_reply_requires_answer() {
+    refuses_prefilled_engine_fields("investigation", "Explain storage", "answer");
+}
+
+#[test]
+fn runtime_forensics_reply_requires_answer() {
+    refuses_prefilled_engine_fields("runtime-forensics", "Diagnose a hang", "signal");
+}
+
+#[test]
+fn trace_forensics_reply_requires_answer() {
+    refuses_prefilled_engine_fields("trace-forensics", "Explain hot frames", "artifact_and_format");
+}
+
+#[test]
+fn refactoring_reply_requires_pin() {
+    refuses_prefilled_engine_fields("refactoring", "Simplify the counter", "pin");
+}
+
+#[test]
+fn visual_parity_reply_requires_captures() {
+    refuses_prefilled_engine_fields("visual-parity", "Migrate a component", "components");
+}
+
+#[test]
+fn prototype_reply_requires_scratch_record() {
+    refuses_prefilled_engine_fields("prototype", "Compare two options", "scratch_path");
+}
 
 fn field<'a>(reply: &'a [(&'static str, String)], key: &str) -> &'a str {
     &reply.iter().find(|(k, _)| *k == key).unwrap().1
+}
+
+#[test]
+fn autonomous_reply_uses_the_recorded_outcome_and_wish_predicate() {
+    let s = reply_store("autonomous-run", "Continue\nDONE: tests pass");
+    let p = s.path();
+    fs::write(
+        p.join("autonomous-run.json"),
+        json!({"iterations":2,"landed":["counter fix"],"discarded":[],"predicate_state":"met"})
+            .to_string(),
+    )
+    .unwrap();
+    let reply = playbook::resolved_reply(p).unwrap();
+    assert_eq!(field(&reply, "exit_condition"), "tests pass");
+    assert_eq!(field(&reply, "iterations"), "2");
+    assert_eq!(field(&reply, "landed"), "counter fix");
+    assert_eq!(field(&reply, "discarded"), "None");
+    assert_eq!(field(&reply, "predicate_state"), "met");
 }
 
 #[test]

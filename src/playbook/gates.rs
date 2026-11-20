@@ -264,8 +264,10 @@ impl<'a> Context<'a> {
                 "record the Principles section before the phases",
             ),
             "scratch" => scratch(s).map(|_| ()),
-            "refactor-baseline" => refactor_baseline(s, &self.unit),
-            "pin" | "parity" => parity(s, &self.unit, self.entry.playbook == Playbook::Refactoring),
+            "refactor-baseline" => refactor_baseline(s, &self.unit).map(|_| ()),
+            "pin" | "parity" => {
+                parity(s, &self.unit, self.entry.playbook == Playbook::Refactoring).map(|_| ())
+            }
             "target-shape" => ensure(
                 self.plan.target_shape.as_ref().is_some_and(|shape| {
                     [&shape.module_layout, &shape.types, &shape.call_graph]
@@ -505,13 +507,13 @@ impl Metric {
 }
 
 #[derive(Deserialize)]
-struct RefactorBase {
+pub(super) struct RefactorBase {
     base: String,
     capture: String,
-    pin: String,
+    pub pin: String,
 }
 
-fn refactor_baseline(s: &Path, unit: &Unit) -> Res<()> {
+pub(super) fn refactor_baseline(s: &Path, unit: &Unit) -> Res<RefactorBase> {
     let row: RefactorBase = required(s, "refactor-baseline.json", "baseline_required")?;
     ensure(
         !row.base.is_empty()
@@ -532,33 +534,32 @@ fn refactor_baseline(s: &Path, unit: &Unit) -> Res<()> {
             }),
         "pin_required",
         "record a passing characterization pin on the base",
-    )
+    )?;
+    Ok(row)
 }
 
-fn parity(s: &Path, unit: &Unit, refactor: bool) -> Res<()> {
+pub(super) fn parity(s: &Path, unit: &Unit, refactor: bool) -> Res<Evidence> {
     let rows: Vec<Evidence> = jsonl(s, "evidence.jsonl")?;
     let pin: Option<RefactorBase> = if refactor {
         record(s, "refactor-baseline.json")?
     } else {
         None
     };
-    let last = rows.iter().rev().find(|e| {
+    let last = rows.into_iter().rev().find(|e| {
         matches!(e.kind.as_str(), "unchanged" | "parity")
             && e.scoped(unit)
             && e.commit != unit.base
             && pin.as_ref().is_none_or(|p| e.command == p.pin)
     });
-    if refactor && last.is_some_and(|e| e.exit_code != 0) {
+    if refactor && last.as_ref().is_some_and(|e| e.exit_code != 0) {
         return Err(Failure::new(
             "pin_broken",
             "behavior changed: split into a bug-fix or feature unit",
         ));
     }
-    ensure(
-        last.is_some_and(|e| e.exit_code == 0),
-        "parity_required",
-        "record passing UNCHANGED or equivalence evidence",
-    )
+    last.filter(|e| e.exit_code == 0).ok_or_else(|| {
+        Failure::new("parity_required", "record passing UNCHANGED or equivalence evidence")
+    })
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,6 @@
 use super::{answers, gates, hillclimb, records::*, Playbook};
 use crate::base::{Failure, Res};
+use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
 type Fields = BTreeMap<String, String>;
@@ -18,6 +19,7 @@ fn resolve_with_lint(
         return Ok(vec![]);
     }
     let mut evidence: Fields = record(store, "reply-evidence.json")?.unwrap_or_default();
+    evidence.retain(|key, _| !engine_only(entry.playbook, key));
     derive(store, &goal, entry.playbook, &mut evidence)?;
     let narrator: Fields = record(store, "reply-narrator.json")?.unwrap_or_default();
     let digest = read(&store.join("reply-digest.md"))?.unwrap_or_default();
@@ -69,9 +71,25 @@ fn engine_only(p: Playbook, key: &str) -> bool {
             key,
             "pin" | "equivalence" | "reader_load_delta" | "no_new_behavior"
         ),
-        Playbook::VisualParity => matches!(key, "component_diffs" | "baseline_harness"),
+        Playbook::VisualParity => matches!(key, "components" | "component_diffs" | "baseline_harness"),
         Playbook::Prototype => matches!(key, "scratch_path" | "throwaway"),
         _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+struct AutonomousRun {
+    iterations: usize,
+    landed: Vec<String>,
+    discarded: Vec<String>,
+    predicate_state: String,
+}
+
+fn changes(items: &[String]) -> String {
+    if items.is_empty() {
+        "None".into()
+    } else {
+        items.join("\n")
     }
 }
 
@@ -80,11 +98,18 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
         fields.insert(key.into(), value);
     };
     match p {
-        Playbook::BugFix if store.join("evidence.jsonl").is_file() => {
-            let unit = record(store, "unit.json")?.unwrap_or_default();
-            let (red, green) = red_pair(store, &unit)?;
-            put("red_output", red.output);
-            put("green_output", green.map(|e| e.output).unwrap_or_default());
+        Playbook::BugFix => {
+            if let Some(cause) = read(&store.join("grounding/root-cause.md"))? {
+                put("root_cause", cause);
+            }
+            if store.join("evidence.jsonl").is_file() {
+                let unit = record(store, "unit.json")?.unwrap_or_default();
+                let (red, green) = red_pair(store, &unit)?;
+                put("red_output", red.output);
+                if let Some(green) = green {
+                    put("green_output", green.output);
+                }
+            }
         }
         Playbook::AuthoringASkill => {
             if let Some(validation) = read(&store.join("skill-validation.md"))? {
@@ -95,13 +120,19 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
             if let Some(done) = super::intake::intake(&goal.wish).done {
                 put("exit_condition", done);
             }
+            if let Some(run) = record::<AutonomousRun>(store, "autonomous-run.json")? {
+                put("iterations", run.iterations.to_string());
+                put("landed", changes(&run.landed));
+                put("discarded", changes(&run.discarded));
+                put("predicate_state", run.predicate_state);
+            }
         }
         Playbook::Hillclimb if store.join("hillclimb.json").is_file() => {
             let summary = hillclimb::audit(store, &Unit::default(), false, true)?;
             for (key, value) in summary.fields() {
                 put(key, value);
             }
-            if store.join("decision.tsv").is_file() {
+            if present(&store.join("decision.tsv")) {
                 put("decision_log", "decision.tsv".into());
             }
         }
@@ -127,8 +158,20 @@ fn derive(store: &Path, goal: &Goal, p: Playbook, fields: &mut Fields) -> Res<()
                 put(key, value);
             }
         }
-        Playbook::Refactoring if store.join("reader-load.json").is_file() => {
-            put("reader_load_delta", gates::reader_load(store)?.report());
+        Playbook::Refactoring => {
+            if store.join("refactor-baseline.json").is_file()
+                && store.join("evidence.jsonl").is_file()
+            {
+                let unit = record(store, "unit.json")?.unwrap_or_default();
+                let baseline = gates::refactor_baseline(store, &unit)?;
+                let proof = gates::parity(store, &unit, true)?;
+                put("pin", baseline.pin);
+                put("equivalence", format!("{} passed on {}", proof.command, proof.commit));
+                put("no_new_behavior", "The characterization pin held.".into());
+            }
+            if store.join("reader-load.json").is_file() {
+                put("reader_load_delta", gates::reader_load(store)?.report());
+            }
         }
         Playbook::VisualParity if store.join("visual-parity.json").is_file() => {
             let record = gates::visual_diff(store)?;
@@ -175,9 +218,10 @@ mod tests {
         fs::write(p.join("goal.json"), r#"{"playbook":"authoring-a-skill"}"#).unwrap();
         fs::write(
             p.join("reply-evidence.json"),
-            r#"{"summary":"built a skill","validation_notes":"validated"}"#,
+            r#"{"summary":"built a skill"}"#,
         )
         .unwrap();
+        fs::write(p.join("skill-validation.md"), "validated").unwrap();
         fs::write(p.join("reply-digest.md"), "fixture digest").unwrap();
         let narrator = p.join("reply-narrator.json");
         fs::write(&narrator, r#"{"design_decisions":"unsupported claim"}"#).unwrap();

@@ -301,10 +301,29 @@ fn refactoring_goal_requires_baseline_capture() {
     );
     put(
         p,
+        "reply-evidence.json",
+        json!({"structure":"one module","shipped":"counter","reverted":"none",
+            "pin":"prefilled pin","equivalence":"prefilled proof",
+            "no_new_behavior":"prefilled verdict","reader_load_delta":"prefilled delta"}),
+    );
+    let failure = playbook::check_reply(p).unwrap_err();
+    assert_eq!(failure.kind, "missing_reply_field");
+    assert_eq!(failure.message, "refactoring: missing reader_load_delta");
+    put(
+        p,
         "reader-load.json",
         json!({"branches":-2,"wrappers":0,"loc":-5}),
     );
     assert!(playbook::check_step(p, "ship").is_ok());
+    let reply = playbook::resolved_reply(p).unwrap();
+    for (key, value) in [
+        ("pin", "counter fixture"),
+        ("equivalence", "counter fixture passed on new"),
+        ("no_new_behavior", "The characterization pin held."),
+        ("reader_load_delta", "branches: -2, wrappers: +0, LOC: -5"),
+    ] {
+        assert!(reply.contains(&(key, value.to_owned())), "{key}: {reply:?}");
+    }
 }
 requires!(
     visual_parity_requires_baseline_capture,
