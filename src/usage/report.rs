@@ -87,6 +87,7 @@ impl Ledger {
     pub(crate) fn attempt_summary<'a>(
         attempts: impl IntoIterator<Item = MeteredAttempt<'a>>,
     ) -> Value {
+        let mut by_provider = BTreeMap::<&str, AttemptTotals>::new();
         let mut by_model = ModelTotals::new();
         let mut by_verified_module = BTreeMap::<&str, ModelTotals<'_>>::new();
         let mut unknown_usage = Vec::new();
@@ -100,15 +101,19 @@ impl Ledger {
             } else {
                 "unknown"
             };
-            if by_model
+            if by_provider
                 .entry(provider)
-                .or_default()
-                .entry(model)
                 .or_default()
                 .add(cached, uncached, output, usd)
             {
                 unknown_usage.push(id);
             }
+            by_model
+                .entry(provider)
+                .or_default()
+                .entry(model)
+                .or_default()
+                .add(cached, uncached, output, usd);
             if let Some(module) = module {
                 by_verified_module
                     .entry(module)
@@ -120,7 +125,12 @@ impl Ledger {
                     .add(cached, uncached, output, usd);
             }
         }
-        json!({"by_model": by_model, "by_verified_module": by_verified_module, "unknown_usage": unknown_usage})
+        json!({
+            "by_provider": by_provider,
+            "by_model": by_model,
+            "by_verified_module": by_verified_module,
+            "unknown_usage": unknown_usage,
+        })
     }
 }
 

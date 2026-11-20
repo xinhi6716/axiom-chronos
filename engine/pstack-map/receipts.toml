@@ -20,7 +20,8 @@ adds_change = true
 code = ["src/orch/attempts.rs::price_usage", "src/usage/report.rs::attempt_summary"]
 tests = [
   { fn = "tests/attempt_receipts.rs::unpriced_model_reported_unknown_not_zero", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/attempt_receipts.rs::provider_totals_match_fixture_without_allocating_non_unit_attempts", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::provider_totals_match_fixture_without_allocating_non_unit_attempts", first = "ccc84306", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::unknown_provider_preserves_unrecognized_models_and_partial_totals", first = "ccc84306", platforms = ["windows", "linux"] },
   { fn = "tests/attempt_receipts.rs::claude_cache_write_uses_reported_tariff_and_preserves_token_counts", first = "c8606995", platforms = ["windows", "linux"] },
   { fn = "tests/attempt_receipts.rs::claude_cache_write_missing_keeps_other_tokens_and_marks_cost_unknown", first = "c8606995", platforms = ["windows", "linux"] },
 ]
