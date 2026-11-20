@@ -1,4 +1,3 @@
-mod common;
 use axiom::orch::*;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -90,9 +89,16 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     use serde_json::json;
     let (dir, brief) = setup();
     let p = dir.path();
-    for (unit, parent) in [("u", None), ("fix1", Some("u")), ("fix2", Some("fix1"))] {
-        let added = add(p, unit, &brief, parent, false);
+    for unit in ["u", "fix1", "fix2"] {
+        let added = add(p, unit, &brief, None, false);
         assert_eq!(added.exit_code, 0, "{added:?}");
+    }
+    for (parent, fix) in [("u", "fix1"), ("fix1", "fix2")] {
+        ok(p, &["unit", "supersede", parent, "--by", fix], false);
+        append_evidence(p, fix, &Evidence {
+            kind: FIXES_KIND.into(), command: parent.into(), exit_code: 0,
+            commit: String::new(), ts: "fixture".into(),
+        }).unwrap();
     }
     let repo = tempfile::tempdir().unwrap();
     let repo = repo.path();

@@ -218,6 +218,18 @@ fn direct_reviewer_rechecks_lint_with_an_existing_pack() {
 }
 
 #[test]
+fn matrix_evidence_cannot_deserialize_an_unknown_kind() {
+    let invalid = serde_json::json!({
+        "id":"row", "kind":"typo", "file":"tests/smoke.rs", "case":"test",
+        "assertion":"expected outcome", "command":"cargo test --test smoke"
+    });
+    assert!(
+        serde_json::from_value::<parse::MatrixRow>(invalid).is_err(),
+        "persisted TEST_MATRIX rows must reject unknown kinds instead of treating them as new"
+    );
+}
+
+#[test]
 fn slop_finding_preserves_ruled_layers_and_worker_text() {
     let store = lint_store("src/");
     let p = store.path();
