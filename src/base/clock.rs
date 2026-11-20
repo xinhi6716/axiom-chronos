@@ -17,8 +17,11 @@ pub(crate) fn wall_ms() -> i64 {
 }
 
 pub(crate) fn unbound_ms() -> i64 {
+    observe_wall(wall_ms())
+}
+
+fn observe_wall(now: i64) -> i64 {
     static LAST: AtomicI64 = AtomicI64::new(0);
-    let now = wall_ms();
     LAST.fetch_max(now, Ordering::Relaxed).max(now)
 }
 
@@ -114,6 +117,47 @@ pub(super) fn issue_locked(
 mod tests {
     use super::*;
     use std::{fs, process::Command, sync::Barrier, thread};
+
+    #[test]
+    fn store_samples_honor_wall_time_already_issued_to_evidence() {
+        const CHILD: &str = "AXIOM_TEST_CLOCK_ROLLBACK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let current = thread::current();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", current.name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let store = tempfile::tempdir().unwrap();
+        let prior = observe_wall(4_102_444_800_000);
+        let evidence = super::super::now_iso();
+        assert_eq!(super::super::parse_timestamp(&evidence), Some(prior));
+        let claim = events::append_event(
+            store.path(),
+            events::MODULE_CLAIMED,
+            Some("C"),
+            None,
+            serde_json::Value::Null,
+        )
+        .unwrap();
+        assert!(
+            claim.ts_ms >= prior,
+            "claim {} precedes the issued evidence sample {prior}",
+            claim.ts_ms
+        );
+        let other = tempfile::tempdir().unwrap();
+        assert!(
+            now_ms(Some(other.path())).unwrap() >= prior,
+            "run clock lost the issued wall sample"
+        );
+    }
 
     #[test]
     fn concurrent_issuers_share_the_floor_and_forward_samples_are_exact() {
