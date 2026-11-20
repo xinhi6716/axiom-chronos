@@ -34,6 +34,85 @@ use super::super::model::*;
         ModelCost { model: name.into(), usd, input: Some(tokens[0]), cached: Some(tokens[1]), cache_write: Some(0), output: Some(tokens[2]), total: Some(tokens.iter().sum()) }
     }
 
+    #[test]
+    fn overflowing_usage_counts_show_unknown_without_losing_other_counts() {
+        let mut huge = model("unknown", None, [0, 2, 3]);
+        huge.input = Some(u64::MAX);
+        huge.total = Some(u64::MAX);
+        let ordinary = model("unknown", None, [7, 2, 3]);
+        let runs = [
+            with_usage("one", Usage { models: vec![huge.clone()], ..Default::default() }),
+            with_usage("two", Usage { models: vec![ordinary.clone()], ..Default::default() }),
+            with_usage("three", Usage { models: vec![ordinary.clone()], ..Default::default() }),
+        ];
+        let result = std::panic::catch_unwind(|| {
+            let summary = summarize(&runs);
+            let row = &summary.models[0];
+            (
+                fmt_count(summary.input, summary.token_reported[0], summary.token_missing[0]),
+                fmt_count(summary.cached, summary.token_reported[1], summary.token_missing[1]),
+                fmt_count(row.total, row.reported[4], row.missing[4]),
+                fmt_count(row.output, row.reported[3], row.missing[3]),
+            )
+        });
+        assert_eq!(
+            result.ok(),
+            Some((UNKNOWN.into(), "6".into(), UNKNOWN.into(), "9".into())),
+            "overflowing summary and model cells must stay unknown while other cells stay exact",
+        );
+        let run = with_usage("one", Usage { models: vec![huge, ordinary], ..Default::default() });
+        let result = std::panic::catch_unwind(|| {
+            let row = &run_rows(std::slice::from_ref(&run))[0];
+            fmt_count(row.tokens, row.tokens_reported, row.tokens_missing)
+        });
+        assert_eq!(result.ok().as_deref(), Some(UNKNOWN), "run-row token overflow must display as unknown");
+    }
+
+    #[test]
+    fn overflowing_wish_counts_stay_unknown_in_the_model_snapshot() {
+        let session = |id: &'static str, input| {
+            let mut row = model("unknown", Some(0.), [0, 2, 3]);
+            row.input = Some(input);
+            crate::desktop::model::facade::usage::UsageSession {
+                wish: "wish".into(),
+                session: id.into(),
+                label: "Wish".into(),
+                usage: Usage { total_usd: Some(0.), models: vec![row], ..Default::default() },
+                complete: true,
+                started_at: None,
+            }
+        };
+        let result = std::panic::catch_unwind(|| {
+            let total = super::wish_scope::aggregate(&[session("one", u64::MAX), session("two", 1), session("three", 1)], Some("wish"));
+            (total.models[0].input, total.models[0].cached)
+        });
+        assert_eq!(result.ok(), Some((None, Some(6))), "wish-model overflow must stay unknown across later additions");
+    }
+
+    #[test]
+    fn overflowing_role_counts_do_not_erase_reported_columns() {
+        let run = with_usage("one", Usage {
+            roles: vec![
+                RoleCost { role: "reviewer".into(), usd: None, input: u64::MAX, cached: 1, output: 0 },
+                RoleCost { role: "reviewer".into(), usd: None, input: 1, cached: 2, output: 0 },
+            ],
+            ..Default::default()
+        });
+        let result = std::panic::catch_unwind(|| {
+            let summary = summarize(std::slice::from_ref(&run));
+            let row = &summary.roles[0];
+            (
+                fmt_count(row.input, row.reported[0], row.missing[0]),
+                fmt_count(row.cached, row.reported[1], row.missing[1]),
+                row.tokens_only(),
+            )
+        });
+        assert_eq!(
+            result.ok(),
+            Some((UNKNOWN.into(), "3".into(), true)),
+            "only the overflowing role column is unknown; reported tokens still make it a tokens-only row",
+        );
+    }
 
     #[test]
     fn split_columns_sum_and_preserve_missing_zero_and_unpriced_bounds() {

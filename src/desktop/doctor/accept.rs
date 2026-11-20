@@ -161,6 +161,26 @@ fn rounds_require_a_positive_whole_number() {
 }
 
 #[test]
+fn settings_spend_refuses_unreadable_or_malformed_ledger() {
+    use crate::desktop::data::{Cursor, Delta, Source};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("research/program/budget.json");
+    let mut source = adapter::SettingsSource(home.path().to_owned(), None);
+    let mut spend = || {
+        let (Delta::Replace(snapshot), _) = source.poll(Cursor(0)).expect("settings snapshot") else {
+            panic!("expected the settings snapshot");
+        };
+        snapshot.spend
+    };
+    let missing = spend();
+    std::fs::create_dir_all(&path).unwrap();
+    assert_ne!(spend(), missing, "an unreadable ledger must not be reported as no spend");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    assert_ne!(spend(), missing, "a malformed ledger must not be reported as no spend");
+}
+
+#[test]
 fn settings_spend_refreshes_and_missing_or_corrupt_files_are_empty() {
     use crate::desktop::data::{Cursor, Delta, Source};
     let home = tempfile::tempdir().unwrap();

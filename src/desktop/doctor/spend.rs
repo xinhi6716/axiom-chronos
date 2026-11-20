@@ -28,6 +28,21 @@ mod tests {
     use super::{parse, SpendRow};
 
     #[test]
+    fn ledger_unknown_usage_differs_from_reported_zero() {
+        let rows = parse(r#"{"spent":{
+            "astra":{"usd":null,"price":"unknown","usage_unknown":true,
+                     "priced_tokens":0,"unpriced_tokens":0,"input_tokens":null,"output_tokens":null},
+            "fable":{"usd":null,"price":"unknown","priced_tokens":10,"unpriced_tokens":7},
+            "hydrogen":{"usd":0.0,"price":"priced","priced_tokens":0,"unpriced_tokens":0}
+        }}"#);
+        assert_eq!(
+            rows.iter().map(|row| (row.member.as_str(), row.dollars.as_str(), row.tokens.as_str())).collect::<Vec<_>>(),
+            [("Astra", "unknown", "unknown"), ("Fable", "unknown", "17"), ("Hydrogen", "$0.00", "0")],
+            "a missing turn is unknown while unpriced and reported zero counts remain visible",
+        );
+    }
+
+    #[test]
     fn spend_rows_read_budget_json_fixture() {
         let parse: fn(&str) -> Vec<SpendRow> = parse;
         let fixture = r#"{
