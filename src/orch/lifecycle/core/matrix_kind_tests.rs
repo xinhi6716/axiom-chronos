@@ -139,6 +139,8 @@ fn pin_rows_rerun_each_verify() {
     cp.red_tree = Some("recorded".into());
     write_checkpoint(&f.store, &cp).unwrap();
     let rows = [row];
+    crate::orch::append_evidence(&f.store, "u", &Evidence { kind: "run".into(), command: "fake".into(),
+        exit_code: 0, commit: cp.base_tree.clone(), ts: base::now_iso() }).unwrap();
     assert_eq!(crate::orch::record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
     let first = verify_pins(&f.store, "u", &f.repo, &cp.attempt_id, &rows);
     assert!(first.is_ok(), "each passing VERIFY must run the characterization pin on its tree: {first:?}");

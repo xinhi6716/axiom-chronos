@@ -118,7 +118,10 @@ fn pb48_verify_records_engine_observations_before_automatic_accept() {
     let result = f.run("terra");
     assert_eq!(result["accept"]["ran"], true, "{result}");
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(f.store.join("reports/u1.json")).unwrap()).unwrap();
-    let observation = &report["engine_verify"];
+    assert!(report.get("engine_verify").is_none(), "engine observations must preserve the public worker report shape");
+    let saved = std::fs::read(f.store.join("reports/u1.engine-verify.json")).ok();
+    assert!(saved.is_some(), "automatic ACCEPT needs a separately persisted engine VERIFY observation");
+    let observation: serde_json::Value = serde_json::from_slice(&saved.unwrap()).unwrap();
     assert_eq!(observation["attempt_id"], result["attempt_id"], "automatic ACCEPT needs the engine's attempt-bound VERIFY observation");
     let rows = f.rows();
     let verify = rows.iter().find(|r| r.kind == "verify").unwrap();
