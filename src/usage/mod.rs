@@ -303,6 +303,7 @@ struct Run {
     cwd: Option<String>,
     transcript: Option<PathBuf>,
     logs: Vec<PathBuf>,
+    gemini_logs: Vec<PathBuf>,
     activity: Option<SystemTime>,
 }
 impl Run {
@@ -363,10 +364,7 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
         }
     }
     for log in entries_with_suffix(&home.join("logs"), ".jsonl")? {
-        let identity = scan::log_identity(&log)
-            .or_else(|| gemini::identity(&log))
-            .or_else(|| gemini::unreadable_identity(&log));
-        if let Some((session, _)) = identity {
+        if let Some((session, _)) = scan::log_identity(&log).or_else(|| gemini::identity(&log)) {
             sessions.insert(session);
         }
     }
@@ -376,15 +374,17 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
 fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
     let mut runs = BTreeMap::<String, Run>::new();
     for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
-        let identity = scan::log_identity(&log)
-            .or_else(|| gemini::identity(&log))
-            .or_else(|| gemini::unreadable_identity(&log));
-        let Some((session, cwd)) = identity else {
+        let gemini = gemini::identity(&log);
+        let is_gemini = gemini.is_some();
+        let Some((session, cwd)) = scan::log_identity(&log).or(gemini) else {
             continue;
         };
         let run = runs.entry(session).or_default();
         run.cwd = run.cwd.take().or(cwd);
         run.touch(&log);
+        if is_gemini {
+            run.gemini_logs.push(log.clone());
+        }
         run.logs.push(log);
     }
     for goal in entries_with_suffix(&locations.home.join("goals"), ".json")? {
@@ -559,12 +559,10 @@ fn build(session: String, run: Run, window: Option<(i64, i64)>) -> Res<Built> {
     let mut codex = BTreeMap::<String, CodexRow>::new();
     let mut codex_runs_without_usage = 0;
     let mut codex_missing_models = Vec::new();
-    let (mut copied_calls, mut compactions, mut skipped_lines) = (0, 0, 0);
+    let (mut copied_calls, mut compactions) = (0, 0);
     let mut claude_code_usd = None;
-    let (gemini_samples, gemini_unreadable, gemini_skipped) = gemini::read_all(&run.logs);
-    if transcript_source {
-        skipped_lines += gemini_skipped;
-    }
+    let (gemini_samples, gemini_unreadable, gemini_skipped) = gemini::read_all(&run.gemini_logs);
+    let mut skipped_lines = if transcript_source { gemini_skipped } else { 0 };
 
     for source in &sources {
         let scanned = match scan::scan(&source.path) {

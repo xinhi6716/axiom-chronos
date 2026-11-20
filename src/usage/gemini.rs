@@ -72,9 +72,9 @@ fn unknown_sample(model: String, ms: Option<i64>) -> Sample {
     }
 }
 
-fn session_from_stem(stem: &str) -> Option<String> {
+fn log_name(stem: &str) -> (Option<&str>, &str) {
     let mut parts = stem.splitn(4, '-');
-    let candidate = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(d), Some(t), Some(kind), Some(rest))
             if d.len() == 8
                 && d.bytes().all(|b| b.is_ascii_digit())
@@ -84,25 +84,19 @@ fn session_from_stem(stem: &str) -> Option<String> {
                 && kind.bytes().all(|b| b.is_ascii_alphanumeric())
                 && !rest.is_empty() =>
         {
-            rest
+            (Some(kind), rest)
         }
-        _ => stem,
-    };
-    crate::base::require_slug("session", candidate)
-        .ok()
-        .map(|()| candidate.to_owned())
+        _ => (None, stem),
+    }
 }
 
 fn has_gemini_hint(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
-    text.contains("\"model\":\"gemini-")
-        || text.contains("\"model\": \"gemini-")
-        || text.contains("\"usageMetadata\"")
-        || text.contains("\"conversation_id\"")
-        || text.contains("\"event\":\"init\"")
-        || text.contains("\"event\": \"init\"")
-        || text.contains("\"event\":\"result\"")
-        || text.contains("\"event\": \"result\"")
+    text.split("\"model\"").skip(1).any(|tail| {
+        tail.trim_start()
+            .strip_prefix(':')
+            .is_some_and(|value| value.trim_start().starts_with("\"gemini-"))
+    }) || text.contains("\"usageMetadata\"")
         || (text.contains("\"sessionId\"")
             && (text.contains("\"startTime\"") || text.contains("\"type\":\"gemini\"")))
 }
@@ -118,20 +112,18 @@ fn extract_json_string(bytes: &[u8], key: &str) -> Option<String> {
     (!value.is_empty() && !value.contains('\\')).then(|| value.to_owned())
 }
 
-pub(super) fn read(path: &Path) -> std::io::Result<Scanned> {
-    crate::storage::archive::read(path).map(|bytes| scan(&bytes))
-}
-
-pub(super) fn unreadable_identity(path: &Path) -> Option<(String, Option<String>)> {
-    if crate::storage::archive::read(path).is_ok() {
-        return None;
-    }
-    let stem = path.file_stem()?.to_str()?;
-    Some((session_from_stem(stem)?, None))
-}
-
 pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
-    let bytes = crate::storage::archive::read(path).ok()?;
+    let (kind, candidate) = log_name(path.file_stem()?.to_str()?);
+    let named = matches!(kind, Some("gemini" | "agy"));
+    let filename_session = || {
+        crate::base::require_slug("session", candidate).ok()?;
+        Some(candidate.to_owned())
+    };
+    let bytes = match crate::storage::archive::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) if named => return Some((filename_session()?, None)),
+        Err(_) => return None,
+    };
     if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
         if doc["sessionId"].is_string()
             && (doc["messages"].is_array() || doc["startTime"].is_string())
@@ -139,7 +131,7 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
             return Some((doc["sessionId"].as_str()?.to_owned(), None));
         }
         if doc["conversation_id"].is_string()
-            && (doc["usage"].is_object() || model(&doc["model"]).is_some())
+            && (model(&doc["model"]).is_some() || (named && doc["usage"].is_object()))
         {
             let session = doc["session_id"]
                 .as_str()
@@ -165,10 +157,10 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
     if found.is_some() {
         return found;
     }
-    if has_gemini_hint(&bytes) {
+    if named || has_gemini_hint(&bytes) {
         let session = extract_json_string(&bytes, "session_id")
             .or_else(|| extract_json_string(&bytes, "sessionId"))
-            .or_else(|| path.file_stem()?.to_str().and_then(session_from_stem))?;
+            .or_else(filename_session)?;
         return Some((session, None));
     }
     None
@@ -180,7 +172,7 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .filter_map(|line| serde_json::from_slice(line).ok())
 }
 
-fn scan(bytes: &[u8]) -> Scanned {
+fn scan(bytes: &[u8], known_gemini: bool) -> Scanned {
     if let Ok(doc) = serde_json::from_slice::<Value>(bytes) {
         if doc["sessionId"].is_string()
             && (doc["messages"].is_array() || doc["startTime"].is_string())
@@ -335,7 +327,7 @@ fn scan(bytes: &[u8]) -> Scanned {
         samples.push(unknown_sample(slug, init_ms));
         corrupt = true;
     }
-    let gemini_log = saw_gemini || malformed_gemini;
+    let gemini_log = known_gemini || saw_gemini || malformed_gemini;
     if gemini_log && malformed > 0 {
         corrupt = true;
     }
@@ -384,8 +376,9 @@ pub(super) fn totals(samples: &[Sample], window: Option<(i64, i64)>) -> Vec<Mode
 pub(super) fn read_all(paths: &[std::path::PathBuf]) -> (Vec<Sample>, Vec<String>, u64) {
     let (mut samples, mut unreadable, mut skipped_lines) = (Vec::new(), Vec::new(), 0);
     for path in paths {
-        match read(path) {
-            Ok(scanned) => {
+        match crate::storage::archive::read(path) {
+            Ok(bytes) => {
+                let scanned = scan(&bytes, true);
                 let source = path
                     .file_stem()
                     .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -481,7 +474,7 @@ mod tests {
     use super::*;
 
     fn one(bytes: &str) -> Sample {
-        let mut samples = scan(bytes.as_bytes()).samples;
+        let mut samples = scan(bytes.as_bytes(), false).samples;
         assert_eq!(samples.len(), 1, "exactly one sample in {bytes}");
         samples.remove(0)
     }
@@ -559,7 +552,7 @@ mod tests {
             r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10"#,
             "\n"
         );
-        let scanned = scan(claude.as_bytes());
+        let scanned = scan(claude.as_bytes(), false);
         assert!(scanned.samples.is_empty());
         assert!(!scanned.corrupt);
         assert_eq!(scanned.skipped_lines, 0);
