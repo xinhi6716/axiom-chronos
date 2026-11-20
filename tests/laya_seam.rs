@@ -80,9 +80,10 @@ fn populated_usage() -> PopulatedUsage {
     fs::write(project.join("session.jsonl"), "").unwrap();
     let locations = axiom::usage::Locations { home: home.clone(), projects };
     let ledger = axiom::usage::ledger(&locations, Some("session")).unwrap();
-    laya::record(
-        &data,
-        &laya::UsageEvent {
+    let laya_dir = axiom::laya::laya_dir(&data);
+    fs::create_dir_all(&laya_dir).unwrap();
+    axiom::orch::store::with_lock(&laya_dir, false, || {
+        laya::record(&data, &laya::UsageEvent {
             id: "event-1".into(),
             ts_ms: 123,
             model_version: "test-model".into(),
@@ -91,8 +92,8 @@ fn populated_usage() -> PopulatedUsage {
             tokens: Some(7),
             gpu_hours: Some(0.5),
             compute_units: Some(2.0),
-        },
-    )
+        })
+    })
     .unwrap();
     PopulatedUsage { _root: root, home, data, config, ledger }
 }
