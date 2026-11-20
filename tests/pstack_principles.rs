@@ -517,6 +517,7 @@ const BRIEF_DECODER: &str =
 const MAP_DECODER: &str = "use crate::orch::Map; fn decode_map(text: &str) -> Map { text.lines().filter_map(|line| line.split_once('=')).collect() }";
 const POLICY_DECODER: &str = r#"
     fn load(root: &Path) -> serde_json::Result<serde_json::Value> {
+        let root = root.join("store");
         let path = root.join("policy.json");
         let file = File::open(path).unwrap();
         serde_json::from_reader(file)
@@ -565,6 +566,7 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
         root,
         "src/caller.rs",
         r#"
+        use crate::{engine::policy::Policy, orch::Brief};
         fn parse_brief(text: &str) -> Brief { orch::parse_brief(text) }
         fn load(root: &Path) -> Result<Policy, Error> { engine::policy::load(root) }
         fn save(root: &Path) { fs::write(root.join("policy.json"), "{}").unwrap(); }
@@ -575,6 +577,7 @@ fn boundary_scan_accepts_consolidated_parsers_and_callers() {
             0
         }
         #[cfg(test)] mod cases {
+            use crate::orch::Map;
             fn parse_map(text: &str) -> Map { text.lines().collect() }
         }
     "#,
@@ -640,10 +643,20 @@ fn boundary_scan_rejects_second_desk_brief_parser() {
         ),
     );
     write_source(root, BRIEF_MAP_BOUNDARY, copied_parser);
+    write_source(
+        root,
+        "src/form_copy.rs",
+        r#"fn decode_form(text: &str) -> (Vec<&str>, Vec<&str>) {
+            let scope = text.lines().filter_map(|l| l.strip_prefix("SCOPE ")).collect();
+            let verify = text.lines().filter_map(|l| l.strip_prefix("VERIFY ")).collect();
+            (scope, verify)
+        }"#,
+    );
     assert_eq!(
         misplaced_parsers(root),
         [
             (DESK_BRIEF_BOUNDARY.to_owned(), DESK_BRIEF_BOUNDARY),
+            ("src/form_copy.rs".to_owned(), DESK_BRIEF_BOUNDARY),
             (BRIEF_MAP_BOUNDARY.to_owned(), DESK_BRIEF_BOUNDARY),
         ],
         "only the desktop parse_brief may decode a Quick form, including inside either brief file"
@@ -663,6 +676,10 @@ fn boundary_scan_ignores_unrelated_policy_documents() {
             }
             fn read_theme(home: &Path) -> serde_json::Value {
                 let path = home.join("theme").join("policy.json");
+                serde_json::from_reader(File::open(path).unwrap()).unwrap()
+            }
+            fn read_plugin(config_dir: &Path) -> serde_json::Value {
+                let path = config_dir.join("policy.json");
                 serde_json::from_reader(File::open(path).unwrap()).unwrap()
             }
         "#,
