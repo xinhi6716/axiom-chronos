@@ -119,7 +119,9 @@ pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
 pub fn spawn_in(cmd: Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
     #[cfg(windows)]
     let support = platform::support(policy.network);
-    #[cfg(not(windows))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let support = platform::support().map(|_| ());
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     let support = available().map(|_| ());
     spawn_with_probe(cmd, policy, support, home)
 }

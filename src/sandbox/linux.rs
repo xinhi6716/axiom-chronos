@@ -10,6 +10,9 @@ use std::{
     ptr,
 };
 
+mod namespace;
+use namespace::Scope;
+
 const FS_EXECUTE: u64 = 1;
 const FS_WRITE_FILE: u64 = 1 << 1;
 const FS_READ_FILE: u64 = 1 << 2;
@@ -29,7 +32,7 @@ struct PathBeneath {
     fd: i32,
 }
 
-pub(super) fn available() -> Result<String, String> {
+pub(super) fn support() -> Result<u64, String> {
     let abi = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -47,7 +50,19 @@ pub(super) fn available() -> Result<String, String> {
     if unsafe { libc::prctl(libc::PR_GET_SECCOMP, 0, 0, 0, 0) } < 0 {
         return Err(format!("seccomp: {}", io::Error::last_os_error()));
     }
-    Ok(format!("Landlock ABI {abi} + seccomp"))
+    Ok(abi as u64)
+}
+
+pub(super) fn available() -> Result<String, String> {
+    let abi = support()?;
+    let scope = namespace::probe().map_err(|err| format!("PID namespace probe: {err}"))?;
+    let signals = match scope {
+        Scope::Namespace(_) => "user/PID namespaces".into(),
+        Scope::ProcessGroup(reason) => {
+            format!("process-group signals only (PID namespaces unavailable: {reason})")
+        }
+    };
+    Ok(format!("Landlock ABI {abi} + seccomp + {signals}"))
 }
 
 fn ruleset(policy: &Policy) -> io::Result<OwnedFd> {
@@ -138,7 +153,7 @@ fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     }
 }
 
-fn filter(network: bool) -> (Vec<libc::sock_filter>, usize) {
+fn filter(network: bool, namespaced: bool) -> (Vec<libc::sock_filter>, usize, Option<usize>) {
     use libc::*;
     const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
     const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -203,30 +218,61 @@ fn filter(network: bool) -> (Vec<libc::sock_filter>, usize) {
         program.push(jump(BPF_JMP | BPF_JEQ | BPF_K, syscall as u32, 0, 1));
         program.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32));
     }
+    let thread_group_operand = if namespaced {
+        None
+    } else {
+        let operand = program.len() + 2;
+        program.extend([
+            jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_tgkill as u32, 0, 4),
+            stmt(BPF_LD | BPF_W | BPF_ABS, 16),
+            jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
+            stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32),
+            stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        ]);
+        Some(operand)
+    };
+    let allow_nonnegative = if namespaced {
+        jump(BPF_JMP | BPF_JSET | BPF_K, 1 << 31, 0, 2)
+    } else {
+        jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 2, 0)
+    };
     program.extend([
         jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_kill as u32, 0, 4),
         stmt(BPF_LD | BPF_W | BPF_ABS, 16),
-        jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 2, 0),
+        allow_nonnegative,
         jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
         stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32),
         stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     ]);
     let group_operand = program.len() - 3;
-    (program, group_operand)
+    (program, group_operand, thread_group_operand)
 }
 
 pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
-    available().map_err(unavailable)?;
+    support().map_err(unavailable)?;
+    configure(cmd, policy)
+}
+
+fn configure(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
     let ruleset = ruleset(policy).map_err(|err| unavailable(format!("Landlock rules: {err}")))?;
-    let (mut filters, group_operand) = filter(policy.network);
+    let scope =
+        namespace::probe().map_err(|err| unavailable(format!("PID namespace probe: {err}")))?;
+    let (mut filters, group_operand, thread_group_operand) =
+        filter(policy.network, matches!(scope, Scope::Namespace(_)));
     cmd.process_group(0);
     unsafe {
         cmd.pre_exec(move || {
+            if let Scope::Namespace(mapping) = &scope {
+                mapping.enter()?;
+            }
             let pid = libc::getpid();
             if libc::getpgrp() != pid {
                 return Err(io::Error::from_raw_os_error(libc::EPERM));
             }
             filters[group_operand].k = (-pid) as u32;
+            if let Some(operand) = thread_group_operand {
+                filters[operand].k = pid as u32;
+            }
             check(libc::syscall(
                 libc::SYS_close_range,
                 3u32,
@@ -319,7 +365,7 @@ pub(super) fn spawn(
     policy: &Policy,
     _home: &Path,
 ) -> Res<(SandboxChild, Guard)> {
-    let guard = readonly(cmd, policy)?;
+    let guard = configure(cmd, policy)?;
     let child = launch(cmd).map_err(|err| unavailable(format!("sandboxed spawn: {err}")))?;
     Ok((child, guard))
 }
