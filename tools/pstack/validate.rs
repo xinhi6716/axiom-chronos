@@ -563,12 +563,24 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                 }
                 if test.get("first").and_then(Value::as_str) == Some("beta1-red") {
                     let red = reds.lines().any(|line| {
-                        line.contains(name)
-                            && line.contains("FAIL")
-                            && line.contains("assertion")
-                            && (line.contains("stub")
-                                || line.contains("orch-stubs")
-                                || line.contains("deddcbde"))
+                        let row = line.trim();
+                        let mut cells = row
+                            .strip_prefix('|')
+                            .unwrap_or(row)
+                            .splitn(4, '|')
+                            .map(str::trim);
+                        let (Some(test), Some(tree), Some("FAIL"), Some(assertion)) =
+                            (cells.next(), cells.next(), cells.next(), cells.next())
+                        else {
+                            return false;
+                        };
+                        let reference = test
+                            .strip_prefix('`')
+                            .and_then(|test| test.strip_suffix('`'))
+                            .unwrap_or(test);
+                        reference == name
+                            && (tree.contains("stub") || tree.contains("deddcbde"))
+                            && assertion.contains("assertion")
                             && !line.contains("error[E")
                     });
                     if !red {

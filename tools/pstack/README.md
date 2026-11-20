@@ -63,8 +63,9 @@ Both Windows and Linux are required unless a test declares its platforms. The
 latest record for that test/platform/commit wins; failures and skipped results
 cannot reuse an earlier green. Missing commit, exit code or skip counts fail.
 The evidence file should live outside the repository. Release readiness must
-also list named-assertion RED evidence under `## Fail-first evidence` and each
-deviation's id, reason and ruling under `## Pstack adoption`.
+also list named-assertion RED evidence under `## Fail-first evidence`. Each row
+has the exact test reference, stub tree, `FAIL` result and assertion, in that
+order. List each deviation's id, reason and ruling under `## Pstack adoption`.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test
