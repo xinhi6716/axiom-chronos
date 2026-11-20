@@ -49,7 +49,40 @@ def policy_hash_mismatches(manifest, package):
 
 def interpreter_pin():
     return {"version": platform.python_version(),
-            "sha256": {sys.platform: file_sha256(Path(sys.executable))}}
+            "sha256": file_sha256(Path(sys.executable))}
+
+
+def interpreter_pins(pins):
+    if not isinstance(pins, dict):
+        raise ValueError("interpreter: missing platform pins")
+    if "version" in pins and isinstance(pins.get("sha256"), dict):
+        pins = {name: {"version": pins["version"], "sha256": digest}
+                for name, digest in pins["sha256"].items()}
+    if not pins:
+        raise ValueError("interpreter: missing platform pins")
+    for name, pin in pins.items():
+        if (not re.fullmatch(r"[a-z0-9_]+", name)
+                or not isinstance(pin, dict) or set(pin) != {"version", "sha256"}
+                or not isinstance(pin["version"], str)
+                or not re.fullmatch(r"3\.12\.\d+", pin["version"])
+                or not isinstance(pin["sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])):
+            raise ValueError(f"interpreter: invalid platform pin for {name!r}")
+    return pins
+
+
+def read_stop_rule(rules):
+    blocks = re.findall(r"```json\s*\n(.*?)\n```", rules.read_text(encoding="utf-8"), re.S)
+    policies = [json.loads(block) for block in blocks]
+    stops = [policy["stop_rule"] for policy in policies
+             if isinstance(policy, dict) and "stop_rule" in policy]
+    if len(stops) != 1 or not isinstance(stops[0], dict):
+        raise ValueError("one numeric stop_rule required")
+    stop = stops[0]
+    if not all(type(stop.get(name)) is int and stop[name] > 0
+               for name in ("no_progress_s", "no_module_progress_s")):
+        raise ValueError("invalid numeric stop_rule thresholds")
+    return stop
 
 
 def progress_gaps(root):
@@ -95,35 +128,33 @@ def _verify(manifest_path, fin_store_dir):
         mismatches.append(f"fin_store_sha256: manifest={expected}, recomputed={actual}")
     package = Path(manifest_path).parent
     mismatches.extend(policy_hash_mismatches(manifest, package))
-    pinned = manifest.get("interpreter")
     if sys.version_info[:2] != SCORER_PYTHON:
         mismatches.append("interpreter.version: Python 3.12 required")
     else:
-        current = interpreter_pin()
-        if not isinstance(pinned, dict) or pinned.get("version") != current["version"]:
-            mismatches.append("interpreter.version: frozen Python version mismatch")
-        hashes = pinned.get("sha256") if isinstance(pinned, dict) else None
-        if not isinstance(hashes, dict) or hashes.get(sys.platform) != current["sha256"][sys.platform]:
-            mismatches.append(f"interpreter.sha256: frozen executable mismatch for {sys.platform}")
+        try:
+            pinned = interpreter_pins(manifest.get("interpreter")).get(sys.platform, {})
+        except ValueError as exc:
+            mismatches.append(str(exc))
+        else:
+            current = interpreter_pin()
+            if pinned.get("version") != current["version"]:
+                mismatches.append("interpreter.version: frozen Python version mismatch")
+            if pinned.get("sha256") != current["sha256"]:
+                mismatches.append(f"interpreter.sha256: frozen executable mismatch for {sys.platform}")
 
     diagnostics = []
     rules = package / "rules.md"
     try:
-        blocks = re.findall(r"```json\s*\n(.*?)\n```", rules.read_text(encoding="utf-8"), re.S)
-        policies = [json.loads(block) for block in blocks]
-        stops = [p["stop_rule"] for p in policies if "stop_rule" in p]
-        if len(stops) != 1 or not isinstance(stops[0], dict):
-            raise ValueError("one numeric stop_rule required")
-        stop = stops[0]
+        stop = read_stop_rule(rules)
+        if json.dumps(manifest.get("stop_rule"), sort_keys=True) != json.dumps(stop, sort_keys=True):
+            mismatches.append("manifest.stop_rule: differs from the frozen rules.md")
         if stop.get("signed_by_owner") is not True:
             mismatches.append("stop_rule.signed_by_owner: owner signature required")
         if stop.get("arms") != ["A", "B"]:
             mismatches.append("stop_rule.arms: a shared Arm A and Arm B policy is required")
         if stop.get("progress_event_kinds") != list(PROGRESS_EVENT_KINDS):
             mismatches.append("stop_rule.progress_event_kinds: frozen progress kinds mismatch")
-        thresholds = (stop.get("no_progress_s"), stop.get("no_module_progress_s"))
-        if not all(type(value) is int and value > 0 for value in thresholds):
-            raise ValueError("invalid numeric thresholds")
+        thresholds = (stop["no_progress_s"], stop["no_module_progress_s"])
     except (OSError, ValueError, TypeError, KeyError) as exc:
         mismatches.append(f"stop_rule: invalid or missing stop rule: {exc}")
         return mismatches, diagnostics
@@ -219,6 +250,15 @@ def freeze(args):
     head = commit(repo, "HEAD")
     policy_hashes = {f"{name}_sha256": file_sha256(package / (name + suffix))
                      for name, suffix in (("tariff", ".json"), ("rules", ".md"), ("scoring", ".md"))}
+    stop = read_stop_rule(package / "rules.md")
+    pins = {}
+    if args.force and manifest_path.exists():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            raise ValueError("manifest must be an object")
+        if "interpreter" in previous:
+            pins = interpreter_pins(previous["interpreter"])
+    pins[sys.platform] = interpreter_pin()
     tariff = json.loads(args.tariff.read_text(encoding="utf-8"))
 
     # Stage outside the output: failed coverage must leave even its directories
@@ -239,7 +279,8 @@ def freeze(args):
             "branches": branches,
             "fin_store_sha256": tree_sha256(copied),
             "accept": accept,
-            "interpreter": interpreter_pin(),
+            "interpreter": pins,
+            "stop_rule": stop,
             **policy_hashes,
         }
         content = json.dumps(manifest, indent=2, allow_nan=False) + "\n"

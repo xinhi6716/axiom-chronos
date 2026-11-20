@@ -9,16 +9,16 @@
 
 ## Plan B 核定修正（ruling.md D6、Astra B6；build-plan-final 5.1）
 
-以下秒數為待 owner 簽署的提案。`signed_by_owner` 必須由 owner 的實際簽署紀錄授權後，經 core ruling 更新並重新凍結；工具及 worker 不得自行設為 true。
+Plan B core 依 PB-42 授權簽署下列門檻，見 `decisions.md` 的 AM-2026-11-21-48。變更須經新的簽署裁決並重新凍結。
 
 ```json
 {
   "stop_rule": {
-    "signed_by_owner": false,
+    "signed_by_owner": true,
     "arms": ["A", "B"],
     "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
-    "no_progress_s": 7200,
-    "no_module_progress_s": 21600
+    "no_progress_s": 15000,
+    "no_module_progress_s": 66000
   }
 }
 ```
@@ -30,7 +30,7 @@
 
 依 AM-2026-11-21-44，3.0 以 `events.jsonl` 的 `ts_ms` 排序，採用 `unit_state`、`module_verified`、`module_released` 作為進度。Heartbeat、執行中的程序或模型 turn，以及 `activity_start`、`activity_finish` 均不重設計時。
 
-`freeze.py --verify` 驗證 fin-store、政策雜湊與目前平台的 Python 版本和執行檔 SHA256，並列出 T1、T2 門檻及其實測間隔。門檻低於實測間隔、證據不足或 `signed_by_owner` 未簽署時，任一 arm 皆不得啟動。Arm A unfinished 時 F5 為 NOT PASSED，停止時的比率與 B 絕對目標僅供診斷，由 owner 決定是否發布。Arm B unfinished 永遠失敗。
+`freeze.py --verify` 驗證 fin-store、政策雜湊、manifest 的 `stop_rule` 與目前平台的 Python 版本和執行檔 SHA256，並列出 T1、T2 門檻及其實測間隔。`freeze.py --force` 更新當前平台的 Python 紀錄，保留既有的其他平台紀錄。門檻低於實測間隔、證據不足或 `signed_by_owner` 未簽署時，任一 arm 皆不得啟動。Arm A unfinished 時 F5 為 NOT PASSED，停止時的比率與 B 絕對目標僅供診斷，由 owner 決定是否發布。Arm B unfinished 永遠失敗。
 
 Arm-B miss loop：公布 miss 與分類原因；只能修復引擎缺陷，且須有不使用 A/B 題目、在 stub tree 上失敗的獨立 regression test；完整題目只重跑 Arm B 一次；保留並報告所有 B runs，明示題目已見過。10-point 配對重跑規則維持不變。
 

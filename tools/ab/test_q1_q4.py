@@ -127,15 +127,16 @@ class FreezeAmendments(unittest.TestCase):
             case = helper.freeze_case(root)
             result = helper.freeze_command(freeze, case)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            expected = runtime_pin()
-            self.assertEqual(helper.read_json(case["manifest"]).get("interpreter"), expected,
+            runtime = runtime_pin()
+            expected = {"version": runtime["version"], "sha256": runtime["sha256"][sys.platform]}
+            self.assertEqual(helper.read_json(case["manifest"]).get("interpreter"), {sys.platform: expected},
                              "AM-15: freeze must pin the executable that produced the manifest")
             committed = helper.read_json(AB_DIR / "manifest.json").get("interpreter")
-            self.assertEqual(committed["version"], expected["version"])
-            self.assertEqual(committed["sha256"][sys.platform], expected["sha256"][sys.platform])
-            for digest in committed["sha256"].values():
-                self.assertRegex(digest, r"^[0-9a-f]{64}$")
-            self.assertEqual(set(committed["sha256"]), {"win32", "linux"})
+            self.assertEqual(committed[sys.platform], expected)
+            for pin in committed.values():
+                self.assertRegex(pin["version"], r"^3\.12\.\d+$")
+                self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$")
+            self.assertEqual(set(committed), {"win32", "linux"})
 
     def test_verify_rejects_missing_or_different_interpreter(self):
         with temporary_directory(prefix="ab-python-verify-") as tmp:

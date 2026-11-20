@@ -27,13 +27,23 @@
     "final": "cargo test --locked --offline --no-fail-fast --test r11_finish --test r11_merge --test release && cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml --test release_gates --test release_evidence"
   },
   "interpreter": {
-    "version": "3.12.13",
-    "sha256": {
-      "win32": "52f25fbbd13392fc8605ed40fadf644a40156d03f77efc83b5ae34b6449ea135",
-      "linux": "cd6a26a9b2367f36eda6fa4381373d96c96f155b0ef8fae505f9f5e923b1c162"
+    "win32": {
+      "version": "3.12.13",
+      "sha256": "52f25fbbd13392fc8605ed40fadf644a40156d03f77efc83b5ae34b6449ea135"
+    },
+    "linux": {
+      "version": "3.12.13",
+      "sha256": "cd6a26a9b2367f36eda6fa4381373d96c96f155b0ef8fae505f9f5e923b1c162"
     }
   },
+  "stop_rule": {
+    "signed_by_owner": true,
+    "arms": ["A", "B"],
+    "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
+    "no_progress_s": 15000,
+    "no_module_progress_s": 66000
+  },
   "tariff_sha256": "f3a860427bcaa323bddf01432931c18a52ae3d7d85d21647b59e2826e6409b87",
-  "rules_sha256": "50b5298641d454fd507c45bcb1b461ffc610b46cc42d05abac6ee6e06eba3397",
+  "rules_sha256": "7b5d59997a41ac08dea656404c610032f46d8da87a82f45872079d9171b70be1",
   "scoring_sha256": "4d846a4c811c2d7eaebf9b45046600213bf77cba7ab6599a70c554e0143db58e"
 }

@@ -35,7 +35,7 @@ BRANCHES = (
 )
 MANIFEST_KEYS = {
     "version", "frozen_at", "repo_commit", "branches", "fin_store_sha256",
-    "accept", "interpreter", "tariff_sha256", "rules_sha256", "scoring_sha256",
+    "accept", "interpreter", "stop_rule", "tariff_sha256", "rules_sha256", "scoring_sha256",
 }
 IDLE_KEYS = {
     "wish_down", "hangs", "waiting_claude", "accept_queue", "builds",
@@ -194,7 +194,10 @@ class ABContractMatrix(unittest.TestCase):
         package = repo / "tools" / "ab"
         package.mkdir(parents=True)
         shutil.copyfile(FIXTURES / "tariff.json", package / "tariff.json")
-        (package / "rules.md").write_text("1. Synthetic rules for hashing.\n", encoding="utf-8")
+        (package / "rules.md").write_text(
+            '```json\n{"stop_rule":{"signed_by_owner":true,"arms":["A","B"],'
+            '"progress_event_kinds":["unit_state","module_verified","module_released"],'
+            '"no_progress_s":7200,"no_module_progress_s":21600}}\n```\n', encoding="utf-8")
         (package / "scoring.md").write_text("Synthetic scoring for hashing.\n", encoding="utf-8")
         self.git(repo, "init", "--quiet", "--initial-branch=main")
         self.git(repo, "add", "tools/ab")
@@ -2244,6 +2247,7 @@ class ABContractMatrix(unittest.TestCase):
             policy = {f"{name}_sha256": file_sha256(root / (name + suffix))
                       for name, suffix in (("rules", ".md"), ("scoring", ".md"), ("tariff", ".json"))}
             policy["interpreter"] = runtime_pin()
+            policy["stop_rule"] = stop
             write_json(manifest, {"version": 1, "fin_store_sha256": manifest_digest, **policy})
             argv = [
                 sys.executable, "-B", AB_DIR / "freeze.py", "--verify",

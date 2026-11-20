@@ -151,13 +151,15 @@ class PlanB(unittest.TestCase):
                 event(1, "module_released"), event(2, "module_verified"),
             ])
             rules = root / "rules.md"
-            rules.write_text('```json\n{"stop_rule":{"signed_by_owner":false,"arms":["A","B"],'
-                             '"progress_event_kinds":["unit_state","module_verified","module_released"],'
-                             '"no_progress_s":7200,"no_module_progress_s":21600}}\n```\n')
+            stop = {"signed_by_owner": False, "arms": ["A", "B"],
+                    "progress_event_kinds": ["unit_state", "module_verified", "module_released"],
+                    "no_progress_s": 7200, "no_module_progress_s": 21600}
+            rules.write_text("```json\n" + json.dumps({"stop_rule": stop}) + "\n```\n", encoding="utf-8")
             write_json(root / "tariff.json", {})
             (root / "scoring.md").write_text("frozen")
             manifest = {"version": 1, "fin_store_sha256": tree_sha256(fin),
                         "interpreter": runtime_pin(),
+                        "stop_rule": stop,
                         **{f"{n}_sha256": file_sha256(root / (n + s))
                            for n, s in (("rules", ".md"), ("scoring", ".md"), ("tariff", ".json"))}}
             write_json(root / "manifest.json", manifest)
@@ -165,6 +167,7 @@ class PlanB(unittest.TestCase):
                             "D6: unsigned owner stop rule must block arm A")
             rules.write_text(rules.read_text().replace("false", "true"))
             manifest["rules_sha256"] = file_sha256(rules)
+            stop["signed_by_owner"] = True
             write_json(root / "manifest.json", manifest)
             self.assertEqual(verify(root / "manifest.json", fin), [])
             (root / "scoring.md").write_text("altered")
