@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super as status;
 use crate::desktop::i18n::Lang;
 
