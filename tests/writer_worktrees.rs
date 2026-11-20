@@ -186,6 +186,15 @@ fn held_worktree_refuses_second_writer() {
 
 #[test]
 fn release_writer_retries_after_repo_is_restored() {
+    if let Some(store) = std::env::var_os("AXIOM_TEST_HELD_WRITER_STORE") {
+        let repo = std::env::var_os("AXIOM_TEST_MISSING_WRITER_REPO").unwrap();
+        let release = wt::release_writer(Path::new(&store), Path::new(&repo), "a");
+        assert!(
+            matches!(&release, Err(e) if e.kind == "writer_held"),
+            "a peer must report the outstanding writer lease: {release:?}"
+        );
+        return;
+    }
     let f = Fixture::new();
     let repo = f.repo.with_file_name("repo-view");
     git(&f.repo, &["worktree", "add", "--detach", repo.to_str().unwrap()]);
@@ -194,11 +203,18 @@ fn release_writer_retries_after_repo_is_restored() {
     let moved = repo.with_file_name("repo-away");
     fs::rename(&repo, &moved).unwrap();
     let release = wt::release_writer(&f.store, &repo, "a");
+    let peer = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "release_writer_retries_after_repo_is_restored", "--nocapture"])
+        .env("AXIOM_TEST_HELD_WRITER_STORE", &f.store)
+        .env("AXIOM_TEST_MISSING_WRITER_REPO", &repo)
+        .output()
+        .unwrap();
     fs::rename(&moved, &repo).unwrap();
     assert!(
         matches!(&release, Err(e) if e.kind == "writer_held"),
         "release must report a retryable held writer while its repo is missing: {release:?}"
     );
+    assert!(peer.status.success(), "{}", String::from_utf8_lossy(&peer.stderr));
     assert!(ledger.in_use(&writer.path).unwrap(), "failed release lost the ledger lease");
     assert!(
         matches!(wt::writer_for_with(&f.store, &repo, "a", &pass), Err(e) if e.kind == "writer_held"),

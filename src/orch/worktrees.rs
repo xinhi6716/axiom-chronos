@@ -152,12 +152,10 @@ struct Context {
 }
 
 impl Context {
-    fn new(store_path: &Path, repo: &Path) -> Res<Self> {
+    fn storage(store_path: &Path, repo: &Path) -> Res<(PathBuf, Owner, String)> {
         let (home, mut owner) = store::storage_context(store_path);
         base::require_slug("project", &owner.project)?;
         let wish = owner.wish.clone().unwrap_or_else(|| owner.project.clone());
-        let common =
-            worktree::common_dir(repo)?.ok_or_else(|| Failure::new("git", "not a worktree"))?;
         let home = if store_path
             .parent()
             .and_then(Path::parent)
@@ -172,6 +170,13 @@ impl Context {
             owner.project = base::slug_for_dir(repo);
             data
         };
+        Ok((home, owner, wish))
+    }
+
+    fn new(store_path: &Path, repo: &Path) -> Res<Self> {
+        let (home, owner, wish) = Self::storage(store_path, repo)?;
+        let common =
+            worktree::common_dir(repo)?.ok_or_else(|| Failure::new("git", "not a worktree"))?;
         Ok(Self {
             home,
             owner,
@@ -205,13 +210,13 @@ impl Context {
         commit(repo, &self.integration)
     }
 
-    fn path(&self, store: &Path, unit: &str) -> PathBuf {
-        ledger::normalize(&store.join("writer-worktrees").join(unit))
-    }
-
     fn branch(&self, unit: &str) -> String {
         format!("w/{}/{unit}", self.wish)
     }
+}
+
+fn writer_path(store: &Path, unit: &str) -> PathBuf {
+    ledger::normalize(&store.join("writer-worktrees").join(unit))
 }
 
 struct HeldWriter {
@@ -354,7 +359,7 @@ fn writer_impl(
 ) -> Res<Writer> {
     base::require_slug("unit", unit)?;
     let ctx = Context::new(store, repo)?;
-    let path = ctx.path(store, unit);
+    let path = writer_path(store, unit);
     let lock_path = ctx.lock_dir()?.join(format!("writer-{unit}.lock"));
     let file = lock(&lock_path, "writer_held")?;
     let attempt = current_attempt(store, unit)?;
@@ -519,7 +524,7 @@ pub fn settle_writer(
     base::require_slug("unit", unit)?;
     base::require_slug("attempt", attempt)?;
     let ctx = Context::new(store, repo)?;
-    let path = ctx.path(store, unit);
+    let path = writer_path(store, unit);
     let conflict = || Failure::new("conflict", "writer lease and current attempt must match");
     if current_attempt(store, unit)?.as_deref() != Some(attempt) {
         return Err(conflict());
@@ -593,11 +598,21 @@ pub fn settle_writer(
 
 pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     base::require_slug("unit", unit)?;
+    let path = writer_path(store, unit);
     if worktree::common_dir(repo)?.is_none() {
+        let local = held()?.contains_key(&path);
+        if local
+            || (path.try_exists().map_err(io)?
+                && Ledger::open(&Context::storage(store, repo)?.0)?.leased(&path)?)
+        {
+            return Err(Failure::new(
+                "writer_held",
+                format!("repository {} unavailable; retry release after restoring it", repo.display()),
+            ));
+        }
         return Ok(());
     }
     let ctx = Context::new(store, repo)?;
-    let path = ctx.path(store, unit);
     let local = held()?.remove(&path);
     let Some(_local) = local else {
         let _lock = lock(

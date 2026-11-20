@@ -539,6 +539,9 @@ impl Ledger {
     }
     pub fn in_use(&self, path: &Path) -> Res<bool> {
         if self.kept(path)? { return Ok(true); }
+        self.leased(path)
+    }
+    pub(crate) fn leased(&self, path: &Path) -> Res<bool> {
         let p = PathBuf::from(key(path));
         let mut stmt = self
             .conn
