@@ -1,6 +1,8 @@
+#![cfg(test)]
+
 use axiom::desktop::{
     demo, i18n::{self, Lang}, model::Screen, settings::{FocusPanel, WindowMode},
-    theme, ux::{DualCore, DualCoreSource}, Shell, Store,
+    theme, ux::{seams::paper::FakePaper, DualCore, DualCoreSource}, Shell, Store,
 };
 use gpui_kit::{
     component::ThemeMode, px, size, test::TestWindowExt as _, AnyWindowHandle, AppContext as _,
@@ -32,6 +34,7 @@ fn open_graph(cx: &mut TestAppContext, width: f32, height: f32, core: Arc<Counti
     state.view = Screen::Run;
     state.reduce_motion = true;
     state.ux.seams.dual_core = Some(core);
+    state.ux.seams.paper = Some(Arc::new(FakePaper::new()));
     let state = cx.new(|_| state);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -89,4 +92,53 @@ fn fitted_graph_paints_caption_and_status(cx: &mut TestAppContext) {
         }).unwrap();
     }
     assert!(below_sixty, "the virtual graph must exercise a fitted zoom below 60%");
+}
+
+#[gpui_kit::test]
+fn painted_labels_clear_nodes_and_the_module_column(cx: &mut TestAppContext) {
+    let window = open_graph(cx, 1100., 700., Arc::default());
+    for panel_size in [size(px(1100.), px(700.)), size(px(1920.), px(1080.))] {
+        let viewport = cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            let graph = window.find("mesh-graph").bounds().size;
+            let viewport = window.viewport_size();
+            size(viewport.width + panel_size.width - graph.width, viewport.height + panel_size.height - graph.height)
+        }).unwrap();
+        cx.simulate_window_resize(window, viewport);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            let panel = window.find("mesh-graph").bounds();
+            assert_eq!(panel.size, panel_size, "measure the requested graph panel itself");
+            let caption = gpui_kit::base::test_support::texts(window).into_iter()
+                .filter(|text| text.visible() && text.path().contains(&ElementId::from("mesh-caption")))
+                .map(|text| text.bounds()).reduce(|a, b| a.union(&b)).expect("painted caption and status");
+            let labels = [("mesh-caption", caption), ("research-emblem", window.find("research-emblem").bounds()),
+                ("dual-core", window.find("dual-core").bounds()), ("write-paper", window.find("write-paper").bounds())];
+            let mut modules = Vec::new();
+            let mut chips = Vec::new();
+            for element in window.elements() {
+                if let Some(ElementId::NamedInteger(name, _)) = element.path().last() {
+                    match name.as_ref() {
+                        "mesh-module-node" => modules.push(element.bounds()),
+                        "mesh-chip-node" => chips.push(element.bounds()),
+                        _ => {}
+                    }
+                }
+            }
+            let column = modules.iter().copied().reduce(|a, b| a.union(&b)).expect("painted module cards");
+            assert!(!chips.is_empty(), "the demo must paint unit chips");
+            for (i, (id, bounds)) in labels.iter().enumerate() {
+                assert!(!bounds.is_empty() && bounds.is_contained_within(&panel), "{id} must fit in {panel_size:?}");
+                for (other, next) in &labels[i + 1..] {
+                    assert!(!bounds.intersects(next), "painted labels {id} and {other} overlap in {panel_size:?}");
+                }
+                assert!(bounds.right() <= column.left() || bounds.left() >= column.right(),
+                    "{id} overlaps the painted module column in {panel_size:?}");
+                assert!(chips.iter().all(|chip| !bounds.intersects(chip)), "{id} overlaps a unit chip in {panel_size:?}");
+            }
+        }).unwrap();
+    }
 }
