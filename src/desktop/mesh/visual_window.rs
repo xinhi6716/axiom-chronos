@@ -49,6 +49,59 @@ fn open_graph(cx: &mut TestAppContext, width: f32, height: f32, core: Arc<Counti
     window
 }
 
+#[test]
+fn section_heading_renders_tracked_text_in_both_languages() {
+    use gpui_kit::{
+        div, Context, HeadlessAppContext, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, Styled as _, TestSupportExt as _, Window,
+    };
+
+    const HEADINGS: [(&str, &str); 3] = [
+        ("Needs you 1", "NEEDS YOU 1"),
+        ("Cost by model", "COST BY MODEL"),
+        ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目"),
+    ];
+
+    fn section_heading(tokens: &theme::Tokens, _label: &str) -> gpui_kit::Div {
+        div().flex().flex_col().text_color(tokens.gold)
+            .text_size(theme::font(theme::Density::default(), theme::TypeSize::Caption))
+    }
+
+    struct Headings;
+    impl Render for Headings {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tokens = theme::night();
+            let caption = theme::font(theme::Density::default(), theme::TypeSize::Caption);
+            div().flex().flex_col().items_start().children(
+                HEADINGS.into_iter().enumerate().flat_map(|(index, (label, expected))| {
+                    [
+                        section_heading(&tokens, label).id(("section-heading", index)).test_support(),
+                        div().text_size(caption).child(expected).id(("reference-heading", index)).test_support(),
+                    ]
+                }),
+            )
+        }
+    }
+
+    let fonts = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::new(fonts);
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(800.), px(500.)), |_, cx| cx.new(|_| Headings)).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = |id| {
+            HEADINGS.iter().enumerate().map(|(index, (label, _))| {
+                let heading = window.try_find((id, index)).filter(|heading| heading.visible());
+                (*label, heading.map(|heading| heading.bounds().size))
+            }).collect::<Vec<_>>()
+        };
+        let expected = bounds("reference-heading");
+        assert!(expected.iter().all(|(_, size)| size.is_some()), "the reference headings must be visible");
+        assert_eq!(bounds("section-heading"), expected,
+            "section_heading must render its tracked child text in English and Traditional Chinese");
+    }).unwrap();
+}
+
 #[gpui_kit::test]
 fn graph_draws_the_dual_core_it_measured(cx: &mut TestAppContext) {
     let reads = Arc::new(CountingCore::default());
