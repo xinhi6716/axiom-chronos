@@ -253,6 +253,8 @@ fn begin_inner(
         };
         let opened = hooks::attempt_open(unit, role, cp.accounting_id(), stage, &cp.updated)?;
         hooks::on_claim(store, &opened)?;
+        #[cfg(test)]
+        hooks::recovery_tests::crash_at_receipt(store, "opened");
         let publish = (|| {
             write_checkpoint(store, &cp)?;
             save_claims(store, &disk)?;
@@ -368,6 +370,8 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         let event_guard = needs_events.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
         let end = finished.map_or(settle_as, hooks::finish_end);
         hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
+        #[cfg(test)]
+        hooks::recovery_tests::crash_at_receipt(store, "release_settled");
         if let Some(mut cp) = cp {
             cp.stage = "releasing".into();
             cp.release_module = verified_candidate.then(|| removed.module.clone());

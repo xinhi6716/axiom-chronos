@@ -465,6 +465,8 @@ fn finish_body(
     with_lock(store, false, || {
         check_owner(store, unit, attempt_id)?;
         hooks::on_settle(store, cp.accounting_id(), hooks::finish_end(&finished), &attempts::Usage::default())?;
+        #[cfg(test)]
+        hooks::recovery_tests::crash_at_receipt(store, "finish_settled");
         write_checkpoint(store, &cp)
     })?;
     Ok(finished)

@@ -8,6 +8,14 @@ pub(crate) fn after_reservation(store: &Path) {
     }
 }
 
+pub(crate) fn crash_at_receipt(store: &Path, boundary: &str) {
+    if std::env::var_os("ORCH_TEST_RECEIPT_STORE").as_deref() == Some(store.as_os_str())
+        && std::env::var("ORCH_TEST_RECEIPT_MODE").as_deref() == Ok(boundary)
+    {
+        std::process::exit(86);
+    }
+}
+
 struct Fixture {
     home: tempfile::TempDir,
     store: PathBuf,
