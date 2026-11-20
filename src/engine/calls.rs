@@ -255,17 +255,11 @@ mod tests {
             timeout_s: 10,
         };
         policy::set(p, "budget.reviewer", "0").unwrap();
-        let uncomposed = claude_quick(p, &c, "claude-experimental-x");
         let result = claude_quick_with(p, &c, "claude-experimental-x", &fake);
         match previous {
             Some(v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
             None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
         };
-        assert_eq!(
-            uncomposed.err().map(|e| e.kind),
-            Some("seam_not_installed".into()),
-            "uncomposed claude_quick must fail closed with seam_not_installed"
-        );
         assert_eq!(result.unwrap(), json!({"answer":"ok"}));
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -286,11 +280,6 @@ mod tests {
         assert_eq!(
             rows[0].data["usage_unknown"], true,
             "a partially observed Claude receipt must mark usage unknown and preserve the observed input"
-        );
-        assert_eq!(
-            seams::claude_call().err().map(|e| e.kind),
-            Some("seam_not_installed".into()),
-            "engine::calls unit test must not install into the process-global ClaudeCall OnceLock"
         );
     }
 }

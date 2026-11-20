@@ -1,7 +1,12 @@
 mod common;
 
 use serde::Deserialize;
-use std::{collections::{BTreeSet, HashMap}, path::Path, process::Command, sync::OnceLock};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+    process::Command,
+    sync::OnceLock,
+};
 
 #[derive(Deserialize)]
 struct Use {
@@ -213,7 +218,10 @@ fn upward_edge_filter_identifies_the_unruled_module_and_file() {
 
 #[test]
 fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
-    use axiom::{engine::{budgets::Role, calls::{claude_quick, EngineCall}}, usage::review_stats};
+    use axiom::{
+        engine::{budgets::Role, calls::{claude_quick, EngineCall}},
+        usage::review_stats,
+    };
     use serde_json::json;
 
     let home = common::temp();
@@ -230,15 +238,20 @@ fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
             .unwrap();
         let stdout = String::from_utf8_lossy(&child.stdout);
         let stderr = String::from_utf8_lossy(&child.stderr);
-        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
         assert!(
-            stderr.lines().any(|line| line.contains("Astra review summary") && line.contains("seam_not_installed")),
+            child.status.success() && stdout.contains("1 passed"),
+            "isolated uncomposed checks failed: {stdout}{stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line|
+                line.contains("Astra review summary") && line.contains("seam_not_installed")
+            ),
             "the missing review store must produce an Astra review summary diagnostic on stderr: {stderr}"
         );
         return;
     }
 
-    let store = home.path().to_owned();
+    let store = home.path().to_path_buf();
     let call = EngineCall {
         role: Role::Reviewer,
         case: "uncomposed",
@@ -248,13 +261,30 @@ fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
         timeout_s: 10,
     };
     let claude = claude_quick(&store, &call, "claude-experimental-x");
-    assert_eq!(claude.unwrap_err().kind, "seam_not_installed", "uncomposed Claude call");
+    assert_eq!(
+        claude.as_ref().err().map(|error| error.kind.as_str()),
+        Some("seam_not_installed"),
+        "uncomposed Claude call must fail closed, got {claude:?}"
+    );
     let stores = std::slice::from_ref(&store);
-    assert_eq!(review_stats::collect(stores).unwrap_err().kind, "seam_not_installed", "uncomposed review collection");
-    assert_eq!(review_stats::collect_first_pass(stores).unwrap_err().kind, "seam_not_installed", "uncomposed first-pass collection");
+    let reviews = review_stats::collect(stores);
+    assert_eq!(
+        reviews.as_ref().err().map(|error| error.kind.as_str()),
+        Some("seam_not_installed"),
+        "uncomposed review collection must fail closed, got {reviews:?}"
+    );
+    let first_pass = review_stats::collect_first_pass(stores);
+    assert_eq!(
+        first_pass.as_ref().err().map(|error| error.kind.as_str()),
+        Some("seam_not_installed"),
+        "uncomposed first-pass collection must fail closed, got {first_pass:?}"
+    );
     assert_eq!(review_stats::command(&store, &["--json".into()]), 1, "uncomposed review command");
     assert_eq!(review_stats::command(&store, &["--bad".into()]), 2);
-    assert!(review_stats::astra_summary(&store, "project").is_empty(), "adapter errors must stay out of the Astra brief");
+    assert!(
+        review_stats::astra_summary(&store, "project").is_empty(),
+        "adapter errors must stay out of the Astra brief"
+    );
 }
 
 #[test]
@@ -341,13 +371,13 @@ fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
     assert!(spends[0].data["usd"].is_null());
     assert_eq!(spends[0].data["input_tokens"], 7000);
     assert_eq!(spends[0].data["output_tokens"], 500);
-    assert!(spends[1].data["usd"].is_null(), "unknown usd must remain null");
-    assert!(spends[1].data["input_tokens"].is_null(), "unknown input_tokens must be null, never 0");
-    assert!(spends[1].data["output_tokens"].is_null(), "unknown output_tokens must be null, never 0");
     let receipt = &spends[1].data;
     assert_eq!(receipt["usage_unknown"], true, "unobserved Claude usage must mark role_spend as unknown");
     for key in ["usd", "input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "unpriced_tokens"] {
-        assert_eq!(receipt.get(key), Some(&Value::Null), "the unknown Claude receipt must contain an explicit null for {key}");
+        assert_eq!(
+            receipt.get(key), Some(&Value::Null),
+            "unknown {key} must be explicitly null, never 0"
+        );
     }
     assert_eq!(receipt["model"], "claude-experimental-x");
     assert_eq!(receipt["role"], "reviewer");

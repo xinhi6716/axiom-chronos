@@ -213,14 +213,22 @@ fn display_key(value: &str) -> String {
     if value.is_empty() { "-".into() } else { value.replace(['\r','\n','\t'], " ") }
 }
 pub fn astra_summary(home: &Path, project: &str) -> String {
-    let Ok(source) = store_source() else { return String::new(); };
-    let Ok(root) = base::wish_store(home, project, None) else { return String::new(); };
+    load_astra_summary(home, project).unwrap_or_else(|error| {
+        eprintln!("axiom: Astra review summary unavailable: {error}");
+        String::new()
+    })
+}
+
+fn load_astra_summary(home: &Path, project: &str) -> Res<String> {
+    let source = store_source()?;
+    let root = base::wish_store(home, project, None)?;
     let mut stores = source.wish_stores(&root);
     if root.join("events.jsonl").exists() || root.join("units.tsv").exists() {
         stores.push(root);
     }
-    let Ok((rows, cutoff)) = collect_first_pass_impl(unique_stores(&stores).map(|p| source.load_first_pass(p))) else { return String::new(); };
-    render_astra_summary(project, &rows, cutoff.as_deref())
+    let (rows, cutoff) =
+        collect_first_pass_impl(unique_stores(&stores).map(|p| source.load_first_pass(p)))?;
+    Ok(render_astra_summary(project, &rows, cutoff.as_deref()))
 }
 
 pub fn astra_summary_data(project: &str, stores: impl IntoIterator<Item = FirstPassInput>) -> String {
@@ -563,35 +571,5 @@ pub fn command(home: &Path, args: &[String]) -> i32 {
             eprintln!("axiom: {}", failure.message);
             1
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uncomposed_collect_fails_with_seam_not_installed() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        fs::create_dir_all(&store).unwrap();
-        let collect_err = collect(std::slice::from_ref(&store));
-        assert_eq!(
-            collect_err.as_ref().err().map(|e| e.kind.as_str()),
-            Some("seam_not_installed"),
-            "R2-3 #6: uncomposed collect must fail with seam_not_installed, got {collect_err:?}"
-        );
-        let first_pass_err = collect_first_pass(std::slice::from_ref(&store));
-        assert_eq!(
-            first_pass_err.as_ref().err().map(|e| e.kind.as_str()),
-            Some("seam_not_installed"),
-            "R2-3 #6: uncomposed collect_first_pass must fail with seam_not_installed, got {first_pass_err:?}"
-        );
-        assert_eq!(
-            command(dir.path(), &["--json".into()]),
-            1,
-            "R2-3 #6: uncomposed command must fail closed with exit 1"
-        );
-        assert_eq!(command(dir.path(), &["--bad".into()]), 2);
     }
 }
