@@ -54,10 +54,16 @@ fn exists(repo: &Path, reference: &str) -> bool {
 
 fn fragment_paths(
     entries: impl Iterator<Item = std::io::Result<PathBuf>>,
-    _findings: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> Vec<PathBuf> {
     let mut paths: Vec<_> = entries
-        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            entry
+                .inspect_err(|error| {
+                    findings.push(format!("reading map directory entry: {error}"));
+                })
+                .ok()
+        })
         .filter(|p| {
             p.extension().is_some_and(|e| e == "toml")
                 && !p.file_name().is_some_and(|name| name == "potato.toml")
