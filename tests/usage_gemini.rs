@@ -1,6 +1,6 @@
 use axiom::usage::{self, Locations};
 use serde_json::{json, Value};
-use std::fs;
+use std::{fs, process::Command};
 
 const AGY: &str = include_str!("fixtures/gemini_usage/agy.jsonl");
 const GEMINI: &str = include_str!("fixtures/gemini_usage/gemini.jsonl");
@@ -393,6 +393,372 @@ fn cache_write_tally_overflow_identifies_the_affected_subtotals() {
             assert_eq!(row[exact], 0);
             assert_eq!(row["output"], 3);
             assert_eq!(row["gap_rewrites"], 2);
+        }
+    }
+}
+
+fn run_usage_cli(loc: &Locations, json: bool, assertion: &str) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    command
+        .args(["usage", "--session", "usage-test"])
+        .current_dir(&loc.home)
+        .env("AXIOM_HOME", &loc.home)
+        .env("AXIOM_DATA_HOME", &loc.home)
+        .env("CLAUDE_CONFIG_DIR", &loc.home);
+    if json {
+        command.arg("--json");
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{assertion}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn usage_cli_json(loc: &Locations, assertion: &str) -> Value {
+    serde_json::from_str(&run_usage_cli(loc, true, assertion)).unwrap()
+}
+
+fn assert_unknown_count(row: &Value, field: &str) {
+    assert_eq!(row.get(field), Some(&Value::Null), "{field} must be null");
+    assert!(
+        row["unknown"]
+            .as_array()
+            .is_some_and(|list| list.contains(&json!(field))),
+        "{field} must be listed in unknown: {row}"
+    );
+}
+
+#[test]
+fn usage_arithmetic_context_overflow_preserves_counts_and_long_prompt_pricing() {
+    for (cached, write) in [(1, 0), (0, 1)] {
+        let log = claude_log(&[json!({
+            "input_tokens": u64::MAX, "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": write, "output_tokens": 2
+        })])
+        .replace("claude-opus-5-5", "claude-haiku-5-5");
+        let (_home, loc) = fixture(&[&log]);
+        let run = usage_cli_json(&loc, "context overflow must return a usage report");
+        for row in [
+            &run["totals"],
+            agent_row(&run, "claude-haiku-5-5"),
+            &run["instances"][0],
+        ] {
+            assert_unknown_count(row, "peak_context");
+            assert_eq!(row["unknown"], json!(["peak_context"]));
+            assert_eq!(row["input"], u64::MAX);
+            assert_eq!(row["cache_read"], cached);
+            assert_eq!(row["cache_write"], write);
+            assert_eq!(row["output"], 2);
+            let expected = u64::MAX as f64 * 0.50 / 1e6;
+            assert!((row["usd"].as_f64().unwrap() / expected - 1.0).abs() < 1e-12);
+        }
+        let text = run_usage_cli(&loc, false, "usage must render the unknown context");
+        let total = text
+            .lines()
+            .find(|line| line.starts_with("total "))
+            .unwrap();
+        assert_eq!(total.split_whitespace().nth(8), Some("unknown"));
+    }
+}
+
+#[test]
+fn usage_arithmetic_web_search_overflow_keeps_other_totals() {
+    let call = |count| {
+        json!({
+            "input_tokens": 1, "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0, "output_tokens": 2,
+            "server_tool_use": { "web_search_requests": count }
+        })
+    };
+    let (_home, loc) = fixture(&[&claude_log(&[call(u64::MAX), call(0)])]);
+    let boundary = usage_cli_json(&loc, "the exact web search boundary must be reported");
+    assert_eq!(boundary["totals"]["web_searches"], u64::MAX);
+    let log = claude_log(&[call(u64::MAX), call(1), call(0)]);
+    let (_home, loc) = fixture(&[&log]);
+    let run = usage_cli_json(&loc, "web search overflow must return a usage report");
+    for row in [
+        &run["totals"],
+        agent_row(&run, "claude-opus-5-5"),
+        &run["instances"][0],
+    ] {
+        assert_unknown_count(row, "web_searches");
+        assert_eq!(row["unknown"], json!(["web_searches"]));
+        assert_eq!(row["input"], 3);
+        assert_eq!(row["output"], 6);
+        assert!(row["usd"].as_f64().is_some_and(|usd| usd.is_finite()));
+    }
+}
+
+fn codex_tool_log(reports: &[Value]) -> String {
+    let mut lines = vec![CLAUDE.lines().next().unwrap().to_owned()];
+    for (i, report) in reports.iter().enumerate() {
+        let tool = format!("codex-{i}");
+        lines.push(
+            json!({
+                "type": "assistant", "message": {
+                    "id": format!("c{i}"), "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                    "content": [{"type": "tool_use", "id": tool, "name": "mcp__codex_run"}]
+                }
+            })
+            .to_string(),
+        );
+        lines.push(json!({
+            "type": "user", "message": {
+                "content": [{"type": "tool_result", "tool_use_id": tool, "content": report.to_string()}]
+            }
+        }).to_string());
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn usage_arithmetic_codex_tool_totals_check_each_count() {
+    let fields = [
+        ("inputTokens", "input"),
+        ("cachedInputTokens", "cached_input"),
+        ("outputTokens", "output"),
+        ("reasoningOutputTokens", "reasoning_output"),
+        ("totalTokens", "total"),
+    ];
+    for (key, field) in fields {
+        let mut large = json!({"inputTokens": 1, "cachedInputTokens": 1, "outputTokens": 1,
+                               "reasoningOutputTokens": 1, "totalTokens": 1});
+        let small = large.clone();
+        large[key] = json!(u64::MAX);
+        let log = codex_tool_log(&[
+            json!({"model": "overflow", "usage": large}),
+            json!({"model": "overflow", "usage": small}),
+            json!({"model": "boundary", "usage": large}),
+        ]);
+        let (_home, loc) = fixture(&[&log]);
+        let run = usage_cli_json(&loc, "Codex count overflow must return a usage report");
+        let row = &run["codex"][1];
+        assert_eq!(row["model"], "overflow");
+        assert_unknown_count(row, field);
+        assert_eq!(row["unknown"], json!([field]));
+        for (_, other) in fields {
+            if other != field {
+                assert_eq!(row[other], 2, "{other} stays exact");
+            }
+        }
+        assert_eq!(run["codex"][0]["model"], "boundary");
+        assert_eq!(run["codex"][0][field], u64::MAX);
+        let text = run_usage_cli(&loc, false, "usage must render the Codex rows");
+        if field != "total" {
+            assert!(text
+                .lines()
+                .any(|line| line.contains("overflow:") && line.contains("unknown")));
+        }
+    }
+}
+
+#[test]
+fn usage_arithmetic_inconsistent_cache_tiers_are_unknown() {
+    let log = claude_log(&[
+        json!({"input_tokens": 1, "cache_read_input_tokens": 0,
+               "cache_creation_input_tokens": 0, "output_tokens": 1}),
+        json!({"input_tokens": 1, "cache_read_input_tokens": 0,
+               "cache_creation_input_tokens": 50_000, "output_tokens": 1,
+               "cache_creation": {"ephemeral_1h_input_tokens": 50_001}}),
+    ]);
+    let (_home, loc) = fixture(&[&log]);
+    let run = usage_cli_json(&loc, "inconsistent cache tiers must return a usage report");
+    for row in [
+        &run["totals"],
+        agent_row(&run, "claude-opus-5-5"),
+        &run["instances"][0],
+    ] {
+        assert_unknown_count(row, "cache_write_5m");
+        assert_unknown_count(row, "gap_rewrite_usd");
+        assert_eq!(row["cache_write"], 50_000);
+        assert_eq!(row["cache_write_1h"], 50_001);
+        assert_eq!(row["gap_rewrite_tokens"], 50_000);
+        assert_eq!(row["input"], 2);
+        assert!(row["usd"].is_null());
+    }
+}
+
+#[test]
+fn usage_arithmetic_cache_rewrite_overflow_reaches_rendered_report() {
+    let call = |write| {
+        json!({"input_tokens": 0, "cache_read_input_tokens": 0,
+                              "cache_creation_input_tokens": write, "output_tokens": 1})
+    };
+    let log = claude_log(&[call(0), call(u64::MAX), call(50_000)]);
+    let (_home, loc) = fixture(&[&log]);
+    let text = run_usage_cli(
+        &loc,
+        false,
+        "cache rewrite overflow must return a usage report",
+    );
+    let total = text
+        .lines()
+        .find(|line| line.starts_with("total "))
+        .unwrap();
+    assert_eq!(
+        total.split_whitespace().nth(3),
+        Some("unknown"),
+        "text must print the overflowing cache-write total as unknown"
+    );
+    assert!(text
+        .lines()
+        .any(|line| line.starts_with("Large cache writes after a gap")
+            && line.contains("unknown tokens")));
+    let run = usage_cli_json(&loc, "cache rewrite overflow must return JSON");
+    assert_unknown_count(&run["totals"], "gap_rewrite_tokens");
+    assert_eq!(run["totals"]["gap_rewrites"], 2);
+    assert!(
+        run["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|warning| warning["kind"] != "cache_rewrites_after_gap"
+                || warning.get("tokens") == Some(&Value::Null)),
+        "cache rewrite warnings must never repeat an overflowing count as exact"
+    );
+}
+
+fn laya_log(loc: &Locations, records: &[Value]) {
+    let dir = loc.home.join("laya");
+    fs::create_dir(&dir).unwrap();
+    let mut contents = String::new();
+    for (i, record) in records.iter().enumerate() {
+        let mut event = record.clone();
+        event["id"] = json!(format!("event-{i}"));
+        event["ts_ms"] = json!(1);
+        event["kind"] = json!("inference");
+        event["backend"] = json!("cpu");
+        contents.push_str(&event.to_string());
+        contents.push('\n');
+    }
+    fs::write(dir.join("usage.jsonl"), contents).unwrap();
+}
+
+#[test]
+fn usage_arithmetic_laya_token_overflow_keeps_the_report() {
+    let (_home, loc) = fixture(&[CLAUDE]);
+    laya_log(
+        &loc,
+        &[
+            json!({"model_version":"overflow", "tokens":u64::MAX, "gpu_hours":1.0, "compute_units":2.0}),
+            json!({"model_version":"overflow", "tokens":1, "gpu_hours":2.0, "compute_units":3.0}),
+            json!({"model_version":"boundary", "tokens":u64::MAX}),
+        ],
+    );
+    let run = usage_cli_json(&loc, "Laya token overflow must return a usage report");
+    let models = run["laya"]["models"].as_array();
+    assert_eq!(
+        models.map(Vec::len),
+        Some(2),
+        "Laya token overflow must retain the model summaries"
+    );
+    assert_eq!(models.unwrap()[0]["tokens"], u64::MAX);
+    let row = &models.unwrap()[1];
+    assert_unknown_count(row, "tokens");
+    assert_eq!(row["tokens_unknown"], 0);
+    assert_eq!(row["gpu_hours"], 3.0);
+    assert_eq!(row["compute_units"], 5.0);
+    let text = run_usage_cli(&loc, false, "usage must render the Laya token summary");
+    assert!(text.contains("overflow: tokens unknown, GPU hours 3, compute units 5"));
+}
+
+#[test]
+fn usage_arithmetic_laya_measurement_overflow_is_unknown_in_text_and_json() {
+    for field in ["gpu_hours", "compute_units"] {
+        let (_home, loc) = fixture(&[CLAUDE]);
+        let mut event =
+            json!({"model_version":"overflow", "tokens":2, "gpu_hours":1.0, "compute_units":2.0});
+        event[field] = json!(1.0e308);
+        laya_log(&loc, &[event.clone(), event]);
+        let text = run_usage_cli(&loc, false, "usage must render Laya measurements");
+        let fragment = if field == "gpu_hours" {
+            "GPU hours unknown"
+        } else {
+            "compute units unknown"
+        };
+        assert!(
+            text.contains(fragment),
+            "Laya measurement overflow must be labelled unknown"
+        );
+        let run = usage_cli_json(&loc, "usage must return Laya measurements in JSON");
+        let row = &run["laya"]["models"][0];
+        assert_unknown_count(row, field);
+        assert_eq!(row["tokens"], 4);
+        assert_eq!(row["unknown"], json!([field]));
+    }
+}
+
+fn extension_records(ext: &usage::extensions::ExtRecord) -> Vec<usage::extensions::ExtRecord> {
+    use usage::extensions::{append, read, ExtRecord};
+    let home = tempfile::tempdir().unwrap();
+    let record = ExtRecord {
+        module: Some("module".into()),
+        provider: "codex".into(),
+        ..ext.clone()
+    };
+    append(home.path(), &record).unwrap();
+    append(home.path(), &record).unwrap();
+    let (records, skipped) = read(home.path()).unwrap();
+    assert_eq!((records.len(), skipped), (2, 0));
+    records
+}
+
+#[test]
+fn usage_arithmetic_extension_token_overflow_is_field_local() {
+    use usage::extensions::{self, ExtRecord};
+    for field in ["input_tokens", "cached_input_tokens", "output_tokens"] {
+        let mut counts = json!({"input_tokens": 4, "cached_input_tokens": 5, "output_tokens": 6});
+        counts[field] = json!(u64::MAX);
+        counts["provider"] = json!("codex");
+        let records = extension_records(&serde_json::from_value::<ExtRecord>(counts).unwrap());
+        let result = std::panic::catch_unwind(|| extensions::by_module(&records));
+        assert!(
+            result.is_ok(),
+            "extension token overflow must return grouped totals"
+        );
+        let row = serde_json::to_value(&result.unwrap()["module"]).unwrap();
+        assert_unknown_count(&row, field);
+        assert_eq!(row["unknown"], json!([field]));
+        for (other, total) in [
+            ("input_tokens", 8),
+            ("cached_input_tokens", 10),
+            ("output_tokens", 12),
+        ] {
+            if field != other {
+                assert_eq!(row[other], total);
+            }
+        }
+    }
+}
+
+#[test]
+fn usage_arithmetic_extension_measurement_overflow_keeps_finite_totals() {
+    use usage::extensions::{self, ExtRecord};
+    for (field, key) in [
+        ("gpu_seconds", "gpu_seconds"),
+        ("compute_units", "compute_units"),
+        ("usd", "priced_usd"),
+    ] {
+        let mut record = json!({"provider":"codex", "input_tokens": 3,
+                                "gpu_seconds": 1.0, "compute_units": 2.0, "usd": 0.5});
+        record[field] = json!(1.0e308);
+        let records = extension_records(&serde_json::from_value::<ExtRecord>(record).unwrap());
+        let row = serde_json::to_value(&extensions::by_module(&records)["module"]).unwrap();
+        assert_unknown_count(&row, key);
+        assert_eq!(row["unknown"], json!([key]));
+        assert_eq!(row["input_tokens"], 6);
+        for (other, total) in [
+            ("gpu_seconds", 2.0),
+            ("compute_units", 4.0),
+            ("priced_usd", 1.0),
+        ] {
+            if key != other {
+                assert_eq!(row[other], total);
+            }
         }
     }
 }
