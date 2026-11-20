@@ -10,24 +10,30 @@ fn source(relative: &str) -> String {
 }
 
 struct ModuleNames<'a> {
+    parent: Option<&'a str>,
     name: &'a str,
     found: bool,
 }
 
 impl ModuleNames<'_> {
-    fn check(&mut self, ident: &syn::Ident) {
-        self.found |= ident == self.name;
+    fn check(&mut self, parent: Option<&syn::Ident>, ident: &syn::Ident) {
+        self.found |= ident == self.name
+            && self.parent.is_none_or(|name| parent.is_some_and(|ident| ident == name));
     }
 
-    fn check_use(&mut self, tree: &syn::UseTree) {
+    fn check_use(&mut self, parent: Option<&syn::Ident>, tree: &syn::UseTree) {
         match tree {
             syn::UseTree::Path(path) => {
-                self.check(&path.ident);
-                self.check_use(&path.tree);
+                self.check(parent, &path.ident);
+                self.check_use(Some(&path.ident), &path.tree);
             }
-            syn::UseTree::Name(name) => self.check(&name.ident),
-            syn::UseTree::Rename(rename) => self.check(&rename.ident),
-            syn::UseTree::Group(group) => group.items.iter().for_each(|item| self.check_use(item)),
+            syn::UseTree::Name(name) => self.check(parent, &name.ident),
+            syn::UseTree::Rename(rename) => self.check(parent, &rename.ident),
+            syn::UseTree::Group(group) => {
+                for item in &group.items {
+                    self.check_use(parent, item);
+                }
+            }
             syn::UseTree::Glob(_) => {}
         }
     }
@@ -35,14 +41,16 @@ impl ModuleNames<'_> {
 
 impl<'ast> Visit<'ast> for ModuleNames<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
+        let mut parent = None;
         for part in &path.segments {
-            self.check(&part.ident);
+            self.check(parent, &part.ident);
+            parent = Some(&part.ident);
         }
         visit::visit_path(self, path);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.check_use(&item.tree);
+        self.check_use(None, &item.tree);
     }
 
     fn visit_macro(&mut self, item: &'ast syn::Macro) {
@@ -57,11 +65,15 @@ impl<'ast> Visit<'ast> for ModuleNames<'_> {
     }
 }
 
-fn no_module(relative: &str, name: &str, message: &str) {
+fn refers_to(relative: &str, parent: Option<&str>, name: &str) -> bool {
     let parsed = syn::parse_file(&source(relative)).expect("module source parses as Rust");
-    let mut scan = ModuleNames { name, found: false };
+    let mut scan = ModuleNames { parent, name, found: false };
     scan.visit_file(&parsed);
-    assert!(!scan.found, "{message}");
+    scan.found
+}
+
+fn no_module(relative: &str, name: &str, message: &str) {
+    assert!(!refers_to(relative, None, name), "{message}");
 }
 
 #[test]
@@ -241,7 +253,7 @@ fn hook_line_limit_comes_from_base() {
         "usage scanner must not name hook",
     );
     assert!(
-        source("src/usage/scan.rs").contains("base::MAX_READ_LINES"),
+        refers_to("src/usage/scan.rs", Some("base"), "MAX_READ_LINES"),
         "usage scanner must use the S2 line limit"
     );
 }
@@ -254,7 +266,7 @@ fn laya_directory_comes_from_base() {
         "Laya usage must not name the Laya module",
     );
     assert!(
-        source("src/usage/laya.rs").contains("base::laya_dir"),
+        refers_to("src/usage/laya.rs", Some("base"), "laya_dir"),
         "Laya usage must use the S2 path helper"
     );
 }
