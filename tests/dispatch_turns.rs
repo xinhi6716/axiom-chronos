@@ -27,7 +27,8 @@ impl Fixture {
         let store = orch::store_for(home, &project).unwrap();
         fs::create_dir_all(store.join("astra")).unwrap();
         orch::record_stage(&store, "astra", "gpt-6-astra", true).unwrap();
-        for file in ["plan.json", "review.json", "ruling.md"] { fs::write(store.join("astra").join(file), "ok").unwrap(); }
+        for file in ["review.json", "ruling.md"] { fs::write(store.join("astra").join(file), "ok").unwrap(); }
+        fs::write(store.join("astra/plan.json"), r#"{"changes":[]}"#).unwrap();
         fs::write(store.join("astra/plan-final.md"), "### A Alpha\nmodule a\n### B Beta\nmodule b\n### C Gamma\nmodule c\n").unwrap();
         fs::write(store.join("decisions.md"), "# Decisions\n- Build the six files.\n").unwrap();
         let mut modules = String::new();
@@ -45,6 +46,12 @@ impl Fixture {
         f
     }
     fn orch(&self, args: Value) -> Value { call(&self.bridge, "orch", &json!({"project":self.project,"args":args}))["structuredContent"].clone() }
+    fn receipt(&self, unit: &str) {
+        let tree = orch::evidence(&self.store, unit).unwrap().into_iter().rev().find(|e| e.kind == "verify").unwrap().commit;
+        let attempt = orch::current_attempt(&self.store, unit).unwrap().unwrap_or_else(|| "1".into());
+        let receipt = json!({"v":1,"unit":unit,"attempt_id":attempt,"tree":tree,"e01_revision":{"status":"PASS","commit":tree},"e02_repro":{"status":"NOT_RUN"},"e03_run":[{"kind":"types","status":"PASS","command":"cargo check","exit":0},{"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0},{"kind":"matrix","status":"PASS","command":"echo ok","exit":0}],"e04_proof":{"kind":"log","status":"PASS","artifact":format!("reports/{unit}.evidence.tsv")},"e05_limits":{"status":"PASS","not_run":[]}});
+        orch::proof::record(&self.store, unit, &receipt).unwrap();
+    }
     fn brief(&self, unit: &str) -> (PathBuf, String) {
         let module = &unit[..1];
         let file = format!("{module}/{}.txt", if unit.ends_with('1') { "one" } else { "two" });
@@ -164,6 +171,7 @@ fn run(after: bool) -> f64 {
             // Module acceptance is a shared fixture barrier, not part of the
             // dispatcher-turn comparison. Parallel workers can both skip auto-accept.
             let module = calls[0].1["input"]["track"].as_str().unwrap();
+            for suffix in ["1", "2"] { f.receipt(&format!("{module}{suffix}")); }
             let result = f.orch(json!(["accept",module,"--repo",f.repo]));
             assert_ne!(result["error"]["kind"], "not_ready", "accept {module}: {result}");
             assert_eq!(result["exit_code"], 0, "accept {module}: {result}");

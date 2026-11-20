@@ -1,9 +1,21 @@
 //! One member's process: spawn it, meter it, and turn what it prints into an `Answer`.
-use super::{Status, ARGON_MODEL, FABLE_MODEL};
-use super::evidence::{deny_claude_siblings, plain_path};
+mod agy;
+mod claude;
+#[cfg(test)]
+mod claude_call_tests;
+/// Members read evidence outside their cwd only through the CLIs' own confinement, and a
+/// member that could not read says so instead of answering with nothing.
+#[cfg(test)]
+mod reading_tests;
+
+pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon};
+pub(super) use claude::{ask_fable, ask_fable_model};
+pub use claude::{claude_call, MemberUsage};
+
+use super::{evidence::plain_path, Status};
 use crate::{
     base::{proc, schema, Failure, Res},
-    usage::{self, price},
+    usage::price,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,20 +32,6 @@ use std::{
 
 const STDERR_KEEP: usize = 64 * 1024;
 pub(super) const ARGV_LIMIT_UTF16: usize = 30_000;
-/// Windows' CreateProcess limit, less a margin for the executable path and quoting.
-const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
-/// Parent settings that would change a nested claude: the one-hour cache TTL bills cache
-/// writes at a higher rate, and the rest mark it as a child of the wish.
-const FABLE_ENV_CLEARED: [&str; 8] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_PROMPT_CACHE_TTL",
-    "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
-    super::ENV,
-    "AXIOM_HEADLESS",
-    "AXIOM_BIN",
-    "AXIOM_PROVENANCE",
-];
 
 pub(super) struct Answer {
     pub status: Status,
@@ -70,10 +68,12 @@ pub(super) struct Meter {
     model: String,
     anonymous: u64,
     runs: u64,
+    closing_fields: claude::ReportedTokens,
 }
 #[derive(Default, Clone, Copy)]
 struct Call {
     usage: price::CallUsage,
+    reported: claude::ReportedTokens,
     usd: f64,
     unpriced: u64,
     tokens: u64,
@@ -122,6 +122,7 @@ impl Meter {
             model: String::new(),
             anonymous: 0,
             runs: 0,
+            closing_fields: Default::default(),
         })
     }
     pub(super) fn single_call() -> Self {
@@ -140,18 +141,27 @@ impl Meter {
             model: String::new(),
             anonymous: 0,
             runs: 0,
+            closing_fields: Default::default(),
         }
     }
-    fn observe(&mut self, id: Option<&str>, model: &str, usage: price::CallUsage) {
-        self.observe_usage(id, model, Some(usage));
-    }
-    fn observe_usage(&mut self, id: Option<&str>, model: &str, usage: Option<price::CallUsage>) {
-        self.observed = true;
-        self.model = model.to_owned();
-        let id = id.map(str::to_owned).unwrap_or_else(|| {
+    fn call_id(&mut self, id: Option<&str>) -> String {
+        id.map(str::to_owned).unwrap_or_else(|| {
             self.anonymous += 1;
             format!("{}:anonymous-{}", self.runs, self.anonymous)
-        });
+        })
+    }
+    fn observe(&mut self, id: Option<&str>, model: &str, usage: price::CallUsage) -> &mut Call {
+        self.observe_usage(id, model, Some(usage))
+    }
+    fn observe_usage(
+        &mut self,
+        id: Option<&str>,
+        model: &str,
+        usage: Option<price::CallUsage>,
+    ) -> &mut Call {
+        self.observed = true;
+        self.model = model.to_owned();
+        let id = self.call_id(id);
         let call = self.calls.entry(id.clone()).or_default();
         let old = *call;
         call.usage_unknown = usage.is_none();
@@ -265,20 +275,7 @@ impl Meter {
                 eprintln!("council ledger broken ({}): {e}", ledger.display());
             }
         }
-    }
-    fn output_tokens(&self) -> u64 {
-        self.calls.values().map(|c| c.usage.output).sum()
-    }
-    /// Adds whatever output the run's closing total shows beyond what was already metered.
-    fn settle_output(&mut self, output_before: u64, run_total: u64, model: &str) {
-        let metered = self.output_tokens().saturating_sub(output_before);
-        if run_total > metered {
-            let hidden = price::CallUsage {
-                output: run_total - metered,
-                ..Default::default()
-            };
-            self.observe(None, model, hidden);
-        }
+        call
     }
     pub fn observed(&self) -> bool {
         self.observed
@@ -340,11 +337,8 @@ impl Meter {
         let mut priced = true;
         let mut usage_unknown = false;
         for (id, c) in &self.calls {
-            if !id
-                .split_once(':')
-                .and_then(|(n, _)| n.parse::<u64>().ok())
-                .is_some_and(|n| n >= run)
-            {
+            let run_id = id.split_once(':').and_then(|(n, _)| n.parse::<u64>().ok());
+            if !c.observed || !run_id.is_some_and(|n| n >= run) {
                 continue;
             }
             observed = true;
@@ -394,7 +388,7 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let r = crate::research_program::budget::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
+    let r = crate::usage::receipt::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
     let mut r = serde_json::to_value(r).unwrap();
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
@@ -607,26 +601,6 @@ fn add_dirs(argv: &mut Vec<String>, readable: &[PathBuf]) {
     }
 }
 
-/// The prompt goes on stdin.
-pub(super) fn ask_fable(
-    command: &Res<Vec<String>>,
-    ask: Ask,
-    tools: Tools,
-    meter: &mut Meter,
-) -> Answer {
-    ask_fable_model(command, ask, tools, meter, FABLE_MODEL)
-}
-
-pub(super) fn ask_fable_model(
-    command: &Res<Vec<String>>,
-    ask: Ask,
-    tools: Tools,
-    meter: &mut Meter,
-    model: &str,
-) -> Answer {
-    ask_claude(command, ask, tools, meter, model)
-}
-
 /// The start of a reply, on one line, so a failure says what the member answered instead.
 fn excerpt(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -637,282 +611,7 @@ fn excerpt(text: &str) -> String {
     cut
 }
 
-/// The reads Claude refused, from the result's `permission_denials`.
-fn claude_denials(result: &Value) -> Vec<String> {
-    result["permission_denials"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| {
-            let tool = d["tool_name"].as_str().unwrap_or("tool");
-            let input = &d["tool_input"];
-            let target = ["file_path", "path", "pattern"]
-                .iter()
-                .find_map(|k| input[*k].as_str())
-                .unwrap_or("");
-            format!("{tool} {target}").trim().to_owned()
-        })
-        .collect()
-}
-
-/// Usage observed for a single Claude invocation. Input includes cache reads and writes.
-#[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
-pub struct MemberUsage {
-    pub model: String,
-    pub usd: Option<f64>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+pub(super) fn ask_argon_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path) -> Answer {
+    ask_agy_stdin(command, ask, schema_path, super::ARGON_MODEL)
 }
-
-/// Run one Claude invocation with tools disabled and validate its structured answer.
-#[allow(dead_code)]
-pub fn claude_call(
-    command: &Res<Vec<String>>,
-    model: &str,
-    prompt: String,
-    cwd: &Path,
-    schema: &Value,
-    timeout: Duration,
-) -> Res<(Value, MemberUsage)> {
-    let (output, meter, _) = invoke_claude(command, model, prompt, cwd, schema, timeout)?;
-    Ok((output, MemberUsage {
-        model: model.to_owned(),
-        usd: claude_usd(&meter, model),
-        input_tokens: meter.calls.values().map(|call| call.usage.context()).sum(),
-        output_tokens: meter.output_tokens(),
-    }))
-}
-
-fn claude_usd(meter: &Meter, model: &str) -> Option<f64> {
-    (meter.observed
-        && meter.calls.values().all(|call| call.priced)
-        && price::usd(model, &price::CallUsage::default()).is_some())
-    .then_some(meter.spent_usd)
-}
-
-fn invoke_claude(
-    command: &Res<Vec<String>>,
-    model: &str,
-    prompt: String,
-    cwd: &Path,
-    schema: &Value,
-    timeout: Duration,
-) -> Res<(Value, Meter, Option<String>)> {
-    if let Err(error) = command {
-        return Err(error.clone());
-    }
-    if command
-        .as_ref()
-        .is_ok_and(|argv| argv.is_empty() || argv[0].is_empty())
-    {
-        return Err(Failure::new("not_installed", "Claude command is empty"));
-    }
-    let mut meter = Meter::single_call();
-    let stop = AtomicBool::new(false);
-    let answer = ask_claude(
-        command,
-        Ask {
-            prompt,
-            cwd,
-            readable: &[],
-            schema,
-            timeout,
-            stop: &stop,
-            raw_path: None,
-        },
-        Tools::None,
-        &mut meter,
-        model,
-    );
-    let output = answer.output.ok_or_else(|| {
-        Failure::new(
-            "claude_call",
-            answer.detail.unwrap_or_else(|| answer.status.word().into()),
-        )
-    })?;
-    Ok((output, meter, answer.raw))
-}
-
-fn ask_claude(
-    command: &Res<Vec<String>>,
-    ask: Ask,
-    tools: Tools,
-    meter: &mut Meter,
-    model: &str,
-) -> Answer {
-    meter.model = model.to_owned();
-    meter.runs += 1;
-    // Each run's closing report is its own call, so separate runs add up.
-    let result_id = format!("{}:result", meter.runs);
-    let tokens_before = meter.tokens();
-    let output_before = meter.output_tokens();
-    let mut argv = match command {
-        Ok(argv) => argv.clone(),
-        Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
-    };
-    argv.extend(
-        [
-            "-p",
-            "--model",
-            model,
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "local",
-        ]
-        .map(String::from),
-    );
-    match tools {
-        Tools::None => argv.extend(["--tools".to_owned(), String::new()]),
-        Tools::ReadOnly => {
-            // Allowing the tools by bare name would let them read any path; --restricted
-            // confines the file tools to cwd and the --add-dir list instead.
-            argv.extend(
-                [
-                    "--tools",
-                    READ_ONLY_TOOLS,
-                    "--allowedTools",
-                    READ_ONLY_TOOLS,
-                    "--restricted",
-                ]
-                .map(String::from),
-            );
-            add_dirs(&mut argv, ask.readable);
-            let local = ask.cwd.join(".claude/settings.local.json");
-            if local.is_file() {
-                argv.extend(["--settings".into(), local.to_string_lossy().into_owned()]);
-            }
-            deny_claude_siblings(&mut argv, &ask, "fable");
-        }
-    }
-    let mut child = proc::command(&argv);
-    child.current_dir(plain_path(ask.cwd));
-    for name in FABLE_ENV_CLEARED {
-        child.env_remove(name);
-    }
-    let mut result: Option<Value> = None;
-    let mut usage_in_this_run = false;
-    let finished = run_process(
-        child,
-        Some(ask.prompt),
-        ask.timeout,
-        ask.stop,
-        "fable",
-        ask.raw_path,
-        &mut |line| {
-            let Ok(event) = serde_json::from_slice::<Value>(line) else {
-                return true;
-            };
-            match event["type"].as_str() {
-                Some("assistant") => {
-                    let message = &event["message"];
-                    if let Some(u) = usage::call_usage(&message["usage"]) {
-                        usage_in_this_run = true;
-                        let reported_model = message["model"].as_str().unwrap_or(model);
-                        let id = message["id"]
-                            .as_str()
-                            .map(|id| format!("{}:{id}", meter.runs));
-                        meter.observe(id.as_deref(), reported_model, u);
-                    }
-                }
-                Some("result") => {
-                    if let Some(total) = usage::call_usage(&event["usage"]) {
-                        if usage_in_this_run {
-                            // The result carries the true output total: bill what the stream hid.
-                            meter.settle_output(output_before, total.output, &meter.model.clone());
-                        } else {
-                            usage_in_this_run = true;
-                            meter.observe(Some(&result_id), model, total);
-                        }
-                    }
-                    result = Some(event);
-                }
-                _ => {}
-            }
-            !meter.broken
-        },
-    );
-    let finished = match finished {
-        Ok(f) => f,
-        Err(e) => return spawn_failure(e),
-    };
-    if !usage_in_this_run {
-        meter.observe_usage(Some(&result_id), model, None);
-    }
-    let raw = (!finished.stdout.is_empty())
-        .then(|| String::from_utf8_lossy(&finished.stdout).into_owned());
-    let tokens = meter.tokens() - tokens_before;
-    let reply = result.as_ref().filter(|r| r["is_error"] != true);
-    let mut answer = match finished.end {
-        End::MeterBroken => Answer::bad(
-            Status::Failed,
-            tokens,
-            "council ledger broken: usage could not be persisted",
-        ),
-        End::Timeout => Answer::bad(Status::Timeout, tokens, "timed out"),
-        End::Stopped => Answer::bad(Status::Failed, tokens, "stopped"),
-        End::Exited(_) => {
-            if let Some(reply) = reply {
-                let text = reply["result"].as_str().unwrap_or("");
-                let mut answer = checked(json_in(text), ask.schema, tokens, "fable");
-                let denied = claude_denials(reply);
-                if !denied.is_empty() && answer.status == Status::Ok {
-                    answer.status = Status::Failed;
-                    answer.output = None;
-                }
-                let denied =
-                    (!denied.is_empty()).then(|| format!("refused: {}", denied.join("; ")));
-                answer.detail = match (answer.status, answer.detail.take()) {
-                    // A usable answer keeps its status; the refused reads stay on record.
-                    (Status::Ok, _) => denied,
-                    (_, detail) => {
-                        let replied = if text.trim().is_empty() {
-                            "it returned an empty reply".to_owned()
-                        } else {
-                            format!("it replied: {}", excerpt(text))
-                        };
-                        Some(
-                            [detail, denied, Some(replied)]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join("; "),
-                        )
-                    }
-                };
-                answer.raw = raw;
-                return answer;
-            }
-            let text = match &result {
-                Some(r) => r["result"].as_str().unwrap_or("").to_owned(),
-                None => finished.stderr.clone(),
-            };
-            let status = if quota(&text) {
-                Status::Quota
-            } else {
-                Status::Failed
-            };
-            let detail = if text.trim().is_empty() {
-                "exited without a result".to_owned()
-            } else {
-                text
-            };
-            Answer::bad(status, tokens, detail)
-        }
-    };
-    answer.raw = raw;
-    answer
-}
-
-
-mod agy;
-pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon};
-mod claude_adapter;
-
-#[cfg(test)]
-mod claude_call_tests;
-#[cfg(test)]
-mod reading_tests;

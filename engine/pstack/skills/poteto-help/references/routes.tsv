@@ -1,0 +1,9 @@
+phrases	target	wish
+prove this change works|prove the change works	prove-it-works	Exercise the changed workflow and show the observed output and tested revision.
+bisect|regression|fix a bug|fix this bug	bug-fix	Reproduce this regression on the current baseline. Show the failing test, isolate the cause, fix it, and rerun the same test.
+race|invariant|state machine|state chart	statechart	Model the relevant states and transitions, check the rules, and report the shortest trace for each broken rule.
+benchmark|performance|slow|latency|faster	perf-issue	Measure the slow workflow before changing it, then compare the same measurement after the change.
+why|rationale|motivation	why	Trace why this decision was made. Cite the relevant records and flag gaps.
+explain|teach|walk me through	teach	Explain how this works and why it is shaped this way, starting with the simplest accurate model.
+refactor|refactoring	refactoring	Pin the existing behavior with a check, simplify the affected code, and run that same check afterward.
+how|investigate|trace	investigation	Investigate the affected code without editing it. Cite the paths and explain what you found.

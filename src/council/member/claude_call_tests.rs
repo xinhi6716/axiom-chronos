@@ -1,3 +1,4 @@
+use crate::council::FABLE_MODEL;
 use super::*;
 
 pub(super) fn fake(extra: &[String]) -> Res<Vec<String>> {

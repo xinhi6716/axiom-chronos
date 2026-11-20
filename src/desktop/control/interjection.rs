@@ -252,7 +252,6 @@ impl InterjectionPanel {
         }
         let outbox = self.state.read(cx).ux.seams.interjection_outbox.clone();
         let Some(outbox) = outbox else { return };
-        // Pause before enqueueing, once per successfully queued draft.
         if self.last_sent.as_ref() != Some(&draft) && draft.pause_first {
             if let Err(e) = seam.pause_batch(&draft.session) {
                 self.error = Some(SendError::PauseFailed(e.to_string()));
@@ -632,5 +631,13 @@ pub(super) fn open(
 }
 pub(super) fn open_button(state: Entity<AppState>, session: SharedString, cx: &mut App) -> Button {
     Button::new("open-interjection", tr(cx, T, "Interjection"), &cx.tokens())
-        .on_click(move |_, window, cx| open(state.clone(), session.clone(), window, cx))
+        .on_click(move |_, window, cx| {
+            let index = state.read(cx).runs.iter().position(|run| run.session == session);
+            if let Some(index) = index {
+                if state.read(cx).current != Some(index) {
+                    state.update(cx, |state, cx| state.open_run(index, cx));
+                }
+                super::open_interjection_dialog(&state, window, cx);
+            }
+        })
 }

@@ -1,12 +1,11 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
-use super::Png;
+use super::{capture_when_ready, Png};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
-    thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -43,6 +42,7 @@ impl Drop for DpiContext {
 }
 pub struct App {
     child: Mutex<isolation::Launched>,
+    watch: Mutex<isolation::WindowWatch>,
     _temp: tempfile::TempDir,
     log: PathBuf,
     stderr: PathBuf,
@@ -70,14 +70,43 @@ pub fn launch(
         args.push("--light");
     }
     args.extend(["--size", &size_arg, "--perf-log", log_arg]);
+    let child = isolation::launch(exe, home, &args, Stdio::from(err));
+    let watch = isolation::WindowWatch::start(child.child.id(), child.place);
     App {
-        child: Mutex::new(isolation::launch(exe, home, &args, Stdio::from(err))),
+        child: Mutex::new(child),
+        watch: Mutex::new(watch),
         _temp: temp,
         log,
         stderr,
     }
 }
+impl App {
+    /// Complete the whole run, including DPI queries and PNG persistence.
+    /// Keep watching until the launched process has actually exited.
+    pub fn finish(&self) -> Result<(), String> {
+        let stopped = (|| {
+            let mut launched = self.child.lock().unwrap();
+            if launched.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                launched.child.kill().map_err(|e| e.to_string())?;
+            }
+            launched.child.wait().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        self.watch.lock().unwrap().finish()?;
+        stopped
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            if !std::thread::panicking() {
+                panic!("capture isolation: {error}");
+            }
+        }
+    }
+}
 fn check(app: &App) -> Result<(), String> {
+    app.watch.lock().unwrap().check()?;
     let stderr = fs::read_to_string(&app.stderr).unwrap_or_default();
     if stderr.contains("unregistered target") {
         return Err(stderr);
@@ -94,80 +123,14 @@ fn check(app: &App) -> Result<(), String> {
     }
     Ok(())
 }
-struct Search {
-    pid: u32,
-    hwnd: HWND,
-    area: i64,
-}
-unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
-    let search = &mut *(param as *mut Search);
-    let mut pid = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) != 0 {
-            let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
-            if area > search.area {
-                search.area = area;
-                search.hwnd = hwnd;
-            }
-        }
-    }
-    1
-}
 fn window(app: &App) -> Result<HWND, String> {
-    let mut s = Search {
-        pid: app.child.lock().unwrap().child.id(),
-        hwnd: std::ptr::null_mut(),
-        area: 0,
-    };
+    window_of(app.child.lock().unwrap().child.id())
+}
+fn window_of(pid: u32) -> Result<HWND, String> {
+    isolation::main_window(pid)
+}
+fn grab(hwnd: HWND) -> Result<Png, String> {
     unsafe {
-        EnumWindows(Some(visit), &mut s as *mut _ as isize);
-    }
-    if s.hwnd.is_null() {
-        Err("no visible application window".into())
-    } else {
-        Ok(s.hwnd)
-    }
-}
-pub fn dpi(app: &App) -> u32 {
-    let Ok(_dpi_context) = DpiContext::enter() else {
-        return 0;
-    };
-    window(app)
-        .map(|w| unsafe { GetDpiForWindow(w) })
-        .unwrap_or(0)
-}
-pub fn capture(app: &App) -> Result<Png, String> {
-    let _dpi_context = DpiContext::enter()?;
-    let start = Instant::now();
-    loop {
-        check(app)?;
-        let ready = fs::read_to_string(&app.log)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<serde_json::Value>(line)
-                    .ok()
-                    .is_some_and(|v| v["t"] == "first_frame")
-            });
-        if ready {
-            break;
-        }
-        if start.elapsed() >= Duration::from_secs(30) {
-            return Err("first_frame timed out".into());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(500));
-    check(app)?;
-    let hwnd = window(app)?;
-    {
-        let launched = app.child.lock().unwrap();
-        isolation::shown(&launched, hwnd)?;
-        isolation::not_foreground(&launched)?;
-    }
-    let result = unsafe {
         let mut rect: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err("GetWindowRect failed".into());
@@ -227,10 +190,48 @@ pub fn capture(app: &App) -> Result<Png, String> {
                 rgba: pixels,
             })
         }
-    }?;
-    check(app)?;
-    if !result.nonblank() {
+    }
+}
+pub fn capture_pid(pid: u32) -> Result<Png, String> {
+    let _dpi_context = DpiContext::enter()?;
+    let image = grab(window_of(pid)?)?;
+    if !image.nonblank() {
         return Err("blank or near-uniform capture".into());
     }
-    Ok(result)
+    if image.splash_only() {
+        return Err("splash-only capture".into());
+    }
+    Ok(image)
+}
+pub fn dpi(app: &App) -> u32 {
+    let Ok(_dpi_context) = DpiContext::enter() else {
+        return 0;
+    };
+    window(app)
+        .map(|w| unsafe { GetDpiForWindow(w) })
+        .unwrap_or(0)
+}
+pub fn capture(app: &App) -> Result<Png, String> {
+    let _dpi_context = DpiContext::enter()?;
+    check(app)?;
+    app.child.lock().unwrap().verify_build()?;
+    let log_path = app.log.to_str().ok_or("capture log path is not UTF-8")?;
+    capture_when_ready(log_path, Instant::now() + Duration::from_secs(30), || check(app), || {
+        check(app)?;
+        let hwnd = window(app)?;
+        {
+            let launched = app.child.lock().unwrap();
+            isolation::shown(&launched, hwnd)?;
+            isolation::not_foreground(&launched)?;
+        }
+        let result = grab(hwnd)?;
+        check(app)?;
+        if !result.nonblank() {
+            return Err("blank or near-uniform capture".into());
+        }
+        if result.splash_only() {
+            return Err("splash-only capture".into());
+        }
+        Ok(result)
+    })
 }

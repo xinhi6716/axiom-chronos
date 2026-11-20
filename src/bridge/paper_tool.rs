@@ -19,6 +19,10 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+pub(super) fn private_member_dirs(store: &Path) -> [PathBuf; 2] {
+    ["fable", "argon"].map(|member| council::plain_path(&paper_dir(store).join(member)))
+}
+
 struct CrossMember<'a> {
     name: &'static str,
     role: Role,

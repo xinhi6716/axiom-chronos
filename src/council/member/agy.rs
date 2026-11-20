@@ -1,5 +1,16 @@
-use super::*;
-use super::super::evidence::{agy_evidence, PlanTemp};
+use super::{
+    add_dirs, checked, excerpt, json_in, quota, run_process, spawn_failure, Answer, Ask, End,
+    ARGV_LIMIT_UTF16,
+};
+use crate::{
+    base::{proc, schema, Res},
+    council::{evidence::{agy_evidence, plain_path, PlanTemp}, Status, ARGON_MODEL, ENV},
+};
+use serde_json::{json, Value};
+use std::{path::Path, time::Duration};
+
+/// Windows' CreateProcess limit, less a margin for the executable path and quoting.
+const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
 
 fn token_count(value: &Value) -> Option<u64> {
     let find = |names: &[&str]| {
@@ -104,7 +115,6 @@ pub(super) fn agy_answer(envelope: &Value, shape: &Value) -> Answer {
             with_refused("argon: empty response".into()),
         );
     }
-    // Prose where the answer should be: say what agy answered, not that the envelope lacks fields.
     let prose = ["result", "response", "output", "text"]
         .iter()
         .find_map(|key| envelope.get(*key).and_then(Value::as_str))
@@ -172,7 +182,6 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
-    // A prompt too long for a command line goes on stdin (agy's stream-json input) instead.
     if ask.prompt.encode_utf16().count() > ARGV_LIMIT_UTF16 {
         return ask_agy_stdin_direct(command, project, ask, schema_path, model);
     }
@@ -202,12 +211,11 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
     argv.extend(["--print".to_string(), ask.prompt.clone()]);
     let mut child = proc::command(&argv);
     child.current_dir(plain_path(ask.cwd));
-    child.env_remove(super::super::ENV);
+    child.env_remove(ENV);
     let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
     };
-    // A margin past --print-timeout, so agy can report its own timeout first.
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
         child,
@@ -251,10 +259,6 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
     };
     answer.raw = raw;
     answer
-}
-#[allow(dead_code)]
-pub(in crate::council) fn ask_argon_stdin(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path) -> Answer {
-    ask_agy_stdin(command, ask, schema_path, ARGON_MODEL)
 }
 
 /// The prompt goes on stdin as one stream-json message. agy's protocol (checked against the
@@ -321,12 +325,11 @@ fn ask_agy_stdin_direct(
     );
     let mut child = proc::command(&argv);
     child.current_dir(plain_path(ask.cwd));
-    child.env_remove(super::super::ENV);
+    child.env_remove(ENV);
     let _temp = match PlanTemp::open(&mut child, project, schema_path) {
         Ok(temp) => temp,
         Err(e) => return spawn_failure(e),
     };
-    // A margin past --print-timeout, so agy can report its own timeout first.
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
         child,
@@ -384,4 +387,3 @@ pub(super) fn stream_result(stdout: &str) -> Option<Value> {
         _ => Some(line),
     }
 }
-// END agy stream-json transport

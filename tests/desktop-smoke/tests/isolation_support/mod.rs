@@ -1,12 +1,19 @@
 #![allow(dead_code)]
+mod build_identity;
+mod geometry;
 mod pids;
+pub use build_identity::verify_build;
+pub use geometry::*;
 pub use pids::*;
 use std::{
     collections::HashMap,
     fs, mem,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, Once, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Once, OnceLock,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -23,51 +30,14 @@ use windows_sys::Win32::{
         },
     },
     UI::{
-        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        HiDpi::{
+            GetDpiForMonitor, SetThreadDpiAwarenessContext,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+        },
         WindowsAndMessaging::*,
     },
 };
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Monitor {
-    pub rect: (i32, i32, i32, i32),
-    pub primary: bool,
-    pub hz: u32,
-    pub dpi: u32,
-    pub device: String,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Secondary,
-    Offscreen,
-}
-pub fn place(monitors: &[Monitor]) -> Place {
-    if monitors.iter().any(|m| !m.primary) {
-        Place::Secondary
-    } else {
-        Place::Offscreen
-    }
-}
-pub fn place_args(p: Place) -> [&'static str; 2] {
-    [
-        "--place",
-        match p {
-            Place::Secondary => "secondary",
-            Place::Offscreen => "offscreen",
-        },
-    ]
-}
-pub fn monitor_of(monitors: &[Monitor], rect: (i32, i32, i32, i32)) -> Option<&Monitor> {
-    monitors
-        .iter()
-        .filter_map(|m| {
-            let w = (i64::from(rect.2.min(m.rect.2)) - i64::from(rect.0.max(m.rect.0))).max(0);
-            let h = (i64::from(rect.3.min(m.rect.3)) - i64::from(rect.1.max(m.rect.1))).max(0);
-            (w > 0 && h > 0).then_some((w * h, m))
-        })
-        .max_by_key(|(area, _)| *area)
-        .map(|(_, m)| m)
-}
 unsafe fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
     let mut info: MONITORINFOEXW = mem::zeroed();
     info.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
@@ -192,7 +162,7 @@ fn service_alive(pid: u32, expected: Option<u64>) -> Result<Option<u64>, String>
         Ok((code == STILL_ACTIVE as u32 && expected.is_none_or(|s| s == start)).then_some(start))
     }
 }
-fn image(pid: u32) -> Option<PathBuf> {
+pub fn image(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -230,6 +200,7 @@ fn service_pid(home: &Path) -> Result<Option<u32>, String> {
 pub struct Launched {
     pub child: Child,
     pub place: Place,
+    exe: PathBuf,
     home: PathBuf,
     since: u64,
     recorded_service: Mutex<Option<(u32, u64)>>,
@@ -264,6 +235,7 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
     let launched = Launched {
         child,
         place: chosen,
+        exe: exe.to_owned(),
         home: home.to_owned(),
         since,
         recorded_service: Mutex::new(None),
@@ -280,7 +252,74 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
     );
     launched
 }
+struct Search {
+    pid: u32,
+    hwnd: HWND,
+    area: i64,
+}
+unsafe extern "system" fn visit_largest(hwnd: HWND, param: LPARAM) -> i32 {
+    let search = &mut *(param as *mut Search);
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
+        let mut rect: RECT = mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
+            if area > search.area {
+                search.area = area;
+                search.hwnd = hwnd;
+            }
+        }
+    }
+    1
+}
+pub fn main_window(pid: u32) -> Result<HWND, String> {
+    let mut search = Search { pid, hwnd: std::ptr::null_mut(), area: 0 };
+    unsafe {
+        EnumWindows(Some(visit_largest), &mut search as *mut _ as LPARAM);
+    }
+    if search.hwnd.is_null() {
+        Err("no visible application window".into())
+    } else {
+        Ok(search.hwnd)
+    }
+}
+pub fn launch_detached(
+    exe: &Path,
+    home: &Path,
+    args: &[&str],
+    stderr: Stdio,
+) -> Result<(u32, u64, Place), String> {
+    let launched = launch(exe, home, args, stderr);
+    let pid = launched.child.id();
+    let place = launched.place;
+    let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
+    std::mem::forget(launched);
+    Ok((pid, start, place))
+}
+pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
+    stop_if_same(pid, start);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid, start) {
+        if Instant::now() >= deadline {
+            return Err(format!("pid {pid} did not exit after termination"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop_serve_since(home, Duration::from_secs(10), Some(start))
+}
+pub fn instance_alive(pid: u32, start: u64) -> bool {
+    alive(pid, start)
+}
+pub fn verify_instance(pid: u32, built_exe: &Path) -> Result<(), String> {
+    let running = image(pid)
+        .ok_or_else(|| format!("stale_build: cannot read the image path of pid {pid}"))?;
+    verify_build(&running, built_exe, &axiom::engine::binary_id)
+}
 impl Launched {
+    pub fn verify_build(&self) -> Result<(), String> {
+        verify_instance(self.child.id(), &self.exe)
+    }
     fn record_service(&self) -> Result<(), String> {
         if let Some(pid) = service_pid(&self.home)? {
             if let Some(start) = creation_time(pid) {
@@ -397,6 +436,249 @@ pub fn strays(exe: &Path, since: SystemTime) -> Vec<u32> {
         })
         .collect()
 }
+struct WindowSnapshot {
+    pid: u32,
+    windows: Vec<WinInfo>,
+    errors: Vec<String>,
+}
+unsafe extern "system" fn visit_watched_window(hwnd: HWND, data: LPARAM) -> i32 {
+    let snapshot = &mut *(data as *mut WindowSnapshot);
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == snapshot.pid {
+        let visible = IsWindowVisible(hwnd) != 0;
+        let mut rect: RECT = mem::zeroed();
+        if visible && GetWindowRect(hwnd, &mut rect) == 0 {
+            if IsWindow(hwnd) != 0 {
+                snapshot.errors.push(format!(
+                    "GetWindowRect failed for pid {pid} window {hwnd:?}"
+                ));
+            }
+        } else {
+            snapshot.windows.push(WinInfo {
+                hwnd: hwnd as usize,
+                pid,
+                rect: (rect.left, rect.top, rect.right, rect.bottom),
+                visible,
+            });
+        }
+    }
+    1
+}
+
+pub struct WindowWatch {
+    stop: Arc<AtomicBool>,
+    violations: Arc<Mutex<Vec<String>>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl WindowWatch {
+    fn polling(mut poll: impl FnMut() -> Vec<String> + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let violations = Arc::new(Mutex::new(Vec::new()));
+        let worker_stop = Arc::clone(&stop);
+        let worker_violations = Arc::clone(&violations);
+        let worker = thread::spawn(move || {
+            loop {
+                let stopping = worker_stop.load(Ordering::Acquire);
+                let errors = poll();
+                {
+                    let mut seen = worker_violations.lock().unwrap();
+                    for error in errors {
+                        if !seen.contains(&error) {
+                            seen.push(error);
+                        }
+                    }
+                }
+                if stopping {
+                    break;
+                }
+                thread::park_timeout(Duration::from_millis(10));
+            }
+        });
+        Self {
+            stop,
+            violations,
+            worker: Some(worker),
+        }
+    }
+    pub fn start(pid: u32, place: Place) -> Self {
+        let mut displays = None;
+        Self::polling(move || {
+            if displays.is_none() {
+                if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+                    .is_null()
+                {
+                    return vec!["window watch cannot set per-monitor DPI awareness".into()];
+                }
+                displays = Some(monitors());
+            }
+            let mut snapshot = WindowSnapshot {
+                pid,
+                windows: Vec::new(),
+                errors: Vec::new(),
+            };
+            let mut foreground_pid = 0;
+            unsafe {
+                if EnumWindows(Some(visit_watched_window), &mut snapshot as *mut _ as LPARAM) == 0 {
+                    snapshot.errors.push("window watch EnumWindows failed".into());
+                }
+                GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground_pid);
+            }
+            snapshot.errors.extend(window_violations(
+                &snapshot.windows,
+                displays.as_ref().unwrap(),
+                place,
+                foreground_pid,
+                pid,
+            ));
+            snapshot.errors
+        })
+    }
+    pub fn check(&self) -> Result<(), String> {
+        let violations = self.violations.lock().unwrap_or_else(|e| e.into_inner());
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations.join("\n"))
+        }
+    }
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            if worker.join().is_err() {
+                self.violations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push("window watch panicked".into());
+            }
+        }
+        self.check()
+    }
+}
+impl Drop for WindowWatch {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, mpsc};
+
+    #[test]
+    fn window_watch_native_wiring_and_poll_interval() {
+        let source: String = include_str!("mod.rs").chars().filter(|c| !c.is_whitespace()).collect();
+        let start = source.split_once("pubfnstart(").unwrap().1
+            .split("pubfncheck(").next().unwrap();
+        for required in ["Self::polling(move||", "EnumWindows(", "Some(visit_watched_window)",
+            "GetForegroundWindow()", "window_violations("] {
+            assert!(start.contains(required), "native start must use the tested worker: {required}");
+        }
+        let polling = source.split_once("fnpolling(").unwrap().1
+            .split("pubfnstart(").next().unwrap();
+        let interval = polling.split_once("thread::park_timeout(Duration::from_millis(")
+            .expect("bounded polling interval").1.split(')').next().unwrap().parse::<u64>().unwrap();
+        assert!((1..=20).contains(&interval));
+    }
+
+    #[test]
+    fn window_watch_retains_late_windows_and_final_snapshot() {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let worker_stage = Arc::clone(&stage);
+        let (sent, received) = mpsc::channel();
+        let test_thread = thread::current().id();
+        let mut watch = WindowWatch::polling(move || {
+            let stage = worker_stage.load(Ordering::Acquire);
+            let monitors = [Monitor {
+                rect: (0, 0, 1000, 800), primary: true,
+                hz: 60, dpi: 96, device: "synthetic primary".into(),
+            }, Monitor {
+                rect: (-1000, 0, 0, 800), primary: false,
+                hz: 60, dpi: 96, device: "synthetic secondary".into(),
+            }];
+            let windows = match stage {
+                1 => vec![WinInfo { hwnd: 4usize as _, pid: 101,
+                    rect: (10, 10, 50, 50), visible: true }],
+                3 => vec![WinInfo { hwnd: 5usize as _, pid: 101,
+                    rect: (-500, 10, -400, 50), visible: true }],
+                _ => vec![WinInfo { hwnd: 6usize as _, pid: 202,
+                    rect: (10, 10, 50, 50), visible: true },
+                    WinInfo { hwnd: 7usize as _, pid: 101,
+                    rect: (10, 10, 50, 50), visible: false }],
+            };
+            let violations = window_violations(&windows, &monitors, Place::Offscreen,
+                if stage == 3 { 101 } else { 202 }, 101);
+            sent.send((stage, thread::current().id())).unwrap();
+            violations
+        });
+        assert!(watch.check().is_ok(), "watch must start successfully");
+        let observed = |wanted| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let (stage, id) = received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("the watch must keep polling without an app launch");
+                assert_ne!(id, test_thread, "poll on the worker thread");
+                if stage == wanted { break; }
+            }
+        };
+        observed(0);
+        assert!(watch.check().is_ok());
+        stage.store(1, Ordering::Release);
+        observed(1);
+        stage.store(2, Ordering::Release);
+        observed(2);
+        assert!(watch.check().is_err(), "a vanished late window must remain recorded");
+        stage.store(3, Ordering::Release);
+        let error = watch.finish().unwrap_err();
+        assert_eq!(error.lines().count(), 4, "deduplicate repeats, retain both HWNDs and foreground: {error}");
+        for message in ["primary", "offscreen", "foreground", "0x4", "0x5"] {
+            assert!(error.contains(message), "missing {message}: {error}");
+        }
+        assert!(watch.worker.is_none(), "finish must join the worker");
+        assert_eq!(watch.finish(), Err(error), "finish must retain the failure");
+    }
+
+    #[test]
+    fn window_watch_reports_worker_panics() {
+        let mut watch = WindowWatch::polling(|| panic!("synthetic sampler panic"));
+        assert!(watch.finish().unwrap_err().contains("window watch panicked"));
+        assert!(watch.worker.is_none());
+    }
+
+    #[test]
+    fn window_watch_finish_during_poll_takes_final_snapshot() {
+        let (entered, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let mut first = true;
+        let mut watch = WindowWatch::polling(move || {
+            if first {
+                first = false;
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+                Vec::new()
+            } else {
+                vec!["late window observed during shutdown".into()]
+            }
+        });
+        assert!(watch.check().is_ok(), "watch must start successfully");
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let stop = Arc::clone(&watch.stop);
+        let finishing = thread::spawn(move || watch.finish());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let stopped_during_poll = stop.load(Ordering::Acquire);
+        release.send(()).unwrap();
+        let result = finishing.join().unwrap();
+        assert!(stopped_during_poll);
+        assert_eq!(result.unwrap_err(), "late window observed during shutdown");
+    }
+}
+
+
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub hwnd: HWND,
@@ -459,6 +741,22 @@ pub mod input {
         for (msg, flags) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
             if unsafe { PostMessageW(hwnd, msg, flags, pos) } == 0 {
                 return Err(format!("PostMessageW click {msg:#x} failed"));
+            }
+        }
+        Ok(())
+    }
+    pub fn post_key(hwnd: HWND, vk: u16) -> Result<(), String> {
+        for (msg, repeat_and_flags) in [(WM_KEYDOWN, 1isize), (WM_KEYUP, (1isize << 30) | (1isize << 31) | 1)] {
+            if unsafe { PostMessageW(hwnd, msg, vk as usize, repeat_and_flags) } == 0 {
+                return Err(format!("PostMessageW key {msg:#x} failed"));
+            }
+        }
+        Ok(())
+    }
+    pub fn post_text(hwnd: HWND, text: &str) -> Result<(), String> {
+        for unit in text.encode_utf16() {
+            if unsafe { PostMessageW(hwnd, WM_CHAR, unit as usize, 1) } == 0 {
+                return Err("PostMessageW char failed".into());
             }
         }
         Ok(())

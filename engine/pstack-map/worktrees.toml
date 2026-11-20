@@ -1,0 +1,307 @@
+[[entry]]
+id = "PM-38"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/storage/worktree.rs::scan", "src/storage/worktree.rs::announce_merged", "src/storage/worktree.rs::remove"]
+tests = [
+  { fn = "tests/writer_worktrees.rs::writer_worktrees_register_in_storage_ledger", first = "beta1-red" },
+  { fn = "tests/storage_worktree.rs::merged_worktree_cleanup_requires_confirmation", first = "pre-existing" },
+  { fn = "tests/storage_worktree.rs::dirty_or_active_worktree_is_preserved", first = "pre-existing" },
+]
+
+[[entry]]
+id = "PL-004"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::settle_writer", "src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-010"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for"]
+tests = [{ fn = "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-012"
+module = "worktrees"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::red_or_unbuilt_candidate_does_not_advance_ref", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-068"
+module = "worktrees"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for"]
+tests = [{ fn = "tests/writer_worktrees.rs::held_worktree_refuses_second_writer", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-077"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for"]
+tests = [{ fn = "tests/writer_worktrees.rs::held_worktree_refuses_second_writer", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-10"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for"]
+tests = [{ fn = "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-22"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-14"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for", "src/storage/worktree.rs::writer_target"]
+tests = [
+  { fn = "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees", first = "beta1-red" },
+  { fn = "tests/storage_worktree.rs::workers_have_distinct_warm_targets", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-118"
+module = "worktrees"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::conflicting_candidate_marked_conflict_ref_unmoved", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-128"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/storage/worktree.rs::scan", "src/storage/worktree.rs::adopt"]
+tests = [{ fn = "tests/storage_worktree.rs::scan_and_adopt_discover_late_caches_idempotently", first = "pre-existing" }]
+
+[[entry]]
+id = "PL-129"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/storage/worktree.rs::remove"]
+tests = [{ fn = "tests/storage_worktree.rs::worktree_not_created_by_engine_never_removed", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-130"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/storage/worktree.rs::remove", "src/orch/worktrees.rs::writer_for"]
+tests = [{ fn = "tests/writer_worktrees.rs::writer_worktrees_register_in_storage_ledger", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-131"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/storage/worktree.rs::remove"]
+tests = [{ fn = "tests/storage_worktree.rs::merged_worktree_cleanup_requires_confirmation", first = "pre-existing" }]
+
+[[entry]]
+id = "PL-132"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/storage/worktree.rs::remove", "src/storage/retention.rs::execute"]
+tests = [{ fn = "tests/storage_retention.rs::every_deletion_is_audited", first = "pre-existing" }]
+
+[[entry]]
+id = "GD-15"
+module = "worktrees"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/storage/worktree.rs::remove", "src/orch/worktrees.rs::writer_for"]
+tests = [
+  { fn = "tests/storage_worktree.rs::dirty_or_active_worktree_is_preserved", first = "pre-existing" },
+  { fn = "tests/writer_worktrees.rs::writer_worktrees_register_in_storage_ledger", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-016"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::land_enabled", "src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::land_false_stops_at_gated", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-019"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::next_row"]
+tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-021"
+module = "worktrees"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::merge_next_with", "src/hook/mod.rs"]
+
+[[entry]]
+id = "PL-037"
+module = "worktrees"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+
+[[entry]]
+id = "PL-042"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::settle_writer"]
+tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-062"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
+
+[[entry]]
+id = "PL-069"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+
+[[entry]]
+id = "PL-092"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::settle_writer", "src/storage/worktree.rs::checkpoint"]
+tests = [{ fn = "tests/writer_worktrees.rs::pause_commits_wip_on_writer_branch", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-116"
+module = "worktrees"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::next_row"]
+tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-119"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
+
+[[entry]]
+id = "PL-133"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/storage/worktree.rs::writer_target", "src/storage/ledger.rs::kept", "src/storage/worktree.rs::remove"]
+tests = [{ fn = "tests/storage_worktree.rs::finished_worktree_target_reclaimed_unless_kept", first = "beta1-red" }]
+deviation = { reason = "Chronos has no iOS simulator surface", evidence = ["src/storage/worktree.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-154"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/storage/worktree.rs::cleanup"]
+tests = [{ fn = "tests/storage_worktree.rs::cleanup_report_shows_space_reclaimed_and_held_back_reasons", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-159"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+
+[[entry]]
+id = "PL-164"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::next_row"]
+
+[[entry]]
+id = "PR-24"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+
+[[entry]]
+id = "GD-55"
+module = "worktrees"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+
+[[entry]]
+id = "GD-57"
+module = "worktrees"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::next_row", "src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-67"
+module = "worktrees"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/worktrees.rs::input_tips", "src/orch/worktrees.rs::land_enabled"]
+tests = [{ fn = "tests/writer_worktrees.rs::writer_branch_bases_only_on_dag_inputs", first = "beta1-red" }]

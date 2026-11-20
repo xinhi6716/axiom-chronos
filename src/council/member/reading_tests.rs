@@ -1,4 +1,5 @@
 use super::agy::{agy_answer, stream_result};
+use crate::council::{ARGON_MODEL, FABLE_MODEL};
 use super::claude_call_tests::fake;
 use super::*;
 
@@ -106,8 +107,6 @@ fn agy_adds_each_readable_dir_stays_in_plan_mode_and_reads_outside_cwd() {
 #[test]
 fn a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin() {
     if crate::council::commands::isolated_home(concat!(module_path!(), "::a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin")) { return; }
-    // The official 3.0.0 wish blocked at its council round with "prompt is too long for a
-    // command line": Argon's prompt (with the dossier) exceeded ARGV_LIMIT_UTF16.
     let d = dirs();
     let stop = AtomicBool::new(false);
     let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
@@ -133,10 +132,10 @@ fn a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin() {
     assert_eq!(last["prompt"].as_str(), Some(long.as_str()));
 }
 
+/// Recorded agy stream-json frames from 2026-11-15, trimmed for the fixture.
 #[test]
 fn stream_result_reads_the_real_agy_stream() {
     if crate::council::commands::isolated_home(concat!(module_path!(), "::stream_result_reads_the_real_agy_stream")) { return; }
-    // Lines the real agy printed on 2026-11-15 for a stream-json turn, trimmed.
     let stdout = concat!(
         "{\"event\":\"init\",\"conversation_id\":\"73fe\",\"init\":{\"model\":\"gemini-4-argon-high\"}}\n",
         "{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"text_delta\":\"\"}}\n",
@@ -187,10 +186,10 @@ fn agy_empty_response_reports_why() {
     assert_eq!(empty.detail.as_deref(), Some("argon: empty response"));
 }
 
+/// Replays the 3.0.0 wish investigation envelope from argon/raw.txt.
 #[test]
 fn the_observed_argon_envelope_is_an_empty_response_not_a_schema_error() {
     if crate::council::commands::isolated_home(concat!(module_path!(), "::the_observed_argon_envelope_is_an_empty_response_not_a_schema_error")) { return; }
-    // The 3.0.0 wish's 01-investigation/argon/raw.txt, trimmed to the fields that matter.
     let envelope = json!({"conversation_id":"cc32a6cd","status":"SUCCESS","response":"","duration_seconds":18.97,"num_turns":1,
         "usage":{"input_tokens":16250,"output_tokens":1110,"thinking_tokens":1003,"cache_read_tokens":0,"total_tokens":17360},
         "denied_actions":[{"action":"read_file","display_name":"ReadFile"}]});
@@ -211,11 +210,9 @@ fn the_observed_argon_envelope_is_an_empty_response_not_a_schema_error() {
         answer.detail.as_deref(),
         Some("agy refused read_file (ReadFile)")
     );
-    // An object without envelope fields is a (wrong) answer, not an empty one.
     let answer = agy_answer(&json!({"wrong": true}), &shape);
     assert_eq!(answer.status, Status::Malformed);
     assert_eq!(answer.detail.as_deref(), Some("argon: $.items: required"));
-    // Prose instead of JSON is reported as what agy said.
     let mut prose = envelope.clone();
     prose["response"] = json!("I could not open the brief, so I have no findings.");
     let answer = agy_answer(&prose, &shape);
@@ -249,7 +246,6 @@ fn fable_reads_outside_cwd_with_read_only_tools_confined_to_the_readable_dirs() 
     for tool in ["Write", "Edit", "Bash", "PowerShell", "WebFetch"] {
         assert!(!argv.iter().any(|a| a.contains(tool)), "{tool} in {argv:?}");
     }
-    // Everything else in the invocation is unchanged.
     assert_eq!(value_of(&argv, "--model"), FABLE_MODEL);
     assert_eq!(value_of(&argv, "--setting-sources"), "local");
     assert!(argv.iter().any(|a| a == "--strict-mcp-config"));

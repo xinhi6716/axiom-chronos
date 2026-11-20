@@ -280,7 +280,7 @@ mod tests {
             let project = fixture.path().join("project");
             std::fs::create_dir(&system).unwrap();
             std::fs::create_dir(&project).unwrap();
-            let output = Command::new(std::env::current_exe().unwrap())
+            let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
                 .args(["--exact", "council::evidence::tests::scratch_rejects_shared_temp_and_project_without_external_fallback", "--nocapture"])
                 .env("AXIOM_SCRATCH_REJECTION_FIXTURE", &project)
                 .env("TMP", &system).env("TEMP", &system).env("TMPDIR", &system)

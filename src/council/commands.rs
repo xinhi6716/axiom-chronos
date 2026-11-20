@@ -14,7 +14,7 @@ pub(super) fn isolated_home(full_name: &str) -> bool {
     let name = full_name.split_once("::").unwrap().1;
     if std::env::var("AXIOM_LIB_HOME_CHILD").as_deref() == Ok(name) { return false; }
     let home = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    let mut command = base::proc::cmd(std::env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"])
         .env("AXIOM_LIB_HOME_CHILD", name).env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());
     let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
@@ -55,7 +55,7 @@ mod tests {
             return;
         }
         let home = tempfile::tempdir().unwrap();
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut command = base::proc::cmd(std::env::current_exe().unwrap());
         command.args(["--exact", "council::commands::tests::unset_member_overrides_refuse_real_binaries", "--nocapture"])
             .env("AXIOM_COMMAND_REFUSAL_CHILD", "1").env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());
         for (variable, _) in variables { command.env_remove(variable); }
