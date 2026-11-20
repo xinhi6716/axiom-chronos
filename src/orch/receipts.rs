@@ -323,10 +323,10 @@ mod tests {
                 store.join(format!("reports/{id}.evidence.tsv")),
                 concat!(
                     "kind\tcommand\texit_code\tcommit\tts\n",
-                    "run\tgpt-worker\t0\tfixture\t2026-11-01T00:00:00Z\n",
-                    "verify\tcheck\t0\tfixture\t2026-11-01T00:00:01Z\n",
-                    "accept\tcheck\t0\tfixture\t2026-11-01T00:00:02Z\n",
-                    "review\tclaude-reviewer\t0\tfixture\t2026-11-01T00:00:03Z\n",
+                    "run\tgpt-worker\t0\tfixture\t2026-11-01T00:00:00.000Z\n",
+                    "verify\tcheck\t0\tfixture\t2026-11-01T00:00:01.000Z\n",
+                    "accept\tcheck\t0\tfixture\t2026-11-01T00:00:02.000Z\n",
+                    "review\tclaude-reviewer\t0\tfixture\t2026-11-01T00:00:03.000Z\n",
                 ),
             )
             .unwrap();

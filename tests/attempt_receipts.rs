@@ -316,6 +316,24 @@ fn report(store: &Path) -> Value {
 }
 
 #[test]
+fn receipts_fail_closed_when_attempt_module_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    let units = store.join("units.tsv");
+    fs::create_dir(&units).unwrap();
+    let mut open = attempt("cannot-read-module", "codex", "gpt-6.1-terra");
+    open.unit = Some("unit".into());
+    assert!(
+        hooks::on_claim(store, &open).is_err(),
+        "an unreadable units table must prevent opening a unit receipt",
+    );
+    assert!(!store.join("receipts/attempts.jsonl").exists());
+    fs::remove_dir(&units).unwrap();
+    hooks::on_claim(store, &open).unwrap();
+    assert_eq!(events(store).len(), 1, "a retry must open exactly one legacy-compatible row");
+}
+
+#[test]
 fn unpriced_model_reported_unknown_not_zero() {
     let home = tempfile::tempdir().unwrap();
     let store = home.path();

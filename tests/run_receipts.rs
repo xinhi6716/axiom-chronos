@@ -113,7 +113,11 @@ fn receipts_run_and_routing_writers_share_ranked_deadlines() {
         drop(routing_guard);
         drop(run_guard);
         writer.join().unwrap();
-        let (run, route) = result.expect("both writers must return while the competing locks are held");
+        assert!(
+            result.is_ok(),
+            "both writers must return while the competing locks are held",
+        );
+        let (run, route) = result.unwrap();
         assert!(
             matches!(run, Err(ref e) if e.kind == "lock_timeout" && e.message.contains("operation=record_run")),
             "run writer must honor the ranked lock deadline: {run:?}",
