@@ -72,7 +72,12 @@ fn name_exists(name: &str, root: &Path, source: Option<&Path>) -> Result<bool, S
         .current_dir(root)
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| format!("cannot run rg: {err}"))?;
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => {
+                "repo symbol checks require ripgrep (rg) on PATH".to_owned()
+            }
+            _ => format!("cannot run rg: {err}"),
+        })?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),

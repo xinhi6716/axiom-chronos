@@ -344,6 +344,7 @@ fn diagnostic(output: &std::process::Output) -> String {
     )
 }
 
+/// Local and CI runs of the repository symbol checks require Git and ripgrep (`rg`) on PATH.
 #[test]
 fn code_name_must_exist_in_repo() {
     let repo = fixture_repo();
