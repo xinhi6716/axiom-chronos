@@ -332,12 +332,12 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
     })
 }
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
-    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Interrupted))
+    clear_claim(store, unit, attempt_id, attempts::AttemptEnd::Interrupted, false)
 }
 pub(super) fn release_after_finish(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
-    clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed))
+    clear_claim(store, unit, attempt_id, attempts::AttemptEnd::Crashed, true)
 }
-fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<attempts::AttemptEnd>) -> Res<()> {
+fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::AttemptEnd, after_finish: bool) -> Res<()> {
     let deadline = base::locks::Rank::Events.deadline();
     loop { let result = super::store::with_lock_until(store, deadline, || {
         let disk = read_claims(store)?;
@@ -357,26 +357,21 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: Option<att
             return Err(Failure::new("conflict", "checkpoint belongs to another attempt"));
         }
         let removed = disk.remove(index);
-        let verified_candidate = settle_as.is_some() && !removed.module.is_empty() && store.join("modules.md").is_file()
+        let verified_candidate = !removed.module.is_empty() && store.join("modules.md").is_file()
             && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
-        let event_guard = base::events::lock_within(store, "release_claim", std::time::Instant::now())?;
-        let end = settle_as.map(|end| cp.as_ref().and_then(|c| c.finished.as_ref()).map_or(end, hooks::finish_end));
-        if let Some(end) = end {
-            hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
-        }
+        let finished = cp.as_ref().and_then(|c| c.finished.as_ref());
+        let needs_events = !after_finish || finished.is_none() || verified_candidate;
+        let event_guard = needs_events.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
+        let end = finished.map_or(settle_as, hooks::finish_end);
+        hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
         if let Some(mut cp) = cp {
             cp.stage = "releasing".into();
             cp.release_module = verified_candidate.then(|| removed.module.clone());
-            cp.release_end = end;
+            cp.release_end = Some(end);
             write_checkpoint(store,&cp)?;
         }
-        if settle_as.is_none() {
-            for peer in &mut disk {
-                peer.peers.retain(|id| id != attempt_id);
-            }
-        }
         save_claims(store, &disk)?;
-        complete_release(store,unit,attempt_id,verified_candidate.then_some((&event_guard,removed.module.as_str())))
+        complete_release(store,unit,attempt_id,event_guard.as_ref().filter(|_| verified_candidate).map(|guard| (guard,removed.module.as_str())))
     }); match result {
         Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => {
             drop(base::events::lock_within(store,"release_claim",deadline)?);
@@ -411,7 +406,7 @@ fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, gua
 }
 fn verified_lock_busy(e: &Failure) -> bool { e.kind == "lock_timeout" && e.message.contains("operation=release_claim") }
 pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
-    match clear_claim(store, unit, attempt_id, Some(attempts::AttemptEnd::Crashed)) {
+    match clear_claim(store, unit, attempt_id, attempts::AttemptEnd::Crashed, false) {
         Ok(()) => true, Err(e) => { eprintln!("{e}"); false }
     }
 }
