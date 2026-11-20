@@ -638,6 +638,15 @@ pub fn run_with_events(
         std::fs::create_dir_all(work.join(name)).map_err(io)?;
     }
     let readable = evidence_dirs(&request.cwd, &home, Some(store), &request.brief);
+    for name in MEMBERS {
+        packet::write_member_manifest(
+            store,
+            &format!("council-{name}"),
+            &request.brief,
+            &readable,
+            Some(&home),
+        )?;
+    }
     let mut meter = Meter::open(
         &dir.join("council-spend.json"),
         &sha256(request.brief.as_bytes()),
