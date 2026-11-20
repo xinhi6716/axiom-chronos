@@ -15,12 +15,15 @@ pub fn compose() {
     COMPOSED.get_or_init(|| {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
-        crate::seams::install_claude_call(Box::new(CouncilClaudeCall))
-            .expect("compose ClaudeCall");
-        crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps))
-            .expect("compose RepoOps");
-        review_stats::install_store_source(Box::new(OrchReviewStoreSource))
-            .expect("compose review_stats StoreSource");
+        for installed in [
+            crate::seams::install_claude_call(Box::new(CouncilClaudeCall)),
+            crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),
+            review_stats::install_store_source(Box::new(OrchReviewStoreSource)),
+        ] {
+            if let Err(error) = installed {
+                assert_eq!(error.kind, "seam_already_installed", "{error}");
+            }
+        }
     });
 }
 
