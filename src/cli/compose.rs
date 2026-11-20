@@ -16,7 +16,7 @@ pub fn compose() {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         for installed in [
-            crate::seams::install_claude_call(Box::new(CouncilClaudeCall)),
+            crate::council::MemberUsage::install_claude_call(),
             crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),
             review_stats::install_store_source(Box::new(OrchReviewStoreSource)),
         ] {
@@ -25,33 +25,6 @@ pub fn compose() {
             }
         }
     });
-}
-
-struct CouncilClaudeCall;
-
-impl crate::seams::ClaudeCall for CouncilClaudeCall {
-    fn call(
-        &self,
-        request: &crate::seams::ClaudeRequest,
-    ) -> Res<(serde_json::Value, crate::seams::CallUsage)> {
-        let (value, usage) = crate::council::claude_call(
-            &Ok(request.command.clone()),
-            &request.model,
-            request.prompt.clone(),
-            &request.cwd,
-            &request.schema,
-            request.timeout,
-        )?;
-        Ok((
-            value,
-            crate::seams::CallUsage {
-                model: usage.model,
-                usd: usage.usd,
-                input_tokens: (usage.input_tokens > 0).then_some(usage.input_tokens),
-                output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
-            },
-        ))
-    }
 }
 
 struct OrchReviewStoreSource;
