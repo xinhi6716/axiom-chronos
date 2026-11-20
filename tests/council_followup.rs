@@ -152,3 +152,56 @@ fn busy_research_program_preserves_the_active_host_and_does_no_work() {
     assert_eq!(result["structuredContent"]["error"]["kind"], "too_few_members");
     assert!(!running.load(Ordering::SeqCst), "a failed program must release the bridge's running flag");
 }
+
+#[test]
+fn unknown_paper_usage_survives_reopen_history_and_estimation() {
+    use axiom::paper::{budget::{self, PaperBudget}, models::PassModels};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = vec!["fable".to_owned()];
+    let mut budget = PaperBudget::open(root, "run", 0.0).unwrap();
+    budget.charge(root, root, "fable", "fable", None, 0).unwrap();
+    drop(budget);
+    PaperBudget::open(root, "run", 0.0).unwrap().finish(root, &models, true).unwrap();
+    let history = axiom::research_program::history::read(root).unwrap();
+    let restored = serde_json::to_value(&history[0].per_provider["fable"]).unwrap();
+    assert_eq!(restored["unpriced_tokens"], serde_json::Value::Null,
+        "paper history must retain an unknown token count across reopen");
+    assert_eq!(restored["price"], "unknown");
+    assert_eq!(restored["usd"], serde_json::Value::Null);
+    let estimate = budget::estimate(root, &models, &PassModels::default()).unwrap();
+    assert_eq!(estimate.per_member["fable"], None);
+    assert_eq!(estimate.unpriced, models);
+    assert!(estimate.priced_usd.is_none() && !estimate.line.contains("$0.00"));
+}
+
+#[test]
+fn a_known_paper_price_and_total_do_not_imply_a_token_split() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut budget = axiom::paper::budget::PaperBudget::open(root, "run", 0.0).unwrap();
+    budget.charge(root, root, "fable", "fable", Some(0.5), 25).unwrap();
+    let path = axiom::paper::paper_dir(root).join("budget.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let row = &saved["spent"]["fable"];
+    assert_eq!(row["input_tokens"], serde_json::Value::Null,
+        "an aggregate-only paper ledger must not persist an observed input split");
+    assert_eq!(row["output_tokens"], serde_json::Value::Null);
+    assert_eq!(row["usd"], 0.5);
+    assert_eq!(row["priced_tokens"], 25);
+}
+
+#[test]
+fn history_averages_large_observed_counts_before_narrowing() {
+    use axiom::research_program::history;
+    let temp = tempfile::tempdir().unwrap();
+    let path = history::path(temp.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let row = json!({"run_id":"one","program_type":"x","models":["a"],"completed":true,"at":"now",
+        "per_provider":{"a":{"priced_usd":0.0,"usd":null,"priced_tokens":0,"unpriced_tokens":u64::MAX,"price":"unknown"}}});
+    fs::write(path, format!("{row}\n{row}\n")).unwrap();
+    let average = std::panic::catch_unwind(|| history::estimate(temp.path(), "x", &["a".into()]));
+    assert!(average.is_ok_and(|result| result.is_ok_and(|estimate|
+        estimate.line().contains("18446744073709551615 tokens unpriced"))),
+        "the average of two maximum observed counts must remain representable");
+}

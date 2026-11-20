@@ -357,4 +357,18 @@ mod production {
             "failed git history must be reported before asking for a plan");
         assert!(case.planning_prompt.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn an_unrepresentable_digest_total_leaves_the_research_complete() {
+        use axiom::research_program::{budget::Budget, program_dir};
+        let case = Run::new(plan());
+        let store = case.temp.path().join("store");
+        let mut budget = Budget::open(&program_dir(&store).join("budget.json"), "store", 0.0).unwrap();
+        budget.charge("prior-a", None, u64::MAX).unwrap();
+        budget.charge("prior-b", None, 1).unwrap();
+        let result = std::panic::catch_unwind(|| case.run());
+        assert!(result.is_ok_and(|value| value.is_ok_and(|digest|
+            digest["complete"] == true && digest["budget"]["unpriced_tokens"].is_null())),
+            "unrepresentable aggregate usage must not prevent delivery of the completed research");
+    }
 }
