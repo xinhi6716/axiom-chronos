@@ -284,8 +284,16 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 ))
             }
             "ready" => {
-                let (text, value) = readiness(store)?;
-                Ok((0, text, value))
+                let ids = super::dag::ready_units(store, usize::MAX)?;
+                let scan = lifecycle::Scan::new(store)?;
+                let waiting: Vec<_> = scan.waiting()?.iter()
+                    .filter(|w| !ids.contains(&w.unit))
+                    .collect();
+                let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
+                for w in &waiting {
+                    text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
+                }
+                Ok((0, text, serde_json::json!({"ready": ids, "waiting": waiting})))
             }
             "verify" => {
                 let repo = Path::new(option("--repo")?);

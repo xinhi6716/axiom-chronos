@@ -383,7 +383,7 @@ fn claim_rechecks_a_withdrawn_offer() {
     let claims = f.store.join("claims.tsv");
     assert!(!claims.exists() || !fs::read_to_string(claims).unwrap().contains("b1\t"));
     assert!(!f.store.join("receipts/attempts.jsonl").exists());
-    f.record("a1", "review", 0);
+    f.verify("a1", false);
     let orch::Begin::Run { attempt_id, .. } =
         orch::begin_unit(&f.store, "b1", "worker", &repo, false).unwrap()
     else {

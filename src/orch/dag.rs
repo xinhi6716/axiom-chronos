@@ -85,6 +85,18 @@ struct Prerequisites {
     empty_modules: Vec<usize>,
 }
 
+impl Input {
+    fn satisfied(&self, verified: &[bool], accepted: &[bool]) -> bool {
+        self.target.is_some_and(|target| {
+            if self.require_accept {
+                accepted[target]
+            } else {
+                verified[target]
+            }
+        })
+    }
+}
+
 struct Dag {
     map: Option<Map>,
     nodes: Vec<Node>,
@@ -95,6 +107,10 @@ struct Dag {
 
 impl Dag {
     fn load(store: &Path) -> Res<Self> {
+        Self::with_units(store, read_units(store)?)
+    }
+
+    fn with_units(store: &Path, units: Vec<Unit>) -> Res<Self> {
         let io = |err: std::io::Error| Failure::new("io", err.to_string());
         let map = match fs::read_to_string(store.join("modules.md")) {
             Ok(text) => Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?),
@@ -107,7 +123,6 @@ impl Dag {
             .enumerate()
             .map(|(i, m)| (m.id.as_str(), i))
             .collect();
-        let units = read_units(store)?;
         let ids: HashMap<_, _> = units
             .iter()
             .enumerate()
@@ -216,6 +231,15 @@ impl Dag {
         }
         result
     }
+
+    fn input_state(&self, index: usize, rows: &[super::Evidence]) -> (bool, bool) {
+        let node = &self.nodes[index];
+        let known = self.map.is_none() || node.module.is_some();
+        let eligible = known && node.brief.is_some();
+        let verified = eligible && derive_state(rows, false) == "verified";
+        let accepted = eligible && derive_state(rows, node.module.is_some()) == "verified";
+        (verified, accepted)
+    }
 }
 
 fn critical_paths(pending: &[bool], edges: &[Prerequisites]) -> Vec<usize> {
@@ -293,8 +317,9 @@ pub(super) fn ready_units_with_states(
         let rows = evidence(store, &node.unit.id)?;
         let state = derive_state(&rows, node.module.is_some());
         let running = claimed.contains(node.unit.id.as_str());
-        accepted[i] = !running && state == "verified";
-        verified[i] = !running && derive_state(&rows, false) == "verified";
+        if !running {
+            (verified[i], accepted[i]) = dag.input_state(i, &rows);
+        }
         pending[i] = !verified[i];
         runnable[i] = !running
             && states.get(&node.unit.track).is_none_or(|s| s != events::MODULE_RELEASED)
@@ -318,15 +343,7 @@ pub(super) fn ready_units_with_states(
         let deps = &edges[i];
         let node = &dag.nodes[i];
         if !deps.empty_modules.is_empty()
-            || !deps.inputs.iter().all(|input| {
-                input.target.is_some_and(|target| {
-                    if input.require_accept {
-                        accepted[target]
-                    } else {
-                        verified[target]
-                    }
-                })
-            })
+            || !deps.inputs.iter().all(|input| input.satisfied(&verified, &accepted))
         {
             continue;
         }
@@ -343,6 +360,35 @@ pub(super) fn ready_units_with_states(
         }
     }
     Ok(out)
+}
+
+pub(super) fn missing_for_claim(
+    store: &Path,
+    unit: &Unit,
+    units: &[Unit],
+    claims: &[super::DiskClaim],
+) -> Res<Vec<String>> {
+    let dag = Dag::with_units(store, units.to_vec())?;
+    let deps = dag.prerequisites(dag.ids[&unit.id]);
+    let mut verified = vec![false; dag.nodes.len()];
+    let mut accepted = vec![false; dag.nodes.len()];
+    for input in &deps.inputs {
+        let Some(target) = input.target else { continue };
+        if !claims.iter().any(|claim| claim.unit == input.id) {
+            let rows = evidence(store, &input.id)?;
+            (verified[target], accepted[target]) = dag.input_state(target, &rows);
+        }
+    }
+    let mut missing: Vec<_> = deps.inputs.into_iter()
+        .filter(|input| !input.satisfied(&verified, &accepted))
+        .map(|input| input.id)
+        .collect();
+    if let Some(map) = dag.map {
+        missing.extend(deps.empty_modules.into_iter().map(|i| {
+            format!("{} (no units registered)", map.modules[i].id)
+        }));
+    }
+    Ok(missing)
 }
 
 pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {
