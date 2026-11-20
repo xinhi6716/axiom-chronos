@@ -2,6 +2,9 @@ pub mod scheduler;
 #[cfg(test)]
 mod read_cost_tests;
 #[cfg(test)]
+#[path = "lifecycle/core/command_read_tests.rs"]
+mod command_read_tests;
+#[cfg(test)]
 use super::evidence::read_count;
 use super::*;
 use crate::base::{self, Failure, Res};

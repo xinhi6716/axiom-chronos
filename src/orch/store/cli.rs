@@ -700,6 +700,8 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
             }
             ("map", _) => {
                 let map_path = store.join("modules.md");
+                #[cfg(test)]
+                crate::orch::evidence::read_count::map();
                 let text = std::fs::read_to_string(&map_path).map_err(|e| {
                     Failure::new("io", format!("cannot read {}: {e}", map_path.display()))
                 })?;

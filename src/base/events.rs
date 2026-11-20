@@ -72,7 +72,14 @@ fn parse(bytes: &[u8]) -> Res<(Vec<Event>, usize)> {
     }
     Ok((events, offset))
 }
+#[cfg(test)]
+thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) fn take_test_reads() -> usize { READS.replace(0) }
+
 fn load(store: &Path) -> Res<(Vec<Event>, usize)> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     match fs::read(store.join("events.jsonl")) {
         Ok(bytes) => parse(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], 0)),

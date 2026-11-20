@@ -1,6 +1,47 @@
 use axiom::orch;
 use std::{fs, path::Path, sync::Barrier};
 
+#[path = "../src/orch/lifecycle/core/command_cost_fixture.rs"]
+mod command_cost_fixture;
+
+#[test]
+fn p95_on_150_units() {
+    use command_cost_fixture::{commands, generate, label, SAMPLES, UNITS};
+    use std::{collections::BTreeMap, process::Command, time::{Duration, Instant}};
+    let mut timings = BTreeMap::<String, Vec<Duration>>::new();
+    let mut failures = Vec::new();
+    for sample in 1..=SAMPLES {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, repo) = generate(temp.path());
+        assert_eq!(orch::read_units(&store).unwrap().len(), UNITS);
+        let home = temp.path().join("home");
+        for args in commands(&repo) {
+            let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
+            cli.current_dir(&repo).env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
+                .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&store).arg("--json").args(&args);
+            let start = Instant::now();
+            let out = cli.output().unwrap();
+            let elapsed = start.elapsed();
+            let name = label(&args);
+            if !out.status.success() {
+                failures.push(format!("{name} sample {sample}: {} {} ({elapsed:?})", out.status, String::from_utf8_lossy(&out.stderr)));
+            }
+            timings.entry(name).or_default().push(elapsed);
+        }
+    }
+    for (command, mut samples) in timings {
+        samples.sort_unstable();
+        assert_eq!(samples.len(), SAMPLES, "{command} must retain every sample");
+        let percentile = |p: usize| samples[(p * SAMPLES).div_ceil(100) - 1];
+        let max = *samples.last().unwrap();
+        eprintln!("A11 {command} n={SAMPLES} p50={:?} p95={:?} p99={:?} max={max:?}", percentile(50), percentile(95), percentile(99));
+        if percentile(95) >= Duration::from_secs(2) || max > Duration::from_secs(60) {
+            failures.push(format!("{command}: p95 {:?}, maximum {max:?}", percentile(95)));
+        }
+    }
+    assert!(failures.is_empty(), "150-unit commands must succeed with p95 < 2 seconds and maximum <= 60 seconds:\n{}", failures.join("\n"));
+}
+
 fn call(store: &Path, args: &[&str]) -> orch::Output {
     orch::run(store, &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(), false, true)
 }
