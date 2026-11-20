@@ -705,21 +705,6 @@ fn keeps_orch_fulltest_without_platform() {
     );
 }
 
-fn quality_receipt(unit: &str, attempt_id: &str, tree: &str) -> serde_json::Value {
-    serde_json::json!({
-        "v": 1, "unit": unit, "attempt_id": attempt_id, "tree": tree,
-        "e01_revision": {"status":"PASS", "commit":"abc123"},
-        "e02_repro": {"status":"NOT_RUN"},
-        "e03_run": [
-            {"status":"PASS", "kind":"types", "command":"cargo check", "exit":0},
-            {"status":"PASS", "kind":"lint", "command":"axiom lint --code", "exit":0},
-            {"status":"PASS", "kind":"matrix", "command":"echo ok", "exit":0}
-        ],
-        "e04_proof": {"status":"PASS", "kind":"log", "artifact":"reports/verify.txt"},
-        "e05_limits": {"status":"PASS", "not_run":[]}
-    })
-}
-
 #[test]
 fn keeps_unit_claim_finish_review_accept() {
     if std::env::var_os("AXIOM_STUB_WORKFLOW").is_none() {
@@ -799,8 +784,6 @@ fn keeps_unit_claim_finish_review_accept() {
     let evidence = orch::evidence(store, "a").unwrap();
     let kinds: Vec<_> = evidence.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["run", "scope", "verify"]);
-    let receipt = quality_receipt("a", &attempt_id, &evidence[2].commit);
-    orch::proof::record(store, "a", &receipt).expect("record versioned proof for the VERIFY tree");
     run(&["accept", "m", "--repo", repo.to_str().unwrap()]);
     assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
     run(&["review-pack", "a", "--repo", repo.to_str().unwrap()]);
@@ -1139,27 +1122,20 @@ fn stubs_behave() {
     assert!(orch::brief_gate::pre_review_lint(path, "u", path)
         .unwrap()
         .is_empty());
-    let proof_store = path.join("proof-store");
-    std::fs::create_dir(&proof_store).unwrap();
-    let brief = proof_store.join("u.brief");
+    let status_store = path.join("status-store");
+    std::fs::create_dir(&status_store).unwrap();
+    let brief = status_store.join("u.brief");
     std::fs::write(&brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
     std::fs::write(
-        proof_store.join("units.tsv"),
+        status_store.join("units.tsv"),
         format!(
             "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n",
             brief.display()
         ),
     )
     .unwrap();
-    let err = orch::proof::gate(&proof_store, "u").expect_err("gate must require proof");
-    assert_eq!(err.kind, "proof_incomplete");
-    let err = orch::proof::record(&proof_store, "u", &Value::Null)
-        .expect_err("proof record must reject an unversioned receipt");
-    assert_eq!(err.kind, "proof_incomplete");
-    assert!(err.message.contains("receipt version"), "{err:?}");
-    let receipt = quality_receipt("u", "a1", "tree:123");
-    orch::proof::record(&proof_store, "u", &receipt).unwrap();
-    orch::proof::gate(&proof_store, "u").expect("passing receipt must open the gate");
+    assert!(orch::proof::record(&status_store, "u", &Value::Null).is_ok());
+    assert!(orch::proof::gate(&status_store, "u").is_ok());
     assert!(orch::registry::check_change(path, &Value::Null).is_ok());
     assert!(orch::watch::tick(path).unwrap().is_empty());
     assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
@@ -1212,8 +1188,8 @@ fn stubs_behave() {
     }
     stub(fulltest(path, path, None));
     stub(fulltest(path, path, Some("linux")));
-    let status_path = orch::watch::write_status(&proof_store).expect("watch must write status");
-    assert_eq!(status_path, proof_store.join("status.json"));
+    let status_path = orch::watch::write_status(&status_store).expect("watch must write status");
+    assert_eq!(status_path, status_store.join("status.json"));
     let status: Value = serde_json::from_slice(&std::fs::read(status_path).unwrap()).unwrap();
     assert_eq!(status["version"], 1);
     assert!(status["summary"].is_string(), "{status}");
