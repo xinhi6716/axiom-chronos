@@ -92,7 +92,7 @@ fn run(opts: Options) -> Res<()> {
         .store
         .ok_or_else(|| Failure::new("invalid_argument", "--store or ORCH_STORE is required"))?;
     let path = store.join("status.json");
-    let mut watcher = None::<FileWake>;
+    let mut watcher = opts.follow.then(|| FileWake::new(&store)).flatten();
     let mut previous = None;
     let mut cursor = opts.since;
     loop {
@@ -138,7 +138,7 @@ fn run(opts: Options) -> Res<()> {
                 watcher = None;
             }
         } else {
-            std::thread::sleep(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(FALLBACK_MS));
         }
     }
 }

@@ -120,7 +120,7 @@ struct Wait {
     forbidden: Option<u64>,
     limited: Option<(u64, u64)>,
     failure: Option<(u64, &'static str, &'static str)>,
-    last_progress: u64,
+    last_progress: Option<u64>,
     patches: BTreeSet<String>,
     patch_at: Option<u64>,
     slop: Option<(String, String, usize, u64)>,
@@ -152,13 +152,17 @@ impl Wait {
             forbidden: None,
             limited: None,
             failure: None,
-            last_progress: start,
+            last_progress: None,
             patches: BTreeSet::new(),
             patch_at: None,
             slop: None,
             verify_ids: BTreeSet::new(),
             from_receipt: false,
         }
+    }
+
+    fn note_progress(&mut self, at: u64) {
+        self.last_progress = Some(self.last_progress.map_or(at, |previous| previous.max(at)));
     }
 
     fn observe(&mut self, event: &Event) {
@@ -188,7 +192,7 @@ impl Wait {
                     }
                     _ => self.limited = None,
                 },
-                "wait_progress" => self.last_progress = self.last_progress.max(at),
+                "wait_progress" => self.note_progress(at),
                 "worker_failure" if self.site.name == "codex" => {
                     self.failure = match text(data, "cause") {
                         Some("context_limit") => Some((at, "context_limit", "smaller_scope")),
@@ -206,11 +210,11 @@ impl Wait {
         if event.kind == "worker_patch" {
             if text(data, "patch_id").is_some_and(|patch| self.patches.insert(patch.into())) {
                 self.patch_at = Some(at);
-                self.last_progress = self.last_progress.max(at);
+                self.note_progress(at);
             }
         }
         if let Some(kind) = ProgressKind::parse(&event.kind) {
-            self.last_progress = self.last_progress.max(at);
+            self.note_progress(at);
             let detail = &data["detail"];
             if kind == ProgressKind::WorkerStarted && self.site.name == "codex" && self.pid.is_none() {
                 self.pid = detail["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
@@ -234,6 +238,7 @@ impl Wait {
     }
 
     fn decision(&self, now: u64, settled: Option<&Value>, alive: Option<bool>, failed_fixes: usize) -> Option<Value> {
+        let progress = self.last_progress.or_else(|| (!self.from_receipt).then_some(self.start));
         let (why, action, since) = if let Some(at) = self.forbidden {
             ("security_403", "alert", at)
         } else if let Some((at, _)) = self.limited.filter(|(_, retry)| *retry > now) {
@@ -264,17 +269,18 @@ impl Wait {
             ("process_gone", self.site.recovery, now)
         } else if let Some((_, _, _, since)) = self.slop.as_ref().filter(|(_, _, count, _)| *count >= 3) {
             ("repeated_slop", "pause", *since)
-        } else if self.site.name == "codex"
-            && self.unit.is_some()
-            && now.saturating_sub(self.patch_at.unwrap_or(self.start)) >= PATCH_STALL_MS
-        {
-            ("no_new_patch", "pause", self.patch_at.unwrap_or(self.start) + PATCH_STALL_MS)
+        } else if let Some(at) = self.patch_at.filter(|at| {
+            self.site.name == "codex" && self.unit.is_some() && now.saturating_sub(*at) >= PATCH_STALL_MS
+        }) {
+            ("no_new_patch", "pause", at + PATCH_STALL_MS)
         } else if self.lease.is_some_and(|until| until <= now) {
             ("lease_expired", self.site.recovery, self.lease?)
         } else if now.saturating_sub(self.start) >= self.site.deadline_ms {
             ("deadline_elapsed", self.site.recovery, self.start + self.site.deadline_ms)
-        } else if self.site.name == "codex" && now.saturating_sub(self.last_progress) >= self.site.stall_ms {
-            ("no_progress", self.site.recovery, self.last_progress + self.site.stall_ms)
+        } else if let Some(at) = progress.filter(|at| {
+            self.site.name == "codex" && now.saturating_sub(*at) >= self.site.stall_ms
+        }) {
+            ("no_progress", self.site.recovery, at + self.site.stall_ms)
         } else {
             return None;
         };
@@ -527,6 +533,12 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
         format!("You have {} pending decision(s).", pending.len())
     };
     let mut summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
+    for row in stuck {
+        if let Some(err) = text(row, "pause_error") {
+            let subject = text(row, "unit").unwrap_or("the wish");
+            summary.push_str(&format!(" Pause unconfirmed for {subject} ({}).", err.replace('_', " ")));
+        }
+    }
     for decision in &pending {
         summary.push_str(&format!(
             " {}: {}.",
@@ -618,8 +630,7 @@ pub fn tick_with(
             if !base::proc::pid_alive(pid) {
                 return Some(false);
             }
-            let _ = start;
-            Some(true)
+            start.zip(super::forensics::process_start(pid)).map(|(expected, actual)| expected == actual)
         },
         Some(&mut pause),
         capture,
@@ -634,7 +645,9 @@ pub fn tick_with(
 
 #[doc(hidden)]
 pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -> Res<Vec<Value>> {
-    run_tick(store, now_ms, |pid, _| alive(pid), None, super::forensics::capture_wait)
+    run_tick(store, now_ms, |pid, _| alive(pid), None, |store, row, _| {
+        super::forensics::capture_wait(store, row, None)
+    })
 }
 
 fn watch_lock(store: &Path) -> Res<fs::File> {
@@ -688,7 +701,9 @@ fn run_tick(
         let Some(mut row) = wait.decision(now, snapshot.settled.get(&wait.attempt), liveness, count) else {
             continue;
         };
-        if let Some(old) = history.iter().find(|old| old["key"] == row["key"]) {
+        let previous = history.iter().rfind(|old| old["key"] == row["key"]);
+        let pause_action = pause.as_mut().filter(|_| row["action"] == "pause");
+        if let Some(old) = previous.filter(|old| pause_action.is_none() || old["pause_confirmed"] == true) {
             if old["why"] != "completion_recovered" {
                 stuck.push(old.clone());
             }
@@ -696,15 +711,34 @@ fn run_tick(
         }
         row["kind"] = json!(if row["action"] == "alert" || row["action"] == "back_off" { "alert" } else { "stall" });
         row["at_ms"] = json!(now);
-        if !matches!(row["why"].as_str(), Some("completion_recovered" | "security_403" | "rate_limited_429")) {
-            match capture(store, &row, None) {
+        if let Some(old) = previous {
+            for key in ["forensics", "forensics_error"] {
+                if let Some(value) = old.get(key) {
+                    row[key] = value.clone();
+                }
+            }
+        } else if !matches!(row["why"].as_str(), Some("completion_recovered" | "security_403" | "rate_limited_429")) {
+            let target = if liveness == Some(true) {
+                wait.pid.zip(wait.pid_start)
+            } else {
+                None
+            };
+            match capture(store, &row, target) {
                 Ok(path) => row["forensics"] = json!(path),
                 Err(err) => row["forensics_error"] = json!(err.message),
             }
         }
-        if row["action"] == "pause" {
-            if let Some(pause) = pause.as_mut() {
-                if let Err(err) = pause(store) {
+        if let Some(action) = pause_action {
+            match action(store) {
+                Ok(_) => row["pause_confirmed"] = json!(true),
+                Err(err) => {
+                    if let Some(old) = previous.filter(|old| {
+                        old["kind"] == "alert" && old["pause_error"] == err.kind
+                    }) {
+                        stuck.push(old.clone());
+                        continue;
+                    }
+                    row["kind"] = json!("alert");
                     row["pause_error"] = json!(err.kind);
                 }
             }
