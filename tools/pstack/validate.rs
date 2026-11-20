@@ -60,7 +60,10 @@ fn mappings(maps: &Path, findings: &mut Vec<String>) -> Vec<(String, Mapping)> {
     let mut paths: Vec<_> = dir
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "toml")
+                && !p.file_name().is_some_and(|name| name == "potato.toml")
+        })
         .collect();
     paths.sort();
     let mut out = Vec::new();

@@ -19,7 +19,8 @@ cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored re
 cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_
 ```
 
-`real_tree_emit_unit_hashes` requires `AXIOM_PSTACK_EMIT` as an output filename.
+`real_tree_emit_unit_hashes` verifies the unit hashes and writes them when
+`AXIOM_PSTACK_EMIT` names an output file.
 `AXIOM_PSTACK_ROOT` optionally selects the reference root; its default is
 `third_party/pstack`. A missing tree is a failure. Enumeration excludes the local
 `SOURCE.json` wrapper, which authenticates every other file by raw-byte SHA256.
@@ -66,5 +67,8 @@ also list named-assertion RED evidence under `## Fail-first evidence` and each
 deviation's id, reason and ruling under `## Pstack adoption`.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
-The development reference-copy checks do not establish production vendoring,
-Rust-port completeness, Linux acceptance, or release evidence.
+PB-11's separate Potato check runs with `cargo test --locked --offline --test
+potato_map`. It expects the core-generated `engine/pstack-map/potato.toml` with
+146 `[[entry]]` records. Adopted or adapted rows link an existing test under
+`src/` or `tests/`. An ignored test counts only with a manual runner entry in
+`engine/arch/ignored.toml`.

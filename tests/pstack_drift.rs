@@ -1368,8 +1368,6 @@ fn real_tree_unit_hashes_current() {
 #[ignore]
 fn real_tree_emit_unit_hashes() {
     let root = real_root();
-    let destination =
-        env::var_os("AXIOM_PSTACK_EMIT").expect("AXIOM_PSTACK_EMIT must name the output file");
     let text = guard::emit_hashes(&root);
     let expected = units(&root);
     let mut emitted = BTreeMap::new();
@@ -1388,7 +1386,9 @@ fn real_tree_emit_unit_hashes() {
         emitted, expected,
         "emit_hashes must include exactly the current units and their hashes"
     );
-    fs::write(PathBuf::from(destination), text).expect("write AXIOM_PSTACK_EMIT output");
+    if let Some(destination) = env::var_os("AXIOM_PSTACK_EMIT") {
+        fs::write(PathBuf::from(destination), text).expect("write AXIOM_PSTACK_EMIT output");
+    }
 }
 
 fn real_release_check() {
@@ -1419,7 +1419,7 @@ fn real_release_check() {
 
 #[test]
 #[ignore]
-fn release_every_named_row_has_entry_and_none_planned() {
+fn release_every_unit_has_mechanism_or_deviation() {
     real_release_check();
 }
 
