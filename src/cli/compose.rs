@@ -39,15 +39,13 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
             &request.schema,
             request.timeout,
         )?;
-        let observed =
-            usage.usd.is_some() || usage.input_tokens > 0 || usage.output_tokens > 0;
         Ok((
             value,
             crate::seams::CallUsage {
                 model: usage.model,
                 usd: usage.usd,
-                input_tokens: observed.then_some(usage.input_tokens),
-                output_tokens: observed.then_some(usage.output_tokens),
+                input_tokens: (usage.input_tokens > 0).then_some(usage.input_tokens),
+                output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
             },
         ))
     }
