@@ -386,6 +386,57 @@ fn duplicate_reconfirmation_advances_after_a_clock_rollback() {
 }
 
 #[test]
+fn correction_advances_after_a_clock_rollback() {
+    let (_temp, home, project) = fixture();
+    let memory = Memory::open(&home).unwrap();
+    let id = memory.record(&record_setup(&home, &project)).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let created: f64 = db
+        .query_row("SELECT created FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let future = created + 86_400.0;
+    db.execute(
+        "UPDATE entries SET corrected=?,confirmed=? WHERE id=?",
+        params![future, created, id],
+    )
+    .unwrap();
+    let reply = memory.correct(id, "revised text").unwrap();
+    let stored: (f64, f64, f64) = db
+        .query_row(
+            "SELECT created,corrected,confirmed FROM entries WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored, (created, future.next_up(), future.next_up()),
+        "correction and confirmation must advance past a persisted correction after a clock rollback"
+    );
+    assert_eq!(reply["corrected"].as_f64(), Some(stored.1));
+    db.execute(
+        "UPDATE entries SET confirmed=? WHERE id=?",
+        params![f64::MAX, id],
+    )
+    .unwrap();
+    assert_eq!(
+        memory.correct(id, "uncommitted text").unwrap_err().kind,
+        "invalid_data"
+    );
+    let kept: (String, f64) = db
+        .query_row(
+            "SELECT body,confirmed FROM entries WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, ("revised text".to_owned(), f64::MAX));
+}
+
+#[test]
 fn typed_record_is_atomic() {
     let (_t, h, p) = fixture();
     let r = record_setup(&h, &p);
@@ -574,7 +625,9 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
     );
     let malformed = memory.lint("p", &project.join("broken-report"));
     assert!(
-        malformed.err().is_some_and(|e| e.kind == "invalid_graph_lint"),
+        malformed
+            .err()
+            .is_some_and(|e| e.kind == "invalid_graph_lint"),
         "memory lint must reject an incomplete graph finding"
     );
 }
@@ -702,12 +755,16 @@ fn lint_reports_bad_graph() {
         .unwrap();
     }
     let diagnostics = |items: Vec<axiom::memory::lint::Problem>| {
-        items.into_iter().map(|item| (item.kind, item.message)).collect::<Vec<_>>()
+        items
+            .into_iter()
+            .map(|item| (item.kind, item.message))
+            .collect::<Vec<_>>()
     };
     let direct = diagnostics(graph::lint::check(&s, &p).unwrap());
     let combined = Memory::open(&h).unwrap().lint("p", &p).map(diagnostics);
     assert_eq!(
-        combined.as_ref().ok(), Some(&direct),
+        combined.as_ref().ok(),
+        Some(&direct),
         "memory lint must retain every built-in graph finding unchanged: {combined:?}"
     );
     let kinds: Vec<_> = direct.iter().map(|(kind, _)| *kind).collect();
