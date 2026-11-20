@@ -1026,6 +1026,13 @@ pub mod pr {
             Err(e) => { stderr.push(format!("error: {e}\n")); (1, stdout, stderr) }
         }
     }
+    pub fn main_to(argv: &[&str], reader: &mut dyn GitHubReader, clock: &mut dyn WatchClock,
+        out: &mut dyn FnMut(&str), err: &mut dyn FnMut(&str)) -> i32 {
+        let (code, stdout, stderr) = main_with(argv, reader, clock);
+        for line in stdout { out(&line); }
+        for line in stderr { err(&line); }
+        code
+    }
     struct RealClock(std::time::Instant);
     impl WatchClock for RealClock {
         fn now(&self) -> f64 { self.0.elapsed().as_secs_f64() }
