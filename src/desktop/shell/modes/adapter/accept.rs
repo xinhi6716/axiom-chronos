@@ -5,6 +5,7 @@ use crate::desktop::{
 };
 use std::prelude::v1::test;
 use std::{
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{mpsc, Mutex},
     thread,
     time::Duration,
@@ -111,8 +112,32 @@ fn mode_source_bounds_and_pages_chat_and_plaza() {
     }
 }
 
+#[test]
+fn feed_reports_an_unreadable_transcript_for_chat_and_plaza() {
+    use crate::{desktop::ux::real::wiring, modes::plaza};
+    let home = tempfile::tempdir().unwrap();
+    let slots = tempfile::tempdir().unwrap();
+    let engine = wiring::production(home.path(), slots.path()).modes;
+    let room = plaza::open(home.path(), None, &[], plaza::access::Budgets(Default::default())).unwrap();
+    let session = room.session.id;
+    let mut sources = [ModeRef::Chat(session.clone()), ModeRef::Plaza(session.clone())]
+        .map(|record| Adapter::new(engine.clone(), record).source);
+    for source in &mut sources {
+        let view = read(source);
+        assert!(view.chat.messages.is_empty() && view.plaza.messages.is_empty());
+    }
+    let transcript = home.path().join("modes/sessions").join(&session).join("transcript.jsonl");
+    std::fs::create_dir(&transcript).unwrap();
+    for source in &mut sources {
+        let error = source.poll(Cursor(0)).err();
+        assert!(error.as_ref().is_some_and(|e| e.kind == "io" && e.message.contains("transcript.jsonl")),
+            "Feed must report the unreadable transcript for {:?}: {error:?}", source.record);
+    }
+}
+
 struct Gate {
     fake: FakeModes,
+    reads: AtomicUsize,
     entered: mpsc::Sender<thread::ThreadId>,
     release: Mutex<mpsc::Receiver<()>>,
 }
@@ -123,6 +148,7 @@ impl ModeEngine for Gate {
         self.fake.chat_send(id, text)
     }
     fn chat(&self, id: &str) -> ChatThread {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.fake.chat(id)
     }
     fn quick_start(&self, request: &QuickRequest) -> Res<String> {
@@ -135,6 +161,7 @@ impl ModeEngine for Gate {
         self.fake.plaza_send(id, ask)
     }
     fn plaza(&self, id: &str) -> PlazaRoom {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.fake.plaza(id)
     }
     fn pin(&self, id: &str, message: u64) -> Res<()> {
@@ -146,11 +173,38 @@ impl ModeEngine for Gate {
 }
 
 #[test]
+fn earlier_page_reads_the_engine_once_per_poll() {
+    let (entered, _) = mpsc::channel();
+    let (_, release) = mpsc::channel();
+    let engine = Arc::new(Gate {
+        fake: FakeModes::new(), reads: AtomicUsize::new(0), entered, release: Mutex::new(release),
+    });
+    let ask = PlazaAsk::Say { text: "hello".into(), mentions: vec![] };
+    for _ in 0..TRANSCRIPT_CAP + 1 {
+        engine.fake.chat_send("chat", "hello").unwrap();
+        engine.fake.plaza_send("plaza", &ask).unwrap();
+    }
+    for record in [ModeRef::Chat("chat".into()), ModeRef::Plaza("plaza".into())] {
+        let chat = matches!(record, ModeRef::Chat(_));
+        let all = if chat { engine.fake.chat("chat").messages } else { engine.fake.plaza("plaza").messages };
+        let mut adapter = Adapter::new(Some(engine.clone()), record);
+        adapter.earlier(all[10].id);
+        let before = engine.reads.load(Ordering::SeqCst);
+        let view = read(&mut adapter.source);
+        let rows = if chat { view.chat.messages } else { view.plaza.messages };
+        assert_eq!(rows, all[..10]);
+        assert_eq!(engine.reads.load(Ordering::SeqCst) - before, 1,
+            "one earlier-page poll must not repeatedly reload growing transcript prefixes");
+    }
+}
+
+#[test]
 fn outbox_dispatch_returns_and_feed_reads_while_model_is_blocked() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let modes = Arc::new(Gate {
         fake: FakeModes::new(),
+        reads: AtomicUsize::new(0),
         entered: entered_tx,
         release: Mutex::new(release_rx),
     });
