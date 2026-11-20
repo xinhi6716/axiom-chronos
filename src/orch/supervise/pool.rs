@@ -1,6 +1,7 @@
 use super::{
     cycle, io, now_ms, process,
     state::{self, Lease, Stage},
+    UnitLint,
 };
 use crate::{
     base::{self, Failure, Res},
@@ -46,10 +47,10 @@ enum Wake {
     Decision(Res<()>),
 }
 
-#[derive(Default)]
 struct Resources {
     writers: Mutex<HashSet<PathBuf>>,
     idle: Mutex<(Vec<String>, Vec<AppServer>)>,
+    lint: UnitLint,
 }
 
 impl Resources {
@@ -73,7 +74,7 @@ impl Resources {
     }
 }
 
-pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
+pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint) -> Res<()> {
     if !store.is_dir() || !repo.is_dir() {
         return Err(Failure::new(
             "invalid_argument",
@@ -83,7 +84,11 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
     let owner = process::Owner::current()?;
     let _run = process::register(store, &owner)?;
     let home = orch::store::storage_context(store).0;
-    let resources = Resources::default();
+    let resources = Resources {
+        writers: Mutex::default(),
+        idle: Mutex::default(),
+        lint,
+    };
     let (tx, rx) = mpsc::channel();
     thread::scope(|scope| {
         let mut tasks = Running(BTreeMap::new());
@@ -283,7 +288,9 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                     Wake::Slot => (),
                     Wake::Decision(result) => {
                         deciding -= 1;
-                        result?;
+                        if let Err(error) = result {
+                            process::log_failure(store, &error);
+                        }
                     }
                     Wake::Finished(unit, result) => {
                         tasks.0.remove(&unit);
@@ -687,7 +694,15 @@ fn worker(
         Ok(report)
     })?;
     *usage = Usage::default();
-    let mut report = cycle::implement(&server, &req, store, unit, repo, Some(stop), &env, &roots)?;
+    let mut report = cycle::implementation_with_lint(
+        &server,
+        &req,
+        store,
+        Some(stop),
+        &env,
+        &roots,
+        &mut || (resources.lint)(store, unit, repo),
+    )?;
     if report["status"] == "completed" {
         resources.checkin(&command, server);
         free();

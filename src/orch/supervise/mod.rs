@@ -16,10 +16,24 @@ pub fn start(store: &Path, repo: &Path) -> Res<u32> {
     process::start(store, repo)
 }
 pub fn run(store: &Path, repo: &Path) -> Res<()> {
-    run_with(store, repo, &super::hooks::RealNeighbours)
+    let result = run_with(store, repo, &super::hooks::RealNeighbours);
+    #[cfg(windows)]
+    if let Err(error) = &result {
+        process::log_failure(store, error);
+    }
+    result
 }
 pub fn run_with(store: &Path, repo: &Path, n: &dyn crate::orch::hooks::Neighbours) -> Res<()> {
-    pool::run(store, repo, n)
+    run_with_lint(store, repo, n, super::brief_gate::pre_review_lint)
+}
+pub type UnitLint = fn(&Path, &str, &Path) -> Res<Vec<Value>>;
+pub fn run_with_lint(
+    store: &Path,
+    repo: &Path,
+    n: &dyn super::hooks::Neighbours,
+    lint: UnitLint,
+) -> Res<()> {
+    pool::run(store, repo, n, lint)
 }
 pub fn status(store: &Path) -> Res<Value> {
     process::status(store)
@@ -107,7 +121,10 @@ pub(crate) fn validate_attempt(store: &Path, unit: &str, attempt: &str) -> Res<(
     }) {
         return Ok(());
     }
-    Err(Failure::new("conflict", format!("stale supervisor attempt for {unit}")))
+    Err(Failure::new(
+        "conflict",
+        format!("stale supervisor attempt for {unit}"),
+    ))
 }
 
 impl From<InputTooLarge> for Failure {

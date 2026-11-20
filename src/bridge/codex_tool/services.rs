@@ -35,7 +35,6 @@ pub(crate) fn install_unit_services() {
                 _ => models.build,
             })
         },
-        sandbox_reason: || crate::sandbox::available().err(),
         worker_price: |model, input, cached_input, output| {
             price::codex_usd(
                 model,

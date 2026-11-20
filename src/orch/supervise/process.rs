@@ -5,10 +5,22 @@ use serde_json::{json, Value};
 use std::{
     ffi::OsStr,
     fs::{self, File, TryLockError},
+    io::Write,
     path::{Path, PathBuf},
     process,
     time::{Duration, Instant},
 };
+
+pub(super) fn log_failure(store: &Path, failure: &Failure) {
+    let logged = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.join("supervise.log"))
+        .and_then(|mut log| writeln!(log, "{failure}"));
+    if let Err(error) = logged {
+        eprintln!("supervise.log: {error}; {failure}");
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct Owner {
@@ -153,7 +165,8 @@ pub(super) fn start(store: &Path, repo: &Path) -> Res<u32> {
             repo.as_os_str(),
         ],
         &store.join("supervise.log"),
-    ).map_err(io)?;
+    )
+    .map_err(io)?;
     let identity = process_start(child);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

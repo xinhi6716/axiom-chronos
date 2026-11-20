@@ -147,11 +147,20 @@ fn detached_supervisor_keeps_its_exit_diagnostic() {
     let parent = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .env("AXIOM_HOME", temp.path())
         .env("AXIOM_DATA_HOME", temp.path())
-        .env("AXIOM_CODEX_CMD", json!(common::fake("fake_codex")).to_string())
-        .args(["orch", "--store"]).arg(&store)
-        .args(["supervise", "start", "--repo"]).arg(temp.path())
-        .output().unwrap();
-    assert!(parent.status.success(), "supervisor must register before the fault: {parent:?}");
+        .env(
+            "AXIOM_CODEX_CMD",
+            json!(common::fake("fake_codex")).to_string(),
+        )
+        .args(["orch", "--store"])
+        .arg(&store)
+        .args(["supervise", "start", "--repo"])
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        parent.status.success(),
+        "supervisor must register before the fault: {parent:?}"
+    );
     axiom::base::atomic_write(&units, b"bad header\n").unwrap();
     let log = store.join("supervise.log");
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -426,9 +435,19 @@ impl PoolFixture {
         }
     }
 
-    fn run_until(&self, mut predicate: impl FnMut(&Value) -> bool) -> (Value, Res<()>) {
+    fn run_until(&self, predicate: impl FnMut(&Value) -> bool) -> (Value, Res<()>) {
+        self.run_until_with(predicate, || {
+            supervise::run_with(&self.store, self.temp.path(), self)
+        })
+    }
+
+    fn run_until_with(
+        &self,
+        mut predicate: impl FnMut(&Value) -> bool,
+        run: impl FnOnce() -> Res<()> + Send,
+    ) -> (Value, Res<()>) {
         thread::scope(|scope| {
-            let runner = scope.spawn(|| supervise::run_with(&self.store, self.temp.path(), self));
+            let runner = scope.spawn(run);
             let deadline = Instant::now() + Duration::from_secs(60);
             let observed = loop {
                 let status = supervise::status(&self.store).unwrap();
@@ -661,6 +680,13 @@ fn adjudication_releases_only_its_interrupted_lease() {
 #[test]
 fn urgent_base_red_unit_uses_default_service_tier() {
     let f = PoolFixture::new(1, 1, "real_ready");
+    let brief = f.store.join("u0.brief");
+    let text = fs::read_to_string(&brief).unwrap();
+    fs::write(
+        &brief,
+        text.replace("GOAL build u0", "GOAL urgent base red"),
+    )
+    .unwrap();
     for (kind, exit_code) in [("run", 0), ("verify", 1)] {
         axiom::orch::append_evidence(
             &f.store,
@@ -816,15 +842,60 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 }
 
 #[test]
+fn lint_correction_uses_the_existing_codex_thread() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    const CORRECTION: &str = "remove the unused branch\nFAKE_WRITE u0.txt";
+    let lint = |store: &Path, unit: &str, _: &Path| {
+        assert!(
+            axiom::orch::evidence(store, unit)?
+                .iter()
+                .all(|row| row.kind != "verify"),
+            "the worker must receive lint feedback before VERIFY"
+        );
+        let seen = store.join("lint-seen");
+        if seen.is_file() {
+            Ok(vec![])
+        } else {
+            fs::write(seen, b"first lint").unwrap();
+            Ok(vec![json!({"for_worker":CORRECTION})])
+        }
+    };
+    let start = Instant::now();
+    let (last, result) = f.run_until_with(
+        |s| s["steps"]["u0"]["stage"] == "done" || start.elapsed() > Duration::from_secs(8),
+        || supervise::run_with_lint(&f.store, f.temp.path(), &f, lint),
+    );
+    result.unwrap();
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "{last}");
+    let rpc = f.rpc();
+    let turns: Vec<_> = rpc.iter().filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(
+        turns.len(),
+        2,
+        "a lint violation must produce a correction turn before VERIFY"
+    );
+    assert_eq!(
+        turns[0]["params"]["threadId"], turns[1]["params"]["threadId"],
+        "the correction must use the existing Codex thread"
+    );
+    assert_eq!(
+        turns[1]["params"]["input"][0]["text"],
+        CORRECTION
+    );
+    assert_eq!(
+        rpc.iter().filter(|r| r["method"] == "thread/start").count(),
+        1
+    );
+}
+
+#[test]
 fn supervised_worker_uses_the_lease_attempt() {
     let f = PoolFixture::new(1, 1, "");
     let (status, outcome) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     outcome.unwrap();
     assert_eq!(status["steps"]["u0"]["stage"], "done", "{status}");
     assert_eq!(
-        axiom::orch::current_attempt(&f.store, "u0")
-            .unwrap()
-            .as_deref(),
+        axiom::orch::current_attempt(&f.store, "u0").unwrap().as_deref(),
         status["steps"]["u0"]["lease"]["attempt_id"].as_str(),
         "the worker evidence and supervisor lease must identify the same attempt"
     );
@@ -1164,18 +1235,12 @@ fn killed_launcher_leaves_real_units_progressing() {
         .filter(|row| row["unit"] == "u0")
         .collect();
     let attempt = &last["steps"]["u0"]["lease"]["attempt_id"];
-    assert_eq!(
-        receipts.len(),
-        2,
-        "one real claim and one settlement: {receipts:?}"
-    );
+    assert_eq!(receipts.len(), 2, "one real claim and one settlement: {receipts:?}");
     assert_eq!(receipts[0]["kind"], "open");
     assert_eq!(receipts[1]["kind"], "settle");
     assert_eq!(&receipts[0]["attempt_id"], attempt);
     assert_eq!(&receipts[1]["attempt_id"], attempt);
-    let routing = axiom::codex::routing::read_snapshot(&f.store, "u0")
-        .unwrap()
-        .unwrap();
+    let routing = axiom::codex::routing::read_snapshot(&f.store, "u0").unwrap().unwrap();
     assert_eq!(
         receipts[1]["model"], routing.model,
         "the settled receipt must retain the model from the worker's routing"

@@ -39,6 +39,12 @@ impl Ticket {
     pub fn blocked(&self, store: &Path, error: &Failure) -> Res<()> {
         self.record(store, "NOT_RUN", &error.kind, json!(error.message))
     }
+
+    fn matches_resolution(&self, event: &Event) -> bool {
+        self.unit == event.unit
+            && self.detail["attempt"] == event.data["attempt"]
+            && self.detail["fence"] == event.data["fence"]
+    }
 }
 
 #[derive(Default)]
@@ -53,31 +59,36 @@ impl Queue {
         let Some(id) = e.data["id"].as_str() else {
             return;
         };
+        if e.kind == "adjudication_resolved" && id.starts_with("interrupted/") {
+            if let Some(cut) = cut(e) {
+                self.resolved_cuts.insert(cut);
+                if self
+                    .pending
+                    .get(id)
+                    .is_some_and(|t| t.matches_resolution(e))
+                {
+                    self.seen.insert(id.into());
+                    self.pending.remove(id);
+                }
+            }
+            return;
+        }
         let role = match e.kind.as_str() {
             "adjudication_pending" => "adjudicator",
             "module_brief_pending" => "architect",
             "review_pending" => "reviewer",
             "core_decision_pending" => "core",
             "supervisor_decision" | "adjudication_resolved" | "decision_resolved" => {
-                if e.kind == "adjudication_resolved" {
-                    if let (Some(unit), Some(attempt), Some(fence)) = (
-                        e.unit.as_deref(),
-                        e.data["attempt"].as_str(),
-                        e.data["fence"].as_u64(),
-                    ) {
-                        if id == format!("interrupted/{attempt}") {
-                            self.resolved_cuts
-                                .insert((unit.into(), attempt.into(), fence));
-                        }
-                    }
-                }
                 self.seen.insert(id.into());
                 self.pending.remove(id);
                 return;
             }
             _ => return,
         };
-        if !self.seen.contains(id) {
+        if !self.seen.contains(id)
+            && !(e.kind == "adjudication_pending"
+                && cut(e).is_some_and(|key| self.resolved_cuts.contains(&key)))
+        {
             self.pending.insert(
                 id.into(),
                 Ticket {
@@ -136,6 +147,13 @@ impl Queue {
         self.seen.insert(id);
         Some(ticket)
     }
+}
+
+fn cut(event: &Event) -> Option<(String, String, u64)> {
+    let unit = event.unit.clone()?;
+    let attempt = event.data["attempt"].as_str()?;
+    let fence = event.data["fence"].as_u64()?;
+    (event.data["id"] == format!("interrupted/{attempt}")).then(|| (unit, attempt.into(), fence))
 }
 
 pub(super) fn limit() -> Res<usize> {
@@ -224,10 +242,14 @@ pub(super) fn dispatch(
         json!({"id":t.id,"role":t.role,"status":"STARTED","model":request.model}),
         |rows| {
             if rows.iter().any(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "supervisor_decision" | "decision_resolved" | "adjudication_resolved"
-                ) && e.data["id"] == t.id
+                e.data["id"] == t.id
+                    && match e.kind.as_str() {
+                        "supervisor_decision" | "decision_resolved" => true,
+                        "adjudication_resolved" => {
+                            !t.id.starts_with("interrupted/") || t.matches_resolution(e)
+                        }
+                        _ => false,
+                    }
             }) {
                 Err(Failure::new(
                     "already_decided",

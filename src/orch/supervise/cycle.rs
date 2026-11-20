@@ -15,7 +15,6 @@ pub(crate) struct Services {
     pub tdd_skill: fn() -> Res<String>,
     pub finish_matrix: fn(&Path, &str, &Path, &str) -> Res<()>,
     pub decision_model: fn(&Path, &Path, &str) -> Res<String>,
-    pub sandbox_reason: fn() -> Option<String>,
     pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,
 }
 
@@ -236,7 +235,7 @@ pub(crate) fn implement(
     })
 }
 
-fn implementation_with_lint(
+pub(super) fn implementation_with_lint(
     server: &AppServer,
     req: &RunRequest,
     store: &Path,
@@ -346,8 +345,7 @@ pub(crate) fn protected_unavailable(
     attempt: &str,
     step: &str,
 ) -> Res<Failure> {
-    let reason = (services()?.sandbox_reason)()
-        .unwrap_or_else(|| "the Codex transport has no confined process launcher".into());
+    let reason = "the Codex transport has no confined process launcher";
     let data = json!({"step":step,"status":"NOT_RUN","attempt_id":attempt,"reason":reason});
     orch::events::append_event(store, "step_not_run", None, Some(unit), data)?;
     Ok(Failure::new(
@@ -359,74 +357,6 @@ pub(crate) fn protected_unavailable(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lint_correction_uses_the_existing_codex_thread() {
-        let home = tempfile::tempdir().unwrap();
-        let log = home.path().join("calls.jsonl");
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/fake_codex.py");
-        let server = AppServer::new(vec![
-            std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into()),
-            "-I".into(),
-            fake.display().to_string(),
-            format!("--fake-log={}", log.display()),
-        ])
-        .with_slots_home(home.path().into());
-        let req = RunRequest {
-            brief: "implement".into(),
-            cwd: home.path().display().to_string(),
-            model: "gpt-6.2-sol".into(),
-            sandbox: "workspace-write".into(),
-            effort: None,
-            output_schema: None,
-            developer_instructions: None,
-            timeout_s: 30,
-            lean: false,
-            keep_plugins: vec![],
-            web_search: false,
-        };
-        let mut checks = 0;
-        let result =
-            implementation_with_lint(&server, &req, home.path(), None, &[], &[], &mut || {
-                checks += 1;
-                Ok(if checks == 1 {
-                    vec![json!({"for_worker":"remove the unused branch"})]
-                } else {
-                    vec![]
-                })
-            })
-            .unwrap();
-        assert_eq!(result["status"], "completed");
-        let records = std::fs::read_to_string(&log).unwrap();
-        let calls: Vec<Value> = records
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect();
-        let turns: Vec<_> = calls
-            .iter()
-            .filter(|r| r["method"] == "turn/start")
-            .collect();
-        assert_eq!(
-            turns.len(),
-            2,
-            "a lint violation must produce a correction turn before VERIFY"
-        );
-        assert_eq!(
-            turns[0]["params"]["threadId"],
-            turns[1]["params"]["threadId"]
-        );
-        assert_eq!(
-            turns[1]["params"]["input"][0]["text"],
-            "remove the unused branch"
-        );
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|r| r["method"] == "thread/start")
-                .count(),
-            1
-        );
-    }
 
     #[test]
     fn overflowing_or_missing_provider_fields_remain_unknown() {
