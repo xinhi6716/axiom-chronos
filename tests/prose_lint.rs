@@ -3,6 +3,8 @@ use std::{fs, process::Command};
 
 #[path = "fixtures/prose/unslop.rs"]
 mod unslop;
+#[path = "fixtures/prose/digest.rs"]
+mod digest;
 use unslop::{fixtures, upstream_unslop};
 
 fn expect(hits: Vec<Hit>, rule: &str) {
