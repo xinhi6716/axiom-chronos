@@ -590,3 +590,45 @@ pub use matrix::*;
 
 #[path = "lifecycle/core/proof_inputs.rs"]
 mod proof_inputs;
+
+#[cfg(test)]
+mod checkpoint_fence_tests {
+    use super::*;
+    use std::fs;
+
+    fn fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        fs::create_dir(store.join("checkpoints")).unwrap();
+        fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu\ta1\tx\tthen\tm\tw\t0\t\n").unwrap();
+        let brief = store.join("u.brief");
+        fs::write(&brief, "GOAL test\nSCOPE x\nVERIFY echo ok\n").unwrap();
+        fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+        fs::write(checkpoint_path(store, "u"), serde_json::to_vec(&serde_json::json!({
+            "unit":"u","attempt":1,"attempt_id":"a1","base_tree":"","brief_sha256":"",
+            "routing":null,"stage":"worker_done","pid":0,"updated":"then"
+        })).unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stale_worker_cannot_write_an_old_checkpoint() {
+        let dir = fixture();
+        let store = dir.path();
+        let claims = store.join("claims.tsv");
+        fs::write(&claims, fs::read_to_string(&claims).unwrap().replace("a1", "a2")).unwrap();
+        let before = fs::read(checkpoint_path(store, "u")).unwrap();
+        let result = checkpoint_worker(store, "u", "a1", Some(&serde_json::json!({"stale":true})));
+        assert!(result.is_err_and(|e| e.kind == "conflict"), "a matching old checkpoint cannot authorize a worker after its disk lease changed");
+        assert_eq!(fs::read(checkpoint_path(store, "u")).unwrap(), before);
+        assert!(checkpoint_stage(store, "u", "a1", "verified", store).is_err_and(|e| e.kind == "conflict"));
+    }
+
+    #[test]
+    fn reviewed_stage_requires_current_review_evidence() {
+        let dir = fixture();
+        let store = dir.path();
+        checkpoint_stage(store, "u", "a1", "reviewed", store).unwrap();
+        assert_ne!(read_checkpoint(store, "u").unwrap().stage, "reviewed", "a review request cannot mark a unit reviewed without passing review evidence");
+    }
+}
