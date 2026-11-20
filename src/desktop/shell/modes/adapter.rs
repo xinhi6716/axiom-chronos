@@ -28,27 +28,6 @@ pub(super) struct ModeSource {
     before: Arc<Mutex<Option<u64>>>,
     quick_id: Arc<Mutex<Option<String>>>,
 }
-fn window<T>(
-    before: Option<u64>,
-    mut read: impl FnMut(usize) -> T,
-    rows: impl Fn(&mut T) -> (&mut Vec<Message>, &mut bool),
-) -> T {
-    let mut limit = TRANSCRIPT_CAP;
-    loop {
-        let mut value = read(limit);
-        let (messages, older) = rows(&mut value);
-        if let Some(before) = before {
-            messages.retain(|m| m.id < before);
-        }
-        if messages.len() >= TRANSCRIPT_CAP || !*older {
-            let extra = messages.len().saturating_sub(TRANSCRIPT_CAP);
-            *older |= extra > 0;
-            messages.drain(..extra);
-            return value;
-        }
-        limit = limit.saturating_add(TRANSCRIPT_CAP);
-    }
-}
 impl Source<View> for ModeSource {
     fn poll(&mut self, cursor: Cursor) -> Res<(Delta<View>, Cursor)> {
         let mut view = View::default();
@@ -56,18 +35,10 @@ impl Source<View> for ModeSource {
             let before = *self.before.lock().unwrap();
             match &self.record {
                 ModeRef::Chat(id) => {
-                    view.chat = window(
-                        before,
-                        |n| engine.chat_recent(id, n),
-                        |v| (&mut v.messages, &mut v.older),
-                    )
+                    view.chat = engine.chat_page(id, before, TRANSCRIPT_CAP)?;
                 }
                 ModeRef::Plaza(id) => {
-                    view.plaza = window(
-                        before,
-                        |n| engine.plaza_recent(id, n),
-                        |v| (&mut v.messages, &mut v.older),
-                    )
+                    view.plaza = engine.plaza_page(id, before, TRANSCRIPT_CAP)?;
                 }
                 ModeRef::Quick(_) => {
                     let id = self.quick_id.lock().unwrap().clone();

@@ -137,6 +137,24 @@ pub trait ModeEngine: Send + Sync + 'static {
         r.older |= keep_recent(&mut r.messages, limit);
         r
     }
+    fn chat_page(&self, thread: &str, before: Option<u64>, limit: usize) -> Res<ChatThread> {
+        let Some(before) = before else {
+            return Ok(self.chat_recent(thread, limit));
+        };
+        let mut page = self.chat(thread);
+        page.messages.retain(|m| m.id < before);
+        page.older |= keep_recent(&mut page.messages, limit);
+        Ok(page)
+    }
+    fn plaza_page(&self, room: &str, before: Option<u64>, limit: usize) -> Res<PlazaRoom> {
+        let Some(before) = before else {
+            return Ok(self.plaza_recent(room, limit));
+        };
+        let mut page = self.plaza(room);
+        page.messages.retain(|m| m.id < before);
+        page.older |= keep_recent(&mut page.messages, limit);
+        Ok(page)
+    }
 }
 #[derive(Default)]
 struct State {

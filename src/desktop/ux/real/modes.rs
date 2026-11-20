@@ -455,38 +455,34 @@ impl ModesEngine {
         home: &Path,
         session: &str,
         kinds: &[&str],
+        before: Option<u64>,
         limit: usize,
-    ) -> (Vec<Message>, bool, Option<modes::Message>) {
-        if runs::load_session(home, session).is_err() {
-            return (vec![], false, None);
+    ) -> Res<(Vec<Message>, bool, Option<modes::Message>)> {
+        runs::load_session(home, session)?;
+        let path = home.join("modes/sessions").join(session).join("transcript.jsonl");
+        let io = |e: std::io::Error| Failure::new("io", format!("{}: {e}", path.display()));
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(io(e)),
+        };
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() {
+            return Err(Failure::new("io", format!("Expected a transcript file at {}", path.display())));
         }
-        let path = home
-            .join("modes")
-            .join("sessions")
-            .join(session)
-            .join("transcript.jsonl");
-        let Ok(mut file) = std::fs::File::open(path) else {
-            return (vec![], false, None);
-        };
-        let Ok(mut pos) = file.seek(SeekFrom::End(0)) else {
-            return (vec![], false, None);
-        };
+        let mut pos = metadata.len();
         const CHUNK: u64 = 64 * 1024;
         let need_route = kinds.contains(&"text");
         let mut messages = Vec::with_capacity(limit.min(256));
         let mut older = false;
         let mut route = None;
         let mut carry = Vec::new();
-        while pos > 0 {
+        'chunks: while pos > 0 {
             let take = pos.min(CHUNK);
             pos -= take;
-            if file.seek(SeekFrom::Start(pos)).is_err() {
-                break;
-            }
+            file.seek(SeekFrom::Start(pos)).map_err(io)?;
             let mut buf = vec![0u8; take as usize];
-            if file.read_exact(&mut buf).is_err() {
-                break;
-            }
+            file.read_exact(&mut buf).map_err(io)?;
             buf.extend_from_slice(&carry);
             carry.clear();
             let slice = if pos > 0 {
@@ -514,9 +510,12 @@ impl ModesEngine {
                     if route.is_none() {
                         route = Some(m);
                     }
+                    if older {
+                        break 'chunks;
+                    }
                     continue;
                 }
-                if !kinds.contains(&m.kind.as_str()) {
+                if before.is_some_and(|id| m.seq >= id) || !kinds.contains(&m.kind.as_str()) {
                     continue;
                 }
                 let Some(from) = author(&m.author) else {
@@ -533,13 +532,12 @@ impl ModesEngine {
                     older = true;
                 }
                 if older && (!need_route || route.is_some()) {
-                    messages.reverse();
-                    return (messages, older, route);
+                    break 'chunks;
                 }
             }
         }
         messages.reverse();
-        (messages, older, route)
+        Ok((messages, older, route))
     }
     fn snapshot_text(home: &Path, session: &str) -> Res<String> {
         runs::load_session(home, session)?;
@@ -623,12 +621,12 @@ impl ModesEngine {
 }
 
 impl ModesEngine {
-    fn plaza_view(&self, room: &str, limit: Option<usize>) -> PlazaRoom {
-        let Ok(Some((home, sid))) = self.plaza_record(room) else {
-            return PlazaRoom {
+    fn plaza_view(&self, room: &str, before: Option<u64>, limit: usize) -> Res<PlazaRoom> {
+        let Some((home, sid)) = self.plaza_record(room)? else {
+            return Ok(PlazaRoom {
                 id: room.into(),
                 ..Default::default()
-            };
+            });
         };
         let budgets = access::load(&home, &sid).ok();
         let spend = access::spend(&home, &sid).ok();
@@ -648,7 +646,7 @@ impl ModesEngine {
             })
             .collect();
         let (messages, older, route) =
-            Self::recent_texts(&home, &sid, &["text", "vote"], limit.unwrap_or(usize::MAX));
+            Self::recent_texts(&home, &sid, &["text", "vote"], before, limit)?;
         let last_route = route
             .and_then(|m| {
                 serde_json::from_value::<Vec<Pick>>(m.data["picks"].clone())
@@ -662,7 +660,7 @@ impl ModesEngine {
                     reason: if note.is_empty() { why } else { note },
                 }
             });
-        PlazaRoom {
+        Ok(PlazaRoom {
             id: room.into(),
             seats,
             messages,
@@ -677,7 +675,7 @@ impl ModesEngine {
                 })
                 .collect(),
             older,
-        }
+        })
     }
 }
 
@@ -703,16 +701,21 @@ impl ModeEngine for ModesEngine {
         self.chat_recent(thread, usize::MAX)
     }
     fn chat_recent(&self, thread: &str, limit: usize) -> ChatThread {
+        self.chat_page(thread, None, limit)
+            .unwrap_or_else(|_| ChatThread { id: thread.into(), ..Default::default() })
+    }
+    fn chat_page(&self, thread: &str, before: Option<u64>, limit: usize) -> Res<ChatThread> {
         let (messages, older, _) = self
             .lookup(&format!("chat:{thread}"), thread)
-            .map(|sid| Self::recent_texts(&self.home, &sid, &["message", "reply"], limit))
+            .map(|sid| Self::recent_texts(&self.home, &sid, &["message", "reply"], before, limit))
+            .transpose()?
             .unwrap_or_default();
-        ChatThread {
+        Ok(ChatThread {
             id: thread.into(),
             messages,
             busy: false,
             older,
-        }
+        })
     }
     fn quick_start(&self, r: &QuickRequest) -> Res<String> {
         let brief = parse_brief(&r.text, r.review);
@@ -893,10 +896,14 @@ impl ModeEngine for ModesEngine {
         }
     }
     fn plaza(&self, room: &str) -> PlazaRoom {
-        self.plaza_view(room, None)
+        self.plaza_recent(room, usize::MAX)
     }
     fn plaza_recent(&self, room: &str, limit: usize) -> PlazaRoom {
-        self.plaza_view(room, Some(limit))
+        self.plaza_page(room, None, limit)
+            .unwrap_or_else(|_| PlazaRoom { id: room.into(), ..Default::default() })
+    }
+    fn plaza_page(&self, room: &str, before: Option<u64>, limit: usize) -> Res<PlazaRoom> {
+        self.plaza_view(room, before, limit)
     }
     fn pin(&self, room: &str, message: u64) -> Res<()> {
         let r = self.plaza_room(room)?;

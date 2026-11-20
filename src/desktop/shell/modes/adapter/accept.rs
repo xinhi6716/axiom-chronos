@@ -5,8 +5,7 @@ use crate::desktop::{
 };
 use std::prelude::v1::test;
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
-    sync::{mpsc, Mutex},
+    sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex},
     thread,
     time::Duration,
 };
@@ -50,6 +49,8 @@ fn mode_pages_use_the_background_adapter_and_feed() {
             ".chat(",
             ".chat_recent(",
             ".plaza_recent(",
+            ".chat_page(",
+            ".plaza_page(",
         ] {
             assert!(
                 !source.contains(direct),
@@ -118,7 +119,8 @@ fn feed_reports_an_unreadable_transcript_for_chat_and_plaza() {
     let home = tempfile::tempdir().unwrap();
     let slots = tempfile::tempdir().unwrap();
     let engine = wiring::production(home.path(), slots.path()).modes;
-    let room = plaza::open(home.path(), None, &[], plaza::access::Budgets(Default::default())).unwrap();
+    let budgets = plaza::access::Budgets(Default::default());
+    let room = plaza::open(home.path(), None, &[], budgets).unwrap();
     let session = room.session.id;
     let mut sources = [ModeRef::Chat(session.clone()), ModeRef::Plaza(session.clone())]
         .map(|record| Adapter::new(engine.clone(), record).source);
@@ -177,7 +179,10 @@ fn earlier_page_reads_the_engine_once_per_poll() {
     let (entered, _) = mpsc::channel();
     let (_, release) = mpsc::channel();
     let engine = Arc::new(Gate {
-        fake: FakeModes::new(), reads: AtomicUsize::new(0), entered, release: Mutex::new(release),
+        fake: FakeModes::new(),
+        reads: AtomicUsize::new(0),
+        entered,
+        release: Mutex::new(release),
     });
     let ask = PlazaAsk::Say { text: "hello".into(), mentions: vec![] };
     for _ in 0..TRANSCRIPT_CAP + 1 {
