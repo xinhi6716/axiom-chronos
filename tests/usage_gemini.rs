@@ -456,6 +456,32 @@ fn named_agy_log_with_unparseable_contents_keeps_usage_unknown() {
 }
 
 #[test]
+fn named_log_without_usage_evidence_keeps_cost_unknown() {
+    let (_home, loc) = fixture(&[]);
+    let path = loc.home.join("logs/20261116-000000-agy-usage-test.jsonl");
+    for contents in ["", "{}", r#"{"conversation_id":"usage-test","usage":{}}"#] {
+        fs::write(&path, contents).unwrap();
+        let run = usage::ledger(&loc, Some("usage-test")).unwrap();
+        assert!(
+            run.totals.usd.is_none(),
+            "a named log with no interpretable usage must keep cost unknown: {contents:?}"
+        );
+        assert_eq!(run.gemini_unreadable.len(), 1);
+        let period = usage::period(&loc, NOW_MS, 1).unwrap();
+        assert!(period.history[0].usd.is_none());
+        assert_eq!(period.runs.len(), 1);
+    }
+    fs::write(&path, r#"{"sessionId":"usage-test","messages":[]}"#).unwrap();
+    let empty_session = usage::ledger(&loc, Some("usage-test")).unwrap();
+    assert!(empty_session.gemini_unreadable.is_empty());
+    assert_eq!(
+        empty_session.totals.usd,
+        Some(0.0),
+        "a complete empty session records no calls"
+    );
+}
+
+#[test]
 fn corrupt_gemini_log_without_init_still_surfaces_unknown() {
     let broken_agy_result = concat!(
         r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
