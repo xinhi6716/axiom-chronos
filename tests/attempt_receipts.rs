@@ -36,6 +36,10 @@ fn events(store: &Path) -> Vec<Value> {
 
 #[test]
 fn receipt_child() {
+    if let Some(store) = std::env::var_os("AXIOM_RECEIPT_RECONCILE_STORE") {
+        attempts::reconcile(Path::new(&store)).unwrap();
+        return;
+    }
     if let Some(store) = std::env::var_os("AXIOM_RECEIPT_FIXTURE_STORE") {
         let id = std::env::var("AXIOM_RECEIPT_FIXTURE_ID").unwrap_or_else(|_| "lost".into());
         let mut claim = attempt(&id, "codex", "gpt-6.1-terra");
@@ -101,8 +105,66 @@ fn killed_attempt_settles_crashed_after_reconcile() {
     ] {
         assert_eq!(row.get(field), Some(&value), "open field {field}");
     }
+    assert!(
+        row["process_start"].as_str().is_some_and(|start| !start.is_empty() && start != "unknown"),
+        "the open receipt must record the owner's process start"
+    );
     assert_eq!(attempts::reconcile(store).unwrap(), ["lost"]);
     assert_eq!(events(store)[1]["end"], "crashed");
+    assert_eq!(events(store)[1]["process_start"], row["process_start"]);
+}
+
+#[test]
+fn reconcile_distinguishes_reused_pids_from_live_and_transferred_owners() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    let pid = std::process::id();
+    for (id, unit) in [
+        ("reused", Some("old")), ("no-claim", None), ("live", None), ("v1-live", None),
+    ] {
+        let mut claim = attempt(id, "codex", "gpt-6.1-terra");
+        claim.unit = unit.map(str::to_owned);
+        hooks::on_claim(store, &claim).unwrap();
+    }
+    crashed_unit(store, "transferred", "resumed");
+    crashed_unit(store, "v1-dead", "gone");
+    let mut journal = String::new();
+    for mut row in events(store) {
+        match row["attempt_id"].as_str().unwrap() {
+            "reused" | "no-claim" => {
+                let start = row["process_start"].as_str().unwrap_or("1");
+                let earlier = start.rsplit_once(':')
+                    .map_or_else(|| "1".to_owned(), |(boot, _)| format!("{boot}:1"));
+                row["process_start"] = json!(earlier);
+            }
+            "v1-live" | "v1-dead" => {
+                row.as_object_mut().unwrap().remove("process_start");
+            }
+            _ => {}
+        }
+        journal.push_str(&row.to_string());
+        journal.push('\n');
+    }
+    fs::write(store.join("receipts/attempts.jsonl"), journal).unwrap();
+    let claims = format!("unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\n\
+        old\treused\tsrc\t2026-01-01\t\t\t{pid}\t\n\
+        resumed\ttransferred\tsrc\t2026-01-01\t\t\t{pid}\t\n");
+    fs::write(store.join("claims.tsv"), claims).unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "receipt_child"])
+        .env("AXIOM_RECEIPT_RECONCILE_STORE", store)
+        .status().unwrap();
+    assert!(status.success(), "the recovery process must finish");
+    let rows = events(store);
+    let ends: Vec<_> = rows.iter().filter(|r| r["kind"] == "settle")
+        .map(|r| (r["attempt_id"].as_str().unwrap(), r["end"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        ends, [("reused", "crashed"), ("no-claim", "crashed"), ("v1-dead", "crashed")],
+        "recovery must settle reused PIDs once while preserving matching, legacy-live and transferred owners"
+    );
+    assert!(attempts::reconcile(store).unwrap().is_empty());
+    assert_eq!(events(store), rows, "replaying recovery must leave the journal unchanged");
 }
 
 #[test]
@@ -323,6 +385,7 @@ fn provider_totals_match_fixture_without_allocating_non_unit_attempts() {
                 ..usage(50_000, 10_000, 5_000)
             },
         ),
+        ("d", "core", "gpt-6.1-sol", usage(100_000, 100_000, 10_000)),
     ] {
         hooks::on_claim(store, &attempt(id, stage, model)).unwrap();
         hooks::on_settle(store, id, AttemptEnd::Completed, &u).unwrap();
@@ -338,9 +401,47 @@ fn provider_totals_match_fixture_without_allocating_non_unit_attempts() {
     assert!((totals["codex"]["gpt-6.1-terra"]["usd"].as_f64().unwrap() - 1.12).abs() < 1e-12);
     assert_eq!(totals["claude"]["claude-opus-5-5"]["input_cached"], 50_000);
     assert!((totals["claude"]["claude-opus-5-5"]["usd"].as_f64().unwrap() - 0.15).abs() < 1e-12);
+    let providers = &r["attempt_usage"]["by_provider"];
+    assert_eq!(providers["codex"]["input_cached"], 500_000,
+        "provider totals must include both Codex models");
+    assert!((totals["codex"]["gpt-6.1-sol"]["usd"].as_f64().unwrap() - 0.31).abs() < 1e-12);
+    for provider in ["codex", "claude"] {
+        let models = totals[provider].as_object().unwrap();
+        for field in ["input_cached", "input_uncached", "output", "unknown_count"] {
+            let sum: u64 = models.values().map(|m| m[field].as_u64().unwrap()).sum();
+            assert_eq!(providers[provider][field], sum, "{provider} {field} must equal the model sum");
+        }
+        for field in ["usd", "known_usd"] {
+            let sum: f64 = models.values().map(|m| m[field].as_f64().unwrap()).sum();
+            assert!((providers[provider][field].as_f64().unwrap() - sum).abs() < 1e-12,
+                "{provider} {field} must equal the model sum");
+        }
+    }
     assert_eq!(r["attempt_usage"]["by_verified_module"], json!({}));
     assert_eq!(r["attempts"][2]["attempt_id"], "c");
     assert_eq!(r["attempts"][2]["end"], "completed");
+}
+
+#[test]
+fn unknown_provider_preserves_unrecognized_models_and_partial_totals() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path();
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    for (model, measured) in [
+        ("unknown", Usage { input_cached: None, ..usage(0, 7, 0) }),
+        ("sonnet", Usage { usd: Some(0.25), price_version: Some("fixture".into()), ..usage(12, 11, 0) }),
+    ] {
+        hooks::on_claim(store, &attempt(model, "review", model)).unwrap();
+        hooks::on_settle(store, model, AttemptEnd::Completed, &measured).unwrap();
+    }
+    let summary = &report(store)["attempt_usage"];
+    assert_eq!(summary["by_provider"], json!({"unknown": {
+        "input_cached": null, "input_uncached": 18, "output": 0,
+        "usd": null, "known_usd": 0.25, "unknown_count": 1
+    }}), "unrecognized models must share the unknown provider and preserve partial totals");
+    assert_eq!(summary["by_model"]["unknown"]["sonnet"]["usd"], 0.25);
+    assert_eq!(summary["by_model"]["unknown"]["unknown"]["unknown_count"], 1);
+    assert_eq!(summary["unknown_usage"], json!(["unknown"]));
 }
 
 fn module_store(store: &Path) {
@@ -495,8 +596,11 @@ fn partial_token_totals_are_null_only_for_the_incomplete_field() {
             hooks::on_settle(store, id, AttemptEnd::Completed, measured).unwrap();
         }
         let summary = &report(store)["attempt_usage"];
-        for group in [&summary["by_model"], &summary["by_verified_module"]["finished"]] {
-            let total = &group["codex"]["gpt-6.1-terra"];
+        for total in [
+            &summary["by_model"]["codex"]["gpt-6.1-terra"],
+            &summary["by_verified_module"]["finished"]["codex"]["gpt-6.1-terra"],
+            &summary["by_provider"]["codex"],
+        ] {
             for (field, sum) in [("input_cached", 0), ("input_uncached", 15), ("output", 9)] {
                 let expected = if field == missing { Value::Null } else { json!(sum) };
                 assert_eq!(total.get(field), Some(&expected),
