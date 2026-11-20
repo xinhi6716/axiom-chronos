@@ -9,7 +9,8 @@ use axiom::{
         i18n::Lang,
         model::{AppState, Screen},
         ux::{
-            seams::{FakePaper, PageImage, PaperCall, Preview},
+            real::paper::SessionPaper,
+            seams::{FakePaper, PageImage, PaperCall, PaperService, Preview},
             CouncilView, Page,
         },
     },
@@ -20,6 +21,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fs,
+    path::Path,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
@@ -495,6 +498,135 @@ fn review_score_is_visible_with_its_finding(cx: &mut TestAppContext) {
             "manuscript.json: intro/p · Novelty is unclear"
         ),
         "the score must display its cited finding",
+    );
+}
+
+fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
+    let goal = axiom::goal::open(
+        &home.path,
+        session,
+        "Review the fixture manuscript",
+        Some(home.path.to_str().unwrap()),
+    )
+    .unwrap();
+    let store = axiom::orch::store_for_goal(&home.path, &goal).unwrap();
+    let prior = std::env::var_os("AXIOM_DATA_HOME");
+    std::env::set_var("AXIOM_DATA_HOME", &home.path);
+    let paper = SessionPaper::new(&home.path);
+    if let Some(prior) = prior {
+        std::env::set_var("AXIOM_DATA_HOME", prior);
+    } else {
+        std::env::remove_var("AXIOM_DATA_HOME");
+    }
+
+    let write = |path: &Path, bytes: &[u8]| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    write(
+        &readiness::final_manuscript_path(&store),
+        include_bytes!("../../fixtures/paper/integrity/manuscript.json"),
+    );
+    write(
+        &paper_dir(&store).join("evidence.json"),
+        br#"{"version":1,"program":"test","question":"Time study","artifacts":[],"claims":[],"evidence":[],"quantities":[],"references":[],"hash":"fixture"}"#,
+    );
+    for path in [
+        readiness::rules_path(&store),
+        readiness::citation_report_path(&store),
+        readiness::numbers_report_path(&store),
+        readiness::compile_report_path(&store),
+        readiness::pdf_path(&store),
+    ] {
+        write(&path, b"fixture input");
+    }
+    for step in [
+        Step::Evidence, Step::Shortlist, Step::Journal, Step::Pass1, Step::Pass2, Step::Pass3,
+        Step::Pass4, Step::Figures, Step::Citations, Step::Numbers, Step::Compile, Step::Render,
+        Step::Disclosure,
+    ] {
+        readiness::record_gate(&store, step, "fixture", true, None).unwrap();
+    }
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/paper/review/iclr.json")).unwrap();
+    let input_hash = review::current_input_hash(&store).unwrap();
+    let record = review::ReviewRecord {
+        verdict: fixture["verdict"].as_str().unwrap().into(),
+        findings: fixture["findings"].as_array().unwrap().clone(),
+        input_hash: input_hash.clone(),
+        model: None,
+        usd: None,
+        tokens: 0,
+        at: "2026-11-20T00:00:00Z".into(),
+        venue: Some("iclr".into()),
+        scores: Some(fixture["scores"].clone()),
+    };
+    write(
+        &paper_dir(&store).join("review/review.json"),
+        &serde_json::to_vec(&record).unwrap(),
+    );
+    readiness::record_gate(&store, Step::Review, &input_hash, true, None).unwrap();
+    (paper, store)
+}
+
+#[test]
+fn session_paper_shows_fixture_score_with_location_issue_and_evidence() {
+    let home = Home::new();
+    let session = "venue-score";
+    let (paper, _) = scored_paper(&home, session);
+    let rows = paper.status(session).unwrap().review_scores;
+    assert_eq!(rows.len(), 5, "desktop status must contain all five current ICLR scores");
+    let contribution = rows.iter().find(|row| row.title == "Contribution · 2 · fair");
+    assert!(contribution.is_some(), "desktop status must show Contribution · 2 · fair: {rows:?}");
+    assert_eq!(
+        contribution.unwrap().findings,
+        ["manuscript.json: intro/p · The introduction repeats the main observation without contrasting it with prior work.\nThe paragraph repeats the abstract's claim that time may increase."],
+        "desktop status must carry the score's cited location, issue and evidence",
+    );
+}
+
+#[test]
+fn session_paper_hides_scores_after_manuscript_or_review_state_changes() {
+    let home = Home::new();
+    let session = "venue-stale";
+    let (paper, store) = scored_paper(&home, session);
+    let visible = || !paper.status(session).unwrap().review_scores.is_empty();
+    assert!(visible(), "desktop status must show scores before inputs go stale");
+
+    let manuscript = readiness::final_manuscript_path(&store);
+    let original = fs::read(&manuscript).unwrap();
+    let mut edited: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    edited["title"] = serde_json::json!("Changed after review");
+    fs::write(&manuscript, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let after_manuscript_edit = visible();
+    fs::write(&manuscript, original).unwrap();
+
+    let fresh = state::load(&store).unwrap().unwrap();
+    let mut stale = fresh.clone();
+    stale.steps.get_mut(&Step::Review).unwrap().output = "different input hash".into();
+    state::save(&store, &stale).unwrap();
+    let after_review_hash_mismatch = visible();
+
+    let mut stale = fresh;
+    stale.steps.get_mut(&Step::Review).unwrap().ok = false;
+    state::save(&store, &stale).unwrap();
+    let after_review_invalidated = visible();
+    assert_eq!(
+        [after_manuscript_edit, after_review_hash_mismatch, after_review_invalidated],
+        [false; 3],
+        "desktop status must hide scores after a manuscript change, a review hash mismatch, or an invalid review",
+    );
+}
+
+#[test]
+fn paper_service_requires_implementations_to_handle_venue_start() {
+    let source = include_str!("../../../src/desktop/ux/seams/paper.rs");
+    let declaration_end = source.split_once("fn start_with_venue(")
+        .and_then(|(_, method)| method.chars().find(|&ch| matches!(ch, ';' | '{')));
+    assert_eq!(
+        declaration_end,
+        Some(';'),
+        "PaperService must require a venue start implementation",
     );
 }
 

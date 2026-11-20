@@ -107,18 +107,11 @@ pub(crate) use venue::ReviewScore;
 #[cfg(feature = "app")]
 pub(crate) fn current_scores(store: &Path) -> Option<Vec<ReviewScore>> {
     let state = state::load(store).ok()??;
-    if !state::current(&state, Step::Review) {
-        return None;
-    }
+    state.steps.get(&Step::Review)?;
     let path = super::paper_dir(store).join("review/review.json");
     let record: ReviewRecord = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let scores = record.scores.as_ref()?;
     let rubric = venue::lookup(record.venue.as_deref()).ok()??;
-    if state.steps.get(&Step::Review)?.output != record.input_hash
-        || current_input_hash(store).ok()? != record.input_hash
-    {
-        return None;
-    }
     let files = input_files(store).ok()?;
     let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
     rubric.validate_scores(scores, &record.findings, &names).ok()?;

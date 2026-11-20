@@ -228,7 +228,6 @@ impl PaperSession {
         on_event: &dyn Fn(&PaperEvent),
         venue: Option<&str>,
     ) -> Res<ReadyStatus> {
-        review::check_venue(venue)?;
         let mut step = Step::Journal;
         let blocked = Cell::new(false);
         let checked = Cell::new(None);
@@ -442,7 +441,7 @@ Template:
                 &emit,
             )?;
             step = Step::Review;
-            let record = review::run_for_session(&cfg, m.reviewer, stop, venue)?;
+            let record = review::run_for_session(&cfg, m.reviewer, stop, None)?;
             check(step, true, &record.verdict, &emit)?;
             let ready = readiness::mark_ready(&self.store, &self.project_root)?;
             if ready.ready {

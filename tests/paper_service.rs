@@ -1,3 +1,5 @@
+mod common;
+
 use axiom::{
     bridge::{paper_tool::ProductionMembers, tools, Bridge, Config},
     council::{self, Status, FABLE_MODEL},
@@ -554,6 +556,62 @@ fn pipeline_reaches_ready_and_checks_in_order() {
     assert!(!status.running);
     assert!(status.last_error.is_none());
 }
+
+fn use_fixture_compiler(c: &Case) {
+    let pdf = c._dir.path().join("fixture.pdf");
+    fs::write(&pdf, include_bytes!("fixtures/paper/pdf/sample.pdf")).unwrap();
+    let script = "import shutil, sys; from pathlib import Path; shutil.copyfile(sys.argv[1], Path(sys.argv[-1]).with_suffix('.pdf'))";
+    fs::create_dir_all(c.session.home.join("paper")).unwrap();
+    fs::write(
+        c.session.home.join("paper/settings.json"),
+        serde_json::to_vec(&json!({
+            "tectonic": [common::python(), "-I", "-c", script, pdf]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn write_with_iclr_persists_scored_review() {
+    let c = Case::new();
+    use_fixture_compiler(&c);
+    c.prepare();
+    let digest = c.session.estimate().unwrap().digest;
+    let m = Members::new("revise");
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/paper/review/iclr.json")).unwrap();
+    m.reviewer.replies.lock().unwrap()[0].output = Some(fixture.clone());
+
+    let result = c.session.write_with_venue(&m.refs(), &digest, &c.stop, &|_| {}, Some("iclr"));
+    assert!(result.is_ok(), "the paper service must complete the ICLR review: {result:?}");
+    let path = paper_dir(&c.session.store).join("review/review.json");
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["venue"], "iclr", "the paper service must persist the selected venue");
+    assert_eq!(saved["scores"], fixture["scores"], "the paper service must persist the review scores");
+}
+
+#[test]
+fn write_with_unknown_venue_rejects_before_any_member_or_charge() {
+    let c = Case::new();
+    use_fixture_compiler(&c);
+    c.prepare();
+    let digest = c.session.estimate().unwrap().digest;
+    let m = Members::new("ready");
+    let before = files(c._dir.path());
+
+    let result = c.session.write_with_venue(
+        &m.refs(), &digest, &c.stop, &|_| {}, Some("unsupported"),
+    );
+    let calls = m.calls();
+    assert!(calls.is_empty(), "unknown venues must fail before any member call, observed {}", calls.len());
+    assert!(
+        matches!(&result, Err(e) if e.kind == "invalid_venue"),
+        "the paper service must report an invalid venue: {result:?}",
+    );
+    assert_eq!(files(c._dir.path()), before, "unknown venues must leave paper and metering files unchanged");
+}
+
 #[test]
 fn invalid_pass_and_cancel_stop_and_persist_error() {
     let c = Case::new();
