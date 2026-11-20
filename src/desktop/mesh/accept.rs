@@ -311,7 +311,7 @@ fn title_source_supplies_chip_and_tooltip() {
         assert_eq!(unit_tooltip_lines(&unit, title), vec![SharedString::from("Plain title"), unit.title]);
             }));
             *outcome.lock().unwrap() = Some(check);
-            cx.quit();
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
         exited.send(()).unwrap();
         if let Err(error) = result.lock().unwrap().take().expect("app callback did not run") {

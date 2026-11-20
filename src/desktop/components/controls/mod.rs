@@ -177,7 +177,7 @@ mod interaction_tests {
                     assert_eq!(interaction.press.value(now), 0.);
                 }));
                 *outcome.lock().unwrap() = Some(checked);
-                cx.quit();
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             });
             exited.send(()).unwrap();
             if let Err(panic) = result
