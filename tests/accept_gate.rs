@@ -146,6 +146,54 @@ fn record_full_rows(store: &Path, rows: &[Value]) {
 }
 
 #[test]
+fn review_round_ci_requires_independent_full_run_provenance() {
+    use validation::{FullTestRecord, CI_FULL_PROVENANCE};
+
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    let windows = full_row(&tree, "windows", 0);
+    let mut ci = full_row(&tree, "linux", 0);
+    ci["provenance"] = json!("ci");
+    ci["run_id"] = json!("fixture-verified-run");
+    let attested = work.path().join(".git/fixture-ci-attestation.json");
+    fs::write(&attested, ci.to_string()).unwrap();
+    CI_FULL_PROVENANCE
+        .set(|repo, row| {
+            let path = repo.join(".git/fixture-ci-attestation.json");
+            Ok(fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<FullTestRecord>(&bytes).ok())
+                .as_ref()
+                == Some(row))
+        })
+        .unwrap();
+
+    let gate = |row: Value| {
+        record_full_rows(store.path(), &[windows.clone(), row]);
+        validation::integration_gate(store.path(), work.path(), &tree)
+    };
+    let mut forged = ci.clone();
+    forged["release_gates"] = json!(["forged-release-proof"]);
+    forged["verified"] = json!(true);
+    assert!(
+        gate(forged).is_err(),
+        "a real CI run ID cannot attest forged release gate results"
+    );
+    let mut missing_id = ci.clone();
+    missing_id["run_id"] = Value::Null;
+    assert!(
+        gate(missing_id).is_err(),
+        "CI full evidence without a run ID cannot authorize integration"
+    );
+    let result = gate(ci);
+    assert!(
+        result.is_ok(),
+        "an independently attested CI run for the current candidate must authorize its platform: {result:?}"
+    );
+}
+
+#[test]
 fn integration_gate_refuses_windows_only_and_red_linux() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();

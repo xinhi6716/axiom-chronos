@@ -8,6 +8,7 @@ const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
 
 pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
+pub static CI_FULL_PROVENANCE: OnceLock<fn(&Path, &FullTestRecord) -> Res<bool>> = OnceLock::new();
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -79,16 +80,17 @@ fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<S
     })
 }
 
-#[derive(Deserialize)]
-struct FullRow {
-    tree: String,
-    platform: String,
-    toolchain: Option<String>,
-    command: String,
-    exit: Option<i32>,
-    provenance: String,
+#[derive(Deserialize, PartialEq, Eq)]
+pub struct FullTestRecord {
+    pub tree: String,
+    pub platform: String,
+    pub toolchain: Option<String>,
+    pub command: String,
+    pub exit: Option<i32>,
+    pub provenance: String,
+    pub run_id: Option<String>,
     #[serde(default)]
-    release_gates: Vec<String>,
+    pub release_gates: Vec<String>,
 }
 
 fn suites(repo: &Path) -> Vec<String> {
@@ -290,14 +292,17 @@ fn run_fulltest(
     })
 }
 
-fn records(store: &Path) -> Res<Vec<FullRow>> {
+fn records(store: &Path) -> Res<Vec<FullTestRecord>> {
     load_rows(&store.join("evidence/full.jsonl"))?
         .into_iter()
         .map(|row| serde_json::from_value(row).map_err(invalid))
         .collect()
 }
 
-fn require_passes<'a>(rows: &'a [FullRow], tree: &str) -> Res<Vec<&'a FullRow>> {
+fn require_passes<'a>(
+    rows: &'a [FullTestRecord],
+    tree: &str,
+) -> Res<Vec<&'a FullTestRecord>> {
     PLATFORMS
         .into_iter()
         .map(|platform| {
