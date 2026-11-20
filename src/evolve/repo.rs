@@ -1,4 +1,7 @@
-use crate::base::{self, Failure, Res};
+use crate::{
+    base::{self, Failure, Res},
+    seams::{RepoCheck, RepoOps},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -119,7 +122,11 @@ pub fn check(dir: &Path, date: &str) -> Res<RepoInfo> {
 }
 
 pub fn create_branch(info: &RepoInfo) -> Res<()> {
-    let output = git(&info.root, &["switch", "-c", &info.branch])?;
+    switch_to_new_branch(&info.root, &info.branch)
+}
+
+fn switch_to_new_branch(root: &Path, branch: &str) -> Res<()> {
+    let output = git(root, &["switch", "-c", branch])?;
     if output.status.success() {
         Ok(())
     } else {
@@ -127,6 +134,24 @@ pub fn create_branch(info: &RepoInfo) -> Res<()> {
             "git",
             String::from_utf8_lossy(&output.stderr).trim(),
         ))
+    }
+}
+
+pub(crate) struct LayaRepoOps;
+
+impl RepoOps for LayaRepoOps {
+    fn check(&self, dir: &Path, date: &str) -> Res<RepoCheck> {
+        let RepoInfo { root, base_commit, branch, original_branch } = check(dir, date)?;
+        Ok(RepoCheck {
+            root,
+            base_commit,
+            branch,
+            original_branch,
+        })
+    }
+
+    fn create_branch(&self, info: &RepoCheck) -> Res<()> {
+        switch_to_new_branch(&info.root, &info.branch)
     }
 }
 

@@ -77,3 +77,14 @@ validator checks its section order, module ids, named regressions, six-goal
 effects and proof/source/confidence fields, plus mutation controls and the
 derived coverage invariants. A passing structure test does not complete P3,
 independent review, missing usage recovery or a controlled performance run.
+
+`release_review.json` holds the second reader's per-sequence reading of the
+original release reasons (immediate refusal, contributing cause, reader class,
+disposition, note), keyed by seq and bound to each reason's sha256.
+`events.release_table` refuses a release with no reader row or a mismatched
+hash, and `events.py --releases` reads the file next to the module. `run.py`
+passes the fin wish id to `sessions.attribute_sessions`, which labels every log
+session attributed, mention_only or unrelated, and `cost_by_attribution` prices
+each class apart from the all-logs total. Failure rows carry `matched_gate`
+(null when no deps::/tokens:: gate matched). `p3_reduce.py` rewrites
+`data/p3/results.json` with the same typed keys on every thread row.

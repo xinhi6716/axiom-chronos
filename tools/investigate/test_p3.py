@@ -108,6 +108,17 @@ Thread 2 (Thread 0x125 (LWP 79) "p3-03-add"):
             with self.assertRaisesRegex(ValueError, "overlap", msg="source is always read-only"):
                 p3.copy_store(source, source / "child")
 
+    def test_every_thread_row_has_the_same_typed_keys(self):
+        frames = [dict(thread="p3-03", wait="claims mutex", source="src/orch/lifecycle.rs:597", symbols_absent=0)]
+        calls = [dict(state="enter", thread="p3-00", call="begin")]
+        result = p3.summarize(calls, "", frames, "linux", "none")
+        for row in result["threads"]:
+            self.assertEqual(sorted(row), ["call", "source", "symbols_absent", "thread", "wait"],
+                             "every thread row carries the same keys, call included")
+            self.assertIsInstance(row["symbols_absent"], bool, "symbols_absent is boolean on every row")
+        late = [r for r in result["threads"] if r["thread"] == "p3-03"][0]
+        self.assertIsNone(late.get("call"), "a thread with no in-flight call keeps an explicit null call")
+
 
 if __name__ == "__main__":
     unittest.main()

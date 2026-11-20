@@ -150,18 +150,65 @@ def validate_rules(rules, modules):
     return ranks
 
 
+def edge_files_map(metrics):
+    return {(edge["from"], edge["to"]): set(edge["files"]) for edge in metrics["edges"]}
+
+
+def covered_owner_files(row):
+    return {file for files in row["owner_files"].values() for file in files}
+
+
+def tightening_problem(old, new, measured_files=None):
+    if (old["method"], old["break_side"]) != (new["method"], new["break_side"]):
+        return "ruled method and break side cannot change"
+    if not set(old["owners"]) <= set(new["owners"]):
+        return "ruled owners may only be extended"
+    active = None if measured_files is None else set(measured_files)
+    if "owner_files" in old:
+        before, after = old["owner_files"], new.get("owner_files", {})
+        if not all(set(files) <= set(after.get(owner, [])) for owner, files in before.items()):
+            return "ruled owner files may only be extended"
+    if "owner_files" in new:
+        if active is not None and not (active <= covered_owner_files(new)):
+            return "owner_files must cover all measured importer files"
+        if "owner_files" not in old and (
+                active is None or not all(active <= set(new["owner_files"].get(owner, []))
+                                          for owner in old["owners"])):
+            return "ruled owner files cannot narrow an unpartitioned owner"
+    return None
+
+
 def attach_rules(metrics, old, rules):
     ranks = validate_rules(rules, metrics["top_modules"])
     ruled = {(row["from"], row["to"]) for row in rules["upward"]}
+    edge_files = edge_files_map(metrics)
+    for row in rules["upward"]:
+        if "owner_files" in row:
+            measured = edge_files.get((row["from"], row["to"]), set())
+            require(measured <= covered_owner_files(row),
+                    "owner_files must cover all measured importer files")
     additions = rules.get("fan_out_additions", {})
     require(isinstance(additions, dict) and set(additions) <= set(ranks), "invalid fan_out_additions")
     for module, targets in additions.items():
         require(strings(targets) and all(target in ranks and target != module
                 and ranks[target] <= ranks[module] for target in targets), "invalid projected sink edge")
     if "layers" in old:
-        require(old["layers"] == rules["layers"] and all(row in rules["upward"] for row in old["upward"]),
-                "existing ruled metadata cannot be changed")
-        return old
+        require(old["layers"] == rules["layers"], "existing ruled metadata cannot be changed")
+        incoming = {(row["from"], row["to"]): row for row in rules["upward"]}
+        kept = []
+        for row in old["upward"]:
+            key = (row["from"], row["to"])
+            require(key in incoming, "existing ruled metadata cannot be changed")
+            problem = tightening_problem(row, incoming[key], edge_files.get(key, set()))
+            require(problem is None, problem)
+            kept.append(incoming[key])
+        known = {(row["from"], row["to"]) for row in old["upward"]}
+        present = set(edge_files)
+        require(not (set(incoming) - known) & present, "ruled upward edge returned after it was resolved")
+        for module, targets in additions.items():
+            require(set(targets) <= set(old["fan_out_targets"].get(module, [])),
+                    "ruled fan-out target cannot be raised")
+        return dict(old, upward=kept)
     result = dict(old)
     result.update(layers=rules["layers"], upward=rules["upward"], fan_out_targets={
         module: sorted(({target for target in metrics["fan_out"].get(module, [])
@@ -170,7 +217,13 @@ def attach_rules(metrics, old, rules):
     return result
 
 
-def reference_failures(candidate, reference):
+def tightened_row(row, reference_rows, measured_files=None):
+    return any((old["from"], old["to"]) == (row["from"], row["to"])
+               and tightening_problem(old, row, measured_files) is None
+               for old in reference_rows)
+
+
+def reference_failures(candidate, reference, metrics=None):
     failures = []
     allowed = (all(pair in reference["cycles"] for pair in candidate["cycles"])
                and all(any(set(group) <= set(old) for old in reference["sccs"])
@@ -182,10 +235,14 @@ def reference_failures(candidate, reference):
     allowed &= all(set(targets) <= set(reference["fan_out"].get(module, []))
                    for module, targets in candidate["fan_out"].items())
     if "layers" in reference:
+        edge_files = None if metrics is None else edge_files_map(metrics)
         allowed &= (candidate.get("layers") == reference["layers"]
                     and candidate.get("fan_out_targets") == reference["fan_out_targets"]
                     and "upward" in candidate
-                    and all(row in reference["upward"] for row in candidate["upward"]))
+                    and all(tightened_row(row, reference["upward"],
+                                          None if edge_files is None
+                                          else edge_files.get((row["from"], row["to"]), set()))
+                            for row in candidate["upward"]))
     if not allowed:
         failures.append(("baseline_growth", [], ["engine/arch/baseline.json"],
                          "candidate baseline increases or reassigns integrator debt",
@@ -213,6 +270,12 @@ def ruled_failures(metrics, old, merging=(), final=False):
                     "break this edge using the R2-3 method; never add an allowance")
             else:
                 assignment = allowed[a, b]
+                if "owner_files" in assignment:
+                    uncovered = set(edge["files"]) - covered_owner_files(assignment)
+                    if uncovered:
+                        add("upward_edge", [a, b], uncovered,
+                            "importer files not covered by owner_files violate the ruled partition",
+                            "remove the upward import or assign the importer file through a council ruling")
                 owners = set(assignment["owners"]) & set(merging)
                 owned_files = set(edge["files"])
                 if "owner_files" in assignment:

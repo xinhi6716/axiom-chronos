@@ -1,6 +1,6 @@
 {
   "method": {
-    "end_to_end_share": 1,
+    "end_to_end_share": 0.1,
     "tuning": "release",
     "unit_count": 150,
     "host": "fixture",
@@ -26,6 +26,9 @@
     {
       "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "claim_text": "equal work",
+      "serial_ms": 500,
+      "component_ms": 100,
+      "end_to_end_ms": 1000,
       "host": {
         "load_1m": 0,
         "cores": 8
@@ -35,6 +38,9 @@
     {
       "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "claim_text": "equal work",
+      "serial_ms": 500,
+      "component_ms": 100,
+      "end_to_end_ms": 1000,
       "host": {
         "load_1m": 0,
         "cores": 8
@@ -44,6 +50,9 @@
     {
       "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "claim_text": "equal work",
+      "serial_ms": 500,
+      "component_ms": 100,
+      "end_to_end_ms": 1000,
       "host": {
         "load_1m": 0,
         "cores": 8
@@ -53,6 +62,9 @@
     {
       "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "claim_text": "equal work",
+      "serial_ms": 500,
+      "component_ms": 100,
+      "end_to_end_ms": 1000,
       "host": {
         "load_1m": 0,
         "cores": 8
@@ -62,6 +74,9 @@
     {
       "script_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "claim_text": "equal work",
+      "serial_ms": 500,
+      "component_ms": 100,
+      "end_to_end_ms": 1000,
       "host": {
         "load_1m": 0,
         "cores": 8
@@ -74,6 +89,22 @@
     "path": "bench.py"
   },
   "metrics": {
+    "orch_accept_ms": {
+      "spread": 0,
+      "p99": 100,
+      "p50": 100,
+      "unit": "ms",
+      "samples": [100, 100, 100, 100, 100],
+      "p95": 100
+    },
+    "end_to_end_ms": {
+      "spread": 0,
+      "p99": 1000,
+      "p50": 1000,
+      "unit": "ms",
+      "samples": [1000, 1000, 1000, 1000, 1000],
+      "p95": 1000
+    },
     "orch_status_ms": {
       "spread": 0,
       "p99": 100,
@@ -134,6 +165,7 @@
     }
   },
   "version": 1,
+  "declared": ["claim", "checklist", "method.limiter", "method.profile_artifact", "method.tuning"],
   "errors": [],
   "claim": {
     "text": "equal work",

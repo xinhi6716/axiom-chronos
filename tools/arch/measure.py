@@ -371,7 +371,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.reference:
                 if old is None:
                     raise ValueError("reference comparison needs a candidate baseline")
-                failures.extend(ratchet.reference_failures(old, ratchet.validate(json.loads(args.reference.read_bytes()))))
+                failures.extend(ratchet.reference_failures(
+                    old, ratchet.validate(json.loads(args.reference.read_bytes())), metrics))
             if failures:
                 ratchet.diagnostic(failures)
                 return 1

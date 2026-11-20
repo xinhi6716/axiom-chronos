@@ -43,6 +43,9 @@ class Run:
     messages: dict
 
 
+MIXED_MODEL = "<mixed-model-session>"
+
+
 def evidence_attempts(root, logs_dir, receipts):
     """Recover only explicitly linked attempts; cumulative sessions cannot be split."""
     paths = set((root / "sessions").rglob("*.jsonl"))
@@ -61,7 +64,7 @@ def evidence_attempts(root, logs_dir, receipts):
                 if incoming_model is None:
                     continue
                 if model is not None and incoming_model != model:
-                    model = "<mixed-model-session>"
+                    model = MIXED_MODEL
                 else:
                     model = incoming_model
             elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
@@ -78,7 +81,7 @@ def evidence_attempts(root, logs_dir, receipts):
         relative = path.relative_to(root).as_posix() if path.is_relative_to(root) else (
             "logs/" + path.relative_to(Path(logs_dir)).as_posix())
         for suffix, sid, resolved_model, counters, started in candidates:
-            if resolved_model is None:
+            if resolved_model is None or resolved_model == MIXED_MODEL:
                 continue
             matches = [r for r in receipts if (
                 (r["started_ms"] == started and

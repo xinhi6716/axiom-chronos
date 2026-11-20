@@ -2,6 +2,30 @@ use super::{Filter, MenuAction, MenuTarget, PanelState, Run, RunGroup, RunStatus
 use gpui_kit::SharedString;
 use std::path::PathBuf;
 
+/// Stable sessions keep popup state across reorders. Repeated fixture sessions
+/// still need distinct views so one card cannot overwrite another's index.
+pub fn row_keys(rows: &[super::LedgerRow], runs: &[Run]) -> Vec<SharedString> {
+    let mut occurrences = std::collections::HashMap::new();
+    rows.iter().map(|row| match row {
+        super::LedgerRow::Divider { status, .. } => format!("divider:{}", status.label()).into(),
+        super::LedgerRow::Card(index) => {
+            let session = &runs[*index].session;
+            let occurrence = occurrences.entry(session).or_insert(0);
+            let key = format!("wish:{occurrence}:{session}").into();
+            *occurrence += 1;
+            key
+        }
+    }).collect()
+}
+
+/// Read metadata follows the loaded snapshot, never an ever-growing session history.
+pub fn retain_read_marks(
+    prefs: &mut crate::desktop::model::facade::settings::UxPrefs,
+    sessions: &std::collections::HashSet<SharedString>,
+) {
+    prefs.read.retain(|session, _| sessions.contains(session.as_str()));
+}
+
 impl Filter {
     pub fn to_key(self) -> &'static str {
         match self {
@@ -40,6 +64,21 @@ pub fn scroll(value: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Restore a fractional pixel offset without building any off-screen rows.
+pub fn restored_list(heights: Vec<f32>, offset: f32) -> crate::desktop::components::VirtualListHandle {
+    let mut handle = crate::desktop::components::VirtualListHandle::variable(heights.clone());
+    let offset = scroll(offset).min((heights.iter().sum::<f32>() - 1.).max(0.));
+    let mut bottom = 0.;
+    for (index, height) in heights.into_iter().enumerate() {
+        bottom += height;
+        if bottom > offset {
+            handle.scroll_to(index, bottom - offset);
+            break;
+        }
+    }
+    handle
 }
 
 pub fn selected_index(groups: &[RunGroup], runs: &[Run], session: Option<&SharedString>) -> Option<usize> {
@@ -100,6 +139,51 @@ pub fn screen_state(panel: &PanelState) -> ScreenState {
         PanelState::Failed(_) => ScreenState::Failed,
         PanelState::Stale(_) => ScreenState::Stale,
     }
+}
+
+/// Keep an injected failure visible until the user retries, even after the
+/// fault plan is cleared. The ordinary empty/stale screens keep their own copy.
+#[derive(Default)]
+pub struct PanelGuard {
+    held: Option<crate::desktop::components::panel::PanelState>,
+    panicked: bool,
+}
+impl PanelGuard {
+    pub fn state(
+        &mut self,
+        panel: &PanelState,
+        fault: Option<&crate::desktop::data::faults::Fault>,
+        slow_elapsed: bool,
+        now_ms: i64,
+    ) -> crate::desktop::components::panel::PanelState {
+        use crate::desktop::{components::panel::PanelState as State, data::faults::Fault};
+        let base = match panel {
+            PanelState::Loading => State::Loading,
+            PanelState::Failed(reason) => State::Failed { reason: reason.to_string() },
+            PanelState::Empty | PanelState::Ready | PanelState::Stale(_) => State::Ready,
+        };
+        let injected = match fault {
+            Some(Fault::Slow { .. }) if !slow_elapsed => Some(State::Loading),
+            Some(Fault::Corrupt) => Some(State::Corrupt { reason: "injected corrupt".into() }),
+            Some(Fault::Missing) => Some(State::Empty),
+            Some(Fault::Stale { age_ms }) => Some(State::Stale { since_ms: now_ms.saturating_sub(*age_ms) }),
+            Some(Fault::Offline) => Some(State::Offline { reason: "injected offline".into() }),
+            Some(Fault::Panic) => {
+                self.held = None;
+                self.panicked |= base == State::Ready;
+                None
+            }
+            Some(Fault::Slow { .. }) => { self.held = None; None }
+            None => None,
+        };
+        if let Some(state) = injected { self.held = Some(state); }
+        if self.panicked && fault != Some(&Fault::Panic) {
+            State::Failed { reason: "panel rendering failed".into() }
+        } else {
+            self.held.clone().unwrap_or(base)
+        }
+    }
+    pub fn retry(&mut self) { *self = Self::default(); }
 }
 #[derive(Default)]
 pub struct Restore {

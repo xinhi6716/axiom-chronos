@@ -34,6 +34,17 @@ def tree_sha256(root):
     return digest.hexdigest()
 
 
+def policy_hash_mismatches(manifest, package):
+    """Compare the policy files in package with the hashes the manifest froze."""
+    mismatches = []
+    for name, suffix in (("tariff", ".json"), ("rules", ".md"), ("scoring", ".md")):
+        path = Path(package) / (name + suffix)
+        field = name + "_sha256"
+        if not path.is_file() or manifest.get(field) != file_sha256(path):
+            mismatches.append(field + ": frozen policy mismatch")
+    return mismatches
+
+
 def verify(manifest_path, fin_store_dir) -> list:
     """Check that the current fin-store bytes match the frozen manifest."""
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -46,11 +57,7 @@ def verify(manifest_path, fin_store_dir) -> list:
     if expected != actual:
         mismatches.append(f"fin_store_sha256: manifest={expected}, recomputed={actual}")
     package = Path(manifest_path).parent
-    for name, suffix in (("tariff", ".json"), ("rules", ".md"), ("scoring", ".md")):
-        path = package / (name + suffix)
-        field = name + "_sha256"
-        if not path.is_file() or manifest.get(field) != file_sha256(path):
-            mismatches.append(field + ": frozen policy mismatch")
+    mismatches.extend(policy_hash_mismatches(manifest, package))
     rules = package / "rules.md"
     try:
         blocks = re.findall(r"```json\s*\n(.*?)\n```", rules.read_text(encoding="utf-8"), re.S)
