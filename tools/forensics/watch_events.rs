@@ -115,3 +115,26 @@ pub(super) fn publish(store: &Path, history: &[Value], observed: &[Event]) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::try_lock;
+
+    #[test]
+    fn releasing_watch_lock_allows_reentry_with_a_duplicate_handle_open() {
+        let store = tempfile::tempdir().unwrap();
+        let acquire = || try_lock(store.path(), "watch.lock", "watch_busy");
+        let lock = acquire().unwrap();
+        let duplicate = lock.try_clone().unwrap();
+        assert!(
+            matches!(acquire(), Err(err) if err.kind == "watch_busy"),
+            "a second writer must stay excluded while the watch lock is held"
+        );
+        drop(lock);
+        assert!(
+            acquire().is_ok(),
+            "a finished watch operation must release its lock while a duplicate handle remains open"
+        );
+        drop(duplicate);
+    }
+}
