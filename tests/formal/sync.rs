@@ -386,5 +386,19 @@ pub fn validate(repo: &Path, record: &Record, rules: &[&str]) -> Result<(), Refu
             );
         }
     }
+    if !has("blocked") {
+        let latest = if record.rerun.is_empty() {
+            &record.as_is
+        } else {
+            &record.rerun
+        };
+        let failed = latest.iter().any(|(_, result)| result == "breaks");
+        if has("bug") != failed {
+            return refuse(
+                "outcome_result_mismatch",
+                format!("{name}: outcomes {:?} disagree with the latest results {latest:?}", record.outcomes),
+            );
+        }
+    }
     Ok(())
 }
