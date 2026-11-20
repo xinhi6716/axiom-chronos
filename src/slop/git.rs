@@ -188,8 +188,13 @@ impl Change {
     }
 
     pub fn intersects(&self, first: usize, last: usize) -> bool {
+        self.first_in(first, last).is_some()
+    }
+
+    pub fn first_in(&self, first: usize, last: usize) -> Option<usize> {
         self.added
             .iter()
-            .any(|range| first < range.end && last >= range.start)
+            .find(|range| first < range.end && last >= range.start)
+            .map(|range| first.max(range.start))
     }
 }

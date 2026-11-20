@@ -41,6 +41,41 @@ pub(super) fn at(git: &Git<'_>, rev: &str) -> Res<Option<Vec<Delay>>> {
         .transpose()
 }
 
+pub(super) fn validate_change(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
+    if base == head
+        || git
+            .text(&[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                base,
+                head,
+                "--",
+                INVENTORY,
+            ])?
+            .is_empty()
+    {
+        return Ok(());
+    }
+    let next = at(git, head)?.ok_or_else(|| {
+        error(
+            "slop_inventory",
+            format!("{INVENTORY}: retain an empty inventory when all sites are removed"),
+        )
+    })?;
+    let previous = match at(git, base)? {
+        Some(rows) => rows,
+        None if base == INITIAL_REVISION => initial_sites(git, base)?,
+        None => {
+            return Err(error(
+                "slop_inventory",
+                format!("{INVENTORY}: missing trusted inventory"),
+            ))
+        }
+    };
+    retired(previous, &next).map(|_| ())
+}
+
 pub(super) fn added<'a>(
     current: &'a [Delay],
     old: &[Delay],
@@ -106,6 +141,19 @@ fn same_site(a: &Delay, b: &Delay) -> bool {
     a.file == b.file && a.snippet == b.snippet && a.class == b.class
 }
 
+fn retired(mut previous: Vec<Delay>, next: &[Delay]) -> Res<Vec<Delay>> {
+    for row in next {
+        let Some(index) = previous.iter().position(|old| same_site(old, row)) else {
+            return Err(error(
+                "slop_inventory",
+                format!("{INVENTORY}: inventory cannot grow"),
+            ));
+        };
+        previous.swap_remove(index);
+    }
+    Ok(previous)
+}
+
 fn initial_sites(git: &Git<'_>, rev: &str) -> Res<Vec<Delay>> {
     let mut sources = BTreeMap::new();
     let mut parsed = BTreeMap::new();
@@ -164,33 +212,25 @@ pub(super) fn ratchet(git: &Git<'_>, base: &str, head: &str) -> Res<()> {
         (None, None) if base == INITIAL_REVISION && head == INITIAL_REVISION => {
             initial_sites(git, head)?
         }
-        (Some(mut baseline), Some(working)) => {
+        (Some(baseline), Some(working)) => {
             if git.revision("HEAD")? != head {
                 return Err(error(
                     "slop_inventory",
                     "--ratchet requires the checked-out HEAD",
                 ));
             }
-            for row in &working {
-                let Some(index) = baseline.iter().position(|old| same_site(old, row)) else {
-                    return Err(error(
-                        "slop_inventory",
-                        format!("{INVENTORY}: inventory cannot grow"),
-                    ));
-                };
-                baseline.swap_remove(index);
-            }
+            let retired = retired(baseline, &working)?;
             let present: BTreeSet<_> = git.paths(head, "")?.into_iter().collect();
             let paths: BTreeSet<_> = working
                 .iter()
-                .chain(&baseline)
+                .chain(&retired)
                 .map(|row| row.file.as_str())
                 .collect();
             let mut all = Vec::new();
             for file in paths.into_iter().filter(|file| present.contains(*file)) {
                 all.extend(sites(git, head, file)?);
             }
-            preserve(all, working, &baseline)?
+            preserve(all, working, &retired)?
         }
         _ => {
             return Err(error(

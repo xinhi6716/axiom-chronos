@@ -6,6 +6,7 @@ use std::{
 };
 
 mod ast;
+mod executors;
 mod git;
 mod inventory;
 mod metrics;
@@ -59,6 +60,7 @@ fn lint(
     layers: Option<&BTreeMap<String, u64>>,
 ) -> Res<Vec<Violation>> {
     let mut violations = Vec::new();
+    inventory::validate_change(git, base, head)?;
     let changes = git.changes(base, head)?;
     let mut parsed = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -111,11 +113,15 @@ fn lint(
         let ix = index.as_ref().filter(|_| file.starts_with("src/"));
         let scan = ast::scan(file, &sources[file], ast, ix)?;
         if let Some(layers) = layers.filter(|_| !S03.exempts(file)) {
-            for edge in scan
-                .edges
-                .iter()
-                .filter(|e| !e.binary && e.from != "crate" && change.intersects(e.line, e.end_line))
-            {
+            for edge in scan.edges.iter().filter(|e| !e.binary && e.from != "crate") {
+                let Some(line) = change.first_in(edge.line, edge.end_line).or_else(|| {
+                    edge.prefix_lines
+                        .iter()
+                        .copied()
+                        .find(|&line| change.includes(line))
+                }) else {
+                    continue;
+                };
                 let rank = |module: &str| {
                     layers.get(module).ok_or_else(|| {
                         error(
@@ -125,7 +131,7 @@ fn lint(
                     })
                 };
                 if rank(&edge.from)? < rank(&edge.to)? {
-                    violations.push(S03.finding(file, edge.line));
+                    violations.push(S03.finding(file, line));
                 }
             }
         }
@@ -235,10 +241,7 @@ fn run(args: &[String]) -> Res<i32> {
     let mut options = args.iter().map(String::as_str);
     let (mut base, mut head, mut ratchet) = ("HEAD^", "HEAD", false);
     let mut seen = BTreeSet::new();
-    for _ in 0..args.len() {
-        let Some(option) = options.next() else {
-            break;
-        };
+    while let Some(option) = options.next() {
         if !seen.insert(option) {
             return Err(error("slop_usage", format!("duplicate option {option}")));
         }

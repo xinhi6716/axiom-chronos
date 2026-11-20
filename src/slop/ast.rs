@@ -1,4 +1,4 @@
-use super::git::error;
+use super::{executors::Executors, git::error};
 use crate::base::{Failure, Res};
 use proc_macro2::Span;
 use serde::Serialize;
@@ -16,12 +16,13 @@ struct Import {
     path: Names,
     local: Option<String>,
     span: Span,
+    prefix_lines: Vec<usize>,
 }
 
-fn imports(tree: &UseTree, path: &mut Names, out: &mut Vec<Import>) {
+fn imports(tree: &UseTree, path: &mut Vec<(String, usize)>, out: &mut Vec<Import>) {
     let (local, span, component) = match tree {
         UseTree::Path(node) => {
-            path.push(ident(&node.ident));
+            path.push((ident(&node.ident), node.ident.span().start().line));
             imports(&node.tree, path, out);
             path.pop();
             return;
@@ -33,7 +34,7 @@ fn imports(tree: &UseTree, path: &mut Names, out: &mut Vec<Import>) {
             return;
         }
         UseTree::Name(node) if node.ident == "self" && !path.is_empty() => {
-            (path.last().cloned(), node.span(), None)
+            (path.last().map(|(name, _)| name.clone()), node.span(), None)
         }
         UseTree::Name(node) => (
             Some(ident(&node.ident)),
@@ -47,12 +48,13 @@ fn imports(tree: &UseTree, path: &mut Names, out: &mut Vec<Import>) {
         ),
         UseTree::Glob(node) => (None, node.span(), Some("*".into())),
     };
-    let mut parts = path.clone();
+    let mut parts: Names = path.iter().map(|(name, _)| name.clone()).collect();
     parts.extend(component);
     out.push(Import {
         path: parts,
         local,
         span,
+        prefix_lines: path.iter().map(|(_, line)| *line).collect(),
     });
 }
 
@@ -326,6 +328,8 @@ pub(super) struct Edge {
     pub binary: bool,
     #[serde(skip)]
     pub end_line: usize,
+    #[serde(skip)]
+    pub prefix_lines: Vec<usize>,
 }
 
 pub(super) struct Ignore {
@@ -372,6 +376,7 @@ pub(super) fn scan(file: &str, text: &str, ast: &syn::File, index: Option<&Index
         index,
         binary: file == "src/main.rs" || file.starts_with("src/bin/"),
         scopes: vec![bindings(&ast.items)],
+        executors: Executors::default(),
         is_test: inherited_test || file.starts_with("tests/") || test_only(&ast.attrs),
         function: String::new(),
         result: Scan {
@@ -399,6 +404,7 @@ struct Scanner<'a> {
     index: Option<&'a Index>,
     module: Names,
     scopes: Vec<Bindings>,
+    executors: Executors,
     binary: bool,
     is_test: bool,
     function: String,
@@ -432,7 +438,14 @@ impl Scanner<'_> {
         path
     }
 
-    fn edge(&mut self, path: &[String], first: Span, last: Span, reexport: bool, import: bool) {
+    fn edge(
+        &mut self,
+        path: &[String],
+        first: Span,
+        last: Span,
+        reexport: bool,
+        prefix_lines: Option<Vec<usize>>,
+    ) {
         let Some(index) = self.index else {
             return;
         };
@@ -456,7 +469,11 @@ impl Scanner<'_> {
                     .cloned()
                     .collect()
             }
-            Some(name) if import && self.module.is_empty() && index.top.contains(name) => expanded,
+            Some(name)
+                if prefix_lines.is_some() && self.module.is_empty() && index.top.contains(name) =>
+            {
+                expanded
+            }
             _ => return,
         };
         let mut visited = BTreeSet::new();
@@ -504,6 +521,7 @@ impl Scanner<'_> {
             file: self.file.to_owned(),
             line: first.start().line,
             end_line: last.end().line,
+            prefix_lines: prefix_lines.unwrap_or_default(),
             symbol: pieces.join("::"),
             test_only: self.is_test,
             via,
@@ -556,18 +574,6 @@ impl Scanner<'_> {
     }
 }
 
-fn executor(expr: &Expr) -> bool {
-    match expr {
-        Expr::MethodCall(call) => {
-            call.method == "background_executor"
-                || call.method == "foreground_executor"
-                || (call.method == "clone" && executor(&call.receiver))
-        }
-        Expr::Paren(expr) => executor(&expr.expr),
-        _ => false,
-    }
-}
-
 impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
         let Some((_, items)) = &node.content else {
@@ -589,7 +595,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 syn::Stmt::Item(item) => Some(item),
                 _ => None,
             })));
+        self.executors.enter();
         visit::visit_block(self, node);
+        self.executors.leave();
         self.scopes.pop();
     }
 
@@ -622,7 +630,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 reason,
             });
         }
+        let executors = std::mem::replace(&mut self.executors, Executors::function(&node.sig));
         visit::visit_item_fn(self, node);
+        self.executors = executors;
         self.is_test = test;
         self.function = function;
     }
@@ -631,7 +641,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         let test = self.is_test;
         self.is_test |= test_only(&node.attrs);
         let function = std::mem::replace(&mut self.function, ident(&node.sig.ident));
+        let executors = std::mem::replace(&mut self.executors, Executors::function(&node.sig));
         visit::visit_impl_item_fn(self, node);
+        self.executors = executors;
         self.function = function;
         self.is_test = test;
     }
@@ -646,14 +658,20 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         imports(&node.tree, &mut Vec::new(), &mut leaves);
         let reexport = matches!(node.vis, syn::Visibility::Public(_));
         for leaf in leaves {
-            self.edge(&leaf.path, leaf.span, leaf.span, reexport, true);
+            self.edge(
+                &leaf.path,
+                leaf.span,
+                leaf.span,
+                reexport,
+                Some(leaf.prefix_lines),
+            );
         }
         self.is_test = test;
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
         if path.leading_colon.is_none() && path.segments.len() > 1 {
-            self.edge(&parts(path), path.span(), path.span(), false, false);
+            self.edge(&parts(path), path.span(), path.span(), false, None);
         }
         visit::visit_path(self, path);
     }
@@ -667,7 +685,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
         } else if self.index.is_some() {
             super::tokens::paths(node.tokens.clone(), &mut |path, first, last| {
-                self.edge(path, first, last, false, false);
+                self.edge(path, first, last, false, None);
             });
         }
         visit::visit_macro(self, node);
@@ -684,10 +702,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_await(&mut self, node: &'ast syn::ExprAwait) {
         if let Expr::MethodCall(call) = node.base.as_ref() {
-            if call.method == "timer" && executor(&call.receiver) {
+            if call.method == "timer" && self.executors.recognizes(&call.receiver) {
                 self.delay(node.span());
             }
         }
         visit::visit_expr_await(self, node);
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        visit::visit_local(self, node);
+        let is_executor = node
+            .init
+            .as_ref()
+            .is_some_and(|init| self.executors.recognizes(&init.expr));
+        self.executors.bind(&node.pat, is_executor);
     }
 }

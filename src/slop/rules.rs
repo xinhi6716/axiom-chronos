@@ -162,7 +162,7 @@ pub(super) fn comments<'a>(file: &str, source: &'a str) -> Res<Vec<Comment<'a>>>
 pub(super) fn comment_finding(file: &str, comment: Comment<'_>) -> Option<Violation> {
     static ISSUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[^\s<>]+/)?(?:issues?/[0-9]+|rfc/(?:rfc)?[0-9]+|rfcs/[^\s<>]+|browse/[A-Z]+-[0-9]+)(?:\b|/)",
+        r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[^\s<>]+/)?(?:issues?/[0-9]+|(?:rfc/|doc/html/)(?:rfc)?[0-9]+|rfcs/[^\s<>]+|browse/[A-Z]+-[0-9]+)(?:\b|/)",
     ).unwrap()
     });
     static EXTERNAL: LazyLock<Regex> = LazyLock::new(|| {
