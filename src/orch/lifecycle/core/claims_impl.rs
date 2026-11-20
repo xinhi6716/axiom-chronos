@@ -77,9 +77,12 @@ fn begin_inner(
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
-    let prepared = PreparedTree::read(store, unit, repo, reservation.resume()).map(|mut p| {
+    let prepared = PreparedTree::read(store, unit, repo, reservation.resume()).and_then(|mut p| {
         if !reservation.resume() { p.dirty = Some(dirty(repo)); }
-        p
+        let original = if !reservation.resume() && !p.brief.test_matrix.is_empty() {
+            proof_inputs::head_commit(repo)?
+        } else { None };
+        Ok((p, original))
     });
     with_lock(store, false, || { let result = (|| {
         let units = read_units(store)?;
@@ -110,7 +113,7 @@ fn begin_inner(
             if u.state == "verified" && cp.stage == "claimed" {
                 return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
             }
-            let prepared = prepared?;
+            let (prepared, _) = prepared?;
             prepared.check(u)?;
             if crate::seams::sha256_hex(&prepared.bytes) != cp.brief_sha256 {
                 return Err(Failure::new("brief_changed", "brief changed since claim"));
@@ -132,14 +135,14 @@ fn begin_inner(
         // VERIFY that awaits ACCEPT, can leave it built. It may then finish
         // on that VERIFY without a worker, never with one.
         let completed = u.state == "verified";
-        if let Ok(prepared) = &prepared {
+        if let Ok((prepared, _)) = &prepared {
             prepared.check(u)?;
         }
-        if completed && !prepared.as_ref().is_ok_and(|p| matches!(completed_reusable(store, unit, u, &rows, &p.tree), Ok(true))) {
+        if completed && !prepared.as_ref().is_ok_and(|(p, _)| matches!(completed_reusable(store, unit, u, &rows, &p.tree), Ok(true))) {
             *refused_owner = Some(verified_owner(store, u, &rows));
             return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
         }
-        let prepared = prepared?;
+        let (prepared, original_commit) = prepared?;
         let brief = prepared.brief;
         if let Some(c) = disk.iter().find(|c| overlaps(&brief.scope, &c.scope)) {
             return Err(Failure::new(
@@ -239,7 +242,7 @@ fn begin_inner(
             pid: std::process::id().to_string(),
             peers,
         });
-        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, original_commit, red_rows: Default::default(), base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
         (brief, cp, before)
         };
         let stage = match cp.stage.as_str() {

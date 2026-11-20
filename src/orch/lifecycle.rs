@@ -52,6 +52,10 @@ struct Checkpoint {
     attempt_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    red_rows: std::collections::BTreeMap<String, matrix::RowProof>,
     base_tree: String,
     brief_sha256: String,
     routing: Option<crate::codex::routing::RoutingSnapshot>,
@@ -607,6 +611,9 @@ pub(crate) use finish_impl::{finish_checkpointed, report_paths};
 #[path = "lifecycle/core/matrix.rs"]
 mod matrix;
 pub use matrix::*;
+
+#[path = "lifecycle/core/matrix_base.rs"]
+mod matrix_base;
 
 #[path = "lifecycle/core/proof_inputs.rs"]
 mod proof_inputs;
