@@ -590,6 +590,14 @@ fn close_with_and_without_background(cx: &mut TestAppContext) {
             let (window, _) = ux_support::open(cx, lang, initial, Screen::Run);
             assert!(!gpui_kit::VisualTestContext::from_window(window, cx).simulate_close());
             cx.run_until_parked();
+            ux_support::capture(cx, window);
+            cx.update_window(window, |_, w, _| {
+                for id in ["action:dialog.close.cancel", "action:dialog.close.confirm"] {
+                    assert!(w.try_find(id).is_some_and(|item| {
+                        item.path().contains(&gpui_kit::ElementId::from("dialog.close.prompt"))
+                    }), "the close prompt contains its {id} action");
+                }
+            }).unwrap();
             if availability == Some(true) {
                 let lines = ux_support::capture(cx, window);
                 assert!(ux_support::shows(

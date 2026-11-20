@@ -41,6 +41,21 @@ fn close_prompt_uses_the_shared_dialog_frame() {
 }
 
 #[test]
+fn shell_targets_reject_mismatched_descriptors_without_changing_the_state() {
+    use crate::desktop::targets::{self, CaptureState, Opening};
+
+    let mut target = targets::find("memory").expect("Memory is a registered shell target");
+    let mut state = crate::desktop::demo::state();
+    let before = state.view;
+    target.opening = Opening::Screen(Screen::Usage);
+    assert!(
+        targets::prepare(&target, CaptureState::Live, &mut state).is_err(),
+        "the Memory target refuses an opening that points to another view"
+    );
+    assert_eq!(state.view, before, "an invalid shell descriptor leaves the view unchanged");
+}
+
+#[test]
 fn all_mode_transitions() {
     use FocusPanel::*;
     use WindowMode::*;
