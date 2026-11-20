@@ -144,14 +144,47 @@ fn review_round_3_change_without_a_project_cannot_bypass_completion() {
         goal::set_status(home, "answer", "done", None).unwrap()["status"],
         "completed"
     );
+    assert_eq!(goal::load(home, "answer").unwrap().unwrap().status, "done");
 
     goal::open(home, "change", "change", None).unwrap();
-    let goal = goal::set_mode(home, "change", "change").unwrap();
-    let stop = hook::stop_reason_in(home, "change", &goal);
+    goal::set_mode(home, "change", "change").unwrap();
     let result = goal::set_status(home, "change", "done", None);
+    let saved = goal::load(home, "change").unwrap().unwrap();
     assert!(
-        result.as_ref().is_err_and(|e| e.kind == "not_done") && stop.contains("Completion blocker:"),
-        "a change goal without a project must report a completion blocker and stay open: {result:?}, {stop}"
+        result.as_ref().is_err_and(|e| e.kind == "not_done" && e.message.contains("project"))
+            && saved.status == "active",
+        "finishing a change without a project must name the missing project in not_done and keep the goal active: {result:?}, saved status {}",
+        saved.status
+    );
+}
+
+#[test]
+fn stop_hook_names_the_missing_project_for_a_change_without_a_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let stop = |mode| {
+        goal::open(home, mode, "wish", None).unwrap();
+        goal::set_mode(home, mode, mode).unwrap();
+        hook::handle(
+            &json!({"hook_event_name": "Stop", "session_id": mode}),
+            Some(home),
+            false,
+        )
+        .expect("first Stop for an active goal must report its reason")
+    };
+    let answer = stop("answer");
+    assert_eq!(answer["decision"], "block");
+    assert!(!answer["reason"]
+        .as_str()
+        .unwrap()
+        .contains("Completion blocker:"));
+
+    let change = stop("change");
+    assert_eq!(change["decision"], "block");
+    let reason = change["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Completion blocker: not_done") && reason.contains("project"),
+        "Stop for a change without a project must report a not_done blocker naming the missing project: {reason}"
     );
 }
 
