@@ -349,6 +349,16 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+#[test]
+fn core_ruling_hook_sources_stay_under_800_lines() {
+    let mut files = Vec::new();
+    collect_rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hook"), &mut files);
+    for path in files {
+        let lines = fs::read_to_string(&path).unwrap().lines().count();
+        assert!(lines < 800, "hook source {} must stay under 800 lines, found {lines}", path.display());
+    }
+}
+
 fn edge_files(src: &Path, module: &str) -> Vec<PathBuf> {
     let mut files: Vec<_> = ["orch/evidence.rs", "orch/report.rs", "orch/validation.rs"]
         .iter()
