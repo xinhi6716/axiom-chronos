@@ -160,7 +160,8 @@ impl ResearchMember for Metered<'_> {
                 .insert(self.name().into(), format!("{:?}", reply.status));
         }
         if !self.member.meters_usage() {
-            if let Err(e) = self.budget.lock().unwrap().charge(&reply.provider, reply.usd, reply.tokens) {
+            let total = (reply.tokens > 0).then_some(reply.tokens);
+            if let Err(e) = self.budget.lock().unwrap().charge_total(&reply.provider, reply.usd, total) {
                 *self.failure.lock().unwrap() = Some(e);
             }
         }
@@ -582,7 +583,10 @@ pub fn run(
                         super::budget::record_council(&cfg.store, &saved, "program")?;
                         budget.lock().unwrap().refresh()?;
                     } else {
-                        budget.lock().unwrap().charge("council", digest.pointer("/cost/usd").and_then(Value::as_f64), digest.pointer("/cost/unpriced_tokens").and_then(Value::as_u64).unwrap_or(0))?;
+                        let usd = digest.pointer("/cost/usd").and_then(Value::as_f64);
+                        let tokens = if usd.is_some() { digest.pointer("/cost/total_tokens") }
+                            else { digest.pointer("/cost/unpriced_tokens") };
+                        budget.lock().unwrap().charge_total("council", usd, tokens.and_then(Value::as_u64))?;
                     }
                     write_json(&path.join("digest.json"), &digest)?;
                 }
@@ -700,11 +704,10 @@ pub fn run(
     }
     let budget = budget.lock().unwrap();
     let summary = budget.summary(PROGRAM_TYPE, &models, state.complete);
-    let unpriced: u64 = summary
+    let unpriced = summary
         .per_provider
         .values()
-        .map(|s| s.unpriced_tokens)
-        .sum();
+        .try_fold(0_u64, |total, s| total.checked_add(s.unpriced_tokens?));
     let bounded = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let mut digest = json!({"complete":state.complete,"run_id":bounded(&run_id, 300),"stages":state.stages.iter().map(|e| json!({"stage":e.stage,"status":e.status})).collect::<Vec<_>>(),"estimate_line":bounded(&estimate_line, 1000),"budget":{"cap_usd":budget.cap_usd(),"priced_spent":budget.priced_spent(),"unpriced_tokens":unpriced},"plan_final":bounded(&cfg.store.join("astra/plan-final.md").to_string_lossy(), 2000),"note":"Research program complete"});
     if digest.to_string().chars().count() > council::DIGEST_MAX_CHARS {

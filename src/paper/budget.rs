@@ -15,13 +15,13 @@ pub fn estimate(home: &Path, models: &[String], pass_models: &PassModels) -> Res
         .map(|name| {
             (
                 name.clone(),
-                est.per_provider.get(name).map(|avg| avg.priced_usd),
+                est.per_provider.get(name).filter(|avg| !avg.has_unpriced).and_then(|avg| avg.priced_usd),
             )
         })
         .collect();
     let unpriced = models
         .iter()
-        .filter(|name| !est.per_provider.contains_key(*name))
+        .filter(|name| est.per_provider.get(*name).is_none_or(|avg| avg.has_unpriced || avg.priced_usd.is_none()))
         .cloned()
         .collect();
     let line = format!(
@@ -101,7 +101,7 @@ impl PaperBudget {
             .summary(PAPER_PROGRAM_TYPE, &[], false)
             .per_provider
             .get("fable")
-            .map_or(0.0, |spend| spend.usd)
+            .and_then(|spend| spend.priced_usd).unwrap_or_default()
     }
 
     pub fn finish(&self, home: &Path, models: &[String], completed: bool) -> Res<()> {

@@ -64,25 +64,26 @@ fn estimate_maps_matching_history_and_uses_sorted_models_for_digest() {
                     (
                         "alpha".into(),
                         ProviderSpend {
-                            usd: alpha,
-                            priced_tokens: 20,
-                            unpriced_tokens: 0,
+                            priced_usd: Some(alpha),
+                            priced_tokens: Some(20),
+                            ..Default::default()
                         },
                     ),
                     (
                         "zeta".into(),
                         ProviderSpend {
-                            usd: zeta,
-                            priced_tokens: 30,
-                            unpriced_tokens: 5,
+                            priced_usd: Some(zeta),
+                            priced_tokens: Some(30),
+                            unpriced_tokens: Some(5),
+                            has_unpriced: true,
                         },
                     ),
                     (
                         "extra".into(),
                         ProviderSpend {
-                            usd: 1.0,
-                            priced_tokens: 10,
-                            unpriced_tokens: 0,
+                            priced_usd: Some(1.0),
+                            priced_tokens: Some(10),
+                            ..Default::default()
                         },
                     ),
                 ]),
@@ -98,11 +99,12 @@ fn estimate_maps_matching_history_and_uses_sorted_models_for_digest() {
         actual.per_member,
         BTreeMap::from([
             ("alpha".into(), Some(4.0)),
-            ("zeta".into(), Some(6.0)),
+            ("zeta".into(), None),
             ("missing".into(), None),
         ])
     );
-    assert_eq!(actual.unpriced, models(&["missing"]));
+    assert_eq!(actual.unpriced, models(&["zeta", "missing"]));
+    assert_eq!(expected.per_provider["zeta"].priced_usd, Some(6.0));
     assert_eq!(actual.samples, 2);
     assert_eq!(actual.priced_usd, expected.priced_usd);
     assert!(actual.line.starts_with(&expected.line()));
@@ -301,17 +303,18 @@ fn finish_appends_summary_and_enables_future_estimates() {
                 (
                     "fable".into(),
                     ProviderSpend {
-                        usd: 0.4,
-                        priced_tokens: 12,
-                        unpriced_tokens: 0
+                        priced_usd: Some(0.4),
+                        priced_tokens: Some(12),
+                        ..Default::default()
                     }
                 ),
                 (
                     "argon".into(),
                     ProviderSpend {
-                        usd: 0.2,
-                        priced_tokens: 23,
-                        unpriced_tokens: 7
+                        priced_usd: Some(0.2),
+                        priced_tokens: Some(23),
+                        unpriced_tokens: Some(7),
+                        has_unpriced: true,
                     }
                 ),
             ])

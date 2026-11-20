@@ -11,20 +11,44 @@ pub fn path(home: &Path) -> PathBuf {
     home.join("research").join("history.jsonl")
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderSpend {
-    pub usd: f64,
-    pub priced_tokens: u64,
-    pub unpriced_tokens: u64,
+    pub priced_usd: Option<f64>,
+    pub priced_tokens: Option<u64>,
+    pub unpriced_tokens: Option<u64>,
+    pub has_unpriced: bool,
 }
 
+impl Default for ProviderSpend {
+    fn default() -> Self {
+        Self { priced_usd: None, priced_tokens: Some(0), unpriced_tokens: Some(0), has_unpriced: false }
+    }
+}
+
+impl ProviderSpend {
+    pub(super) fn record(&mut self, usd: Option<f64>, tokens: Option<u64>) -> Res<()> {
+        let counter = if let Some(usd) = usd {
+            let subtotal = self.priced_usd.unwrap_or_default() + usd;
+            if usd < 0.0 || !subtotal.is_finite() {
+                return Err(Failure::new("invalid_argument", "invalid spend"));
+            }
+            self.priced_usd = Some(subtotal);
+            &mut self.priced_tokens
+        } else {
+            self.has_unpriced = true;
+            &mut self.unpriced_tokens
+        };
+        *counter = counter.and_then(|prev| prev.checked_add(tokens?));
+        Ok(())
+    }
+}
 
 impl Serialize for ProviderSpend {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde_json::json!({"usd":(self.unpriced_tokens == 0).then_some(self.usd),
-            "priced_usd":self.usd, "priced_tokens":self.priced_tokens,
+        serde_json::json!({"usd":if self.has_unpriced {None} else {self.priced_usd},
+            "priced_usd":self.priced_usd, "has_priced":self.priced_usd.is_some(), "priced_tokens":self.priced_tokens,
             "unpriced_tokens":self.unpriced_tokens,
-            "price":if self.unpriced_tokens > 0 {"unknown"} else {"priced"}}).serialize(serializer)
+            "price":if self.has_unpriced || self.priced_usd.is_none() {"unknown"} else {"priced"}}).serialize(serializer)
     }
 }
 impl<'de> Deserialize<'de> for ProviderSpend {
@@ -32,16 +56,22 @@ impl<'de> Deserialize<'de> for ProviderSpend {
         #[derive(Deserialize)]
         struct Saved {
             usd: Option<f64>,
-            #[serde(default)]
             priced_usd: Option<f64>,
-            priced_tokens: u64,
-            unpriced_tokens: u64,
+            has_priced: Option<bool>,
+            price: Option<String>,
+            priced_tokens: Option<u64>,
+            unpriced_tokens: Option<u64>,
         }
         let value = Saved::deserialize(deserializer)?;
+        let has_unpriced = value.price.as_deref() == Some("unknown")
+            || value.unpriced_tokens != Some(0) || (value.priced_usd.is_none() && value.usd.is_none());
+        let priced_usd = value.priced_usd.or(value.usd).filter(|usd|
+            value.has_priced.unwrap_or(!has_unpriced || *usd != 0.0 || value.priced_tokens.is_some_and(|n| n > 0)));
         Ok(Self {
-            usd: value.priced_usd.or(value.usd).unwrap_or(0.0),
+            priced_usd,
             priced_tokens: value.priced_tokens,
             unpriced_tokens: value.unpriced_tokens,
+            has_unpriced,
         })
     }
 }
@@ -104,10 +134,10 @@ pub fn read(home: &Path) -> Res<Vec<RunSummary>> {
     Ok(records)
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderAvg {
-    pub priced_usd: f64,
-    pub unpriced_tokens: u64,
+    pub priced_usd: Option<f64>,
+    pub unpriced_tokens: Option<u128>,
     pub has_unpriced: bool,
 }
 
@@ -138,18 +168,27 @@ pub fn estimate(home: &Path, program_type: &str, models: &[String]) -> Res<Estim
         }
         result.samples += 1;
         for (provider, spend) in run.per_provider {
-            let avg = result.per_provider.entry(provider).or_default();
-            avg.priced_usd += spend.usd;
-            avg.unpriced_tokens += spend.unpriced_tokens;
-            avg.has_unpriced |= spend.unpriced_tokens > 0;
+            let avg = result.per_provider.entry(provider).or_insert(ProviderAvg {
+                priced_usd: None, unpriced_tokens: Some(0), has_unpriced: false,
+            });
+            if let Some(usd) = spend.priced_usd {
+                let total = avg.priced_usd.unwrap_or_default() + usd;
+                if !total.is_finite() { return Err(Failure::new("invalid_argument", "history price overflow")); }
+                avg.priced_usd = Some(total);
+            }
+            avg.unpriced_tokens = avg.unpriced_tokens.and_then(|sum| sum.checked_add(u128::from(spend.unpriced_tokens?)));
+            avg.has_unpriced |= spend.has_unpriced;
         }
     }
     if result.samples > 0 {
         for avg in result.per_provider.values_mut() {
-            avg.priced_usd /= result.samples as f64;
-            avg.unpriced_tokens /= result.samples as u64;
+            avg.priced_usd = avg.priced_usd.map(|sum| sum / result.samples as f64);
+            avg.unpriced_tokens = avg.unpriced_tokens.map(|sum| sum / result.samples as u128);
         }
-        result.priced_usd = Some(result.per_provider.values().map(|avg| avg.priced_usd).sum());
+        result.priced_usd = result.per_provider.values().filter_map(|avg| avg.priced_usd).reduce(|a, b| a + b);
+        if result.priced_usd.is_some_and(|usd| !usd.is_finite()) {
+            return Err(Failure::new("invalid_argument", "estimate price overflow"));
+        }
     }
     Ok(result)
 }
@@ -167,24 +206,19 @@ impl Estimate {
             .per_provider
             .iter()
             .map(|(provider, avg)| {
-                let unknown = if avg.has_unpriced {
-                    format!(" + unknown ({} tokens unpriced)", avg.unpriced_tokens)
-                } else {
-                    String::new()
+                let unknown = || match avg.unpriced_tokens {
+                    Some(count) => format!("unknown ({count} tokens unpriced)"),
+                    None => "unknown (token count unavailable)".into(),
                 };
-                if avg.has_unpriced && avg.priced_usd == 0.0 {
-                    format!("{provider} unknown ({} tokens unpriced)", avg.unpriced_tokens)
-                } else {
-                    format!("{provider} ${:.2}{unknown}", avg.priced_usd)
+                match (avg.priced_usd, avg.has_unpriced) {
+                    (Some(usd), true) => format!("{provider} ${usd:.2} + {}", unknown()),
+                    (Some(usd), false) => format!("{provider} ${usd:.2}"),
+                    (None, _) => format!("{provider} {}", unknown()),
                 }
             })
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "estimate from {} past runs: {}; priced total ${:.2}",
-            self.samples,
-            providers,
-            self.priced_usd.unwrap_or_default()
-        )
+        let total = self.priced_usd.map_or_else(|| "no priced estimate".into(), |usd| format!("priced total ${usd:.2}"));
+        format!("estimate from {} past runs: {providers}; {total}", self.samples)
     }
 }
