@@ -80,8 +80,7 @@ impl Checkpoint {
 }
 pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report: Option<&Value>) -> Res<Option<Value>> {
     with_lock(store, false, || {
-        let mut cp = read_checkpoint(store, unit)?;
-        if cp.attempt_id != attempt { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
+        let mut cp = owned_checkpoint(store, unit, attempt)?;
         if let Some(report) = report {
             cp.worker_result = Some(report.clone());
             if cp.stage == "claimed" { cp.stage = "worker_done".into(); }
@@ -93,23 +92,37 @@ pub(crate) fn checkpoint_worker(store: &Path, unit: &str, attempt: &str, report:
 }
 // Stage transitions and their durable result share the claim's store lock.
 pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &str, repo: &Path) -> Res<()> {
-    let prepared = if stage == "selfchecked" {
-        Some(claims_impl::PreparedTree::read(store, unit, repo, false)?)
+    let fence = || {
+        let row = read_units(store)?.into_iter().find(|r| r.id == unit)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+        reservation::Fence::read(store, &row)
+    };
+    let prepared = if matches!(stage, "selfchecked" | "reviewed") {
+        let before = with_lock(store, false, || {
+            owned_checkpoint(store, unit, attempt)?;
+            fence()
+        })?;
+        Some((before, claims_impl::PreparedTree::read(store, unit, repo, false)?))
     } else {
         None
     };
     with_lock(store, false, || {
-        let mut cp = read_checkpoint(store, unit)?;
-        if cp.attempt_id != attempt { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
+        let mut cp = owned_checkpoint(store, unit, attempt)?;
         let rank = |s: &str| match s { "reviewed" => 4, "selfchecked" => 3, "verified" => 2, "worker_done" => 1, _ => 0 };
         if rank(stage) > rank(&cp.stage) { cp.stage = stage.into(); }
         // A self-check may repair the tree and verify it again. Cache that result,
         // not the pre-repair tree, so a crash after self-check does not verify twice.
-        if let Some(prepared) = &prepared {
-            let row = read_units(store)?.into_iter().find(|r| r.id == unit)
-                .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-            prepared.check(&row)?;
-            if let Some(check) = evidence(store, unit)?.iter().rev().find(|r| r.kind == "verify" && r.commit == prepared.tree) {
+        if let Some((before, prepared)) = &prepared {
+            if &fence()? != before {
+                return Err(Failure::new("conflict", "checkpoint inputs changed during repository observation"));
+            }
+            let rows = evidence(store, unit)?;
+            let latest = rows.iter().rfind(|r| r.kind == "verify");
+            if stage == "reviewed" && (derive_state(&rows, needs_accept(store, unit)?) != "verified"
+                || latest.is_none_or(|r| r.commit != prepared.tree || r.commit.is_empty())) {
+                return Ok(());
+            }
+            if let Some(check) = latest.filter(|r| r.commit == prepared.tree) {
                 cp.finished_tree = prepared.tree.clone();
                 if let Some(finished) = &mut cp.finished { finished.verify_exit = Some(check.exit_code); }
             }
@@ -124,6 +137,14 @@ fn checkpoint_path(store: &Path, unit: &str) -> PathBuf {
 fn read_checkpoint(store: &Path, unit: &str) -> Res<Checkpoint> {
     let bytes = std::fs::read(checkpoint_path(store, unit)).map_err(|e| Failure::new("io", e.to_string()))?;
     serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))
+}
+fn owned_checkpoint(store: &Path, unit: &str, attempt: &str) -> Res<Checkpoint> {
+    check_owner(store, unit, attempt)?;
+    let cp = read_checkpoint(store, unit)?;
+    if cp.unit != unit || cp.attempt_id != attempt || cp.stage == "releasing" {
+        return Err(Failure::new("conflict", "checkpoint no longer belongs to the active lease"));
+    }
+    Ok(cp)
 }
 fn write_checkpoint(store: &Path, cp: &Checkpoint) -> Res<()> {
     let path = checkpoint_path(store, &cp.unit);
@@ -171,8 +192,7 @@ fn completed_brief_matches(store: &Path, unit: &str, brief_path: &Path) -> Res<b
 }
 pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::codex::routing::RoutingSnapshot) -> Res<()> {
     with_lock(store, false, || {
-        let mut cp = read_checkpoint(store, unit)?;
-        if cp.attempt_id != snapshot.attempt_id { return Err(Failure::new("claim_mismatch", "checkpoint attempt mismatch")); }
+        let mut cp = owned_checkpoint(store, unit, &snapshot.attempt_id)?;
         cp.routing = Some(snapshot.clone());
         cp.updated = base::now_iso();
         write_checkpoint(store, &cp)

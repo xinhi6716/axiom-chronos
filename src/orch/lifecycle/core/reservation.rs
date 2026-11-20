@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(PartialEq)]
-struct Fence {
+pub(super) struct Fence {
     unit: Vec<u8>,
     brief: String,
     evidence_count: usize,
@@ -9,7 +9,7 @@ struct Fence {
 }
 
 impl Fence {
-    fn read(store: &Path, u: &Unit) -> Res<Self> {
+    pub(super) fn read(store: &Path, u: &Unit) -> Res<Self> {
         let io = |e: std::io::Error| Failure::new("io", e.to_string());
         let checkpoint = match std::fs::read(checkpoint_path(store, &u.id)) {
             Ok(bytes) => Some(bytes),
