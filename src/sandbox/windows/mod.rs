@@ -12,6 +12,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
+    path::Path,
     process::{Command, ExitStatus},
     ptr::{null, null_mut},
     sync::{Arc, Mutex},
@@ -177,8 +178,7 @@ pub(super) fn readonly(_cmd: &mut Command, _policy: &Policy) -> Res<Guard> {
 
 pub(super) struct Lifetime {
     job: OwnedHandle,
-    _token: OwnedHandle,
-    _grants: access::Grants,
+    _scope: Option<(OwnedHandle, access::Grants)>,
 }
 
 pub(super) struct Child {
@@ -228,44 +228,52 @@ impl Child {
 impl Drop for Child {
     fn drop(&mut self) {
         let _ = self.kill();
-        self.lifetime.lock().unwrap().take();
+        let scope = self.lifetime.lock().unwrap().take().and_then(|lifetime| {
+            let Lifetime { job, _scope } = lifetime;
+            drop(job);
+            _scope
+        });
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), INFINITE) };
+        drop(scope);
     }
 }
 
-fn launch(cmd: &Command, policy: &Policy) -> io::Result<(SandboxChild, Guard)> {
-    let mut command = command::NativeCommand::new(cmd)?;
-    let job = job()?;
-    let mut grants = access::Grants::new()?;
-    for path in &policy.read {
-        grants.add(path, false)?;
-    }
-    for path in &policy.write {
-        grants.add(path, true)?;
-    }
+fn prepare(
+    policy: &Policy,
+    home: &Path,
+) -> io::Result<(OwnedHandle, access::Grants, Vec<access::Sid>)> {
+    let grants = access::Grants::new(home, policy)?;
     let token = token(grants.restricted())?;
     let mut capabilities = access::Sid::capability("registryRead")?;
     if policy.network {
         capabilities.push(access::Sid::from_string("S-1-15-3-1")?);
         capabilities.push(access::Sid::from_string("S-1-15-3-3")?);
     }
-    let mut capabilities: Vec<_> = capabilities
-        .iter()
-        .map(|sid| SID_AND_ATTRIBUTES {
+    Ok((token, grants, capabilities))
+}
+
+fn launch(
+    cmd: &Command,
+    protection: Option<(&Policy, &Path)>,
+) -> io::Result<(SandboxChild, Guard)> {
+    let mut command = command::NativeCommand::new(cmd)?;
+    let job = job()?;
+    let scope = protection
+        .map(|(policy, home)| prepare(policy, home))
+        .transpose()?;
+    let mut capabilities = Vec::new();
+    let container = scope.as_ref().map(|(_, grants, sids)| {
+        capabilities.extend(sids.iter().map(|sid| SID_AND_ATTRIBUTES {
             Sid: sid.raw(),
             Attributes: 4,
-        })
-        .collect();
-    let container = SECURITY_CAPABILITIES {
-        AppContainerSid: grants.sid(),
-        Capabilities: if capabilities.is_empty() {
-            null_mut()
-        } else {
-            capabilities.as_mut_ptr()
-        },
-        CapabilityCount: capabilities.len() as u32,
-        Reserved: 0,
-    };
+        }));
+        SECURITY_CAPABILITIES {
+            AppContainerSid: grants.sid(),
+            Capabilities: capabilities.as_mut_ptr(),
+            CapabilityCount: capabilities.len() as u32,
+            Reserved: 0,
+        }
+    });
     let (child_in, stdin) = pipe()?;
     let (stdout, child_out) = pipe()?;
     let (stderr, child_err) = pipe()?;
@@ -276,9 +284,11 @@ fn launch(cmd: &Command, policy: &Policy) -> io::Result<(SandboxChild, Guard)> {
     ];
     let jobs = [job.as_raw_handle()];
     let lpac = 1u32;
-    let mut attributes = Attributes::new(4)?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &container)?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &lpac)?;
+    let mut attributes = Attributes::new(if container.is_some() { 4 } else { 2 })?;
+    if let Some(container) = &container {
+        attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, container)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &lpac)?;
+    }
     attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
@@ -296,7 +306,9 @@ fn launch(cmd: &Command, policy: &Policy) -> io::Result<(SandboxChild, Guard)> {
         "CreateProcessAsUserW",
         check(unsafe {
             CreateProcessAsUserW(
-                token.as_raw_handle(),
+                scope
+                    .as_ref()
+                    .map_or(null_mut(), |(token, _, _)| token.as_raw_handle()),
                 command.program.as_ptr(),
                 command.args.as_mut_ptr(),
                 null(),
@@ -315,8 +327,7 @@ fn launch(cmd: &Command, policy: &Policy) -> io::Result<(SandboxChild, Guard)> {
     )?;
     let lifetime = Arc::new(Mutex::new(Some(Lifetime {
         job,
-        _token: token,
-        _grants: grants,
+        _scope: scope.map(|(token, grants, _)| (token, grants)),
     })));
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
@@ -337,14 +348,17 @@ fn launch(cmd: &Command, policy: &Policy) -> io::Result<(SandboxChild, Guard)> {
     Ok((
         child,
         Guard {
-            _private: (),
+            opted_out: None,
             _lifetime: lifetime,
         },
     ))
 }
 
-pub(super) fn spawn(cmd: &mut Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
-    available().map_err(unavailable)?;
-    launch(cmd, policy)
+pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
+    launch(cmd, Some((policy, home)))
         .map_err(|err| Failure::new("sandbox_unavailable", format!("AppContainer launch: {err}")))
+}
+
+pub(super) fn spawn_unrestricted(cmd: &mut Command) -> Res<(SandboxChild, Guard)> {
+    launch(cmd, None).map_err(|err| Failure::new("process", err.to_string()))
 }

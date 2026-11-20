@@ -1,7 +1,7 @@
 use crate::base::{Failure, Res};
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod opt_out;
@@ -41,8 +41,16 @@ mod platform {
         Err("this platform has no supported sandbox".into())
     }
 
-    pub(super) fn spawn(_cmd: &mut Command, _policy: &Policy) -> Res<(SandboxChild, Guard)> {
+    pub(super) fn spawn(
+        _cmd: &mut Command,
+        _policy: &Policy,
+        _home: &Path,
+    ) -> Res<(SandboxChild, Guard)> {
         Err(unavailable("this platform has no supported sandbox"))
+    }
+
+    pub(super) fn spawn_unrestricted(_cmd: &mut Command) -> Res<(SandboxChild, Guard)> {
+        Err(unavailable("this platform has no managed child launcher"))
     }
 
     pub(super) fn readonly(_cmd: &mut Command, _policy: &Policy) -> Res<Guard> {
@@ -59,9 +67,16 @@ pub struct Policy {
 }
 
 pub struct Guard {
-    _private: (),
+    opted_out: Option<String>,
     #[cfg(windows)]
     _lifetime: std::sync::Arc<std::sync::Mutex<Option<platform::Lifetime>>>,
+}
+
+impl Guard {
+    /// Supplies the opt-out reason for the caller's round evidence.
+    pub fn opted_out_reason(&self) -> Option<&str> {
+        self.opted_out.as_deref()
+    }
 }
 
 pub struct SandboxChild {
@@ -91,8 +106,26 @@ impl SandboxChild {
 }
 
 /// Starts a child under the platform policy with stdin, stdout, and stderr piped.
-pub fn spawn(cmd: &mut Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
-    platform::spawn(cmd, policy)
+/// On Windows, the child receives Windows runtime variables and explicit command environment entries.
+pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
+    spawn_with_probe(cmd, policy, available(), &crate::base::axiom_home())
+}
+
+fn spawn_with_probe(
+    mut cmd: Command,
+    policy: &Policy,
+    support: Result<String, String>,
+    home: &Path,
+) -> Res<(SandboxChild, Guard)> {
+    match support {
+        Ok(_) => platform::spawn(&mut cmd, policy, home),
+        Err(reason) => {
+            opt_out::record(home, cmd.get_program(), &reason)?;
+            let (child, mut guard) = platform::spawn_unrestricted(&mut cmd)?;
+            guard.opted_out = Some(reason);
+            Ok((child, guard))
+        }
+    }
 }
 
 /// Configures the next spawn of a Linux command. Use `spawn` for a managed child.
@@ -106,4 +139,63 @@ pub fn available() -> Result<String, String> {
 
 fn unavailable(reason: impl Into<String>) -> Failure {
     Failure::new("sandbox_unavailable", reason)
+}
+
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+mod tests {
+    use super::*;
+    use std::{fs, io::Read};
+
+    #[test]
+    fn unavailable_probe_refuses_or_runs_with_recorded_owner_opt_out() {
+        let home = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        #[cfg(not(windows))]
+        let exe = PathBuf::from("/bin/sh");
+        let command = || {
+            let mut command = crate::base::proc::cmd(&exe);
+            #[cfg(windows)]
+            command.args(["/D", "/C", "echo fake-cli"]);
+            #[cfg(not(windows))]
+            command.args(["-c", "echo fake-cli"]);
+            command
+                .current_dir(home.path())
+                .env("AXIOM_HOME", home.path());
+            command
+        };
+        let policy = Policy {
+            read: vec![],
+            write: vec![],
+            network: false,
+        };
+        let reason = "fake unavailable mechanism";
+        let launch = spawn_with_probe(command(), &policy, Err(reason.into()), home.path());
+        assert_eq!(
+            launch.err().map(|err| err.kind).as_deref(),
+            Some("sandbox_unavailable"),
+            "default policy refuses to launch the fake role"
+        );
+        assert!(!home.path().join("sandbox").exists());
+        fs::write(
+            home.path().join("config.toml"),
+            "[sandbox]\nallow_unsandboxed=true",
+        )
+        .unwrap();
+        let (mut child, guard) =
+            spawn_with_probe(command(), &policy, Err(reason.into()), home.path()).unwrap();
+        assert_eq!(guard.opted_out_reason(), Some(reason));
+        assert!(child.wait().unwrap().success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert!(output.contains("fake-cli"));
+        let rows = crate::base::events::read_events(&home.path().join("sandbox"), 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data["sandbox"], "opted_out");
+    }
 }

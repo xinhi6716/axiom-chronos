@@ -238,7 +238,7 @@ pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
             ))
         });
     }
-    Ok(Guard { _private: () })
+    Ok(Guard { opted_out: None })
 }
 
 pub(super) struct Child {
@@ -301,15 +301,28 @@ impl Drop for Child {
     }
 }
 
-pub(super) fn spawn(cmd: &mut Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
+pub(super) fn spawn(
+    cmd: &mut Command,
+    policy: &Policy,
+    _home: &Path,
+) -> Res<(SandboxChild, Guard)> {
     let guard = readonly(cmd, policy)?;
+    let child = launch(cmd).map_err(|err| unavailable(format!("sandboxed spawn: {err}")))?;
+    Ok((child, guard))
+}
+
+pub(super) fn spawn_unrestricted(cmd: &mut Command) -> Res<(SandboxChild, Guard)> {
+    let child = launch(cmd).map_err(|err| Failure::new("process", err.to_string()))?;
+    Ok((child, Guard { opted_out: None }))
+}
+
+fn launch(cmd: &mut Command) -> io::Result<SandboxChild> {
     let mut child = cmd
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| Failure::new("sandbox_unavailable", format!("sandboxed spawn: {err}")))?;
+        .spawn()?;
     let stdin = child
         .stdin
         .take()
@@ -326,13 +339,10 @@ pub(super) fn spawn(cmd: &mut Command, policy: &Policy) -> Res<(SandboxChild, Gu
         child,
         status: None,
     };
-    Ok((
-        SandboxChild {
-            inner,
-            stdin,
-            stdout,
-            stderr,
-        },
-        guard,
-    ))
+    Ok(SandboxChild {
+        inner,
+        stdin,
+        stdout,
+        stderr,
+    })
 }

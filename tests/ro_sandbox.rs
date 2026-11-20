@@ -50,7 +50,7 @@ impl Fixture {
         cmd
     }
 
-    fn spawn(&self, cmd: &mut Command, assertion: &str) -> (SandboxChild, Guard) {
+    fn spawn(&self, cmd: Command, assertion: &str) -> (SandboxChild, Guard) {
         let launch = sandbox::spawn(cmd, &self.policy);
         assert!(launch.is_ok(), "{assertion}: {:?}", launch.err());
         launch.ok().unwrap()
@@ -143,7 +143,7 @@ fn fake_cli() {
 fn write_outside_policy_denied() {
     let fixture = Fixture::new(false);
     let (mut child, _guard) = fixture.spawn(
-        &mut fixture.command("files"),
+        fixture.command("files"),
         "readonly child starts with OS boundary",
     );
     assert!(child.id() > 0, "sandbox exposes child pid");
@@ -212,7 +212,7 @@ fn network_off_denies_tcp_and_udp() {
         "AXIOM_TEST_SANDBOX_ENDPOINT",
         listener.local_addr().unwrap().to_string(),
     );
-    let (mut child, _guard) = fixture.spawn(&mut cmd, "offline sandbox starts");
+    let (mut child, _guard) = fixture.spawn(cmd, "offline sandbox starts");
     let status = child.wait().unwrap();
     let mut stderr = String::new();
     child
@@ -237,7 +237,7 @@ fn network_on_allows_tcp_and_udp_linux() {
         "AXIOM_TEST_SANDBOX_ENDPOINT",
         listener.local_addr().unwrap().to_string(),
     );
-    let (mut child, _guard) = fixture.spawn(&mut cmd, "network-enabled sandbox starts");
+    let (mut child, _guard) = fixture.spawn(cmd, "network-enabled sandbox starts");
     assert!(
         child.wait().unwrap().success(),
         "network-enabled checks passed"
@@ -247,10 +247,8 @@ fn network_on_allows_tcp_and_udp_linux() {
 #[test]
 fn sandbox_child_can_be_terminated() {
     let fixture = Fixture::new(false);
-    let (mut child, _guard) = fixture.spawn(
-        &mut fixture.command("wait"),
-        "killable sandbox child starts",
-    );
+    let (mut child, _guard) =
+        fixture.spawn(fixture.command("wait"), "killable sandbox child starts");
     assert!(
         child.try_wait().unwrap().is_none(),
         "child is still running"
@@ -267,7 +265,7 @@ fn sandbox_child_can_be_terminated() {
 fn appcontainer_profile_outside_policy_is_readonly() {
     let fixture = Fixture::new(false);
     let (mut child, _guard) = fixture.spawn(
-        &mut fixture.command("profile"),
+        fixture.command("profile"),
         "AppContainer starts with a profile",
     );
     let status = child.wait().unwrap();

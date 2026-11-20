@@ -115,9 +115,14 @@ fn terminated(value: &OsStr) -> io::Result<Vec<u16>> {
 fn quote(output: &mut Vec<u16>, arg: &OsStr) -> io::Result<()> {
     const QUOTE: u16 = b'"' as u16;
     const SLASH: u16 = b'\\' as u16;
+    let units = plain(arg)?;
+    if !units.is_empty() && !units.iter().any(|&ch| matches!(ch, 9 | 32 | QUOTE)) {
+        output.extend(units);
+        return Ok(());
+    }
     let mut slashes = 0;
     output.push(QUOTE);
-    for ch in plain(arg)? {
+    for ch in units {
         if ch == SLASH {
             slashes += 1;
             continue;
