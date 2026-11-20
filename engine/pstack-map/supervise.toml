@@ -10,8 +10,8 @@ deviation = "The engine owns the process and the router chooses the worker. No b
 [[mechanism]]
 rows = ["PL-009", "PL-038", "PL-090", "PL-111", "PR-14"]
 implementation = "src/orch/supervise/state.rs"
-tests = "tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify"
-deviation = "The lease fences journal, receipt and writer transitions. Cross-module attempt identity and real receipt settlement remain planned."
+tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify"
+deviation = "The supervisor lease, lifecycle reservation, writer checkout and single settled worker receipt use the same attempt identity."
 
 [[mechanism]]
 rows = ["PL-015", "PL-060", "PL-091", "GD-65"]
@@ -22,8 +22,8 @@ deviation = "Hold preserves the current unit journal and leaves a standard hando
 [[mechanism]]
 rows = ["PL-079", "PM-06", "PM-30", "GD-26", "SK-09", "PO-02", "PO-34"]
 implementation = "src/orch/supervise/pool.rs"
-tests = "tests/supervise.rs::slot_refilled_on_settle_within_target, tests/supervise.rs::eight_free_slots_start_eight_eligible_workers, tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport"
-deviation = "Ready workers receive separate writers. VERIFY and ACCEPT are engine operations. The 5% Windows idle limit remains open."
+tests = "tests/supervise.rs::slot_refilled_on_settle_within_target, tests/supervise.rs::eight_free_slots_start_eight_eligible_workers, tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport, tests/supervise.rs::eligible_slot_idle_and_refill"
+deviation = "Ready workers receive separate writers. VERIFY and ACCEPT are engine operations. The idle budget is checked with three eligible fake workers."
 
 [[mechanism]]
 rows = ["PM-28", "PL-076"]

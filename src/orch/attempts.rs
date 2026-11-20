@@ -528,12 +528,13 @@ fn recover_usage(model: &str, base: &Usage, tokens: &Value) -> ReceiptUsage {
 
 fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value) -> Receipt {
     let report = worker_report(&row, cp);
-    for (dest, src) in [
-        (&mut row.claim.model, &report["resolved_model"]),
-        (&mut row.claim.effort, &report["resolved_effort"]),
-        (&mut row.claim.reason, &cp["routing"]["reason"]),
+    let routing = &cp["routing"];
+    for (dest, sources) in [
+        (&mut row.claim.model, [&report["resolved_model"], &routing["model"]]),
+        (&mut row.claim.effort, [&report["resolved_effort"], &routing["effort"]]),
+        (&mut row.claim.reason, [&routing["reason"], &Value::Null]),
     ] {
-        if let Some(text) = src.as_str().filter(|s| !s.is_empty()) {
+        if let Some(text) = sources.into_iter().filter_map(Value::as_str).find(|s| !s.is_empty()) {
             *dest = text.to_string();
         }
     }
