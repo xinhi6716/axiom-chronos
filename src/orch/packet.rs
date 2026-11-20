@@ -121,7 +121,7 @@ pub(crate) fn wish_record(store: &Path) -> Res<(PathBuf, Goal)> {
 }
 
 fn append(text: &mut String, section: &str) -> bool {
-    if section.len() > PACKET_BYTES - text.len() {
+    if text.len().checked_add(section.len()).is_none_or(|len| len > PACKET_BYTES) {
         return false;
     }
     text.push_str(section);
@@ -212,7 +212,7 @@ fn build(
     };
     core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
     let inline = format!("WISH, verbatim:\n{}\n\n", goal.wish);
-    let mut text = if inline.len() + core.len() <= PACKET_BYTES / 2 {
+    let mut text = if inline.len() <= PACKET_BYTES.saturating_sub(core.len()) {
         inline
     } else {
         format!(
@@ -231,6 +231,11 @@ fn build(
         let line = format!("- open gate {}: {}\n", gate["id"], gate["question"]);
         if !append(&mut text, &line) {
             break;
+        }
+    }
+    if let Some(ruling) = optional(&store.join("astra/ruling.md"))? {
+        if !ruling.trim().is_empty() {
+            append(&mut text, &format!("RULING:\n{}\n", ruling.trim_end()));
         }
     }
     if let Some(design) = &extras.design {
@@ -253,7 +258,7 @@ fn build(
     for line in &extras.digest {
         append(&mut text, &format!("MEMORY: {}\n", label(line)));
     }
-    let mut units = if store.join("units.tsv").is_file() {
+    let mut units = if store.join("units.tsv").try_exists().map_err(io)? {
         super::read_units(store)?
     } else {
         Vec::new()
@@ -316,7 +321,7 @@ fn build(
         .map(|s| super::parse_map(&s))
         .transpose()
         .map_err(|e| Failure::new("invalid_map", e))?;
-    let running = if store.join("claims.tsv").is_file() {
+    let running = if store.join("claims.tsv").try_exists().map_err(io)? {
         super::read_claims(store)?
             .into_iter()
             .map(|claim| claim.unit)
@@ -361,7 +366,7 @@ fn build(
 }
 
 fn open_gates(store: &Path) -> Res<Vec<Value>> {
-    if !store.join("gates.md").is_file() {
+    if !store.join("gates.md").try_exists().map_err(io)? {
         return Ok(Vec::new());
     }
     let output = super::run(store, &["gate".into(), "list".into()], true, false);

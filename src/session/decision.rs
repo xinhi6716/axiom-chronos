@@ -85,8 +85,10 @@ pub fn prepare_packet(
             .flatten()
             .filter_map(|v| v.as_str())
         {
-            if !steer.contains_key(name) {
-                steer.insert(name.to_owned(), skill(name)?);
+            let leaf = format!("principle-{}", name.strip_prefix("principle-").unwrap_or(name));
+            if !steer.contains_key(&leaf) {
+                let text = skill(&leaf)?;
+                steer.insert(leaf, text);
             }
         }
     }
