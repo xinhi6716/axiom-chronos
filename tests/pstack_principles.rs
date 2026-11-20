@@ -1,5 +1,9 @@
 use axiom::engine::pstack::{self, UnitAttrs};
-use std::{fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 use syn::visit::{self, Visit};
 
 fn attrs(risk: &[&str], scope: &[&str]) -> UnitAttrs {
@@ -97,22 +101,155 @@ const POLICY_BOUNDARY: &str = "src/engine/policy.rs";
 const STORAGE_POLICY_BOUNDARY: &str = "src/storage/policy.rs";
 const DESK_BRIEF_BOUNDARY: &str = "src/desktop/ux/real/modes.rs";
 
-#[derive(Default)]
-struct DocumentUse {
-    brief_or_map: bool,
-    policy: bool,
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Document {
+    OrchBrief,
+    OrchMap,
+    DeskBriefForm,
+    EnginePolicy,
+    StoragePolicy,
+}
+
+use Document::*;
+
+const DOCUMENT_PARSERS: [(Document, &str, &str); 5] = [
+    (OrchBrief, BRIEF_MAP_BOUNDARY, "parse_brief"),
+    (OrchMap, BRIEF_MAP_BOUNDARY, "parse_map"),
+    (DeskBriefForm, DESK_BRIEF_BOUNDARY, "parse_brief"),
+    (EnginePolicy, POLICY_BOUNDARY, "load"),
+    (StoragePolicy, STORAGE_POLICY_BOUNDARY, "Policy::load"),
+];
+
+fn document_type(path: &str) -> Option<Document> {
+    match path {
+        "crate::orch::Brief" | "crate::orch::parse::Brief" => Some(OrchBrief),
+        "crate::orch::Map" | "crate::orch::parse::Map" => Some(OrchMap),
+        "crate::modes::quick::Brief" => Some(DeskBriefForm),
+        "crate::engine::policy::Policy" => Some(EnginePolicy),
+        "crate::storage::Policy" | "crate::storage::policy::Policy" => Some(StoragePolicy),
+        _ => None,
+    }
+}
+
+fn qualified(prefix: &str, name: &str) -> String {
+    match name {
+        "crate" | "axiom" => "crate".into(),
+        "self" => prefix.to_owned(),
+        "super" => prefix.rsplit_once("::").map_or(prefix, |(p, _)| p).into(),
+        _ => format!("{prefix}::{name}"),
+    }
+}
+
+fn import_names(tree: &syn::UseTree, prefix: &str, names: &mut BTreeMap<String, String>) {
+    use syn::UseTree;
+    match tree {
+        UseTree::Path(p) => import_names(&p.tree, &qualified(prefix, &p.ident.to_string()), names),
+        UseTree::Group(g) => {
+            for item in &g.items {
+                import_names(item, prefix, names);
+            }
+        }
+        UseTree::Name(n) => {
+            let path = qualified(prefix, &n.ident.to_string());
+            let local = path.rsplit("::").next().unwrap();
+            names.insert(local.to_owned(), path);
+        }
+        UseTree::Rename(r) => {
+            names.insert(
+                r.rename.to_string(),
+                qualified(prefix, &r.ident.to_string()),
+            );
+        }
+        UseTree::Glob(_) => {
+            for name in ["Brief", "Map", "Policy"] {
+                let path = qualified(prefix, name);
+                if document_type(&path).is_some() {
+                    names.insert(name.into(), path);
+                }
+            }
+        }
+    }
+}
+
+struct Namespace<'a> {
+    module: &'a str,
+    imports: BTreeMap<String, String>,
+}
+
+impl Namespace<'_> {
+    fn resolve(&self, path: &syn::Path) -> String {
+        let mut segments = path.segments.iter().map(|s| s.ident.to_string());
+        let first = segments.next().unwrap();
+        let base = self
+            .imports
+            .get(&first)
+            .cloned()
+            .unwrap_or_else(|| qualified(self.module, &first));
+        segments.fold(base, |prefix, name| qualified(&prefix, &name))
+    }
+}
+
+struct DocumentUse<'a> {
+    namespace: &'a Namespace<'a>,
+    self_type: Option<Document>,
+    documents: BTreeSet<Document>,
+    paths: BTreeMap<String, String>,
     has_text_input: bool,
     splits_text: bool,
     deserializes: bool,
 }
 
-impl<'ast> Visit<'ast> for DocumentUse {
+impl DocumentUse<'_> {
+    fn path_value(&self, expr: &syn::Expr) -> Option<String> {
+        use syn::Expr;
+        match expr {
+            Expr::Lit(lit) => match &lit.lit {
+                syn::Lit::Str(s) => Some(s.value().replace('\\', "/")),
+                _ => None,
+            },
+            Expr::Reference(r) => self.path_value(&r.expr),
+            Expr::Path(p) => self.paths.get(&p.path.get_ident()?.to_string()).cloned(),
+            Expr::MethodCall(m) if m.method == "join" => {
+                let suffix = self.path_value(m.args.first()?)?;
+                Some(match self.path_value(&m.receiver) {
+                    Some(dir) => format!("{dir}/{suffix}"),
+                    None => suffix,
+                })
+            }
+            Expr::Call(c) => {
+                let Expr::Path(p) = c.func.as_ref() else {
+                    return None;
+                };
+                if self.namespace.resolve(&p.path) == "crate::storage::dir" {
+                    return Some("storage".into());
+                }
+                let mut names = p.path.segments.iter().rev().map(|s| &s.ident);
+                match (names.next(), names.next()) {
+                    (Some(f), Some(ty))
+                        if (f == "new" && ty == "Path") || (f == "from" && ty == "PathBuf") =>
+                    {
+                        self.path_value(c.args.first()?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for DocumentUse<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         if let Some(last) = path.segments.last() {
+            if last.arguments.is_empty() {
+                let doc = if path.is_ident("Self") {
+                    self.self_type
+                } else {
+                    document_type(&self.namespace.resolve(path))
+                };
+                self.documents.extend(doc);
+            }
             match last.ident.to_string().as_str() {
-                "Brief" => self.brief_or_map = true,
-                "Map" if last.arguments.is_empty() => self.brief_or_map = true,
-                "Policy" => self.policy = true,
                 "read_to_string" | "from_utf8" | "from_utf8_lossy" => self.has_text_input = true,
                 "from_slice" | "from_str" | "from_reader" | "deserialize" => {
                     self.deserializes = true;
@@ -121,6 +258,36 @@ impl<'ast> Visit<'ast> for DocumentUse {
             }
         }
         visit::visit_path(self, path);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let (syn::Pat::Ident(name), Some(init)) = (&local.pat, &local.init) {
+            let var = name.ident.to_string();
+            if let Some(path) = self.path_value(&init.expr) {
+                self.paths.insert(var, path);
+            } else {
+                self.paths.remove(&var);
+            }
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = call.func.as_ref() {
+            let name = &p.path.segments.last().unwrap().ident;
+            if name == "read" || name == "read_to_string" || name == "open" {
+                if let Some(path) = call.args.first().and_then(|arg| self.path_value(arg)) {
+                    let mut parts = path.rsplit('/');
+                    let doc = match (parts.next(), parts.next()) {
+                        (Some("policy.json"), Some("storage")) => Some(StoragePolicy),
+                        (Some("policy.json"), None | Some("store")) => Some(EnginePolicy),
+                        _ => None,
+                    };
+                    self.documents.extend(doc);
+                }
+            }
+        }
+        visit::visit_expr_call(self, call);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -137,10 +304,6 @@ impl<'ast> Visit<'ast> for DocumentUse {
         );
         visit::visit_expr_method_call(self, call);
     }
-
-    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
-        self.policy |= literal.value().rsplit(['/', '\\']).next() == Some("policy.json");
-    }
 }
 
 fn test_only(attrs: &[syn::Attribute]) -> bool {
@@ -153,18 +316,30 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-#[derive(Default)]
-struct ParserSites {
-    brief_or_map: bool,
-    policy: bool,
+struct ParserSites<'a> {
+    namespace: Namespace<'a>,
+    found: Vec<(Document, String)>,
 }
 
-impl ParserSites {
-    fn inspect(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: &syn::Block) {
+impl ParserSites<'_> {
+    fn inspect(
+        &mut self,
+        scope: &str,
+        self_type: Option<Document>,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        body: &syn::Block,
+    ) {
         if test_only(attrs) {
             return;
         }
         let mut usage = DocumentUse {
+            namespace: &self.namespace,
+            self_type,
+            documents: BTreeSet::new(),
+            paths: BTreeMap::new(),
+            splits_text: false,
+            deserializes: false,
             has_text_input: sig.inputs.iter().any(|arg| {
                 let syn::FnArg::Typed(arg) = arg else { return false };
                 let ty = match arg.ty.as_ref() {
@@ -173,42 +348,85 @@ impl ParserSites {
                 };
                 matches!(ty, syn::Type::Path(ty) if ty.path.is_ident("str") || ty.path.is_ident("String"))
             }),
-            ..DocumentUse::default()
         };
         usage.visit_return_type(&sig.output);
         usage.visit_block(body);
-        let named_parser = sig.ident == "parse_brief" || sig.ident == "parse_map";
         let decodes_text = usage.has_text_input && usage.splits_text;
-        self.brief_or_map |=
-            (named_parser || usage.brief_or_map) && (decodes_text || usage.deserializes);
-        self.policy |= usage.policy && usage.deserializes;
-    }
-}
-
-impl<'ast> Visit<'ast> for ParserSites {
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.inspect(&item.attrs, &item.sig, &item.block);
-    }
-
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.inspect(&item.attrs, &item.sig, &item.block);
-    }
-
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if !test_only(&item.attrs) {
-            visit::visit_item_mod(self, item);
-        }
-    }
-
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if !test_only(&item.attrs) {
-            visit::visit_item_impl(self, item);
+        for document in usage.documents {
+            let decodes = match document {
+                OrchBrief | OrchMap | DeskBriefForm => decodes_text || usage.deserializes,
+                EnginePolicy | StoragePolicy => usage.deserializes,
+            };
+            if decodes {
+                self.found.push((document, format!("{scope}{}", sig.ident)));
+            }
         }
     }
 }
 
-fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
-    let mut violations = Vec::new();
+fn module_parsers(module: &str, scope: &str, items: &[syn::Item]) -> Vec<(Document, String)> {
+    let mut imports = BTreeMap::new();
+    for item in items {
+        if let syn::Item::Use(u) = item {
+            if !test_only(&u.attrs) {
+                import_names(&u.tree, module, &mut imports);
+            }
+        }
+    }
+    let mut sites = ParserSites {
+        namespace: Namespace { module, imports },
+        found: Vec::new(),
+    };
+    for item in items {
+        match item {
+            syn::Item::Fn(f) => sites.inspect(scope, None, &f.attrs, &f.sig, &f.block),
+            syn::Item::Impl(i) if !test_only(&i.attrs) => {
+                let (mut owner, self_type) = match i.self_ty.as_ref() {
+                    syn::Type::Path(p) => (
+                        p.path
+                            .segments
+                            .iter()
+                            .map(|s| s.ident.to_string())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        document_type(&sites.namespace.resolve(&p.path)),
+                    ),
+                    _ => ("<impl>".into(), None),
+                };
+                if let Some((_, trait_path, _)) = &i.trait_ {
+                    owner = format!("<{owner} as {}>", sites.namespace.resolve(trait_path));
+                }
+                let prefix = format!("{scope}{owner}::");
+                for member in &i.items {
+                    if let syn::ImplItem::Fn(f) = member {
+                        sites.inspect(&prefix, self_type, &f.attrs, &f.sig, &f.block);
+                    }
+                }
+            }
+            syn::Item::Mod(m) if !test_only(&m.attrs) => {
+                if let Some((_, children)) = &m.content {
+                    sites.found.extend(module_parsers(
+                        &format!("{module}::{}", m.ident),
+                        &format!("{scope}{}::", m.ident),
+                        children,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    sites.found
+}
+
+#[derive(Debug)]
+struct ParserSite {
+    document: Document,
+    file: String,
+    parser: String,
+}
+
+fn parser_sites(root: &Path) -> Vec<ParserSite> {
+    let mut sites = Vec::new();
     let mut stack = vec![root.join("src")];
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(dir).unwrap() {
@@ -225,15 +443,41 @@ fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
                 let text = fs::read_to_string(&path).unwrap();
                 let syntax = syn::parse_file(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
                 if !test_only(&syntax.attrs) {
-                    let mut sites = ParserSites::default();
-                    sites.visit_file(&syntax);
-                    if sites.brief_or_map && file != BRIEF_MAP_BOUNDARY {
-                        violations.push((file.clone(), BRIEF_MAP_BOUNDARY));
-                    }
-                    if sites.policy && file != POLICY_BOUNDARY {
-                        violations.push((file, POLICY_BOUNDARY));
+                    let relative = file
+                        .strip_prefix("src/")
+                        .unwrap()
+                        .strip_suffix(".rs")
+                        .unwrap();
+                    let module = relative
+                        .strip_suffix("/mod")
+                        .unwrap_or(relative)
+                        .replace('/', "::");
+                    for (document, parser) in
+                        module_parsers(&format!("crate::{module}"), "", &syntax.items)
+                    {
+                        sites.push(ParserSite {
+                            document,
+                            file: file.clone(),
+                            parser,
+                        });
                     }
                 }
+            }
+        }
+    }
+    sites
+}
+
+fn misplaced_sites(sites: &[ParserSite]) -> Vec<(String, &'static str)> {
+    let mut violations = Vec::new();
+    for (document, file, parser) in DOCUMENT_PARSERS {
+        for site in sites.iter().filter(|s| s.document == document) {
+            if site.file != file || site.parser != parser {
+                eprintln!(
+                    "{document:?} decoded by {}::{}, expected {file}::{parser}",
+                    site.file, site.parser
+                );
+                violations.push((site.file.clone(), file));
             }
         }
     }
@@ -241,13 +485,25 @@ fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
     violations
 }
 
+fn misplaced_parsers(root: &Path) -> Vec<(String, &'static str)> {
+    misplaced_sites(&parser_sites(root))
+}
+
 #[test]
 fn policy_json_parsed_only_in_policy_rs() {
-    let violations = misplaced_parsers(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let sites = parser_sites(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let violations = misplaced_sites(&sites);
     assert!(
         violations.is_empty(),
         "PR-02 found document parsers outside their boundaries (source, required boundary): {violations:#?}"
     );
+    for (document, file, parser) in DOCUMENT_PARSERS {
+        assert_eq!(
+            sites.iter().filter(|s| s.document == document).count(),
+            1,
+            "PR-02 requires one {document:?} parser at {file}::{parser}"
+        );
+    }
 }
 
 fn write_source(root: &Path, path: &str, source: &str) {
