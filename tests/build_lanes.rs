@@ -181,7 +181,11 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
     let u1 = target(orch::record_verify(&f.store, "u1", &f.repo).unwrap());
     let u2 = target(orch::record_verify(&f.store, "u2", &f.repo).unwrap());
     let u3 = target(orch::record_verify(&f.store, "u3", &f.repo).unwrap());
-    assert_eq!(u1, lanes.join("alpha"));
+    assert_eq!(
+        u1,
+        lanes.join("alpha"),
+        "legacy VERIFY assertion expects alpha's module-named target"
+    );
     assert_eq!(u1, u2, "two units of one module share one lane");
     assert_eq!(u3, lanes.join("beta"));
     assert_ne!(u1, u3, "two modules never share a lane");
