@@ -104,7 +104,7 @@ fn finish_inner(
         let peers = disk.len() > 1 || disk.iter().any(|d| !d.peers.is_empty() && d.unit == unit);
         Ok((c.dirty, peers, c.base))
     })?;
-    let mut release = (!keep_claim).then_some(Release {
+    let mut release = (!keep_claim).then(|| Release {
         store,
         unit,
         attempt_id,
