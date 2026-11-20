@@ -802,6 +802,8 @@ class ABContractMatrix(unittest.TestCase):
         # Codex columns: input (uncached), cached input, output.
         codex = {
             "gpt-6-astra": (10.0, 1.0, 50.0),
+            "gpt-6.2-sol": (2.0, 0.1, 10.0),
+            "gpt-6.2-astra": (8.0, 0.4, 40.0),
             "gpt-6.1-sol": (2.0, 0.1, 10.0),
             "gpt-6.1-terra": (1.0, 0.05, 5.0),
             "gpt-6-luna": (0.1, 0.01, 0.5),
@@ -833,24 +835,36 @@ class ABContractMatrix(unittest.TestCase):
             model: dict(zip(fields, rates, strict=True))
             for model, rates in codex.items()
         })
+        for model in ("gpt-6.2-sol", "gpt-6.2-astra"):
+            expected[model].update(
+                sources=["docs.litellm.ai/blog/gpt-6-2-astra-sol", "aipricing.guru", "aicatchup.com"],
+                source_date="2026-11-20",
+            )
         for model in (
             "gemini-4-hydrogen", "gemini-4-hydrogen-xhigh", "gemini-4-argon",
             "gemini-4-argon-high", "gemini-3.8-flash",
         ):
             expected[model] = dict.fromkeys(fields, 0.0) | {"pooled": True}
+        for model in ("gemini-4-neon-high", "gemini-4-neon-xhigh"):
+            expected[model] = dict(zip(fields, (3.0, 0.15, 15.0), strict=True)) | {
+                "provisional": True,
+                "sources": ["aiweekly.co", "aimlapi.com", "ai-tldr.dev"],
+                "source_date": "2026-11-21",
+            }
 
         tariff = self.read_json(AB_DIR / "tariff.json")
         self.assertEqual(tariff["version"], 1)
         self.assertEqual(tariff["currency"], "USD")
-        self.assertEqual(set(tariff["models"]), set(expected))
+        self.assertEqual(set(tariff["models"]), set(expected),
+                         "AM-40: the frozen tariff must cover all ruled model IDs")
         for model, rates in expected.items():
             with self.subTest(model=model):
                 actual = tariff["models"][model]
                 self.assertEqual(actual, rates)
                 for field in rates:
-                    if field == "pooled":
+                    if field in ("pooled", "provisional"):
                         self.assertIs(actual[field], True)
-                    else:
+                    elif field in (*fields, "cache_write_5m", "cache_write_1h"):
                         self.assertIsInstance(actual[field], (int, float))
                         self.assertNotIsInstance(actual[field], bool)
 
