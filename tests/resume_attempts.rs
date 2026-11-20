@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -257,9 +259,11 @@ fn kill_after_verify_no_extra_worker() {
 
 #[test]
 fn kill_after_review() {
+    proof_fixture::compose();
     let f = Fixture::new(&[("one", "echo ok")], "echo ok");
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
-    fs::write(f.store.join("one.brief"), "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\nFAKE_REVIEW {\"verdict\":\"pass\",\"findings\":[]}\n").unwrap();
+    let verify = proof_fixture::verify_with_quality(&f.store, "one", "echo ok");
+    fs::write(f.store.join("one.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n")).unwrap();
     crash_cycle(&f, "after_review");
     let cp: Value = serde_json::from_slice(&fs::read(f.store.join("checkpoints/one.json")).expect("checkpoint must survive review crash")).unwrap();
     assert_eq!(cp["stage"], "reviewed");
@@ -295,7 +299,13 @@ fn tree_change_invalidates_evidence() {
 
 #[test]
 fn resume_idempotent_for_verified() {
+    proof_fixture::compose();
     let f = Fixture::new(&[("one", "echo ok"), ("two", "echo ok")], "echo ok");
+    for unit in ["one", "two"] {
+        let verify = proof_fixture::verify_with_quality(&f.store, unit, "echo ok");
+        fs::write(f.store.join(format!("{unit}.brief")),
+            format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
+    }
     assert_eq!(f.cycle("one")["state"], "built");
     let before = turns(&f);
     let _ = f.cycle("one");

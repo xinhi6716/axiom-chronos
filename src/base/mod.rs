@@ -139,11 +139,13 @@ pub fn axiom_home() -> PathBuf {
         })
 }
 pub fn data_home() -> Res<PathBuf> {
-    Ok(std::env::var_os("AXIOM_DATA_HOME")
+    Ok(configured_data_home().unwrap_or_else(axiom_home))
+}
+pub(crate) fn configured_data_home() -> Option<PathBuf> {
+    std::env::var_os("AXIOM_DATA_HOME")
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var_os("CLAUDE_PLUGIN_DATA").filter(|s| !s.is_empty()))
         .map(PathBuf::from)
-        .unwrap_or_else(axiom_home))
 }
 pub fn require_slug(name: &str, value: &str) -> Res<()> {
     let b = value.as_bytes();

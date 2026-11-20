@@ -386,8 +386,8 @@ fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
         .find(|u| u.id == unit)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
     let state = derive_state(&evidence(store, unit)?, needs_accept(store, unit)?);
-    save_unit_state(store, unit, &state)?;
     if previous.state != state {
+        save_unit_state(store, unit, &state)?;
         super::events::append_event(
             store,
             super::events::UNIT_STATE,

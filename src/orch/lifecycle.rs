@@ -284,6 +284,9 @@ fn dirty(repo: &Path) -> Res<BTreeSet<String>> {
     if !out.status.success() {
         return Err(Failure::new("dirty_baseline", String::from_utf8_lossy(&out.stderr)));
     }
+    if out.stdout.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let prefix = super::report::project_prefix(repo)?;
     let project: Vec<_> = prefix.split('/').filter(|p| !p.is_empty()).collect();
     let relative = |path: &[u8]| {

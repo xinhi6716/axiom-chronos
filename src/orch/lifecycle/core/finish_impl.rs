@@ -169,8 +169,8 @@ fn finish_body(
         )
         .map_err(|e| Failure::new("io", e.to_string()))
     })?;
-    if cp.finished_tree == snapshot(repo, &brief.scope) {
-        if let Some(finished) = &cp.finished {
+    if let Some(finished) = &cp.finished {
+        if cp.finished_tree == snapshot(repo, &brief.scope) {
             return Ok(finished.clone());
         }
     }

@@ -75,8 +75,8 @@ pub fn lane_target(lane: usize) -> PathBuf {
 }
 
 fn build_lane_home(lane: usize) -> PathBuf {
-    base::data_home().unwrap_or_else(|error| {
-        eprintln!("build lane {lane}: {error}; using config home for build-lanes");
+    base::configured_data_home().unwrap_or_else(|| {
+        eprintln!("build lane {lane}: AXIOM_DATA_HOME and CLAUDE_PLUGIN_DATA are unset or empty; using config home for build-lanes");
         base::axiom_home()
     })
 }

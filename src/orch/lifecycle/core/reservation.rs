@@ -74,10 +74,17 @@ impl Reservation {
             }
             Err(e) => return Err(e),
         };
+        let rows = evidence(store, unit)?;
+        let last_tree = rows.iter().rfind(|row| row.kind == "verify")
+            .map_or("", |row| row.commit.as_str());
+        if u.state == "verified" && !completed_reusable(store, unit, u, &rows, last_tree).unwrap_or(false) {
+            *owner = Some(verified_owner(store, u, &rows));
+            return Err(Failure::new("already_verified", format!("unit {unit} is already verified; nothing to run")));
+        }
         if let Some(c) = disk.iter().find(|c| overlaps(&brief.scope, &c.scope)) {
             return Err(Failure::new("busy", format!("scope busy: {unit}; {}", owner_text(&claim_owner(store, c, &units)))));
         }
-        let attempt = evidence(store, unit)?.iter().filter(|r| r.kind == "run").count() + 1;
+        let attempt = rows.iter().filter(|r| r.kind == "run").count() + 1;
         let row = DiskClaim { unit: unit.into(), attempt: format!("{attempt}-reserve-{}",base::unique()), scope: brief.scope,
             started: base::now_iso(), module: u.track.clone(), wish: wish_of_store(store), pid,
             peers: disk.iter().map(|c| c.attempt.clone()).collect() };
