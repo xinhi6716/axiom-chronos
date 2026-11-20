@@ -113,8 +113,12 @@ fn astra_summary_keeps_ordinary_store_errors_off_stderr() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&child.stderr);
-    assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"), "{stderr}");
-    assert!(stderr.is_empty(), "ordinary Astra summary store errors must stay silent on stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
+    assert!(
+        stderr.is_empty(),
+        "ordinary Astra summary store errors must stay silent on stderr: {stderr}"
+    );
 }
 
 #[test]

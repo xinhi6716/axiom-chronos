@@ -218,7 +218,9 @@ fn display_key(value: &str) -> String {
 }
 pub fn astra_summary(home: &Path, project: &str) -> String {
     load_astra_summary(home, project).unwrap_or_else(|error| {
-        eprintln!("axiom: Astra review summary unavailable: {error}");
+        if error.kind == "seam_not_installed" {
+            eprintln!("axiom: Astra review summary unavailable: {error}");
+        }
         String::new()
     })
 }
