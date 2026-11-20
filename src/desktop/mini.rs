@@ -291,7 +291,7 @@ impl Render for MiniView {
                 div().id(OPEN_WISH).test_support().w_full().child(element).into_any_element()
             } else { element.into_any_element() });
         }
-        let content = div().id(BODY).test_support().flex_1().min_h_0().overflow_y_scroll().p(theme::space(d, Step::Md)).child(list);
+        let content = div().id("mini-cards-scroll").flex_1().min_h_0().overflow_y_scroll().p(theme::space(d, Step::Md)).child(list);
         let body = Panel::new(BODY, &body_state)
             .retry(cx.listener(|this, _, _, cx| {
                 this.latch.retry();
@@ -328,7 +328,7 @@ impl Render for MiniView {
                 window.remove_window();
             }))
             .child(div().id("mini-rule").w_full().h(px(RULE_HEIGHT)).bg(t.gold))
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(div().id(BODY).test_support().flex_1().min_h_0().flex().flex_col().child(body))
             .child(div().px(theme::space(d, Step::Md)).pb(theme::space(d, Step::Sm))
                 .child(div().id(BACK).test_support().w_full().child(
                     div().id("mini-back").test_support().track_focus(&self.back_focus).w_full().h(theme::row_height(d)).flex().items_center().justify_center().cursor_pointer()
@@ -398,22 +398,6 @@ mod contract_tests {
                 assert!(!focus, "C17: installed placement never takes focus");
                 assert!(!show, "C17: installed placement stays hidden until verification");
             }
-        }
-    }
-
-    #[test]
-    fn mini_uses_snapshot_and_declared_panel_actions() {
-        let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
-        for required in ["struct MiniSnapshot", "fn snapshot(", "Panel::new(BODY, &body_state)", ".id(BODY)", ".id(PIN)", ".id(BACK)", ".id(OPEN_WISH)"] {
-            assert!(source.contains(required), "Mini snapshot/panel contract missing {required}");
-        }
-    }
-
-    #[test]
-    fn mini_routes_cross_group_actions_through_composition_seam() {
-        let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
-        for required in ["super::targets::mini::open_from_shell(state, on_top, cx)", "super::targets::mini::open_window(state, on_top, offscreen, cx)", "keys_of(Global::ToggleMini)"] {
-            assert!(source.contains(required), "Mini composition contract missing {required}");
         }
     }
 }

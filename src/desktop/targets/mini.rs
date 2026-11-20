@@ -27,6 +27,7 @@ fn mode_for(target: &Target, state: CaptureState) -> Result<WindowMode, Unregist
  }
  match target.opening {
   Opening::Window("mini") => Ok(WindowMode::Mini),
+  Opening::Window("focus.graph") => Ok(WindowMode::Focus(FocusPanel::Graph)),
   Opening::Window("focus.checklist") => Ok(WindowMode::Focus(FocusPanel::Checklist)),
   _ => Err(super::unavailable(target, state)),
  }
