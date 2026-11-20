@@ -133,6 +133,8 @@ fn spawn_with_probe(
     match support {
         Ok(()) => platform::spawn(&mut cmd, policy, home),
         Err(reason) => {
+            #[cfg(windows)]
+            platform::validate_fallback_inputs(policy, home)?;
             opt_out::record(home, cmd.get_program(), &reason)?;
             let (child, mut guard) = platform::spawn_unrestricted(&mut cmd)?;
             guard.opted_out = Some(reason);
@@ -181,7 +183,12 @@ mod tests {
             .args(["/D", "/C", "echo ran>fake-cli-ran"])
             .current_dir(home.path())
             .env("AXIOM_HOME", home.path());
-        let failure = match spawn_with_probe(command, &policy, Err("probe unavailable".into()), home.path()) {
+        let failure = match spawn_with_probe(
+            command,
+            &policy,
+            Err("probe unavailable".into()),
+            home.path(),
+        ) {
             Ok((mut child, _guard)) => {
                 child.wait().unwrap();
                 None
