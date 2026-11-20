@@ -315,6 +315,77 @@ fn unresolved_path_is_error() {
 }
 
 #[test]
+fn s03_catches_an_added_import_through_an_existing_alias() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "mod a; mod b;");
+    repo.write("src/b.rs", "pub fn run() {}");
+    let (base, head) = repo.diff(
+        "src/a.rs",
+        "use crate::b as imported;\n",
+        "use crate::b as imported;\nuse imported::run;\n",
+    );
+    let got = lint(&repo, &base, &head, Some(&layers()));
+    assert!(
+        got.iter().any(|row| row.rule_id == "S03" && row.line == 2),
+        "an added import through an unchanged module alias must trigger S03"
+    );
+}
+
+#[test]
+fn s03_catches_explicit_and_imported_paths_inside_macros() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "mod a; mod b;");
+    repo.write("src/b.rs", "pub fn ready() -> bool { true }");
+    let before = "use crate::b as imported;\nfn run() {}\n";
+    let after = "use crate::b as imported;\nfn run() {\n    assert!(crate::b::ready());\n    assert!(imported::ready());\n}\n";
+    let (base, head) = repo.diff("src/a.rs", before, after);
+    let lines: Vec<_> = lint(&repo, &base, &head, Some(&layers()))
+        .into_iter()
+        .filter(|row| row.rule_id == "S03")
+        .map(|row| row.line)
+        .collect();
+    assert_eq!(
+        lines,
+        [3, 4],
+        "macro arguments must not hide upward dependency paths"
+    );
+}
+
+#[test]
+fn graph_scans_the_production_source_tree() {
+    fn copy_rs(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_rs(&entry.path(), &target);
+            } else if entry.path().extension().is_some_and(|ext| ext == "rs") {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let repo = Repo::new();
+    repo.commit();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    copy_rs(&source.join("src"), &repo.path().join("src"));
+    copy_rs(&source.join("tests"), &repo.path().join("tests"));
+    let got = edges(repo.path());
+    assert!(
+        got.is_ok(),
+        "the shared classifier must scan this production tree: {:?}",
+        got.err()
+    );
+    let graph = got.unwrap();
+    assert!(
+        graph["edges"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "production architecture graph must contain dependency edges"
+    );
+}
+
+#[test]
 fn s04_accepts_a_registered_ignore() {
     let repo = Repo::new();
     let ignored = "#[test]\n#[ignore = \"manual\"]\nfn checked() {}\n";
@@ -428,6 +499,51 @@ fn s05_inventory_only_shrinks() {
         updated,
         "a rejected ratchet leaves the prior inventory byte-for-byte intact"
     );
+}
+
+#[test]
+fn ratchet_refuses_a_retired_site_and_releases_its_lock() {
+    let repo = Repo::new();
+    let old_sleep = "std::thread::sleep(std::time::Duration::ZERO)";
+    let old_code = format!("fn a() {{ {old_sleep}; }}\n");
+    repo.write(
+        INV,
+        &json!([{"file": "src/a.rs", "line": 1, "snippet": old_sleep, "class": "event_poll"}])
+            .to_string(),
+    );
+    repo.write("src/a.rs", &old_code);
+    let base = repo.commit();
+    repo.write("src/a.rs", "fn a() {}\n");
+    let removed = repo.commit();
+    assert!(
+        repo.cli(&["--ratchet", "--base", &base, "--head", &removed])
+            .status
+            .success(),
+        "retiring a wait must shrink the inventory"
+    );
+    let updated = fs::read_to_string(repo.path().join(INV)).unwrap();
+    repo.write("src/a.rs", &old_code);
+    let resurrected = repo.commit();
+    let result = repo.cli(&["--ratchet", "--base", &base, "--head", &resurrected]);
+    assert!(
+        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("retired"),
+        "the same old base cannot resurrect a retired inventory entry: {result:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.path().join(INV)).unwrap(), updated);
+    repo.write("src/a.rs", "fn a() {}\n");
+    let removed = repo.commit();
+    std::thread::scope(|scope| {
+        let run = || repo.cli(&["--ratchet", "--base", &base, "--head", &removed]);
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        for result in [first.join().unwrap(), second.join().unwrap()] {
+            assert!(
+                result.status.success(),
+                "both retries must take and release the lock: {result:?}"
+            );
+        }
+    });
+    assert_eq!(fs::read_to_string(repo.path().join(INV)).unwrap(), updated);
 }
 
 #[test]
