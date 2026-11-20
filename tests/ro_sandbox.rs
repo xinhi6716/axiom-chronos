@@ -24,9 +24,7 @@ impl Fixture {
         let input = home.path().join("read tree");
         let output = home.path().join("write tree");
         fs::create_dir_all(input.join("nested")).unwrap();
-        if !cfg!(windows) || !network {
-            fs::create_dir(&output).unwrap();
-        }
+        fs::create_dir(&output).unwrap();
         fs::write(input.join("nested/modify"), "original").unwrap();
         fs::write(input.join("nested/delete"), "original").unwrap();
         #[cfg(target_os = "linux")]
@@ -136,8 +134,22 @@ fn fake_cli() {
         }
         "online" => {
             let endpoint = std::env::var("AXIOM_TEST_SANDBOX_ENDPOINT").unwrap();
-            TcpStream::connect(endpoint).unwrap();
+            let endpoint = endpoint.parse::<SocketAddr>().unwrap();
+            TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(5)).unwrap();
+            #[cfg(not(windows))]
             UdpSocket::bind("127.0.0.1:0").unwrap();
+        }
+        #[cfg(windows)]
+        "tcp_denied" => {
+            let endpoint = std::env::var("AXIOM_TEST_SANDBOX_ENDPOINT").unwrap();
+            let endpoint = endpoint.parse::<SocketAddr>().unwrap();
+            assert_eq!(
+                TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(5))
+                    .expect_err("TCP connection must be denied")
+                    .kind(),
+                io::ErrorKind::PermissionDenied,
+                "TCP connection denied by the AppContainer policy"
+            );
         }
         "wait" => {
             println!("ready");
@@ -320,6 +332,40 @@ fn network_off_denies_tcp_and_udp() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_internet_client_allows_only_the_online_connection() {
+    let endpoint = "1.1.1.1:443".parse().unwrap();
+    let online = Fixture::new(true);
+    let control = network_command(&online, "online", endpoint).output().unwrap();
+    assert!(
+        control.status.success(),
+        "unrestricted fake can reach the public TCP endpoint: {}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+    let (mut child, _guard) = online.spawn(
+        network_command(&online, "online", endpoint),
+        "online AppContainer starts for the public TCP connection",
+    );
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(status.success(), "online AppContainer connects: {status}\n{stderr}");
+
+    let offline = Fixture::new(false);
+    let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
+    for (fixture, address) in [(&offline, endpoint), (&online, loopback.local_addr().unwrap())] {
+        let (mut child, _guard) = fixture.spawn(
+            network_command(fixture, "tcp_denied", address),
+            "AppContainer starts for the denied connection",
+        );
+        let status = child.wait().unwrap();
+        stderr.clear();
+        child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        assert!(status.success(), "AppContainer denies TCP to {address}: {status}\n{stderr}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn network_on_allows_tcp_and_udp_linux() {
@@ -392,18 +438,49 @@ fn sandbox_child_can_signal_its_process_group() {
 
 #[cfg(windows)]
 #[test]
-fn online_sandbox_refuses_preexisting_write_root() {
-    let fixture = Fixture::new(true);
-    fs::create_dir(&fixture.policy.write[0]).unwrap();
-    let result = sandbox::spawn_in(
-        fixture.command("wait"),
-        &fixture.policy,
-        fixture.home.path(),
-    );
+fn windows_staging_budget_counts_all_declared_files_and_refuses_opt_out() {
+    let mut fixture = Fixture::new(true);
+    let extra = fixture.home.path().join("other packet.txt");
+    fs::write(&extra, b"individually small").unwrap();
+    fixture.policy.read.push(extra.clone());
+    let bytes = fs::metadata(&fixture.exe).unwrap().len()
+        + 2 * b"original".len() as u64
+        + fs::metadata(&extra).unwrap().len();
+    let config = fixture.home.path().join("config.toml");
+    fs::write(
+        &config,
+        format!("[sandbox]\nallow_unsandboxed = true\nmax_input_bytes = {}\n", bytes - 1),
+    )
+    .unwrap();
+    let result = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
     assert_eq!(
-        result.err().map(|error| error.kind).as_deref(),
-        Some("sandbox_unavailable"),
-        "online mode refuses an existing write root"
+        result.err().map(|err| err.kind).as_deref(),
+        Some("sandbox_input_limit_exceeded"),
+        "declared inputs are counted together and over-limit launches refuse opt-out"
+    );
+    assert!(!fixture.home.path().join("sandbox/events.jsonl").exists());
+    let stages = fixture.home.path().join("sandbox/windows-staging");
+    assert!(fs::read_dir(stages).map_or_else(
+        |err| err.kind() == io::ErrorKind::NotFound,
+        |mut entries| entries.next().is_none(),
+    ), "a refused launch removes its partial staging");
+    fs::write(&config, format!("[sandbox]\nmax_input_bytes = {bytes}\n")).unwrap();
+    let (mut child, guard) = fixture.spawn(fixture.command("wait"), "the exact byte limit permits launch");
+    assert!(guard.opted_out_reason().is_none());
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_staging_has_a_default_input_limit() {
+    let fixture = Fixture::new(false);
+    let input = fixture.policy.read[0].join("large input");
+    fs::File::create(&input).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
+    let result = sandbox::spawn_in(fixture.command("wait"), &fixture.policy, fixture.home.path());
+    assert_eq!(
+        result.err().map(|err| err.kind).as_deref(),
+        Some("sandbox_input_limit_exceeded"),
+        "Windows staging defaults to a 256 MiB total input limit"
     );
 }
 
@@ -412,9 +489,10 @@ fn online_sandbox_refuses_preexisting_write_root() {
 fn reports_each_windows_mechanism() {
     let mechanisms = sandbox::available().unwrap();
     assert!(
-        mechanisms.contains("network on: write-restricted token")
+        mechanisms.contains("network on: staged AppContainer")
+            && mechanisms.contains("internetClient")
             && mechanisms.contains("network off: staged AppContainer"),
-        "availability describes the two tested mechanisms: {mechanisms}"
+        "availability reports staged AppContainer in both modes: {mechanisms}"
     );
 }
 
