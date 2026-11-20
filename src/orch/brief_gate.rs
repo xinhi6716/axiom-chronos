@@ -142,6 +142,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
             format!("brief has {chars} characters (limit {CODEX_INPUT_LIMIT})"),
         ));
     }
+    check_wish_goal(store, text)?;
     let map_path = store.join("modules.md");
     let map_text = match std::fs::read_to_string(&map_path) {
         Ok(text) => text,
@@ -287,6 +288,40 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
         return Err(incomplete("bug_fix requires a repro TEST_MATRIX row"));
     }
     Ok(())
+}
+
+fn check_wish_goal(store: &Path, brief: &str) -> Res<()> {
+    let path = store.join("astra/plan.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Failure::new("io", format!("{}: {e}", path.display()))),
+    };
+    let plan: Value = serde_json::from_str(&text)
+        .map_err(|e| Failure::new("invalid_plan", format!("{}: {e}", path.display())))?;
+    let Some(value) = plan.get("restated_goal") else {
+        return Ok(());
+    };
+    let goal = value.as_str().map(str::trim).filter(|goal| {
+        !goal.is_empty() && !goal.chars().any(char::is_control)
+    }).ok_or_else(|| Failure::new(
+        "invalid_plan",
+        "astra/plan.json restated_goal must contain the wish restatement on one line",
+    ))?;
+    let mut restatement = None;
+    for line in brief.lines().take_while(|line| field(line, "CONTEXT").is_none()) {
+        if field(line, "GOAL").is_some() {
+            if restatement == Some(goal) {
+                return Ok(());
+            }
+            break;
+        }
+        restatement = field(line, "RESTATED_GOAL");
+    }
+    Err(Failure::new(
+        "brief_incomplete",
+        "RESTATED_GOAL immediately before GOAL must match astra/plan.json restated_goal",
+    ))
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
