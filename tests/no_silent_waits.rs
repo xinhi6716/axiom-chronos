@@ -871,6 +871,11 @@ fn continuation_watch_source_size_follows_pd8() {
             "{name} exceeds the PD8 limit of 800 source lines"
         );
     }
+    let entry_lines = include_str!("no_silent_waits.rs").lines().count();
+    assert!(
+        entry_lines < 1_000,
+        "no_silent_waits test entry must stay below 1,000 lines, found {entry_lines}"
+    );
 }
 
 fn units(s: &Store, states: &[(&str, &str, &str)]) {
@@ -2937,7 +2942,16 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
 
     #[cfg(windows)]
     {
+        let fixture_cdb = dir.path().join("cdb.exe");
+        fs::write(&fixture_cdb, b"debugger discovery fixture").unwrap();
         let cdb = axiom::orch::forensics::find_windows_debugger();
+        if std::env::var("AXIOM_TEST_LIVE_CDB").as_deref() != Ok("1") {
+            assert_eq!(
+                cdb.as_deref(),
+                Some(fixture_cdb.as_path()),
+                "default debugger discovery must select cdb.exe from the temporary search root"
+            );
+        }
         assert!(
             cdb.is_some(),
             "installed approved WinDbg (cdbX64.exe / cdb.exe) must be discovered on Windows (PD7 / PO-67)"
