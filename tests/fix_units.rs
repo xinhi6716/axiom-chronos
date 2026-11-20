@@ -55,6 +55,21 @@ fn third_fix_requires_engine_run_premise_check() {
     for (kind, commit) in [("run", &base), ("verify", &tree)] {
         append_evidence(p, "u", &Evidence { kind:kind.into(), commit:commit.clone(), exit_code:0, command:"test".into(), ts:"fixture".into() }).unwrap();
     }
+    proof::record(p, "u", &serde_json::json!({
+        "v": 1,
+        "unit": "u",
+        "attempt_id": "fixture-attempt",
+        "tree": tree,
+        "e01_revision": {"status": "PASS", "commit": tree},
+        "e02_repro": {"status": "NOT_RUN"},
+        "e03_run": [
+            {"status": "PASS", "kind": "types", "command": "cargo check", "exit": 0},
+            {"status": "PASS", "kind": "lint", "command": "axiom lint --code", "exit": 0},
+            {"status": "PASS", "kind": "matrix", "command": "echo ok", "exit": 0}
+        ],
+        "e04_proof": {"status": "PASS", "kind": "log", "artifact": "fixture.log"},
+        "e05_limits": {"status": "PASS", "not_run": []}
+    })).unwrap();
     hooks::before_review(p, "u", repo).unwrap();
     let u = UnitId::new("u");
     let findings = [serde_json::json!({"class":"real_defect", "message":"verbatim text"})];

@@ -235,6 +235,8 @@ pub struct ContextUnit {
 pub struct ContextIncomplete {
     pub section: String,
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct ModuleContext {
@@ -250,6 +252,8 @@ pub struct ModuleContext {
     pub new_paths: Vec<String>,
     pub shared_owner: Option<String>,
     pub serves: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restated_goal: Option<String>,
     pub plan: Vec<ContextPlan>,
     pub decisions: Vec<String>,
     pub units: Vec<ContextUnit>,
@@ -258,7 +262,11 @@ pub struct ModuleContext {
 }
 
 pub fn render_module_context(c: &ModuleContext) -> String {
-    let mut s = format!("MODULE: {}\nPURPOSE: {}\nPATHS:\n", c.module, c.purpose);
+    let mut s = format!("MODULE: {}\nPURPOSE: {}\n", c.module, c.purpose);
+    if let Some(goal) = &c.restated_goal {
+        s.push_str(&format!("RESTATED_GOAL {goal}\n"));
+    }
+    s.push_str("PATHS:\n");
     for p in &c.paths {
         s.push_str(&format!(
             "- {} ({})\n",
@@ -302,7 +310,11 @@ pub fn render_module_context(c: &ModuleContext) -> String {
         s.push_str(&format!("MISSING: {m}\n"));
     }
     for i in &c.incomplete {
-        s.push_str(&format!("INCOMPLETE: {}: {}\n", i.section, i.source));
+        s.push_str(&format!("INCOMPLETE: {}: {}", i.section, i.source));
+        if let Some(sha) = &i.sha256 {
+            s.push_str(&format!(" sha256 {sha}"));
+        }
+        s.push('\n');
     }
     s
 }
@@ -437,6 +449,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
         new_paths: m.new_paths.clone(),
         shared_owner: m.shared_owner.clone(),
         serves: m.serves.clone(),
+        restated_goal: super::brief_gate::plan_restated_goal(store)?,
         plan: vec![],
         decisions: vec![],
         units: vec![],
@@ -514,7 +527,11 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     full.units = units.clone();
     full.contract = if contract.len() > CONTRACT_BUDGET { refer() } else { contract.clone() };
     if contract.len() > CONTRACT_BUDGET {
-        full.incomplete.push(ContextIncomplete { section: "contract".into(), source: map_path.display().to_string() });
+        full.incomplete.push(ContextIncomplete {
+            section: "contract".into(),
+            source: map_path.display().to_string(),
+            sha256: Some(crate::seams::sha256_hex(text.as_bytes())),
+        });
     }
     full.plan = plans.clone();
     full.decisions = decisions.clone();
@@ -523,15 +540,16 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     }
     let unit_count = units.len();
     let sources = [
-        ("units", store.join("units.tsv")),
-        ("contract", map_path.clone()),
-        ("plan", plan_path),
-        ("decisions", decisions_path),
+        ("units", store.join("units.tsv"), None),
+        ("contract", map_path.clone(), Some(text.as_str())),
+        ("plan", plan_path, plan_text.as_deref()),
+        ("decisions", decisions_path, decisions_text.as_deref()),
     ];
-    for (section, source) in &sources {
+    for (section, source, contents) in &sources {
         c.incomplete.push(ContextIncomplete {
             section: (*section).into(),
             source: source.display().to_string(),
+            sha256: contents.map(|s| crate::seams::sha256_hex(s.as_bytes())),
         });
     }
     if !context_fits(&c) {

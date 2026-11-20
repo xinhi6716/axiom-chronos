@@ -295,28 +295,39 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     Ok(())
 }
 
-fn check_wish_goal(store: &Path, brief: &str) -> Res<()> {
+pub(super) fn plan_restated_goal(store: &Path) -> Res<Option<String>> {
     let path = store.join("astra/plan.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Failure::new("io", format!("{}: {e}", path.display()))),
     };
     let plan: Value = serde_json::from_str(&text)
         .map_err(|e| Failure::new("invalid_plan", format!("{}: {e}", path.display())))?;
     let Some(value) = plan.get("restated_goal") else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|goal| !goal.is_empty() && !goal.chars().any(char::is_control))
+        .map(|goal| Some(goal.to_owned()))
+        .ok_or_else(|| {
+            Failure::new(
+                "invalid_plan",
+                "astra/plan.json restated_goal must contain the wish restatement on one line",
+            )
+        })
+}
+
+fn check_wish_goal(store: &Path, brief: &str) -> Res<()> {
+    let Some(goal) = plan_restated_goal(store)? else {
         return Ok(());
     };
-    let goal = value.as_str().map(str::trim).filter(|goal| {
-        !goal.is_empty() && !goal.chars().any(char::is_control)
-    }).ok_or_else(|| Failure::new(
-        "invalid_plan",
-        "astra/plan.json restated_goal must contain the wish restatement on one line",
-    ))?;
     let mut restatement = None;
     for line in brief.lines().take_while(|line| field(line, "CONTEXT").is_none()) {
         if field(line, "GOAL").is_some() {
-            if restatement == Some(goal) {
+            if restatement == Some(goal.as_str()) {
                 return Ok(());
             }
             break;
