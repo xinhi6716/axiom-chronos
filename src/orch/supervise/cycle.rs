@@ -2,14 +2,37 @@ use super::preflight;
 use crate::{
     base::{self, Failure, Res},
     codex::{AppServer, RunRequest},
-    engine::pstack::{self, UnitAttrs},
     orch::{self, hooks, lifecycle, parse::Brief, Finished},
 };
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{atomic::AtomicBool, OnceLock},
 };
+
+pub(crate) struct Services {
+    pub worker_skills: fn(&Brief, &str, bool) -> Vec<String>,
+    pub tdd_skill: fn() -> Res<String>,
+    pub finish_matrix: fn(&Path, &str, &Path, &str) -> Res<()>,
+    pub decision_model: fn(&Path, &Path, &str) -> Res<String>,
+    pub sandbox_reason: fn() -> Option<String>,
+    pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,
+}
+
+static SERVICES: OnceLock<Services> = OnceLock::new();
+
+pub(crate) fn install_services(services: Services) {
+    SERVICES.get_or_init(|| services);
+}
+
+pub(super) fn services() -> Res<&'static Services> {
+    SERVICES.get().ok_or_else(|| {
+        Failure::new(
+            "seam_not_installed",
+            "supervisor services require engine composition",
+        )
+    })
+}
 
 pub(crate) fn progress(message: &str) {
     if let Some(progress) = base::progress::current() {
@@ -73,22 +96,20 @@ pub(crate) fn observed<T>(
     result
 }
 
-pub(crate) fn add_skills(req: &mut RunRequest, brief: &Brief, role: &str, unattended: bool) {
-    let selected = pstack::select(&UnitAttrs {
-        risk: brief.risk.iter().cloned().collect(),
-        area: None,
-        scope: brief.scope.clone(),
-        mode: "change".into(),
-        role: role.into(),
-        unattended,
-    });
-    for item in selected {
+pub(crate) fn add_skills(
+    req: &mut RunRequest,
+    brief: &Brief,
+    role: &str,
+    unattended: bool,
+) -> Res<()> {
+    for skill in (services()?.worker_skills)(brief, role, unattended) {
         let text = req.developer_instructions.get_or_insert_with(String::new);
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&item.text);
+        text.push_str(&skill);
     }
+    Ok(())
 }
 
 pub(crate) fn request_preflight(req: &RunRequest) -> Res<()> {
@@ -150,7 +171,7 @@ pub(crate) fn tests_first(
         .collect::<Vec<_>>()
         .join("\n");
     let contract = brief.contract.join("\n");
-    let skill = pstack::skill("tdd")?;
+    let skill = (services()?.tdd_skill)()?;
     let instruction = format!("TESTS-FIRST\n{skill}\nWrite only these matrix test files: {files}. Use stubbed signatures so tests fail on assertions, not compile errors. Do not implement production code.\nCONTRACT\n");
     let matrix_heading = "\nTEST_MATRIX\n";
     preflight(&[
@@ -275,7 +296,7 @@ pub(crate) fn finish(
 
 pub(crate) fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
     progress("matrix start");
-    let result = crate::engine::self_check::finish_matrix(store, unit, repo, attempt);
+    let result = (services()?.finish_matrix)(store, unit, repo, attempt);
     progress("matrix end");
     result
 }
@@ -325,8 +346,7 @@ pub(crate) fn protected_unavailable(
     attempt: &str,
     step: &str,
 ) -> Res<Failure> {
-    let reason = crate::sandbox::available()
-        .err()
+    let reason = (services()?.sandbox_reason)()
         .unwrap_or_else(|| "the Codex transport has no confined process launcher".into());
     let data = json!({"step":step,"status":"NOT_RUN","attempt_id":attempt,"reason":reason});
     orch::events::append_event(store, "step_not_run", None, Some(unit), data)?;

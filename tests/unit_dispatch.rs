@@ -53,14 +53,12 @@ fn tests_first_records_actual_turns_and_selfcheck_is_confined() {
     let rows=orch::evidence(&f.store,"one").unwrap();
     assert!(rows.iter().any(|e|e.kind=="red" && e.exit_code!=0));
     assert!(rows.iter().any(|e|e.kind=="matrix" && e.exit_code==0),"{result}");
-    if axiom::sandbox::available().is_err() {
-        assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must record NOT_RUN before launching an unconfined process");
-        assert_eq!(turns.len(),2,"only tests-first and implementation may start");
-        assert!(orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.unit.as_deref()==Some("one") && e.data["step"]=="selfcheck" && e.data["status"]=="NOT_RUN"));
-        let resumed=f.run("one",true);
-        assert_eq!(resumed["error"]["kind"], "sandbox_unavailable","resuming a built unit must not bypass its required self-check: {resumed}");
-        assert_eq!(f.turns(),2,"a protected resume must preserve the verified worker result");
-    }
+    assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must record NOT_RUN before launching an unconfined process");
+    assert_eq!(turns.len(),2,"only tests-first and implementation may start");
+    assert!(orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.unit.as_deref()==Some("one") && e.data["step"]=="selfcheck" && e.data["status"]=="NOT_RUN"));
+    let resumed=f.run("one",true);
+    assert_eq!(resumed["error"]["kind"], "sandbox_unavailable","resuming a built unit must not bypass its required self-check: {resumed}");
+    assert_eq!(f.turns(),2,"a protected resume must preserve the verified worker result");
     let spend=orch::events::read_events(&f.store,0).unwrap().into_iter().find(|e|e.kind=="role_spend").unwrap();
     assert_eq!(spend.data["output_tokens"],80,"meter tests-first and implementation together");
 }

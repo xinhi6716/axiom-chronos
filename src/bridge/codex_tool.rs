@@ -13,13 +13,11 @@ use std::path::{Path, PathBuf};
 
 mod paths;
 mod reply;
+mod services;
+pub(crate) use services::install_unit_services;
 pub(super) use paths::destination;
 use paths::{brief_has_luna_tier, register};
 use reply::unit_reply;
-
-#[cfg(test)]
-#[path = "codex_tool/reply_cap.rs"]
-mod reply_cap;
 
 fn invalid(message: &str) -> Failure {
     Failure::new("invalid_argument", message)
@@ -89,6 +87,7 @@ pub(crate) fn crash_point(name: &str) {
 }
 
 fn run(b: &Bridge, a: &Value) -> Res<Value> {
+    install_unit_services();
     orch::supervise::preflight(&[
         ("brief", string(a, "brief").unwrap_or_default()),
         (
@@ -429,7 +428,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         let lane_roots: Vec<PathBuf> = lane.iter().map(|l| l.dir.clone()).collect();
         if let (Some(root), Some(u)) = (&store, unit) {
             let matrix = orch::unit_brief(root, u)?;
-            unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false);
+            unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false)?;
             unit_cycle::request_preflight(&req)?;
             unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
                 if lane.is_some() {

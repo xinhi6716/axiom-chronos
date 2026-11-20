@@ -1,9 +1,7 @@
 use super::{slots, AppServer, SANDBOXES};
-use crate::{
-    base::{self, Failure, Res},
-    graph::code,
-};
+use crate::base::{self, Failure, Res};
 use serde_json::{json, Map, Value};
+use std::sync::OnceLock;
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -260,10 +258,12 @@ impl AppServer {
             thread["developerInstructions"] = json!(s);
         }
         let graph = if read_access.is_none() && slots_root.is_none() {
-            let health = code::health(&self.slots_home, Path::new(&req.cwd))?;
-            health.files > 0 && matches!(health.state.as_str(), "ready" | "partial")
+            match GRAPH_SERVER.get() {
+                Some(config) => config(&self.slots_home, Path::new(&req.cwd))?,
+                None => None,
+            }
         } else {
-            false
+            None
         };
         let disabled = if req.lean {
             let installed = self
@@ -287,7 +287,7 @@ impl AppServer {
                 .as_object()
                 .into_iter()
                 .flat_map(|m| m.keys().cloned())
-                .filter(|name| !graph || name != "axiom-graph")
+                .filter(|name| graph.is_none() || name != "axiom-graph")
                 .collect();
             servers.sort();
             let plugin_config: Map<String, Value> = plugins
@@ -309,17 +309,8 @@ impl AppServer {
         } else {
             Value::Null
         };
-        if graph {
-            let exe = std::env::current_exe().map_err(|e| Failure::new("io", e.to_string()))?;
-            let bin = if exe.file_stem().is_some_and(|s| s == "axiom") {
-                exe
-            } else {
-                std::env::var_os("AXIOM_BIN")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("axiom"))
-            };
-            thread["config"]["mcp_servers"]["axiom-graph"] = json!({"command":bin,"args":["bridge"],
-                "enabled_tools":["graph_explore"],"enabled":true,"cwd":req.cwd,"env":{"AXIOM_DATA_HOME":self.slots_home}});
+        if let Some(graph) = graph {
+            thread["config"]["mcp_servers"]["axiom-graph"] = graph;
         }
         if set_env {
             let set: Map<String, Value> = env
@@ -714,6 +705,13 @@ impl AppServer {
             return Ok(report);
         }
     }
+}
+
+type GraphServer = fn(&Path, &Path) -> Res<Option<Value>>;
+static GRAPH_SERVER: OnceLock<GraphServer> = OnceLock::new();
+
+pub(crate) fn install_graph_server(config: GraphServer) {
+    GRAPH_SERVER.get_or_init(|| config);
 }
 
 fn run_times(report: &mut Value, started_ms: i64, ended_ms: i64) {

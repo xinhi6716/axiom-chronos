@@ -2,7 +2,6 @@ use super::{cycle, state};
 use crate::{
     base::{self, Failure, Res},
     codex::slots,
-    engine::policy,
     orch::{
         self,
         events::{self, Event},
@@ -25,10 +24,28 @@ pub(super) struct Ticket {
     detail: Value,
 }
 
+impl Ticket {
+    fn record(&self, store: &Path, status: &str, reason: &str, detail: Value) -> Res<()> {
+        events::append_event(
+            store,
+            "supervisor_decision",
+            None,
+            self.unit.as_deref(),
+            json!({"id":self.id,"role":self.role,"status":status,"reason":reason,"detail":detail}),
+        )
+        .map(|_| ())
+    }
+
+    pub fn blocked(&self, store: &Path, error: &Failure) -> Res<()> {
+        self.record(store, "NOT_RUN", &error.kind, json!(error.message))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Queue {
     pending: BTreeMap<String, Ticket>,
     seen: BTreeSet<String>,
+    resolved_cuts: BTreeSet<(String, String, u64)>,
 }
 
 impl Queue {
@@ -42,6 +59,18 @@ impl Queue {
             "review_pending" => "reviewer",
             "core_decision_pending" => "core",
             "supervisor_decision" | "adjudication_resolved" | "decision_resolved" => {
+                if e.kind == "adjudication_resolved" {
+                    if let (Some(unit), Some(attempt), Some(fence)) = (
+                        e.unit.as_deref(),
+                        e.data["attempt"].as_str(),
+                        e.data["fence"].as_u64(),
+                    ) {
+                        if id == format!("interrupted/{attempt}") {
+                            self.resolved_cuts
+                                .insert((unit.into(), attempt.into(), fence));
+                        }
+                    }
+                }
                 self.seen.insert(id.into());
                 self.pending.remove(id);
                 return;
@@ -60,6 +89,11 @@ impl Queue {
                 },
             );
         }
+    }
+
+    pub fn resolved_cut(&self, unit: &str, lease: &state::Lease) -> bool {
+        self.resolved_cuts
+            .contains(&(unit.into(), lease.attempt_id.clone(), lease.fence))
     }
 
     pub fn adjudications(&mut self, store: &Path) -> Res<()> {
@@ -124,17 +158,8 @@ pub(super) fn dispatch(
     limit: usize,
     t: &Ticket,
 ) -> Res<()> {
-    let record = |status: &str, reason: &str, detail: Value| {
-        events::append_event(
-            store,
-            "supervisor_decision",
-            None,
-            t.unit.as_deref(),
-            json!({"id":t.id,"role":t.role,"status":status,"reason":reason,"detail":detail}),
-        )
-        .map(|_| ())
-    };
-    let blocked = |e: Failure| record("NOT_RUN", &e.kind, json!(e.message));
+    let record = |status, reason, detail| t.record(store, status, reason, detail);
+    let blocked = |e: Failure| t.blocked(store, &e);
     if t.role != t.expected {
         return record("NOT_RUN", "unknown_role", json!(t.role));
     }
@@ -142,24 +167,24 @@ pub(super) fn dispatch(
         let Some(unit) = t.unit.as_deref() else {
             return record("NOT_RUN", "missing_unit", Value::Null);
         };
-        if let Err(e) = cycle::review_pack(store, unit, repo) {
-            return blocked(e);
-        }
-        let attempt = orch::current_attempt(store, unit)?.unwrap_or_default();
-        return blocked(cycle::protected_unavailable(
-            store, unit, &attempt, "review",
-        )?);
+        let result = cycle::review_pack(store, unit, repo).and_then(|_| {
+            let attempt = orch::current_attempt(store, unit)?.ok_or_else(|| {
+                Failure::new("missing_attempt", format!("no review attempt for {unit}"))
+            })?;
+            cycle::protected_unavailable(store, unit, &attempt, "review")
+        });
+        return blocked(result.unwrap_or_else(|error| error));
     }
     let packet = match orch::packet::packet(store) {
         Ok(p) if !p.trim().is_empty() => p,
         Ok(_) => return record("NOT_RUN", "empty_packet", Value::Null),
         Err(e) => return blocked(e),
     };
-    let models = policy::effective_models(Some(home), store)?.models.core;
-    let model = match t.role.as_str() {
-        "architect" => models.planning,
-        "adjudicator" => models.escalation,
-        _ => models.build,
+    let model = match cycle::services()
+        .and_then(|services| (services.decision_model)(home, store, &t.role))
+    {
+        Ok(model) => model,
+        Err(error) => return blocked(error),
     };
     let request = seams::ClaudeRequest {
         command: match base::resolve_command("AXIOM_CLAUDE_CMD", "claude") {

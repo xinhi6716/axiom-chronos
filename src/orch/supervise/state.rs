@@ -158,6 +158,43 @@ pub(super) fn set_stopped(store: &Path, stopped: bool) -> Res<()> {
     })
 }
 
+pub(super) fn release_ready(store: &Path, unit: &str, entry: &Entry) -> Res<bool> {
+    if !matches!(entry.stage, Stage::Done | Stage::Failed) {
+        return Ok(false);
+    }
+    let rows = crate::orch::evidence(store, unit)?;
+    let ready = crate::orch::derive_state(&rows, false);
+    if !matches!(ready.as_str(), "pending" | "failed") {
+        return Ok(false);
+    }
+    if entry.stage == Stage::Failed {
+        let prior = entry
+            .lease
+            .attempt_id
+            .split_once('-')
+            .and_then(|(ordinal, _)| ordinal.parse::<usize>().ok());
+        let observed = rows.iter().filter(|row| row.kind == "run").count();
+        if prior.is_none_or(|ordinal| observed < ordinal) {
+            return Ok(false);
+        }
+    }
+    release(store, unit, entry)
+}
+
+pub(super) fn release(store: &Path, unit: &str, expected: &Entry) -> Res<bool> {
+    update(store, |j| {
+        let Some(entry) = j.entries.get_mut(unit).filter(|entry| {
+            entry.stage == expected.stage
+                && entry.lease.fence == expected.lease.fence
+                && entry.lease.attempt_id == expected.lease.attempt_id
+        }) else {
+            return Ok((false, false));
+        };
+        entry.stage = Stage::Released;
+        Ok((true, true))
+    })
+}
+
 pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Option<Lease>> {
     update(store, |j| {
         if j.stopped

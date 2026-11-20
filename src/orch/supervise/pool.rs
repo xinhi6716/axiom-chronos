@@ -13,7 +13,6 @@ use crate::{
         worktrees::Writer,
         Begin,
     },
-    usage::price::{self, CodexUsage},
 };
 use serde_json::{json, Value};
 use std::{
@@ -116,12 +115,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                     "watch reported a security refusal",
                 ));
             }
-            let journal = state::load(store)?;
-            for (unit, entry) in &journal.entries {
-                if entry.stage == Stage::Interrupted && reported_cuts.insert(entry.lease.fence) {
-                    adjudicate_cut(store, unit, &entry.lease, entry.message.as_deref())?;
-                }
-            }
+            let mut journal = state::load(store)?;
             if journal.held || journal.stopped {
                 for task in tasks.0.values() {
                     task.stop.store(true, Ordering::Release);
@@ -137,21 +131,42 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                     event_cursor = event.seq;
                     decisions.observe(&event);
                 }
+                for (unit, entry) in &mut journal.entries {
+                    if entry.stage != Stage::Interrupted || tasks.0.contains_key(unit) {
+                        continue;
+                    }
+                    if decisions.resolved_cut(unit, &entry.lease) {
+                        if entry.writer.is_some() {
+                            n.release_writer(store, repo, unit)?;
+                        }
+                        if state::release(store, unit, entry)? {
+                            entry.stage = Stage::Released;
+                        }
+                    } else if reported_cuts.insert(entry.lease.fence) {
+                        adjudicate_cut(store, unit, &entry.lease, entry.message.as_deref())?;
+                    }
+                }
                 decisions.adjudications(store)?;
                 if !decisions.is_empty() {
-                    let limit = super::decisions::limit()?;
-                    while deciding < limit {
-                        let Some(ticket) = decisions.pop() else {
-                            break;
-                        };
-                        let tx = tx.clone();
-                        let home = &home;
-                        deciding += 1;
-                        scope.spawn(move || {
-                            let result =
-                                super::decisions::dispatch(store, repo, home, limit, &ticket);
-                            let _ = tx.send(Wake::Decision(result));
-                        });
+                    match super::decisions::limit() {
+                        Ok(limit) => {
+                            while deciding < limit {
+                                let Some(ticket) = decisions.pop() else { break };
+                                let (tx, home) = (tx.clone(), &home);
+                                deciding += 1;
+                                scope.spawn(move || {
+                                    let result = super::decisions::dispatch(
+                                        store, repo, home, limit, &ticket,
+                                    );
+                                    let _ = tx.send(Wake::Decision(result));
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            while let Some(ticket) = decisions.pop() {
+                                ticket.blocked(store, &error)?;
+                            }
+                        }
                     }
                 }
                 for (unit, entry) in &journal.entries {
@@ -199,13 +214,15 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours) -> Res<()> {
                     prepared.retain(|unit, _| units.contains(unit));
                     let mut launched = 0;
                     for unit in units {
-                        if journal
-                            .entries
-                            .get(&unit)
-                            .is_some_and(|entry| entry.stage != Stage::Released)
-                            || tasks.0.contains_key(&unit)
-                        {
+                        if tasks.0.contains_key(&unit) {
                             continue;
+                        }
+                        if let Some(entry) = journal.entries.get(&unit) {
+                            if entry.stage != Stage::Released
+                                && !state::release_ready(store, &unit, entry)?
+                            {
+                                continue;
+                            }
                         }
                         if unit.is_empty()
                             || !unit.bytes().all(|c| {
@@ -341,9 +358,9 @@ fn unit_cycle(
             stage = Stage::Worker;
             Ok(w.path)
         })?;
-        let w = writer.as_ref().ok_or_else(|| {
-            Failure::new("supervisor_state", "supervised claim has no writer")
-        })?;
+        let w = writer
+            .as_ref()
+            .ok_or_else(|| Failure::new("supervisor_state", "supervised claim has no writer"))?;
         let mut step = |to| -> Res<()> {
             state::transition(store, unit, lease, stage, to, None)?;
             stage = to;
@@ -653,7 +670,8 @@ fn worker(
         keep_plugins: vec![],
         web_search: false,
     };
-    cycle::add_skills(&mut req, &brief, role, true);
+    let price = cycle::services()?.worker_price;
+    cycle::add_skills(&mut req, &brief, role, true)?;
     cycle::request_preflight(&req)?;
     let scratch = orch::scratch_dir(store, &[unit, &attempt]);
     let mut roots = vec![scratch.clone()];
@@ -665,16 +683,17 @@ fn worker(
     cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
         let report =
             server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |_| Ok(None))?;
-        *usage = meter(&req.model, &report);
+        *usage = meter(&req.model, &report, price);
         Ok(report)
     })?;
+    *usage = Usage::default();
     let mut report = cycle::implement(&server, &req, store, unit, repo, Some(stop), &env, &roots)?;
     if report["status"] == "completed" {
         resources.checkin(&command, server);
         free();
     }
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
-    *usage = meter(&req.model, &report);
+    *usage = meter(&req.model, &report, price);
     if report["error"]["kind"] == "codex_exited" {
         lifecycle::suspend_claim(store, unit, &attempt)?;
         release.3 = false;
@@ -714,7 +733,7 @@ fn worker(
     Ok(report)
 }
 
-fn meter(model: &str, report: &Value) -> Usage {
+fn meter(model: &str, report: &Value, price: fn(&str, u64, u64, u64) -> Option<f64>) -> Usage {
     let read = |key: &str| report["usage"][key].as_u64();
     let input = read("inputTokens");
     let cached_input = read("cachedInputTokens");
@@ -722,16 +741,7 @@ fn meter(model: &str, report: &Value) -> Usage {
     let usd = input
         .zip(cached_input)
         .zip(output)
-        .and_then(|((input, cached_input), output)| {
-            price::codex_usd(
-                model,
-                &CodexUsage {
-                    input,
-                    cached_input,
-                    output,
-                },
-            )
-        });
+        .and_then(|((input, cached_input), output)| price(model, input, cached_input, output));
     Usage {
         input_cached: cached_input,
         input_uncached: input

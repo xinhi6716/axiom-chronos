@@ -10,7 +10,7 @@ deviation = "The engine owns the process and the router chooses the worker. No b
 [[mechanism]]
 rows = ["PL-009", "PL-038", "PL-090", "PL-111", "PR-14"]
 implementation = "src/orch/supervise/state.rs"
-tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify"
+tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify, tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease, tests/supervise.rs::adjudication_releases_only_its_interrupted_lease"
 deviation = "The supervisor lease, lifecycle reservation, writer checkout and single settled worker receipt use the same attempt identity."
 
 [[mechanism]]
@@ -26,7 +26,7 @@ tests = "tests/supervise.rs::slot_refilled_on_settle_within_target, tests/superv
 deviation = "Ready workers receive separate writers. VERIFY and ACCEPT are engine operations. The idle budget is checked with three eligible fake workers."
 
 [[mechanism]]
-rows = ["PM-28", "PL-076"]
+rows = ["PM-28"]
 implementation = "src/bridge/codex_tool/reply.rs"
 tests = "tests/unit_cycle.rs::success_and_plain_share_bounded_shape, tests/unit_cycle.rs::accept_lists_other_review_units_when_trigger_review_is_carried"
 deviation = "The bridge derives the unit handoff from the evidence and review pack. Whole-wish handoff is a core-session dependency."
@@ -46,19 +46,23 @@ deviation = "An authorized harness becomes a follow-up unit. Required owner acti
 [[mechanism]]
 rows = ["PM-27"]
 implementation = "src/codex/run.rs"
-tests = "tests/supervise.rs::restart_resumes_without_repeating_completed_step, tests/unit_dispatch.rs::plaza_slot_records_are_isolated_from_config_home"
+tests = "tests/supervise.rs::urgent_base_red_unit_uses_default_service_tier"
 deviation = "PB-12 reserves fast mode for an explicit owner setting."
+
+[[planned]]
+rows = ["PL-076"]
+owner = "supervise, core-session"
+reason = "Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle."
 
 [[planned]]
 rows = ["PO-87"]
 owner = "supervise, core-session, ro-sandbox"
 reason = "A live registered decision requires a real decision packet, a result sink and a protected reviewer launch. Architect principle-leaf receipts need the actual packet producer."
 
-[[mechanism]]
+[[planned]]
 rows = ["PM-25"]
-implementation = "src/orch/supervise/decisions.rs"
-tests = "tests/supervise.rs::supervisor_starts_only_registered_roles, tests/supervise.rs::successful_accept_schedules_review_for_returned_units"
-deviation = "The registry rejects other roles. These tests prove registration, refusal and the missing packet result. They do not qualify a successful model decision with the scaffold packet and result sink."
+owner = "core-session, registry, playbook-router, merge-queue"
+reason = "A successful engine decision requires authoritative packets, an idempotent decision writer and authorized journal evidence."
 
 [[planned]]
 rows = ["PM-32", "PL-046", "PL-048", "PL-167", "PK-06", "PK-08", "GD-21"]
