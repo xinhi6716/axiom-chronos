@@ -110,7 +110,7 @@ mod p3 {
         let still_held = rx.try_recv().is_err();
         let ended = rx.recv_timeout(Duration::from_secs(25));
         assert!(!held && still_held && results.len() == 15 && results.iter().all(|(_, r)| r.is_ok()), "slow git in begin must leave store free and all 15 peers finished before watchdog: held={held}, {results:?}");
-        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+        assert!(matches!(ended, Ok(Ok(()))), "T1 contended begin must complete its unlocked dirty sample: {ended:?}");
     }
 
     pub(super) fn events() {
