@@ -327,6 +327,99 @@ fn killed_worker_lease_expires_and_reclaims_once() {
 }
 
 #[test]
+fn killed_codex_bootstrap_reclaims_after_expiry() {
+    let f = PoolFixture::new(1, 1, "");
+    let marker = f.temp.path().join("first-process");
+    let wrapper = f.temp.path().join("bootstrap.py");
+    fs::write(&wrapper, "import os, pathlib, runpy, sys\nmarker = pathlib.Path(sys.argv[1])\nif not marker.exists():\n    marker.write_text(str(os.getpid()))\n    sys.stdin.readline()\n    os._exit(19)\nsys.argv = sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n").unwrap();
+    let mut command = common::fake("fake_codex");
+    command.splice(2..2, [wrapper.display().to_string(), marker.display().to_string()]);
+    command.push(format!("--fake-log={}", f.temp.path().join("rpc.jsonl").display()));
+    slots::save_runtime(f.temp.path(), &Runtime { codex_max_parallel:1, codex_command:command }).unwrap();
+    let start = Instant::now();
+    let mut old_id = String::new();
+    let (status, outcome) = thread::scope(|scope| {
+        let child = scope.spawn(||supervise::run_with(&f.store, f.temp.path(), &f));
+        loop {
+            let status = supervise::status(&f.store).unwrap();
+            let entry = &status["steps"]["u0"];
+            if old_id.is_empty() {
+                if let Some(id) = entry["lease"]["attempt_id"].as_str() { old_id = id.into(); }
+            }
+            if matches!(entry["stage"].as_str(),Some("done"|"failed"|"interrupted")) || child.is_finished() || start.elapsed() > Duration::from_secs(47) {
+                supervise::stop(&f.store).unwrap();
+                break (status,child.join().unwrap());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    });
+    outcome.unwrap();
+    assert!(marker.is_file());
+    assert_eq!(status["steps"]["u0"]["stage"],"done","a dead Codex before any turn was submitted must release its expired lease for one retry");
+    assert_ne!(status["steps"]["u0"]["lease"]["attempt_id"],old_id);
+    assert!(start.elapsed() >= Duration::from_secs(29));
+    assert_eq!(f.rpc().iter().filter(|r|r["method"]=="turn/start").count(),1);
+}
+
+#[test]
+fn supervisor_starts_only_registered_roles() {
+    let f = PoolFixture::new(0,1,"no_ready");
+    let emit = |id:&str,role:&str| axiom::orch::events::append_event(&f.store,"adjudication_pending",None,None,json!({"id":id,"role":role})).unwrap();
+    emit("unregistered", "general-purpose");
+    emit("registered", "adjudicator");
+    let start=Instant::now();
+    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="registered") || start.elapsed()>Duration::from_secs(3)).1.unwrap();
+    let events=axiom::orch::events::read_events(&f.store,0).unwrap();
+    assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="unregistered" && e.data["reason"]=="unknown_role"),"a role outside the engine registry must be refused before a model starts");
+    assert!(events.iter().any(|e|e.kind=="supervisor_decision" && e.data["id"]=="registered" && e.data["reason"]=="not_implemented" && e.data["status"]=="NOT_RUN"),"a registered adjudicator with no decision packet must leave an actionable result");
+}
+
+#[test]
+fn killed_launcher_leaves_real_units_progressing() {
+    use std::{io::Write, process::Stdio};
+    let f = PoolFixture::new(1,1,"");
+    let home=f.temp.path();
+    let repo=&f.writer("u0").path;
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn ready() -> bool { true }\n").unwrap();
+    fs::write(repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
+    fs::write(repo.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+    for args in [vec!["add","."],vec!["-c","user.name=Test","-c","user.email=test@example.com","commit","-qm","crate"]] {
+        assert!(Command::new("git").current_dir(repo).args(args).status().unwrap().success());
+    }
+    let table=f.store.join("units.tsv");
+    let units=fs::read(&table).unwrap();
+    fs::write(&table,"id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let mut parent=Command::new(env!("CARGO_BIN_EXE_axiom")).arg("bridge")
+        .env("AXIOM_HOME",home).env("AXIOM_DATA_HOME",home)
+        .env("AXIOM_CLAUDE_CMD",json!(common::fake("fake_claude")).to_string())
+        .env("FAKE_CLAUDE_RECORD",home.join("claude.json")).env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS","1")
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut input=parent.stdin.take().unwrap();
+    writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"orch","arguments":{"project":"demo","args":["supervise","start","--repo",repo]}}})).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(20);
+    while supervise::status(&f.store).unwrap()["running"]!=true && Instant::now()<deadline { thread::sleep(Duration::from_millis(15)); }
+    let registered=supervise::status(&f.store).unwrap()["running"]==true;
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    drop(input);
+    axiom::base::atomic_write(&table,&units).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(35);
+    let (verified,last)=loop {
+        let last=supervise::status(&f.store).unwrap();
+        let verified=axiom::orch::evidence(&f.store,"u0").unwrap().iter().any(|e|e.kind=="verify" && e.exit_code==0);
+        if !registered || verified || last["running"]!=true || last["steps"]["u0"]["stage"]=="failed" || Instant::now()>=deadline { break (verified,last); }
+        thread::sleep(Duration::from_millis(25));
+    };
+    supervise::stop(&f.store).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(8);
+    while supervise::status(&f.store).unwrap()["running"]==true && Instant::now()<deadline { thread::sleep(Duration::from_millis(15)); }
+    assert!(registered && verified,"a ready unit created after its launcher is killed must produce passing VERIFY evidence: {last}");
+    assert!(!home.join("claude.json").exists(),"routine work must not launch a Claude session");
+    assert_eq!(supervise::status(&f.store).unwrap()["running"],false,"the owned detached process must exit");
+}
+
+#[test]
 fn slot_refilled_on_settle_within_target() {
     let f = PoolFixture::new(2, 1, "refill");
     let (state, result) = f.run_until(|s| ["u0","u1"].iter().all(|id| s["steps"][*id]["stage"] == "done"));
@@ -338,6 +431,7 @@ fn slot_refilled_on_settle_within_target() {
 #[test]
 fn eight_free_slots_start_eight_eligible_workers() {
     let f = PoolFixture::new(8, 8, "");
+    let ready = monotonic();
     let (_,result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
     let calls = f.calls.lock().unwrap();
@@ -346,8 +440,43 @@ fn eight_free_slots_start_eight_eligible_workers() {
     ready_ms.sort_unstable();
     let turns: Vec<_> = f.rpc().into_iter().filter(|r| r["method"] == "turn/start").collect();
     assert_eq!(turns.len(),8);
+    let codex_p95 = turns.iter().map(|r| r["time"].as_f64().unwrap()-ready).max_by(f64::total_cmp).unwrap();
+    assert!(codex_p95 <= 60.0,"ready-to-Codex p95 exceeded 60 s: {codex_p95}");
     assert!(ready_ms[7] <= 30_000, "free-slot ready-to-start p95 exceeds 30 seconds: {ready_ms:?}");
-    eprintln!("8 eligible workers: ready-to-receipt p95 {} ms", ready_ms[7]);
+    eprintln!("8 eligible workers: ready-to-receipt p95 {} ms, ready-to-Codex p95 {:.0} ms", ready_ms[7],codex_p95*1000.0);
+}
+
+fn monotonic() -> f64 {
+    let output=Command::new(common::python()).args(["-I","-c","import time; print(time.monotonic())"]).output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().parse().unwrap()
+}
+
+#[test]
+fn eligible_slot_idle_and_refill() {
+    let f=PoolFixture::new(3,1,"");
+    for id in &f.units {
+        let path=f.store.join(format!("{id}.brief"));
+        let original=fs::read_to_string(&path).unwrap();
+        fs::write(path,original.replace("CONTEXT\n","CONTEXT\nFAKE_DELAY_MS 10000\n")).unwrap();
+    }
+    let ready=monotonic();
+    let (status,result)=f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"]=="done"));
+    result.unwrap();
+    assert!(f.units.iter().all(|id|status["steps"][id]["stage"]=="done"));
+    let rows=f.rpc();
+    let times=|method:&str| rows.iter().filter(|r|r["method"]==method).map(|r|r["time"].as_f64().unwrap()).collect::<Vec<_>>();
+    let starts=times("turn/start");
+    let ends=times("fake/complete");
+    assert_eq!((starts.len(),ends.len()),(3,3));
+    let gaps=[starts[0]-ready,starts[1]-ends[0],starts[2]-ends[1]];
+    let elapsed=starts[2]-ready;
+    assert!(elapsed>0. && gaps.iter().all(|s|*s>=0.));
+    let idle=gaps.iter().sum::<f64>()/elapsed;
+    let p95=gaps[1].max(gaps[2]);
+    eprintln!("1 slot, 3 eligible ten-second workers: idle {:.2}%, refill p95 {:.0} ms",idle*100.,p95*1000.);
+    assert!(idle<=0.05,"idle fraction exceeded 5% while another worker was eligible: {idle:.4}");
+    assert!(p95<=30.,"refill p95 exceeded 30 seconds: {p95}");
 }
 
 #[test]
