@@ -74,8 +74,17 @@ fn owner_child() {
     let repo = PathBuf::from(std::env::var_os("ORCH_TEST_RECEIPT_REPO").unwrap());
     let (result, _) = lifecycle::begin_dispatch(&store, "a", "sol", &repo, false, true);
     let Some(Begin::Run { attempt_id, .. }) = result.unwrap() else { panic!("child must own a") };
-    if std::env::var("ORCH_TEST_RECEIPT_MODE").unwrap() == "worker_done" {
-        lifecycle::checkpoint_worker(&store, "a", &attempt_id, Some(&json!({"status":"completed"}))).unwrap();
+    match std::env::var("ORCH_TEST_RECEIPT_MODE").unwrap().as_str() {
+        "worker_done" => {
+            lifecycle::checkpoint_worker(&store, "a", &attempt_id, Some(&json!({"status":"completed"}))).unwrap();
+        }
+        "measured" => {
+            let result = json!({"status":"completed", "resolved_model":"gpt-worker",
+                "usage":{"inputTokens":17, "cachedInputTokens":3, "outputTokens":7}});
+            lifecycle::checkpoint_worker(&store, "a", &attempt_id, Some(&result)).unwrap();
+        }
+        "suspended" => lifecycle::suspend_claim(&store, "a", &attempt_id).unwrap(),
+        _ => {}
     }
 }
 
@@ -153,6 +162,41 @@ fn restart_reconciles_dead_periods_while_preserving_live_owners() {
     assert_eq!(lifecycle::checkpoint_worker(&f.store, "a", &first, None).unwrap(), Some(json!({"status":"completed"})));
     orch::release_claim(&f.store, "a", &first).unwrap();
     orch::release_claim(&f.store, "b", &live).unwrap();
+}
+
+#[test]
+fn suspended_second_owner_stays_open_until_explicit_takeover() {
+    let f = Fixture::new();
+    f.child("claimed");
+    f.child("suspended");
+    let cp = f.checkpoint("a");
+    let period = cp["receipt_id"].as_str().unwrap();
+    let other = f.begin("b").unwrap();
+    assert_eq!(f.journal(period).len(), 1, "restart must keep the suspended accounting period open");
+    let logical = f.begin("a").unwrap();
+    let rows = f.journal(period);
+    assert!(rows.len() == 2 && rows[1]["end"] == "interrupted");
+    assert_eq!(logical, cp["attempt_id"]);
+    orch::release_claim(&f.store, "a", &logical).unwrap();
+    orch::release_claim(&f.store, "b", &other).unwrap();
+}
+
+#[test]
+fn cached_worker_usage_is_charged_only_to_the_period_that_ran_it() {
+    let f = Fixture::new();
+    f.child("claimed");
+    f.child("measured");
+    let worked = f.checkpoint("a")["receipt_id"].as_str().unwrap().to_owned();
+    let logical = f.begin("a").unwrap();
+    let verify = f.checkpoint("a")["receipt_id"].as_str().unwrap().to_owned();
+    let settled = &f.journal(&worked)[1];
+    assert_eq!(settled["usage"]["output"], 7, "a resumed worker's measured usage must settle on its own receipt");
+    assert_eq!(settled["usage"]["input_cached"], 3);
+    assert_eq!(settled["usage"]["input_uncached"], 14);
+    let cached = lifecycle::checkpoint_worker(&f.store, "a", &logical, None).unwrap().unwrap();
+    lifecycle::checkpoint_worker(&f.store, "a", &logical, Some(&cached)).unwrap();
+    orch::finish_unit(&f.store, "a", &logical, &f.repo, "sol", "gpt-worker", &cached).unwrap();
+    assert!(f.journal(&verify)[1]["usage"].is_null(), "replaying the saved result must not bill a second worker");
 }
 
 #[test]
