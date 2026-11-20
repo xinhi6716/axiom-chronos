@@ -43,26 +43,54 @@ impl Dollars {
 pub(super) struct CostRow {
     pub(super) name: SharedString,
     pub(super) usd: Dollars,
-    pub(super) input: u64,
-    pub(super) cached: u64,
-    pub(super) output: u64,
-    pub(super) cache_write: u64,
-    pub(super) total: u64,
-    pub(super) reported: [bool; 5],
-    pub(super) missing: [bool; 5],
-    /// Some part did not report its tokens, so the counts are lower bounds.
-    pub(super) tokens_missing: bool,
+    pub(super) input: TokenCount,
+    pub(super) cached: TokenCount,
+    pub(super) output: TokenCount,
+    pub(super) cache_write: TokenCount,
+    pub(super) total: TokenCount,
     /// For a role, every id it was reported under.
     pub(super) ids: Vec<SharedString>,
 }
 
 impl CostRow {
-    pub(super) fn tokens(&self) -> u64 {
-        self.input + self.cached + self.cache_write + self.output
+    fn token_columns(&self) -> [TokenCount; 4] {
+        [self.input, self.cached, self.cache_write, self.output]
+    }
+
+    fn tokens(&self) -> Option<u64> {
+        self.token_columns().iter().try_fold(0_u64, |sum, column| {
+            if column.overflowed { return None; }
+            sum.checked_add(column.value.unwrap_or_default())
+        })
     }
 
     pub(super) fn tokens_only(&self) -> bool {
-        self.usd.known.is_none() && self.tokens() > 0
+        self.usd.known.is_none()
+            && self.token_columns().iter().any(|column| column.overflowed || column.value.is_some_and(|value| value > 0))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TokenCount {
+    pub(super) value: Option<u64>,
+    pub(super) missing: bool,
+    overflowed: bool,
+}
+
+impl TokenCount {
+    fn add(&mut self, value: Option<u64>) {
+        let Some(value) = value else {
+            self.missing = true;
+            return;
+        };
+        if !self.overflowed {
+            self.value = self.value.unwrap_or_default().checked_add(value);
+            self.overflowed = self.value.is_none();
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        fmt_count(self.value.unwrap_or_default(), self.value.is_some(), self.missing)
     }
 }
 
@@ -94,12 +122,9 @@ pub(super) struct Summary {
     pub(super) cost: Dollars,
     pub(super) unpriced: bool,
     pub(super) incomplete: bool,
-    pub(super) input: u64,
-    pub(super) cached: u64,
-    pub(super) output: u64,
-    /// Reported and missing components, independently for each displayed total.
-    pub(super) token_reported: [bool; 3],
-    pub(super) token_missing: [bool; 3],
+    pub(super) input: TokenCount,
+    pub(super) cached: TokenCount,
+    pub(super) output: TokenCount,
     pub(super) models: Vec<CostRow>,
     pub(super) roles: Vec<CostRow>,
     pub(super) contexts: Vec<ContextRow>,
@@ -128,16 +153,11 @@ pub(super) fn add_cost(rows: &mut Vec<CostRow>, name: &SharedString, usd: Option
     });
     let row = &mut rows[at];
     row.usd.add(usd);
-    row.input += tokens[0].unwrap_or(0);
-    row.cached += tokens[1].unwrap_or(0);
-    row.cache_write += tokens[2].unwrap_or(0);
-    row.output += tokens[3].unwrap_or(0);
-    row.total += tokens[4].unwrap_or(0);
-    for (ix, value) in tokens.iter().enumerate() {
-        row.reported[ix] |= value.is_some();
-        row.missing[ix] |= value.is_none();
-    }
-    row.tokens_missing |= [tokens[0], tokens[1], tokens[3]].iter().any(Option::is_none);
+    row.input.add(tokens[0]);
+    row.cached.add(tokens[1]);
+    row.cache_write.add(tokens[2]);
+    row.output.add(tokens[3]);
+    row.total.add(tokens[4]);
 }
 
 /// Largest spend first, then rows with tokens but no dollars, largest first.
@@ -157,17 +177,13 @@ pub(super) fn add_usage_details(summary: &mut Summary, usage: &Usage) {
     summary.unpriced |= !usage.unpriced().is_empty();
     summary.incomplete |= !usage.incomplete().is_empty();
     for model in &usage.models {
-        summary.input += model.input.unwrap_or(0);
-        summary.cached += model.cached.unwrap_or(0);
-        summary.output += model.output.unwrap_or(0);
-        for (ix, value) in [model.input, model.cached, model.output].iter().enumerate() {
-            summary.token_reported[ix] |= value.is_some();
-            summary.token_missing[ix] |= value.is_none();
-        }
+        summary.input.add(model.input);
+        summary.cached.add(model.cached);
+        summary.output.add(model.output);
     }
     for role in &usage.roles {
         let key = role_key(&role.role);
-        add_cost(&mut summary.roles, &key, role.usd, [Some(role.input), Some(role.cached), None, Some(role.output), Some(role.input + role.cached + role.output)]);
+        add_cost(&mut summary.roles, &key, role.usd, [Some(role.input), Some(role.cached), None, Some(role.output), None]);
         if let Some(row) = summary.roles.iter_mut().find(|row| row.name == key) { add_id(&mut row.ids, &role.role); }
     }
 }
@@ -263,9 +279,7 @@ pub(super) struct RunRow {
     pub(super) started_at: Option<u64>,
     pub(super) cost: Option<f64>,
     pub(super) cost_incomplete: bool,
-    pub(super) tokens: u64,
-    pub(super) tokens_reported: bool,
-    pub(super) tokens_missing: bool,
+    pub(super) tokens: TokenCount,
     pub(super) peak: u64,
 }
 
@@ -285,9 +299,10 @@ pub(super) fn run_rows(runs: &[Run]) -> Vec<RunRow> {
             started_at: run.started_at,
             cost: run_cost(&run.usage),
             cost_incomplete: !run.usage.unpriced().is_empty() || !run.usage.incomplete().is_empty() || run.usage.total_usd.is_none(),
-            tokens: run.usage.models.iter().filter_map(|m| m.total).sum(),
-            tokens_reported: run.usage.models.iter().any(|m| m.total.is_some()),
-            tokens_missing: run.usage.models.iter().any(|m| m.total.is_none()),
+            tokens: run.usage.models.iter().fold(TokenCount::default(), |mut total, model| {
+                total.add(model.total);
+                total
+            }),
             peak: run.usage.contexts.iter().map(|c| c.peak_tokens).max().unwrap_or(0),
         })
         .collect();

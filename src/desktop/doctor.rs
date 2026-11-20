@@ -31,6 +31,7 @@ const T: Table = &[
     ("Invalid limit: {} = {}. {}", "上限無效：{} = {}。{}"),
     ("Advanced research budgets", "進階研究預算"),
     ("No spend recorded yet.", "尚無花費紀錄。"),
+    ("Spend unavailable.", "無法取得花費資料。"),
     ("unknown", "未知"),
     ("{} tokens", "{} 個 token"),
     ("Maximum council rounds", "每階段最多輪數"),
@@ -384,13 +385,17 @@ impl DoctorView {
             tr(cx, T, "Maximum council rounds"), &format!("{rounds:?}"), tr(cx, T, "Tokens and rounds must be positive whole numbers."),
         ]));
         let snapshot = self.page_feed.snapshot();
-        let rows = snapshot.value.as_ref().map(|s| s.spend.as_slice()).unwrap_or_default();
+        let (rows, status) = match snapshot.value.as_ref().map(|s| s.spend.as_deref()) {
+            Some(Ok(rows)) => (rows, rows.is_empty().then_some("No spend recorded yet.")),
+            _ => (&[][..], Some("Spend unavailable.")),
+        };
         card(&t, tr(cx, T, "Advanced research budgets"), None, d)
-            .when(rows.is_empty(), |this| this.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
-                .child(tr(cx, T, "No spend recorded yet."))))
+            .when_some(status, |this, message| this.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
+                .child(tr(cx, T, message))))
             .children(rows.iter().enumerate().map(|(i, row)| {
-                let dollars = if row.dollars == "unknown" { tr(cx, T, "unknown") } else { &row.dollars };
-                let tokens = fill(tr(cx, T, "{} tokens"), &[&row.tokens]);
+                let dollars = if row.dollars == spend::UNKNOWN { tr(cx, T, "unknown") } else { &row.dollars };
+                let count = if row.tokens == spend::UNKNOWN { tr(cx, T, "unknown") } else { &row.tokens };
+                let tokens = fill(tr(cx, T, "{} tokens"), &[count]);
                 ListRow::new(("council-spend", i), row.member.clone(), &t)
                     .child(h_flex().gap(theme::space(d, Step::Sm)).text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
                         .child(dollars.to_owned()).child(tokens))

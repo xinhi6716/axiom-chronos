@@ -79,6 +79,7 @@ fn forbidden(source: &str) -> bool {
     assert!(!forbidden("x.rounded(px(4.))"));
     assert!(!forbidden("let ok = true;\r\n#[cfg(test)]\r\nmod tests { x.rounded_xl(); }"));
     assert!(!forbidden(include_str!("../usage.rs")));
+    assert!(!forbidden(include_str!("tables.rs")));
 }
 #[test] fn animation_frame_source_scan_and_negative_control() {
     let has_animation_frame = |source: &str| {
@@ -90,6 +91,7 @@ fn forbidden(source: &str) -> bool {
     assert!(has_animation_frame("window.request_animation_frame();"));
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../usage.rs")));
+    assert!(!has_animation_frame(include_str!("tables.rs")));
 }
 
 

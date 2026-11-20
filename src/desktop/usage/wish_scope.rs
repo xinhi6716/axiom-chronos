@@ -33,8 +33,12 @@ pub(super) fn is_incomplete(s: &UsageSession) -> bool {
     !s.complete || s.usage.total_usd.is_none() || s.usage.models.iter().any(|m| m.usd.is_none())
 }
 
-fn sum<T: Copy + std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
+fn sum_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     Some(a? + b?)
+}
+
+fn sum_count(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a?.checked_add(b?)
 }
 
 pub fn aggregate(sessions: &[UsageSession], wish: Option<&str>) -> WishUsage {
@@ -53,16 +57,16 @@ pub fn aggregate(sessions: &[UsageSession], wish: Option<&str>) -> WishUsage {
         let usage = &s.usage;
         let missing = is_incomplete(s);
         incomplete |= missing;
-        total = sum(total, if missing { None } else { usage.total_usd });
+        total = sum_cost(total, if missing { None } else { usage.total_usd });
         for m in &usage.models {
             let usd = if s.complete { m.usd } else { None };
             if let Some(row) = models.iter_mut().find(|r| r.model == m.model) {
-                row.usd = sum(row.usd, usd);
-                row.input = sum(row.input, m.input);
-                row.cached = sum(row.cached, m.cached);
-                row.cache_write = sum(row.cache_write, m.cache_write);
-                row.output = sum(row.output, m.output);
-                row.total = sum(row.total, m.total);
+                row.usd = sum_cost(row.usd, usd);
+                row.input = sum_count(row.input, m.input);
+                row.cached = sum_count(row.cached, m.cached);
+                row.cache_write = sum_count(row.cache_write, m.cache_write);
+                row.output = sum_count(row.output, m.output);
+                row.total = sum_count(row.total, m.total);
             } else {
                 let mut row = m.clone();
                 row.usd = usd;

@@ -49,10 +49,10 @@ use super::super::model::*;
             let summary = summarize(&runs);
             let row = &summary.models[0];
             (
-                fmt_count(summary.input, summary.token_reported[0], summary.token_missing[0]),
-                fmt_count(summary.cached, summary.token_reported[1], summary.token_missing[1]),
-                fmt_count(row.total, row.reported[4], row.missing[4]),
-                fmt_count(row.output, row.reported[3], row.missing[3]),
+                summary.input.label(),
+                summary.cached.label(),
+                row.total.label(),
+                row.output.label(),
             )
         });
         assert_eq!(
@@ -63,7 +63,7 @@ use super::super::model::*;
         let run = with_usage("one", Usage { models: vec![huge, ordinary], ..Default::default() });
         let result = std::panic::catch_unwind(|| {
             let row = &run_rows(std::slice::from_ref(&run))[0];
-            fmt_count(row.tokens, row.tokens_reported, row.tokens_missing)
+            row.tokens.label()
         });
         assert_eq!(result.ok().as_deref(), Some(UNKNOWN), "run-row token overflow must display as unknown");
     }
@@ -102,8 +102,8 @@ use super::super::model::*;
             let summary = summarize(std::slice::from_ref(&run));
             let row = &summary.roles[0];
             (
-                fmt_count(row.input, row.reported[0], row.missing[0]),
-                fmt_count(row.cached, row.reported[1], row.missing[1]),
+                row.input.label(),
+                row.cached.label(),
                 row.tokens_only(),
             )
         });
@@ -127,8 +127,8 @@ use super::super::model::*;
             with_usage("b", Usage { total_usd: Some(3.0), models: vec![b], ..Default::default() }),
         ]);
         let row = &summary.models[0];
-        assert_eq!((row.input, row.cached, row.cache_write, row.output, row.total), (11, 20, 4, 32, 64));
-        assert!(row.reported[2] && row.missing[2] && row.missing[4]);
+        assert_eq!([row.input, row.cached, row.cache_write, row.output, row.total].map(|count| count.value), [11, 20, 4, 32, 64].map(Some));
+        assert!(row.cache_write.missing && row.total.missing);
         assert_eq!(fmt_count(0, true, false), "0");
         assert_eq!(fmt_count(0, false, true), UNKNOWN);
         assert_eq!(fmt_count(0, true, true), "0+");
@@ -157,7 +157,7 @@ use super::super::model::*;
         let summary = summarize(&[run("a")]);
         assert_eq!(summary.cost.known, None);
         assert_eq!(fmt_dollars(summary.cost), UNKNOWN);
-        assert_eq!(fmt_tokens(summary.input), UNKNOWN);
+        assert_eq!(summary.input.label(), UNKNOWN);
         assert_eq!(fmt_tokens(summary.peak()), UNKNOWN);
     }
 
@@ -213,8 +213,8 @@ use super::super::model::*;
         assert_eq!(codex.usd.known, None);
         assert!(codex.tokens_only());
         assert_eq!(fmt_dollars(codex.usd), UNKNOWN);
-        assert_eq!((codex.input, codex.cached, codex.output), (100, 50, 20));
-        assert_eq!((summary.input, summary.cached, summary.output), (105, 57, 29));
+        assert_eq!([codex.input, codex.cached, codex.output].map(|count| count.value), [100, 50, 20].map(Some));
+        assert_eq!([summary.input, summary.cached, summary.output].map(|count| count.value), [105, 57, 29].map(Some));
     }
 
     #[test]
@@ -228,7 +228,7 @@ use super::super::model::*;
         assert_eq!(summary.models.len(), 1);
         let row = &summary.models[0];
         assert_eq!(row.usd, Dollars { known: Some(2.0), missing: 1 });
-        assert_eq!((row.input, row.cached, row.output), (111, 222, 333));
+        assert_eq!([row.input, row.cached, row.output].map(|count| count.value), [111, 222, 333].map(Some));
     }
 
     #[test]
@@ -241,7 +241,7 @@ use super::super::model::*;
         let summary = summarize(&runs);
         assert_eq!(summary.roles.len(), 1);
         assert_eq!(summary.roles[0].usd.known, Some(3.0));
-        assert_eq!(summary.roles[0].cached, 4);
+        assert_eq!(summary.roles[0].cached.value, Some(4));
         assert!(summarize(&[run("c")]).roles.is_empty());
     }
 
@@ -357,7 +357,7 @@ use super::super::model::*;
     fn a_run_row_shows_unknown_for_what_was_not_reported() {
         let row = &run_rows(&[run("a")])[0];
         assert_eq!(fmt_cost(row.cost), UNKNOWN);
-        assert_eq!(fmt_tokens(row.tokens), UNKNOWN);
+        assert_eq!(row.tokens.label(), UNKNOWN);
         assert_eq!(fmt_tokens(row.peak), UNKNOWN);
     }
 
@@ -370,7 +370,7 @@ use super::super::model::*;
             ..Default::default()
         };
         let row = &run_rows(&[with_usage("a", usage)])[0];
-        assert_eq!((row.cost, row.tokens, row.peak), (Some(4.0), 66, 50));
+        assert_eq!((row.cost, row.tokens.value, row.peak), (Some(4.0), Some(66), 50));
     }
 
     #[test]
@@ -466,7 +466,7 @@ use super::super::model::*;
 
     #[test]
     fn every_string_the_screen_draws_is_in_a_table() {
-        let source = include_str!("../usage.rs");
+        let source = concat!(include_str!("tables.rs"), "\n", include_str!("../usage.rs"));
         let calls = regex::Regex::new(r#"tr\(\s*cx,\s*TEXT,\s*"([^"]+)""#).unwrap();
         let drawn = calls.captures_iter(source).map(|call| call.get(1).unwrap().as_str());
         let passed = [

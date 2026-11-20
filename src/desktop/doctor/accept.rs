@@ -174,14 +174,18 @@ fn settings_spend_refuses_unreadable_or_malformed_ledger() {
     };
     let missing = spend();
     std::fs::create_dir_all(&path).unwrap();
-    assert_ne!(spend(), missing, "an unreadable ledger must not be reported as no spend");
+    let unreadable = spend();
+    assert_ne!(unreadable, missing, "an unreadable ledger must not be reported as no spend");
+    assert_eq!(unreadable.unwrap_err().kind, "io");
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, "{").unwrap();
-    assert_ne!(spend(), missing, "a malformed ledger must not be reported as no spend");
+    let malformed = spend();
+    assert_ne!(malformed, missing, "a malformed ledger must not be reported as no spend");
+    assert_eq!(malformed.unwrap_err().kind, "json");
 }
 
 #[test]
-fn settings_spend_refreshes_and_missing_or_corrupt_files_are_empty() {
+fn settings_spend_refreshes_and_missing_files_are_empty() {
     use crate::desktop::data::{Cursor, Delta, Source};
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("research/program/budget.json");
@@ -190,14 +194,14 @@ fn settings_spend_refreshes_and_missing_or_corrupt_files_are_empty() {
         let (Delta::Replace(snapshot), _) = source.poll(Cursor(0)).unwrap() else { panic!("expected snapshot"); };
         snapshot.spend
     };
-    assert!(rows().is_empty());
+    assert!(rows().unwrap().is_empty());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, r#"{"run_id":"doctor-adapter-fixture","initial_cap_usd":20.0,"spent":{"hydrogen":{"usd":2.5,"priced_tokens":1000,"unpriced_tokens":0}},"raises":[]}"#).unwrap();
-    assert_eq!(rows(), vec![spend::SpendRow { member: "Hydrogen".into(), dollars: "$2.50".into(), tokens: "1k".into() }]);
+    assert_eq!(rows().unwrap(), vec![spend::SpendRow { member: "Hydrogen".into(), dollars: "$2.50".into(), tokens: "1k".into() }]);
     for corrupt in ["{", r#"{"spent":{"fable":{"usd":6.0}}}"#, r#"{"spent":[]}"#] {
         std::fs::write(&path, corrupt).unwrap();
-        assert!(rows().is_empty(), "{corrupt}");
+        assert_eq!(rows().unwrap_err().kind, "json", "{corrupt}");
     }
     std::fs::remove_file(path).unwrap();
-    assert!(rows().is_empty());
+    assert!(rows().unwrap().is_empty());
 }
