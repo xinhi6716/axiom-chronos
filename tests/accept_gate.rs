@@ -158,6 +158,14 @@ fn review_round_ci_requires_independent_full_run_provenance() {
     ci["run_id"] = json!("fixture-verified-run");
     let attested = work.path().join(".git/fixture-ci-attestation.json");
     fs::write(&attested, ci.to_string()).unwrap();
+    let gate = |row: Value| {
+        record_full_rows(store.path(), &[windows.clone(), row]);
+        validation::integration_gate(store.path(), work.path(), &tree)
+    };
+    assert!(
+        gate(ci.clone()).is_err(),
+        "CI full evidence cannot authorize integration without a trusted provider"
+    );
     CI_FULL_PROVENANCE
         .set(|repo, row| {
             let path = repo.join(".git/fixture-ci-attestation.json");
@@ -169,10 +177,6 @@ fn review_round_ci_requires_independent_full_run_provenance() {
         })
         .unwrap();
 
-    let gate = |row: Value| {
-        record_full_rows(store.path(), &[windows.clone(), row]);
-        validation::integration_gate(store.path(), work.path(), &tree)
-    };
     let mut forged = ci.clone();
     forged["release_gates"] = json!(["forged-release-proof"]);
     forged["verified"] = json!(true);

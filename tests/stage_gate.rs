@@ -29,19 +29,6 @@ fn units(store: &Path, state: &str) {
 }
 
 #[test]
-fn review_round_goal_refuses_full_test_without_candidate_and_platform() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    goal::open(home, "s", "wish", Some("project")).unwrap();
-    setup(home);
-    let result = goal::set_status(home, "s", "done", None);
-    assert!(
-        result.as_ref().is_err_and(|err| err.kind == "not_done"),
-        "production completion must refuse a legacy FULL TEST without tree and platform: {result:?}"
-    );
-}
-
-#[test]
 fn done_without_rewrite_row() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();

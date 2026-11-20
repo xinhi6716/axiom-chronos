@@ -8,6 +8,8 @@ const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
 
 pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
+
+/// Verifies the full record against a trusted CI run for this repository.
 pub static CI_FULL_PROVENANCE: OnceLock<fn(&Path, &FullTestRecord) -> Res<bool>> = OnceLock::new();
 
 #[derive(Deserialize)]
@@ -301,25 +303,38 @@ fn records(store: &Path) -> Res<Vec<FullTestRecord>> {
 
 fn require_passes<'a>(
     rows: &'a [FullTestRecord],
+    repo: &Path,
     tree: &str,
 ) -> Res<Vec<&'a FullTestRecord>> {
     PLATFORMS
         .into_iter()
         .map(|platform| {
-            rows.iter()
+            let missing = || {
+                Failure::new(
+                    "integration_gate",
+                    format!("missing passing {platform} full test for {tree}"),
+                )
+            };
+            let row = rows
+                .iter()
                 .rfind(|row| row.tree == tree && row.platform == platform)
                 .filter(|row| {
                     row.exit == Some(0)
-                        && row.provenance == "local"
                         && !row.command.trim().is_empty()
                         && row.toolchain.as_deref().is_some_and(|s| !s.trim().is_empty())
                 })
-                .ok_or_else(|| {
-                    Failure::new(
-                        "integration_gate",
-                        format!("missing passing {platform} full test for {tree}"),
-                    )
-                })
+                .ok_or_else(missing)?;
+            let trusted = match row.provenance.as_str() {
+                "local" => true,
+                "ci" if row.run_id.as_deref().is_some_and(|id| !id.trim().is_empty()) => {
+                    match CI_FULL_PROVENANCE.get() {
+                        Some(verify) => verify(repo, row)?,
+                        None => false,
+                    }
+                }
+                _ => false,
+            };
+            trusted.then_some(row).ok_or_else(missing)
         })
         .collect()
 }
@@ -449,10 +464,20 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
             "candidate differs from the worktree",
         ));
     }
-    require_passes(&records(store)?, &candidate)?;
-    check_candidate_verdict(store, &candidate)?;
+    integration_passes(store, repo, &candidate, &records(store)?)?;
+    Ok(())
+}
+
+fn integration_passes<'a>(
+    store: &Path,
+    repo: &Path,
+    candidate: &str,
+    rows: &'a [FullTestRecord],
+) -> Res<Vec<&'a FullTestRecord>> {
+    let passes = require_passes(rows, repo, candidate)?;
+    check_candidate_verdict(store, candidate)?;
     check_unit_verdicts(store, repo)?;
-    check_ci_observations(store, &candidate)?;
+    check_ci_observations(store, candidate)?;
     if super::super::evidence::full_evidence(store)?
         .last()
         .is_some_and(|row| row.commit == candidate && row.exit_code != 0)
@@ -462,16 +487,15 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
             "latest external or legacy full test is red",
         ));
     }
-    Ok(())
+    Ok(passes)
 }
 
 pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
-    integration_gate(store, repo, &candidate)?;
+    let rows = records(store)?;
+    let passes = integration_passes(store, repo, &candidate, &rows)?;
     check_regression_blockers(store, &candidate)?;
     super::gates::check_active_breaks(store, repo)?;
-    let rows = records(store)?;
-    let passes = require_passes(&rows, &candidate)?;
     let registry: Value =
         serde_json::from_slice(&fs::read(repo.join("engine/registry/gates.json")).map_err(io)?)
             .map_err(invalid)?;
