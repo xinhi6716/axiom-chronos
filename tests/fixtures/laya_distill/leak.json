@@ -1,0 +1,6 @@
+[
+  {"unit":"original", "wish":"alpha", "chain":"first"},
+  {"unit":"same-wish", "wish":"alpha", "chain":"bridge"},
+  {"unit":"same-chain", "wish":"beta", "chain":"bridge"},
+  {"unit":"independent", "wish":"epsilon", "chain":"separate"}
+]

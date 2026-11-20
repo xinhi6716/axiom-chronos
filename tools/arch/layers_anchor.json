@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "source": "Potato 9.4 proposal 1 extended to every top-level module (Plan B architect scratch layers.py); a proposal for council round 2",
+  "layers": [
+    {"layer": 0, "name": "base", "modules": ["base", "seams"]},
+    {"layer": 1, "name": "infra", "modules": ["linux", "provenance", "storage", "usage", "codegraph", "memory"]},
+    {"layer": 2, "name": "services", "modules": ["graph", "hook", "codex", "engine"]},
+    {"layer": 3, "name": "domain", "modules": ["goal", "setup", "routines", "review", "council", "laya"]},
+    {"layer": 4, "name": "orchestration", "modules": ["orch", "evolve", "session", "modes", "board", "compute", "workshop"]},
+    {"layer": 5, "name": "hosts", "modules": ["bridge", "host", "service", "app"]},
+    {"layer": 6, "name": "research", "modules": ["paper", "research_program", "research_workspace"]},
+    {"layer": 7, "name": "desktop", "modules": ["desktop"]},
+    {"layer": 8, "name": "cli", "modules": ["cli"]}
+  ]
+}

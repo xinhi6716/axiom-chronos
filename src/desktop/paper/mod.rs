@@ -7,7 +7,7 @@ use crate::{
         model::AppState,
         theme::Tokened as _,
         ux::seams::{
-            EstimateRow, PaperService, PaperView, PassModels, PreviewInput, PreviewView, StartInput,
+            EstimateRow, PaperService, PaperView, PassModels, PreviewInput, PreviewView,
         },
     },
 };
@@ -575,13 +575,6 @@ impl Render for PaperPage {
         self.update_preview();
         let lang = *cx.global::<Lang>();
         let t = cx.tokens();
-        let chosen = self.status.as_ref().is_some_and(|s| {
-            s.shortlist
-                .iter()
-                .any(|row| !row.excluded && is_chosen(s.journal.as_ref(), &row.id, &row.hash))
-        });
-        let busy = self.pending || self.status.as_ref().is_some_and(|s| s.running);
-        let enabled = start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy);
         let state = self.state.clone();
         let mut page = v_flex()
             .id("paper-page")
@@ -723,7 +716,6 @@ impl Render for PaperPage {
             }
         }
         let readiness = self.panel("paper.readiness.status", readiness.into_any_element(), cx);
-        let estimate = self.estimate.clone();
         let mut sections = vec![
             ("paper.progress.passes", passes),
             ("paper.changelog.log", logs),
@@ -779,110 +771,7 @@ impl Render for PaperPage {
                     )
                     .children(sections.into_iter().map(|(_, element)| element)),
             );
-        let estimate_panel = gpui_kit::component::h_flex()
-            .flex_wrap()
-            .id("paper.estimate.summary")
-            .test_support()
-            .gap(crate::desktop::theme::space(
-                crate::desktop::theme::density(cx),
-                crate::desktop::theme::Step::Sm,
-            ))
-            .when_some(estimate, |p, e| {
-                p.child(marked("paper-estimate", e.line))
-                    .when(self.estimate_stale, |p| {
-                        p.child(marked(
-                            "paper-estimate-stale",
-                            tr(lang, "Estimate is stale; request a new estimate").into(),
-                        ))
-                    })
-                    .child(
-                        div()
-                            .id("action:paper.estimate.acknowledge")
-                            .test_support()
-                            .child(
-                                Button::new("paper-ack", tr(lang, "Acknowledge estimate"), &t)
-                                    .variant(if self.ack && !self.estimate_stale {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.estimate_stale || this.estimate.is_none() {
-                                            return;
-                                        }
-                                        this.ack = !this.ack;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-            })
-            .child(
-                div()
-                    .id("action:paper.estimate.request")
-                    .test_support()
-                    .child(
-                        Button::new("paper-estimate-request", tr(lang, "Get estimate"), &t)
-                            .variant(if chosen && !busy {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !chosen || busy {
-                                    return;
-                                }
-                                this.action(cx, |s, id| s.estimate(&id).map(Some))
-                            })),
-                    ),
-            )
-            .child(
-                div().id("action:paper.start").test_support().child(
-                    Button::new("paper-start", tr(lang, "Start"), &t)
-                        .variant(if enabled {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = this.estimate.clone() {
-                                if start_with_estimate(chosen, Some(&e), this.ack, busy) {
-                                    this.ack = false;
-                                    this.action(cx, move |s, id| {
-                                        s.start(
-                                            &id,
-                                            StartInput {
-                                                estimate_digest: e.digest,
-                                            },
-                                        )
-                                        .map(|_| None)
-                                    });
-                                }
-                            }
-                        }))
-                        .test_text(tr(lang, "Start")),
-                ),
-            )
-            .child(
-                div().id("action:paper.cancel").test_support().child(
-                    Button::new("paper-cancel", tr(lang, "Cancel"), &t)
-                        .variant(if busy {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if busy {
-                                this.action(cx, |s, id| s.cancel(&id).map(|_| None))
-                            }
-                        })),
-                ),
-            );
-        let estimate_panel = self.panel(
-            "paper.estimate.summary",
-            estimate_panel.into_any_element(),
-            cx,
-        );
-        page = page.child(content).child(estimate_panel);
+        page = page.child(content).child(self.render_estimate(lang, &t, cx));
         page.into_any_element()
     }
 }

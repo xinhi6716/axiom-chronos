@@ -81,8 +81,7 @@ fn sa_05_graph_tx_accepts_the_callers_transaction() {
     let seams = norm(&source("src/seams.rs"));
     assert!(
         seams.contains("pubtraitGraphTx:")
-            && seams.contains("fnapply_typed(&self,tx:&Transaction<'_>,")
-            && seams.contains("typed:&Value,)->Res<Value>;")
+            && seams.contains(&norm("fn apply_typed(&self, tx: &Transaction<'_>, project_dir: &Path, entry_id: i64, typed: &Value) -> Res<Value>;"))
             && seams.contains("pubfninstall_graph_tx(")
             && seams.contains("pubfngraph_tx()->Res<&'staticdynGraphTx>"),
         "SA-5: graph seam applies typed writes inside the caller's transaction"
@@ -110,10 +109,17 @@ fn sa_10_manifest_leaves_are_keyed_by_path() {
 
 #[test]
 fn uninstalled_seams_keep_the_ruled_defaults() {
-    use axiom::{cli::compose::compose, seams};
+    use axiom::{cli::compose::compose, orch::ext, seams};
     use serde_json::Value;
     use std::{path::PathBuf, sync::{Arc, Mutex}};
 
+    for mode in ["--prose", "--code"] {
+        assert_eq!(
+            ext::axiom("lint", &[mode.into()]),
+            None,
+            "uncomposed lint extension must not dispatch {mode}"
+        );
+    }
     compose();
     compose();
     let root = tempfile::tempdir().unwrap();

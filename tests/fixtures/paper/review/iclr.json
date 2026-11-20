@@ -1,0 +1,32 @@
+{
+  "verdict": "revise",
+  "findings": [
+    {
+      "location": "manuscript.json: intro/p",
+      "severity": "major",
+      "category": "contribution_novelty",
+      "issue": "The introduction repeats the main observation without contrasting it with prior work.",
+      "evidence": "The paragraph repeats the abstract's claim that time may increase."
+    },
+    {
+      "location": "manuscript.json: abstract",
+      "severity": "minor",
+      "category": "statistics",
+      "issue": "The direction of the effect is stated cautiously.",
+      "evidence": "The abstract says that time may increase."
+    }
+  ],
+  "checked": ["manuscript.json", "evidence.json"],
+  "scores": {
+    "soundness": {"value": 3, "findings": [1]},
+    "presentation": {"value": 2, "findings": [0]},
+    "contribution": {"value": 2, "findings": [0]},
+    "rating": {"value": 5, "findings": [0, 1]},
+    "confidence": {"value": 3, "findings": [0, 1]},
+    "summary": "A brief study of how time changes.",
+    "strengths": "The effect direction is stated cautiously.",
+    "weaknesses": "The paper leaves the contribution relative to prior work unclear.",
+    "questions": "What does this study establish beyond the cited work?",
+    "ethics_flag": false
+  }
+}
