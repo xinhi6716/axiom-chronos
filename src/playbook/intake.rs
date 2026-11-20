@@ -86,29 +86,47 @@ pub fn design_checkpoint(wish: &str) -> bool {
     })
 }
 
-const READ_ONLY: [&str; 2] = ["read-only", "diagnosis only"];
-
 fn no_changes(text: &str) -> bool {
-    let leading = text.trim_start();
-    phrases(
-        text,
-        &[
-            "no code changes",
-            "no code change",
-            "don't change code",
-            "don't change any code",
-            "do not change code",
-        ],
-    ) || READ_ONLY.iter().any(|phrase| {
-        leading
-            .strip_prefix(phrase)
-            .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphanumeric))
-    }) || text
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .any(|(key, value)| {
-            matches!(key.trim(), "constraints" | "constraint") && phrases(value, &READ_ONLY)
+    text.lines().any(|line| {
+        let value = match line.split_once(':') {
+            Some((key, value)) if matches!(key.trim(), "constraints" | "constraint") => value,
+            _ => line,
+        };
+        value.split([';', ',', '.', '!', '?']).any(|clause| {
+            let clause = clause.trim();
+            let clause = clause.strip_prefix("please ").unwrap_or(clause);
+            let no_code = [
+                "no code changes",
+                "no code change",
+                "don't change code",
+                "don't change any code",
+                "do not change code",
+                "do not change any code",
+            ];
+            no_code.iter().any(|directive| {
+                clause
+                    .strip_prefix(directive)
+                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            }) || ["read-only", "diagnosis only"].iter().any(|directive| {
+                clause.strip_prefix(directive).is_some_and(|rest| {
+                    let rest = rest.trim_start();
+                    rest.is_empty()
+                        || rest.starts_with(':')
+                        || matches!(
+                            rest.split_whitespace().next(),
+                            Some(
+                                "investigation"
+                                    | "review"
+                                    | "analysis"
+                                    | "access"
+                                    | "mode"
+                                    | "please"
+                            )
+                        )
+                })
+            })
         })
+    })
 }
 
 pub(super) fn parity(wish: &str) -> bool {

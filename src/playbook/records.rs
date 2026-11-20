@@ -80,6 +80,15 @@ pub(super) struct Goal {
     pub mode: String,
     pub wish: String,
     pub headless: bool,
+    design_checkpoint: DesignCheckpoint,
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum DesignCheckpoint {
+    #[default]
+    None,
+    Requested,
 }
 
 impl Default for Goal {
@@ -89,11 +98,17 @@ impl Default for Goal {
             mode: "change".into(),
             wish: String::new(),
             headless: false,
+            design_checkpoint: DesignCheckpoint::None,
         }
     }
 }
 
 impl Goal {
+    pub fn requests_checkpoint(&self) -> bool {
+        self.design_checkpoint == DesignCheckpoint::Requested
+            || super::design_checkpoint(&self.wish)
+    }
+
     pub fn load(store: &Path) -> Res<Self> {
         required(store, "goal.json", "playbook_goal_required")
     }
@@ -113,6 +128,7 @@ impl Goal {
 #[serde(default)]
 pub(super) struct Unit {
     pub id: String,
+    pub kind: String,
     pub base: String,
     pub surface: String,
     pub head: String,

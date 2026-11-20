@@ -42,7 +42,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::read_only_wording_inside_a_build_wish_does_not_force_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/playbook_router.rs::investigation_playbook_forces_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::read_only_wording_inside_a_build_wish_does_not_force_answer_mode", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::a_read_only_feature_description_is_not_a_no_change_directive", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-094"
@@ -159,7 +159,7 @@ today = "absent"
 state = "mechanism"
 adds_change = true
 code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] }]
+tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::stored_design_checkpoint_holds_implementation_but_allows_the_scaffold", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-01"

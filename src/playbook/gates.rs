@@ -127,11 +127,8 @@ impl<'a> Context<'a> {
         {
             self.gate("parity")?;
         }
-        if matches!(
-            phase,
-            Phase::Dispatch | Phase::Build | Phase::Verify | Phase::Ship | Phase::Close
-        ) && intake::design_checkpoint(&self.goal.wish)
-        {
+        let scaffold = self.unit.kind == "scaffold" && nonempty(&self.unit.id);
+        if (close || (build && !scaffold)) && self.goal.requests_checkpoint() {
             self.gate("checkpoint")?;
         }
         if phase == Phase::Verify || close {
@@ -627,15 +624,21 @@ fn arms(s: &Path) -> Res<()> {
 struct Approval {
     approved: bool,
     #[serde(default)]
+    kind: String,
+    #[serde(default)]
     approved_by: String,
+    #[serde(default)]
+    map_sha256: String,
 }
 
 fn checkpoint(s: &Path) -> Res<()> {
     let approval: Option<Approval> = record(s, "checkpoint.json")?;
+    let map = read(&s.join("modules.md"))?;
     ensure(
-        approval.is_some_and(|a| a.approved && nonempty(&a.approved_by)),
+        approval.is_some_and(|a| a.approved && a.kind == "design_checkpoint" && nonempty(&a.approved_by)
+            && map.is_some_and(|map| nonempty(&map) && crate::seams::sha256_hex(map.as_bytes()) == a.map_sha256)),
         "checkpoint_required",
-        "the requested design checkpoint needs a recorded approval before implementation",
+        "the requested design checkpoint needs sign-off on the current modules.md before implementation",
     )
 }
 
