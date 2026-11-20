@@ -110,3 +110,19 @@ fn paper_meters_total_without_inventing_a_token_split() {
     let totals = pools::status(root, 0).unwrap();
     assert_eq!(totals.iter().find(|s| s.pool == pools::Pool::Argon).unwrap().used_tokens, None);
 }
+
+#[test]
+fn oversized_unpriced_role_total_is_unknown_in_both_ledgers() {
+    let temp = tempfile::tempdir().unwrap();
+    let model = "gemini-4-argon-high";
+    let row = budgets::record_model_in(
+        temp.path(), Role::CouncilMember, model, None, u64::MAX, 1, "council",
+    ).unwrap();
+    assert_eq!(row.data["input_tokens"], u64::MAX);
+    assert_eq!(row.data["output_tokens"], 1);
+    assert_eq!(row.data.get("unpriced_tokens"), Some(&serde_json::Value::Null),
+        "an unrepresentable unpriced role total must be explicitly unknown");
+    let pool = pools::status(temp.path(), 0).unwrap().into_iter()
+        .find(|row| row.pool == pools::Pool::Argon).unwrap();
+    assert_eq!(pool.used_tokens, None);
+}

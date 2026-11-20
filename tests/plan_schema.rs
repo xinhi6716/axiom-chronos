@@ -145,3 +145,137 @@ fn current_and_legacy_audits_are_readable() {
     let legacy = json!({"summary":"Legacy","coverage":{"read":[],"not_read":[]},"changes":[],"out_of_scope":[]});
     assert!(validate_audit(&legacy, dir.path(), None).is_ok(), "a beta plan remains readable");
 }
+
+mod production {
+    use super::*;
+    use axiom::{
+        base::Res,
+        council::Status,
+        research_program::{
+            adjudication::{Adjudication, Adjudicator, Finding},
+            investigation::{MemberCall, MemberReply, ResearchMember},
+            runner::{self, CouncilStage, Members, ProgramConfig},
+            state::{self, StageStatus},
+            Stage,
+        },
+    };
+    use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex};
+
+    struct Run {
+        temp: tempfile::TempDir,
+        audit: Value,
+        planning_prompt: Mutex<String>,
+        judgments: AtomicUsize,
+    }
+
+    impl Run {
+        fn new(audit: Value) -> Self {
+            Self {
+                temp: tempfile::tempdir().unwrap(), audit,
+                planning_prompt: Mutex::default(), judgments: AtomicUsize::new(0),
+            }
+        }
+
+        fn run(&self) -> Res<Value> {
+            let cfg = ProgramConfig {
+                store: self.temp.path().join("store"), cwd: self.temp.path().into(),
+                question: "Check boundary discipline at the parser".into(),
+                sources: vec![], home: self.temp.path().join("home"), initial_cap_usd: 0.0,
+            };
+            runner::run(&cfg, &Members {
+                investigators: vec![self], red_team: self, pre_mortem: self, synthesizer: self,
+            }, self, self, &AtomicBool::new(false))
+        }
+    }
+
+    impl ResearchMember for Run {
+        fn name(&self) -> &str { "fixture" }
+        fn call(&self, call: &MemberCall, _: &AtomicBool) -> MemberReply {
+            let output = match call.stage.as_str() {
+                "investigate" => json!({"items":[{"claim":"c","source":"src/a","confidence":"high","evidence":"e"}]}),
+                "red_team" => json!({"verdict":"pass","findings":[]}),
+                "pre_mortem" => json!({"failures":[]}),
+                "synthesis" => {
+                    self.planning_prompt.lock().unwrap().clone_from(&call.prompt);
+                    json!({"summary":"s","conclusions":[],"open_questions":[],"priority_checks":[],"plan":self.audit})
+                }
+                other => panic!("unexpected fixture stage {other}"),
+            };
+            MemberReply { status: Status::Ok, output: Some(output), raw: None, model: Some("fixture".into()),
+                provider: self.name().into(), usd: Some(0.01), tokens: 1, detail: None }
+        }
+    }
+
+    impl CouncilStage for Run {
+        fn debate(&self, _: &Path, _: &Path, _: &str, _: f64, _: &AtomicBool) -> Res<Value> {
+            Ok(json!({"cost":{"usd":0.01}}))
+        }
+    }
+
+    impl Adjudicator for Run {
+        fn adjudicate(&self, _: &Value, findings: &[Finding], _: &AtomicBool) -> Res<Adjudication> {
+            assert!(findings.is_empty());
+            self.judgments.fetch_add(1, Ordering::Relaxed);
+            Ok(Adjudication { model: "judge".into(), rulings: vec![], dropped_changes: vec![] })
+        }
+    }
+
+    #[test]
+    fn new_synthesis_cannot_select_the_legacy_contract() {
+        let case = Run::new(json!({"summary":"old","coverage":{"read":[],"not_read":[]},"changes":[],"out_of_scope":[]}));
+        assert!(case.run().is_err_and(|e| e.kind == "malformed" && e.message.contains("schema_version")),
+            "a newly produced plan must fail on a missing schema_version");
+        assert_eq!(case.judgments.load(Ordering::Relaxed), 0);
+        assert!(!case.temp.path().join("store/astra/plan.json").exists());
+    }
+
+    #[test]
+    fn invalid_material_fails_synthesis_before_the_judge_and_can_be_retried() {
+        let mut audit = plan();
+        audit["changes"][0]["raw_material"] = json!(["receipt.log"]);
+        let case = Run::new(audit);
+        assert!(case.run().is_err_and(|e| e.message.contains("raw_material")));
+        assert_eq!(case.judgments.load(Ordering::Relaxed), 0,
+            "the judge must never receive an audit with missing raw material");
+        let state = state::load(&case.temp.path().join("store")).unwrap().unwrap();
+        assert!(state.stages.iter().any(|s| s.stage == Stage::Synthesis && s.status == StageStatus::Failed));
+        fs::write(case.temp.path().join("receipt.log"), "observed").unwrap();
+        assert_eq!(case.run().unwrap()["complete"], true);
+        assert_eq!(case.judgments.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn published_plan_opens_with_intent_and_only_asks_owner_choices() {
+        let mut audit = plan();
+        audit["open_choices"] = json!([
+            {"question":"Which release window?","settle_by":"owner"},
+            {"question":"Which parser is faster?","settle_by":"experiment","prototype":"Time both","recommendation":"Keep A"}
+        ]);
+        let case = Run::new(audit);
+        assert_eq!(case.run().unwrap()["complete"], true);
+        let dir = case.temp.path().join("store/astra");
+        let report = fs::read_to_string(dir.join("plan-final.md")).unwrap();
+        assert!(report.lines().find(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| line.contains("Reject malformed boundaries")),
+            "the published plan must open with the restated goal");
+        assert!(report.contains("Unvalidated input passes the parser") && report.contains("cargo test parser"));
+        assert!(report.contains("Which release window?"));
+        assert!(!report.contains("Which parser is faster?"));
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join("plan.json")).unwrap()).unwrap();
+        assert_eq!(saved["open_choices"], case.audit["open_choices"]);
+    }
+
+    #[test]
+    fn synthesis_receives_the_vendored_principle_index_with_triggers() {
+        let case = Run::new(plan());
+        assert_eq!(case.run().unwrap()["complete"], true);
+        let prompt = case.planning_prompt.lock().unwrap();
+        for id in axiom::engine::pstack::principle_ids() {
+            let leaf = axiom::engine::pstack::skill(&format!("principle-{id}")).unwrap();
+            let trigger = leaf.lines().find_map(|s| s.strip_prefix("description: "))
+                .unwrap().trim_matches('"');
+            assert!(prompt.contains(&id) && prompt.contains(trigger),
+                "Astra's planning packet must carry the vendored trigger for {id}");
+        }
+    }
+}
