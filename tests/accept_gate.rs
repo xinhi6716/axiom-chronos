@@ -2,10 +2,11 @@ use axiom::orch::{
     self,
     validation::{self, ValidationKey},
 };
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -298,29 +299,72 @@ fn stale_command_does_not_publish_a_pass() {
     );
 }
 
-fn evidence_source() -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orch");
-    let mut text = fs::read_to_string(root.join("evidence.rs")).unwrap();
-    for file in fs::read_dir(root.join("evidence")).unwrap().flatten() {
-        if file.path().extension().is_some_and(|e| e == "rs") {
-            text += &fs::read_to_string(file.path()).unwrap();
+fn path_tail(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    match tokens {
+        [TokenTree::Punct(a), TokenTree::Punct(b), tail @ ..]
+            if a.as_char() == ':' && b.as_char() == ':' =>
+        {
+            Some(tail)
         }
+        _ => None,
     }
-    text
 }
 
-fn edge_files(src: &Path, module: &str) -> Vec<std::path::PathBuf> {
-    let orch = src.join("orch");
-    let (files, needle) = if module == "council" {
-        (vec![orch.join("report.rs")], "crate::council".to_owned())
-    } else {
-        let mut files = vec![orch.join("evidence.rs")];
-        files.extend(fs::read_dir(orch.join("evidence")).unwrap().map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "rs")));
-        let suffix = if module == "research_program" { "" } else { "::" };
-        (files, format!("crate::{module}{suffix}"))
-    };
-    files.into_iter().filter(|path| fs::read_to_string(path).unwrap().contains(&needle)).collect()
+fn import_starts_with(tokens: &[TokenTree], module: &str) -> bool {
+    match tokens {
+        [TokenTree::Ident(id), rest @ ..] if id == "super" => {
+            path_tail(rest).is_some_and(|tail| import_starts_with(tail, module))
+        }
+        [TokenTree::Ident(id), ..] => id == module,
+        [TokenTree::Group(group), ..] if group.delimiter() == Delimiter::Brace => {
+            let items: Vec<_> = group.stream().into_iter().collect();
+            items
+                .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+                .any(|branch| import_starts_with(branch, module))
+        }
+        _ => false,
+    }
+}
+
+fn references_module(stream: TokenStream, module: &str) -> bool {
+    let tokens: Vec<_> = stream.into_iter().collect();
+    tokens.iter().enumerate().any(|(i, token)| match token {
+        TokenTree::Ident(id) if id == "crate" || id == "super" => {
+            path_tail(&tokens[i + 1..]).is_some_and(|tail| import_starts_with(tail, module))
+        }
+        TokenTree::Group(group) => references_module(group.stream(), module),
+        _ => false,
+    })
+}
+
+fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            collect_rust_files(&path, files);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+fn edge_files(src: &Path, module: &str) -> Vec<PathBuf> {
+    let mut files: Vec<_> = ["orch/evidence.rs", "orch/report.rs", "orch/validation.rs"]
+        .iter()
+        .map(|file| src.join(file))
+        .collect();
+    for dir in ["orch/evidence", "linux"] {
+        collect_rust_files(&src.join(dir), &mut files);
+    }
+    files.retain(|path| {
+        let source = fs::read_to_string(path).unwrap();
+        let tokens = source
+            .parse()
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        references_module(tokens, module)
+    });
+    files
 }
 
 fn assert_no_owned_edge(module: &str) {
@@ -346,8 +390,12 @@ fn removes_research_edge() {
 }
 
 const OWNED_FIXTURE: &[&str] = &[
-    "orch/evidence.rs", "orch/report.rs", "orch/validation.rs",
-    "orch/evidence/mutation.rs", "orch/evidence/nested/item.rs", "linux/mod.rs",
+    "orch/evidence.rs",
+    "orch/report.rs",
+    "orch/validation.rs",
+    "orch/evidence/mutation.rs",
+    "orch/evidence/nested/item.rs",
+    "linux/mod.rs",
 ];
 
 fn edge_fixture(root: &Path, source: &str) {
@@ -377,28 +425,59 @@ fn review_round_3_edge_guard_detects_rust_paths() {
     edge_fixture(tmp.path(), "");
     let path = tmp.path().join("orch/evidence.rs");
     for (module, source) in [
-        ("engine", "use crate::{base::Failure, engine::{self as policy, File}};"),
+        (
+            "engine",
+            "use crate::{base::Failure, engine::{self as policy, File}};",
+        ),
         ("goal", "pub use crate::{goal as state};"),
-        ("research_program", "use super::super::{research_program, base::Failure};"),
+        (
+            "research_program",
+            "use super::super::{research_program, base::Failure};",
+        ),
         ("council", "fn run() { super::super::council::run() }"),
         ("goal", "fn run() { crate::goal::run() }"),
+        (
+            "engine",
+            "macro_rules! run { () => { $crate::engine::run() } }",
+        ),
     ] {
         fs::write(&path, source).unwrap();
-        assert!(edge_files(tmp.path(), module).contains(&path),
-            "the guard must detect the {module} edge in {source}");
+        assert!(
+            edge_files(tmp.path(), module).contains(&path),
+            "the guard must detect the {module} edge in {source}"
+        );
     }
-    fs::write(&path, "use crate::base::{goal::Goal, Failure}; const TEXT: &str = \"crate::goal::open\";").unwrap();
-    assert!(edge_files(tmp.path(), "goal").is_empty(),
-        "a base data type and string literal must not create a top-level goal edge");
+    fs::write(
+        &path,
+        "use crate::base::{goal::Goal, Failure}; const TEXT: &str = \"crate::goal::open\";",
+    )
+    .unwrap();
+    assert!(
+        edge_files(tmp.path(), "goal").is_empty(),
+        "a base data type and string literal must not create a top-level goal edge"
+    );
 }
 
 #[test]
 fn review_round_3_reporting_has_one_full_evidence_reader() {
-    let readers = [include_str!("../src/orch/evidence.rs"), include_str!("../src/orch/report.rs")]
-        .iter().map(|src| syn::parse_file(src).unwrap().items.into_iter()
-            .filter(|i| matches!(i, syn::Item::Fn(f) if f.sig.ident == "full_evidence")).count())
-        .sum::<usize>();
-    assert_eq!(readers, 1, "the report and completion gate must share the FULL evidence reader");
+    let readers = [
+        include_str!("../src/orch/evidence.rs"),
+        include_str!("../src/orch/report.rs"),
+    ]
+    .iter()
+    .map(|src| {
+        syn::parse_file(src)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|i| matches!(i, syn::Item::Fn(f) if f.sig.ident == "full_evidence"))
+            .count()
+    })
+    .sum::<usize>();
+    assert_eq!(
+        readers, 1,
+        "the report and completion gate must share the FULL evidence reader"
+    );
 }
 
 fn report_store(home: &Path) -> std::path::PathBuf {
@@ -677,14 +756,13 @@ fn scratch_home_without_runtime_names_cause() {
 
 #[test]
 fn orch_owned_files_respect_fan_out_target() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orch");
-    let mut owned = evidence_source();
-    owned += &fs::read_to_string(root.join("report.rs")).unwrap();
-    owned += &fs::read_to_string(root.join("validation.rs")).unwrap();
-    for forbidden in ["crate::linux", "crate::playbook", "crate::prose"] {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let orch = src.join("orch");
+    for forbidden in ["linux", "playbook", "prose"] {
+        let paths = edge_files(&src, forbidden);
         assert!(
-            !owned.contains(forbidden),
-            "accept-gate owned orch files must not add direct fan-out edge {forbidden}"
+            !paths.iter().any(|p| p.starts_with(&orch)),
+            "owned orch files import {forbidden}: {paths:?}"
         );
     }
 }
