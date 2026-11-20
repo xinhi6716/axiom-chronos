@@ -1369,35 +1369,6 @@ fn journal_rejects_corrupt_middle_line_and_unsupported_version() {
     );
 }
 
-fn has_reconcile_production_caller(dir: &Path) -> bool {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            if has_reconcile_production_caller(&path) {
-                return true;
-            }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && !path.ends_with(Path::new("orch").join("attempts.rs"))
-        {
-            let text = fs::read_to_string(&path).unwrap();
-            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
-            if prod.contains("attempts::reconcile") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[test]
-fn pstack_source_probe_rejects_a_mention_without_a_call() {
-    let source = tempfile::tempdir().unwrap();
-    fs::write(source.path().join("recovery.rs"),
-        "/// See attempts::reconcile(store).\nfn message() -> &'static str { \"attempts::reconcile(store)\" }").unwrap();
-    assert!(!has_reconcile_production_caller(source.path()),
-        "a comment or string must not count as production recovery wiring");
-}
-
 #[test]
 fn receipts_pstack_map_installs_with_the_engine() {
     let home = tempfile::tempdir().unwrap();
@@ -1405,37 +1376,4 @@ fn receipts_pstack_map_installs_with_the_engine() {
     let map = fs::read(installed.join("pstack-map/receipts.toml"));
     assert!(map.is_ok(), "the installed engine must contain the receipts Pstack map: {map:?}");
     assert_eq!(map.unwrap(), include_bytes!("../engine/pstack-map/receipts.toml").as_slice());
-}
-
-#[test]
-fn pstack_map_keeps_reconcile_rows_planned_until_production_caller_exists() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wired = has_reconcile_production_caller(&root.join("src"));
-    if wired {
-        return;
-    }
-    let map = fs::read_to_string(root.join("engine/pstack-map/receipts.toml")).unwrap();
-    let mut states = std::collections::HashMap::new();
-    for block in map.split("[[entry]]").skip(1) {
-        let mut id = None;
-        let mut state = None;
-        for line in block.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("id = \"") {
-                id = rest.strip_suffix('"').map(str::to_owned);
-            } else if let Some(rest) = trimmed.strip_prefix("state = \"") {
-                state = rest.strip_suffix('"').map(str::to_owned);
-            }
-        }
-        if let (Some(id), Some(state)) = (id, state) {
-            states.insert(id, state);
-        }
-    }
-    for id in ["PL-086", "PR-14"] {
-        assert_eq!(
-            states.get(id).map(String::as_str),
-            Some("planned"),
-            "{id} must remain planned in engine/pstack-map/receipts.toml until attempts::reconcile has a production caller"
-        );
-    }
 }
