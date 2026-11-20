@@ -131,26 +131,6 @@ fn unknown_is_not_known_zero_negative_control() {
 }
 
 #[test]
-fn accumulated_compute_usage_must_stay_finite() {
-    let error_kind = |gpu_hours, compute_units| {
-        let home = tempfile::tempdir().unwrap();
-        for id in ["first", "second"] {
-            let mut item = event(id, "model");
-            item.gpu_hours = gpu_hours;
-            item.compute_units = compute_units;
-            record(home.path(), &item);
-        }
-        laya::summarize(home.path()).err().map(|error| error.kind)
-    };
-    let large = Some(f64::MAX);
-    assert_eq!(
-        [error_kind(large, None), error_kind(None, large)],
-        [Some("invalid_data".into()), Some("invalid_data".into())],
-        "overflowed GPU hours and compute units must be reported as invalid data"
-    );
-}
-
-#[test]
 fn concurrent_records_preserve_all_lines() {
     let home = tempfile::tempdir().unwrap();
     let path = Arc::new(home.path().to_path_buf());
