@@ -522,6 +522,11 @@ fn worktree_not_created_by_engine_never_removed() {
     let p = f.worktree("manual");
     f.merge(&p, "manual");
     worktree::adopt(&f.home, &f.repo).unwrap();
+    let entry = Ledger::open(&f.home).unwrap().get(&p).unwrap();
+    assert!(
+        entry.is_some_and(|e| e.path == normalize(&p) && e.class == Class::Worktree && e.meta["engine_created"] != true),
+        "PL-129: adoption must register the manual worktree in the ledger"
+    );
     let result = worktree::remove(&f.home, &p, true, now());
     assert!(
         matches!(&result, Err(e) if e.kind == "not_engine_worktree"),
