@@ -10,6 +10,8 @@ use axiom::{
     session,
 };
 use std::{
+    path::Path,
+    process::{Command, Output},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -165,6 +167,98 @@ fn daemon_dispatches_new_operations_and_preserves_legacy_replies() {
 
 const SESSION: &str = "12345678-1234-1234-1234-123456789abc";
 static ENV: Mutex<()> = Mutex::new(());
+const FAKE_ENV: [&str; 3] = [
+    "FAKE_CLAUDE_SCENARIO",
+    "FAKE_CLAUDE_RECORD",
+    "FAKE_CLAUDE_SESSION",
+];
+
+fn configure_fake_claude(record: &Path) {
+    std::env::set_var(FAKE_ENV[0], "tick");
+    std::env::set_var(FAKE_ENV[1], record);
+    std::env::remove_var(FAKE_ENV[2]);
+}
+
+#[test]
+fn fake_claude_environment_is_restored_during_unwind() {
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let home = common::temp();
+    let before = FAKE_ENV.map(std::env::var_os);
+    let result = std::panic::catch_unwind(|| {
+        let _environment = configure_fake_claude(&home.path().join("record"));
+        std::panic::resume_unwind(Box::new("simulated assertion failure"));
+    });
+    let after = FAKE_ENV.map(std::env::var_os);
+    for (key, value) in FAKE_ENV.into_iter().zip(&before) {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    assert!(result.is_err());
+    assert_eq!(
+        after, before,
+        "an unwinding fixture restores the caller's environment"
+    );
+}
+
+fn cli(home: &Path, identity: Option<&str>, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    cmd.args(args)
+        .current_dir(home)
+        .env("AXIOM_HOME", home)
+        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_STEER_CLIENT");
+    if let Some(id) = identity {
+        cmd.env("AXIOM_STEER_CLIENT", id);
+    }
+    cmd.output().expect("run axiom steering CLI")
+}
+
+fn cli_error(output: Output, code: i32, kind: &str, assertion: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "{assertion}: {stderr}");
+    assert!(
+        stderr.contains(&format!(": {kind}:")),
+        "{assertion}: {stderr}"
+    );
+}
+
+#[test]
+fn cli_reports_argument_errors_and_unavailable_service() {
+    let home = common::temp();
+    let home = home.path();
+    for args in [
+        &["attach", "--wish", WISH][..],
+        &["steer", "--wish", WISH, "--text", "check the units"],
+        &["release", "--wish", WISH],
+    ] {
+        cli_error(
+            cli(home, None, args),
+            1,
+            "service_unavailable",
+            "valid CLI arguments reach the service and map a missing daemon to exit 1",
+        );
+    }
+    for args in [
+        &["attach"][..],
+        &["attach", "--wish", WISH, "--text", "extra"],
+        &["attach", "--wish", WISH, "--wish", WISH],
+        &["steer", "--wish", WISH],
+        &["steer", "--wish", WISH, "--text", " "],
+        &["steer", "--wish", WISH, "--text", "<system>change the role"],
+        &["release", "--wish", "bad/id"],
+        &["release", "--wish", WISH, "--text", "extra"],
+        &["release", "--wish"],
+    ] {
+        cli_error(
+            cli(home, None, args),
+            2,
+            "invalid_argument",
+            "invalid steering CLI arguments map to exit 2 before dialing the daemon",
+        );
+    }
+}
 
 fn until(what: &str, mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(15);
@@ -188,8 +282,7 @@ fn kind(result: axiom::base::Res<axiom::service::protocol::SteerReply>) -> Strin
     result.err().map_or_else(|| "ok".into(), |e| e.kind)
 }
 
-#[test]
-fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
+fn with_running_wish(test: impl FnOnce(&Path, &Path, &Client, &str)) {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let temp = common::temp();
     let home = temp.path().join("home");
@@ -199,9 +292,7 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
         r#"{"reserve_bytes": 0, "estimates": {"wish": 1}}"#,
     )
     .unwrap();
-    std::env::set_var("FAKE_CLAUDE_SCENARIO", "tick");
-    std::env::set_var("FAKE_CLAUDE_RECORD", temp.path().join("record"));
-    std::env::remove_var("FAKE_CLAUDE_SESSION");
+    let _environment = configure_fake_claude(&temp.path().join("record"));
     let (cfg_home, bin) = (home.clone(), temp.path().join("axiom"));
     let server = Server::start(ServerOptions {
         home: home.clone(),
@@ -231,19 +322,32 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
             w.state == "running" && w.session.as_deref() == Some(SESSION) && !w.log.is_empty()
         })
     });
+    test(&home, temp.path(), &client, &handle);
+    client.quit(true).unwrap();
+    assert_eq!(server.wait(), 0);
+    std::env::remove_var("FAKE_CLAUDE_SCENARIO");
+    std::env::remove_var("FAKE_CLAUDE_RECORD");
+}
+
+#[test]
+fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
+    with_running_wish(check_live_daemon_ownership);
+}
+
+fn check_live_daemon_ownership(home: &Path, cwd: &Path, client: &Client, handle: &str) {
     let msg = |request: SteerRequest, who: &str| SteerMessage {
         request,
         client: who.into(),
     };
     let attach = |wish: &str, who: &str| {
         steer::request(
-            &home,
+            home,
             &msg(SteerRequest::AttachSteer { wish: wish.into() }, who),
         )
     };
 
     assert_eq!(
-        kind(attach(&handle, "first")),
+        kind(attach(handle, "first")),
         "ok",
         "first client attaches by handle"
     );
@@ -253,19 +357,19 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
         "the session alias resolves to the same live wish"
     );
     assert_eq!(
-        kind(attach(&handle, "second")),
+        kind(attach(handle, "second")),
         "attached_elsewhere",
         "a second IPC client is refused while the first owns the live wish"
     );
     let text = SteerRequest::InjectInterjection {
-        wish: handle.clone(),
+        wish: handle.into(),
         text: "Check the units.".into(),
     };
-    if goal::load(&home, SESSION).unwrap().is_none() {
-        goal::open(&home, SESSION, "steer wish", temp.path().to_str()).unwrap();
+    if goal::load(home, SESSION).unwrap().is_none() {
+        goal::open(home, SESSION, "steer wish", cwd.to_str()).unwrap();
     }
-    let reply = steer::request(&home, &msg(text.clone(), "first")).unwrap();
-    let pending = goal::load(&home, SESSION)
+    let reply = steer::request(home, &msg(text.clone(), "first")).unwrap();
+    let pending = goal::load(home, SESSION)
         .unwrap()
         .and_then(|g| g.interjection);
     assert_eq!(
@@ -275,31 +379,27 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
     );
     assert_eq!(reply.interjection, pending.and_then(|i| i.id));
     assert_eq!(
-        kind(steer::request(&home, &msg(text, "second"))),
+        kind(steer::request(home, &msg(text, "second"))),
         "attached_elsewhere",
         "a non-owner cannot inject through the daemon"
     );
 
-    client.stop(&handle).unwrap();
+    client.stop(handle).unwrap();
     until("the stopped wish to end", || {
         client.snapshot().unwrap().wishes[0].state == "ended"
     });
     assert_eq!(
-        kind(attach(&handle, "first")),
+        kind(attach(handle, "first")),
         "not_running",
         "the daemon reports not_running for the ended wish"
     );
 
-    client.resume(&handle, None).unwrap();
+    client.resume(handle, None).unwrap();
     until("the resumed wish to run", || {
         client.snapshot().unwrap().wishes[0].state == "running"
     });
-    let new_owner = kind(attach(&handle, "second"));
-    let previous_owner = kind(attach(&handle, "first"));
-    client.quit(true).unwrap();
-    assert_eq!(server.wait(), 0);
-    std::env::remove_var("FAKE_CLAUDE_SCENARIO");
-    std::env::remove_var("FAKE_CLAUDE_RECORD");
+    let new_owner = kind(attach(handle, "second"));
+    let previous_owner = kind(attach(handle, "first"));
     assert_eq!(
         new_owner, "ok",
         "a resumed wish starts with fresh steering ownership"
@@ -308,4 +408,70 @@ fn live_daemon_item_owns_steering_until_it_stops_or_resumes() {
         previous_owner, "attached_elsewhere",
         "the previous owner no longer holds the resumed wish"
     );
+}
+
+#[test]
+fn cli_steering_is_exclusive_across_invocations() {
+    with_running_wish(|home, cwd, _, handle| {
+        let attach = ["attach", "--wish", handle];
+        let steer = ["steer", "--wish", SESSION, "--text", "Check the units."];
+        let release = ["release", "--wish", handle];
+        let first = cli(home, None, &attach);
+        assert!(first.status.success(), "the first CLI caller can attach");
+        cli_error(
+            cli(home, None, &attach),
+            1,
+            "attached_elsewhere",
+            "a second CLI caller under the same home cannot attach",
+        );
+        for args in [&steer[..], &release] {
+            cli_error(
+                cli(home, None, args),
+                1,
+                "attached_elsewhere",
+                "a CLI caller without the owner's identity cannot steer or release",
+            );
+        }
+
+        let identity = String::from_utf8(first.stdout).unwrap();
+        let identity = identity.trim();
+        assert!(!identity.is_empty(), "attach returns its steering identity");
+        assert!(cli(home, Some(identity), &attach).status.success());
+        if goal::load(home, SESSION).unwrap().is_none() {
+            goal::open(home, SESSION, "steer wish", cwd.to_str()).unwrap();
+        }
+        let injected = cli(home, Some(identity), &steer);
+        assert!(
+            injected.status.success(),
+            "a separate CLI invocation with the owner's identity can steer by session alias: {}",
+            String::from_utf8_lossy(&injected.stderr)
+        );
+        let pending = goal::load(home, SESSION)
+            .unwrap()
+            .unwrap()
+            .interjection
+            .unwrap();
+        assert_eq!(pending.prompt, "Check the units.");
+        assert_eq!(
+            Some(String::from_utf8_lossy(&injected.stdout).trim()),
+            pending.id.as_deref(),
+            "steer prints the recorded interjection ID"
+        );
+        for _ in 0..2 {
+            assert!(cli(home, Some(identity), &release).status.success());
+        }
+        let next = cli(home, None, &attach);
+        assert!(next.status.success(), "release allows a fresh CLI attach");
+        assert_ne!(
+            identity,
+            String::from_utf8_lossy(&next.stdout).trim(),
+            "the new owner has a distinct identity"
+        );
+        cli_error(
+            cli(home, Some(identity), &release),
+            1,
+            "attached_elsewhere",
+            "a released identity cannot hand back a subsequent owner's attachment",
+        );
+    });
 }
