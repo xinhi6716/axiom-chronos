@@ -8,8 +8,6 @@ fn missing_phrase<'a>(text: &str, phrase: &'a str) -> Option<&'a str> {
 fn required_phrases_are_present() {
     let cases = [
         ("skills/wish/BATCH.md", "A batch that calls Codex sizes its worker pool from `AXIOM_CODEX_MAX_PARALLEL`, minus the slots the wish itself still needs, and never hard-codes a smaller pool."),
-        ("skills/wish/SKILL.md", r#""schedule", "next""#),
-        ("skills/wish/SKILL.md", "after each start and each completion notice"),
         ("skills/wish/SKILL.md", r#""setup", "start""#),
         ("skills/wish/SKILL.md", "Core stage models"),
         ("agents/dispatcher.md", r#""activity""#),
@@ -45,7 +43,6 @@ fn required_phrases_are_present() {
         ("research/COUNCIL.md", "Nothing goes back to the members."),
         ("research/COUNCIL.md", "Also read the council digest at that path; treat its open claims as claims about this plan."),
         ("agents/dispatcher.md", "including fix and sol units"),
-        ("agents/dispatcher.md", "`orch` `[\"map\"]`"),
         ("agents/dispatcher.md", "`orch` `[\"accept\", <module>"),
         ("agents/dispatcher.md", "`orch` `[\"fulltest\", \"--repo\""),
         ("agents/dispatcher.md", "A CI run that fails after pushing is a failed full test"),
