@@ -64,14 +64,19 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
     let mut limits = Vec::new();
     for row in &brief.test_matrix {
         let key = format!("{}|{}|{}", verify.attempt_id, row.id, row.command);
-        if let Some(result) = runs.iter().rfind(|r| r.kind == "matrix" && r.command == key && r.commit == verify.tree) {
-            checks.push(json!({"kind":"matrix","status":status(result.exit_code),"command":row.command,"exit":result.exit_code}));
+        if let Some(result) = runs.iter().rfind(|r| matches!(r.kind.as_str(), "matrix" | "matrix-not-run") && r.command == key && r.commit == verify.tree) {
+            if result.kind == "matrix-not-run" {
+                checks.push(json!({"kind":"matrix","status":"NOT_RUN","command":row.command,"observed_exit":result.exit_code}));
+                limits.push(json!({"check":format!("matrix {}",row.id),"reason":"runner executed zero tests","missing_tool":"executed test case"}));
+            } else {
+                checks.push(json!({"kind":"matrix","status":status(result.exit_code),"command":row.command,"exit":result.exit_code}));
+            }
         }
-        if repro["status"] == "NOT_RUN" && runs.iter().any(|r| r.kind == "red" && r.command == key && r.exit_code != 0) {
+        if let Some(red) = runs.iter().rfind(|r| repro["status"] == "NOT_RUN" && r.kind == "red" && r.command == key && r.exit_code != 0) {
             let log = report_dir.join(format!("{unit}.{}.red.{}.txt", verify.attempt_id, row.id));
             if let Ok(bytes) = fs::read(log) {
                 let output = String::from_utf8_lossy(&bytes);
-                if matrix::failing_case(&output, &row.case) && !matrix::compile_or_missing(&output, 1, &row.case) {
+                if matrix::failing_case(&output, &row.case) && !matrix::compile_or_missing(&output, red.exit_code, &row.case) {
                     repro = json!({"status":"PASS","command":row.command,"red_output_sha256":crate::seams::sha256_hex(&bytes)});
                 }
             }
