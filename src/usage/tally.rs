@@ -1,6 +1,7 @@
 use super::{gemini, price, scan::Call};
-use serde::Serialize;
+use serde::{ser::SerializeMap, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 fn no_missing<const N: usize>(missing: &[bool; N]) -> bool {
     !missing.iter().any(|flag| *flag)
@@ -19,18 +20,6 @@ fn serialize_unknown<S: serde::Serializer, const N: usize>(
         .serialize(serializer)
 }
 
-fn serialize_tally_unknown<S: serde::Serializer>(
-    missing: &[bool; 4],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let [input, cache_read, cache_write, output] = *missing;
-    serialize_unknown(
-        &[input, cache_write, cache_read, output],
-        ["input", "cache_write", "cache_read", "output"],
-        serializer,
-    )
-}
-
 fn serialize_codex_unknown<S: serde::Serializer>(
     missing: &[bool; 3],
     serializer: S,
@@ -38,7 +27,7 @@ fn serialize_codex_unknown<S: serde::Serializer>(
     serialize_unknown(missing, ["input", "cached_input", "output"], serializer)
 }
 
-#[derive(Serialize, Default, Clone, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Tally {
     pub calls: u64,
     pub input: u64,
@@ -56,26 +45,100 @@ pub struct Tally {
     pub gap_rewrites: u64,
     pub gap_rewrite_tokens: u64,
     pub gap_rewrite_usd: f64,
-    #[serde(
-        rename = "unknown",
-        skip_serializing_if = "no_missing",
-        serialize_with = "serialize_tally_unknown"
-    )]
     pub missing: [bool; 4],
+    pub overflowed: BTreeSet<&'static str>,
 }
+
+impl Serialize for Tally {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_map(None)?;
+        let mut unknown = Vec::new();
+        let mut count = |row: &mut S::SerializeMap, name, value, missing| {
+            let overflow = self.overflowed.contains(name);
+            if overflow || missing {
+                unknown.push(name);
+            }
+            row.serialize_entry(name, &(!overflow).then_some(value))
+        };
+        row.serialize_entry("calls", &self.calls)?;
+        count(&mut row, "input", self.input, self.missing[0])?;
+        count(&mut row, "cache_write", self.cache_write, self.missing[2])?;
+        count(&mut row, "cache_write_5m", self.cache_write_5m, false)?;
+        count(&mut row, "cache_write_1h", self.cache_write_1h, false)?;
+        count(&mut row, "cache_read", self.cache_read, self.missing[1])?;
+        count(&mut row, "output", self.output, self.missing[3])?;
+        row.serialize_entry("reasoning", &self.reasoning)?;
+        row.serialize_entry("web_searches", &self.web_searches)?;
+        row.serialize_entry("usd", &self.usd)?;
+        row.serialize_entry("priced_usd", &self.priced_usd)?;
+        row.serialize_entry("unpriced_calls", &self.unpriced_calls)?;
+        row.serialize_entry("peak_context", &self.peak_context)?;
+        row.serialize_entry("gap_rewrites", &self.gap_rewrites)?;
+        count(
+            &mut row,
+            "gap_rewrite_tokens",
+            self.gap_rewrite_tokens,
+            false,
+        )?;
+        row.serialize_entry("gap_rewrite_usd", &self.gap_rewrite_usd)?;
+        if !unknown.is_empty() {
+            row.serialize_entry("unknown", &unknown)?;
+        }
+        row.end()
+    }
+}
+
+fn add_tokens(
+    total: &mut u64,
+    count: u64,
+    field: &'static str,
+    overflowed: &mut BTreeSet<&'static str>,
+) -> bool {
+    match total.checked_add(count) {
+        Some(sum) => {
+            *total = sum;
+            false
+        }
+        None => {
+            *total = u64::MAX;
+            overflowed.insert(field);
+            true
+        }
+    }
+}
+
 impl Tally {
+    fn add_counts(&mut self, counts: [u64; 4]) {
+        let fields = [
+            ("input", &mut self.input),
+            ("cache_read", &mut self.cache_read),
+            ("cache_write", &mut self.cache_write),
+            ("output", &mut self.output),
+        ];
+        for (i, (name, total)) in fields.into_iter().enumerate() {
+            self.missing[i] |= add_tokens(total, counts[i], name, &mut self.overflowed);
+        }
+    }
+
     pub(super) fn add(&mut self, call: &Call) {
         let u = &call.usage;
         self.calls += 1;
         for (missing, reported) in self.missing.iter_mut().zip(call.reported) {
             *missing |= !reported;
         }
-        self.input += u.input;
-        self.cache_write += u.cache_write;
-        self.cache_write_5m += u.cache_write_5m();
-        self.cache_write_1h += u.cache_write_1h;
-        self.cache_read += u.cache_read;
-        self.output += u.output;
+        self.add_counts([u.input, u.cache_read, u.cache_write, u.output]);
+        add_tokens(
+            &mut self.cache_write_5m,
+            u.cache_write_5m(),
+            "cache_write_5m",
+            &mut self.overflowed,
+        );
+        add_tokens(
+            &mut self.cache_write_1h,
+            u.cache_write_1h,
+            "cache_write_1h",
+            &mut self.overflowed,
+        );
         self.reasoning = None;
         self.web_searches += u.web_searches;
         match price::usd(&call.model, u) {
@@ -86,7 +149,12 @@ impl Tally {
         self.peak_context = self.peak_context.max(u.context());
         if call.gap_rewrite {
             self.gap_rewrites += 1;
-            self.gap_rewrite_tokens += u.cache_write;
+            add_tokens(
+                &mut self.gap_rewrite_tokens,
+                u.cache_write,
+                "gap_rewrite_tokens",
+                &mut self.overflowed,
+            );
             self.gap_rewrite_usd += price::cache_write_usd(&call.model, u).unwrap_or(0.0);
         }
     }
@@ -103,9 +171,12 @@ impl Tally {
         self.calls += 1;
         self.unpriced_calls += 1;
         self.usd = None;
-        self.input += input.unwrap_or(0);
-        self.cache_read += cached.unwrap_or(0);
-        self.output += output.unwrap_or(0);
+        self.add_counts([
+            input.unwrap_or(0),
+            cached.unwrap_or(0),
+            0,
+            output.unwrap_or(0),
+        ]);
         self.peak_context = self.peak_context.max(input.unwrap_or(0));
         self.missing[0] |= input.is_none();
         self.missing[1] |= cached.is_none();
