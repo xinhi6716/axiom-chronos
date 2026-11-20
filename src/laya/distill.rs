@@ -1,4 +1,7 @@
 use super::{infer, ort, router};
+mod store_receipts;
+pub(crate) use store_receipts::install_receipt_reader;
+use store_receipts::load_units;
 use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,7 +15,6 @@ use std::{
 const SEED: u64 = 42;
 const BINS: usize = 10;
 const ROUTING: router::DecisionKind = router::DecisionKind::Routing;
-
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -268,53 +270,6 @@ struct Unit {
     attempts: BTreeMap<String, Attempt>,
     wishes: BTreeSet<String>,
     chains: BTreeSet<String>,
-}
-
-fn receipts(store: &Path, source: Source) -> Res<Vec<Receipt>> {
-    let path = store.join("receipts").join(source.name());
-    let bytes = match crate::storage::archive::read(&path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(io(e)),
-    };
-    bytes
-        .split(|b| *b == b'\n')
-        .enumerate()
-        .filter(|(_, line)| !line.iter().all(u8::is_ascii_whitespace))
-        .map(|(n, line)| {
-            serde_json::from_slice(line)
-                .map_err(|_| invalid(format!("{}:{}: malformed receipt", source.name(), n + 1)))
-        })
-        .collect()
-}
-
-fn load_units(store: &Path) -> Res<BTreeMap<String, Unit>> {
-    let mut units = BTreeMap::<String, Unit>::new();
-    for source in [Source::Attempt, Source::Legacy, Source::Routing] {
-        for mut row in receipts(store, source)? {
-            if matches!(source, Source::Attempt) {
-                if row.v != Some(1) || !matches!(row.kind.as_deref(), Some("open" | "settle")) {
-                    return Err(invalid("unsupported attempt receipt version or event kind"));
-                }
-                if !matches!(row.stage.as_deref(), Some("dispatch" | "codex")) {
-                    continue;
-                }
-            }
-            let (Some(unit), Some(id)) = (row.unit.take(), row.attempt_id.take()) else {
-                continue;
-            };
-            if unit.is_empty() || id.is_empty() {
-                continue;
-            }
-            let unit = units.entry(unit).or_default();
-            unit.wishes
-                .extend(row.wish_id.take().filter(|s| !s.is_empty()));
-            unit.chains
-                .extend(row.fix_chain.take().filter(|s| !s.is_empty()));
-            unit.attempts.entry(id).or_default().add(source, row);
-        }
-    }
-    Ok(units)
 }
 
 #[derive(Default)]

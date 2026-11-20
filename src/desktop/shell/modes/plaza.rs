@@ -3,6 +3,7 @@ use super::*;
 use crate::desktop::ux::seams::{ModeKind, ModeRef};
 
 use crate::desktop::ux::seams::{PlazaAsk, PlazaSeat};
+
 fn mentioned(text: &str, seats: &[PlazaSeat]) -> Vec<Speaker> {
     seats
         .iter()
@@ -188,9 +189,17 @@ impl Render for PlazaPage {
                         (Some(s), Some(b)) => format!("${s:.2} / ${b:.2}"),
                         _ => "—".into(),
                     };
+                    let active = room.speaker == Some(seat.member);
                     div()
                         .id(("plaza-seat-slot", seat.member as usize))
-                        .child(marked("plaza-seat", seat_label(seat.member)))
+                        .child(div()
+                            .id(if active { "plaza-speaker" } else { "plaza-seat-label" })
+                            .test_support()
+                            .border_1()
+                            .rounded_full()
+                            .border_color(if active { t.gold } else { t.border.opacity(0.0) })
+                            .px(theme::space(d, Step::Xs))
+                            .child(marked("plaza-seat", seat_label(seat.member))))
                         .child(marked("plaza-budget", budget))
                 })),
         );

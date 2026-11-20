@@ -11,6 +11,41 @@ fn tail(s: &str, count: usize) -> &str {
     &s[start..]
 }
 
+pub fn run_validation(
+    repo: &std::path::Path,
+    text: &str,
+    timeout: Duration,
+) -> Res<base::proc::ShellRun> {
+    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" AXIOM_DATA_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
+    let mut shell = if cfg!(target_os = "linux") {
+        base::proc::cmd("sh")
+    } else {
+        let mut wsl = base::proc::cmd("wsl.exe");
+        wsl.arg("--cd").arg(repo).args(["-e", "sh"]);
+        wsl
+    };
+    shell
+        .args(["-c", script, "axiom-fulltest", text])
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = base::proc::spawn_group(&mut shell).map_err(|e| {
+        Failure::new(
+            "platform_unavailable",
+            format!("could not start Linux runner: {e}"),
+        )
+    })?;
+    let run = base::proc::capture(child, timeout)?;
+    let mut bytes = run.stdout;
+    bytes.extend(run.stderr);
+    Ok(base::proc::ShellRun {
+        exit_code: run.exit_code,
+        output: String::from_utf8_lossy(&bytes).replace('\0', ""),
+        timed_out: run.timed_out,
+    })
+}
+
 pub fn run(
     wsl: Option<Vec<String>>,
     on_windows: bool,

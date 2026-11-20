@@ -151,6 +151,7 @@ fn glow_levels_keep_focus_immediate_and_reduce_motion_snaps() {
     assert!(has_animation_frame("window.request_animation_frame();"));
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../wishes.rs")));
+    assert!(!has_animation_frame(include_str!("row.rs")));
 }
 
 #[test]
@@ -220,10 +221,11 @@ fn wishes_target_prepares_supported_states_and_rejects_the_rest() {
 
 #[test]
 fn contract_demo_literals_are_neutral() {
-    let source = include_str!("../wishes.rs");
-    for name in [concat!("ml_", "hfo2"), concat!("ML_", "HfO2"), concat!("OPEN_", "DESIGN"), concat!("chronos", "-r5")] {
-        assert!(!source.contains(name), "wishes demo literals must be neutral: {name}");
-    }
     let drive = regex::Regex::new(r"(?i)\b[a-z]:[/\\]").unwrap();
-    assert!(!drive.is_match(source), "wishes source must contain no local drive paths");
+    for source in [include_str!("../wishes.rs"), include_str!("row.rs")] {
+        for name in [concat!("ml_", "hfo2"), concat!("ML_", "HfO2"), concat!("OPEN_", "DESIGN"), concat!("chronos", "-r5")] {
+            assert!(!source.contains(name), "wishes demo literals must be neutral: {name}");
+        }
+        assert!(!drive.is_match(source), "wishes source must contain no local drive paths");
+    }
 }

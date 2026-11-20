@@ -168,6 +168,16 @@ fn claims_upgrade_legacy_and_preserve_new_fields() {
         "unit\tattempt\tscope\tstarted\na\t1\tsrc\tnow\nb\t2\tdoc\tlater\n",
     )
     .unwrap();
+    orch::attempts::open(store.path(), &orch::attempts::AttemptOpen {
+        unit: Some("a".into()),
+        attempt_id: "1".into(),
+        stage: "claimed".into(),
+        role: "sol".into(),
+        model: "fixture".into(),
+        effort: "high".into(),
+        reason: "fixture".into(),
+        claimed_ms: 1,
+    }).unwrap();
     orch::release_claim(store.path(), "a", "1").unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),

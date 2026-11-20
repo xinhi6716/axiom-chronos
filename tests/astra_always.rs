@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -8,7 +11,6 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 struct Fixture {
@@ -20,30 +22,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(goal: Option<(&str, &str, &str)>) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
+        proof_fixture::init_repo(&repo);
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::baseline(&repo);
         if let Some((wish, status, project)) = goal {
             Self::write_goal(temp.path(), &repo, wish, status, project);
         }

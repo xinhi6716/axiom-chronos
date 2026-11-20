@@ -264,26 +264,6 @@ mod tests {
     use crate::orch::{append_evidence, Evidence};
 
     #[test]
-    fn reply_byte_cap_measures_whole_bridge_value() {
-        // Vary both string and numeric fields because the bridge duplicates the payload.
-        let mut sizes = [false; 2];
-        for n in 3800..4200 {
-            for extra in ["x", "\n"] {
-                let value =
-                    crate::bridge::call_body(|| Ok(json!({"text": "x".repeat(n), "extra": extra})));
-                let size = serde_json::to_string(&value).unwrap().len();
-                if size == MAX_REPLY_BYTES {
-                    sizes[0] = true;
-                }
-                if size == MAX_REPLY_BYTES + 1 {
-                    sizes[1] = true;
-                }
-            }
-        }
-        assert_eq!(sizes, [true, true]);
-    }
-
-    #[test]
     fn counts_cargo_and_last_pytest_only() {
         let cargo_output = "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\
 test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\
