@@ -731,17 +731,33 @@ fn domain_installed_is_empty() {
 }
 
 #[test]
-fn sandbox_readonly_runs_child_unchanged() {
-    use axiom::sandbox::{readonly, Policy};
+fn sandbox_readonly_launches_a_managed_child() {
+    use axiom::{base::proc, sandbox::{self, Policy, SandboxChild}};
+    use std::io::Read;
+    let home = tempfile::tempdir().unwrap();
     #[cfg(windows)]
-    let mut cmd = { let mut cmd = Command::new("cmd"); cmd.args(["/C", "echo hi"]); cmd };
+    let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
     #[cfg(not(windows))]
-    let mut cmd = { let mut cmd = Command::new("sh"); cmd.args(["-c", "echo hi"]); cmd };
-    let _guard = readonly(&mut cmd, &Policy { read: vec![], write: vec![], network: false }).unwrap();
-    let output = cmd.output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("hi"));
-    assert_eq!(axiom::sandbox::available(), Err("not_implemented".to_string()));
+    let shell = std::path::PathBuf::from("/bin/sh");
+    let input = home.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let exe = input.join(shell.file_name().unwrap());
+    std::fs::copy(shell, &exe).unwrap();
+    let mut cmd = proc::cmd(&exe);
+    #[cfg(windows)]
+    cmd.args(["/D", "/C", "echo sandbox fake"]);
+    #[cfg(not(windows))]
+    cmd.args(["-c", "echo sandbox fake"]);
+    cmd.current_dir(&input).env("AXIOM_HOME", home.path());
+    let mechanism = sandbox::available().expect("the test host provides a sandbox");
+    assert!(!mechanism.is_empty());
+    let policy = Policy { read: vec![input], write: vec![], network: false };
+    let (mut child, guard): (SandboxChild, _) = sandbox::spawn_in(cmd, &policy, home.path()).unwrap();
+    assert!(guard.opted_out_reason().is_none());
+    assert!(child.wait().unwrap().success());
+    let mut output = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    assert!(output.contains("sandbox fake"));
 }
 
 #[test]
