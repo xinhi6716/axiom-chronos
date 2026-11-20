@@ -957,7 +957,7 @@ fn fake_gh_reads_later_review_threads_before_declaring_clean() {
 fn fake_gh_honors_retry_after_before_fallback() {
     let s = Store::new();
     ci_start(&s);
-    let mut calls = 0;
+    let mut calls = Vec::new();
     for at in [
         START,
         START + watch::FALLBACK_MS,
@@ -965,13 +965,13 @@ fn fake_gh_honors_retry_after_before_fallback() {
         START + 90_000,
     ] {
         watch::poll_ci_with(s.path(), at, |_| {
-            calls += 1;
+            calls.push(at);
             Err(axiom::base::Failure::new("rate_limited_429", "90000"))
         })
         .unwrap();
     }
     assert_eq!(
-        calls, 2,
+        calls, vec![START, START + 90_000],
         "retry-after is a lower bound on the next GitHub query"
     );
 }
