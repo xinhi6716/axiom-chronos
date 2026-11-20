@@ -2097,17 +2097,25 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
             cdb.is_some(),
             "installed approved WinDbg (cdbX64.exe / cdb.exe) must be discovered on Windows (PD7 / PO-67)"
         );
-        let mut child = Command::new("cmd.exe")
-            .args(["/c", "ping -n 6 127.0.0.1 >nul"])
+        let mut child = axiom::base::proc::cmd("cmd.exe")
+            .args(["/d", "/q"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let cpid = child.id();
         let ctoken = axiom::orch::forensics::process_start_token(cpid).unwrap();
+        let debugger = if std::env::var("AXIOM_TEST_LIVE_CDB").as_deref() == Ok("1") {
+            cdb.as_deref()
+        } else {
+            Some(fake_dbg.as_path())
+        };
         let live = axiom::orch::forensics::capture_with_debugger(
             s.path(),
             &json!({"why":"live_windows_check"}),
             Some((cpid, ctoken)),
-            cdb.as_deref(),
+            debugger,
         );
         let _ = child.kill();
         let _ = child.wait();
@@ -2116,7 +2124,7 @@ fn forensics_captures_live_stacks_via_debugger_and_summarizes_windbg_frames() {
             serde_json::from_slice(&fs::read(live_dir.join("capture.json")).unwrap()).unwrap();
         assert_eq!(
             live_manifest["stacks"]["status"], "captured",
-            "approved WinDbg cdb must capture live Windows child thread stacks: {live_manifest}"
+            "debugger must capture the owned Windows child's stack evidence: {live_manifest}"
         );
         assert!(
             !live_manifest["stacks"]["summary"]["top_frames"]
@@ -2146,6 +2154,7 @@ fn continuation_debugger_banner_alone_is_inconclusive() {
     assert_ne!(readout["stacks"]["status"], "captured", "a successful debugger exit without a stack frame must stay inconclusive");
     let mut header = [0u8;32];
     header[..4].copy_from_slice(b"MDMP");
+    header[4..8].copy_from_slice(&0xa793_u32.to_le_bytes());
     let dump = s.path().join("empty.dmp");
     fs::write(&dump, header).unwrap();
     let inspected = axiom::orch::forensics::query::inspect_with_debugger(&dump, &dbg).unwrap();

@@ -13,15 +13,24 @@ fn invalid(err: impl std::fmt::Display) -> Failure {
 }
 
 pub fn summarize_stacks(stacks: &str) -> Value {
-    fn is_hex_addr(tok: &str) -> bool {
-        tok.len() >= 8 && tok.bytes().all(|b| b.is_ascii_hexdigit() || b == b'`')
-    }
     let windbg = stacks.contains("Child-SP")
         || stacks.contains("Windows Debugger")
         || stacks.lines().any(|line| {
             let mut parts = line.split_whitespace();
             matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), Some(_)) if is_hex_addr(a) && is_hex_addr(b))
         });
+    reduce_stacks(stacks, windbg)
+}
+
+fn is_hex_addr(tok: &str) -> bool {
+    tok.len() >= 8 && tok.bytes().all(|b| b.is_ascii_hexdigit() || b == b'`')
+}
+
+pub(super) fn debugger_summary(stacks: &str) -> Value {
+    reduce_stacks(stacks, true)
+}
+
+fn reduce_stacks(stacks: &str, windbg: bool) -> Value {
     let mut frames = std::collections::BTreeMap::new();
     for line in stacks
         .lines()
@@ -86,7 +95,16 @@ pub fn inspect_with_debugger(path: &Path, debugger: &Path) -> Res<Value> {
     match crate::base::proc::capture(child, std::time::Duration::from_secs(15)) {
         Ok(out) if out.exit_code == 0 && !out.holders_ended => {
             let text = String::from_utf8_lossy(&out.stdout);
-            result["symbolization"] = json!({"status":"captured","tool":tool,"summary":summarize_stacks(&text)});
+            let summary = debugger_summary(&text);
+            let symbolized = text.lines().any(|line| {
+                let mut row = line.split_whitespace();
+                matches!((row.next(), row.next(), row.next()), (Some(a), Some(b), Some(frame)) if is_hex_addr(a) && is_hex_addr(b) && frame.contains('!'))
+            });
+            result["symbolization"] = if symbolized {
+                json!({"status":"captured","tool":tool,"summary":summary})
+            } else {
+                json!({"status":"not_run","tool":tool,"reason":"debugger produced no symbolized frames","summary":summary})
+            };
         }
         Ok(out) => {
             result["symbolization"] = json!({"status":"not_run","tool":tool,"reason":format!("debugger exited {}", out.exit_code)});

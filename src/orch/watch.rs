@@ -1,4 +1,4 @@
-use super::forensics::{append, ci_class, json_lines, record_ci};
+use super::forensics::{append, json_lines, record_ci};
 use crate::base::{
     self,
     events::{self, Event, ProgressKind},
@@ -12,6 +12,14 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[path = "../../tools/forensics/ci.rs"]
+mod ci;
+#[path = "../../tools/forensics/eta.rs"]
+mod eta;
+use ci::{armed_ci, github};
+pub use ci::poll_ci_with;
+pub use super::forensics::watch_pr as pr;
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
@@ -284,6 +292,7 @@ impl Wait {
 }
 
 struct Snapshot {
+    units: Vec<super::store::Unit>,
     events: Vec<Event>,
     receipts: Vec<Value>,
     waits: Vec<Wait>,
@@ -390,7 +399,8 @@ impl Snapshot {
             Ok(()) => json!({"passed":true}),
             Err(err) => json!({"passed":false,"kind":err.kind,"reason":err.message}),
         };
-        Ok(Self { events, receipts, waits, settled, remaining_units: remaining.len(), remaining_modules, done_gate })
+        let remaining_units = remaining.len();
+        Ok(Self { units, events, receipts, waits, settled, remaining_units, remaining_modules, done_gate })
     }
 }
 
@@ -456,9 +466,33 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
             }
             _ => continue,
         };
-        pending.insert((kind, id.clone()), json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":data.get("evidence"),"risk":data.get("risk"),"pick":data.get("pick")}));
+        let evidence = data.get("evidence").or_else(|| data.get("digest")).cloned()
+            .unwrap_or_else(|| json!(format!("events.jsonl#{}", e.seq)));
+        pending.insert((kind, id.clone()), json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":evidence,"risk":data.get("risk"),"pick":data.get("pick")}));
     }
     (pending.into_values().collect(), checks.into_values().filter(|c| c["status"] == "inconclusive").collect())
+}
+
+fn unit_surfaces(store: &Path, snapshot: &Snapshot) -> Vec<Value> {
+    let mut captures = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let root = store.canonicalize().ok();
+    for e in snapshot.events.iter().filter(|e| e.kind == "capture_recorded") {
+        let (Some(unit), Some(path)) = (e.unit.as_deref(), text(&e.data, "path")) else { continue };
+        let artifact = store.join(path);
+        if !Path::new(path).is_absolute() && root.as_ref().is_some_and(|root| {
+            artifact.canonicalize().is_ok_and(|p| p.starts_with(root) && p.is_file())
+        }) {
+            captures.entry(unit).or_default().insert(path);
+        }
+    }
+    snapshot.units.iter().filter(|u| u.superseded_by().is_none()).map(|u| {
+        let brief = fs::read_to_string(&u.brief).ok().and_then(|b| super::parse::parse_brief(&b).ok());
+        let visible = brief.map(|b| b.scope.iter().any(|p| {
+            let path = Path::new(p);
+            path.starts_with("src/desktop") || path.starts_with("src/cli") || path == Path::new("src/main.rs")
+        }));
+        json!({"unit":u.id,"visible_surface":visible,"captures":captures.remove(u.id.as_str()).unwrap_or_default()})
+    }).collect()
 }
 
 fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history: &[Value]) -> Res<PathBuf> {
@@ -476,6 +510,16 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
         format!("You have {} pending decision(s).", pending.len())
     };
     let mut summary = format!("{owner} {} active wait(s), {} requiring attention. {} unit(s) remain across {} module(s). {} check(s) are inconclusive.", running.len(), stuck.len(), snapshot.remaining_units, snapshot.remaining_modules, checks.len());
+    for decision in &pending {
+        summary.push_str(&format!(" {}: {}.", decision["id"].as_str().unwrap_or("Decision"), decision["what_changes"].as_str().unwrap_or("Decision requested")));
+        for (key, label) in [("pick", "Suggested choice"), ("evidence", "Evidence"), ("risk", "Risk")] {
+            if let Some(detail) = text(decision, key) { summary.push_str(&format!(" {label}: {detail}.")); }
+        }
+    }
+    let (eta, basis) = eta::estimate(snapshot);
+    if !eta.is_null() {
+        summary.push_str(&format!(" Estimated time remaining: {}–{} min from {} observed completion intervals.", eta["low_min"], eta["high_min"], basis["samples"]));
+    }
     let ci = if let Some(seq) = armed_ci(&snapshot.events, now).map(|e| e.seq) {
         let latest = json_lines(&store.join("ci-watch.jsonl"))?.into_iter().rev().find(|r| r["source_seq"] == seq);
         if let Some(row) = latest {
@@ -500,9 +544,10 @@ fn status(store: &Path, now: u64, snapshot: &Snapshot, stuck: &[Value], history:
         })
         .filter(|at| *at <= now)
         .max();
-    let value = json!({"version":1,"wish":base::wish_of_store(store),"generated_ms":now,"seq":snapshot.events.last().map_or(0, |e| e.seq),"running":running,"stuck":stuck,"remaining":{"units":snapshot.remaining_units,"modules":snapshot.remaining_modules},"eta":null,"alerts":alerts,"summary":summary,"latest_activity_at":latest_progress(snapshot),"latest_receipt_ms":latest_receipt,"waiting_on_owner":pending,"inconclusive_checks":checks,"done_gate":snapshot.done_gate,"ci_watch":ci});
+    let value = json!({"version":1,"wish":base::wish_of_store(store),"generated_ms":now,"seq":snapshot.events.last().map_or(0, |e| e.seq),"running":running,"stuck":stuck,"remaining":{"units":snapshot.remaining_units,"modules":snapshot.remaining_modules},"eta":eta,"eta_basis":basis,"units":unit_surfaces(store,snapshot),"alerts":alerts,"summary":summary,"latest_activity_at":latest_progress(snapshot),"latest_receipt_ms":latest_receipt,"waiting_on_owner":pending,"inconclusive_checks":checks,"done_gate":snapshot.done_gate,"ci_watch":ci});
     let path = store.join("status.json");
     let bytes = serde_json::to_vec(&value).map_err(|err| Failure::new("invalid_data", err.to_string()))?;
+    eta::record(store, now, &eta, &basis)?;
     base::atomic_write(&path, &bytes).map_err(io_error)?;
     Ok(path)
 }
@@ -531,244 +576,6 @@ pub fn tick(store: &Path) -> Res<Vec<Value>> {
 #[doc(hidden)]
 pub fn tick_at(store: &Path, now_ms: u64, alive: impl Fn(u32) -> Option<bool>) -> Res<Vec<Value>> {
     run_tick(store, now_ms, |pid, _| alive(pid), false)
-}
-
-#[doc(hidden)]
-pub fn poll_ci_with(store: &Path, now: u64, mut gh: impl FnMut(&[&str]) -> Res<String>) -> Res<()> {
-    let events = events::read_events(store, 0)?;
-    let Some(armed) = armed_ci(&events, now) else {
-        return Ok(());
-    };
-    let (Some(repo), Some(pr), Some(tree)) =
-        (text(&armed.data, "repo"), armed.data["pr"].as_u64(), text(&armed.data, "tree"))
-    else {
-        return Err(ci_error("watch requires repo, PR and head SHA"));
-    };
-    let (owner, project) = repo.split_once('/').ok_or_else(|| ci_error("expected owner/repository"))?;
-    if [owner, project].iter().any(|part| {
-        part.is_empty()
-            || part.starts_with(['.', '-'])
-            || !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-    }) || pr == 0
-        || pr > i32::MAX as u64
-        || tree.len() != 40
-        || !tree.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Err(ci_error("invalid CI watch coordinates"));
-    }
-    let _lock = try_lock(store, "ci-watch.lock", "ci_busy")?;
-    let journal = store.join("ci-watch.jsonl");
-    let history = json_lines(&journal)?;
-    let key = json!([repo.to_ascii_lowercase(), pr, tree.to_ascii_lowercase()]);
-    if let Some(denied) = history.iter().rev().find(|r| r["key"][0] == key[0] && r["status"] == "security_403") {
-        if denied["source_seq"] != armed.seq {
-            append(
-                &journal,
-                &json!({"key":key,"source_seq":armed.seq,"at_ms":now,"status":"security_403","terminal":true}),
-            )?;
-        }
-        return Ok(());
-    }
-    if let Some(last) = history.iter().rev().find(|r| r["key"] == key && r["source_seq"] == armed.seq) {
-        if last["terminal"] == true || last["next_ms"].as_u64().is_some_and(|at| at > now) {
-            return Ok(());
-        }
-    }
-    let (status, terminal, delay) = if now.saturating_sub(event_time(armed)) >= 60 * MINUTE {
-        ("deadline_elapsed".to_owned(), true, 0)
-    } else {
-        match query_pr(&mut gh, owner, project, pr, tree).and_then(|status| {
-            if !matches!(status, "merged" | "closed" | "head_changed") {
-                observe_runs(store, &mut gh, repo, tree, armed.data["allow_retrigger"] == true)?;
-            }
-            Ok(status)
-        }) {
-            Ok(status) => {
-                (status.to_owned(), matches!(status, "ready" | "merged" | "closed" | "head_changed"), FALLBACK_MS)
-            }
-            Err(e) if e.kind == "security_403" => (e.kind, true, 0),
-            Err(e) if e.kind == "rate_limited_429" => {
-                (e.kind, false, e.message.parse().unwrap_or(MINUTE).max(SECOND))
-            }
-            Err(_) => ("status_unavailable".into(), false, MINUTE),
-        }
-    };
-    append(
-        &journal,
-        &json!({"key":key,"source_seq":armed.seq,"at_ms":now,"next_ms":now.saturating_add(delay),"status":status,"terminal":terminal}),
-    )
-}
-
-fn armed_ci(events: &[Event], now: u64) -> Option<&Event> {
-    events
-        .iter()
-        .rev()
-        .find(|e| matches!(e.kind.as_str(), "ci_watch_started" | "ci_watch_stopped") && event_time(e) <= now)
-        .filter(|e| e.kind == "ci_watch_started")
-}
-
-fn ci_error(message: impl Into<String>) -> Failure {
-    Failure::new("ci_watch", message)
-}
-
-fn github(argv: &[&str], deadline: std::time::Instant) -> Res<String> {
-    use std::process::Stdio;
-    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-    if remaining.is_zero() {
-        return Err(ci_error("GitHub query deadline elapsed"));
-    }
-    let mut cmd = base::proc::cmd("gh");
-    cmd.args(argv)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_HOST", "github.com")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let result = base::proc::capture(base::proc::spawn_group(&mut cmd).map_err(io_error)?, remaining)?;
-    if result.exit_code == 0 && !result.holders_ended {
-        return String::from_utf8(result.stdout).map_err(|e| ci_error(e.to_string()));
-    }
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    if stderr.contains("HTTP 403") {
-        return Err(Failure::new("security_403", "GitHub refused access"));
-    }
-    if stderr.contains("HTTP 429") {
-        let ms = stderr
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-            .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-            .unwrap_or(60)
-            .saturating_mul(SECOND);
-        return Err(Failure::new("rate_limited_429", ms.to_string()));
-    }
-    Err(ci_error("gh command failed or exceeded deadline"))
-}
-
-fn query_pr(
-    gh: &mut impl FnMut(&[&str]) -> Res<String>,
-    owner: &str,
-    project: &str,
-    pr: u64,
-    tree: &str,
-) -> Res<&'static str> {
-    const QUERY: &str = "query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){headRefOid state isDraft mergeable mergeStateStatus reviewDecision commits(last:1){nodes{commit{oid statusCheckRollup{state}}}} reviewThreads(first:100,after:$cursor){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}";
-    let (owner, repo, pr) = (format!("owner={owner}"), format!("repo={project}"), format!("pr={pr}"));
-    let query = format!("query={QUERY}");
-    let mut cursor = None::<String>;
-    let mut cursors = BTreeSet::new();
-    loop {
-        let mut args = vec!["api", "graphql", "-f", &query, "-F", &owner, "-F", &repo, "-F", &pr];
-        let extra = cursor.as_ref().map(|s| format!("cursor={s}"));
-        if let Some(extra) = &extra {
-            args.extend(["-f", extra]);
-        }
-        let page: Value = serde_json::from_str(&gh(&args)?).map_err(|e| ci_error(e.to_string()))?;
-        let p = &page["data"]["repository"]["pullRequest"];
-        if page.get("errors").is_some() || p["headRefOid"].as_str().is_none() {
-            return Err(ci_error("missing PR facts"));
-        }
-        if !text(p, "headRefOid").is_some_and(|head| head.eq_ignore_ascii_case(tree)) {
-            return Ok("head_changed");
-        }
-        match p["state"].as_str() {
-            Some("MERGED") => return Ok("merged"),
-            Some("CLOSED") => return Ok("closed"),
-            Some("OPEN") => (),
-            _ => return Err(ci_error("unknown PR state")),
-        }
-        if p["mergeable"] == "CONFLICTING" || matches!(p["mergeStateStatus"].as_str(), Some("DIRTY" | "CONFLICTING"))
-        {
-            return Ok("merge_conflicts");
-        }
-        let threads = &p["reviewThreads"];
-        let nodes = threads["nodes"].as_array().ok_or_else(|| ci_error("missing review threads"))?;
-        if nodes.iter().any(|n| n["isResolved"] == false) {
-            return Ok("review_threads");
-        }
-        if nodes.iter().any(|n| !n["isResolved"].is_boolean()) {
-            return Err(ci_error("invalid review thread"));
-        }
-        if threads["pageInfo"]["hasNextPage"] == false {
-            let commit = &p["commits"]["nodes"][0]["commit"];
-            if !text(commit, "oid").is_some_and(|oid| oid.eq_ignore_ascii_case(tree)) {
-                return Ok("checks_unavailable");
-            }
-            return Ok(match commit["statusCheckRollup"]["state"].as_str() {
-                Some("FAILURE" | "ERROR") => "failing_checks",
-                Some("PENDING" | "EXPECTED") => "pending_checks",
-                Some("SUCCESS") if p["isDraft"] == true || p["reviewDecision"] == "CHANGES_REQUESTED" => "merge_gate",
-                Some("SUCCESS")
-                    if p["mergeStateStatus"] == "CLEAN"
-                        && p["isDraft"] == false
-                        && p["mergeable"] == "MERGEABLE"
-                        && (p["reviewDecision"].is_null() || p["reviewDecision"] == "APPROVED") =>
-                {
-                    "ready"
-                }
-                Some("SUCCESS") => "merge_gate",
-                _ => "checks_unavailable",
-            });
-        }
-        cursor = text(&threads["pageInfo"], "endCursor")
-            .filter(|c| threads["pageInfo"]["hasNextPage"] == true && cursors.insert(c.to_string()))
-            .map(str::to_owned);
-        if cursor.is_none() {
-            return Err(ci_error("invalid review-thread pagination"));
-        }
-    }
-}
-
-fn observe_runs(
-    store: &Path,
-    gh: &mut impl FnMut(&[&str]) -> Res<String>,
-    repo: &str,
-    tree: &str,
-    allow: bool,
-) -> Res<()> {
-    let path = store.join("ci-evidence.jsonl");
-    let mut records = json_lines(&path)?;
-    let endpoint = format!("repos/{repo}/actions/runs?head_sha={tree}&per_page=100");
-    let data: Value = serde_json::from_str(&gh(&["api", &endpoint])?).map_err(|e| ci_error(e.to_string()))?;
-    let runs = data["workflow_runs"].as_array().ok_or_else(|| ci_error("missing workflow runs"))?;
-    if data["total_count"].as_u64().is_some_and(|n| n > runs.len() as u64) {
-        return Err(ci_error("workflow run listing incomplete"));
-    }
-    for run in runs.iter().filter(|r| r["head_sha"] == tree && r["status"] == "completed") {
-        let (Some(id), Some(attempt), Some(conclusion)) =
-            (run["id"].as_u64(), run["run_attempt"].as_u64(), text(run, "conclusion"))
-        else {
-            continue;
-        };
-        if id == 0
-            || attempt == 0
-            || records.iter().any(|r| same_repo(r, repo) && r["run_id"] == id && r["run_attempt"] == attempt)
-        {
-            continue;
-        }
-        let class = ci_class(conclusion);
-        let retry = allow
-            && class == "infrastructure"
-            && attempt == 1
-            && !records.iter().any(|r| same_repo(r, repo) && r["tree"] == tree && r["retrigger"] == true);
-        let run_id = id.to_string();
-        let log = if class == "passed" {
-            None
-        } else {
-            Some(gh(&["run", "view", &run_id, "--repo", repo, "--attempt", &attempt.to_string(), "--log-failed"])?)
-        };
-        let row = json!({"repo":repo,"run_id":id,"tree":tree,"run_attempt":attempt,"conclusion":conclusion,"job_log":log,"command":"fulltest --external","provenance":"ci","class":class,"retrigger":retry});
-        append(&path, &row)?;
-        records.push(row);
-        if retry {
-            gh(&["run", "rerun", &run_id, "--repo", repo])?;
-        }
-    }
-    Ok(())
-}
-
-fn same_repo(row: &Value, repo: &str) -> bool {
-    text(row, "repo").is_some_and(|old| old.eq_ignore_ascii_case(repo))
 }
 
 fn watch_lock(store: &Path) -> Res<fs::File> {
@@ -889,166 +696,4 @@ pub fn write_status(store: &Path) -> Res<PathBuf> {
     let previous: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let stuck = previous.as_ref().and_then(|v| v["stuck"].as_array()).map(Vec::as_slice).unwrap_or_default();
     status(store, now, &snapshot, stuck, &history)
-}
-
-pub mod pr {
-    pub use super::super::forensics::watch_pr::*;
-    use serde_json::Value;
-    use std::collections::BTreeSet;
-
-    const HELP: &str = "Usage: watch-pr [options]\n\nWatch one pull request, a connected stack, or an immutable queued stack.\nJSON (NDJSON while polling) is the default; --pretty renders human text.\n";
-    fn parse_pr_num(s: &str) -> Result<u64, ()> { s.trim().strip_prefix('#').unwrap_or(s.trim()).parse::<u64>().ok().filter(|n| *n > 0).ok_or(()) }
-    fn parse_pos(s: &str) -> Result<f64, ()> { s.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or(()) }
-    fn parse_non_neg(s: &str) -> Result<f64, ()> { s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or(()) }
-    fn parse_pos_int(s: &str) -> Result<usize, ()> { s.parse::<usize>().ok().filter(|v| *v > 0).ok_or(()) }
-    pub fn parse_args(argv: &[&str]) -> Result<CliOptions, (i32, String)> {
-        if argv.iter().any(|a| *a == "--help" || *a == "-h") { return Err((0, HELP.into())); }
-        let (mut owner, mut repo, mut pr, mut stack, mut queued) = (None, None, None, false, false);
-        let (mut stack_prs, mut status_only, mut pretty) = (Vec::new(), false, false);
-        let mut polling = PollingOptions { interval: 60.0, sweep_interval: 300.0, timeout: 0.0, max_query_errors: 5, allow_draft: false };
-        let (mut i, mut has_stack_prs) = (0, false);
-        let usage = |msg: String| (64, format!("error: {msg}\n"));
-        while i < argv.len() {
-            let next = |i: &mut usize, opt: &str| -> Result<&str, (i32, String)> {
-                *i += 1;
-                argv.get(*i).copied().ok_or_else(|| usage(format!("option '{opt}' argument missing")))
-            };
-            match argv[i] {
-                "--owner" => owner = Some(next(&mut i, "--owner <owner>")?.into()),
-                "--repo" => repo = Some(next(&mut i, "--repo <repo>")?.into()),
-                "--pr" => { let v = next(&mut i, "--pr <number>")?; pr = Some(parse_pr_num(v).map_err(|_| usage(format!("option '--pr <number>' argument '{v}' is invalid")))?); }
-                "--stack" => stack = true,
-                "--queued-stack" => queued = true,
-                "--stack-prs" => {
-                    let v = next(&mut i, "--stack-prs <n,...>")?;
-                    let mut seen = BTreeSet::new();
-                    let mut nums = Vec::new();
-                    for part in v.split(',') {
-                        let n = parse_pr_num(part).map_err(|_| usage(format!("option '--stack-prs <n,...>' argument '{v}' is invalid")))?;
-                        if !seen.insert(n) { return Err(usage(format!("option '--stack-prs <n,...>' argument '{v}' is invalid. contains a duplicate PR"))); }
-                        nums.push(n);
-                    }
-                    if nums.is_empty() { return Err(usage("option '--stack-prs <n,...>' cannot be empty".into())); }
-                    stack_prs = nums;
-                    has_stack_prs = true;
-                }
-                "--interval" => { let v = next(&mut i, "--interval <seconds>")?; polling.interval = parse_pos(v).map_err(|_| usage(format!("option '--interval <seconds>' argument '{v}' is invalid")))?; }
-                "--sweep-interval" => { let v = next(&mut i, "--sweep-interval <seconds>")?; polling.sweep_interval = parse_pos(v).map_err(|_| usage(format!("option '--sweep-interval <seconds>' argument '{v}' is invalid")))?; }
-                "--timeout" => { let v = next(&mut i, "--timeout <seconds>")?; polling.timeout = parse_non_neg(v).map_err(|_| usage(format!("option '--timeout <seconds>' argument '{v}' is invalid")))?; }
-                "--max-query-errors" => { let v = next(&mut i, "--max-query-errors <count>")?; polling.max_query_errors = parse_pos_int(v).map_err(|_| usage(format!("option '--max-query-errors <count>' argument '{v}' is invalid")))?; }
-                "--status-only" => status_only = true,
-                "--allow-draft" => polling.allow_draft = true,
-                "--pretty" => pretty = true,
-                other => return Err(usage(format!("unknown option '{other}'"))),
-            }
-            i += 1;
-        }
-        if stack && queued { return Err(usage("option '--stack' cannot be used with option '--queued-stack'".into())); }
-        if has_stack_prs && !queued { return Err(usage("--stack-prs requires --queued-stack".into())); }
-        let mode = if queued { "queued-stack" } else if stack { "stack" } else { "single" }.into();
-        Ok(CliOptions { owner, repo, pr, mode, stack_prs, status_only, pretty, polling })
-    }
-    pub fn render_json(verdict: &Value) -> String { format!("{}\n", serde_json::to_string(verdict).unwrap_or_default()) }
-    pub fn render_pretty(v: &Value) -> String {
-        match v["kind"].as_str() {
-            Some("STATUS") => {
-                let mut lines = vec!["| PR | CI | Review | Merge |".into(), "| --- | --- | --- | --- |".into()];
-                for row in v["rows"].as_array().into_iter().flatten() {
-                    let (o, r, n) = (row["context"]["owner"].as_str().unwrap_or(""), row["context"]["repo"].as_str().unwrap_or(""), row["context"]["number"].as_u64().unwrap_or(0));
-                    let (ci, rev, mrg): (String, String, String) = if row["kind"] == "merged" { ("\u{2014}".into(), "\u{2014}".into(), "\u{2705} merged".into()) }
-                    else if row["kind"] == "closed" { ("\u{2014}".into(), "\u{2014}".into(), "\u{274c} closed".into()) }
-                    else {
-                        let was = if row["ci"]["hadPreviousPassingCi"] == true { ", was \u{2705}" } else { "" };
-                        let ci = match row["ci"]["kind"].as_str() {
-                            Some("ci-clean") => "\u{2705}".into(),
-                            Some("ci-pending") => format!("\u{23f3} {} pending{was}", row["ci"]["pending"].as_array().map_or(0, Vec::len)),
-                            Some("ci-failing") => format!("\u{274c} {} failed{was}", row["ci"]["failed"].as_array().map_or(0, Vec::len)),
-                            _ => format!("\u{274c} GitHub reports failing checks{was}"),
-                        };
-                        let open = row["threads"].as_array().map_or(0, Vec::len);
-                        let rev = if row["reviewAutomationRunning"] == true { if open > 0 { format!("\u{1f916} running, {open} open") } else { "\u{1f916} running".into() } }
-                            else if open > 0 { format!("\u{1f4dd} {open} open") } else { "\u{2705}".into() };
-                        let mrg = if row["facts"]["isDraft"] == true { "\u{23f8} draft" } else if row["facts"]["reviewDecision"] == "CHANGES_REQUESTED" { "\u{26a0}\u{fe0f} changes requested" }
-                            else if row["facts"]["mergeable"] == "CONFLICTING" || matches!(row["facts"]["mergeStateStatus"].as_str(), Some("DIRTY" | "CONFLICTING")) { "\u{26a0}\u{fe0f} conflict" } else { "\u{2705}" };
-                        (ci, rev, mrg.into())
-                    };
-                    lines.push(format!("| [#{n}](https://github.com/{o}/{r}/pull/{n}) | {ci} | {rev} | {mrg} |"));
-                }
-                format!("{}\n", lines.join("\n"))
-            }
-            Some("READY") => "READY: no merge conflicts, no unresolved review threads, no failing or pending checks\n".into(),
-            Some("COMPLETE") => format!("COMPLETE: queued stack merged ({} PRs)\n", v["queue"].as_array().map_or(0, Vec::len)),
-            Some("BLOCKER") => format!("BLOCKER: {}\n", v["blocker"]["kind"].as_str().unwrap_or("unknown")),
-            Some("TIMEOUT") => "TIMEOUT\n".into(),
-            _ => render_json(v),
-        }
-    }
-    pub fn main_with(argv: &[&str], reader: &mut dyn GitHubReader, clock: &mut dyn WatchClock) -> (i32, Vec<String>, Vec<String>) {
-        let opts = match parse_args(argv) {
-            Ok(o) => o,
-            Err((0, msg)) => return (0, vec![msg], vec![]),
-            Err((code, msg)) => return (code, vec![], vec![msg]),
-        };
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let render = |v: &Value| if opts.pretty { render_pretty(v) } else { render_json(v) };
-        let seed = match resolve_context(reader, opts.owner.as_deref(), opts.repo.as_deref(), opts.pr.or_else(|| opts.stack_prs.first().copied())) {
-            Ok(s) => s,
-            Err(f) => {
-                let mut seq = 0;
-                let v = super::super::forensics::watch_pr::status_query_verdict(clock, &mut seq, &opts.mode, 1, &f);
-                stdout.push(render(&v));
-                return (v["exitCode"].as_i64().unwrap_or(7) as i32, stdout, stderr);
-            }
-        };
-        let contexts = if !opts.stack_prs.is_empty() {
-            opts.stack_prs.iter().map(|&n| PrContext { number: n, ..seed.clone() }).collect()
-        } else if opts.mode == "single" {
-            vec![seed]
-        } else {
-            match discover_stack(reader, &seed) {
-                Ok(list) => list,
-                Err(f) => {
-                    let mut seq = 0;
-                    let v = super::super::forensics::watch_pr::status_query_verdict(clock, &mut seq, &opts.mode, 1, &f);
-                    stdout.push(render(&v));
-                    return (v["exitCode"].as_i64().unwrap_or(7) as i32, stdout, stderr);
-                }
-            }
-        };
-        let mut emit = |v: Value| stdout.push(render(&v));
-        let res = if opts.mode == "queued-stack" && !opts.status_only {
-            run_queued(reader, clock, &mut emit, &contexts, &opts.polling)
-        } else {
-            run_simple(reader, clock, &mut emit, &contexts, &opts.mode, opts.status_only, &opts.polling)
-        };
-        match res {
-            Ok(v) => { stdout.push(render(&v)); (v["exitCode"].as_i64().unwrap_or(1) as i32, stdout, stderr) }
-            Err(e) => { stderr.push(format!("error: {e}\n")); (1, stdout, stderr) }
-        }
-    }
-    pub fn main_to(argv: &[&str], reader: &mut dyn GitHubReader, clock: &mut dyn WatchClock,
-        out: &mut dyn FnMut(&str), err: &mut dyn FnMut(&str)) -> i32 {
-        let (code, stdout, stderr) = main_with(argv, reader, clock);
-        for line in stdout { out(&line); }
-        for line in stderr { err(&line); }
-        code
-    }
-    struct RealClock(std::time::Instant);
-    impl WatchClock for RealClock {
-        fn now(&self) -> f64 { self.0.elapsed().as_secs_f64() }
-        fn observed_at(&self) -> String { format!("{}", super::now_ms()) }
-        fn sleep(&mut self, seconds: f64) -> Result<(), String> {
-            std::thread::sleep(std::time::Duration::from_secs_f64(seconds.max(0.0)));
-            Ok(())
-        }
-    }
-    pub fn run_cli(args: &[String]) -> i32 {
-        let refs: Vec<_> = args.iter().map(String::as_str).collect();
-        let mut reader = GhGitHubReader::new("gh");
-        let mut clock = RealClock(std::time::Instant::now());
-        let (code, out, err) = main_with(&refs, &mut reader, &mut clock);
-        for s in out { print!("{s}"); }
-        for s in err { eprint!("{s}"); }
-        code
-    }
 }
