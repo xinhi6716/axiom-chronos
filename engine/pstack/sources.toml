@@ -1,0 +1,44 @@
+[[source]]
+id = "git"
+probe = "always"
+
+[[source]]
+id = "github"
+probe = "command"
+argv = ["gh", "auth", "status"]
+display = "gh auth status"
+
+[[source]]
+id = "slack"
+probe = "mcp"
+server = "slack"
+
+[[source]]
+id = "linear"
+probe = "mcp"
+server = "linear"
+
+[[source]]
+id = "notion"
+probe = "mcp"
+server = "notion"
+
+[[source]]
+id = "datadog"
+probe = "mcp"
+server = "datadog"
+
+[[source]]
+id = "databricks"
+probe = "mcp"
+server = "databricks"
+
+[[source]]
+id = "sentry"
+probe = "mcp"
+server = "sentry"
+
+[[source]]
+id = "incident"
+probe = "mcp"
+server = "incident"

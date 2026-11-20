@@ -57,6 +57,7 @@ fn curated(home: &Path, spec: &CurateSpec) -> Res<curate::Curated> {
     let source = VerifiedOutcomeSource { home: home.into() };
     curate::curate(&records, &[&source], spec)
 }
+
 fn summary(report: &EvalReport) -> String {
     report
         .metrics
@@ -134,6 +135,9 @@ pub fn run(
         "train",
         (|| -> Res<_> {
             let output = trainer.train(&spec.train, &AtomicBool::new(false))?;
+            let dir = crate::laya::laya_dir(&spec.home);
+            fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
+            let _guard = crate::orch::store::lock_store(&dir)?;
             crate::usage::laya::record(&spec.home, &output.usage)?;
             Ok((output, "training complete".to_string()))
         })()
@@ -331,8 +335,35 @@ pub fn dry_run_json(home: &Path) -> Res<String> {
     serde_json::to_string_pretty(&report).map_err(|e| Failure::new("json", e.to_string()))
 }
 
+const LAYA_USAGE: &str = "unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run|distill";
+
+fn distill_args(home: &Path, args: &[String]) -> Result<(), CliError> {
+    let mut stores = Vec::new();
+    let mut out = None;
+    let mut apply = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = |args: &mut std::slice::Iter<'_, String>| {
+            args.next().filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .map(PathBuf::from).ok_or_else(|| usage(format!("{arg} needs a path")))
+        };
+        match arg.as_str() {
+            "--receipts" => stores.push(value(&mut args)?),
+            "--out" if out.is_none() => out = Some(value(&mut args)?),
+            "--apply" if !apply => apply = true,
+            _ => return Err(usage(format!("invalid distill option {arg}"))),
+        }
+    }
+    if stores.is_empty() {
+        return Err(usage("--receipts required"));
+    }
+    let out = out.ok_or_else(|| usage("--out required"))?;
+    Ok(crate::laya::distill::run(home, &stores, &out, apply)?)
+}
+
 fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
     match sub {
+        "distill" => distill_args(home, args)?,
         "status" => {
             flags(args, &[])?;
             print!("{}", status_text(home)?);
@@ -393,18 +424,18 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
             if args != ["--dry-run"] { return Err(usage("real runs need curate, bundle, eval and promote separately")); }
             println!("{}", dry_run_json(home)?);
         }
-        _ => return Err(usage("unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run")),
+        _ => return Err(usage(LAYA_USAGE)),
     }
     Ok(())
 }
 pub fn cli(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("");
     if ![
-        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run",
+        "status", "shadow", "kill", "unkill", "curate", "bundle", "eval", "promote", "run", "distill",
     ]
     .contains(&sub)
     {
-        eprintln!("axiom: laya: unknown subcommand\nusage: axiom laya status|shadow|kill|unkill|curate|bundle|eval|promote|run");
+        eprintln!("axiom: laya: {LAYA_USAGE}");
         return 2;
     }
     let Some(home) = std::env::var_os("AXIOM_DATA_HOME")
@@ -424,5 +455,59 @@ pub fn cli(args: &[String]) -> i32 {
             eprintln!("axiom: laya: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::{base::laya_dir, orch::store::lock_store, usage::laya::{summarize, UsageEvent}};
+    use std::cell::RefCell;
+
+    struct Probe<'a> {
+        home: &'a Path,
+        available: RefCell<Vec<bool>>,
+    }
+
+    impl Trainer for Probe<'_> {
+        fn train(&self, spec: &TrainSpec, _: &AtomicBool) -> Res<TrainOutput> {
+            self.available.borrow_mut().push(lock_store(&laya_dir(self.home)).is_ok());
+            Ok(TrainOutput {
+                checkpoint: PathBuf::new(), onnx_dir: spec.out_dir.clone(),
+                tokenizer: PathBuf::new(), calibration: PathBuf::new(),
+                usage: UsageEvent {
+                    id: "train".into(), ts_ms: 1, model_version: "probe".into(),
+                    kind: "train".into(), backend: "local".into(),
+                    tokens: Some(0), gpu_hours: None, compute_units: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn training_precedes_the_usage_lock_and_lock_failure_fails_the_train_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let dir = laya_dir(home);
+        fs::create_dir_all(&dir).unwrap();
+        let spec = PipelineSpec {
+            home: home.into(), repo: home.into(), work_dir: home.into(),
+            curate: CurateSpec::new(0), train: default_train(home.join("dataset"), home.join("out")),
+            date: "2026-11-20".into(), dry_run: false,
+        };
+        let trainer = Probe { home, available: RefCell::default() };
+        let run_train = || run(&spec, &trainer, &|_| unreachable!(), None).unwrap().steps;
+
+        let held = lock_store(&dir).unwrap();
+        let blocked = run_train();
+        assert_eq!(blocked[1].status, "failed", "usage lock failure must be reported by the train step");
+        assert!(blocked[2..].iter().all(|step| step.status == "skipped"));
+        assert!(summarize(home).unwrap().models.is_empty());
+        drop(held);
+
+        assert_eq!(run_train()[1].status, "ok");
+        assert_eq!(*trainer.available.borrow(), [false, true], "training must run before acquiring the usage lock");
+        let models = summarize(home).unwrap().models;
+        assert_eq!((models[0].events, models[0].tokens_unknown), (1, 0));
     }
 }

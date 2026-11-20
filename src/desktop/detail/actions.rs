@@ -1,3 +1,5 @@
+use crate::desktop::components::{Button, TextField};
+use crate::desktop::theme::Tokened as _;
 use super::super::{
     i18n::{self, Lang, Table},
     theme::{self, Step},
@@ -7,10 +9,9 @@ use super::{AppState, Selection, UnitState};
 use gpui_kit::{
     base::{TestSupportExt as _, TestTextExt as _},
     component::{
-        button::Button,
         h_flex,
-        input::{Input, InputEvent, InputState},
-        v_flex, Disableable as _, Sizable as _,
+        input::{InputEvent, InputState},
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -215,20 +216,14 @@ impl Render for UnitActionsPanel {
                 h_flex()
                     .gap(theme::space(d, Step::Sm))
                     .child(
-                        Button::new("unit-retry")
-                            .small()
-                            .tooltip(tr("Retry"))
-                            .child(tr("Retry").test_text(tr("Retry")))
+                        Button::new("unit-retry", tr("Retry"), &cx.tokens()).tooltip(tr("Retry"))
                             .disabled(done)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.act(UnitActionKind::Retry, cx)),
                             ),
                     )
                     .child(
-                        Button::new("unit-waive")
-                            .small()
-                            .tooltip(tr("Waive…"))
-                            .child(tr("Waive…").test_text(tr("Waive…")))
+                        Button::new("unit-waive", tr("Waive…"), &cx.tokens()).tooltip(tr("Waive…"))
                             .disabled(done)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.reason
@@ -242,16 +237,11 @@ impl Render for UnitActionsPanel {
         if self.waive_open {
             panel = panel
                 .child(
-                    Input::new(&self.reason)
-                        .id("unit-waive-reason")
-                        .small()
+                    TextField::new("unit-waive-reason", &self.reason, &cx.tokens())
                         .disabled(done),
                 )
                 .child(
-                    Button::new("unit-waive-confirm")
-                        .small()
-                        .tooltip(tr("Confirm waiver"))
-                        .child(tr("Confirm waiver").test_text(tr("Confirm waiver")))
+                    Button::new("unit-waive-confirm", tr("Confirm waiver"), &cx.tokens()).tooltip(tr("Confirm waiver"))
                         .disabled(done || !can_waive(&self.reason.read(cx).value()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let reason = this.reason.read(cx).value().to_string();

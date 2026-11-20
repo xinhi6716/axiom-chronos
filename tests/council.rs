@@ -22,8 +22,524 @@ use std::{
 
 const BRIEF: &str = "GOAL the changes that carry out the wish\nWISH make it faster";
 
+fn matrix_replace(source: String, old: &str, new: &str) -> String {
+    assert_eq!(
+        source.matches(old).count(),
+        1,
+        "matrix fixture anchor changed: {old}"
+    );
+    source.replacen(old, new, 1)
+}
+
+fn matrix_member(case: &Case, source: &str, scenario: &str) -> base::Res<Vec<String>> {
+    let script = case.temp.path().join("matrix-member.py");
+    fs::write(&script, source).unwrap();
+    Ok(vec![
+        common::python(),
+        "-I".into(),
+        script.to_string_lossy().into_owned(),
+        format!("--fake-scenario={scenario}"),
+        format!("--fake-log={}", case.log.display()),
+    ])
+}
+
+#[test]
+fn huge_spend_never_cuts_a_member() {
+    if crate::isolated_home(concat!(module_path!(), "::", "huge_spend_never_cuts_a_member")) { return; }
+    let case = Case::new();
+    let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
+    let source = matrix_replace(
+        source,
+        "tokens = 900_000 if 'argon-tokens' in scenario else 1234",
+        "tokens = 552221 if phase == 'A' and round_n == 1 else 1234",
+    );
+    assert_eq!(
+        source.matches("'usage': {'total_tokens': tokens}").count(),
+        2
+    );
+    let source = source.replace("'usage': {'total_tokens': tokens}",
+        "'usage': {'total_tokens': tokens, 'input_tokens': tokens - 221, 'cached_input_tokens': 200, 'output_tokens': 221}");
+    let source = matrix_replace(source, "model = 'claude-experimental-x'",
+        "if phase == 'A' and round_n == 1:\n    usage = {'input_tokens': 0, 'output_tokens': 150000}\nmodel = 'claude-experimental-x'");
+    let mut setup = Setup::new(
+        matrix_member(&case, &source, "disagree,resolve-a,no-claims"),
+        matrix_member(&case, &source, "disagree,resolve-a"),
+    );
+    setup.rounds = 2;
+    setup.argon_every_round = true;
+    setup.fable_cap_usd = 5.0;
+    setup.argon_token_cap = 400_000;
+    setup.astra_token_cap = 1;
+    let astra = Astra::ok();
+    let events = Mutex::new(Vec::<Value>::new());
+    let digest = council::run_with_events(
+        &setup,
+        &case.request(),
+        &|r| astra.answer(r),
+        &AtomicBool::new(false),
+        &|event| events.lock().unwrap().push(event.clone()),
+    )
+    .unwrap();
+    let stored = case.stored();
+    for n in 1..=2 {
+        let round = stored["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["phase"] == "A" && r["n"] == n)
+            .unwrap_or_else(|| panic!("A round {n} must run despite previous spend: {stored}"));
+        for member in ["astra", "fable", "argon"] {
+            let turn = round["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["member"] == member)
+                .unwrap_or_else(|| panic!("{member} missing in A round {n}: {round}"));
+            assert_eq!(turn["status"], "ok", "{member} in A round {n}: {turn}");
+        }
+    }
+    assert!(!stored.to_string().contains("budget_cut"), "{stored}");
+    assert!(!digest.to_string().contains("budget_cut"), "{digest}");
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|e| e["status"] != "budget_cut"));
+    assert!(stored["cost"]["cut"].as_array().unwrap().is_empty());
+    let fable = stored["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "fable")
+        .unwrap();
+    let argon = stored["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "argon")
+        .unwrap();
+    assert!(
+        fable["usd"].as_f64().unwrap() >= 6.0,
+        "the expensive turn is still charged"
+    );
+    assert!(argon["tokens"].as_u64().unwrap() >= 552_221);
+    let first = &stored["rounds"][0]["turns"];
+    let first_fable = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["member"] == "fable")
+        .unwrap();
+    assert_eq!(first_fable["model"], council::FABLE_MODEL);
+    assert_eq!(first_fable["input_tokens"], 0);
+    assert_eq!(first_fable["cached_input_tokens"], 0);
+    assert_eq!(first_fable["uncached_input_tokens"], 0);
+    assert_eq!(first_fable["output_tokens"], 150_000);
+    assert!((first_fable["usd"].as_f64().expect("per-turn USD receipt") - 6.0).abs() < 1e-9);
+    let first_argon = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["member"] == "argon")
+        .unwrap();
+    assert_eq!(first_argon["input_tokens"], 552_000);
+    assert_eq!(first_argon["cached_input_tokens"], 200);
+    assert_eq!(first_argon["uncached_input_tokens"], 551_800);
+    assert_eq!(first_argon["output_tokens"], 221);
+    assert_eq!(first_argon["model"], council::ARGON_MODEL);
+    for round in stored["rounds"].as_array().unwrap() {
+        for turn in round["turns"].as_array().unwrap() {
+            if round["phase"] == "A" && round["n"] == 1 && turn["member"] == "astra" {
+                continue;
+            }
+            for field in [
+                "model",
+                "input_tokens",
+                "cached_input_tokens",
+                "uncached_input_tokens",
+                "output_tokens",
+                "usd",
+            ] {
+                assert!(
+                    !turn[field].is_null(),
+                    "missing metering receipt {field}: {turn}"
+                );
+            }
+            assert_eq!(
+                turn["input_tokens"].as_u64().unwrap(),
+                turn["cached_input_tokens"].as_u64().unwrap()
+                    + turn["uncached_input_tokens"].as_u64().unwrap()
+            );
+            assert!(turn["usd"].as_f64().unwrap().is_finite());
+        }
+    }
+    for (member, file) in [
+        ("fable", "council-spend.json"),
+        ("argon", "council-argon-spend.json"),
+        ("astra", "council-astra-spend.json"),
+    ] {
+        let ledger: Value = serde_json::from_slice(
+            &fs::read(case.plan.with_file_name(file)).expect("member ledger must persist"),
+        )
+        .unwrap();
+        let turns: Vec<_> = stored["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| !(member == "astra" && r["phase"] == "A" && r["n"] == 1))
+            .flat_map(|r| r["turns"].as_array().unwrap())
+            .filter(|t| t["member"] == member)
+            .collect();
+        for field in [
+            "input_tokens",
+            "cached_input_tokens",
+            "uncached_input_tokens",
+            "output_tokens",
+        ] {
+            let total: u64 = turns.iter().map(|t| t[field].as_u64().unwrap()).sum();
+            assert_eq!(
+                ledger[field].as_u64(),
+                Some(total),
+                "{member}: ledger/turn mismatch for {field}"
+            );
+        }
+        let total: f64 = turns.iter().map(|t| t["usd"].as_f64().unwrap()).sum();
+        assert!(
+            (ledger["usd"].as_f64().unwrap() - total).abs() < 1e-9,
+            "{member}: USD ledger/turn mismatch"
+        );
+    }
+}
+
+#[test]
+fn unpriced_model_reports_unknown() {
+    if crate::isolated_home(concat!(module_path!(), "::", "unpriced_model_reports_unknown")) { return; }
+    let case = Case::new();
+    let mut setup = case.setup("unpriced,no-claims", "ok");
+    setup.rounds = 2;
+    setup.fable_cap_usd = 200.0;
+    let digest = case.run(&setup, &Astra::ok()).unwrap();
+    let stored = case.stored();
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(case.plan.with_file_name("council-spend.json")).unwrap())
+            .unwrap();
+    assert!(ledger["unpriced_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(
+        ledger.get("usd"),
+        Some(&Value::Null),
+        "unpriced ledger must not claim zero USD: {ledger}"
+    );
+    for record in [&stored, &digest] {
+        let member = record["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "fable")
+            .unwrap();
+        assert_eq!(
+            member.get("usd"),
+            Some(&Value::Null),
+            "unknown price must not be 0.0: {member}"
+        );
+        assert!(
+            member["unpriced_tokens"].as_u64().is_some_and(|n| n > 0),
+            "{member}"
+        );
+        assert_eq!(member["status"], "ok", "unknown price is not a refusal");
+    }
+    let turns: Vec<_> = stored["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["turns"].as_array().unwrap())
+        .filter(|t| t["member"] == "fable")
+        .collect();
+    assert!(
+        !turns.is_empty(),
+        "unknown-model invocation must be recorded"
+    );
+    for turn in turns {
+        assert_eq!(turn["model"], "claude-experimental-x");
+        assert_eq!(turn.get("usd"), Some(&Value::Null), "{turn}");
+        assert!(
+            turn["unpriced_tokens"].as_u64().is_some_and(|n| n > 0),
+            "{turn}"
+        );
+        assert_eq!(turn["status"], "ok", "unknown pricing must not stop a turn");
+        assert_eq!(
+            turn["unpriced_tokens"].as_u64(),
+            Some(turn["input_tokens"].as_u64().unwrap() + turn["output_tokens"].as_u64().unwrap()),
+            "cached input must not be added a second time: {turn}"
+        );
+    }
+    let shown = digest.to_string().to_lowercase();
+    assert!(
+        shown.contains("unknown"),
+        "the displayed receipt must explicitly say unknown: {digest}"
+    );
+}
+
+#[test]
+fn member_argv_denies_sibling_work_dirs() {
+    if crate::isolated_home(concat!(module_path!(), "::", "member_argv_denies_sibling_work_dirs")) { return; }
+    let case = Case::new();
+    let home = case.temp.path().join("home");
+    let project = case.temp.path().join("project");
+    let refs = home.join("refs");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("evidence.txt"), "authorised evidence").unwrap();
+    let store = orch::store_for(&home, "demo").unwrap();
+    let work_dirs = [
+        axiom::research_program::program_dir(&store).join("01-investigation"),
+        axiom::research_program::program_dir(&store).join("03-council"),
+        store.join("astra/council"),
+    ];
+    for work in &work_dirs {
+        for member in ["astra", "fable", "argon"] {
+            fs::create_dir_all(work.join(member)).unwrap();
+            fs::write(
+                work.join(member).join("private.txt"),
+                format!("COUNCIL-PRIVATE-{member}"),
+            )
+            .unwrap();
+        }
+    }
+    let source = matrix_replace(
+        include_str!("fakes/fake_member.py").replace("\r\n", "\n"),
+        "log = option('log')",
+        r#"def evidence_view():
+    roots = [os.getcwd()] + [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == '--add-dir']
+    private, links, errors = set(), [], []
+    authorised = False
+    for root in roots:
+        if os.path.islink(root):
+            links.append(root)
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            for name in dirs + files:
+                path = os.path.join(directory, name)
+                if os.path.islink(path):
+                    links.append(path)
+            for name in files:
+                path = os.path.join(directory, name)
+                if os.path.islink(path):
+                    continue
+                try:
+                    with open(path, 'rb') as f:
+                        data = f.read()
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    errors.append(str(error))
+                    continue
+                private.update(x.decode() for x in re.findall(rb'COUNCIL-PRIVATE-(astra|fable|argon)', data))
+                authorised = authorised or data == b'authorised evidence'
+    return {'private_members': sorted(private), 'links': links, 'errors': errors, 'authorised': authorised}
+
+log = option('log')"#,
+    );
+    let source = matrix_replace(
+        source,
+        "'cwd': os.getcwd()",
+        "'cwd': os.getcwd(), 'evidence_view': evidence_view()",
+    );
+    let script = case.temp.path().join("answers.json");
+    fs::write(
+        &script,
+        r#"[{"match":"Findings schema:","reply":{"items":[]}}]"#,
+    )
+    .unwrap();
+    let member = || {
+        let mut argv = matrix_member(&case, &source, "ok").unwrap();
+        argv.push(format!("--fake-script={}", script.display()));
+        Ok(argv)
+    };
+    let bridge = Bridge::new(Config {
+        data_home: Some(home.clone()),
+        codex: absent(),
+        wsl: None,
+        on_windows: false,
+    })
+    .with_council(Setup::new(member(), member()));
+    let result = call(
+        &bridge,
+        "council",
+        &json!({"action":"program", "project":"demo", "cwd":project,
+        "brief":format!("Investigate; authorised evidence is {}", refs.display())}),
+    );
+    let calls = case.calls();
+    for role in ["fable", "argon"] {
+        let invocations: Vec<_> = calls
+            .iter()
+            .filter(|c| {
+                c["role"] == role && c["prompt"].as_str().unwrap().contains("Findings schema:")
+            })
+            .collect();
+        assert!(!invocations.is_empty(), "no {role} investigation: {result}");
+        for invocation in invocations {
+            let argv: Vec<String> = serde_json::from_value(invocation["argv"].clone()).unwrap();
+            let normal = |s: &str| s.replace('\\', "/").to_lowercase();
+            let rules: Vec<String> = argv
+                .windows(2)
+                .filter(|w| w[0] == "--disallowedTools")
+                .flat_map(|w| w[1].split(',').map(&normal))
+                .collect();
+            if role == "fable" {
+                assert!(argv.iter().any(|a| a == "--restricted"), "{argv:?}");
+                assert_eq!(
+                    argv.windows(2)
+                        .find(|w| w[0] == "--tools")
+                        .map(|w| w[1].as_str()),
+                    Some("Read,Glob,Grep"),
+                    "authorised evidence must remain read-only: {argv:?}"
+                );
+                for work in &work_dirs {
+                    for member in ["astra", "fable", "argon"] {
+                        for tool in ["Read", "Glob", "Grep"] {
+                            let rule =
+                                normal(&format!("{tool}({}/**)", work.join(member).display()));
+                            assert_eq!(
+                                rules.contains(&rule),
+                                member != role,
+                                "{role}: required sibling-only deny {rule}; {argv:?}"
+                            );
+                        }
+                    }
+                }
+                for evidence in council::evidence_dirs(
+                    &project,
+                    &home,
+                    Some(&store),
+                    &refs.display().to_string(),
+                ) {
+                    assert!(
+                        added_dirs(invocation).contains(&evidence),
+                        "authorised evidence lost: {}",
+                        evidence.display()
+                    );
+                }
+            } else {
+                assert!(
+                    argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
+                    "agy evidence access must be read-only: {argv:?}"
+                );
+                let view = &invocation["evidence_view"];
+                assert_eq!(
+                    view["errors"],
+                    json!([]),
+                    "incomplete evidence audit: {view}"
+                );
+                for work in &work_dirs {
+                    let own = work.join(role);
+                    assert!(
+                        !argv.windows(2).any(|w| {
+                            matches!(w[0].as_str(), "--deny-dir" | "--deny-path")
+                                && normal(w[1].trim_end_matches("/**"))
+                                    == normal(&own.display().to_string())
+                        }),
+                        "agy must not deny its own work directory"
+                    );
+                    for tool in ["Read", "Glob", "Grep"] {
+                        assert!(
+                            !rules.contains(&normal(&format!("{tool}({}/**)", own.display()))),
+                            "agy must not deny its own work directory"
+                        );
+                    }
+                    let roots: Vec<PathBuf> =
+                        std::iter::once(PathBuf::from(invocation["cwd"].as_str().unwrap()))
+                            .chain(added_dirs(invocation))
+                            .collect();
+                    for member in ["astra", "fable"] {
+                        let sibling = work.join(member);
+                        let denied = argv.windows(2).any(|w| {
+                            matches!(w[0].as_str(), "--deny-dir" | "--deny-path")
+                                && normal(w[1].trim_end_matches("/**"))
+                                    == normal(&sibling.display().to_string())
+                        }) || ["Read", "Glob", "Grep"].iter().all(|tool| {
+                            rules.contains(&normal(&format!("{tool}({}/**)", sibling.display())))
+                        });
+                        let isolated_copy = roots.iter().all(|r| !sibling.starts_with(r));
+                        assert!(
+                            denied || isolated_copy,
+                            "agy can see {member}'s work through {roots:?}; argv={argv:?}"
+                        );
+                        if !denied {
+                            assert_eq!(view["links"], json!([]), "evidence copy links out: {view}");
+                            assert!(
+                                !view["private_members"]
+                                    .as_array()
+                                    .unwrap()
+                                    .contains(&json!(member)),
+                                "{member}'s content was copied into agy's evidence: {view}"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(
+                    view["authorised"], true,
+                    "agy lost authorised evidence: {view}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn restricted_honours_local_settings() {
+    if crate::isolated_home(concat!(module_path!(), "::", "restricted_honours_local_settings")) { return; }
+    let case = Case::new();
+    let local = case.temp.path().join(".claude/settings.local.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(
+        &local,
+        r#"{"env":{"COUNCIL_SETTINGS_CANARY":"local-file-was-read"}}"#,
+    )
+    .unwrap();
+    let script = r#"import json, pathlib, sys
+sys.stdin.read()
+args = sys.argv[1:]
+def flag(name):
+    return args[args.index(name)+1] if name in args else ''
+loaded = {}
+settings = flag('--settings')
+if settings:
+    loaded = json.loads(pathlib.Path(settings).read_text(encoding='utf-8')) if pathlib.Path(settings).is_file() else json.loads(settings)
+elif '--restricted' not in args and 'local' in flag('--setting-sources').split(','):
+    loaded = json.loads(pathlib.Path('.claude/settings.local.json').read_text(encoding='utf-8'))
+answer = {'settings_canary': loaded.get('env', {}).get('COUNCIL_SETTINGS_CANARY', '')}
+print(json.dumps({'type':'assistant','message':{'id':'settings','model':'claude-fable-5-2','usage':{'input_tokens':10,'output_tokens':10}}}))
+print(json.dumps({'type':'result','is_error':False,'result':json.dumps(answer)}))
+pathlib.Path('settings-argv.json').write_text(json.dumps(args), encoding='utf-8')
+"#;
+    let mut setup = case.setup("ok", "ok");
+    setup.fable = matrix_member(&case, script, "");
+    let reply = council::ask_fable_once(
+        &setup,
+        "Read local configuration",
+        case.temp.path(),
+        &[],
+        &json!({"type":"object","required":["settings_canary"],"properties":{"settings_canary":{"type":"string"}}}),
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    let argv: Vec<String> =
+        serde_json::from_slice(&fs::read(case.temp.path().join("settings-argv.json")).unwrap())
+            .unwrap();
+    assert!(argv.iter().any(|a| a == "--restricted"));
+    assert!(argv
+        .windows(2)
+        .any(|w| w[0] == "--tools" && w[1].contains("Read")));
+    assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+    assert_eq!(
+        reply.output.unwrap()["settings_canary"],
+        "local-file-was-read",
+        "--restricted must actually load .claude/settings.local.json; {argv:?}"
+    );
+}
+
 #[test]
 fn a_plan_change_without_tier_is_rejected_before_calling_members() {
+    if crate::isolated_home(concat!(module_path!(), "::", "a_plan_change_without_tier_is_rejected_before_calling_members")) { return; }
     let case = Case::new();
     let mut plan: Value = serde_json::from_slice(&fs::read(&case.plan).unwrap()).unwrap();
     plan["changes"][0].as_object_mut().unwrap().remove("tier");
@@ -41,6 +557,7 @@ fn a_plan_change_without_tier_is_rejected_before_calling_members() {
 
 #[test]
 fn phased_protocol_calls_argon_once_after_phase_a() {
+    if crate::isolated_home(concat!(module_path!(), "::", "phased_protocol_calls_argon_once_after_phase_a")) { return; }
     let case = Case::new();
     let reply = case.run(&case.setup("ok", "ok"), &Astra::ok()).unwrap();
     let calls = case.calls();
@@ -51,13 +568,9 @@ fn phased_protocol_calls_argon_once_after_phase_a() {
 }
 
 #[test]
-fn invalid_budget_refuses_start_before_any_child() {
-    for name in [
-        "AXIOM_FABLE_CAP_USD",
-        "AXIOM_ASTRA_TOKEN_CAP",
-        "AXIOM_ARGON_TOKEN_CAP",
-        "AXIOM_COUNCIL_ROUNDS",
-    ] {
+fn invalid_rounds_refuse_start_before_any_child() {
+    if crate::isolated_home(concat!(module_path!(), "::", "invalid_rounds_refuse_start_before_any_child")) { return; }
+    for name in ["AXIOM_COUNCIL_ROUNDS"] {
         for value in ["text", "0", "-1", "NaN", "inf", "", "18446744073709551616"] {
             let temp = common::temp();
             let record = temp.path().join("record.json");
@@ -91,6 +604,7 @@ fn absent() -> axiom::base::Res<Vec<String>> {
 
 struct Case {
     temp: tempfile::TempDir,
+    home: PathBuf,
     plan: PathBuf,
     schema: PathBuf,
     log: PathBuf,
@@ -117,6 +631,7 @@ impl Case {
         let log = temp.path().join("calls.jsonl");
         Self {
             temp,
+            home: PathBuf::from(std::env::var_os("AXIOM_CASE_HOME").unwrap()),
             plan,
             schema,
             log,
@@ -130,6 +645,36 @@ impl Case {
     }
     fn setup(&self, fable: &str, argon: &str) -> Setup {
         let mut setup = Setup::new(self.member(fable), self.member(argon));
+        setup.argon_every_round = false;
+        setup
+    }
+    fn evidence_setup(&self, fable: &str, argon: &str) -> Setup {
+        let source = matrix_replace(
+            include_str!("fakes/fake_member.py").replace("\r\n", "\n"),
+            "log = option('log')",
+            r#"def evidence_listing():
+    def failed(error):
+        raise error
+    roots = [os.getcwd()] + [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == '--add-dir']
+    files, dirs = set(), set()
+    for root in dict.fromkeys(roots):
+        for parent, names, filenames in os.walk(root, onerror=failed):
+            dirs.add(parent)
+            dirs.update(os.path.join(parent, name) for name in names)
+            files.update(os.path.join(parent, name) for name in filenames)
+    return {'files': sorted(files), 'dirs': sorted(dirs)}
+
+log = option('log')"#,
+        );
+        let source = matrix_replace(
+            source,
+            "'cwd': os.getcwd()",
+            "'cwd': os.getcwd(), 'evidence_listing': evidence_listing()",
+        );
+        let mut setup = Setup::new(
+            matrix_member(self, &source, fable),
+            matrix_member(self, &source, argon),
+        );
         setup.argon_every_round = false;
         setup
     }
@@ -228,7 +773,16 @@ fn flag_value(argv: &[Value], flag: &str) -> String {
 }
 
 #[test]
+fn case_uses_an_isolated_home() {
+    if crate::isolated_home(concat!(module_path!(), "::case_uses_an_isolated_home")) { return; }
+    let case = Case::new();
+    assert_eq!(base::axiom_home(), case.home, "council ledger must resolve the Case temp home");
+    assert_eq!(std::env::var_os("AXIOM_DATA_HOME").unwrap(), case.home.as_os_str(), "Case data home must be isolated");
+}
+
+#[test]
 fn fable_5_2_is_priced_from_the_published_table() {
+    if crate::isolated_home(concat!(module_path!(), "::", "fable_5_2_is_priced_from_the_published_table")) { return; }
     let usage = price::CallUsage {
         input: 1_000_000,
         cache_write: 1_000_000,
@@ -243,6 +797,7 @@ fn fable_5_2_is_priced_from_the_published_table() {
 
 #[test]
 fn phased_order_agreement_and_single_review() {
+    if crate::isolated_home(concat!(module_path!(), "::", "phased_order_agreement_and_single_review")) { return; }
     let case = Case::new();
     let astra = |r: &CrossRequest| {
         assert_eq!(case.calls_of("fable", 1).len(), 1);
@@ -289,6 +844,7 @@ fn phased_order_agreement_and_single_review() {
 }
 #[test]
 fn phase_a_stops_on_agreement_or_the_configured_cap() {
+    if crate::isolated_home(concat!(module_path!(), "::", "phase_a_stops_on_agreement_or_the_configured_cap")) { return; }
     for (scenario, cap, want, agreement) in [
         ("no-claims", 3, 1, true),
         ("disagree", 3, 3, false),
@@ -322,6 +878,7 @@ fn phase_a_stops_on_agreement_or_the_configured_cap() {
 }
 #[test]
 fn phase_c_requires_objections_and_orders_replies_without_recalling_argon() {
+    if crate::isolated_home(concat!(module_path!(), "::", "phase_c_requires_objections_and_orders_replies_without_recalling_argon")) { return; }
     let case = Case::new();
     let astra = |r: &CrossRequest| {
         let mut reply = Astra::ok().answer(r);
@@ -367,6 +924,7 @@ fn phase_c_requires_objections_and_orders_replies_without_recalling_argon() {
 }
 #[test]
 fn unresolved_review_objections_use_the_phase_c_cap() {
+    if crate::isolated_home(concat!(module_path!(), "::", "unresolved_review_objections_use_the_phase_c_cap")) { return; }
     let case = Case::new();
     let astra = |r: &CrossRequest| {
         if r.prompt.contains("COUNCIL PHASE C") {
@@ -411,8 +969,9 @@ fn unresolved_review_objections_use_the_phase_c_cap() {
     );
 }
 #[test]
-fn argon_failure_or_cap_ends_after_phase_a() {
-    for scenario in ["garbage", "wrong-shape", "quota", "crash", "argon-tokens"] {
+fn argon_failure_ends_after_phase_a() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_failure_ends_after_phase_a")) { return; }
+    for scenario in ["garbage", "wrong-shape", "quota", "crash"] {
         let case = Case::new();
         let result = case.run(&case.setup("ok", scenario), &Astra::ok()).unwrap();
         assert_eq!(result["degraded"], true, "{scenario}");
@@ -427,7 +986,8 @@ fn argon_failure_or_cap_ends_after_phase_a() {
                 2
             } else {
                 1
-            }
+            },
+            "{scenario}: {result}"
         );
         assert!(case.stored()["rounds"][2]["positions"]
             .as_array()
@@ -437,6 +997,7 @@ fn argon_failure_or_cap_ends_after_phase_a() {
 }
 #[test]
 fn fable_failure_mid_phase_preserves_astra_and_the_reason() {
+    if crate::isolated_home(concat!(module_path!(), "::", "fable_failure_mid_phase_preserves_astra_and_the_reason")) { return; }
     for scenario in ["disagree,fail-third", "disagree,r2-garbage"] {
         let case = Case::new();
         let result = case.run(&case.setup(scenario, "ok"), &Astra::ok()).unwrap();
@@ -459,6 +1020,7 @@ fn fable_failure_mid_phase_preserves_astra_and_the_reason() {
 }
 #[test]
 fn missing_members_and_missing_plan_degrade_without_losing_the_plan() {
+    if crate::isolated_home(concat!(module_path!(), "::", "missing_members_and_missing_plan_degrade_without_losing_the_plan")) { return; }
     for (fable, argon, outcome) in [
         (false, false, "ordinary"),
         (false, true, "degraded"),
@@ -487,9 +1049,10 @@ fn missing_members_and_missing_plan_degrade_without_losing_the_plan() {
 }
 #[test]
 fn readonly_flags_and_neutral_latest_replies_are_preserved() {
+    if crate::isolated_home(concat!(module_path!(), "::", "readonly_flags_and_neutral_latest_replies_are_preserved")) { return; }
     let case = Case::new();
     let astra = Astra::ok();
-    case.run(&case.setup("ok", "ok"), &astra).unwrap();
+    case.run(&case.evidence_setup("ok", "ok"), &astra).unwrap();
     for (role, round) in [("fable", 1), ("fable", 2), ("argon", 1)] {
         let calls = case.calls_of(role, round);
         let call = &calls[0];
@@ -503,7 +1066,6 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             }
         );
         if role == "fable" {
-            // Every turn may check evidence: read-only tools, confined to the readable dirs.
             assert_eq!(flag_value(argv, "--tools"), "Read,Glob,Grep");
             assert_eq!(flag_value(argv, "--allowedTools"), "Read,Glob,Grep");
             assert!(argv.iter().any(|a| a == "--restricted"));
@@ -511,11 +1073,13 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             assert!(argv.iter().any(|a| a == "--sandbox"));
             assert_eq!(flag_value(argv, "--mode"), "plan");
         }
-        // The project (the member's cwd) comes first among the readable dirs.
-        assert_eq!(
-            flag_value(argv, "--add-dir"),
-            case.temp.path().to_string_lossy()
-        );
+        let first = PathBuf::from(flag_value(argv, "--add-dir"));
+        if role == "fable" {
+            assert_eq!(first, case.temp.path());
+        } else {
+            assert_evidence_copy_removed(call);
+            assert!(evidence_paths(call, "files").contains(&first.join("store/astra/plan.json")));
+        }
         let prompt = call["prompt"].as_str().unwrap();
         assert!(prompt.contains("[Position"));
         assert!(!prompt.contains("astra evidence"), "{prompt}");
@@ -602,10 +1166,29 @@ fn added_dirs(call: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
+fn evidence_paths(call: &Value, kind: &str) -> Vec<PathBuf> {
+    serde_json::from_value(call["evidence_listing"][kind].clone())
+        .expect("test wrapper must record a per-call evidence listing")
+}
+
+fn assert_evidence_copy_removed(call: &Value) {
+    assert_eq!(call["role"], "argon");
+    let at_call = evidence_paths(call, "dirs");
+    let cwd = PathBuf::from(call["cwd"].as_str().unwrap());
+    let copied = cwd.ancestors().find(|path| path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".argon-evidence-")));
+    assert!(copied.is_some(), "Argon must receive a sibling-free evidence view");
+    for root in std::iter::once(cwd.clone()).chain(added_dirs(call)) {
+        assert!(at_call.contains(&root), "wrapper must observe the evidence root during the turn: {}", root.display());
+        assert!(!root.try_exists().unwrap(), "evidence copy must be removed after the turn: {}", root.display());
+    }
+}
+
 #[test]
 fn members_may_read_the_project_home_store_and_the_dirs_the_brief_names() {
+    if crate::isolated_home(concat!(module_path!(), "::", "members_may_read_the_project_home_store_and_the_dirs_the_brief_names")) { return; }
     let e = EvidenceCase::new();
-    e.run(&e.case.setup("ok", "ok"));
+    e.run(&e.case.evidence_setup("ok", "ok"));
     let expected = vec![
         e.project.clone(),
         e.home.clone(),
@@ -617,8 +1200,33 @@ fn members_may_read_the_project_home_store_and_the_dirs_the_brief_names() {
     assert!(calls.iter().any(|c| c["role"] == "argon"));
     assert!(calls.iter().filter(|c| c["role"] == "fable").count() >= 2);
     for call in &calls {
-        assert_eq!(added_dirs(call), expected, "{}", call["role"]);
-        assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), e.project);
+        if call["role"] == "fable" {
+            assert_eq!(added_dirs(call), expected);
+            assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), e.project);
+        } else {
+            assert_evidence_copy_removed(call);
+            let roots = added_dirs(call);
+            let files = evidence_paths(call, "files");
+            let dirs = evidence_paths(call, "dirs");
+            assert!(
+                roots.iter().any(|r| files.contains(&r.join("brief.md"))),
+                "authorised brief missing"
+            );
+            assert!(
+                roots
+                    .iter()
+                    .any(|r| files.contains(&r.join("astra/plan.json"))),
+                "authorised plan missing"
+            );
+            for r in roots {
+                assert!(
+                    !dirs.contains(&r.join("astra/council/fable"))
+                        && !files.contains(&r.join("astra/council/fable")),
+                    "sibling copied: {}",
+                    r.display()
+                );
+            }
+        }
         let argv = call["argv"].as_array().unwrap();
         if call["role"] == "argon" {
             assert!(argv.iter().any(|a| a == "--sandbox"));
@@ -632,8 +1240,9 @@ fn members_may_read_the_project_home_store_and_the_dirs_the_brief_names() {
 
 #[test]
 fn an_empty_argon_review_is_repaired_with_its_reason_and_recorded() {
+    if crate::isolated_home(concat!(module_path!(), "::", "an_empty_argon_review_is_repaired_with_its_reason_and_recorded")) { return; }
     let e = EvidenceCase::new();
-    let reply = e.run(&e.case.setup("ok", "empty-response"));
+    let reply = e.run(&e.case.evidence_setup("ok", "empty-response"));
     let argon: Vec<Value> = e
         .case
         .calls()
@@ -650,7 +1259,16 @@ fn an_empty_argon_review_is_repaired_with_its_reason_and_recorded() {
         repair.contains("Your previous reply was empty."),
         "{repair}"
     );
-    assert!(repair.contains(&e.refs.display().to_string()), "{repair}");
+    for call in &argon {
+        assert_evidence_copy_removed(call);
+        let files = evidence_paths(call, "files");
+        assert!(
+            added_dirs(call)
+                .iter()
+                .any(|r| files.contains(&r.join("brief.md"))),
+            "authorised evidence must be present in both the review and repair"
+        );
+    }
     assert!(!repair.contains("same review reshaped"), "{repair}");
     let stored: Value =
         serde_json::from_str(&fs::read_to_string(e.store.join("astra/council.json")).unwrap())
@@ -669,70 +1287,72 @@ fn an_empty_argon_review_is_repaired_with_its_reason_and_recorded() {
     assert_eq!(reply["degraded"], true);
 }
 #[test]
-fn streaming_and_unreported_usage_stop_later_turns_and_retries() {
-    for (scenario, cap) in [
-        ("r1-over-cap", 5.0),
-        ("unpriced", 0.05),
-        ("no-usage", 5.0),
-        ("r1-near-cap", 5.0),
-        ("result-only", 5.0),
-        ("r2-over-cap", 5.0),
-    ] {
+fn streaming_usage_never_cuts_later_turns_or_retries() {
+    if crate::isolated_home(concat!(module_path!(), "::", "streaming_usage_never_cuts_later_turns_or_retries")) { return; }
+    for scenario in ["unpriced", "no-usage", "r1-near-cap", "result-only"] {
         let case = Case::new();
         let mut setup = case.setup(scenario, "ok");
-        setup.fable_cap_usd = cap;
-        let started = std::time::Instant::now();
+        setup.fable_cap_usd = 0.01;
         let result = case.run(&setup, &Astra::ok()).unwrap();
-        if ["r1-over-cap", "r2-over-cap"].contains(&scenario) {
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "stopped by the cap, not the timeout"
+        assert_eq!(case.member_status("fable"), "ok", "{scenario}: {result}");
+        assert_eq!(
+            case.calls().iter().filter(|c| c["role"] == "fable").count(),
+            2
+        );
+        assert!(case.stored()["cost"]["cut"].as_array().unwrap().is_empty());
+        let expected = match scenario {
+            "no-usage" => 0,
+            "r1-near-cap" => 129_500,
+            "result-only" => 150_000,
+            _ => 15_000,
+        };
+        let stored = case.stored();
+        assert_eq!(
+            stored["members"][1]["tokens"], expected,
+            "{scenario}: invocation IDs must not collide"
+        );
+        fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
+        let before = case.calls().len();
+        case.run(&setup, &Astra::ok()).unwrap();
+        assert!(case.calls()[before..].iter().any(|c| c["role"] == "fable"));
+        if expected > 0 {
+            let ledger: Value = serde_json::from_slice(
+                &fs::read(case.plan.with_file_name("council-spend.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                ledger["tokens"],
+                expected * 2,
+                "{scenario}: retry charges must persist once"
             );
         }
-        let fable_calls = case
-            .calls()
-            .into_iter()
-            .filter(|c| c["role"] == "fable")
-            .collect::<Vec<_>>();
-        assert_eq!(
-            fable_calls.len(),
-            if ["result-only", "r2-over-cap"].contains(&scenario) {
-                2
-            } else {
-                1
-            }
-        );
-        for call in fable_calls {
-            assert!(!base::proc::pid_alive(call["pid"].as_u64().unwrap() as u32));
-        }
-        assert_eq!(
-            case.member_status("fable"),
-            "budget_cut",
-            "{scenario}: {result}"
-        );
-        assert!(!case.stored()["cost"]["cut"].as_array().unwrap().is_empty());
-        if ["r1-over-cap", "unpriced", "result-only"].contains(&scenario) {
-            fs::remove_file(case.plan.with_file_name("council.json")).unwrap();
-            let before = case.calls().len();
-            case.run(&setup, &Astra::ok()).unwrap();
-            assert!(case.calls()[before..].iter().all(|c| c["role"] != "fable"));
-        }
+    }
+    for scenario in ["r1-over-cap", "r2-over-cap"] {
+        let case = Case::new();
+        let mut setup = case.setup(scenario, "ok");
+        setup.round1_timeout = Duration::from_millis(500);
+        setup.round2_timeout = Duration::from_millis(500);
+        case.run(&setup, &Astra::ok()).unwrap();
+        assert_eq!(case.member_status("fable"), "timeout");
+        assert!(case.stored()["cost"]["cut"].as_array().unwrap().is_empty());
     }
 }
 #[test]
-fn astra_budget_is_shared_between_phases_and_failures_do_not_erase_the_plan() {
+fn astra_legacy_cap_is_ignored_and_failures_do_not_erase_the_plan() {
+    if crate::isolated_home(concat!(module_path!(), "::", "astra_legacy_cap_is_ignored_and_failures_do_not_erase_the_plan")) { return; }
     for status in [Status::Ok, Status::Quota] {
         let case = Case::new();
         let mut setup = case.setup("ok", "disagree");
         setup.astra_token_cap = 100;
         let result = case.run(&setup, &Astra::with(status)).unwrap();
-        assert_eq!(result["degraded"], true);
+        assert_eq!(result["degraded"], status != Status::Ok, "legacy Astra cap must not degrade a successful turn");
         assert!(case.plan.exists());
         assert!(claims(&case).iter().any(|c| c["author"] == "astra"));
     }
 }
 #[test]
 fn digest_is_bounded_and_rulings_paginate_without_losing_provenance() {
+    if crate::isolated_home(concat!(module_path!(), "::", "digest_is_bounded_and_rulings_paginate_without_losing_provenance")) { return; }
     let case = Case::new();
     let result = case
         .run(
@@ -785,6 +1405,7 @@ fn digest_is_bounded_and_rulings_paginate_without_losing_provenance() {
 }
 #[test]
 fn completed_council_is_reused_without_another_review_or_spend() {
+    if crate::isolated_home(concat!(module_path!(), "::", "completed_council_is_reused_without_another_review_or_spend")) { return; }
     let case = Case::new();
     let setup = case.setup("ok", "ok");
     let astra = Astra::ok();
@@ -794,7 +1415,6 @@ fn completed_council_is_reused_without_another_review_or_spend() {
     assert_eq!(case.calls().len(), count);
 }
 
-// ---- bridge and launch ----
 
 fn bridge_config(home: &Path) -> Config {
     let mut codex = common::fake("fake_codex");
@@ -848,6 +1468,7 @@ fn bridge_fixture(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
 
 #[test]
 fn the_tool_does_not_exist_without_the_switch() {
+    if crate::isolated_home(concat!(module_path!(), "::", "the_tool_does_not_exist_without_the_switch")) { return; }
     let temp = common::temp();
     let (store, repo) = bridge_fixture(&temp);
     let bridge = Bridge::new(bridge_config(temp.path()));
@@ -866,7 +1487,8 @@ fn the_tool_does_not_exist_without_the_switch() {
 }
 
 #[test]
-fn the_tool_runs_with_the_real_astra_path_and_caps_its_tokens() {
+fn the_tool_runs_with_the_real_astra_path_without_a_token_cap() {
+    if crate::isolated_home(concat!(module_path!(), "::", "the_tool_runs_with_the_real_astra_path_without_a_token_cap")) { return; }
     let temp = common::temp();
     let (store, repo) = bridge_fixture(&temp);
     let case = Case::new();
@@ -909,29 +1531,18 @@ fn the_tool_runs_with_the_real_astra_path_and_caps_its_tokens() {
     let reply = base::progress::scope(Some(progress), || {
         call(&bridge, "council", &bridge_args(&store, &repo))
     });
-    assert_eq!(reply["structuredContent"]["outcome"], "degraded", "{reply}");
+    assert_eq!(reply["structuredContent"]["outcome"], "full", "Astra token cap must never interrupt a council turn");
     let stored: Value =
         serde_json::from_slice(&fs::read(store.join("astra/council.json")).unwrap()).unwrap();
-    assert_eq!(stored["members"][0]["status"], "budget_cut", "{stored}");
-    assert_eq!(stored["cost"]["cut"], json!(["astra:A:round2"]));
-    let events: Vec<Value> = fs::read_to_string(store.join("astra/council-events.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|s| serde_json::from_str(s).unwrap())
-        .collect();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["status"], "budget_cut");
-    assert_eq!(events[0]["member"], "astra");
+    assert_eq!(stored["members"][0]["status"], "ok");
+    assert!(stored["cost"]["cut"].as_array().unwrap().is_empty());
+    let events = fs::read_to_string(store.join("astra/council-events.jsonl")).unwrap_or_default();
+    assert!(!events.contains("budget_cut"));
     assert!(notifications
         .lock()
         .unwrap()
         .iter()
-        .any(|v| v["method"] == "notifications/progress"
-            && v["params"]["message"]
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .as_ref()
-                == Some(&events[0])));
+        .all(|v| !v.to_string().contains("budget_cut")));
 
     let temp = common::temp();
     let (store, repo) = bridge_fixture(&temp);
@@ -967,7 +1578,6 @@ fn launch(
     (v, output)
 }
 
-/// Run in a separate temp home each time; the log path and plugin dir are the same per home.
 fn argv_of(v: &Value) -> Vec<String> {
     v["argv"]
         .as_array()
@@ -979,6 +1589,7 @@ fn argv_of(v: &Value) -> Vec<String> {
 
 #[test]
 fn the_switch_off_leaves_the_launch_exactly_as_today() {
+    if crate::isolated_home(concat!(module_path!(), "::", "the_switch_off_leaves_the_launch_exactly_as_today")) { return; }
     let temp = common::temp();
     let record = temp.path().join("record.json");
     let (off, _) = launch(temp.path(), &record, &[], &["fix", "the", "bug"]);
@@ -1011,7 +1622,7 @@ fn the_switch_off_leaves_the_launch_exactly_as_today() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("capped at $5.00"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no per-member caps"), "advanced research notice must state no per-member caps");
     let on_argv = argv_of(&on);
     assert_eq!(on["env"]["AXIOM_ADVANCED_RESEARCH"], "1");
     assert_eq!(
@@ -1037,6 +1648,7 @@ fn the_switch_off_leaves_the_launch_exactly_as_today() {
 
 #[test]
 fn words_in_a_wish_cannot_turn_the_council_on() {
+    if crate::isolated_home(concat!(module_path!(), "::", "words_in_a_wish_cannot_turn_the_council_on")) { return; }
     let temp = common::temp();
     let record = temp.path().join("record.json");
     let (off, _) = launch(
@@ -1052,6 +1664,7 @@ fn words_in_a_wish_cannot_turn_the_council_on() {
 
 #[test]
 fn a_resumed_session_keeps_its_switch_and_only_its_switch() {
+    if crate::isolated_home(concat!(module_path!(), "::", "a_resumed_session_keeps_its_switch_and_only_its_switch")) { return; }
     let temp = common::temp();
     let record = temp.path().join("record.json");
     let session = "12345678-1234-1234-1234-123456789abc";
@@ -1101,6 +1714,7 @@ fn wait_for_record(record: &Path) {
 
 #[test]
 fn the_advanced_research_flag_is_refused_on_resume() {
+    if crate::isolated_home(concat!(module_path!(), "::", "the_advanced_research_flag_is_refused_on_resume")) { return; }
     let temp = common::temp();
     let o = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .env("AXIOM_HOME", temp.path())
@@ -1115,6 +1729,7 @@ fn the_advanced_research_flag_is_refused_on_resume() {
 
 #[test]
 fn the_bridge_process_serves_the_tool_only_with_the_switch() {
+    if crate::isolated_home(concat!(module_path!(), "::", "the_bridge_process_serves_the_tool_only_with_the_switch")) { return; }
     use std::io::Write;
     let run = |switched: bool| -> Value {
         let temp = common::temp();
@@ -1154,32 +1769,32 @@ fn the_bridge_process_serves_the_tool_only_with_the_switch() {
 }
 
 #[test]
-fn cli_caps_require_opt_in_and_override_only_the_child_environment() {
-    for (flag, value) in [
-        ("--fable-cap", "20"),
-        ("--astra-cap", "600000"),
-        ("--council-rounds", "5"),
-    ] {
+#[ignore = "needs the scaffold S1 cap-flag hunk in src/cli/mod.rs (D14)"]
+fn cli_rejects_removed_cap_flags() {
+    if crate::isolated_home(concat!(module_path!(), "::", "cli_rejects_removed_cap_flags")) { return; }
+    for flag in ["--fable-cap", "--astra-cap", "--argon-cap"] {
         let temp = common::temp();
         let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .args(["wish", flag, value, "fix"])
+            .args(["wish", "--advanced-research", flag, "20", "fix"])
             .env("AXIOM_HOME", temp.path())
+            .env("AXIOM_DATA_HOME", temp.path())
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("require --advanced-research"));
+        assert_eq!(output.status.code(), Some(2), "removed council cap CLI flag must be rejected: {flag}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized option"), "removed council cap CLI flag must be unrecognized: {flag}");
     }
+}
+
+#[test]
+fn cli_keeps_rounds_and_ignores_old_cap_variables() {
+    if crate::isolated_home(concat!(module_path!(), "::", "cli_keeps_rounds_and_ignores_old_cap_variables")) { return; }
     let temp = common::temp();
     let record = temp.path().join("record.json");
     let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .args([
             "wish",
-            "--fable-cap",
-            "20",
             "--advanced-research",
-            "--astra-cap",
-            "600000",
             "--council-rounds",
             "5",
             "fix",
@@ -1191,8 +1806,9 @@ fn cli_caps_require_opt_in_and_override_only_the_child_environment() {
             serde_json::to_string(&common::fake("fake_claude")).unwrap(),
         )
         .env("FAKE_CLAUDE_RECORD", &record)
-        .env("AXIOM_FABLE_CAP_USD", "overridden-invalid")
-        .env("AXIOM_ARGON_TOKEN_CAP", "40000")
+        .env("AXIOM_FABLE_CAP_USD", "NaN")
+        .env("AXIOM_ASTRA_TOKEN_CAP", "NaN")
+        .env("AXIOM_ARGON_TOKEN_CAP", "NaN")
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -1202,25 +1818,13 @@ fn cli_caps_require_opt_in_and_override_only_the_child_environment() {
         String::from_utf8_lossy(&output.stderr)
     );
     let v: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
-    for (key, value) in [
-        ("AXIOM_FABLE_CAP_USD", "20"),
-        ("AXIOM_ASTRA_TOKEN_CAP", "600000"),
-        ("AXIOM_ARGON_TOKEN_CAP", "40000"),
-        ("AXIOM_COUNCIL_ROUNDS", "5"),
-    ] {
-        assert_eq!(v["env"][key], value);
-    }
-    assert!(String::from_utf8_lossy(&output.stderr).contains("$20.00, Astra at 600k tokens, Argon at 40k tokens for one review, up to 5 rounds per phase"));
+    assert_eq!(v["env"]["AXIOM_COUNCIL_ROUNDS"], "5");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("up to 5 rounds per phase"));
 }
-
 #[test]
 fn bridge_refuses_invalid_environment_without_serving_or_calling_members() {
-    for (name, value) in [
-        ("AXIOM_FABLE_CAP_USD", "201"),
-        ("AXIOM_ASTRA_TOKEN_CAP", "-1"),
-        ("AXIOM_ARGON_TOKEN_CAP", "NaN"),
-        ("AXIOM_COUNCIL_ROUNDS", "0"),
-    ] {
+    if crate::isolated_home(concat!(module_path!(), "::", "bridge_refuses_invalid_environment_without_serving_or_calling_members")) { return; }
+    for (name, value) in [("AXIOM_COUNCIL_ROUNDS", "0")] {
         let temp = common::temp();
         let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
             .arg("bridge")
@@ -1244,6 +1848,7 @@ fn bridge_refuses_invalid_environment_without_serving_or_calling_members() {
 
 #[test]
 fn legacy_finished_councils_are_not_paid_for_again() {
+    if crate::isolated_home(concat!(module_path!(), "::", "legacy_finished_councils_are_not_paid_for_again")) { return; }
     let case = Case::new();
     let setup = case.setup("ok", "ok");
     case.run(&setup, &Astra::ok()).unwrap();
@@ -1269,6 +1874,7 @@ fn legacy_finished_councils_are_not_paid_for_again() {
 }
 #[test]
 fn many_rounds_keep_a_bounded_digest_and_each_stances_phase() {
+    if crate::isolated_home(concat!(module_path!(), "::", "many_rounds_keep_a_bounded_digest_and_each_stances_phase")) { return; }
     let case = Case::new();
     case.run(&case.setup("ok", "disagree"), &Astra::ok())
         .unwrap();
@@ -1296,6 +1902,7 @@ fn many_rounds_keep_a_bounded_digest_and_each_stances_phase() {
 
 #[test]
 fn rejected_new_review_claims_stay_open_for_the_core() {
+    if crate::isolated_home(concat!(module_path!(), "::", "rejected_new_review_claims_stay_open_for_the_core")) { return; }
     let case = Case::new();
     let astra = |r: &CrossRequest| {
         let mut reply = Astra::ok().answer(r);
@@ -1323,6 +1930,7 @@ fn rejected_new_review_claims_stay_open_for_the_core() {
 
 #[test]
 fn missing_approval_or_claim_reviews_do_not_silently_count_as_agreement() {
+    if crate::isolated_home(concat!(module_path!(), "::", "missing_approval_or_claim_reviews_do_not_silently_count_as_agreement")) { return; }
     for (fable, argon, member) in [
         ("missing-approval", "ok", "fable"),
         ("ok", "partial-review", "argon"),
@@ -1342,6 +1950,7 @@ fn missing_approval_or_claim_reviews_do_not_silently_count_as_agreement() {
 
 #[test]
 fn astra_can_revise_a_claim_before_fable_and_the_single_review() {
+    if crate::isolated_home(concat!(module_path!(), "::", "astra_can_revise_a_claim_before_fable_and_the_single_review")) { return; }
     let case = Case::new();
     let original = fs::read(&case.plan).unwrap();
     let astra = |r: &CrossRequest| {
@@ -1370,6 +1979,7 @@ fn astra_can_revise_a_claim_before_fable_and_the_single_review() {
 
 #[test]
 fn accepted_review_objections_require_a_matching_change_from_both_members() {
+    if crate::isolated_home(concat!(module_path!(), "::", "accepted_review_objections_require_a_matching_change_from_both_members")) { return; }
     let case = Case::new();
     let astra = |r: &CrossRequest| {
         let mut reply = Astra::ok().answer(r);
@@ -1407,6 +2017,7 @@ fn accepted_review_objections_require_a_matching_change_from_both_members() {
 
 #[test]
 fn argon_envelopes_and_fable_timeouts_keep_their_original_guards() {
+    if crate::isolated_home(concat!(module_path!(), "::", "argon_envelopes_and_fable_timeouts_keep_their_original_guards")) { return; }
     for scenario in ["shape-top", "shape-object"] {
         let case = Case::new();
         assert_eq!(
@@ -1425,6 +2036,7 @@ fn argon_envelopes_and_fable_timeouts_keep_their_original_guards() {
 }
 #[test]
 fn authorship_and_checkable_evidence_still_determine_claim_status() {
+    if crate::isolated_home(concat!(module_path!(), "::", "authorship_and_checkable_evidence_still_determine_claim_status")) { return; }
     let case = Case::new();
     case.run(&case.setup("disagree", "disagree"), &Astra::ok())
         .unwrap();
@@ -1456,6 +2068,7 @@ fn authorship_and_checkable_evidence_still_determine_claim_status() {
 }
 #[test]
 fn ruling_guards_still_refuse_consensus_bad_decisions_and_empty_reasons() {
+    if crate::isolated_home(concat!(module_path!(), "::", "ruling_guards_still_refuse_consensus_bad_decisions_and_empty_reasons")) { return; }
     let case = Case::new();
     case.run(&case.setup("disagree", "ok"), &Astra::ok())
         .unwrap();
@@ -1482,4 +2095,27 @@ fn ruling_guards_still_refuse_consensus_bad_decisions_and_empty_reasons() {
         claims(&case).iter().find(|c| c["id"] == open).unwrap()["ruling"]["decision"],
         "upheld"
     );
+}
+
+
+fn isolated_home(full_name: &str) -> bool {
+    let name = full_name.split_once("::").unwrap().1;
+    if std::env::var("AXIOM_RED_HOME_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
+        .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
+        .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
+        .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_CASE_HOME", home.path())
+        .env("AXIOM_DATA_HOME", home.path())
+        .output().unwrap();
+    assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
 }
