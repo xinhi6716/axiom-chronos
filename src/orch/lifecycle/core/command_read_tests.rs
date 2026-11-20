@@ -10,7 +10,7 @@ fn ready_returns_both_lists_from_one_map_read() {
     let out = orch::run(&fixture.store, &["ready".into()], true, false);
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     let rows: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    assert!(rows["ready"].as_array().unwrap().iter().any(|id| id == "u000"));
+    assert!(rows["ready"].as_array().unwrap().iter().any(|id| id == "u002"));
     assert!(rows["waiting"].as_array().unwrap().iter().any(|u| u["unit"] == "u030"));
     assert_eq!(orch::evidence::read_count::take().1, 1, "ready and waiting must use the same modules.md read");
 }

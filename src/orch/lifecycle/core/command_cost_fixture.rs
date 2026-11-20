@@ -29,8 +29,9 @@ pub fn generate(root: &Path) -> Fixture {
         let scope = if i == 149 { format!("src/m{m}/") } else { format!("src/m{m}/{id}.rs") };
         fs::write(&brief, format!("GOAL update {id}\nSCOPE {scope}\nVERIFY echo ok\n")).unwrap();
         writeln!(units, "{id}\tm{m}\tpending\t\t\t\t{}", brief.display()).unwrap();
+        let kind = if i == 0 { "run\tgpt-worker" } else { "note\timported" };
         fs::write(store.join(format!("reports/{id}.evidence.tsv")),
-            "kind\tcommand\texit_code\tcommit\tts\nnote\timported\t0\t\t2026-11-01T00:00:00Z\n").unwrap();
+            format!("kind\tcommand\texit_code\tcommit\tts\n{kind}\t0\t\t2026-11-01T00:00:00Z\n")).unwrap();
         writeln!(events, "{}", serde_json::json!({"seq":i+1,"ts_ms":i,"ts":"2026-11-01T00:00:00Z",
             "kind":"note","wish":"cost","unit":id,"module":format!("m{m}"),"data":{}})).unwrap();
     }

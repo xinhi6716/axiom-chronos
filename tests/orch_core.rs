@@ -31,6 +31,7 @@ fn p95_on_150_units() {
         }
     }
     for (command, mut samples) in timings {
+        eprintln!("A11 {command} samples_us={:?}", samples.iter().map(Duration::as_micros).collect::<Vec<_>>());
         samples.sort_unstable();
         assert_eq!(samples.len(), SAMPLES, "{command} must retain every sample");
         let percentile = |p: usize| samples[(p * SAMPLES).div_ceil(100) - 1];
