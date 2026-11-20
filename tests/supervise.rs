@@ -145,3 +145,223 @@ fn restart_resumes_without_repeating_completed_step() {
     let turn = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|row| row["method"] == "turn/start").unwrap();
     assert!(!turn["params"].as_object().unwrap().contains_key("serviceTier"));
 }
+
+#[derive(Default)]
+struct Calls {
+    starts: Vec<(String, Instant)>,
+    accepts: Vec<String>,
+    releases: Vec<String>,
+    settlements: Vec<(String, AttemptEnd)>,
+    briefs: Vec<String>,
+}
+
+struct PoolFixture {
+    temp: tempfile::TempDir,
+    store: PathBuf,
+    units: Vec<String>,
+    calls: Mutex<Calls>,
+    fault: &'static str,
+    began: Instant,
+}
+
+impl PoolFixture {
+    fn new(count: usize, slots: u64, fault: &'static str) -> Self {
+        let temp = common::temp();
+        let store = temp.path().join("orchestrate/demo");
+        fs::create_dir_all(store.join("inbox")).unwrap();
+        let mut table = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n".to_string();
+        let units: Vec<_> = (0..count).map(|i| format!("u{i}")).collect();
+        for unit in &units {
+            let repo = temp.path().join(unit);
+            fs::create_dir(&repo).unwrap();
+            for args in [vec!["init","-q"], vec!["-c","user.name=Test","-c","user.email=test@example.com",
+                "commit","--allow-empty","-qm","initial"]] {
+                assert!(Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+            }
+            let path = store.join(format!("{unit}.brief"));
+            let scenario = if fault == "hold" { "WAIT_FOR_INTERRUPT\n" } else { "" };
+            fs::write(&path, format!("GOAL build {unit}\nRISK trivial\nSCOPE {unit}.txt\nCONTEXT\n{scenario}FAKE_WRITE {unit}.txt\nVERIFY echo verified\n")).unwrap();
+            table.push_str(&format!("{unit}\tm{unit}\tpending\t\t\t\t{}\n", path.display()));
+        }
+        fs::write(store.join("units.tsv"), table).unwrap();
+        let mut command = common::fake("fake_codex");
+        command.push(format!("--fake-log={}", temp.path().join("rpc.jsonl").display()));
+        slots::save_runtime(temp.path(), &Runtime { codex_max_parallel: slots, codex_command: command }).unwrap();
+        Self { temp, store, units, calls: Mutex::default(), fault, began: Instant::now() }
+    }
+
+    fn writer(&self, unit: &str) -> Writer {
+        Writer { unit: unit.into(), module: format!("m{unit}"), path: self.temp.path().join(unit), branch: "fixture".into(), base: "fixture".into() }
+    }
+
+    fn run_until(&self, predicate: impl Fn(&Value) -> bool) -> (Value, Res<()>) {
+        thread::scope(|scope| {
+            let runner = scope.spawn(|| supervise::run_with(&self.store, self.temp.path(), self));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let observed = loop {
+                let status = supervise::status(&self.store).unwrap();
+                if predicate(&status) || runner.is_finished() || Instant::now() >= deadline { break status; }
+                thread::sleep(Duration::from_millis(15));
+            };
+            supervise::stop(&self.store).unwrap();
+            (observed, runner.join().unwrap())
+        })
+    }
+
+    fn expired(&self, stage: &str) {
+        let row = json!({
+            "next_fence":1, "held":false,"stopped":false, "entries":{"u0":{
+                "stage":stage, "message":null, "writer":self.writer("u0"), "receipt_open":false,
+                "lease":{"pid":0,"process_start":0,"expires_ms":0,"fence":1,"attempt_id":"original"}
+            }}
+        });
+        fs::write(self.store.join("supervise-steps.json"), serde_json::to_vec(&row).unwrap()).unwrap();
+    }
+
+    fn rpc(&self) -> Vec<Value> {
+        fs::read_to_string(self.temp.path().join("rpc.jsonl")).unwrap_or_default().lines()
+            .filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+}
+
+impl Neighbours for PoolFixture {
+    fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> { Ok(self.units.iter().take(free).cloned().collect()) }
+    fn brief(&self, _: &Path, unit: &str) -> Res<String> {
+        self.calls.lock().unwrap().briefs.push(unit.into());
+        Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
+    }
+    fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> { Ok(()) }
+    fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
+        if self.fault == "merge_cut" { return Err(axiom::base::Failure::new("interrupted","merge outcome unknown")); }
+        Ok(self.writer(unit))
+    }
+    fn release_writer(&self, _: &Path, _: &Path, unit: &str) -> Res<()> {
+        self.calls.lock().unwrap().releases.push(unit.into()); Ok(())
+    }
+    fn accept(&self, _: &Path, _: &Path, unit: &str) -> Res<Value> {
+        self.calls.lock().unwrap().accepts.push(unit.into());
+        if self.fault == "stale" {
+            let path = self.store.join("supervise-steps.json");
+            let mut journal: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let entry = &mut journal["entries"][unit];
+            entry["lease"]["fence"] = json!(999);
+            entry["lease"]["attempt_id"] = json!("successor");
+            axiom::base::atomic_write(&path, &serde_json::to_vec(&journal).unwrap()).unwrap();
+        }
+        if self.fault == "invalid_accept" { return Ok(json!({})); }
+        if self.fault == "refill" && unit == "u0" {
+            let start = Instant::now();
+            while !self.calls.lock().unwrap().starts.iter().any(|(id,_)| id == "u1") {
+                if start.elapsed() >= Duration::from_secs(30) { return Err(axiom::base::Failure::new("timeout","slot idle during ACCEPT")); }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(json!({"Ran":{"module":format!("m{unit}"),"exit_code":0}}))
+    }
+    fn open(&self, _: &Path, a: &AttemptOpen) -> Res<()> {
+        self.calls.lock().unwrap().starts.push((a.unit.clone().unwrap(), Instant::now())); Ok(())
+    }
+    fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
+        self.calls.lock().unwrap().settlements.push((attempt.into(),end)); Ok(())
+    }
+    fn tick(&self, _: &Path) -> Res<Vec<Value>> { Ok(vec![]) }
+}
+
+#[test]
+fn stale_token_finish_refused() {
+    let f = PoolFixture::new(1, 1, "stale");
+    let (status, _) = f.run_until(|s| s["steps"]["u0"]["lease"]["attempt_id"] == "successor");
+    assert_eq!(status["steps"]["u0"]["lease"]["attempt_id"], "successor");
+    let calls = f.calls.lock().unwrap();
+    assert!(calls.settlements.is_empty() && calls.releases.is_empty(), "a stale finisher must neither settle a receipt nor release a successor's writer");
+}
+
+#[test]
+fn interrupted_commit_marked_interrupted_not_retried() {
+    let f = PoolFixture::new(1, 1, "merge_cut");
+    let (state, result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("failed"|"held"|"interrupted")));
+    result.unwrap();
+    assert_eq!(state["steps"]["u0"]["stage"], "interrupted", "interrupted writer preparation can already have performed a merge");
+    assert!(f.rpc().is_empty());
+}
+
+#[test]
+fn completed_verify_resumes_at_accept_only() {
+    let f = PoolFixture::new(1, 1, "");
+    f.expired("ready_accept");
+    let (state, result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("interrupted"|"done"|"failed")));
+    result.unwrap();
+    assert_eq!(state["steps"]["u0"]["stage"], "done", "after durable verification a replacement must resume at ACCEPT");
+    assert_eq!(f.calls.lock().unwrap().accepts, ["u0"]);
+    assert!(f.rpc().is_empty(), "a verified step must not start another Codex turn");
+}
+
+#[test]
+fn malformed_accept_never_completes_a_unit() {
+    let f = PoolFixture::new(1, 1, "invalid_accept");
+    let (state,result) = f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("done"|"failed")));
+    result.unwrap();
+    assert_eq!(state["steps"]["u0"]["stage"], "failed", "an ACCEPT without an outcome cannot authorize completion");
+}
+
+#[test]
+fn killed_worker_lease_expires_and_reclaims_once() {
+    let f = PoolFixture::new(1, 1, "");
+    f.expired("claimed");
+    let (state,result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.settlements.len(), 1, "an expired reservation with no receipt must not settle a nonexistent attempt");
+    assert_ne!(state["steps"]["u0"]["lease"]["attempt_id"], "original");
+    assert_eq!(calls.starts.len(),1);
+    assert_eq!(f.rpc().iter().filter(|r| r["method"] == "turn/start").count(),1);
+}
+
+#[test]
+fn slot_refilled_on_settle_within_target() {
+    let f = PoolFixture::new(2, 1, "refill");
+    let (state, result) = f.run_until(|s| ["u0","u1"].iter().all(|id| s["steps"][*id]["stage"] == "done"));
+    result.unwrap();
+    assert_eq!(state["steps"]["u1"]["stage"], "done", "the second worker must start while first ACCEPT is waiting");
+    assert_eq!(f.calls.lock().unwrap().starts.len(),2);
+}
+
+#[test]
+fn eight_free_slots_start_eight_eligible_workers() {
+    let f = PoolFixture::new(8, 8, "");
+    let (_,result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
+    result.unwrap();
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.starts.len(),8,"every eligible unit gets its own writer and receipt");
+    let mut ready_ms: Vec<_> = calls.starts.iter().map(|(_,t)| t.duration_since(f.began).as_millis()).collect();
+    ready_ms.sort_unstable();
+    let turns: Vec<_> = f.rpc().into_iter().filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(turns.len(),8);
+    assert!(ready_ms[7] <= 30_000, "free-slot ready-to-start p95 exceeds 30 seconds: {ready_ms:?}");
+    eprintln!("8 eligible workers: ready-to-receipt p95 {} ms", ready_ms[7]);
+}
+
+#[test]
+fn a_finished_registration_is_not_a_live_supervisor() {
+    let f = PoolFixture::new(0, 1, "");
+    f.run_until(|s| s["running"] == true).1.unwrap();
+    let observation = fs::OpenOptions::new().read(true).write(true).open(f.store.join("supervise.run.lock")).unwrap();
+    observation.try_lock().unwrap();
+    assert_eq!(supervise::status(&f.store).unwrap()["running"],false,
+        "a transient reader of a released lock must not resurrect a finished registration");
+}
+
+#[test]
+fn hold_interrupts_running_worker_and_no_write_lands() {
+    let f = PoolFixture::new(1, 1, "hold");
+    let (state, result) = f.run_until(|s| {
+            if s["held"] != true && f.rpc().iter().any(|r| r["method"] == "turn/start") {
+                pause::pause(&f.store).unwrap();
+            }
+            s["steps"]["u0"]["stage"] == "interrupted"
+    });
+    result.unwrap();
+    assert_eq!(state["steps"]["u0"]["stage"],"interrupted", "a running turn must acknowledge a hold at a journalled boundary");
+    assert!(!f.writer("u0").path.join("u0.txt").exists());
+    assert!(f.rpc().iter().any(|r| r["method"] == "turn/interrupt"));
+}
