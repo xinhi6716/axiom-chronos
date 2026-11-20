@@ -299,7 +299,7 @@ fn unreadable_archived_log_reaches_ledger_and_period_as_unknown() {
     let logs = loc.home.join("logs");
     fs::create_dir(&logs).unwrap();
     fs::write(
-        logs.join("20261116-000000-wish-usage-test.jsonl.gz"),
+        logs.join("20261116-000000-gemini-usage-test.jsonl.gz"),
         b"not-a-valid-gzip-archive",
     )
     .unwrap();
@@ -318,7 +318,7 @@ fn unreadable_archived_log_reaches_ledger_and_period_as_unknown() {
         "unreadable archived log reaches Ledger.gemini_unreadable through usage::ledger"
     );
     assert!(
-        raw.gemini_unreadable[0].ends_with("20261116-000000-wish-usage-test.jsonl"),
+        raw.gemini_unreadable[0].ends_with("20261116-000000-gemini-usage-test.jsonl"),
         "logical log path is reported: {:?}",
         raw.gemini_unreadable
     );
@@ -346,6 +346,113 @@ fn unreadable_archived_log_reaches_ledger_and_period_as_unknown() {
         period.history[0].usd.is_none(),
         "period history keeps USD unknown for an unreadable log"
     );
+}
+
+#[test]
+fn unhinted_archives_do_not_create_sessions_or_period_runs() {
+    let (_home, loc) = fixture(&[]);
+    let logs = loc.home.join("logs");
+    for name in [
+        "20261116-000000-claude-phantom",
+        "20261116-000001-wish-gemini-in-session-name",
+        "unidentified",
+    ] {
+        fs::write(logs.join(format!("{name}.jsonl.gz")), b"broken gzip").unwrap();
+    }
+    let sessions = usage::chronos_sessions(&loc.home).unwrap();
+    assert!(
+        sessions.is_empty(),
+        "unhinted archives invented sessions: {sessions:?}"
+    );
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert!(
+        period.runs.is_empty() && period.history.is_empty(),
+        "unhinted archives invented period usage"
+    );
+    assert_eq!(
+        usage::ledger(&loc, None).unwrap_err().kind,
+        "not_found",
+        "an unidentifiable archive cannot select a latest run"
+    );
+}
+
+#[test]
+fn unhinted_archive_does_not_change_a_priced_claude_run() {
+    let claude = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
+        "\n",
+        r#"{"type":"assistant","timestamp":"2026-11-16T00:00:00Z","message":{"id":"c1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":100,"output_tokens":20}}}"#,
+    );
+    let (_home, loc) = fixture(&[claude]);
+    let known = usage::ledger(&loc, Some("usage-test")).unwrap().totals.usd;
+    assert!(
+        known.is_some_and(|usd| usd > 0.0),
+        "the Claude fixture has a measured price"
+    );
+    fs::write(
+        loc.home
+            .join("logs/20261116-000000-wish-usage-test.jsonl.gz"),
+        b"broken gzip",
+    )
+    .unwrap();
+
+    let run = usage::ledger(&loc, Some("usage-test")).unwrap();
+    assert!(
+        run.gemini_unreadable.is_empty(),
+        "a matching session suffix does not identify the archive as Gemini"
+    );
+    assert_eq!(
+        run.totals.usd, known,
+        "unattributed usage cannot overwrite the measured price"
+    );
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_eq!(
+        period.history[0].usd, known,
+        "period history keeps the measured price"
+    );
+}
+
+#[test]
+fn generic_event_fields_do_not_identify_corrupt_claude_as_gemini() {
+    let broken =
+        r#"{"event":"result","conversation_id":"external","model":"claude-opus-5-5","usage":{"#;
+    let (_home, loc) = fixture(&[broken]);
+    assert!(
+        usage::chronos_sessions(&loc.home).unwrap().is_empty(),
+        "generic event fields invented a Gemini session"
+    );
+    assert!(
+        usage::period(&loc, NOW_MS, 1).unwrap().history.is_empty(),
+        "a truncated foreign event has no attributable usage"
+    );
+}
+
+#[test]
+fn named_agy_log_with_unparseable_contents_keeps_usage_unknown() {
+    let (_home, loc) = fixture(&[]);
+    fs::write(
+        loc.home.join("logs/20261116-000000-agy-usage-test.jsonl"),
+        b"{truncated",
+    )
+    .unwrap();
+    let run = usage::ledger(&loc, Some("usage-test"));
+    assert!(
+        run.is_ok(),
+        "the agy filename identifies its unreadable log: {run:?}"
+    );
+    let run = run.unwrap();
+    assert_eq!(
+        run.gemini_unreadable.len(),
+        1,
+        "invalid agy contents are recorded as unreadable"
+    );
+    assert!(
+        run.totals.usd.is_none() && run.gemini.is_empty(),
+        "an unreadable agy log supplies no price or model"
+    );
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_eq!(period.runs.len(), 1);
+    assert!(period.history[0].usd.is_none());
 }
 
 #[test]
