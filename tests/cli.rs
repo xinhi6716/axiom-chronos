@@ -80,3 +80,88 @@ fn data_home_falls_back_to_axiom_home() {
         .unwrap();
     assert!(out.status.success(), "data home must resolve from AXIOM_HOME alone: {}", String::from_utf8_lossy(&out.stdout));
 }
+
+#[test]
+fn default_data_home_guard_reports_the_caller() {
+    const PROBE: &str = "AXIOM_TEST_DEFAULT_HOME_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        if let Some(home) = std::env::var_os("AXIOM_TEST_EXPLICIT_DATA_HOME") {
+            assert_eq!(axiom::base::data_home().unwrap(), std::path::PathBuf::from(home));
+            return;
+        }
+        let line = line!() + 1;
+        let result = axiom::base::data_home();
+        let error = result.expect_err("test home guard must reject the implicit data home");
+        assert_eq!(error.kind, "default_home_forbidden");
+        assert!(
+            error.message.replace('\\', "/").contains(&format!("tests/cli.rs:{line}:")),
+            "test home guard must name the caller: {error}"
+        );
+        return;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    for (axiom_home, data_override) in [(None, None), (Some(""), None), (None, Some("AXIOM_DATA_HOME")), (None, Some("CLAUDE_PLUGIN_DATA"))] {
+        let mut child = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "default_data_home_guard_reports_the_caller"])
+            .env(PROBE, "1")
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env("HOME", profile.path())
+            .env("USERPROFILE", profile.path())
+            .env_remove("AXIOM_DATA_HOME")
+            .env_remove("CLAUDE_PLUGIN_DATA")
+            .env_remove("AXIOM_HOME")
+            .env_remove("AXIOM_TEST_EXPLICIT_DATA_HOME");
+        if let Some(home) = axiom_home {
+            child.env("AXIOM_HOME", home);
+        }
+        if let Some(variable) = data_override {
+            child.env(variable, profile.path()).env("AXIOM_TEST_EXPLICIT_DATA_HOME", profile.path());
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "guarded data home child for AXIOM_HOME={axiom_home:?} and override={data_override:?}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}
+
+#[test]
+fn default_home_guard_refuses_storage_before_creating_state() {
+    let profile = tempfile::tempdir().unwrap();
+    let explicit = tempfile::tempdir().unwrap();
+    let mut child = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+    child
+        .args(["storage", "--json"])
+        .env("HOME", profile.path())
+        .env("USERPROFILE", profile.path())
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env_remove("AXIOM_HOME")
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA");
+    let output = child.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).replace('\\', "/");
+    assert!(
+        !output.status.success() && stderr.contains("src/cli/storage.rs:"),
+        "storage must reject the implicit config home and identify its caller: {stderr}"
+    );
+    let default = profile.path().join(".axiom");
+    assert!(!default.exists(), "the rejected command must leave the default home untouched");
+
+    let output = child.env("AXIOM_HOME", explicit.path()).output().unwrap();
+    assert!(
+        output.status.success() && explicit.path().join("storage/ledger.sqlite3").is_file(),
+        "the guard must permit an explicitly configured home: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = child.env_remove("AXIOM_HOME").env_remove("AXIOM_TEST_FORBID_DEFAULT_HOME").output().unwrap();
+    assert!(
+        output.status.success() && default.join("storage/ledger.sqlite3").is_file(),
+        "normal default resolution must still work: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
