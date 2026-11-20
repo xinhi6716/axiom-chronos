@@ -72,6 +72,42 @@ fn packet_deterministic_for_store_state() {
 }
 
 #[test]
+fn cli_packet_inlines_a_wish_that_fits_with_the_decision() {
+    let wish = "exact wish line\n".repeat(143);
+    let (home, store) = fixture(&wish);
+    let output = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+        .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
+        .args(["orch", "--store", store.to_str().unwrap(), "packet"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let packet = String::from_utf8(output.stdout).unwrap();
+    assert!(packet.starts_with(&format!("WISH, verbatim:\n{wish}\n")), "a wish that fits alongside its decision stays verbatim at the CLI");
+    assert!(packet.contains("PENDING DECISION:") && packet.trim_end().len() <= 4000);
+}
+
+#[test]
+fn packet_reads_the_current_ruling() {
+    let (_home, store) = fixture("apply the current ruling");
+    fs::create_dir(store.join("astra")).unwrap();
+    fs::write(store.join("astra/ruling.md"), "Keep the existing public interface.").unwrap();
+    assert!(orch::packet::packet(&store).unwrap().contains("Keep the existing public interface."),
+        "the decision reads the current short ruling from the wish store");
+}
+
+#[test]
+fn unreadable_claims_never_fall_back_to_watch() {
+    let (_home, store) = fixture("recover the claim");
+    fs::create_dir(store.join("claims.tsv")).unwrap();
+    assert!(orch::packet::packet(&store).is_err(), "an unreadable claims journal cannot certify an idle or running unit");
+}
+
+#[test]
+fn resumed_sources_stay_under_800_lines() {
+    for (path, source) in [("goal/mod.rs", include_str!("../src/goal/mod.rs")), ("session/run.rs", include_str!("../src/session/run.rs"))] {
+        assert!(source.lines().count() < 800, "resume round size target exceeded in {path}");
+    }
+}
+
+#[test]
 fn packet_threads_have_exactly_one_engine_tag() {
     let (_home, store) = fixture("Recall progress");
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tpending\t\t\t\t\nu2\tm1\tpending\t\t\t\t\n").unwrap();

@@ -236,6 +236,28 @@ fn principle_name_interjection_requires_changed_decision() {
 }
 
 #[test]
+fn applied_named_principle_attests_the_vendored_leaf() {
+    use axiom::{engine::pstack, seams::contracts::PacketManifest, session::decision::prepare_packet};
+    let (home, store) = setup();
+    let id = submit(home.path(), "apply prove it works");
+    interjections::classify(home.path(), "s", "amend").unwrap();
+    fs::create_dir_all(store.join("revisions")).unwrap();
+    fs::write(store.join("revisions/real.json"), r#"{"decision_changed":"check the recorded artifact"}"#).unwrap();
+    let mut link = links();
+    link.plan_revision = Some("real".into());
+    interjections::apply(home.path(), "s", &id, link).unwrap();
+    let repo = home.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    let packet = prepare_packet(&store, &repo, "after-steer", pstack::select, pstack::skill).unwrap();
+    let path = "skills/principle-prove-it-works/SKILL.md";
+    let leaf = include_str!("../third_party/pstack/skills/principle-prove-it-works/SKILL.md");
+    let manifest: PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/after-steer.json")).unwrap()).unwrap();
+    assert!(manifest.leaves.iter().any(|row| row.path == path && row.sha256 == axiom::seams::sha256_hex(leaf.as_bytes())),
+        "steering attests the actual vendored principle path and bytes");
+    assert!(packet.contains(leaf), "the attested leaf must be readable in this session");
+}
+
+#[test]
 fn queued_promotes_in_submission_order_and_persists_counter() {
     let (home, store) = setup();
     for (n, prompt) in ["one", "two", "three"].iter().enumerate() {

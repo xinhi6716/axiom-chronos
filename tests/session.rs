@@ -16,6 +16,146 @@ use std::{
     process::Command,
 };
 
+const CORE_ID: &str = "12345678-1234-1234-1234-123456789abc";
+
+fn output_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let g = goal::open(&home, CORE_ID, "inspect output", tmp.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(&home, &g).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    (tmp, home, store)
+}
+
+fn emit_wish(home: &Path, repo: &Path, events: &[serde_json::Value]) -> std::process::Output {
+    let fake = r#"
+import json, os, sys
+sys.stdin.readline()
+print(json.dumps({'type':'system', 'subtype':'init', 'session_id':os.environ['CORE_ID']}))
+for event in json.loads(os.environ['CORE_EVENTS']):
+    print(json.dumps(event))
+"#;
+    cli(home, repo, fake)
+        .args(["wish", "fixture"])
+        .env("CORE_ID", CORE_ID)
+        .env("CORE_EVENTS", serde_json::to_string(events).unwrap())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn applied_unslop_lints_only_the_next_owner_output() {
+    use axiom::engine::interjections::{self, Links};
+    use serde_json::json;
+    let (tmp, home, store) = output_fixture();
+    let id = interjections::submit(&home, CORE_ID, "apply unslop")
+        .unwrap()
+        .unwrap()
+        .0;
+    interjections::classify(&home, CORE_ID, "amend").unwrap();
+    interjections::apply(
+        &home,
+        CORE_ID,
+        &id,
+        Links {
+            plan_revision: None,
+            units: vec![],
+            scope: vec![],
+        },
+    )
+    .unwrap();
+    goal::set_status(&home, CORE_ID, "inconclusive", Some("fixture ended")).unwrap();
+    let reply = "Great question! The deployment passed.";
+    let events = [
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Agent","input":{"subagent_type":"chronos:narrator"}}]}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":reply}]}}),
+        json!({"type":"result","result":"Great question! A later result."}),
+    ];
+    let out = emit_wish(&home, tmp.path(), &events);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<_> = axiom::orch::events::read_events(&store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "owner_output_linted")
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "one applied unslop request lints exactly the next owner output"
+    );
+    assert_eq!(
+        rows[0].data["sha256"],
+        axiom::seams::sha256_hex(reply.as_bytes())
+    );
+    assert!(rows[0].data["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["rule"] == "22" && h["line"] == 1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("unslop"),
+        "the owner sees the lint finding"
+    );
+}
+
+#[test]
+fn session_receipt_preserves_missing_and_overflowing_usage() {
+    use serde_json::json;
+    let (tmp, home, store) = output_fixture();
+    goal::set_status(&home, CORE_ID, "inconclusive", Some("fixture ended")).unwrap();
+    let events = [
+        json!({"type":"result","result":"unpriced","usage":{"output_tokens":7}}),
+        json!({"type":"result","result":"overflow","total_cost_usd":0.5,"modelUsage":{
+            "a":{"inputTokens":u64::MAX,"outputTokens":1},"b":{"inputTokens":1,"outputTokens":2}}}),
+    ];
+    let out = emit_wish(&home, tmp.path(), &events);
+    assert!(
+        out.status.success(),
+        "out-of-range provider totals must leave the session running: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<_> = axiom::orch::events::read_events(&store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "role_spend" && e.data["role"] == "core")
+        .collect();
+    assert_eq!(
+        rows.len(),
+        2,
+        "an unpriced result still has a usage receipt"
+    );
+    assert!(rows[0].data["usd"].is_null() && rows[0].data["input_tokens"].is_null());
+    assert_eq!(rows[0].data["output_tokens"], 7);
+    assert!(rows[1].data["input_tokens"].is_null());
+    assert_eq!(rows[1].data["output_tokens"], 3);
+    assert_eq!(rows[1].data["usd"], 0.5);
+}
+
+#[test]
+fn renderer_keeps_unreported_cost_and_tokens_unknown() {
+    use axiom::session::{Renderer, BRIDGE};
+    use serde_json::json;
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    renderer.event(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":format!("{BRIDGE}codex_run"),"input":{"role":"sol"}}]}}), &mut out);
+    renderer.event(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":r#"{"usage":{"outputTokens":0}}"#}]}}), &mut out);
+    renderer.event(
+        &json!({"type":"result","result":"ok","modelUsage":{"core":{}}}),
+        &mut out,
+    );
+    out.clear();
+    renderer.summary(&mut out);
+    let summary = String::from_utf8(out).unwrap();
+    assert!(
+        summary.contains("unknown in (unknown cached) / 0 out") && !summary.contains("$0.00"),
+        "the summary distinguishes absent usage from measured zero: {summary}"
+    );
+}
+
 fn linked_worktree(dir: &Path) -> PathBuf {
     let main = dir.join("main");
     let tree = dir.join("writer");
