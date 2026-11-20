@@ -580,3 +580,18 @@ fn pl_054_deviation_has_the_ruling_and_gate_evidence() {
         );
     }
 }
+#[test]
+fn engine_install_ships_the_council_gate_map() {
+    let home = tempfile::tempdir().unwrap();
+    let installed = axiom::engine::install(home.path(), "council-gate-test", axiom::engine::FILES)
+        .expect("install engine into a temporary home");
+    let asset = installed.join("pstack-map/council-gate.toml");
+    assert!(
+        asset.is_file(),
+        "the engine installer must ship the council-gate deviation map"
+    );
+    assert_eq!(
+        fs::read_to_string(asset).unwrap(),
+        read(&repo(), MAP).unwrap()
+    );
+}
