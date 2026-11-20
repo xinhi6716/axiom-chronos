@@ -160,12 +160,64 @@ fn orch_does_not_import_bridge_or_goal() {
 }
 
 fn upper_edges(root: &Path) -> Vec<String> {
-    let mut found = vec![];
-    for (file, edge) in [("summary.rs", "crate::bridge"), ("store.rs", "crate::goal")] {
-        if fs::read_to_string(root.join(file)).unwrap().contains(edge) {
-            found.push(format!("{file} {edge}"));
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    use std::collections::BTreeSet;
+
+    fn after_separator(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+        match tokens {
+            [TokenTree::Punct(a), TokenTree::Punct(b), rest @ ..] if a.as_char() == ':' && b.as_char() == ':' => Some(rest),
+            _ => None,
         }
     }
+    fn path(tokens: &[TokenTree], prefix: &str, edges: &mut BTreeSet<String>) {
+        match tokens {
+            [TokenTree::Group(group), ..] if group.delimiter() == Delimiter::Brace => {
+                let branches: Vec<_> = group.stream().into_iter().collect();
+                for branch in branches.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+                    path(branch, prefix, edges);
+                }
+            }
+            [TokenTree::Ident(id), rest @ ..] => {
+                let name = format!("{prefix}::{id}");
+                match name.as_str() {
+                    "crate::goal" | "crate::bridge" | "crate::laya" | "crate::setup" | "crate::engine::policy" => { edges.insert(name); }
+                    "crate::engine" => {
+                        if let Some(next) = after_separator(rest) { path(next, &name, edges); }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    fn scan(stream: TokenStream, edges: &mut BTreeSet<String>) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for (i, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => scan(group.stream(), edges),
+                TokenTree::Ident(id) if id == "crate" => {
+                    if let Some(rest) = after_separator(&tokens[i + 1..]) { path(rest, "crate", edges); }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn visit(root: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() { visit(root, &p, found); }
+            else if p.extension().is_some_and(|ext| ext == "rs") && p != root.join("evidence.rs") {
+                let mut edges = BTreeSet::new();
+                let source = fs::read_to_string(&p).unwrap();
+                scan(source.parse().unwrap_or_else(|e| panic!("{}: {e}", p.display())), &mut edges);
+                let name = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                found.extend(edges.into_iter().map(|edge| format!("{name} {edge}")));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(root, root, &mut found);
+    found.sort();
     found
 }
 
@@ -193,6 +245,9 @@ fn adoption_map_names_mechanisms_tests_and_pending_owners() {
     let roots = Path::new(env!("CARGO_MANIFEST_DIR"));
     let test_ref = regex::Regex::new(r#"fn\s*=\s*"([^"]+)::(\w+)""#).unwrap();
     let code_ref = regex::Regex::new(r#""(src/[^"]+\.rs)::(\w+)""#).unwrap();
+    let mut sections = map.split("[[entry]]");
+    let related = sections.next().unwrap().lines().map(str::trim).filter(|l| l.starts_with("{ id = "));
+    let records: Vec<_> = related.chain(sections).collect();
     let landed = ["SK-15", "SK-16", "SK-22", "GD-40", "GD-51", "GD-62", "PL-031",
         "PL-101", "PL-104", "principle-separate-before-serializing-shared-state",
         "principle-make-operations-idempotent", "runtime-forensics", "PR-10", "PR-22",
@@ -200,24 +255,26 @@ fn adoption_map_names_mechanisms_tests_and_pending_owners() {
     let mut errors = Vec::new();
     for id in landed.into_iter().chain(["PL-168"]) {
         let wanted = format!("id = \"{id}\"");
-        let entries: Vec<_> = map.split("[[entry]]").filter(|s| s.lines().any(|l| l.trim() == wanted)).collect();
+        let source = format!("source = \"{id}\"");
+        let entries: Vec<_> = records.iter().copied().filter(|s| s.contains(&wanted) || s.contains(&source)).collect();
         if entries.len() != 1 {
             errors.push(format!("{id}: expected one row, found {}", entries.len()));
             continue;
         }
         let row = entries[0];
-        if id == "PL-168" && row.lines().any(|l| l == "state = \"planned\"") {
-            if !row.lines().any(|l| l.starts_with("owner = \"") && l.len() > 10) {
+        if id == "PL-168" && row.contains("state = \"planned\"") {
+            if !row.contains("owner = \"playbook-router + orch-core\"") || !row.contains("remaining = ") {
                 errors.push(format!("{id}: planned work needs an owner"));
             }
             continue;
         }
-        if !row.lines().any(|l| l == "state = \"mechanism\"") {
+        if !row.contains("state = \"mechanism\"") {
             errors.push(format!("{id}: landed work must be a mechanism"));
         }
-        for (pattern, label) in [(&test_ref, "test"), (&code_ref, "code")] {
-            if !pattern.is_match(row) { errors.push(format!("{id}: missing {label} link")); }
-            for found in pattern.captures_iter(row) {
+        let code = row.split_once("code = [").and_then(|(_, s)| s.split(']').next()).unwrap_or("");
+        for (pattern, label, field) in [(&test_ref, "test", row), (&code_ref, "code", code)] {
+            if !pattern.is_match(field) { errors.push(format!("{id}: missing {label} link")); }
+            for found in pattern.captures_iter(field) {
                 let (path, name) = (&found[1], &found[2]);
                 let source = fs::read_to_string(roots.join(path)).unwrap_or_default();
                 if !source.contains(&format!("fn {name}(")) && !source.contains(&format!("fn {name}<")) {
@@ -283,16 +340,31 @@ fn default_fulltest_uses_platform_runner() {
     let dir = tempfile::tempdir().unwrap();
     let (store, repo) = unit_fixture(dir.path());
     let host = std::env::consts::OS;
-    let run = |args: &[&str]| call(&store, args);
-    let observed = |a: &orch::Output, b: &orch::Output| (a.exit_code, &a.stderr) == (b.exit_code, &b.stderr);
-    let no_repo = run(&["fulltest"]);
-    let explicit_no_repo = run(&["fulltest", "--platform", host]);
-    assert!(!observed(&no_repo, &explicit_no_repo),
+    fs::write(store.join("modules.md"), format!("FULL TEST `echo legacy-runner`\n{MAP}")).unwrap();
+    fs::create_dir_all(repo.join("engine/registry")).unwrap();
+    fs::write(repo.join("engine/registry/gates.json"), r#"{"version":1,"ci_suites":[]}"#).unwrap();
+    let log = store.join("evidence/full.jsonl");
+    let reached_validation = |args: &[&str], platform: &str| {
+        let previous = fs::read_to_string(&log).unwrap_or_default().lines().count();
+        let result = call(&store, args);
+        if result.stderr.trim() == "error: not_implemented: fulltest" {
+            return result.exit_code != 0;
+        }
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        let rows: Vec<serde_json::Value> = text.lines().skip(previous).map(|l| serde_json::from_str(l).unwrap()).collect();
+        result.exit_code != 0 && rows.len() == 1 && rows[0]["platform"] == platform && rows[0]["provenance"] == "local"
+    };
+    assert!(!reached_validation(&["fulltest"], host) && !reached_validation(&["fulltest", "--platform", host], host),
         "two identical argument errors must not count as reaching the platform validation runner");
     let path = repo.to_str().unwrap();
-    let explicit = run(&["fulltest", "--repo", path, "--platform", host]);
-    let implicit = run(&["fulltest", "--repo", path]);
-    assert!(observed(&implicit, &explicit), "default fulltest must reach the platform runner");
+    assert!(reached_validation(&["fulltest", "--repo", path], host), "default fulltest must reach host validation");
+    assert!(reached_validation(&["fulltest", "--repo", path, "--platform", host], host), "explicit platform must reach validation");
+    let legacy_log = store.join("reports/_full.evidence.tsv");
+    assert!(!legacy_log.exists(), "platform validation must bypass the legacy command");
+    let legacy = call(&store, &["fulltest", "--repo", path, "--command", "echo legacy-runner"]);
+    assert_eq!(legacy.exit_code, 0, "{}", legacy.stderr);
+    let records = fs::read_to_string(legacy_log).unwrap();
+    assert!(records.lines().any(|line| line.starts_with("full\techo legacy-runner\t0\t")));
 }
 
 #[test]
