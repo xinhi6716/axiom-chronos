@@ -143,7 +143,11 @@ fn review_stats_does_not_name_orch() {
 
 #[test]
 fn laya_usage_appends_under_the_callers_store_lock() {
-    use axiom::{base::laya_dir, orch::store::lock_store, usage::laya::{record, UsageEvent}};
+    use axiom::{
+        base::laya_dir,
+        orch::store::lock_store,
+        usage::laya::{record, UsageEvent},
+    };
 
     let home = common::temp();
     let dir = laya_dir(home.path());
@@ -170,6 +174,89 @@ fn laya_usage_appends_under_the_callers_store_lock() {
     assert!(dir.join(".orch.lock").is_file(), "the append must leave the caller's guard held");
     drop(guard);
     assert!(!dir.join(".orch.lock").exists());
+}
+
+#[test]
+fn shadow_observer_runs_inference_before_locking_the_usage_append() {
+    use axiom::{
+        base::{laya_dir, Res},
+        laya::{
+            infer::{Abstain, Classifier, Prediction},
+            router::{read_records, Decision, DecisionKind, DecisionObserver, ShadowObserver},
+        },
+        orch::store::lock_store,
+        usage::laya::summarize,
+    };
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    struct Probe {
+        dir: PathBuf,
+        lock_available: Mutex<Vec<bool>>,
+    }
+    impl Classifier for Probe {
+        fn model_version(&self) -> String {
+            "lock-probe".into()
+        }
+        fn predict(&self, _: &str, _: &str, labels: &[String], _: &str) -> Res<Prediction> {
+            let available = lock_store(&self.dir).is_ok();
+            self.lock_available.lock().unwrap().push(available);
+            Ok(Prediction {
+                labels: labels.to_vec(),
+                probs: vec![1.0, 0.0, 0.0],
+                top: 0,
+                confidence: 1.0,
+                tokens: 7,
+                abstain: Abstain::Answer,
+            })
+        }
+    }
+
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    std::env::remove_var("AXIOM_LAYA_KILL");
+    let home = common::temp();
+    let dir = laya_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let probe = Arc::new(Probe {
+        dir: dir.clone(),
+        lock_available: Mutex::default(),
+    });
+    let observer = ShadowObserver::new(home.path().to_owned(), Some(probe.clone()), None);
+    let decision = Decision {
+        kind: DecisionKind::Routing,
+        wish_id: None,
+        subject: "unit".into(),
+        context: "route".into(),
+        claude: "terra".into(),
+    };
+    let held = lock_store(&dir).unwrap();
+    observer.observe(&decision);
+    assert!(
+        summarize(home.path()).unwrap().models.is_empty(),
+        "a held store must exclude the observer's usage write"
+    );
+    drop(held);
+    observer.observe(&decision);
+
+    assert_eq!(
+        *probe.lock_available.lock().unwrap(), [false, true],
+        "inference must precede the observer's store lock"
+    );
+    let models = summarize(home.path()).unwrap().models;
+    assert_eq!(
+        models.len(), 1,
+        "an uncontended observer must persist its measured usage without re-entering the store"
+    );
+    assert_eq!((models[0].events, models[0].tokens), (1, 7));
+    let (decisions, skipped) = read_records(home.path()).unwrap();
+    assert_eq!(
+        (decisions.len(), skipped), (1, 0),
+        "the usage lock must be released before appending the decision"
+    );
 }
 
 #[test]
