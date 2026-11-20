@@ -150,17 +150,18 @@ pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
     }
     Ok(result)
 }
-pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
-    use crate::storage::{preflight, Policy};
-
+pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
     let (home, owner) = crate::orch::store::storage_context(store);
-    let mut session_goal = None;
+    let mut matching = Vec::new();
+    if !base::wish_store(&home, &owner.project, owner.wish.as_deref()).is_ok_and(|p| p == store) {
+        return Ok(matching);
+    }
     let goals = match std::fs::read_dir(home.join("goals")) {
-        Ok(goals) => Some(goals),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(goals) => goals,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(matching),
         Err(e) => return Err(io(e)),
     };
-    for entry in goals.into_iter().flatten() {
+    for entry in goals {
         let entry = entry.map_err(io)?;
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -180,19 +181,31 @@ pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
         let Some(goal) = load_goal(&path)? else {
             continue;
         };
-        if goal.project.as_deref() != Some(owner.project.as_str())
-            || !(goal.status == "active"
-                || goal.status == "blocked" && goal.reason.as_deref() == Some(preflight::REASON))
-            || !crate::orch::store::store_for_goal(&home, &goal).is_ok_and(|p| p == store)
+        if crate::orch::store::store_for_goal(&home, &goal).is_ok_and(|p| p == store) {
+            matching.push((session.to_owned(), goal));
+        }
+    }
+    Ok(matching)
+}
+
+pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
+    use crate::storage::{preflight, Policy};
+
+    let (home, _) = crate::orch::store::storage_context(store);
+    let mut session_goal = None;
+    for (session, goal) in store_goals(store)? {
+        if !(goal.status == "active"
+            || goal.status == "blocked" && goal.reason.as_deref() == Some(preflight::REASON))
         {
             continue;
         }
-        let modified = entry.metadata().and_then(|m| m.modified()).map_err(io)?;
+        let path = home.join("goals").join(format!("{session}.json"));
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(io)?;
         if session_goal
             .as_ref()
             .is_none_or(|(time, _, _)| modified > *time)
         {
-            session_goal = Some((modified, session.to_owned(), goal));
+            session_goal = Some((modified, session, goal));
         }
     }
     let policy = Policy::load(&home)?;

@@ -91,6 +91,7 @@ pub struct FullTestRecord {
     pub exit: Option<i32>,
     pub provenance: String,
     pub run_id: Option<String>,
+    pub ts: Option<String>,
     #[serde(default)]
     pub release_gates: Vec<String>,
 }
@@ -285,6 +286,7 @@ fn run_fulltest(
     fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
     base::atomic_write(&path, log.as_bytes()).map_err(io)?;
     row["log_sha256"] = json!(hash);
+    row["ts"] = json!(base::now_iso());
     append_row(&store.join("evidence/full.jsonl"), &row)?;
     outcome.map(|()| row).map_err(|error| {
         Failure::new(
@@ -478,22 +480,47 @@ fn integration_passes<'a>(
     check_candidate_verdict(store, candidate)?;
     check_unit_verdicts(store, repo)?;
     check_ci_observations(store, candidate)?;
-    if super::super::evidence::full_evidence(store)?
-        .last()
-        .is_some_and(|row| row.commit == candidate && row.exit_code != 0)
+    if let Some(failure) = super::super::evidence::full_evidence(store)?
+        .into_iter()
+        .filter(|r| {
+            r.kind == "full"
+                && r.exit_code != 0
+                && (r.commit.is_empty() || same_tree(&r.commit, candidate))
+        })
+        .map(|r| r.ts)
+        .max()
     {
-        return Err(Failure::new(
-            "integration_gate",
-            "latest external or legacy full test is red",
-        ));
+        require_newer_passes(&passes, &failure, "a failed full test")?;
     }
     Ok(passes)
+}
+
+fn require_newer_passes(passes: &[&FullTestRecord], after: &str, event: &str) -> Res<()> {
+    for row in passes {
+        if !row.ts.as_deref().is_some_and(|ts| ts > after) {
+            return Err(Failure::new(
+                "not_done",
+                format!("{} full test must be newer than {event} ({after})", row.platform),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
     let rows = records(store)?;
     let passes = integration_passes(store, repo, &candidate, &rows)?;
+    if store.join("units.tsv").try_exists().map_err(io)? {
+        let mut latest = None;
+        for unit in super::super::read_units(store)? {
+            let rows = super::super::evidence(store, &unit.id)?;
+            latest = latest.max(rows.into_iter().map(|r| r.ts).max());
+        }
+        if let Some(ts) = latest {
+            require_newer_passes(&passes, &ts, "unit evidence")?;
+        }
+    }
     check_regression_blockers(store, &candidate)?;
     super::gates::check_active_breaks(store, repo)?;
     let registry: Value =
