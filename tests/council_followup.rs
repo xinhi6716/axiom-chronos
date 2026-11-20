@@ -126,3 +126,29 @@ fn oversized_unpriced_role_total_is_unknown_in_both_ledgers() {
         .find(|row| row.pool == pools::Pool::Argon).unwrap();
     assert_eq!(pool.used_tokens, None);
 }
+
+#[test]
+fn busy_research_program_preserves_the_active_host_and_does_no_work() {
+    use axiom::{base::Failure, bridge::{self, Bridge, Config}, council::Setup};
+    use std::sync::atomic::Ordering;
+    let temp = tempfile::tempdir().unwrap();
+    let missing = Failure::new("fixture_unavailable", "fake member is offline");
+    let bridge = Bridge::new(Config {
+        data_home: Some(temp.path().into()), codex: Err(missing.clone()),
+        wsl: None, on_windows: cfg!(windows),
+    }).with_council(Setup::new(Err(missing.clone()), Err(missing)));
+    let (running, stop) = bridge.council_flags();
+    running.store(true, Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    let store = axiom::orch::store_for(temp.path(), "other").unwrap();
+    let args = json!({"action":"program","project":"other","brief":"inspect","cwd":temp.path()});
+    let reply = bridge::call(&bridge, "council", &args);
+    assert_eq!(reply["structuredContent"]["error"]["kind"], "busy");
+    assert!(running.load(Ordering::SeqCst) && stop.load(Ordering::SeqCst));
+    assert!(!store.join("reports").exists(),
+        "a busy program must return before preparing another project's evidence");
+    running.store(false, Ordering::SeqCst);
+    let result = bridge::call(&bridge, "council", &args);
+    assert_eq!(result["structuredContent"]["error"]["kind"], "too_few_members");
+    assert!(!running.load(Ordering::SeqCst), "a failed program must release the bridge's running flag");
+}
