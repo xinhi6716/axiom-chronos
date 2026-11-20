@@ -1,6 +1,5 @@
 use super::tally::{add_count, add_measurement, known_total};
-use crate::base::laya_dir;
-use crate::base::{Failure, Res};
+use crate::base::{laya_dir, Failure, Res};
 use serde::{ser::SerializeMap, Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

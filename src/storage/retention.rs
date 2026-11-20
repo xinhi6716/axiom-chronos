@@ -417,6 +417,17 @@ fn perform(
     now_ms: i64,
     cancelled: &dyn Fn() -> bool,
 ) -> (AuditRecord, u64) {
+    perform_with(home, ledger, item, now_ms, cancelled, || {})
+}
+
+fn perform_with(
+    home: &Path,
+    ledger: &Ledger,
+    item: &Planned,
+    now_ms: i64,
+    cancelled: &dyn Fn() -> bool,
+    before_io: impl FnOnce(),
+) -> (AuditRecord, u64) {
     let mut freed = 0;
     let outcome = if cancelled() {
         "cancelled".into()
@@ -429,7 +440,9 @@ fn perform(
             Err(e) => format!("failed: {e}"),
             Ok((_guard, _)) if cancelled() => "cancelled".into(),
             Ok((_guard, Some(why))) => format!("skipped: {why}"),
-            Ok((_guard, None)) => match item.action {
+            Ok((_guard, None)) => {
+                before_io();
+                match item.action {
                 Action::Delete => {
                     let result = fs::symlink_metadata(&item.path).and_then(|m| {
                         if m.is_dir() {
@@ -456,7 +469,8 @@ fn perform(
                     }
                     Err(e) => format!("failed: {e}"),
                 },
-            },
+                }
+            }
         }
     };
     (record(item, outcome), freed)
@@ -541,4 +555,64 @@ pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64, build_id: &st
     let mut plan = plan(home, policy, Mode::Pressure, now_ms, build_id)?;
     plan.items.retain(|i| i.action == Action::Delete);
     execute(home, &plan, now_ms, &AtomicBool::new(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread};
+
+    #[test]
+    fn unrelated_lease_does_not_wait_for_deletion() {
+        check_lease_during_io(Class::Scratch, Action::Delete);
+    }
+
+    #[test]
+    fn unrelated_lease_does_not_wait_for_compression() {
+        check_lease_during_io(Class::Logs, Action::Compress);
+    }
+
+    fn check_lease_during_io(class: Class, action: Action) {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path();
+            let parent = root.join("target");
+            let child = parent.join("payload.txt");
+            fs::create_dir(&parent).unwrap();
+            fs::write(&child, b"payload").unwrap();
+            let owner = Owner { project: "test".into(), wish: None };
+            let ledger = Ledger::open(root).unwrap();
+            let entry = ledger.register(&parent, class, &owner, serde_json::json!({})).unwrap();
+            let path = if action == Action::Delete { &parent } else { &child };
+            let item = planned(&entry, path.to_path_buf(), action, "test", Some(7));
+            let (paused, pause) = mpsc::channel();
+            let (continue_io, resume) = mpsc::channel();
+            let (leased, lease) = mpsc::channel();
+            thread::scope(|scope| {
+                let cleanup = scope.spawn(move || {
+                    let ledger = Ledger::open(root).unwrap();
+                    perform_with(root, &ledger, &item, 42, &|| false, || {
+                        paused.send(()).unwrap();
+                        let _ = resume.recv();
+                    }).0
+                });
+                pause.recv().unwrap();
+                let parent = &parent;
+                let child = &child;
+                scope.spawn(move || {
+                    let ledger = Ledger::open(root).unwrap();
+                    let unrelated = ledger.lease(&root.join("elsewhere"));
+                    let overlaps = [parent, child].map(|p| ledger.lease(p).err().map(|e| e.kind));
+                    let _ = leased.send((unrelated, overlaps));
+                });
+                let results = lease.recv_timeout(Duration::from_secs(3));
+                drop(continue_io);
+                assert!(matches!(results, Ok((Ok(_), _))),
+                    "an unrelated lease must be granted while {action:?} I/O is paused");
+                let (_, overlaps) = results.unwrap();
+                assert!(overlaps.iter().all(|kind| kind.as_deref() == Some("retention_in_progress")),
+                    "an overlapping lease must fail while {action:?} owns the path: {overlaps:?}");
+                assert_eq!(cleanup.join().unwrap().outcome, "done");
+            });
+            assert!(ledger.lease(path).is_ok(), "the path claim must be released after {action:?}");
+    }
 }
