@@ -406,6 +406,35 @@ fn wave_barrier() {
     let receipt = f.finish();
     check_barrier(&f, &receipt);
 }
+
+#[test]
+fn wave_barrier_when_wall_clock_is_behind_persisted_verification() {
+    use std::io::Write;
+
+    let _guard = setup();
+    let mut f = Fixture::new(0, 0);
+    f.levels = vec![vec!["B".into()], vec!["C".into()]];
+    orch_call(&f.bridge, json!(["schedule", "claim", "B"]));
+    f.dispatch("B".into()).join().unwrap();
+
+    let mut history = events::read_events(&f.store, 0).unwrap();
+    let verified = history.last_mut().unwrap();
+    assert_eq!(verified.kind, events::MODULE_VERIFIED);
+    assert_eq!(verified.module.as_deref(), Some("B"));
+    verified.ts = "2100-01-01T00:00:00.000Z".into();
+    verified.ts_ms = 4_102_444_800_000;
+    let mut log = fs::File::create(f.store.join("events.jsonl")).unwrap();
+    for event in history {
+        serde_json::to_writer(&mut log, &event).unwrap();
+        writeln!(log).unwrap();
+    }
+    drop(log);
+
+    orch_call(&f.bridge, json!(["schedule", "claim", "C"]));
+    f.dispatch("C".into()).join().unwrap();
+    check_barrier(&f, &receipts::compute(&f.store, 8).unwrap());
+}
+
 #[test]
 fn scheduler_wall_clock_acceptance() {
     let _guard = setup();
