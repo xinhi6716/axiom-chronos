@@ -93,7 +93,8 @@ fn settled_row(
         if ux_support::shows(&lines, "routine-status", status)
             && refusal.is_none_or(|text| ux_support::shows(&lines, "routine-error", text))
             && cx.update_window(window, |_, w, _| {
-                w.find("action:routine.edit:audit").disabled() == Some(false)
+                let configure = w.find("action:routine.edit:audit");
+                configure.label() == Some("Configure") && configure.disabled() != Some(true)
             }).unwrap()
         {
             return lines;
