@@ -24,6 +24,12 @@ struct Score {
     findings: Vec<usize>,
 }
 
+#[cfg(feature = "app")]
+pub(crate) struct ReviewScore {
+    pub title: String,
+    pub findings: Vec<String>,
+}
+
 pub(super) fn lookup(id: Option<&str>) -> Res<Option<Rubric>> {
     let Some(id) = id.filter(|id| *id != "none") else {
         return Ok(None);
@@ -86,12 +92,18 @@ impl Rubric {
         findings: &[Value],
         input_names: &[&str],
     ) -> Res<()> {
-        for key in self.numeric.keys() {
+        for (key, scale) in &self.numeric {
             let malformed = |message: &str| {
                 Failure::new("malformed", format!("$.scores.{key}.findings: {message}"))
             };
             let score = serde_json::from_value::<Score>(scores[key].clone())
                 .map_err(|e| malformed(&e.to_string()))?;
+            if !scale.labels.contains_key(&score.value) {
+                return Err(Failure::new(
+                    "malformed",
+                    format!("$.scores.{key}.value: outside the venue scale"),
+                ));
+            }
             if score.findings.is_empty() {
                 return Err(malformed("expected at least one justifying finding"));
             }
@@ -113,5 +125,33 @@ impl Rubric {
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "app")]
+    pub(super) fn score_rows(&self, scores: &Value, findings: &[Value]) -> Option<Vec<ReviewScore>> {
+        self.numeric
+            .iter()
+            .map(|(key, scale)| {
+                let score: Score = serde_json::from_value(scores[key].clone()).ok()?;
+                let anchor = scale.labels.get(&score.value)?;
+                let citations = score
+                    .findings
+                    .into_iter()
+                    .map(|index| {
+                        let finding = findings.get(index)?;
+                        Some(format!(
+                            "{} · {}\n{}",
+                            finding["location"].as_str()?,
+                            finding["issue"].as_str()?,
+                            finding["evidence"].as_str()?,
+                        ))
+                    })
+                    .collect::<Option<_>>()?;
+                Some(ReviewScore {
+                    title: format!("{} · {} · {anchor}", scale.label, score.value),
+                    findings: citations,
+                })
+            })
+            .collect()
     }
 }

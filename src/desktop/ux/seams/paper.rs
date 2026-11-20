@@ -194,7 +194,7 @@ pub trait PaperService: Send + Sync + 'static {
     fn estimate_is_fresh(&self, session: &str, digest: &str) -> Res<bool>;
     fn start(&self, session: &str, input: StartInput) -> Res<()>;
     fn start_with_venue(&self, _session: &str, _input: StartInput, _venue: &str) -> Res<()> {
-        Err(Failure::new("not_implemented", "venue review"))
+        Err(Failure::new("unsupported_venue", "paper service does not support venue reviews"))
     }
     fn cancel(&self, session: &str) -> Res<()>;
     fn preview(&self, session: &str, input: PreviewInput) -> Res<PreviewView>;
@@ -380,6 +380,13 @@ impl PaperService for FakePaper {
         self.record(
             "start",
             PaperCall::Start(session.into(), input.estimate_digest),
+            |_| Ok(()),
+        )
+    }
+    fn start_with_venue(&self, session: &str, input: StartInput, venue: &str) -> Res<()> {
+        self.record(
+            "start",
+            PaperCall::StartWithVenue(session.into(), input.estimate_digest, venue.into()),
             |_| Ok(()),
         )
     }
