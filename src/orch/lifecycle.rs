@@ -658,4 +658,27 @@ mod checkpoint_fence_tests {
         checkpoint_stage(store, "u", "a1", "reviewed", store).unwrap();
         assert_ne!(read_checkpoint(store, "u").unwrap().stage, "reviewed", "a review request cannot mark a unit reviewed without passing review evidence");
     }
+
+    #[test]
+    fn receipt_release_survives_brief_claims_contention_after_settlement() {
+        let dir = fixture();
+        let store = dir.path();
+        let open = hooks::attempt_open("u", "sol", "a1", "claimed", &base::now_iso()).unwrap();
+        hooks::on_claim(store, &open).unwrap();
+        std::thread::scope(|threads| {
+            let leaf = lock_claims_op("receipt release fixture").unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            threads.spawn(move || tx.send(release_claim(store, "u", "a1")).unwrap());
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !read_claims(store).unwrap().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "release must reach the settled claim write");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let early = rx.recv_timeout(Duration::from_millis(40));
+            drop(leaf);
+            let result = early.unwrap_or_else(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            assert!(result.is_ok(), "settled release must retain the claims wait budget after probing events: {result:?}");
+        });
+        assert!(!checkpoint_path(store, "u").exists());
+    }
 }
