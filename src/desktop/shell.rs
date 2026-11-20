@@ -4,10 +4,12 @@ mod logic;
 mod modes;
 mod pages;
 
-pub use background::{needs_user, run_alerts, running_here, AlertKind, RunAlert};
-pub(crate) use background::{close_plan_for, service_backed, stop_complete, stop_step, StopStep};
+use background::{needs_user, run_alerts};
 #[cfg(test)]
-pub(crate) use background::ClosePlan;
+pub(crate) use background::{
+    close_plan_for, running_here, service_backed, stop_complete, stop_step, AlertKind, ClosePlan,
+    RunAlert, StopStep,
+};
 
 use super::components::panel::{Panel, PanelState as SurfaceState};
 use super::data::faults::{self, Fault};
@@ -385,6 +387,8 @@ impl Shell {
             .when(shows_underline(lit), |this| {
                 this.child(
                     div()
+                        .id((ElementId::from(id), "underline"))
+                        .test_support()
                         .absolute()
                         .left_0()
                         .bottom_0()

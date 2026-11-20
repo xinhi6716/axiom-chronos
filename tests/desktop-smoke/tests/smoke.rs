@@ -37,21 +37,24 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
     };
     frame(cx);
     assert!(shown(cx, "nav-research"), "the rail offers Research before a page is open");
-    let selected = |cx: &mut TestAppContext, id: &'static str| {
-        cx.update_window(window, |_, w, _| w.find(id).selected() == Some(true)).unwrap()
+    let highlighted = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, _| {
+            w.try_find((ElementId::from(id), "underline"))
+                .is_some_and(|underline| underline.visible())
+        }).unwrap()
     };
-    assert!(!selected(cx, "nav-research"), "Research is not highlighted initially");
+    assert!(!highlighted(cx, "nav-research"), "Research is not highlighted initially");
     cx.update_window(window, |_, w, cx| w.click("nav-research", cx)).unwrap();
     frame(cx);
     assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), Some(Page::Research));
     assert!(shown(cx, "research.page"), "the Research page renders after opening from the rail");
-    assert!(selected(cx, "nav-research"), "Research is highlighted while its page is open");
-    assert!(!selected(cx, "nav-run"), "the underlying Run view is no longer highlighted");
+    assert!(highlighted(cx, "nav-research"), "Research is highlighted while its page is open");
+    assert!(!highlighted(cx, "nav-run"), "the underlying Run view is no longer highlighted");
     cx.update_window(window, |_, w, cx| w.press("escape", cx)).unwrap();
     frame(cx);
     assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
-    assert!(!selected(cx, "nav-research"), "closing the page clears the Research highlight");
-    assert!(selected(cx, "nav-run"), "closing Research restores the Run highlight");
+    assert!(!highlighted(cx, "nav-research"), "closing the page clears the Research highlight");
+    assert!(highlighted(cx, "nav-run"), "closing Research restores the Run highlight");
 }
 
 #[gpui_kit::test]

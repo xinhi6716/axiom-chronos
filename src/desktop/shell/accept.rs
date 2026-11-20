@@ -1,5 +1,5 @@
 use super::{background::{clipped, detach, request_service_quit, STOP_DEADLINE}, logic::*, *};
-use crate::desktop::{demo::sample_run, i18n::Lang, palette::Command};
+use crate::desktop::{demo::sample_run, palette::Command};
 use crate::desktop::{parse_options, state_scene, theme::Density};
 use std::prelude::v1::test;
 
