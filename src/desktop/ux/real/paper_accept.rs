@@ -88,7 +88,7 @@ impl Rig {
         )
         .unwrap();
         let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
-        let paper = SessionPaper::with_data_home(home.path(), home.path());
+        let paper = SessionPaper::new(home.path());
         Self {
             home,
             slots,
@@ -136,18 +136,18 @@ impl Rig {
 }
 
 #[test]
-fn paper_test_rig_has_explicit_temp_data_home() {
-    let source = include_str!("paper_accept.rs");
-    let constructor = source
-        .split("impl Rig {")
-        .nth(1)
-        .unwrap()
-        .split("    fn seed(")
-        .next()
-        .unwrap();
-    assert!(
-        constructor.contains("SessionPaper::with_data_home("),
-        "paper test rig must explicitly isolate its data home"
+fn paper_test_rig_reads_preferences_from_its_own_data_home() {
+    let rig = Rig::new();
+    let models = paper::models::PassModels {
+        astra_draft: "temp-fixture-model".into(),
+        ..Default::default()
+    };
+    paper::models::save(rig.home.path(), &models).unwrap();
+
+    assert_eq!(
+        rig.paper.models(SESSION).unwrap().astra_draft,
+        models.astra_draft,
+        "the paper service must read preferences from the rig's own temporary directory"
     );
 }
 
@@ -553,55 +553,60 @@ fn open_pdf_uses_configured_opener() {
     let _restore = RestoreEnv(std::env::var_os("AXIOM_OPEN_CMD"));
     let r = Rig::new();
     let record = r.home.path().join("open-argv.txt");
-    #[cfg(unix)]
-    let argv = {
-        let script = r.home.path().join("recorder.sh");
-        fs::write(&script, "printf '%s\\n' \"$2\" > \"$1\"\n").unwrap();
-        vec![
-            "/bin/sh".to_owned(),
-            script.to_string_lossy().into_owned(),
-            record.to_string_lossy().into_owned(),
-        ]
-    };
-    #[cfg(windows)]
-    let argv = {
-        let Some(shell) = crate::base::on_path("powershell.exe") else {
-            eprintln!("skipping opener recorder: powershell.exe unavailable");
-            return;
-        };
-        let script = r.home.path().join("recorder.ps1");
-        fs::write(
-            &script,
-            "param($record, $pdf)\nSet-Content -LiteralPath $record -Value $pdf\n",
-        )
-        .unwrap();
-        vec![
-            shell,
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-File".into(),
-            script.to_string_lossy().into_owned(),
-            record.to_string_lossy().into_owned(),
-        ]
-    };
-    #[cfg(not(any(unix, windows)))]
-    {
-        eprintln!("skipping opener recorder: no supported shell");
-        return;
-    }
-    #[cfg(any(unix, windows))]
-    {
-        std::env::set_var("AXIOM_OPEN_CMD", serde_json::to_string(&argv).unwrap());
-        assert_eq!(r.paper.open_pdf(SESSION).unwrap_err().kind, "no_pdf");
-        let pdf = r.pdf("pdf/sample.pdf");
-        r.paper.open_pdf(SESSION).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !record.exists() && Instant::now() < deadline {
+    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "python.exe".into()
+        } else {
+            "python3".into()
+        }
+    });
+    let recorder = r#"
+import pathlib, sys, time
+record = pathlib.Path(sys.argv[1])
+pending = record.with_suffix('.pending')
+publish = record.with_suffix('.publish')
+record.touch()
+pending.write_text(sys.argv[2], encoding='utf-8')
+deadline = time.monotonic() + 5
+while not publish.exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit('opener record was not released')
+    time.sleep(0.02)
+pending.replace(record)
+"#;
+    let argv = [python.as_str(), "-c", recorder, record.to_str().unwrap()];
+    std::env::set_var("AXIOM_OPEN_CMD", serde_json::to_string(&argv).unwrap());
+    assert_eq!(r.paper.open_pdf(SESSION).unwrap_err().kind, "no_pdf");
+    let pdf = r.pdf("pdf/sample.pdf");
+    r.paper.open_pdf(SESSION).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let wait_for = |path: &Path| {
+        while !path.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let recorded = fs::read_to_string(record).unwrap();
-        assert!(recorded.contains(pdf.to_str().unwrap()), "{recorded:?}");
-    }
+        path.exists()
+    };
+    let staged = wait_for(&record.with_extension("pending"));
+    let unpublished = !record.exists();
+    fs::write(record.with_extension("publish"), []).unwrap();
+    assert!(
+        staged,
+        "the configured opener must stage its argument record"
+    );
+    assert!(
+        unpublished,
+        "the opener record must stay unpublished until the staged write is released"
+    );
+    assert!(
+        wait_for(&record),
+        "the configured opener must publish its argument record"
+    );
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        pdf.to_str().unwrap(),
+        "the published opener record must contain the complete PDF path"
+    );
 }
 #[test]
 fn production_has_paper() {

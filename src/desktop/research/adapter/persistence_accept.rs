@@ -77,3 +77,32 @@ fn persistence_barrier_preserves_ui_tab_and_worker_view() {
         "worker view must survive the interleaved UI save"
     );
 }
+
+#[test]
+fn session_update_preserves_unreadable_preferences() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("session.json");
+    let original = br#"{"views":{"rawonly":{"tab":"evidence"}}"#;
+    std::fs::write(&file, original).unwrap();
+
+    let update = || {
+        session_update(
+            home.path(),
+            SessionUpdate::Tab("rawonly".into(), "dataset".into()),
+        )
+    };
+    assert!(
+        update().is_err(),
+        "a preference update must report that the existing settings could not be parsed"
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        original.as_slice(),
+        "a failed update must preserve the existing preference bytes"
+    );
+
+    std::fs::write(&file, b"{}").unwrap();
+    let repaired = update().unwrap();
+    assert_eq!(repaired.views["rawonly"].tab, "dataset");
+    assert_eq!(engine::session::load(home.path()), repaired);
+}
