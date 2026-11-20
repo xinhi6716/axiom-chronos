@@ -68,14 +68,19 @@ fn fake_cli() {
             let mut value = String::new();
             io::stdin().read_to_string(&mut value).unwrap();
             assert_eq!(value, "from parent");
-            assert_eq!(fs::read_to_string(input.join("modify")).unwrap(), "original");
+            assert_eq!(
+                fs::read_to_string(input.join("modify")).unwrap(),
+                "original"
+            );
             assert_eq!(
                 fs::write(input.join("create"), "new").unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied,
                 "create outside policy"
             );
             assert_eq!(
-                fs::write(input.join("modify"), "changed").unwrap_err().kind(),
+                fs::write(input.join("modify"), "changed")
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::PermissionDenied,
                 "modify outside policy"
             );
@@ -111,6 +116,26 @@ fn fake_cli() {
             let mut byte = [0];
             let _ = io::stdin().read(&mut byte);
         }
+        #[cfg(windows)]
+        "profile" => {
+            let profile = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+            assert!(
+                profile.components().any(|part| {
+                    part.as_os_str()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .starts_with("axiom.readonly.")
+                }),
+                "child has an isolated AppContainer profile"
+            );
+            assert_eq!(
+                fs::write(profile.join("probe.txt"), "probe")
+                    .err()
+                    .map(|err| err.kind()),
+                Some(io::ErrorKind::PermissionDenied),
+                "the temporary AppContainer profile is outside the policy's write paths"
+            );
+        }
         _ => panic!("unknown fixture mode {mode}"),
     }
 }
@@ -123,18 +148,43 @@ fn write_outside_policy_denied() {
     );
     assert!(child.id() > 0, "sandbox exposes child pid");
     assert!(child.try_wait().unwrap().is_none(), "child waits for stdin");
-    child.stdin.take().unwrap().write_all(b"from parent").unwrap();
-    assert!(child.wait().unwrap().success(), "filesystem checks passed");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"from parent")
+        .unwrap();
+    let status = child.wait().unwrap();
     let mut stdout = String::new();
     let mut stderr = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "filesystem checks passed: {status}\n{stdout}\n{stderr}"
+    );
     assert!(stdout.contains("fake stdout"), "{stdout}");
     assert!(stderr.contains("fake stderr"), "{stderr}");
     let input = &fixture.policy.read[0];
     assert!(!input.join("create").exists());
-    assert_eq!(fs::read_to_string(input.join("modify")).unwrap(), "original");
-    assert_eq!(fs::read_to_string(input.join("delete")).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(input.join("modify")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(input.join("delete")).unwrap(),
+        "original"
+    );
     assert_eq!(
         fs::read_to_string(fixture.policy.write[0].join("report file")).unwrap(),
         "inside policy"
@@ -158,9 +208,23 @@ fn network_off_denies_tcp_and_udp() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let fixture = Fixture::new(false);
     let mut cmd = fixture.command("offline");
-    cmd.env("AXIOM_TEST_SANDBOX_ENDPOINT", listener.local_addr().unwrap().to_string());
+    cmd.env(
+        "AXIOM_TEST_SANDBOX_ENDPOINT",
+        listener.local_addr().unwrap().to_string(),
+    );
     let (mut child, _guard) = fixture.spawn(&mut cmd, "offline sandbox starts");
-    assert!(child.wait().unwrap().success(), "offline network checks passed");
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "offline network checks passed: {status}\n{stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -169,9 +233,15 @@ fn network_on_allows_tcp_and_udp_linux() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let fixture = Fixture::new(true);
     let mut cmd = fixture.command("online");
-    cmd.env("AXIOM_TEST_SANDBOX_ENDPOINT", listener.local_addr().unwrap().to_string());
+    cmd.env(
+        "AXIOM_TEST_SANDBOX_ENDPOINT",
+        listener.local_addr().unwrap().to_string(),
+    );
     let (mut child, _guard) = fixture.spawn(&mut cmd, "network-enabled sandbox starts");
-    assert!(child.wait().unwrap().success(), "network-enabled checks passed");
+    assert!(
+        child.wait().unwrap().success(),
+        "network-enabled checks passed"
+    );
 }
 
 #[test]
@@ -181,7 +251,35 @@ fn sandbox_child_can_be_terminated() {
         &mut fixture.command("wait"),
         "killable sandbox child starts",
     );
-    assert!(child.try_wait().unwrap().is_none(), "child is still running");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "child is still running"
+    );
     child.kill().unwrap();
-    assert!(!child.wait().unwrap().success(), "killed child exits unsuccessfully");
+    assert!(
+        !child.wait().unwrap().success(),
+        "killed child exits unsuccessfully"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn appcontainer_profile_outside_policy_is_readonly() {
+    let fixture = Fixture::new(false);
+    let (mut child, _guard) = fixture.spawn(
+        &mut fixture.command("profile"),
+        "AppContainer starts with a profile",
+    );
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "profile write was denied: {status}\n{stderr}"
+    );
 }

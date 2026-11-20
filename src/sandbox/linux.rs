@@ -2,8 +2,7 @@ use super::{unavailable, Guard, Policy, SandboxChild};
 use crate::base::{Failure, Res};
 use std::{
     fs::File,
-    io,
-    mem,
+    io, mem,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::Path,
@@ -65,7 +64,13 @@ fn ruleset(policy: &Policy) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    for path in ["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache"] {
+    for path in [
+        "/lib",
+        "/lib64",
+        "/usr/lib",
+        "/usr/lib64",
+        "/etc/ld.so.cache",
+    ] {
         match permit(&ruleset, Path::new(path), FS_READ) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -116,11 +121,21 @@ fn check(result: libc::c_long) -> io::Result<()> {
 }
 
 fn stmt(code: u32, k: u32) -> libc::sock_filter {
-    libc::sock_filter { code: code as u16, jt: 0, jf: 0, k }
+    libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    }
 }
 
 fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
-    libc::sock_filter { code: code as u16, jt, jf, k }
+    libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    }
 }
 
 fn filter(network: bool) -> Vec<libc::sock_filter> {
@@ -136,22 +151,56 @@ fn filter(network: bool) -> Vec<libc::sock_filter> {
         stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
     ];
     let metadata = [
-        SYS_chmod, SYS_fchmod, SYS_fchmodat, SYS_fchmodat2,
-        SYS_chown, SYS_fchown, SYS_lchown, SYS_fchownat,
-        SYS_setxattr, SYS_lsetxattr, SYS_fsetxattr,
-        SYS_removexattr, SYS_lremovexattr, SYS_fremovexattr,
-        SYS_utime, SYS_utimes, SYS_futimesat, SYS_utimensat,
+        SYS_chmod,
+        SYS_fchmod,
+        SYS_fchmodat,
+        SYS_fchmodat2,
+        SYS_chown,
+        SYS_fchown,
+        SYS_lchown,
+        SYS_fchownat,
+        SYS_setxattr,
+        SYS_lsetxattr,
+        SYS_fsetxattr,
+        SYS_removexattr,
+        SYS_lremovexattr,
+        SYS_fremovexattr,
+        SYS_utime,
+        SYS_utimes,
+        SYS_futimesat,
+        SYS_utimensat,
     ];
     let process = [
-        SYS_io_uring_setup, SYS_ptrace, SYS_process_vm_writev, SYS_pidfd_getfd,
-        SYS_kill, SYS_tkill, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_pidfd_send_signal,
-        SYS_setsid, SYS_setpgid, SYS_mount, SYS_move_mount, SYS_pivot_root,
-        SYS_renameat2, SYS_open_by_handle_at,
+        SYS_io_uring_setup,
+        SYS_ptrace,
+        SYS_process_vm_writev,
+        SYS_pidfd_getfd,
+        SYS_kill,
+        SYS_tkill,
+        SYS_rt_sigqueueinfo,
+        SYS_rt_tgsigqueueinfo,
+        SYS_pidfd_send_signal,
+        SYS_setsid,
+        SYS_setpgid,
+        SYS_mount,
+        SYS_move_mount,
+        SYS_pivot_root,
+        SYS_renameat2,
+        SYS_open_by_handle_at,
     ];
-    let offline = [SYS_socket, SYS_connect, SYS_bind, SYS_sendto, SYS_sendmsg, SYS_sendmmsg];
-    for syscall in metadata.into_iter().chain(process).chain(
-        offline.into_iter().filter(|_| !network),
-    ) {
+    let offline = [
+        SYS_socket,
+        SYS_connect,
+        SYS_bind,
+        SYS_sendto,
+        SYS_sendmsg,
+        SYS_sendmmsg,
+    ];
+    for syscall in metadata
+        .into_iter()
+        .chain(process)
+        .chain(offline.into_iter().filter(|_| !network))
+    {
         program.push(jump(BPF_JMP | BPF_JEQ | BPF_K, syscall as u32, 0, 1));
         program.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32));
     }
@@ -165,14 +214,28 @@ pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
     let filters = filter(policy.network);
     unsafe {
         cmd.pre_exec(move || {
-            check(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC))?;
+            check(libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ))?;
             check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
-            check(libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32))?;
+            check(libc::syscall(
+                libc::SYS_landlock_restrict_self,
+                ruleset.as_raw_fd(),
+                0u32,
+            ))?;
             let program = libc::sock_fprog {
                 len: filters.len() as u16,
                 filter: filters.as_ptr().cast_mut(),
             };
-            check(libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0u32, &program))
+            check(libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0u32,
+                &program,
+            ))
         });
     }
     Ok(Guard { _private: () })
@@ -222,7 +285,8 @@ impl Child {
     }
 
     pub(super) fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.collect(0)?.ok_or_else(|| io::Error::other("child did not exit"))
+        self.collect(0)?
+            .ok_or_else(|| io::Error::other("child did not exit"))
     }
 
     pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -239,15 +303,36 @@ impl Drop for Child {
 
 pub(super) fn spawn(cmd: &mut Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
     let guard = readonly(cmd, policy)?;
-    let mut child = cmd.process_group(0)
+    let mut child = cmd
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| Failure::new("sandbox_unavailable", format!("sandboxed spawn: {err}")))?;
-    let stdin = child.stdin.take().map(|pipe| File::from(OwnedFd::from(pipe)));
-    let stdout = child.stdout.take().map(|pipe| File::from(OwnedFd::from(pipe)));
-    let stderr = child.stderr.take().map(|pipe| File::from(OwnedFd::from(pipe)));
-    let inner = Child { child, status: None };
-    Ok((SandboxChild { inner, stdin, stdout, stderr }, guard))
+    let stdin = child
+        .stdin
+        .take()
+        .map(|pipe| File::from(OwnedFd::from(pipe)));
+    let stdout = child
+        .stdout
+        .take()
+        .map(|pipe| File::from(OwnedFd::from(pipe)));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| File::from(OwnedFd::from(pipe)));
+    let inner = Child {
+        child,
+        status: None,
+    };
+    Ok((
+        SandboxChild {
+            inner,
+            stdin,
+            stdout,
+            stderr,
+        },
+        guard,
+    ))
 }

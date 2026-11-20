@@ -10,7 +10,11 @@ mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use linux as platform;
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod platform;
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 mod platform {
     use super::*;
 
@@ -32,15 +36,17 @@ mod platform {
     }
 
     pub(super) fn available() -> Result<String, String> {
-        Err("not_implemented".into())
+        Err("this platform has no supported sandbox".into())
     }
 
     pub(super) fn spawn(_cmd: &mut Command, _policy: &Policy) -> Res<(SandboxChild, Guard)> {
-        Err(unavailable("not_implemented"))
+        Err(unavailable("this platform has no supported sandbox"))
     }
 
     pub(super) fn readonly(_cmd: &mut Command, _policy: &Policy) -> Res<Guard> {
-        Err(unavailable("use sandbox::spawn for native process isolation"))
+        Err(unavailable(
+            "use sandbox::spawn for native process isolation",
+        ))
     }
 }
 
@@ -52,6 +58,8 @@ pub struct Policy {
 
 pub struct Guard {
     _private: (),
+    #[cfg(windows)]
+    _lifetime: std::sync::Arc<std::sync::Mutex<Option<platform::Lifetime>>>,
 }
 
 pub struct SandboxChild {
