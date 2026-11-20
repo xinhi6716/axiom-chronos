@@ -10,6 +10,11 @@ const UNDATED: &str = include_str!("fixtures/gemini_usage/undated.jsonl");
 const OLD: &str = include_str!("fixtures/gemini_usage/old.jsonl");
 const NOW_MS: i64 = 1_794_830_400_000;
 const PARTIAL: &str = include_str!("fixtures/gemini_usage/partial.jsonl");
+const CLAUDE: &str = concat!(
+    r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
+    "\n",
+    r#"{"type":"assistant","timestamp":"2026-11-16T00:00:00Z","message":{"id":"c1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":100,"output_tokens":20}}}"#,
+);
 
 fn fixture(logs: &[&str]) -> (tempfile::TempDir, Locations) {
     let home = tempfile::tempdir().unwrap();
@@ -172,6 +177,85 @@ fn joined_reasoning_filters_before_summing_each_period_row() {
         Some(19),
         &[("gemini-3-pro", Some(12)), ("gemini-2.5-pro", Some(7))],
         &[("fixture-0", Some(12)), ("fixture-1", Some(7))],
+    );
+}
+
+#[test]
+fn joined_reasoning_is_unknown_for_a_mixed_run_with_unreported_calls() {
+    let (_home, loc) = fixture(&[CLAUDE, GEMINI]);
+    assert_joined_reasoning(
+        &ledger(&loc),
+        None,
+        &[("claude-opus-5-5", None), ("gemini-3-pro", Some(12))],
+        &[("main", None), ("fixture-1", Some(12))],
+    );
+}
+
+#[test]
+fn joined_reasoning_is_unknown_when_another_log_cannot_be_read() {
+    let (_home, loc) = fixture(&[GEMINI]);
+    fs::write(
+        loc.home
+            .join("logs/20261116-000000-agy-usage-test.jsonl.gz"),
+        b"broken gzip",
+    )
+    .unwrap();
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    for summary in [
+        ledger(&loc),
+        serde_json::to_value(&period.runs[0].ledger).unwrap(),
+    ] {
+        assert_joined_reasoning(
+            &summary,
+            None,
+            &[("gemini-3-pro", Some(12))],
+            &[("fixture-0", Some(12))],
+        );
+    }
+}
+
+#[test]
+fn joined_reasoning_excludes_an_unfinished_call_dated_outside_the_period() {
+    let unfinished = r#"{"type":"init","session_id":"usage-test","model":"gemini-3-pro","timestamp":"2026-11-01T00:00:00Z"}"#;
+    let (_home, loc) = fixture(&[unfinished, GEMINI]);
+    let period = usage::period(&loc, NOW_MS, 1).unwrap();
+    assert_joined_reasoning(
+        &serde_json::to_value(&period.runs[0].ledger).unwrap(),
+        Some(12),
+        &[("gemini-3-pro", Some(12))],
+        &[("fixture-1", Some(12))],
+    );
+}
+
+#[test]
+fn joined_reasoning_keeps_a_damaged_files_partial_count_unknown() {
+    let damaged = format!("{GEMINI}\n{{");
+    let (_home, loc) = fixture(&[&damaged, AGY]);
+    let summary = ledger(&loc);
+    assert_joined_reasoning(
+        &summary,
+        None,
+        &[
+            ("gemini-3-pro", Some(12)),
+            ("gemini-4-argon-high", Some(1003)),
+        ],
+        &[("fixture-0", None), ("fixture-1", Some(1003))],
+    );
+}
+
+#[test]
+fn joined_reasoning_overflow_keeps_representable_instance_counts() {
+    let max = serde_json::json!({
+        "conversation_id": "usage-test", "model": "gemini-3-pro",
+        "usage": { "thinking_tokens": u64::MAX }
+    })
+    .to_string();
+    let (_home, loc) = fixture(&[&max, GEMINI]);
+    assert_joined_reasoning(
+        &ledger(&loc),
+        None,
+        &[("gemini-3-pro", None)],
+        &[("fixture-0", Some(u64::MAX)), ("fixture-1", Some(12))],
     );
 }
 
@@ -464,12 +548,7 @@ fn unhinted_archives_do_not_create_sessions_or_period_runs() {
 
 #[test]
 fn unhinted_archive_does_not_change_a_priced_claude_run() {
-    let claude = concat!(
-        r#"{"type":"system","subtype":"init","session_id":"usage-test"}"#,
-        "\n",
-        r#"{"type":"assistant","timestamp":"2026-11-16T00:00:00Z","message":{"id":"c1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":100,"output_tokens":20}}}"#,
-    );
-    let (_home, loc) = fixture(&[claude]);
+    let (_home, loc) = fixture(&[CLAUDE]);
     let known = usage::ledger(&loc, Some("usage-test")).unwrap().totals.usd;
     assert!(
         known.is_some_and(|usd| usd > 0.0),
