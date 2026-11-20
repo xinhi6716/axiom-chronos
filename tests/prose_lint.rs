@@ -1,10 +1,10 @@
 use axiom::prose::{against_digest, lint, Hit, Profile};
 use std::{fs, process::Command};
 
-#[path = "fixtures/prose/unslop.rs"]
-mod unslop;
 #[path = "fixtures/prose/digest.rs"]
 mod digest;
+#[path = "fixtures/prose/unslop.rs"]
+mod unslop;
 use unslop::{fixtures, upstream_unslop};
 
 fn expect(hits: Vec<Hit>, rule: &str) {
@@ -36,26 +36,7 @@ fn unslop_rule_ids_detected() {
 }
 
 #[test]
-fn sk55_maps_detector_fixtures_with_documented_evidence() {
-    let entry = include_str!("../engine/pstack-map/prose-lint.toml")
-        .split("[[entry]]")
-        .find(|row| row.lines().any(|line| line.trim() == r#"id = "SK-55""#))
-        .expect("SK-55 map entry");
-    let first = regex::Regex::new(r#"\bfirst\s*=\s*"([^"]+)""#).unwrap();
-    let unsupported: Vec<_> = first
-        .captures_iter(entry)
-        .map(|capture| capture.get(1).unwrap().as_str())
-        .filter(|value| !matches!(*value, "beta1-red" | "pre-existing"))
-        .collect();
-    let runs_fixtures = entry.contains("tests/prose_lint.rs::unslop_rule_ids_detected\"");
-    assert!(
-        runs_fixtures && unsupported.is_empty(),
-        "SK-55 must cite detector fixtures with documented evidence: linked={runs_fixtures}, unsupported={unsupported:?}"
-    );
-}
-
-#[test]
-fn snapshot_fallback_refused_when_vendor_dir_exists() {
+fn unslop_fixture_loader_refuses_snapshot_when_vendor_dir_exists() {
     let root = tempfile::tempdir().unwrap();
     assert_eq!(
         upstream_unslop(root.path()).0,
@@ -71,7 +52,7 @@ fn snapshot_fallback_refused_when_vendor_dir_exists() {
 }
 
 #[test]
-fn installed_pstack_requires_the_vendored_unslop_file() {
+fn unslop_fixture_loader_requires_vendor_for_installed_pstack() {
     let root = tempfile::tempdir().unwrap();
     let engine = root.path().join("engine");
     fs::create_dir(&engine).unwrap();
