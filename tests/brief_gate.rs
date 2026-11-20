@@ -249,10 +249,23 @@ fn matrix_evidence_cannot_deserialize_an_unknown_kind() {
     );
 }
 
+fn seed_bridge_review_proof(store: &std::path::Path) {
+    let repo = std::env::current_dir().unwrap();
+    let scope = axiom::orch::unit_brief(store, "u").unwrap().scope;
+    let tree = axiom::orch::snapshot(&repo, &scope);
+    let mut proof = proof_receipt("u", &tree);
+    proof["attempt_id"] = axiom::orch::current_attempt(store, "u").unwrap().unwrap().into();
+    axiom::orch::proof::record(store, "u", &proof).unwrap();
+}
+
 #[test]
 fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     use axiom::{bridge::{call, Bridge, Config}, engine::policy, orch};
     use serde_json::json;
+    if let Some(store) = std::env::var_os("AXIOM_TEST_BRIEFS_PROOF_STORE") {
+        seed_bridge_review_proof(std::path::Path::new(&store));
+        return;
+    }
     axiom::cli::compose::compose();
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");
@@ -262,7 +275,18 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     fs::create_dir_all(&store).unwrap();
     assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
     write_lint_store(&store, "src/");
-    fs::write(store.join("unit.brief"), "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTEXT\nFAKE_WRITE src/unlisted.md\n").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let store_arg = store.to_str().unwrap();
+    let exe = exe.to_str().unwrap();
+    let command = format!("\"{exe}\" --exact fresh_and_resumed_bridge_do_not_dispatch_lint_failures");
+    let verify = if cfg!(windows) {
+        format!("set \"AXIOM_TEST_BRIEFS_PROOF_STORE={store_arg}\" && {command}")
+    } else {
+        format!("AXIOM_TEST_BRIEFS_PROOF_STORE=\"{store_arg}\" {command}")
+    };
+    fs::write(store.join("unit.brief"), format!(
+        "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY {verify}\nCONTEXT\nFAKE_WRITE src/unlisted.md\n"
+    )).unwrap();
     let git = |args: &[&str]| {
         assert!(axiom::base::proc::cmd("git").args(args).current_dir(p).status().unwrap().success());
     };
@@ -288,8 +312,8 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
                 && reply["error"]["message"].as_str().is_some_and(|s| s.contains("src/unlisted.md"))
                 && reply["review"].as_array().is_none_or(Vec::is_empty)
                 && !fs::read_to_string(&log).unwrap().contains("AXIOM-ENGINE reviewer review"),
-            "{stage} bridge must return the lint finding without launching Astra or dispatching Claude/PM QA: {reply}, evidence: {:?}, fake log: {}",
-            orch::evidence(&store, "u").unwrap_or_default(), fs::read_to_string(&log).unwrap_or_default()
+            "{stage} bridge must return the lint finding without launching Astra or dispatching Claude/PM QA: {reply}, evidence: {:?}",
+            orch::evidence(&store, "u").unwrap_or_default()
         );
     };
     let fresh = cycle();
@@ -297,8 +321,13 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     let rows = orch::evidence(&store, "u").unwrap();
     let verify = rows.iter().rfind(|r| r.kind == "verify").unwrap();
     assert_eq!(verify.exit_code, 0);
+    orch::proof::gate(&store, "u").unwrap();
     let pack_path = orch::pack_path(&store, "u");
     assert!(!pack_path.exists(), "fresh lint failure must not publish a pack");
+    orch::append_evidence(&store, "u", &orch::Evidence {
+        kind: "accept".into(), command: "echo prior acceptance".into(), exit_code: 0,
+        commit: verify.commit.clone(), ts: "fixture".into(),
+    }).unwrap();
     fs::write(&pack_path, format!("# Review pack for unit u\n\nTree reviewed: {}\n", verify.commit)).unwrap();
     let before = fs::read_to_string(&log).unwrap();
     assert_blocked(&cycle(), "resumed");
