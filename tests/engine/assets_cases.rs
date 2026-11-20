@@ -193,8 +193,21 @@ fn models_and_binary_configuration() {
     assert_eq!(marketplace["plugins"][0]["source"], "./engine");
     assert_eq!(marketplace["plugins"][0]["version"], "3.0.0-beta.1");
     for (path, text) in engine::FILES {
-        for forbidden in ["AXIOM_PYTHON", "bun", "vendor", "orch.ts"] {
+        for forbidden in ["AXIOM_PYTHON", "orch.ts"] {
             assert!(!text.contains(forbidden), "{path}: {forbidden}");
+        }
+        if path.starts_with("pstack/") || path.starts_with("pstack-map/") {
+            assert!(
+                *path == "pstack/NOTICE" || matches!(
+                    Path::new(path).extension().and_then(|ext| ext.to_str()),
+                    Some("md" | "toml" | "tsv")
+                ),
+                "Pstack ships documentation and data assets: {path}"
+            );
+        } else {
+            for forbidden in ["bun", "vendor"] {
+                assert!(!text.contains(forbidden), "{path}: {forbidden}");
+            }
         }
     }
 }

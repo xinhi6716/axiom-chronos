@@ -265,10 +265,11 @@ fn narrator_text_fills_only_non_engine_fields_with_a_digest() {
     let p = s.path();
     fs::write(
         p.join("reply-evidence.json"),
-        json!({"build":"counter built","decision":"keep it small"}).to_string(),
+        json!({"build":"counter built","decision":"Nothing waits on you. Keep it small."})
+            .to_string(),
     )
     .unwrap();
-    let narrator = json!({"throughput_checkpoint":"one unit per hour","open_decisions":"none","design_alternatives":"two arms compared","build":"narrator build"});
+    let narrator = json!({"throughput_checkpoint":"1 unit per hour","open_decisions":"none","design_alternatives":"two arms compared","build":"narrator build"});
     fs::write(p.join("reply-narrator.json"), narrator.to_string()).unwrap();
     let err = playbook::resolved_reply(p).unwrap_err();
     assert_eq!(
@@ -276,13 +277,23 @@ fn narrator_text_fills_only_non_engine_fields_with_a_digest() {
         "narrator text without a digest is not evidence"
     );
     fs::write(p.join("reply-digest.md"), "Digest of the run").unwrap();
+    assert_eq!(
+        playbook::resolved_reply(p).unwrap_err().kind,
+        "reply_prose_refused",
+        "a digest without the recorded throughput cannot ground the narrator field"
+    );
+    fs::write(
+        p.join("reply-digest.md"),
+        r#"{"waiting_on_owner":[],"throughput":"1 unit per hour","design_alternatives":"two arms compared"}"#,
+    )
+    .unwrap();
     let reply = playbook::resolved_reply(p).unwrap();
     assert_eq!(
         field(&reply, "build"),
         "counter built",
         "engine evidence wins"
     );
-    assert_eq!(field(&reply, "throughput_checkpoint"), "one unit per hour");
+    assert_eq!(field(&reply, "throughput_checkpoint"), "1 unit per hour");
     let mut blank = narrator.clone();
     blank["open_decisions"] = json!("  ");
     fs::write(p.join("reply-narrator.json"), blank.to_string()).unwrap();
