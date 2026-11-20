@@ -258,6 +258,13 @@ mod review_fixes {
             let repo = root.path().join("repo");
             fs::create_dir_all(&store).unwrap();
             fs::create_dir(&repo).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "fixture"],
+            ] {
+                let output = crate::base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
             let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
             for (unit, track) in [("a", "m"), ("other", "n"), ("b", "m")] {
                 let brief = store.join(format!("{unit}.brief"));
@@ -324,12 +331,6 @@ mod review_fixes {
     #[test]
     fn dead_claim_is_not_opened_twice() {
         let f = Fixture::new();
-        assert!(std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&f.repo)
-            .status()
-            .unwrap()
-            .success());
         let id = f.begin();
         lifecycle::suspend_claim(&f.store, "a", &id).unwrap();
         assert_eq!(f.begin(), id);

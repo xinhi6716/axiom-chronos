@@ -1,6 +1,6 @@
 use super::*;
 use crate::orch::{self, Begin};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 pub(crate) fn after_reservation(store: &Path) {
     if std::env::var_os("ORCH_TEST_PREOPEN_CRASH").as_deref() == Some(store.as_os_str()) {
@@ -30,7 +30,7 @@ impl Fixture {
         fs::create_dir_all(store.join("reports")).unwrap();
         fs::create_dir(store.join("inbox")).unwrap();
         fs::create_dir(&repo).unwrap();
-        assert!(Command::new("git")
+        assert!(crate::base::proc::cmd("git")
             .args(["init", "-q"])
             .current_dir(&repo)
             .status()
@@ -51,7 +51,7 @@ impl Fixture {
     }
 
     fn child(&self, mode: &str) {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        let mut cmd = crate::base::proc::cmd(std::env::current_exe().unwrap());
         cmd.args(["--exact", "orch::hooks::recovery_tests::owner_child"])
             .env("AXIOM_HOME", self.home.path())
             .env("ORCH_TEST_RECEIPT_STORE", &self.store)

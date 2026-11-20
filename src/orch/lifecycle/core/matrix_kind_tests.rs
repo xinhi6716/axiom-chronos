@@ -42,7 +42,7 @@ unittest.main(verbosity=2)
             vec!["init", "-q"], vec!["add", "state", "probe.py"],
             vec!["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base"],
         ] {
-            assert!(std::process::Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+            assert!(crate::base::proc::cmd("git").current_dir(&repo).args(args).status().unwrap().success());
         }
         let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
         let command = format!("\"{python}\" probe.py {mode}");
