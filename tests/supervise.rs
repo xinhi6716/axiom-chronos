@@ -264,7 +264,13 @@ impl Neighbours for PoolFixture {
     fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, _: &Usage) -> Res<()> {
         self.calls.lock().unwrap().settlements.push((attempt.into(),end)); Ok(())
     }
-    fn tick(&self, _: &Path) -> Res<Vec<Value>> { Ok(vec![]) }
+    fn tick(&self, store: &Path) -> Res<Vec<Value>> {
+        if self.fault == "security_403" {
+            if self.began.elapsed() > Duration::from_secs(3) { supervise::stop(store)?; }
+            return Ok(vec![json!({"why":"security_403","action":"alert","id":"fixture"})]);
+        }
+        Ok(vec![])
+    }
 }
 
 #[test]
@@ -371,4 +377,65 @@ fn hold_interrupts_running_worker_and_no_write_lands() {
     assert_eq!(state["steps"]["u0"]["stage"],"interrupted", "a running turn must acknowledge a hold at a journalled boundary");
     assert!(!f.writer("u0").path.join("u0.txt").exists());
     assert!(f.rpc().iter().any(|r| r["method"] == "turn/interrupt"));
+}
+
+#[test]
+fn worker_progress_is_visible_to_watch() {
+    let f = PoolFixture::new(1, 1, "");
+    let (state,result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    let id = state["steps"]["u0"]["lease"]["attempt_id"].as_str().unwrap();
+    let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+    for kind in axiom::base::events::ProgressKind::ALL {
+        assert!(events.iter().any(|e| e.kind == kind.as_str() && e.unit.as_deref() == Some("u0")
+            && e.data["attempt"] == id), "watch needs typed {} with unit and attempt", kind.as_str());
+    }
+}
+
+#[test]
+fn next_brief_is_prepared_while_a_slot_is_busy() {
+    let f = PoolFixture::new(2,1,"hold");
+    let began = Instant::now();
+    f.run_until(|_| f.calls.lock().unwrap().briefs.iter().any(|id|id == "u1") && f.rpc().iter().any(|r|r["method"]=="turn/start")
+        || began.elapsed() > Duration::from_secs(5)).1.unwrap();
+    assert!(f.calls.lock().unwrap().briefs.iter().any(|id|id == "u1"),"assemble the next ready brief before the occupied slot is released");
+    assert_eq!(f.calls.lock().unwrap().starts.len(),1);
+}
+
+#[test]
+fn tool_gap_opens_follow_on_unit() {
+    let f = PoolFixture::new(1,1,"");
+    pause::pause(&f.store).unwrap();
+    let post = || axiom::orch::events::append_event(&f.store,"tool_gap",Some("mu0"),Some("u0"),
+        json!({"unit":"u0","check":"journey","class":"C01","missing_tool":"journey recorder"})).unwrap();
+    post(); post();
+    let began=Instant::now();
+    f.run_until(|_| axiom::orch::read_units(&f.store).unwrap().len()>1 || began.elapsed()>Duration::from_secs(3)).1.unwrap();
+    let units=axiom::orch::read_units(&f.store).unwrap();
+    assert_eq!(units.len(),2,"one actionable harness unit must be registered for duplicate tool-gap evidence");
+    let follow=units.iter().find(|u|u.id!="u0").unwrap();
+    assert!(fs::read_to_string(&follow.brief).unwrap().contains("journey recorder"));
+    assert!(f.rpc().is_empty());
+}
+
+#[test]
+fn owner_only_tool_gap_opens_one_person_request() {
+    let f = PoolFixture::new(0,1,"");
+    for _ in 0..2 {
+        axiom::orch::events::append_event(&f.store,"tool_gap",Some("m"),Some("missing"),
+            json!({"check":"profile_pair","missing_tool":"vendor profiler","requires_download":true})).unwrap();
+    }
+    let began=Instant::now();
+    f.run_until(|_| axiom::orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.kind=="person_request")
+        || began.elapsed()>Duration::from_secs(3)).1.unwrap();
+    let requests: Vec<_>=axiom::orch::events::read_events(&f.store,0).unwrap().into_iter().filter(|e| e.kind=="person_request").collect();
+    assert_eq!(requests.len(),1,"an owner-only tool gap must create exactly one person request");
+    assert!(f.rpc().is_empty());
+}
+
+#[test]
+fn security_event_stops_new_claims() {
+    let f=PoolFixture::new(1,1,"security_403");
+    let result=supervise::run_with(&f.store,f.temp.path(),&f);
+    assert!(result.is_err_and(|e| e.kind=="security_403") && f.rpc().is_empty(),"a watch security refusal stops before any dispatch");
 }
