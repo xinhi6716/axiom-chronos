@@ -498,7 +498,7 @@ impl AppServer {
             crate::usage::extensions::append(
                 &self.slots_home,
                 &crate::usage::extensions::ExtRecord {
-                    ts_ms: base::clock::wall_ms(),
+                    ts_ms: base::clock::system_ms(),
                     provider: "codex".into(),
                     model: Some(req.model.clone()),
                     tier: crate::usage::extensions::Tier::Extreme,

@@ -8,7 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) fn wall_ms() -> i64 {
+pub(crate) fn system_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -16,8 +16,8 @@ pub(crate) fn wall_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(crate) fn unbound_ms() -> i64 {
-    observe_wall(wall_ms())
+pub(crate) fn wall_ms() -> i64 {
+    observe_wall(system_ms())
 }
 
 fn observe_wall(now: i64) -> i64 {
@@ -30,9 +30,10 @@ fn io_failure(e: io::Error) -> Failure {
 }
 
 pub(crate) fn now_ms(store: Option<&Path>) -> Res<i64> {
+    let sampled = wall_ms();
     match store {
-        Some(store) => issue(store, wall_ms()),
-        None => Ok(unbound_ms()),
+        Some(store) => issue(store, sampled),
+        None => Ok(sampled),
     }
 }
 
@@ -73,8 +74,12 @@ pub(crate) fn issue(store: &Path, sampled_ms: i64) -> Res<i64> {
     issue_locked(store, sampled_ms, None)
 }
 
+pub(super) fn event_ms_locked(store: &Path, history: &[events::Event]) -> Res<i64> {
+    issue_locked(store, wall_ms(), Some(history))
+}
+
 /// The caller holds events.lock. Issued times include samples not yet written to a receipt.
-pub(super) fn issue_locked(
+fn issue_locked(
     store: &Path,
     sampled_ms: i64,
     history: Option<&[events::Event]>,
