@@ -68,6 +68,25 @@ fn planner_keeps_the_callers_engine_and_newest_previous_copy() {
 }
 
 #[test]
+fn an_absent_engine_cannot_displace_the_last_previous_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let previous = register(home, "engine/installed", Class::EngineCopy, json!({}));
+    ledger.touch(&previous, 10).unwrap();
+    let absent = home.join("engine/missing");
+    ledger.register(&absent, Class::EngineCopy, &owner(), json!({})).unwrap();
+    ledger.touch(&absent, 20).unwrap();
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100, "active").unwrap();
+        assert!(
+            !plan.items.iter().any(|item| item.path == ledger::normalize(&previous)),
+            "a missing engine copy must not displace the newest installed previous copy"
+        );
+    }
+}
+
+#[test]
 fn pressure_cleanup_only_removes_safe_classes() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path();

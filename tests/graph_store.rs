@@ -437,6 +437,20 @@ fn correction_advances_after_a_clock_rollback() {
 }
 
 #[test]
+fn memory_lint_distinguishes_absent_research_from_an_unreadable_directory() {
+    let (_temp, home, project) = fixture();
+    let memory = Memory::open(&home).unwrap();
+    let store = axiom::orch::store_for(&home, "p").unwrap();
+    fs::create_dir_all(&store).unwrap();
+    assert!(memory.lint("p", &project).unwrap().is_empty());
+    fs::write(store.join("research"), "not a directory").unwrap();
+    assert!(
+        memory.lint("p", &project).is_err_and(|error| error.kind == "io"),
+        "memory lint must report unreadable research instead of an empty clean result"
+    );
+}
+
+#[test]
 fn typed_record_is_atomic() {
     let (_t, h, p) = fixture();
     let r = record_setup(&h, &p);
