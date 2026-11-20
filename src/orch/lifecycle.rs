@@ -345,6 +345,9 @@ impl<'a> Scan<'a> {
     pub(crate) fn new(store: &'a Path) -> Res<Self> {
         Ok(Self::with_units(store, read_units(store)?))
     }
+    pub(crate) fn with_map(store: &'a Path, map: Map) -> Res<Self> {
+        Ok(Self { map: OnceCell::from(Some(map)), ..Self::new(store)? })
+    }
     pub(crate) fn with_units(store: &'a Path, units: Vec<Unit>) -> Self {
         Self {
             store,

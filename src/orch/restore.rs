@@ -506,8 +506,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             !tagged || names_id(d, &m.id) || names_path(d, &m.paths, false)
         })
         .collect();
-    // One scan serves every unit, so the store is read once instead of once per unit.
-    let scan = super::lifecycle::Scan::new(store)?;
+    let scan = super::lifecycle::Scan::with_map(store, map)?;
     let mut units = Vec::new();
     for u in scan.units().iter().filter(|u| u.track == module) {
         let state = if u.superseded_by().is_some() {
