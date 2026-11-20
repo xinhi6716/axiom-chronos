@@ -1302,16 +1302,8 @@ tests = []
 }
 
 fn real_root(repo: &Path) -> PathBuf {
-    let root = env::var_os("AXIOM_PSTACK_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("third_party/pstack"));
-    let required = guard::require_root(&root);
-    assert!(
-        required.is_ok(),
-        "required pstack tree {}: {:?}",
-        root.display(),
-        required.err()
-    );
+    let root = repo.join("third_party/pstack");
+    guard::require_root(&root).unwrap_or_else(|error| panic!("{error}"));
     root
 }
 
@@ -1367,8 +1359,13 @@ fn real_tree_unit_hashes_current() {
 #[ignore]
 fn real_tree_emit_unit_hashes() {
     let root = real_root(&repo());
-    let text = guard::emit_hashes(&root);
-    let expected = units(&root);
+    let destination = env::var_os("AXIOM_PSTACK_EMIT").map(PathBuf::from);
+    check_unit_hash_emission(&root, destination.as_deref());
+}
+
+fn check_unit_hash_emission(root: &Path, destination: Option<&Path>) {
+    let text = guard::emit_hashes(root);
+    let expected = units(root);
     let mut emitted = BTreeMap::new();
     for line in text.lines() {
         let (id, hash) = line
@@ -1385,8 +1382,8 @@ fn real_tree_emit_unit_hashes() {
         emitted, expected,
         "emit_hashes must include exactly the current units and their hashes"
     );
-    if let Some(destination) = env::var_os("AXIOM_PSTACK_EMIT") {
-        fs::write(PathBuf::from(destination), text).expect("write AXIOM_PSTACK_EMIT output");
+    if let Some(destination) = destination {
+        fs::write(destination, text).expect("write AXIOM_PSTACK_EMIT output");
     }
 }
 

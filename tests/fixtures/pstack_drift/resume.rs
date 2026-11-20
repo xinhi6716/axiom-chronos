@@ -162,17 +162,7 @@ fn fixture_potato_index_is_separate_from_pstack_fragments() {
 #[test]
 fn fixture_real_tree_hash_check_needs_no_output_file() {
     let fixture = Fixture::new();
-    let run = std::process::Command::new(env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "real_tree_emit_unit_hashes"])
-        .env("AXIOM_PSTACK_ROOT", &fixture.root)
-        .env_remove("AXIOM_PSTACK_EMIT")
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "real-tree hash check must run with no output filename:\n{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
+    check_unit_hash_emission(&fixture.root, None);
 }
 
 #[test]
@@ -211,7 +201,6 @@ fn fixture_manual_gates_require_the_vendored_tree() {
     let alternate = fixture._tmp.path().join("alternate-pstack");
     fs::rename(&fixture.root, &alternate).unwrap();
     let evidence = fixture.evidence(&["windows", "linux"]);
-    let missing = format!("missing Pstack tree {}", fixture.root.display());
     let mut failures = Vec::new();
     for gate in ["integration", "release"] {
         let run = std::process::Command::new(env::current_exe().unwrap())
@@ -223,7 +212,11 @@ fn fixture_manual_gates_require_the_vendored_tree() {
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&run.stdout);
-        if run.status.success() || !stdout.contains(&missing) {
+        let rejected_default_root = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("missing Pstack tree "))
+            .any(|path| Path::new(path) == fixture.root);
+        if run.status.success() || !rejected_default_root {
             failures.push(format!("{gate}: {}\n{stdout}", run.status));
         }
     }

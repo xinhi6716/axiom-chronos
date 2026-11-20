@@ -21,8 +21,8 @@ cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored re
 
 `real_tree_emit_unit_hashes` verifies the unit hashes and writes them when
 `AXIOM_PSTACK_EMIT` names an output file.
-`AXIOM_PSTACK_ROOT` optionally selects the reference root; its default is
-`third_party/pstack`. A missing tree is a failure. Enumeration excludes the local
+The integration and release gates require the repository's `third_party/pstack`.
+A missing tree is a failure. Enumeration excludes the local
 `SOURCE.json` wrapper, which authenticates every other file by raw-byte SHA256.
 Unit hashes normalize CRLF; Markdown units also strip trailing line whitespace.
 Directory units hash sorted `relative/path sha256` lines joined by LF.
