@@ -535,10 +535,13 @@ fn committed_candidate_cannot_be_its_own_base() {
     let repo = fixture(&[quantity("dispatch", path, 100)]);
     let base = git(repo.path(), &["rev-parse", "HEAD"]);
     let loosened = quantity("dispatch", path, 200);
+    let added = quantity("duplicate-dispatch", path, 100);
+    let mut ruling = entry("self-ruling", "ruling", path, json!("Accept candidate edits."), Value::Null);
+    ruling["resolves"] = json!([["dispatch", "remove"], ["dispatch", "duplicate-dispatch"]]);
     write(
         repo.path(),
         REGISTRY,
-        &snapshot(&[loosened.clone()]).to_string(),
+        &snapshot(&[loosened.clone(), ruling]).to_string(),
     );
     commit(repo.path(), "loosen prompt gate");
     outcome(
@@ -558,6 +561,143 @@ fn committed_candidate_cannot_be_its_own_base() {
         "registry_conflict",
         "original attempt base still refuses the committed loosened gate",
         &["dispatch"],
+    );
+
+    let add = json!({"op":"add","entry":added});
+    let remove = json!({"op":"remove","entry":{"id":"dispatch"}});
+    let operations = [
+        add.clone(),
+        remove.clone(),
+        json!({"op":"release"}),
+        json!({"op":"operator_action","id":"publish"}),
+    ];
+    let results = operations.map(|change| check_change(repo.path(), &change).err().map(|err| err.kind));
+    assert_eq!(
+        results,
+        [(); 4].map(|()| Some("registry_base".to_owned())),
+        "committed self-rulings cannot authorize base-dependent add, remove, release or operator_action"
+    );
+    for (change, other) in [(add, "duplicate-dispatch"), (remove, "remove")] {
+        outcome(
+            check_change_at(repo.path(), base.trim(), &change),
+            "registry_conflict",
+            "the original attempt base has no ruling for this add or remove",
+            &["dispatch", other],
+        );
+    }
+}
+
+const PACKAGE: &str = "[package]\nname = 'fixture'\nversion = '0.1.0'\nedition = '2021'\n";
+
+#[test]
+fn manifest_cannot_disable_unskippable_cargo_targets() {
+    let mut gate = entry("architecture", "gate", "tests/check.rs", json!("Run architecture tests."), Value::Null);
+    gate["unskippable"] = json!(true);
+    let mut ruling = entry("manifest-ruling", "ruling", "Cargo.toml", json!("Allow ordinary test settings to change."), Value::Null);
+    ruling["resolves"] = json!([["Cargo test targets", "Cargo.toml"]]);
+    let manifest = "Cargo.toml";
+    for (before, after) in [
+        ("", "\nautotests = false\n"),
+        ("", "\n'autotests' = false\n"),
+        ("", "\n[[test]]\nname = 'check'\ntest = false\n"),
+        ("", "\n[[test]]\nname = 'check'\nharness = false\n"),
+        ("", "\n[[test]]\nname = 'check'\nrequired-features = [\n  'disabled',\n]\n"),
+        ("", "\n[[\"te\\u0073t\"]]\nname = 'check'\ntest = false\n"),
+        ("\n[[test]]\nname = 'check'\n", "\n[[test]]\nname = 'check'\npath = 'tests/other.rs'\n"),
+        ("\n[[test]]\nname = 'other'\n", "\n[[test]]\nname = 'other'\npath = './tests/check.rs'\n"),
+    ] {
+        let repo = fixture(&[gate.clone(), ruling.clone()]);
+        write(repo.path(), manifest, &format!("{PACKAGE}{before}"));
+        let base = commit(repo.path(), "manifest base");
+        write(repo.path(), manifest, &format!("{PACKAGE}{after}"));
+        outcome(
+            check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+            "registry_conflict",
+            &format!("unskippable test cannot be disabled via Cargo manifest {after:?}"),
+            &[manifest, "unskippable"],
+        );
+    }
+}
+
+#[test]
+fn desktop_smoke_manifest_cannot_disable_unskippable_cargo_target() {
+    let source = "tests/desktop-smoke/tests/check/main.rs";
+    let mut gate = entry("desktop-smoke-check", "gate", source, json!("Run desktop checks."), Value::Null);
+    gate["source"]["file"] = json!(source);
+    gate["unskippable"] = json!(true);
+    let repo = fixture(&[gate]);
+    let manifest = "tests/desktop-smoke/Cargo.toml";
+    write(repo.path(), manifest, PACKAGE);
+    write(repo.path(), source, "#[test]\nfn rejects_example() {}\n");
+    let base = commit(repo.path(), "desktop-smoke manifest");
+    write(repo.path(), manifest, &format!("{PACKAGE}\n[[test]]\nname = 'check'\ntest = false\n"));
+    commit(repo.path(), "disable desktop-smoke test target");
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "unskippable desktop-smoke test target cannot be disabled via its manifest",
+        &[manifest, "unskippable"],
+    );
+}
+
+#[test]
+fn manifest_test_settings_need_a_scoped_base_ruling() {
+    let repo = fixture(&[]);
+    let manifest = "Cargo.toml";
+    write(repo.path(), manifest, PACKAGE);
+    let base = commit(repo.path(), "ordinary manifest");
+    write(repo.path(), manifest, &format!("{PACKAGE}\n[[test]]\nname = 'check'\ntest = false\n"));
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_conflict",
+        "changing a Cargo test target requires a scoped base ruling",
+        &[manifest, "scoped ruling"],
+    );
+}
+
+#[test]
+fn manifest_read_failure_is_refused() {
+    let repo = fixture(&[]);
+    let manifest = "Cargo.toml";
+    write(repo.path(), manifest, PACKAGE);
+    let base = commit(repo.path(), "readable manifest");
+    fs::remove_file(repo.path().join(manifest)).unwrap();
+    fs::create_dir(repo.path().join(manifest)).unwrap();
+    outcome(
+        check_change_at(repo.path(), &base, &json!({"op":"diff"})),
+        "registry_invalid",
+        "an unreadable Cargo manifest must fail closed",
+        &[manifest],
+    );
+}
+
+#[test]
+fn engine_installs_registry_assets_and_release_preapproval() {
+    let home = tempdir().unwrap();
+    let engine = axiom::engine::plugin_dir(home.path()).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine");
+    for path in [
+        "pstack-map/registry.toml",
+        "registry/ask-by-default.toml",
+        "registry/bugbot-patterns.toml",
+        "registry/failure-actions.json",
+        "registry/gates.json",
+    ] {
+        let expected = fs::read(source.join(path)).unwrap();
+        assert!(
+            fs::read(engine.join(path)).is_ok_and(|actual| actual == expected),
+            "the engine installer must ship registry asset {path}"
+        );
+    }
+    let installed: Value = serde_json::from_slice(&fs::read(engine.join("registry/gates.json")).unwrap()).unwrap();
+    assert!(
+        installed["entries"].as_array().unwrap().iter().any(|row| {
+            row["id"] == "release.publish"
+                && row["kind"] == "operator_gate"
+                && row["scope"] == json!(["module:release"])
+                && row["preapproved_on_green_both"] == true
+        }),
+        "PM-22 release preapproval must ship as a conditional release-scoped gate",
     );
 }
 
