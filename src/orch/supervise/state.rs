@@ -13,11 +13,33 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Stage { Claimed, PrepareWriter, Worker, Verify, ReadyAccept, Accept, Settling, Done, Interrupted, Failed, Held, Released }
+pub(super) enum Stage {
+    Claimed,
+    PrepareWriter,
+    Worker,
+    Verify,
+    ReadyAccept,
+    Accept,
+    Settling,
+    Done,
+    Interrupted,
+    Failed,
+    Held,
+    Released,
+}
 
 impl Stage {
     pub fn active(self) -> bool {
-        matches!(self, Self::Claimed | Self::PrepareWriter | Self::Worker | Self::Verify | Self::ReadyAccept | Self::Accept | Self::Settling)
+        matches!(
+            self,
+            Self::Claimed
+                | Self::PrepareWriter
+                | Self::Worker
+                | Self::Verify
+                | Self::ReadyAccept
+                | Self::Accept
+                | Self::Settling
+        )
     }
 }
 
@@ -55,7 +77,9 @@ pub(super) struct Journal {
 
 pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Res<Option<T>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| Failure::new("supervisor_state", format!("{}: {e}", path.display()))),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| Failure::new("supervisor_state", format!("{}: {e}", path.display()))),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(io(err)),
     }
@@ -67,7 +91,13 @@ pub(super) fn write(path: &Path, value: &impl Serialize) -> Res<()> {
 }
 
 pub(super) fn lock_file(path: &Path) -> Res<File> {
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(io)
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io)
 }
 
 pub(super) fn load(store: &Path) -> Res<Journal> {
@@ -80,14 +110,23 @@ fn update<T>(store: &Path, f: impl FnOnce(&mut Journal) -> Res<(T, bool)>) -> Re
     loop {
         match lock.try_lock() {
             Ok(()) => break,
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Err(TryLockError::WouldBlock) => return Err(Failure::new("lock_timeout", "supervise-state.lock holder unknown")),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(Failure::new(
+                    "lock_timeout",
+                    "supervise-state.lock holder unknown",
+                ))
+            }
             Err(TryLockError::Error(e)) => return Err(io(e)),
         }
     }
     let mut journal = load(store)?;
     let (result, changed) = f(&mut journal)?;
-    if changed { write(&store.join("supervise-steps.json"), &journal)?; }
+    if changed {
+        write(&store.join("supervise-steps.json"), &journal)?;
+    }
     Ok(result)
 }
 
@@ -100,12 +139,17 @@ pub(super) fn hold(store: &Path, held: bool) -> Res<Value> {
                 entry.stage = Stage::Released;
             }
         }
-        Ok((json!({"held": held, "steps": j.entries, "next": if held { "resume" } else { "dispatch_ready" }}), changed))
+        Ok((
+            json!({"held": held, "steps": j.entries, "next": if held { "resume" } else { "dispatch_ready" }}),
+            changed,
+        ))
     })
 }
 
 pub(super) fn set_stopped(store: &Path, stopped: bool) -> Res<()> {
-    if !store.is_dir() && stopped { return Ok(()); }
+    if !store.is_dir() && stopped {
+        return Ok(());
+    }
     update(store, |j| {
         let changed = j.stopped != stopped;
         j.stopped = stopped;
@@ -115,35 +159,91 @@ pub(super) fn set_stopped(store: &Path, stopped: bool) -> Res<()> {
 
 pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Option<Lease>> {
     update(store, |j| {
-        if j.stopped || j.held || j.entries.get(unit).is_some_and(|entry| entry.stage != Stage::Released) {
+        if j.stopped
+            || j.held
+            || j.entries
+                .get(unit)
+                .is_some_and(|entry| entry.stage != Stage::Released)
+        {
             return Ok((None, false));
         }
-        let fence = j.next_fence.checked_add(1).ok_or_else(|| Failure::new("fence_exhausted", "supervisor fencing counter exhausted"))?;
+        let fence = j.next_fence.checked_add(1).ok_or_else(|| {
+            Failure::new("fence_exhausted", "supervisor fencing counter exhausted")
+        })?;
         j.next_fence = fence;
-        let lease = Lease { owner: owner.clone(), attempt_id: base::unique(), fence, expires_ms: now.saturating_add(LEASE_MS) };
-        j.entries.insert(unit.into(), Entry { lease: lease.clone(), stage: Stage::Claimed, message: None,
-            writer: None, receipt_open: false, usage: Usage::default(), completed: vec![] });
+        let lease = Lease {
+            owner: owner.clone(),
+            attempt_id: base::unique(),
+            fence,
+            expires_ms: now.saturating_add(LEASE_MS),
+        };
+        j.entries.insert(
+            unit.into(),
+            Entry {
+                lease: lease.clone(),
+                stage: Stage::Claimed,
+                message: None,
+                writer: None,
+                receipt_open: false,
+                usage: Usage::default(),
+                completed: vec![],
+            },
+        );
         Ok((Some(lease), true))
     })
 }
 
-pub(super) fn checkpoint(store: &Path, unit: &str, lease: &Lease, from: Stage, change: impl FnOnce(&mut Entry)) -> Res<()> {
+pub(super) fn checkpoint(
+    store: &Path,
+    unit: &str,
+    lease: &Lease,
+    from: Stage,
+    change: impl FnOnce(&mut Entry),
+) -> Res<()> {
     update(store, |j| {
-        let entry = j.entries.get_mut(unit).filter(|e| e.lease.fence == lease.fence && e.lease.owner == lease.owner
-            && e.lease.attempt_id == lease.attempt_id && e.lease.expires_ms > now_ms() && e.stage == from)
-            .ok_or_else(|| Failure::new("conflict", format!("stale supervisor lease or step for {unit}")))?;
+        let entry = j
+            .entries
+            .get_mut(unit)
+            .filter(|e| {
+                e.lease.fence == lease.fence
+                    && e.lease.owner == lease.owner
+                    && e.lease.attempt_id == lease.attempt_id
+                    && e.lease.expires_ms > now_ms()
+                    && e.stage == from
+            })
+            .ok_or_else(|| {
+                Failure::new(
+                    "conflict",
+                    format!("stale supervisor lease or step for {unit}"),
+                )
+            })?;
         let previous = entry.stage;
         change(entry);
-        if previous != entry.stage && (j.held || j.stopped) && matches!(entry.stage, Stage::PrepareWriter | Stage::Worker | Stage::Verify | Stage::Accept) {
+        if previous != entry.stage
+            && (j.held || j.stopped)
+            && matches!(
+                entry.stage,
+                Stage::PrepareWriter | Stage::Worker | Stage::Verify | Stage::Accept
+            )
+        {
             return Err(Failure::new("interrupted", "supervisor held or stopped"));
         }
         Ok(((), true))
     })
 }
 
-pub(super) fn transition(store: &Path, unit: &str, lease: &Lease, from: Stage, to: Stage, message: Option<String>) -> Res<()> {
+pub(super) fn transition(
+    store: &Path,
+    unit: &str,
+    lease: &Lease,
+    from: Stage,
+    to: Stage,
+    message: Option<String>,
+) -> Res<()> {
     checkpoint(store, unit, lease, from, |entry| {
-        if message.is_none() && to != Stage::Interrupted && !entry.completed.contains(&from) { entry.completed.push(from); }
+        if message.is_none() && to != Stage::Interrupted && !entry.completed.contains(&from) {
+            entry.completed.push(from);
+        }
         entry.stage = to;
         entry.message = message;
     })
@@ -158,7 +258,9 @@ fn maintain_at(store: &Path, owner: &Owner, renew: bool, now: u64) -> Res<Vec<(S
         let mut changed = false;
         let mut lost = vec![];
         for (unit, entry) in &mut j.entries {
-            if !entry.stage.active() { continue; }
+            if !entry.stage.active() {
+                continue;
+            }
             if entry.lease.expires_ms > now && entry.lease.owner == *owner {
                 if renew {
                     entry.lease.expires_ms = now.saturating_add(LEASE_MS);
@@ -166,15 +268,23 @@ fn maintain_at(store: &Path, owner: &Owner, renew: bool, now: u64) -> Res<Vec<(S
                 }
             } else if entry.lease.expires_ms <= now {
                 if entry.stage == Stage::ReadyAccept && entry.writer.is_some() {
-                    j.next_fence = j.next_fence.checked_add(1).ok_or_else(|| Failure::new("fence_exhausted", "supervisor fencing counter exhausted"))?;
+                    j.next_fence = j.next_fence.checked_add(1).ok_or_else(|| {
+                        Failure::new("fence_exhausted", "supervisor fencing counter exhausted")
+                    })?;
                     entry.lease.fence = j.next_fence;
                     entry.lease.owner = owner.clone();
                     entry.lease.expires_ms = now.saturating_add(LEASE_MS);
                     changed = true;
                     continue;
                 }
-                if entry.receipt_open && entry.stage != Stage::Settling { lost.push((unit.clone(), entry.clone())); }
-                entry.stage = if entry.stage == Stage::Claimed { Stage::Released } else { Stage::Interrupted };
+                if entry.receipt_open && entry.stage != Stage::Settling {
+                    lost.push((unit.clone(), entry.clone()));
+                }
+                entry.stage = if entry.stage == Stage::Claimed {
+                    Stage::Released
+                } else {
+                    Stage::Interrupted
+                };
                 entry.message = Some("lease expired".into());
                 changed = true;
             }

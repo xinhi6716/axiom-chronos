@@ -1,12 +1,16 @@
 use crate::base::{Failure, Res};
 use crate::seams::contracts::{InputTooLarge, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE};
 use serde_json::Value;
-use std::{path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+pub(crate) mod cycle;
+mod gaps;
 mod pool;
 mod process;
 mod state;
-pub(crate) mod cycle;
 
 const LEASE_MS: u64 = 30_000;
 
@@ -35,7 +39,11 @@ pub fn preflight(sections: &[(&str, &str)]) -> Result<(), InputTooLarge> {
     for &(section, text) in sections {
         chars = chars.saturating_add(text.chars().count());
         if chars > CODEX_INPUT_LIMIT {
-            return Err(InputTooLarge { section: section.to_owned(), chars, limit: CODEX_INPUT_LIMIT });
+            return Err(InputTooLarge {
+                section: section.to_owned(),
+                chars,
+                limit: CODEX_INPUT_LIMIT,
+            });
         }
     }
     Ok(())
@@ -46,7 +54,11 @@ fn io(err: impl std::fmt::Display) -> Failure {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 impl From<InputTooLarge> for Failure {

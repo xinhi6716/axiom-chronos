@@ -186,20 +186,22 @@ fn lean_settings() -> Value {
 }
 
 #[test]
-fn codex_worker_gets_the_server_when_both_conditions_hold() {
-    let f = fixture(true, true);
-    let server = json!({"command":"codegraph","args":["serve","--mcp"],"env":{"CODEGRAPH_TELEMETRY":"0"},"cwd":f.project,"enabled":true});
-    let mut expected = lean_settings();
-    expected["mcp_servers"]["codegraph"] = server.clone();
+fn codex_worker_uses_the_index_without_an_external_graph_server() {
+    let f = fixture(false, false);
+    fs::write(f.project.join("reader.py"), "def read():\n    return 1\n").unwrap();
+    let server = json!({"command":env!("CARGO_BIN_EXE_axiom"),"args":["bridge"],"env":{"AXIOM_DATA_HOME":f.root.join("home")},"cwd":f.project,"enabled":true,"enabled_tools":["graph_explore"]});
     for configured in [false, true] {
+        let mut expected = lean_settings();
+        expected["mcp_servers"]["axiom-graph"] = server.clone();
+        if configured { expected["mcp_servers"]["codegraph"] = json!({"enabled":false}); }
         let (report, thread) = codex_call(&f, true, configured);
         assert_eq!(thread["config"], expected, "{configured}");
-        assert_eq!(report["disabled"]["mcp_servers"], json!(["node_repl"]));
+        assert_eq!(report["disabled"]["mcp_servers"], if configured { json!(["codegraph","node_repl"]) } else { json!(["node_repl"]) });
     }
     let (report, thread) = codex_call(&f, false, false);
     assert_eq!(
         thread["config"],
-        json!({"mcp_servers":{"codegraph":server}})
+        json!({"mcp_servers":{"axiom-graph":server}})
     );
     assert!(report["disabled"].is_null());
 }

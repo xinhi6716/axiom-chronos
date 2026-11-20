@@ -225,7 +225,10 @@ impl PoolFixture {
 }
 
 impl Neighbours for PoolFixture {
-    fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> { Ok(self.units.iter().take(free).cloned().collect()) }
+    fn ready_units(&self, _: &Path, free: usize) -> Res<Vec<String>> {
+        if self.fault=="no_ready" { return Ok(vec![]); }
+        Ok(self.units.iter().take(free).cloned().collect())
+    }
     fn brief(&self, _: &Path, unit: &str) -> Res<String> {
         self.calls.lock().unwrap().briefs.push(unit.into());
         Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
@@ -404,8 +407,7 @@ fn next_brief_is_prepared_while_a_slot_is_busy() {
 
 #[test]
 fn tool_gap_opens_follow_on_unit() {
-    let f = PoolFixture::new(1,1,"");
-    pause::pause(&f.store).unwrap();
+    let f = PoolFixture::new(1,1,"no_ready");
     let post = || axiom::orch::events::append_event(&f.store,"tool_gap",Some("mu0"),Some("u0"),
         json!({"unit":"u0","check":"journey","class":"C01","missing_tool":"journey recorder"})).unwrap();
     post(); post();

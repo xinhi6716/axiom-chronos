@@ -1,7 +1,7 @@
 use super::{slots, AppServer, SANDBOXES};
 use crate::{
     base::{self, Failure, Res},
-    codegraph,
+    graph::code,
 };
 use serde_json::{json, Map, Value};
 use std::{
@@ -181,7 +181,10 @@ impl AppServer {
         {
             thread["developerInstructions"] = json!(s);
         }
-        let graph = codegraph::enabled(Path::new(&req.cwd));
+        let graph = if read_access.is_none() && slots_root.is_none() {
+            let health = code::health(&self.slots_home, Path::new(&req.cwd))?;
+            health.files > 0 && matches!(health.state.as_str(), "ready" | "partial")
+        } else { false };
         let disabled = if req.lean {
             let installed = self
                 .request("plugin/installed", json!({"cwds":[req.cwd]}))
@@ -204,7 +207,7 @@ impl AppServer {
                 .as_object()
                 .into_iter()
                 .flat_map(|m| m.keys().cloned())
-                .filter(|name| !graph || name != codegraph::NAME)
+                .filter(|name| !graph || name != "axiom-graph")
                 .collect();
             servers.sort();
             let plugin_config: Map<String, Value> = plugins
@@ -227,7 +230,12 @@ impl AppServer {
             Value::Null
         };
         if graph {
-            thread["config"]["mcp_servers"][codegraph::NAME] = codegraph::codex_server(&req.cwd);
+            let exe = std::env::current_exe().map_err(|e| Failure::new("io", e.to_string()))?;
+            let bin = if exe.file_stem().is_some_and(|s| s == "axiom") { exe } else {
+                std::env::var_os("AXIOM_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("axiom"))
+            };
+            thread["config"]["mcp_servers"]["axiom-graph"] = json!({"command":bin,"args":["bridge"],
+                "enabled_tools":["graph_explore"],"enabled":true,"cwd":req.cwd,"env":{"AXIOM_DATA_HOME":self.slots_home}});
         }
         if set_env {
             let set: Map<String, Value> = env
