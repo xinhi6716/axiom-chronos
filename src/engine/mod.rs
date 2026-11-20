@@ -152,6 +152,7 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("paper/reviewer.schema.json", include_str!("../../engine/paper/reviewer.schema.json")),
     ("paper/templates/registry.json", include_str!("../../engine/paper/templates/registry.json")),
     ("paper/presets/journals.json", include_str!("../../engine/paper/presets/journals.json")),
+    ("paper/presets/venues.json", include_str!("../../engine/paper/presets/venues.json")),
     ("paper/policies/ai-use.json", include_str!("../../engine/paper/policies/ai-use.json")),
     ("paper/templates/main.tex", include_str!("../../engine/paper/templates/main.tex")),
     ("paper/prompts/draft.md", include_str!("../../engine/paper/prompts/draft.md")),

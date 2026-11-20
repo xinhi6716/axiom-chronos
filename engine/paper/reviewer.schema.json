@@ -48,7 +48,8 @@
               "journal_rules",
               "clarity",
               "disclosure",
-              "figure_table"
+              "figure_table",
+              "contribution_novelty"
             ]
           },
           "issue": {
@@ -65,6 +66,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "scores": {
+      "type": "object"
     }
   }
 }
