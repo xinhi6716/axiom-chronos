@@ -2418,24 +2418,53 @@ print(json.dumps(row))
     #[test]
     #[cfg(windows)]
     fn cross_host_fulltest_dispatches_the_composed_linux_runner() {
-        isolated("installed_evidence::cross_host_fulltest_dispatches_the_composed_linux_runner", |root| {
-            fn runner(repo: &Path, command: &str, _: Duration) -> axiom::base::Res<axiom::base::proc::ShellRun> {
-                assert!(repo.join("candidate.txt").is_file());
-                assert_eq!(command, "rustc -V && cargo -V");
-                Err(axiom::base::Failure::new("runner_probe", "composed Linux runner reached"))
-            }
-            axiom::install_accept_gates!(axiom::engine::policy, self::skills, self::playbook, self::prose, runner).unwrap();
-            let work = root.join("work");
-            let store = root.join("store");
-            fs::create_dir(&work).unwrap();
-            fs::create_dir(&store).unwrap();
-            fulltest_fixture(&work, &store);
-            let out = orch::run(&store, &["fulltest".into(), "--platform".into(), "linux".into(),
-                "--repo".into(), work.to_str().unwrap().into()], false, false);
-            let record: Value = serde_json::from_slice(&fs::read(store.join("evidence/full.jsonl")).unwrap()).unwrap();
-            assert!(out.exit_code != 0 && record["cause"] == "runner_probe",
+        isolated(
+            "installed_evidence::cross_host_fulltest_dispatches_the_composed_linux_runner",
+            |root| {
+                fn runner(
+                    repo: &Path,
+                    command: &str,
+                    _: Duration,
+                ) -> axiom::base::Res<axiom::base::proc::ShellRun> {
+                    assert!(repo.join("candidate.txt").is_file());
+                    assert_eq!(command, "rustc -V && cargo -V");
+                    Err(axiom::base::Failure::new(
+                        "runner_probe",
+                        "composed Linux runner reached",
+                    ))
+                }
+                axiom::install_accept_gates!(
+                    axiom::engine::policy,
+                    self::skills,
+                    self::playbook,
+                    self::prose,
+                    runner
+                )
+                .unwrap();
+                let work = root.join("work");
+                let store = root.join("store");
+                fs::create_dir(&work).unwrap();
+                fs::create_dir(&store).unwrap();
+                fulltest_fixture(&work, &store);
+                let out = orch::run(
+                    &store,
+                    &[
+                        "fulltest".into(),
+                        "--platform".into(),
+                        "linux".into(),
+                        "--repo".into(),
+                        work.to_str().unwrap().into(),
+                    ],
+                    false,
+                    false,
+                );
+                let record: Value =
+                    serde_json::from_slice(&fs::read(store.join("evidence/full.jsonl")).unwrap())
+                        .unwrap();
+                assert!(out.exit_code != 0 && record["cause"] == "runner_probe",
                 "the public cross-host FULL TEST must record the outcome of the runner supplied by composition: {record}");
-        });
+            },
+        );
     }
 
     #[test]
@@ -2447,7 +2476,8 @@ print(json.dumps(row))
                     axiom::engine::policy,
                     self::skills,
                     self::playbook,
-                    self::prose
+                    self::prose,
+                    axiom::linux::run_validation
                 );
                 assert!(result.is_ok() && missing().is_empty(),
                 "one production installation must connect all six evidence gates: {:?}, {result:?}", missing());
@@ -2476,7 +2506,10 @@ print(json.dumps(row))
                 );
                 let (home, store, work) = fixture(root);
                 ci_and_linux(root, &work);
-                let patterns = axiom::engine::pstack::skill("typescript-best-practices/references/patterns.md").unwrap();
+                let patterns = axiom::engine::pstack::skill(
+                    "typescript-best-practices/references/patterns.md",
+                )
+                .unwrap();
                 let digest = verify_and_pack(&home, &store, &work, &patterns);
                 let fields = axiom::playbook::reply_fields(axiom::playbook::Playbook::BugFix);
                 assert!(

@@ -73,6 +73,7 @@ pub fn review_context(store: &Path) -> Res<(Option<String>, String, bool)> {
 
 #[doc(hidden)]
 pub fn bind(
+    linux_runner: validation::LinuxRunner,
     reviewers: fn(&Path) -> Res<Vec<&'static str>>,
     fields: fn(&str) -> Option<(String, Vec<&'static str>)>,
     prose: fn(&str, &str) -> Vec<String>,
@@ -95,9 +96,7 @@ pub fn bind(
             }
             let bound = [
                 validation::CI_FULL_PROVENANCE.set(verify_ci).is_ok(),
-                validation::LINUX_RUNNER
-                    .set(crate::linux::run_validation)
-                    .is_ok(),
+                validation::LINUX_RUNNER.set(linux_runner).is_ok(),
                 super::REQUIRED_REVIEWS.set(reviewers).is_ok(),
                 report::PLAYBOOK_REPLY_FIELDS.set(fields).is_ok(),
                 report::PROSE_CHECK.set(prose).is_ok(),
@@ -119,9 +118,6 @@ pub fn bind(
 #[macro_export]
 macro_rules! install_accept_gates {
     ($policy:path, $skills:path, $playbook:path, $prose:path, $linux:path) => {{
-        $crate::install_accept_gates!($policy, $skills, $playbook, $prose)
-    }};
-    ($policy:path, $skills:path, $playbook:path, $prose:path) => {{
         use $crate::orch::evidence::installation;
         use $playbook as playbook;
         use $policy as policy;
@@ -129,6 +125,7 @@ macro_rules! install_accept_gates {
         use $skills as skills;
 
         installation::bind(
+            $linux,
             |store| {
                 use policy::ReviewerMode::{AstraMax, Both, Claude};
                 let settings = policy::load(store)?;
