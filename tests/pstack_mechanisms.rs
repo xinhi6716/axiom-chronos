@@ -12,11 +12,15 @@ fn session() -> tempfile::TempDir {
 }
 
 fn call(home: &Path, agent: bool, tool: &str, input: Value) -> Value {
+    call_as(home, agent.then_some("chronos:dispatcher"), tool, input)
+}
+
+fn call_as(home: &Path, agent: Option<&str>, tool: &str, input: Value) -> Value {
     let mut e = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":home,
         "tool_name":tool,"tool_input":input});
-    if agent {
+    if let Some(role) = agent {
         e["agent_id"] = json!("a");
-        e["agent_type"] = json!("chronos:dispatcher");
+        e["agent_type"] = json!(role);
     }
     hook::handle(&e, Some(home), false).unwrap_or_default()["hookSpecificOutput"].clone()
 }
@@ -41,6 +45,70 @@ fn dispatcher_sleep_loop_denied() {
     for (tool, command) in [("Bash", "while true; do sleep 60; done"), ("PowerShell", "Start-Sleep -Seconds 60")] {
         denied(call(h.path(), true, tool, json!({"command":command})), "poll");
     }
+}
+
+#[test]
+fn shell_reads_can_search_for_poll_and_mutation_words() {
+    let h = session();
+    for command in [
+        "cat src/orch/watch.rs",
+        "grep -rn sleep src",
+        "rg deploy docs",
+        "rg \"orch status\"",
+        "rg 'sleep|watch; git push' docs | head -20",
+        "rg 'build & publish' docs",
+    ] {
+        for agent in [false, true] {
+            let out = call(h.path(), agent, "Bash", json!({"command":command}));
+            assert!(out.is_null(), "read-only search must be allowed: {command}: {out}");
+        }
+    }
+    for command in ["git status && sleep 60", "echo start; axiom orch --json status", "watch git status"] {
+        denied(call(h.path(), true, "Bash", json!({"command":command})), "poll");
+    }
+    denied(call(h.path(), true, "Bash", json!({"command":"echo start && git push origin topic"})), "approval");
+    let out = call(h.path(), true, "PowerShell", json!({"command":"Get-Content src/orch/watch.rs"}));
+    denied(out, "cannot be checked as read-only");
+}
+
+#[test]
+fn wish_core_can_record_only_its_planning_artifacts() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let wish = goal::open(home.path(), "s", "wish", repo.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(home.path(), &wish).unwrap();
+    let write = |role, path| call_as(home.path(), role, "Write", json!({"file_path":path}));
+
+    for file in ["astra/review.json", "astra/plan-final.md", "astra/ruling.md"] {
+        let out = write(None, store.join(file));
+        assert!(out.is_null(), "core must be able to record {file}: {out}");
+        denied(write(Some("chronos:architect"), store.join(file)), "through orch");
+        denied(write(None, home.path().join("orchestrate/other").join(file)), "through orch");
+    }
+    for file in ["modules.md", "decisions.md", "decisions.tsv", "astra/other.md"] {
+        denied(write(None, store.join(file)), "through orch");
+    }
+}
+
+#[test]
+fn architect_can_publish_the_active_change_map_for_dispatch() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let wish = goal::open(home.path(), "s", "wish", repo.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(home.path(), &wish).unwrap();
+    let path = store.join("modules.md");
+    let role = Some("chronos:architect");
+    let map = "## sample\nPURPOSE sample\nPATHS src/\nDEPENDS none\nCONTRACT sample\nACCEPT `echo validate`\nFULL TEST echo suite\n";
+    let write = || call_as(home.path(), role, "Write", json!({"file_path":path,"content":map}));
+    denied(write(), "through orch");
+    goal::set_mode(home.path(), "s", "change").unwrap();
+    let out = write();
+    assert!(out.is_null(), "architect must be able to publish the active change map: {out}");
+    fs::write(&path, map).unwrap();
+    let dispatch = call(home.path(), false, "Agent", json!({"subagent_type":"chronos:dispatcher","prompt":"Build the sample module."}));
+    assert_eq!(dispatch["permissionDecision"], "allow", "the core can start a foreground dispatcher: {dispatch}");
+    denied(call_as(home.path(), role, "Write", json!({"file_path":home.path().join("orchestrate/other/modules.md")})), "through orch");
+    denied(call_as(home.path(), Some("chronos:dispatcher"), "Write", json!({"file_path":path})), "briefs");
 }
 
 #[test]
