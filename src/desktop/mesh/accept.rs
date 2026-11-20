@@ -195,25 +195,28 @@ const COMPONENTS_IMPORT: &str = "use crate::desktop::components::{Button, IconBu
 fn foreign_popup_menus(source: &str) -> Vec<String> {
     use proc_macro2::{TokenStream, TokenTree};
 
-    fn scan(stream: TokenStream, found: &mut Vec<String>) {
-        let mut tokens = stream.into_iter().peekable();
-        let mut after_colon = false;
-        while let Some(token) = tokens.next() {
-            match &token {
-                TokenTree::Group(group) => scan(group.stream(), found),
+    fn scan(stream: TokenStream, mut importing: bool, found: &mut Vec<String>) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for (i, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => scan(group.stream(), importing, found),
+                TokenTree::Ident(name) if name == "use" => importing = true,
+                TokenTree::Punct(p) if p.as_char() == ';' => importing = false,
                 TokenTree::Ident(name) if name == "PopupMenu" => {
-                    let bare_path = !after_colon
-                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ':');
-                    if !bare_path { found.push(name.to_string()); }
+                    let before = &tokens[..i];
+                    let qualified = matches!(before, [.., TokenTree::Punct(a), TokenTree::Punct(b)]
+                        if a.as_char() == ':' && b.as_char() == ':');
+                    let declared = matches!(before, [.., TokenTree::Ident(keyword)]
+                        if matches!(keyword.to_string().as_str(), "struct" | "enum" | "type" | "union" | "mod" | "trait"));
+                    if importing || qualified || declared { found.push(name.to_string()); }
                 }
                 _ => {}
             }
-            after_colon = matches!(token, TokenTree::Punct(p) if p.as_char() == ':');
         }
     }
 
     let mut found = Vec::new();
-    scan(source.replace(COMPONENTS_IMPORT, "").parse().unwrap(), &mut found);
+    scan(source.replace(COMPONENTS_IMPORT, "").parse().unwrap(), false, &mut found);
     found
 }
 

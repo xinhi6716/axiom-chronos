@@ -81,7 +81,8 @@ impl PopupMenu {
         true
     }
     fn item_colors(&self, selected: bool) -> ButtonColors {
-        button_colors(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, &self.tokens)
+        let variant = if selected { ButtonVariant::Primary } else { ButtonVariant::Ghost };
+        button_colors(variant, &self.tokens)
     }
     fn focus_ring(&self, focused: bool) -> Vec<gpui_kit::BoxShadow> {
         ring(focused, &self.tokens)
@@ -209,15 +210,19 @@ impl RenderOnce for PopupMenu {
                 } => {
                     let selected = selection == Some(index);
                     let colors = if selected { highlighted } else { normal };
-                    let mut item = div().id(id).test_support().role(Role::MenuItem)
-                        .aria_label(label.clone()).aria_selected(selected)
-                        .px(space(Density::default(), Step::Sm)).py(space(Density::default(), Step::Xs))
-                        .rounded(radius(Radius::Sm)).bg(colors.background)
+                    let mut item = div().id(id).test_support()
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .aria_selected(selected)
+                        .px(space(Density::default(), Step::Sm))
+                        .py(space(Density::default(), Step::Xs))
+                        .rounded(radius(Radius::Sm))
+                        .bg(colors.background)
                         .text_color(if enabled { colors.foreground } else { self.tokens.muted })
                         .child(label);
                     if enabled {
                         let dismiss = self.dismiss.clone();
-                        item = item.cursor_pointer().hover(move |style| style.bg(colors.hover))
+                        item = item.cursor_pointer().hover(move |style| style.bg(colors.pressed))
                             .on_click(move |_, window, cx| {
                                 handler(window, cx);
                                 if let Some(dismiss) = &dismiss { dismiss(window, cx); }
