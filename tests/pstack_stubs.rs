@@ -132,10 +132,10 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
     assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
-    compose();
     assert!(seams::graph_tx().is_ok(), "the CLI entry must install graph transactions");
     assert!(seams::claude_call().is_ok());
     assert!(seams::repo_ops().is_ok());
+    compose();
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);
