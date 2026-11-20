@@ -27,6 +27,10 @@ fn has_console() -> bool {
 fn no_window(has_console: bool) -> bool {
     !has_console
 }
+pub fn checked_cmd(program: impl AsRef<std::ffi::OsStr>) -> Res<Command> {
+    super::locks::child_allowed()?;
+    Ok(cmd(program))
+}
 pub fn command(argv: &[String]) -> Command {
     let mut c = cmd(argv.first().map(String::as_str).unwrap_or(""));
     c.args(argv.iter().skip(1));
@@ -38,6 +42,7 @@ pub fn command(argv: &[String]) -> Command {
     c
 }
 pub fn spawn_group(command: &mut Command) -> std::io::Result<Child> {
+    super::locks::child_allowed().map_err(std::io::Error::other)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -232,6 +237,7 @@ pub fn run_shell_env(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Res<ShellRun> {
+    super::locks::child_allowed()?;
     #[cfg(unix)]
     let args = vec!["sh".into(), "-c".into(), cmd.into()];
     #[cfg(windows)]

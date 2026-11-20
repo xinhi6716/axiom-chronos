@@ -5,6 +5,11 @@ pub fn compose() {
     COMPOSED.get_or_init(|| {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        crate::orch::ext::install_engine(crate::orch::ext::EngineCommands {
+            arena: crate::engine::arena::command,
+            help: crate::engine::pstack::help_command,
+            sharpen: crate::engine::pstack::sharpen_command,
+        });
     });
 }
 

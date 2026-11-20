@@ -2,9 +2,9 @@ use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -35,16 +35,23 @@ fn io(e: std::io::Error) -> Failure {
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
-fn lock(store: &Path) -> Res<File> {
+pub(crate) struct EventLock { store: PathBuf, _guard: base::locks::FileGuard }
+pub(crate) fn lock_within(store: &Path, op: &str, deadline: Instant) -> Res<EventLock> {
     fs::create_dir_all(store).map_err(io)?;
-    let f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(store.join("events.lock"))
-        .map_err(io)?;
-    f.lock().map_err(io)?;
-    Ok(f)
+    let guard = base::locks::file(&store.join("events.lock"), base::locks::Rank::Events, op, deadline)?;
+    Ok(EventLock { store: store.to_owned(), _guard: guard })
+}
+impl EventLock {
+    pub(crate) fn verified_once(&self, module: &str, attempt: &str) -> Res<()> {
+        let (events, len) = load(&self.store)?;
+        if !events.iter().any(|e| e.kind == MODULE_VERIFIED && e.module.as_deref() == Some(module) && e.data["attempt"] == attempt) {
+            append_locked(&self.store, &events, len, MODULE_VERIFIED, Some(module), None, json!({"attempt":attempt}))?;
+        }
+        Ok(())
+    }
+}
+fn lock(store: &Path) -> Res<EventLock> {
+    lock_within(store, "update events", base::locks::Rank::Events.deadline())
 }
 
 // Return the length of the valid prefix too, so an interrupted append can be repaired.
@@ -65,7 +72,14 @@ fn parse(bytes: &[u8]) -> Res<(Vec<Event>, usize)> {
     }
     Ok((events, offset))
 }
+#[cfg(test)]
+thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) fn take_test_reads() -> usize { READS.replace(0) }
+
 fn load(store: &Path) -> Res<(Vec<Event>, usize)> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     match fs::read(store.join("events.jsonl")) {
         Ok(bytes) => parse(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], 0)),
@@ -424,6 +438,11 @@ pub struct Progress {
 }
 
 pub fn append_progress(store: &Path, p: &Progress) -> Res<Option<Event>> {
-    let _ = (store, p);
-    Ok(None)
+    append_event_within(store, p, base::locks::Rank::Events.deadline()).map(Some)
+}
+
+pub fn append_event_within(store: &Path, ev: &Progress, deadline: Instant) -> Res<Event> {
+    let _guard = lock_within(store, ev.kind.as_str(), deadline)?;
+    let (events, len) = load(store)?;
+    append_locked(store, &events, len, ev.kind.as_str(), None, Some(&ev.unit), json!({"attempt":ev.attempt, "detail":ev.detail}))
 }
