@@ -43,9 +43,25 @@ fn tests_first_records_actual_turns_and_selfcheck_is_confined() {
         assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must record NOT_RUN before launching an unconfined process");
         assert_eq!(turns.len(),2,"only tests-first and implementation may start");
         assert!(orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.unit.as_deref()==Some("one") && e.data["step"]=="selfcheck" && e.data["status"]=="NOT_RUN"));
+        let resumed=f.run("one",true);
+        assert_eq!(resumed["error"]["kind"], "sandbox_unavailable","resuming a built unit must not bypass its required self-check: {resumed}");
+        assert_eq!(f.turns(),2,"a protected resume must preserve the verified worker result");
     }
     let spend=orch::events::read_events(&f.store,0).unwrap().into_iter().find(|e|e.kind=="role_spend").unwrap();
     assert_eq!(spend.data["output_tokens"],80,"meter tests-first and implementation together");
+}
+
+#[test]
+fn absent_extreme_usage_remains_unknown() {
+    use axiom::codex::{extreme, AppServer, RunRequest};
+    let temp=common::temp();
+    extreme::set(temp.path(),true).unwrap();
+    let server=AppServer::new(common::fake("fake_codex")).with_slots_home(temp.path().into());
+    let result=server.run(&RunRequest{brief:"BADMODEL".into(),cwd:temp.path().display().to_string(),model:"gpt-6.2-sol".into(),
+        sandbox:"read-only".into(),effort:None,output_schema:None,developer_instructions:None,timeout_s:30,lean:false,keep_plugins:vec![],web_search:false}).unwrap();
+    assert!(result["usage"].is_null());
+    assert_eq!(result["extension_usage"]["status"],"unknown","an unmetered extreme turn must disclose unknown usage");
+    assert!(axiom::usage::extensions::read(temp.path()).unwrap().0.is_empty(),"missing provider counts must never become a numeric zero receipt");
 }
 
 #[test]

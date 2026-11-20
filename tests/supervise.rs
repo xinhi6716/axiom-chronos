@@ -153,6 +153,7 @@ struct Calls {
     releases: Vec<String>,
     settlements: Vec<(String, AttemptEnd)>,
     briefs: Vec<String>,
+    writers: Vec<(String, Instant)>,
 }
 
 struct PoolFixture {
@@ -235,6 +236,7 @@ impl Neighbours for PoolFixture {
     }
     fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> { Ok(()) }
     fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
+        self.calls.lock().unwrap().writers.push((unit.into(),Instant::now()));
         if self.fault == "merge_cut" { return Err(axiom::base::Failure::new("interrupted","merge outcome unknown")); }
         Ok(self.writer(unit))
     }
@@ -252,6 +254,7 @@ impl Neighbours for PoolFixture {
             axiom::base::atomic_write(&path, &serde_json::to_vec(&journal).unwrap()).unwrap();
         }
         if self.fault == "invalid_accept" { return Ok(json!({})); }
+        if self.fault == "review" { return Ok(json!({"Ran":{"module":format!("m{unit}"),"exit_code":0,"states":[[unit,"built"]]}})); }
         if self.fault == "refill" && unit == "u0" {
             let start = Instant::now();
             while !self.calls.lock().unwrap().starts.iter().any(|(id,_)| id == "u1") {
@@ -375,6 +378,17 @@ fn supervisor_starts_only_registered_roles() {
 }
 
 #[test]
+fn successful_accept_schedules_review_for_returned_units() {
+    let f=PoolFixture::new(1,1,"review");
+    let (status,result)=f.run_until(|s| s["steps"]["u0"]["stage"]=="done");
+    result.unwrap();
+    let id=status["steps"]["u0"]["lease"]["attempt_id"].as_str().unwrap();
+    let events=axiom::orch::events::read_events(&f.store,0).unwrap();
+    assert!(events.iter().any(|e|e.kind=="review_pending" && e.unit.as_deref()==Some("u0") && e.data["attempt"]==id),
+        "a successful ACCEPT naming a built unit must enqueue a fenced reviewer decision");
+}
+
+#[test]
 fn killed_launcher_leaves_real_units_progressing() {
     use std::{io::Write, process::Stdio};
     let f = PoolFixture::new(1,1,"");
@@ -461,6 +475,7 @@ fn eligible_slot_idle_and_refill() {
         fs::write(path,original.replace("CONTEXT\n","CONTEXT\nFAKE_DELAY_MS 5000\n")).unwrap();
     }
     let ready=monotonic();
+    let origin=Instant::now();
     let (status,result)=f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"]=="done"));
     result.unwrap();
     assert!(f.units.iter().all(|id|status["steps"][id]["stage"]=="done"),"eligible backlog must settle: {}",status["steps"]);
@@ -475,6 +490,11 @@ fn eligible_slot_idle_and_refill() {
     assert!(elapsed>0. && gaps.iter().all(|s|*s>=0.));
     let idle=gaps.iter().sum::<f64>()/elapsed;
     let p95=gaps[1].max(gaps[2]);
+    let calls=f.calls.lock().unwrap();
+    eprintln!("first writer {:.0} ms, receipt after writer {:.0} ms, initial RPC {:.0} ms, refill gaps {:.0} / {:.0} ms",
+        calls.writers[0].1.duration_since(origin).as_secs_f64()*1000.,
+        calls.starts[0].1.duration_since(calls.writers[0].1).as_secs_f64()*1000.,
+        gaps[0]*1000.,gaps[1]*1000.,gaps[2]*1000.);
     eprintln!("1 slot, 3 eligible ten-second workers: idle {:.2}%, refill p95 {:.0} ms",idle*100.,p95*1000.);
     assert!(idle<=0.05,"idle fraction exceeded 5% while another worker was eligible: {idle:.4}");
     assert!(p95<=30.,"refill p95 exceeded 30 seconds: {p95}");
