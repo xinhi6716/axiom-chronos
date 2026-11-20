@@ -138,3 +138,72 @@ fn shell_mini_honors_installed_offscreen_placement(cx: &mut TestAppContext) {
     assert_eq!(bounds.origin, gpui_kit::point(px(-3000.), px(-3000.)), "C17: Shell Mini must honor installed offscreen placement");
     assert_eq!(bounds.size, size(px(380.), px(520.)), "C17: placement preserves Mini size");
 }
+
+#[gpui_kit::test]
+fn startup_mini_keeps_registered_panel_through_fault_and_retry(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        components::panel::retry_id,
+        data::faults::{self, Fault, FaultPlan},
+        mini::open_mini_at,
+        targets::{self, place::{self, Place}},
+    };
+
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let target = targets::find("mini").expect("registered Mini target");
+    let panel = target.panels[0];
+    let state = cx.new(|_| demo::state());
+    let window = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true));
+        place::install(Place::Offscreen, cx);
+        open_mini_at(state, false, false, cx)
+    }).expect("open Mini in the test app");
+
+    let bounds = cx.update_window(window, |_, window, _| window.bounds()).unwrap();
+    assert_eq!(bounds.origin, gpui_kit::point(px(-3000.), px(-3000.)), "C17: startup Mini must honor installed offscreen placement");
+    let minimum = size(px(320.), px(400.));
+    cx.simulate_window_resize(window, minimum);
+    for scale in [1., 1.5, 2.] {
+        cx.simulate_window_scale_factor_change(window, scale);
+        frame(cx, window);
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(window.viewport_size(), minimum, "Mini exercises its minimum viewport");
+            for id in target.panels.iter().chain(target.actions) {
+                let element = window.try_find(*id);
+                assert!(element.is_some(), "Mini must render registered element {id}");
+                let bounds = element.unwrap().bounds();
+                assert!(
+                    bounds.origin.x >= px(0.) && bounds.origin.y >= px(0.)
+                        && bounds.size.width > px(0.) && bounds.size.height > px(0.)
+                        && bounds.origin.x + bounds.size.width <= minimum.width
+                        && bounds.origin.y + bounds.size.height <= minimum.height,
+                    "Mini registered element {id} must fit the minimum viewport at scale {scale}: {bounds:?}"
+                );
+            }
+        }).unwrap();
+    }
+
+    cx.update(|cx| faults::install(FaultPlan([(panel.to_owned(), Fault::Corrupt)].into()), cx));
+    frame(cx, window);
+    let panel_id = ElementId::Name(panel.into());
+    assert!(
+        texts(cx, window, panel_id.clone()).iter().any(|text| text == "Invalid content"),
+        "Mini must retain its registered panel ID when showing a fault"
+    );
+    cx.update(|cx| faults::install(FaultPlan::default(), cx));
+    frame(cx, window);
+    assert!(
+        texts(cx, window, panel_id.clone()).iter().any(|text| text == "Invalid content"),
+        "Mini must keep the fault visible until Retry"
+    );
+    let retry = ElementId::Name(retry_id(panel).into());
+    cx.update_window(window, |_, window, cx| window.click(retry, cx)).unwrap();
+    frame(cx, window);
+    assert!(
+        !texts(cx, window, ("mini-card", 0_usize).into()).is_empty()
+            && !texts(cx, window, panel_id).iter().any(|text| text == "Invalid content"),
+        "Retry must restore Mini's board cards"
+    );
+}
