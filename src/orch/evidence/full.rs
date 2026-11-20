@@ -2,7 +2,7 @@ use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxR
 use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Stdio, sync::OnceLock, time::Duration};
+use std::{fs, path::Path, sync::OnceLock, time::Duration};
 
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
@@ -50,36 +50,6 @@ impl CiSuiteEntry {
 struct Registry {
     version: u32,
     ci_suites: Vec<CiSuiteEntry>,
-}
-
-fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<ShellRun> {
-    if let Some(runner) = LINUX_RUNNER.get() {
-        return runner(repo, text, timeout);
-    }
-    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
-    let child = base::proc::cmd("wsl.exe")
-        .arg("--cd")
-        .arg(repo)
-        .args(["-e", "sh", "-c", script, "axiom-fulltest", text])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            Failure::new(
-                "platform_unavailable",
-                format!("could not start Linux runner: {e}"),
-            )
-        })?;
-    let run = base::proc::capture(child, timeout)?;
-    let mut bytes = run.stdout;
-    bytes.extend(run.stderr);
-    Ok(ShellRun {
-        exit_code: run.exit_code,
-        output: String::from_utf8_lossy(&bytes).replace('\0', ""),
-        timed_out: run.timed_out,
-    })
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -182,7 +152,8 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if platform == "linux" && cfg!(windows) {
-        return run_fulltest(store, repo, platform, &default_linux_validation);
+        let runner = LINUX_RUNNER.get().copied().unwrap_or(crate::linux::run_validation);
+        return run_fulltest(store, repo, platform, &runner);
     }
     if platform != std::env::consts::OS {
         return run_fulltest(store, repo, platform, &|_, _, _| {

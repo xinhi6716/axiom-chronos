@@ -16,11 +16,16 @@ pub fn run_validation(
     text: &str,
     timeout: Duration,
 ) -> Res<base::proc::ShellRun> {
-    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
-    let child = base::proc::cmd("wsl.exe")
-        .arg("--cd")
-        .arg(repo)
-        .args(["-e", "sh", "-c", script, "axiom-fulltest", text])
+    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" AXIOM_DATA_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
+    let mut shell = if cfg!(target_os = "linux") {
+        base::proc::cmd("sh")
+    } else {
+        let mut wsl = base::proc::cmd("wsl.exe");
+        wsl.arg("--cd").arg(repo).args(["-e", "sh"]);
+        wsl
+    };
+    let child = shell
+        .args(["-c", script, "axiom-fulltest", text])
         .current_dir(repo)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
