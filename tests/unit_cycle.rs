@@ -5,7 +5,7 @@ use axiom::{
     goal, orch,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::{Path, PathBuf}, process::Command};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -67,14 +67,37 @@ impl Fixture {
             bridge,
         }
     }
-    fn cycle(&self, unit: &str) -> Value {
-        call(
-            &self.bridge,
-            "codex_run",
-            &json!({"project":"demo","unit":unit,"role":"terra","cwd":self.repo,"cycle":true}),
-        )["structuredContent"]
-            .clone()
+    fn dispatch(&self, args: Value) -> Value {
+        let store = self.store.clone();
+        let unit = args["unit"].as_str().unwrap().to_owned();
+        let progress = axiom::base::progress::Progress::new(json!("fixture"), move |event| {
+            if event["params"]["message"] == "VERIFY end" {
+                if let Some(attempt) = orch::current_attempt(&store, &unit).unwrap() {
+                    verified_fixture_receipt(&store, &unit, &attempt);
+                }
+            }
+        });
+        axiom::base::progress::scope(Some(progress), || call(&self.bridge, "codex_run", &args))
     }
+
+    fn cycle(&self, unit: &str) -> Value {
+        self.dispatch(json!({"project":"demo","unit":unit,"role":"terra","cwd":self.repo,"cycle":true}))["structuredContent"].clone()
+    }
+}
+
+fn verified_fixture_receipt(store: &Path, unit: &str, attempt: &str) {
+    let Some(check) = orch::evidence(store, unit).unwrap().into_iter().rev().find(|r| r.kind == "verify") else { return; };
+    if check.exit_code != 0 { return; }
+    orch::proof::record(store, unit, &json!({
+        "v":1,"unit":unit,"attempt_id":attempt,"tree":check.commit,
+        "e01_revision":{"status":"PASS","commit":check.commit},
+        "e02_repro":{"status":"NOT_RUN"},
+        "e03_run":[{"kind":"types","command":"fixture types","status":"PASS","exit":0},
+                   {"kind":"lint","command":"axiom lint --code","status":"PASS","exit":0},
+                   {"kind":"matrix","command":check.command,"status":"PASS","exit":0}],
+        "e04_proof":{"status":"PASS","kind":"log","artifact":format!("reports/{unit}.verify.txt")},
+        "e05_limits":{"status":"PASS","not_run":[]}
+    })).unwrap();
 }
 
 #[test]
@@ -106,11 +129,7 @@ fn cycle_requires_unit_and_schema() {
 fn success_and_plain_share_bounded_shape() {
     for cycle in [false, true] {
         let f = Fixture::new(&[("one", "echo ok")], "echo accepted");
-        let response = call(
-            &f.bridge,
-            "codex_run",
-            &json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":cycle}),
-        );
+        let response = f.dispatch(json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":cycle}));
         assert!(serde_json::to_vec(&response).unwrap().len() <= orch::summary::MAX_REPLY_BYTES);
         let r = &response["structuredContent"];
         assert_eq!(r["state"], "built", "{r}");
@@ -311,6 +330,7 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
         &json!({"status":"completed"}),
     )
     .unwrap();
+    verified_fixture_receipt(&f.store, "two", &attempt_id);
     let r = f.cycle("one");
     assert_eq!(r["accept"]["ran"], true, "{r}");
     assert_eq!(r["next"], "done", "{r}");
@@ -364,6 +384,7 @@ fn accept_error_keeps_next_from_recorded_evidence() {
             &json!({"status":"completed"}),
         )
         .unwrap();
+        verified_fixture_receipt(&f.store, unit, &attempt_id);
     }
     let script = f.temp.path().join("accept.py");
     let second = f.store.join("reports/two.evidence.tsv");
