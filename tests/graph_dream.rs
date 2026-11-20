@@ -16,6 +16,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        axiom::compose_graph();
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         GraphStore::open(home.path()).unwrap();
@@ -401,6 +402,7 @@ fn valid_command_is_isolated() {
 }
 #[test]
 fn command_child() {
+    axiom::compose_graph();
     if std::env::var_os("AXIOM_DREAM_COMMAND_CHILD").is_some() {
         assert_eq!(
             command(&["--project".into(), "demo".into(), "--json".into()]),

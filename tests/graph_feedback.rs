@@ -82,6 +82,7 @@ fn collects_explicit_feedback_only() {
 }
 #[test]
 fn ingestion_replays_and_preserves_entries() {
+    axiom::compose_graph();
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
     let project = t.path().join("project");
@@ -170,6 +171,7 @@ fn ingestion_replays_and_preserves_entries() {
 }
 #[test]
 fn supersedes_edges_require_existing_targets_and_replay_idempotently() {
+    axiom::compose_graph();
     for kind in ["unit", "wish", "finding", "feedback"] {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");

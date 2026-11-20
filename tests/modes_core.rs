@@ -160,6 +160,7 @@ fn members() {
 }
 #[test]
 fn read_only_tools_confine_and_cap() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = home.path().join("project");
     fs::create_dir(&project).unwrap();

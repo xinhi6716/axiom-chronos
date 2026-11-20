@@ -132,11 +132,7 @@ impl Memory {
     }
 
     pub fn open(home: &Path) -> Res<Self> {
-        let graph_tx = match crate::seams::graph_tx() {
-            Ok(adapter) => adapter,
-            Err(e) if e.kind == "seam_not_installed" => &crate::graph::store::GraphTxAdapter,
-            Err(e) => return Err(e),
-        };
+        let graph_tx = crate::seams::graph_tx()?;
         let root = home.join("memory");
         std::fs::create_dir_all(&root).map_err(err)?;
         let m = Self {
@@ -672,6 +668,7 @@ mod readonly_tests {
 
     #[test]
     fn read_only_connection_does_not_create_wal_sidecars() {
+        crate::compose_graph();
         let home = tempfile::tempdir().unwrap();
         let memory = Memory::open(home.path()).unwrap();
         let db = memory.connect().unwrap();
@@ -696,6 +693,7 @@ mod readonly_tests {
 
     #[test]
     fn read_only_connection_cannot_write() {
+        crate::compose_graph();
         let home = tempfile::tempdir().unwrap();
         Memory::open(home.path()).unwrap();
         let opened = Memory::open_read_only(home.path());
@@ -715,6 +713,7 @@ mod prior_tests {
 
     #[test]
     fn prior_and_restore_preserve_all_fields_and_report_missing() {
+        crate::compose_graph();
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let project = temp.path().join("project");

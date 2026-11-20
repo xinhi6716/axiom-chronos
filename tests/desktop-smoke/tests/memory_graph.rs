@@ -64,6 +64,7 @@ impl Drop for TempHome {
 
 #[test]
 fn live_memory_and_runs_carry_graph_references() {
+    axiom::compose_graph();
     let temp = TempHome::new();
     let home = temp.0.join("home");
     let repo = temp.0.join("repo");

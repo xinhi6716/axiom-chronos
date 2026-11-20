@@ -19,6 +19,7 @@ fn old(home: &Path, project: &Path) {
     db.execute("INSERT INTO entries VALUES(42,'p','u','oldtitle','oldsummary','oldbody','','wish','[]',?,1,1,NULL)",[project.to_string_lossy().as_ref()]).unwrap();
 }
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    axiom::compose_graph();
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
     let p = t.path().join("project");
@@ -657,11 +658,12 @@ fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
 
 #[test]
 fn composed_graph_transaction_keeps_write_report_and_rollback() {
-    axiom::cli::compose::compose();
+    axiom::compose_graph();
+    axiom::compose_graph();
     let seam = axiom::seams::graph_tx();
     assert!(
         seam.is_ok(),
-        "CLI composition must install the graph transaction adapter"
+        "library composition must install the graph transaction adapter"
     );
     let seam = seam.unwrap();
     let (_t, h, p) = fixture();

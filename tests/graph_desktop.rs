@@ -15,6 +15,7 @@ fn has_polling(source: &str) -> bool {
 
 #[test]
 fn desktop_graph_refs_are_on_demand() {
+    axiom::compose_graph();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let db = home.join("memory/memory.db");

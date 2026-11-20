@@ -3,6 +3,7 @@ use rusqlite::Connection;
 use std::fs;
 
 fn fixture() -> (tempfile::TempDir, Record) {
+    axiom::compose_graph();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let project = temp.path().join("project");

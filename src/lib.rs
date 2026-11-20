@@ -41,6 +41,12 @@ pub mod verify_harness;
 pub mod slop;
 pub mod sandbox;
 
+/// Installs the built-in graph transaction adapter for direct library use.
+/// An explicitly installed adapter takes precedence.
+pub fn compose_graph() {
+    crate::seams::install_default_graph_tx(&crate::graph::store::GraphTxAdapter);
+}
+
 /// Assembles evidence providers at the crate boundary for the CLI composition root.
 fn install_cli_evidence_gates() {
     crate::install_accept_gates!(

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
 fn goal(project_dir: &std::path::Path) -> Goal {
+    axiom::compose_graph();
     serde_json::from_value(json!({
         "wish": "unique wish never copied into the packet",
         "wish_id": "w-1234567890123-abcdef",

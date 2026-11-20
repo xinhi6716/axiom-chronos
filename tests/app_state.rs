@@ -431,6 +431,7 @@ fn blocked_waiting_and_interjections_need_the_user() {
 
 #[test]
 fn memory_entries_match_the_run_window_or_the_wish() {
+    axiom::compose_graph();
     let d = tempfile::tempdir().unwrap();
     let home = d.path();
     goal(
