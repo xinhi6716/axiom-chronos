@@ -685,8 +685,8 @@ fn compile_time_table() {
     let _: Arc<dyn domain::DomainProgram> = Arc::new(Local);
     let _: fn(Arc<dyn domain::DomainProgram>) = domain::install;
     let _: fn() -> Vec<Arc<dyn domain::DomainProgram>> = domain::installed;
-    let slop::Violation { file, line, rule_id, why, how } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new() };
-    let _: (String, usize, String, String, String) = (file, line, rule_id, why, how);
+    let slop::Violation { file, line, rule_id, why, how, example, kind } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new(), example: String::new(), kind: slop::ViolationKind::Slop };
+    let _: (String, usize, String, String, String, String, slop::ViolationKind) = (file, line, rule_id, why, how, example, kind);
     let _: fn(&slop::Violation) -> String = slop::Violation::for_worker;
     let _: fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<slop::Violation>> = slop::lint_diff;
     let _: fn(&[String]) -> i32 = slop::command;
@@ -778,8 +778,8 @@ fn engine_files_still_install() {
 
 #[test]
 fn for_worker_text_is_exact() {
-    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into() };
-    assert_eq!(violation.for_worker(), "[AST GATE VIOLATION: R1] at src/main.rs:42\n[WHY]: reason\n[HOW TO FIX]: repair\n");
+    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into(), example: "tests/examples.rs".into(), kind: axiom::slop::ViolationKind::Slop };
+    assert_eq!(violation.for_worker(), "[RULE R1] at src/main.rs:42\nWHY: reason\nHOW TO FIX: repair\nEXAMPLE: tests/examples.rs\n");
 }
 
 #[test]

@@ -40,51 +40,6 @@ const fn concat_files<const N: usize>(
 
 const OWN_FILES: &[(&str, &str)] = &[
     (
-        "agents/pm-qa.md",
-        include_str!("../../engine/agents/pm-qa.md"),
-    ),
-    ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
-    ("pstack-map/accept-gate.toml", include_str!("../../engine/pstack-map/accept-gate.toml")),
-    ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
-    ("pstack-map/council-gate.toml", include_str!("../../engine/pstack-map/council-gate.toml")),
-    ("pstack-map/orch-core.toml", include_str!("../../engine/pstack-map/orch-core.toml")),
-    ("pstack-map/playbook-router.toml", include_str!("../../engine/pstack-map/playbook-router.toml")),
-    ("pstack-map/prose-lint.toml", include_str!("../../engine/pstack-map/prose-lint.toml")),
-    ("pstack-map/pstack-drift-guard.toml", include_str!("../../engine/pstack-map/pstack-drift-guard.toml")),
-    ("pstack-map/pstack-skills.toml", include_str!("../../engine/pstack-map/pstack-skills.toml")),
-    ("pstack-map/receipts.toml", include_str!("../../engine/pstack-map/receipts.toml")),
-    ("pstack-map/registry.toml", include_str!("../../engine/pstack-map/registry.toml")),
-    ("pstack-map/watch.toml", include_str!("../../engine/pstack-map/watch.toml")),
-    ("pstack-map/worktrees.toml", include_str!("../../engine/pstack-map/worktrees.toml")),
-    ("registry/ask-by-default.toml", include_str!("../../engine/registry/ask-by-default.toml")),
-    ("registry/bugbot-patterns.toml", include_str!("../../engine/registry/bugbot-patterns.toml")),
-    ("registry/failure-actions.json", include_str!("../../engine/registry/failure-actions.json")),
-    ("registry/gates.json", include_str!("../../engine/registry/gates.json")),
-    (
-        "roles/adjudicator.md",
-        include_str!("../../engine/roles/adjudicator.md"),
-    ),
-    (
-        "roles/verifier.md",
-        include_str!("../../engine/roles/verifier.md"),
-    ),
-    (
-        "roles/astra-reviewer.md",
-        include_str!("../../engine/roles/astra-reviewer.md"),
-    ),
-    (
-        "roles/self-check.md",
-        include_str!("../../engine/roles/self-check.md"),
-    ),
-    (
-        "roles/co-core.md",
-        include_str!("../../engine/roles/co-core.md"),
-    ),
-    (
-        "roles/arbiter.md",
-        include_str!("../../engine/roles/arbiter.md"),
-    ),
-    (
         ".claude-plugin/plugin.json",
         include_str!("../../engine/.claude-plugin/plugin.json"),
     ),
@@ -114,20 +69,63 @@ const OWN_FILES: &[(&str, &str)] = &[
         include_str!("../../engine/agents/narrator.md"),
     ),
     (
+        "agents/pm-qa.md",
+        include_str!("../../engine/agents/pm-qa.md"),
+    ),
+    (
         "agents/reviewer.md",
         include_str!("../../engine/agents/reviewer.md"),
     ),
+    ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
     (
         "hooks/hooks.json",
         include_str!("../../engine/hooks/hooks.json"),
     ),
-    (
-        "research/audit.schema.json",
-        include_str!("../../engine/research/audit.schema.json"),
-    ),
+    // BEGIN paper assets
+    ("paper/academic-humanizer/LICENSE", include_str!("../../engine/paper/academic-humanizer/LICENSE")),
+    ("paper/academic-humanizer/SKILL.md", include_str!("../../engine/paper/academic-humanizer/SKILL.md")),
+    ("paper/academic-humanizer/SOURCE.json", include_str!("../../engine/paper/academic-humanizer/SOURCE.json")),
+    ("paper/pass.schema.json", include_str!("../../engine/paper/pass.schema.json")),
+    ("paper/policies/ai-use.json", include_str!("../../engine/paper/policies/ai-use.json")),
+    ("paper/presets/journals.json", include_str!("../../engine/paper/presets/journals.json")),
+    ("paper/presets/venues.json", include_str!("../../engine/paper/presets/venues.json")),
+    ("paper/prompts/critique.md", include_str!("../../engine/paper/prompts/critique.md")),
+    ("paper/prompts/draft.md", include_str!("../../engine/paper/prompts/draft.md")),
+    ("paper/prompts/review.md", include_str!("../../engine/paper/prompts/review.md")),
+    ("paper/prompts/revise.md", include_str!("../../engine/paper/prompts/revise.md")),
+    ("paper/prompts/style.md", include_str!("../../engine/paper/prompts/style.md")),
+    ("paper/reviewer.schema.json", include_str!("../../engine/paper/reviewer.schema.json")),
+    ("paper/templates/main.tex", include_str!("../../engine/paper/templates/main.tex")),
+    ("paper/templates/registry.json", include_str!("../../engine/paper/templates/registry.json")),
+    // END paper assets
+    ("pstack-map/accept-gate.toml", include_str!("../../engine/pstack-map/accept-gate.toml")),
+    ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
+    ("pstack-map/council-gate.toml", include_str!("../../engine/pstack-map/council-gate.toml")),
+    ("pstack-map/orch-core.toml", include_str!("../../engine/pstack-map/orch-core.toml")),
+    ("pstack-map/playbook-router.toml", include_str!("../../engine/pstack-map/playbook-router.toml")),
+    ("pstack-map/prose-lint.toml", include_str!("../../engine/pstack-map/prose-lint.toml")),
+    ("pstack-map/pstack-drift-guard.toml", include_str!("../../engine/pstack-map/pstack-drift-guard.toml")),
+    ("pstack-map/pstack-skills.toml", include_str!("../../engine/pstack-map/pstack-skills.toml")),
+    ("pstack-map/receipts.toml", include_str!("../../engine/pstack-map/receipts.toml")),
+    ("pstack-map/registry.toml", include_str!("../../engine/pstack-map/registry.toml")),
+    ("pstack-map/slop-lint.toml", include_str!("../../engine/pstack-map/slop-lint.toml")),
+    ("pstack-map/watch.toml", include_str!("../../engine/pstack-map/watch.toml")),
+    ("pstack-map/worktrees.toml", include_str!("../../engine/pstack-map/worktrees.toml")),
+    ("registry/ask-by-default.toml", include_str!("../../engine/registry/ask-by-default.toml")),
+    ("registry/bugbot-patterns.toml", include_str!("../../engine/registry/bugbot-patterns.toml")),
+    ("registry/failure-actions.json", include_str!("../../engine/registry/failure-actions.json")),
+    ("registry/gates.json", include_str!("../../engine/registry/gates.json")),
     (
         "research/COUNCIL.md",
         include_str!("../../engine/research/COUNCIL.md"),
+    ),
+    (
+        "research/PROGRAM.md",
+        include_str!("../../engine/research/PROGRAM.md"),
+    ),
+    (
+        "research/audit.schema.json",
+        include_str!("../../engine/research/audit.schema.json"),
     ),
     (
         "research/council.schema.json",
@@ -142,12 +140,32 @@ const OWN_FILES: &[(&str, &str)] = &[
         include_str!("../../engine/research/plan.schema.json"),
     ),
     (
-        "research/PROGRAM.md",
-        include_str!("../../engine/research/PROGRAM.md"),
-    ),
-    (
         "research/review.schema.json",
         include_str!("../../engine/research/review.schema.json"),
+    ),
+    (
+        "roles/adjudicator.md",
+        include_str!("../../engine/roles/adjudicator.md"),
+    ),
+    (
+        "roles/arbiter.md",
+        include_str!("../../engine/roles/arbiter.md"),
+    ),
+    (
+        "roles/astra-reviewer.md",
+        include_str!("../../engine/roles/astra-reviewer.md"),
+    ),
+    (
+        "roles/co-core.md",
+        include_str!("../../engine/roles/co-core.md"),
+    ),
+    (
+        "roles/self-check.md",
+        include_str!("../../engine/roles/self-check.md"),
+    ),
+    (
+        "roles/verifier.md",
+        include_str!("../../engine/roles/verifier.md"),
     ),
     (
         "skills/research/SKILL.md",
@@ -161,23 +179,7 @@ const OWN_FILES: &[(&str, &str)] = &[
         "skills/wish/SKILL.md",
         include_str!("../../engine/skills/wish/SKILL.md"),
     ),
-    // BEGIN paper assets
-    ("paper/pass.schema.json", include_str!("../../engine/paper/pass.schema.json")),
-    ("paper/reviewer.schema.json", include_str!("../../engine/paper/reviewer.schema.json")),
-    ("paper/templates/registry.json", include_str!("../../engine/paper/templates/registry.json")),
-    ("paper/presets/journals.json", include_str!("../../engine/paper/presets/journals.json")),
-    ("paper/presets/venues.json", include_str!("../../engine/paper/presets/venues.json")),
-    ("paper/policies/ai-use.json", include_str!("../../engine/paper/policies/ai-use.json")),
-    ("paper/templates/main.tex", include_str!("../../engine/paper/templates/main.tex")),
-    ("paper/prompts/draft.md", include_str!("../../engine/paper/prompts/draft.md")),
-    ("paper/prompts/critique.md", include_str!("../../engine/paper/prompts/critique.md")),
-    ("paper/prompts/revise.md", include_str!("../../engine/paper/prompts/revise.md")),
-    ("paper/prompts/style.md", include_str!("../../engine/paper/prompts/style.md")),
-    ("paper/prompts/review.md", include_str!("../../engine/paper/prompts/review.md")),
-    ("paper/academic-humanizer/SKILL.md", include_str!("../../engine/paper/academic-humanizer/SKILL.md")),
-    ("paper/academic-humanizer/LICENSE", include_str!("../../engine/paper/academic-humanizer/LICENSE")),
-    ("paper/academic-humanizer/SOURCE.json", include_str!("../../engine/paper/academic-humanizer/SOURCE.json")),
-    // END paper assets
+    ("slop/s05-inventory.json", include_str!("../../engine/slop/s05-inventory.json")),
 ];
 
 pub fn asset(path: &str) -> Option<&'static str> {
