@@ -218,7 +218,7 @@ fn filter(network: bool, namespaced: bool) -> (Vec<libc::sock_filter>, usize, Op
         program.push(jump(BPF_JMP | BPF_JEQ | BPF_K, syscall as u32, 0, 1));
         program.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES as u32));
     }
-    let thread_group_operand = if true {
+    let thread_group_operand = if namespaced {
         None
     } else {
         let operand = program.len() + 2;
