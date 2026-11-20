@@ -1,8 +1,8 @@
-use crate::base::{Failure, Res};
+use crate::base::{laya_dir, Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::Path,
 };
@@ -41,22 +41,20 @@ fn io_error(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
 
+/// Appends one event while the caller holds the Laya store lock.
 pub fn record(home: &Path, e: &UsageEvent) -> Res<()> {
-    let dir = crate::laya::laya_dir(home);
-    fs::create_dir_all(&dir).map_err(io_error)?;
-    let _lock = crate::orch::store::lock_store(&dir)?;
     let mut line = serde_json::to_vec(e).map_err(|e| Failure::new("json", e.to_string()))?;
     line.push(b'\n');
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("usage.jsonl"))
+        .open(laya_dir(home).join("usage.jsonl"))
         .map_err(io_error)?;
     file.write_all(&line).map_err(io_error)
 }
 
 pub fn summarize(home: &Path) -> Res<LayaUsage> {
-    let file = match File::open(crate::laya::laya_dir(home).join("usage.jsonl")) {
+    let file = match File::open(laya_dir(home).join("usage.jsonl")) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(LayaUsage {

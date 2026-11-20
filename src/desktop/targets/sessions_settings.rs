@@ -12,5 +12,5 @@ pub(crate) fn open(t: &Target, s: CaptureState, state: &gpui_kit::Entity<AppStat
 }
 
 pub(crate) fn session_page(state: gpui_kit::Entity<AppState>, id: gpui_kit::SharedString, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> gpui_kit::AnyView {
- cx.new(|cx| crate::desktop::detail::SessionPage::new(state, id, window, cx)).into()
+ cx.new(|cx| crate::desktop::detail::sessions::SessionPage::new(state, id, window, cx)).into()
 }

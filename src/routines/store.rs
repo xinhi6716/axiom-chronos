@@ -7,6 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PendingRetry {
+    pub key: String,
+    pub request: LaunchRequest,
+    pub at_ms: i64,
+    pub pid: u32,
+    #[serde(default)]
+    pub token: String,
+}
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub last_due_ms: BTreeMap<String, i64>,
@@ -16,6 +25,8 @@ pub struct State {
     pub retried: BTreeSet<String>,
     #[serde(default)]
     pub launch_requests: BTreeMap<usize, LaunchRequest>,
+    #[serde(default)]
+    pub pending_retries: BTreeMap<String, PendingRetry>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRecord {

@@ -68,6 +68,7 @@ impl Launcher for FakeQuick {
 
 struct Rig {
     _home: tempfile::TempDir,
+    plaza: tempfile::TempDir,
     engine: ModesEngine,
     provider: Arc<FakeProvider>,
     start: Arc<FakeStart>,
@@ -82,15 +83,18 @@ fn rig() -> Rig {
         home: home.path().into(),
         start: start.clone(),
     });
+    let plaza = tempfile::tempdir().unwrap();
     let engine = ModesEngine::new(
         home.path(),
         provider.clone(),
         Arc::new(FakeRouter),
         wish,
         quick.clone(),
-    );
+    )
+    .with_plaza_root(plaza.path().join("plaza"));
     Rig {
         _home: home,
+        plaza,
         engine,
         provider,
         start,
@@ -123,33 +127,11 @@ fn chat_recent_returns_the_newest_turns_and_flags_older() {
     fn files(
         root: &std::path::Path,
     ) -> std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, std::time::SystemTime)> {
-        fn visit(
-            root: &std::path::Path,
-            dir: &std::path::Path,
-            out: &mut std::collections::BTreeMap<
-                std::path::PathBuf,
-                (Vec<u8>, std::time::SystemTime),
-            >,
-        ) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                if entry.file_type().unwrap().is_dir() {
-                    visit(root, &path, out);
-                } else {
-                    out.insert(
-                        path.strip_prefix(root).unwrap().to_owned(),
-                        (
-                            std::fs::read(&path).unwrap(),
-                            entry.metadata().unwrap().modified().unwrap(),
-                        ),
-                    );
-                }
-            }
-        }
-        let mut out = std::collections::BTreeMap::new();
-        visit(root, root, &mut out);
-        out
+        tree(root).into_iter().filter_map(|(path, bytes)| {
+            let bytes = bytes?;
+            let modified = std::fs::metadata(root.join(&path)).unwrap().modified().unwrap();
+            Some((path, (bytes, modified)))
+        }).collect()
     }
 
     let r = rig();
@@ -276,35 +258,14 @@ fn promotion_of_unknown_chat_or_plaza_does_not_create_a_mode() {
 #[test]
 fn plaza_mentions_routing_and_pins() {
     let r = rig();
-    let said = r
-        .engine
-        .plaza_send(
-            "plaza",
-            &PlazaAsk::Say {
-                text: "Check this".into(),
-                mentions: vec![Speaker::Argon],
-            },
-        )
-        .unwrap();
+    let said = r.engine.plaza_send("plaza", &say("Check this", vec![Speaker::Argon])).unwrap();
     assert_eq!(said.picked, vec![Speaker::Argon]);
-    let routed = r
-        .engine
-        .plaza_send(
-            "plaza",
-            &PlazaAsk::Say {
-                text: "Any risk?".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap();
+    let routed = r.engine.plaza_send("plaza", &say("Any risk?", vec![])).unwrap();
     assert_eq!(routed.picked, vec![Speaker::Astra]);
     assert_eq!(routed.reason, "risk topic");
     let room = r.engine.plaza("plaza");
     assert_eq!(room.seats.len(), 4);
-    assert_eq!(
-        room.last_route.as_ref().unwrap().picked,
-        vec![Speaker::Astra]
-    );
+    assert_eq!(room.last_route.as_ref().unwrap().picked, vec![Speaker::Astra]);
     assert_eq!(room.messages.len(), 4);
     assert!(room.seats.iter().any(|s| s.spent_usd.unwrap_or(0.0) > 0.0));
     let target = room.messages[1].id;
@@ -405,6 +366,7 @@ fn quick_promotion_is_child_of_the_quick_run() {
 #[test]
 fn unavailable_provider_refuses_chat() {
     let home = tempfile::tempdir().unwrap();
+    let plaza = tempfile::tempdir().unwrap();
     let engine = ModesEngine::new(
         home.path(),
         Arc::new(Unavailable),
@@ -414,17 +376,10 @@ fn unavailable_provider_refuses_chat() {
             start: Arc::new(FakeStart::default()),
         }),
         Arc::new(FakeQuick(Mutex::default(), home.path().into())),
-    );
+    )
+    .with_plaza_root(plaza.path().join("plaza"));
     assert_eq!(engine.chat_send("t", "hi").unwrap_err().kind, "unavailable");
-    let err = engine
-        .plaza_send(
-            "plaza",
-            &PlazaAsk::Say {
-                text: "hi".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap_err();
+    let err = engine.plaza_send("plaza", &say("hi", vec![])).unwrap_err();
     assert_eq!(err.kind, "unavailable");
 }
 
@@ -491,13 +446,16 @@ fn lazy_quick_uses_engine_home_even_when_environment_home_differs() {
     );
 }
 
-fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-    fn visit(
-        root: &std::path::Path,
-        dir: &std::path::Path,
-        out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
-    ) {
-        for entry in std::fs::read_dir(dir).unwrap() {
+type Tree = std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>;
+
+fn tree(root: &std::path::Path) -> Tree {
+    fn visit(root: &std::path::Path, dir: &std::path::Path, out: &mut Tree) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root && e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("cannot snapshot {}: {e}", dir.display()),
+        };
+        for entry in entries {
             let entry = entry.unwrap();
             let path = entry.path();
             let relative = path.strip_prefix(root).unwrap().to_path_buf();
@@ -511,9 +469,30 @@ fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf
             }
         }
     }
-    let mut out = std::collections::BTreeMap::new();
+    let mut out = Tree::new();
     visit(root, root, &mut out);
     out
+}
+
+fn changed_paths(before: &Tree, after: &Tree) -> std::collections::BTreeSet<std::path::PathBuf> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .cloned()
+        .collect()
+}
+
+fn say(text: &str, mentions: Vec<Speaker>) -> PlazaAsk {
+    PlazaAsk::Say {
+        text: text.into(),
+        mentions,
+    }
+}
+
+fn fake_python() -> String {
+    std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
 }
 
 #[test]
@@ -527,40 +506,20 @@ fn reading_modes_writes_nothing() {
     assert_eq!(before, tree(&r.engine.home));
 
     r.engine.chat_send("known-chat", "hello").unwrap();
-    r.engine
-        .plaza_send(
-            "known-room",
-            &PlazaAsk::Say {
-                text: "hello".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap();
+    r.engine.plaza_send("known-room", &say("hello", vec![])).unwrap();
     let aliases: std::collections::BTreeMap<String, String> = serde_json::from_slice(
         &std::fs::read(r.engine.home.join("desktop/modes/aliases.json")).unwrap(),
     )
     .unwrap();
     for session in aliases.values() {
         std::fs::remove_file(
-            r.engine
-                .home
-                .join("modes/sessions")
-                .join(session)
-                .join("transcript.lock"),
+            r.engine.home.join("modes/sessions").join(session).join("transcript.lock"),
         )
         .unwrap();
     }
     let before = tree(&r.engine.home);
-    assert!(!r
-        .engine
-        .handoff(&ModeRef::Chat("known-chat".into()))
-        .unwrap()
-        .is_empty());
-    assert!(!r
-        .engine
-        .handoff(&ModeRef::Plaza("known-room".into()))
-        .unwrap()
-        .is_empty());
+    assert!(!r.engine.handoff(&ModeRef::Chat("known-chat".into())).unwrap().is_empty());
+    assert!(!r.engine.handoff(&ModeRef::Plaza("known-room".into())).unwrap().is_empty());
     assert!(!r.engine.chat("known-chat").messages.is_empty());
     assert!(!r.engine.plaza("known-room").messages.is_empty());
     assert!(!r.engine.chat_recent("known-chat", 3).messages.is_empty());
@@ -572,25 +531,12 @@ fn reading_modes_writes_nothing() {
 fn plaza_leaves_home_unchanged() {
     let r = rig();
     let before = tree(&r.engine.home);
-    r.engine
-        .plaza_send(
-            "read-only",
-            &PlazaAsk::Say {
-                text: "What do you think?".into(),
-                mentions: vec![],
-            },
-        )
-        .unwrap();
+    r.engine.plaza_send("read-only", &say("What do you think?", vec![])).unwrap();
     let room = r.engine.plaza("read-only");
     assert_eq!(room.messages.len(), 2, "Plaza must still deliver a reply");
     r.engine.pin("read-only", room.messages[1].id).unwrap();
 
-    let after = tree(&r.engine.home);
-    let changed: std::collections::BTreeSet<_> = before
-        .keys()
-        .chain(after.keys())
-        .filter(|p| before.get(*p) != after.get(*p))
-        .collect();
+    let changed = changed_paths(&before, &tree(&r.engine.home));
     assert!(changed.is_empty(), "Plaza must not write under home: {changed:?}");
 }
 
@@ -648,47 +594,20 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("file.txt"), b"original project content").unwrap();
     let project_before = tree(project.path());
-    let legacy = plaza::open(
-        &r.engine.home,
-        Some(project.path()),
-        &[],
-        plaza::access::Budgets(
-            Member::ALL
-                .into_iter()
-                .map(|member| {
-                    (
-                        member,
-                        plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) },
-                    )
-                })
-                .collect(),
-        ),
-    )
-    .unwrap();
+    let budgets = plaza::access::Budgets(
+        Member::ALL
+            .into_iter()
+            .map(|m| (m, plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) }))
+            .collect(),
+    );
+    let legacy = plaza::open(&r.engine.home, Some(project.path()), &[], budgets).unwrap();
     legacy
-        .post(
-            "legacy turn",
-            Some("main"),
-            &FakeRouter,
-            &*r.provider,
-            &ReadOnly::new(Some(project.path()), &r.engine.home),
-        )
+        .post("legacy turn", Some("main"), &FakeRouter, &*r.provider, &ReadOnly::new(Some(project.path()), &r.engine.home))
         .unwrap();
     let aliases = r.engine.home.join("desktop/modes/aliases.json");
     std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
-    std::fs::write(
-        aliases,
-        serde_json::json!({"plaza:room": legacy.session.id}).to_string(),
-    )
-    .unwrap();
-    std::fs::remove_file(
-        r.engine
-            .home
-            .join("modes/sessions")
-            .join(&legacy.session.id)
-            .join("transcript.lock"),
-    )
-    .unwrap();
+    std::fs::write(aliases, serde_json::json!({"plaza:room": legacy.session.id}).to_string()).unwrap();
+    std::fs::remove_file(r.engine.home.join("modes/sessions").join(&legacy.session.id).join("transcript.lock")).unwrap();
     let home_before = tree(&r.engine.home);
     let provider = Arc::new(ToolProvider {
         project_file: project.path().join("file.txt"),
@@ -696,43 +615,14 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
         saw_refusal: AtomicUsize::new(0),
         saw_memory: AtomicUsize::new(0),
     });
-    let engine = ModesEngine::new(
-        &r.engine.home,
-        provider.clone(),
-        Arc::new(FakeRouter),
-        r.engine.wish.clone(),
-        r.quick.clone(),
-    );
+    let engine = ModesEngine::new(&r.engine.home, provider.clone(), Arc::new(FakeRouter), r.engine.wish.clone(), r.quick.clone())
+        .with_plaza_root(r.plaza.path().join("tool-plaza"));
 
     let previous = engine.plaza("room");
     assert_eq!(previous.messages.len(), 2);
-    engine
-        .plaza_send(
-            "room",
-            &PlazaAsk::Round {
-                text: "round".into(),
-            },
-        )
-        .unwrap();
-    engine
-        .plaza_send(
-            "room",
-            &PlazaAsk::Debate {
-                text: "debate".into(),
-                a: Speaker::Core,
-                b: Speaker::Astra,
-                judge: Speaker::Fable,
-            },
-        )
-        .unwrap();
-    engine
-        .plaza_send(
-            "room",
-            &PlazaAsk::Vote {
-                question: "vote?".into(),
-            },
-        )
-        .unwrap();
+    engine.plaza_send("room", &PlazaAsk::Round { text: "round".into() }).unwrap();
+    engine.plaza_send("room", &PlazaAsk::Debate { text: "debate".into(), a: Speaker::Core, b: Speaker::Astra, judge: Speaker::Fable }).unwrap();
+    engine.plaza_send("room", &PlazaAsk::Vote { question: "vote?".into() }).unwrap();
     let room = engine.plaza("room");
     assert_eq!(&room.messages[..2], &previous.messages);
     let message = room.messages[0].id;
@@ -744,29 +634,15 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
     assert!(provider.saw_read.load(Ordering::SeqCst) > 0);
     assert!(provider.saw_refusal.load(Ordering::SeqCst) > 0);
     assert_eq!(project_before, tree(project.path()));
-    assert!(
-        home_before == tree(&engine.home),
-        "Plaza must leave legacy home unchanged"
-    );
-    assert!(
-        provider.saw_memory.load(Ordering::SeqCst) > 0,
-        "Plaza must execute the memory read tool"
-    );
+    assert!(home_before == tree(&engine.home), "Plaza must leave legacy home unchanged");
+    assert!(provider.saw_memory.load(Ordering::SeqCst) > 0, "Plaza must execute the memory read tool");
 }
 
 #[test]
 fn plaza_recent_preserves_metadata_and_handles_zero_and_full_limits() {
     let r = rig();
     for i in 0..4 {
-        r.engine
-            .plaza_send(
-                "recent",
-                &PlazaAsk::Say {
-                    text: format!("turn-{i}"),
-                    mentions: vec![],
-                },
-            )
-            .unwrap();
+        r.engine.plaza_send("recent", &say(&format!("turn-{i}"), vec![])).unwrap();
     }
     let engine: &dyn ModeEngine = &r.engine;
     let all = engine.plaza("recent");
@@ -794,9 +670,300 @@ fn plaza_unknown_spend_is_not_reported_as_zero() {
         }
     }
     let rig = rig();
-    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone());
+    let engine = ModesEngine::new(&rig.engine.home, Arc::new(Unpriced), Arc::new(FakeRouter), rig.engine.wish.clone(), rig.quick.clone()).with_plaza_root(rig.plaza.path().join("unpriced"));
     engine.plaza_send("unknown-price", &PlazaAsk::Say { text: "hello".into(), mentions: vec![Speaker::Core] }).unwrap();
     let room = engine.plaza("unknown-price");
     let seat = room.seats.iter().find(|seat| seat.member == Speaker::Core).unwrap();
     assert_eq!(seat.spent_usd, None, "unpriced model usage must remain unknown");
+}
+
+#[test]
+fn plaza_turns_and_pins_survive_an_engine_restart() {
+    let r = rig();
+    let before = tree(&r.engine.home);
+    r.engine.plaza_send("durable", &say("keep this", vec![])).unwrap();
+    let room = r.engine.plaza("durable");
+    r.engine.pin("durable", room.messages[1].id).unwrap();
+    let sent = r.engine.plaza("durable");
+    drop(r.engine);
+
+    let again = ModesEngine::new(
+        r._home.path(),
+        r.provider.clone(),
+        Arc::new(FakeRouter),
+        Arc::new(ServiceLauncher { home: r._home.path().into(), start: r.start.clone() }),
+        r.quick.clone(),
+    )
+    .with_plaza_root(r.plaza.path().join("plaza"));
+    let restored = again.plaza("durable");
+    assert_eq!(restored.messages.len(), sent.messages.len(), "Plaza turns must survive an engine restart");
+    assert_eq!(restored.pins.len(), 1, "Plaza pins must survive an engine restart");
+    assert_eq!(before, tree(r._home.path()), "restart must leave home untouched");
+}
+
+fn files_named(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    tree(root)
+        .into_iter()
+        .filter(|(p, v)| v.is_some() && p.file_name().is_some_and(|f| f == name))
+        .map(|(p, _)| root.join(p))
+        .collect()
+}
+
+fn production_home() -> Option<std::path::PathBuf> {
+    const CHILD_HOME: &str = "AXIOM_TEST_WIRED_PLAZA_HOME";
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        return Some(home.into());
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join("home");
+    let tmp = fixture.path().join("tmp");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&tmp).unwrap();
+    let replies = fixture.path().join("replies.json");
+    let script = serde_json::json!([
+        {"match":"Route the request", "reply":{"picks":[{"member":"fable","reason":"fixture route"}]}},
+        {"match":"Reply as", "reply":{"text":"real reply","tool_requests":[]}}
+    ]);
+    std::fs::write(&replies, script.to_string()).unwrap();
+    let fakes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
+    let command = |name: &str| serde_json::to_string(&[
+        fake_python(), "-I".into(), fakes.join(name).to_string_lossy().into_owned(),
+        format!("--fake-script={}", replies.display()),
+    ]).unwrap();
+    let thread = std::thread::current();
+    let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--include-ignored", "--nocapture"])
+        .env(CHILD_HOME, &home).env("AXIOM_HOME", &home)
+        .env("AXIOM_DATA_HOME", fixture.path().join("data"))
+        .env("TMPDIR", &tmp).env("TEMP", &tmp).env("TMP", &tmp)
+        .env("AXIOM_CLAUDE_CMD", command("fake_member.py"))
+        .env("AXIOM_AGY_CMD", command("fake_member.py"))
+        .env("AXIOM_CODEX_CMD", command("fake_codex.py"))
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    None
+}
+
+fn production_plaza(home: &std::path::Path) -> Arc<dyn ModeEngine> {
+    super::wiring::production(home, home).modes.unwrap()
+}
+
+#[test]
+fn plaza_spend_through_the_production_provider_is_kept_in_the_durable_store() {
+    let Some(home) = production_home() else { return };
+    let root = std::path::PathBuf::from(std::env::var_os("AXIOM_DATA_HOME").unwrap());
+    let engine = production_plaza(&home);
+    let decision = engine.plaza_send("metered", &say("hello", vec![])).unwrap();
+    assert_eq!(decision.picked, vec![Speaker::Fable], "the production router must select the member returned by the fake CLI");
+    let room = engine.plaza("metered");
+    assert_eq!(room.messages.len(), 2, "the production provider must answer");
+    let spent = room.seats.iter().find(|s| s.member == Speaker::Fable).unwrap().spent_usd;
+    assert!(spent.is_some_and(|usd| usd > 0.0), "Plaza spend must be recorded in the durable store: {spent:?}");
+    drop(engine);
+    let again = production_plaza(&home);
+    let seat = again.plaza("metered").seats.into_iter().find(|s| s.member == Speaker::Fable).unwrap();
+    assert_eq!(seat.spent_usd, spent, "Plaza spend must survive an engine restart");
+    assert!(!files_named(&root, "spend.json").is_empty());
+}
+
+#[test]
+fn default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes() {
+    if let Ok(mode) = std::env::var("AXIOM_TEST_PLAZA_ROOT_MODE") {
+        let root = std::path::PathBuf::from(std::env::var_os("AXIOM_TEST_PLAZA_ROOT_DIR").unwrap());
+        let temp_home = mode.starts_with("temp_");
+        let tmp = root.join("tmp");
+        let home = if temp_home { tmp.join("home") } else { root.join("non-temp-home") };
+        std::fs::create_dir_all(&home).unwrap();
+        let engine = ModesEngine::new(
+            &home,
+            Arc::new(FakeProvider::default()),
+            Arc::new(FakeRouter),
+            Arc::new(ServiceLauncher { home: home.clone(), start: Arc::new(FakeStart::default()) }),
+            Arc::new(FakeQuick(Mutex::default(), home.clone())),
+        );
+        std::fs::create_dir_all(tmp.join("axiom-chronos/plaza")).unwrap();
+        let before = tree(&tmp);
+        let sent = engine.plaza_send("room", &say("hi", vec![]));
+        assert!(tree(&home).is_empty(), "Plaza must leave home untouched in {mode}");
+        if mode == "missing_base" {
+            assert_eq!(sent.unwrap_err().kind, "config", "missing Plaza base env vars must fail explicitly with config");
+            return;
+        }
+        sent.unwrap();
+        let host = root.join("host-data");
+        if mode != "axiom_data_inside_home" {
+            assert!(tree(&host).is_empty(), "Plaza must leave the host data directory untouched in {mode}");
+        }
+        let expected = match mode.as_str() {
+            "axiom_data_home" => root.join("custom-data"),
+            "axiom_data_inside_home" => host,
+            _ => tmp.clone(),
+        };
+        assert!(!files_named(&expected, "aliases.json").is_empty(), "Plaza must use {expected:?} in {mode}");
+        if temp_home {
+            drop(engine);
+            assert_eq!(tree(&tmp), before, "dropping a temporary Plaza must remove only its own room store");
+        }
+        return;
+    }
+    let test = "desktop::ux::real::modes_accept::default_plaza_root_honours_axiom_data_home_and_isolates_temp_homes";
+    let mut failures = Vec::new();
+    for (mode, data) in [("temp_home", None), ("temp_host_data", Some("host-data")), ("axiom_data_home", Some("custom-data")), ("axiom_data_inside_home", Some("non-temp-home")), ("missing_base", None)] {
+        let root = tempfile::tempdir().unwrap();
+        let tmp = root.path().join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cmd = crate::base::proc::cmd(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test, "--nocapture"])
+            .env("AXIOM_TEST_PLAZA_ROOT_MODE", mode)
+            .env("AXIOM_TEST_PLAZA_ROOT_DIR", root.path())
+            .env("TMP", &tmp)
+            .env("TEMP", &tmp)
+            .env("TMPDIR", &tmp)
+            .env_remove("AXIOM_DATA_HOME")
+            .env_remove("LOCALAPPDATA")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("HOME");
+        if mode != "missing_base" {
+            let host = root.path().join("host-data");
+            cmd.env("LOCALAPPDATA", &host)
+                .env("XDG_DATA_HOME", &host)
+                .env("HOME", root.path().join("host-home"));
+        }
+        if let Some(data) = data {
+            cmd.env("AXIOM_DATA_HOME", root.path().join(data));
+        }
+        let output = cmd.output().unwrap();
+        if !output.status.success() {
+            failures.push(format!("{mode}: {}", String::from_utf8_lossy(&output.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn preexisting_plaza_index_inside_home_is_refused_before_writes() {
+    let r = rig();
+    let root = r._home.path().join("restored-plaza");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("aliases.json"), b"{}").unwrap();
+    let before = tree(r._home.path());
+    let engine = r.engine.with_plaza_root(root);
+    let result = engine.plaza_send("new-room", &say("hello", vec![]));
+    assert!(result.is_err_and(|e| e.kind == "io" && e.message.contains("outside home")),
+        "an existing Plaza index inside home must be refused before creating a room");
+    assert_eq!(tree(r._home.path()), before);
+}
+
+#[test]
+fn damaged_plaza_index_fails_explicitly_without_overwriting() {
+    let r = rig();
+    r.engine.plaza_send("room", &say("hello", vec![])).unwrap();
+    let root = r.plaza.path().join("plaza");
+    let aliases = root.join("aliases.json");
+    std::fs::write(&aliases, b"invalid json").unwrap();
+    let again = ModesEngine::new(
+        r._home.path(),
+        r.provider.clone(),
+        Arc::new(FakeRouter),
+        r.engine.wish.clone(),
+        r.quick.clone(),
+    )
+    .with_plaza_root(root);
+    assert_eq!(
+        again.handoff(&ModeRef::Plaza("room".into())).unwrap_err().kind,
+        "io",
+        "damaged Plaza aliases.json must fail handoff explicitly instead of reporting not_found"
+    );
+    assert_eq!(again.plaza_send("room", &say("next", vec![])).unwrap_err().kind, "io");
+    assert_eq!(again.pin("room", 1).unwrap_err().kind, "io");
+    assert_eq!(std::fs::read(&aliases).unwrap(), b"invalid json");
+}
+
+#[test]
+#[ignore = "A2a/A2b: needs src/modes/runners.rs and src/engine/budgets.rs owners (desk-gates follow-up) to route metering outside home"]
+fn plaza_production_provider_leaves_home_unchanged_while_metering() {
+    let Some(home) = production_home() else { return };
+    let engine = production_plaza(&home);
+    let before = tree(&home);
+    engine.plaza_send("routed", &say("route this", vec![])).unwrap();
+    engine.plaza_send("metered", &say("hello", vec![Speaker::Fable])).unwrap();
+    let changed = changed_paths(&before, &tree(&home));
+    assert!(changed.is_empty(), "A2a/A2b open: production ModelProvider writes under home: {changed:?}");
+}
+
+#[test]
+#[ignore = "A2c: needs src/codex/slots.rs and council::claude_call owners (desk-gates follow-up) to keep slot and work-dir state outside home"]
+fn plaza_astra_and_argon_calls_leave_home_unchanged() {
+    let Some(home) = production_home() else { return };
+    let engine = production_plaza(&home);
+    let before = tree(&home);
+    engine.plaza_send("members", &say("hello", vec![Speaker::Astra])).unwrap();
+    engine.plaza_send("members", &say("hello", vec![Speaker::Argon])).unwrap();
+    assert_eq!(engine.plaza("members").messages.len(), 4, "Astra and Argon must both answer");
+    let changed = changed_paths(&before, &tree(&home));
+    assert!(changed.is_empty(), "A2c open: Astra/Argon production calls write under home: {changed:?}");
+}
+
+#[test]
+fn plaza_memory_tools_read_existing_memory_without_writing_home() {
+    struct MemoryToolProvider {
+        found_search: std::sync::atomic::AtomicBool,
+        found_get: std::sync::atomic::AtomicBool,
+    }
+    impl Provider for MemoryToolProvider {
+        fn ask(&self, ask: &Ask) -> Res<Reply> {
+            if let Some((_, answer)) = ask.context.rsplit_once("Tool memory_get: ") {
+                let value = serde_json::from_str::<serde_json::Value>(answer.trim()).unwrap_or_default();
+                self.found_get.store(value["entry"]["body"] == "Body returned only by memory_get", Ordering::SeqCst);
+                return Ok(Reply { text: "checked".into(), tool_requests: vec![], cost_usd: Some(0.01), tokens: None });
+            }
+            if let Some((_, answer)) = ask.context.rsplit_once("Tool memory_search: ") {
+                let value = serde_json::from_str::<serde_json::Value>(answer.trim()).unwrap_or_default();
+                let hit = &value["entries"][0];
+                self.found_search.store(hit["summary"] == "Seeded UNIQUE_MEMORY_TOKEN_A2D", Ordering::SeqCst);
+                return Ok(Reply {
+                    text: "fetching".into(),
+                    tool_requests: vec![crate::modes::readonly::ToolRequest {
+                        tool: "memory_get".into(),
+                        args: serde_json::json!({"id": hit["id"]}),
+                    }],
+                    cost_usd: Some(0.01),
+                    tokens: None,
+                });
+            }
+            Ok(Reply {
+                text: "searching".into(),
+                tool_requests: vec![crate::modes::readonly::ToolRequest {
+                    tool: "memory_search".into(),
+                    args: serde_json::json!({"query": "UNIQUE_MEMORY_TOKEN_A2D"}),
+                }],
+                cost_usd: Some(0.01),
+                tokens: None,
+            })
+        }
+    }
+    let r = rig();
+    crate::memory::Memory::open(r._home.path()).unwrap();
+    let db = rusqlite::Connection::open(r._home.path().join("memory/memory.db")).unwrap();
+    db.execute(
+        "INSERT INTO entries (id, project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES (37, 'demo', 'u1', 'Existing memory', 'Seeded UNIQUE_MEMORY_TOKEN_A2D', 'Body returned only by memory_get', '', 'w1', '[]', ?1, 1762000000.0)",
+        rusqlite::params![r._home.path().to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    drop(db);
+    assert!(crate::memory::Memory::open(r._home.path()).unwrap().search("UNIQUE_MEMORY_TOKEN_A2D", None, 5).unwrap().to_string().contains("Seeded UNIQUE_MEMORY_TOKEN_A2D"));
+    let before = tree(r._home.path());
+    let provider = Arc::new(MemoryToolProvider {
+        found_search: std::sync::atomic::AtomicBool::new(false),
+        found_get: std::sync::atomic::AtomicBool::new(false),
+    });
+    let plaza_root = r.plaza.path().join("memory-plaza");
+    let engine = ModesEngine::new(r._home.path(), provider.clone(), Arc::new(FakeRouter), r.engine.wish.clone(), r.quick.clone())
+        .with_plaza_root(plaza_root.clone());
+    engine.plaza_send("memory", &say("find memory", vec![Speaker::Core])).unwrap();
+    let changed = changed_paths(&before, &tree(r._home.path()));
+    assert!(provider.found_search.load(Ordering::SeqCst), "Plaza memory_search must find existing memory under home");
+    assert!(provider.found_get.load(Ordering::SeqCst), "Plaza memory_get must read existing memory under home");
+    assert!(changed.is_empty(), "Plaza memory tools must not write under home: {changed:?}");
+    assert!(files_named(&plaza_root, "memory.db").is_empty(), "Plaza memory snapshot must be cleaned up after send");
 }
