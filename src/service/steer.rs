@@ -17,6 +17,11 @@ impl Steering {
         session: Option<&str>,
         message: &SteerMessage,
     ) -> Res<SteerReply> {
+        if session.is_none() && matches!(message.request, SteerRequest::ReleaseToDaemon { .. }) {
+            base::require_slug("steering client", &message.client)?;
+            self.owner = None;
+            return Ok(SteerReply { interjection: None });
+        }
         let session = session.ok_or_else(|| Failure::new("not_running", "wish is not running"))?;
         base::require_slug("steering client", &message.client)?;
         if !matches!(message.request, SteerRequest::InjectInterjection { .. })
