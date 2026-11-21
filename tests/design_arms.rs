@@ -1264,6 +1264,21 @@ fn prototype_gate_keeps_incomplete_decisions_parked() {
 
 #[test]
 fn library_arena_command_uses_explicit_store() {
+    const CHILD: &str = "AXIOM_TEST_ARENA_LIBRARY_STORE";
+    if std::env::var_os(CHILD).is_none() {
+        let unrelated = tempfile::tempdir().unwrap();
+        let child = proc::cmd(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .env("ORCH_STORE", unrelated.path())
+            .args(["--exact", "library_arena_command_uses_explicit_store"])
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "arena library dispatch in a composed process: {}", detail(&child),
+        );
+        return;
+    }
     axiom::cli::compose::compose();
     let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
