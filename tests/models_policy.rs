@@ -76,6 +76,20 @@ fn reviewer_same_family_refused() {
 }
 
 #[test]
+fn core_selection_has_one_authoritative_picker() {
+    let home = common::temp();
+    let store = home.path().join("store");
+    write_models(home.path(), json!({"core": {"model":"sonnet", "planning":"opus"}}));
+    let result = effective_models(Some(home.path()), &store);
+    assert!(
+        matches!(result, Err(e) if e.message.contains("core") && e.message.contains("conflict")),
+        "the same core role cannot persist conflicting selections"
+    );
+    write_models(home.path(), json!({"core": {"model":"sonnet"}}));
+    assert_eq!(effective_models(Some(home.path()), &store).unwrap().models.core.planning, "sonnet");
+}
+
+#[test]
 fn setup_never_writes_claude_rules_or_agents_md() {
     let home = common::temp();
     let model_file = home.path().join("settings/models.json");
