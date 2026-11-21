@@ -61,6 +61,23 @@ fn gemini_council_seat_defaults_to_neon_xhigh() {
 }
 
 #[test]
+fn a_configured_agy_command_does_not_opt_the_council_in() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    std::env::set_var(axiom::council::ENV, "1");
+    std::env::remove_var("AXIOM_COUNCIL_GEMINI_TRANSPORT");
+    let setup = axiom::council::Setup::from_env().unwrap().unwrap();
+    assert!(
+        setup.argon.is_err(),
+        "the command override alone must not enable personal agy"
+    );
+    std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", "agy");
+    let setup = axiom::council::Setup::from_env().unwrap().unwrap();
+    assert!(setup.argon.is_ok(), "explicit agy opt-in must keep the configured command");
+}
+
+#[test]
 fn member_files_stay_under_line_limit() {
     fn check(path: &Path) {
         if path.is_dir() {
@@ -96,6 +113,8 @@ print(json.dumps({"type": "result", "result": '{"answer":"ok"}'}))
         model: "claude-fable-5-2".into(),
         prompt: "Return a JSON answer".into(),
         cwd: temp.path().to_owned(),
+        config_home: temp.path().to_owned(),
+        data_home: temp.path().to_owned(),
         schema: json!({"type":"object", "required":["answer"]}),
         timeout: Duration::from_secs(15),
     };
