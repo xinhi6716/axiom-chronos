@@ -70,11 +70,43 @@ fn canonical_future(path: &Path) -> Res<PathBuf> {
     }
     Ok(result)
 }
+fn source_boundaries(l: &Located) -> impl Iterator<Item = Res<PathBuf>> + '_ {
+    l.declared_source_paths().map(|path| {
+        if path.components().any(|part| part == Component::ParentDir) {
+            fs::canonicalize(&path).map_err(io)
+        } else {
+            canonical_future(&path)
+        }
+    })
+}
+fn within(path: &Path, root: &Path) -> bool {
+    if !cfg!(windows) {
+        return path.starts_with(root);
+    }
+    let mut parts = path.components();
+    root.components().all(|root_part| {
+        parts.next().is_some_and(|path_part| {
+            path_part.as_os_str().to_string_lossy().to_uppercase()
+                == root_part.as_os_str().to_string_lossy().to_uppercase()
+        })
+    })
+}
+#[cfg(feature = "app")]
+pub(crate) fn home_is_separate_from_sources(l: &Located, home: &Path) -> bool {
+    if !home.is_absolute() || home.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let Ok(home) = canonical_future(home) else {
+        return false;
+    };
+    source_boundaries(l)
+        .all(|root| root.is_ok_and(|root| !within(&home, &root) && !within(&root, &home)))
+}
 pub fn check_dest(l: &Located, dest: &Path) -> Res<PathBuf> {
     let dest = canonical_future(dest)?;
-    for root in l.roots() {
-        let root = canonical_future(&root)?;
-        if dest.starts_with(&root) {
+    for root in source_boundaries(l) {
+        let root = root?;
+        if within(&dest, &root) {
             return Err(Failure::new(
                 "dest_in_source",
                 format!("{} is inside {}", dest.display(), root.display()),

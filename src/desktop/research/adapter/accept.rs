@@ -525,6 +525,21 @@ fn missing_named_source_is_not_recreated_by_exports() {
         "export must reject a destination inside a missing named source"
     );
     assert!(!source.exists());
+
+    #[cfg(windows)]
+    {
+        adapter.export_csv(temp.path().join("EXTERNAL/out"));
+        adapter.flush();
+        assert!(
+            adapter
+                .exports()
+                .unwrap()
+                .notices
+                .iter()
+                .any(|notice| notice.kind == "dest_in_source"),
+            "export must reject a case variant of a missing Windows source path"
+        );
+    }
 }
 
 #[test]

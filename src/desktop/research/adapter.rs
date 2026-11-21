@@ -581,28 +581,7 @@ fn unavailable_exports() -> dto::ExportsDisplay {
 }
 
 pub(crate) fn safe_home(home: &Path, ix: &Index) -> bool {
-    if !home.is_absolute()
-        || home
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return false;
-    }
-    let mut ancestor = home;
-    while !ancestor.exists() {
-        let Some(parent) = ancestor.parent() else {
-            return false;
-        };
-        ancestor = parent;
-    }
-    let (Ok(base), Ok(rest)) = (ancestor.canonicalize(), home.strip_prefix(ancestor)) else {
-        return false;
-    };
-    let target = base.join(rest);
-    !ix.located().roots().iter().any(|root| {
-        root.canonicalize()
-            .is_ok_and(|r| target.starts_with(&r) || r.starts_with(&target))
-    })
+    engine::export::home_is_separate_from_sources(ix.located(), home)
 }
 pub(crate) fn engine_view(view: &dto::TabView) -> engine::session::TabView {
     engine::session::TabView {
