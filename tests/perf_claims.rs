@@ -1834,8 +1834,8 @@ fn round3_live_gate_refuses_limits_resolving_to_change_tree() {
     let change = root.join("change");
     write_limits(&change, &limits());
     fs::create_dir_all(base.join("tools")).unwrap();
-    let link = base.join("tools/bench");
-    let target = change.join("tools/bench");
+    let link = base.join("tools").join("bench");
+    let target = change.join("tools").join("bench");
     #[cfg(windows)]
     {
         let output = axiom::base::proc::cmd("cmd.exe").args(["/d", "/c", "mklink", "/J"])
@@ -1990,6 +1990,14 @@ fn round3_overflowing_cli_parameters_return_structured_errors() {
         code == 2 && stderr.contains("repeat") && !stderr.contains("panicked"),
         "unrepresentable repeats must be a CLI error: code={code}, {stderr}"
     );
+}
+
+#[test]
+fn round3_overflowing_workers_is_a_cli_error() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake, _, _, _) = write_fake_bench_scripts(root);
+    let max = usize::MAX.to_string();
     let (code, _, stderr) = run_axiom_bench(&[
         "--axiom", fake.to_str().unwrap(), "--out", root.join("measure").to_str().unwrap(),
         "--repeats", "1", "--workers", &max,
@@ -1997,5 +2005,63 @@ fn round3_overflowing_cli_parameters_return_structured_errors() {
     assert!(
         code == 2 && stderr.contains("workers") && !stderr.contains("panicked"),
         "unrepresentable workers must be a CLI error: code={code}, {stderr}"
+    );
+}
+
+#[test]
+fn round3_score_write_failure_cannot_contribute_work() {
+    let (_, result) = measure_fake_variant(
+        r#"if args[-1] == "init":
+    (Path.cwd().parent / "score.json").mkdir()"#, "", None,
+    );
+    assert!(
+        result["errors"].as_array().unwrap().iter().any(|row|
+            row["command"] == "score artifact" &&
+            row["error"].as_str().is_some_and(|text| text.contains("score.json")))
+            && result["method"]["work_count"] == 0,
+        "an unwritable score must name its path and contribute no confirmed work"
+    );
+}
+
+#[test]
+fn round3_setup_io_failure_names_path_and_blocks_dispatch() {
+    let (temp, result) = measure_fake_variant(
+        r#"if args[-1] == "init":
+    Path("check.py").mkdir()"#, "", None,
+    );
+    let calls = fs::read_to_string(temp.path().join("out/run-000/calls.jsonl")).unwrap();
+    assert!(
+        result["errors"].as_array().unwrap().iter().any(|row|
+            row["command"] == "setup" &&
+            row["error"].as_str().is_some_and(|text| text.contains("check.py")))
+            && !calls.lines().any(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["command"] == "dispatch"
+            }),
+        "setup write failure must name the required artifact and stop before dispatch"
+    );
+}
+
+#[test]
+fn round3_probe_rejects_malformed_compiler_events() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (_, _, build, _) = write_fake_bench_scripts(root);
+    let fake = fs::read_to_string(&build).unwrap().replace(
+        "wrapper = json.loads",
+        r#"target = os.environ["CARGO_TARGET_DIR"]
+    path = root / f"compilers.invalid-{os.getpid()}.jsonl"
+    path.write_text(''.join(json.dumps({"event": e, "target": target}) + '\n'
+                            for e in ["start", "finish"]), encoding="utf-8")
+    wrapper = json.loads"#,
+    );
+    fs::write(&build, fake).unwrap();
+    let result = bench::parallel_builds(
+        &[common::python(), build.to_string_lossy().into_owned()],
+        &root.join("probe"), 2, axiom_bin(), Some(&common::repo_root()),
+    ).unwrap();
+    assert!(
+        result["passed"] == false && result["errors"].as_array().unwrap().iter().any(|row|
+            row["error"].as_str().is_some_and(|text| text.contains("valid time, PID"))),
+        "bad PIDs or timestamps must invalidate otherwise sufficient compiler overlap"
     );
 }
