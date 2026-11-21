@@ -80,6 +80,7 @@ pub enum Mode {
     #[default]
     Off,
     Shadow,
+    Active,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct RouterConfig {
@@ -92,6 +93,11 @@ fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
 }
 pub fn load_config(home: &Path) -> Res<RouterConfig> {
+    let config = read_config(home)?;
+    check_mode(home, &config)?;
+    Ok(config)
+}
+pub(in crate::laya) fn read_config(home: &Path) -> Res<RouterConfig> {
     match fs::read(crate::laya::laya_dir(home).join("router.json")) {
         Ok(data) => {
             serde_json::from_slice(&data).map_err(|e| Failure::new("invalid_json", e.to_string()))
@@ -100,7 +106,14 @@ pub fn load_config(home: &Path) -> Res<RouterConfig> {
         Err(e) => Err(io(e)),
     }
 }
+fn check_mode(home: &Path, config: &RouterConfig) -> Res<()> {
+    if config.mode == Mode::Active {
+        super::super::require_promotion_evidence(home, config)?;
+    }
+    Ok(())
+}
 pub fn save_config(home: &Path, c: &RouterConfig) -> Res<()> {
+    check_mode(home, c)?;
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
     let data = serde_json::to_vec_pretty(c).map_err(|e| Failure::new("json", e.to_string()))?;

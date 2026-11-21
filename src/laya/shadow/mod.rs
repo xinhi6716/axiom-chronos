@@ -4,13 +4,13 @@ use crate::laya::{
     curate::Outcome,
     infer::Abstain,
     router::{DecisionKind, DecisionRecord},
+    RoutingComparison,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -180,23 +180,38 @@ pub struct EvalReport {
     pub ts_ms: i64,
 }
 pub fn save_report(home: &Path, r: &EvalReport) -> Res<PathBuf> {
+    save_report_with_comparison(home, r, None)
+}
+
+pub(super) fn save_report_with_comparison(
+    home: &Path,
+    r: &EvalReport,
+    comparison: Option<RoutingComparison>,
+) -> Res<PathBuf> {
+    #[derive(Serialize)]
+    struct Report<'a> {
+        #[serde(flatten)]
+        eval: &'a EvalReport,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        routing_comparison: Option<RoutingComparison>,
+    }
+    let filename = format!("{}-{}.json", r.model_hash, r.split);
+    if Path::new(&filename).file_name() != Some(filename.as_ref()) {
+        return Err(Failure::new("invalid_report", "invalid evaluation report filename"));
+    }
     let dir = crate::laya::laya_dir(home).join("eval");
     fs::create_dir_all(&dir).map_err(io)?;
-    let path = dir.join(format!("{}-{}.json", r.model_hash, r.split));
-    let data = serde_json::to_vec_pretty(r).map_err(json)?;
+    let path = dir.join(filename);
+    let data = serde_json::to_vec_pretty(&Report { eval: r, routing_comparison: comparison })
+        .map_err(json)?;
     if r.split == "acceptance" {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Failure::new("acceptance_already_scored", "acceptance already scored")
-                } else {
-                    io(e)
-                }
-            })?;
-        f.write_all(&data).map_err(io)?;
+        let _lock = crate::orch::store::lock_store(&dir)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Err(Failure::new("acceptance_already_scored", "acceptance already scored")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io(e)),
+        }
+        crate::base::atomic_write(&path, &data).map_err(io)?;
     } else {
         crate::base::atomic_write(&path, &data).map_err(io)?;
     }
@@ -294,6 +309,10 @@ pub fn promote(
             "confirmation_required",
             "matching confirmation required",
         ));
+    }
+    let config = super::router::read_config(home)?;
+    if super::require_promotion_evidence(home, &config)? != acceptance.model_hash {
+        return Err(Failure::new("model_mismatch", "acceptance report model hash differs"));
     }
     let repos = crate::seams::repo_ops()?;
     let mut info = repos.check(repo, date)?;
