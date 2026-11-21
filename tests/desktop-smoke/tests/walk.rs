@@ -928,7 +928,10 @@ fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
     focus_list_by_keys(cx, window);
     assert_eq!(selected_in_store(cx, "wishes").as_deref(), Some("walk-X"));
     let row = focused(cx, window);
-    open_menu_keys(cx, window);
+    let opening = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open_menu_keys(cx, window);
+    }));
+    assert!(opening.is_ok(), "Shift+F10 must open a wish menu without reentering WishesView");
     assert_menu(cx, window, WISH_MENU);
     press(cx, window, "down");
     press(cx, window, "down");

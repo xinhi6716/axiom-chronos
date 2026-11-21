@@ -547,11 +547,8 @@ mod rules {
 mod route {
     use super::*;
 
-    fn route_outcome_ok<T>(id: &str, result: &Result<T, String>) -> bool {
-        match result {
-            Ok(_) => true,
-            Err(error) => error.starts_with(&format!("unregistered: target {id} state Live")),
-        }
+    fn require_dialog<T>(id: &str, result: Result<T, String>) -> T {
+        result.unwrap_or_else(|error| panic!("registered Live dialog {id} must open: {error}"))
     }
 
     #[gpui_kit::test]
@@ -559,15 +556,11 @@ mod route {
         for id in ["dialog.control", "dialog.interjection", "dialog.evolve"] {
             let target = targets::find(id).expect("registered dialog");
             let existing = cx.windows();
-            let result = open(cx, &target, Viewport { width: 1440., height: 900., scale: 1. });
-            assert!(route_outcome_ok(id, &result), "{id}: {result:?}");
-            if let Ok(window) = result {
-                if let Some(&panel) = target.panels.first() {
-                    assert!(panel.starts_with("dialog."), "{id}: invalid panel id {panel}");
-                    assert!(has(cx, window, panel), "{id}: dialog panel {panel} not found");
-                } else {
-                    assert!(cx.windows().contains(&window), "{id}: window not found");
-                }
+            let window = require_dialog(id, open(cx, &target, Viewport { width: 1440., height: 900., scale: 1. }));
+            assert!(!target.panels.is_empty(), "{id}: no registered panels");
+            for &panel in target.panels {
+                assert!(panel.starts_with("dialog."), "{id}: invalid panel id {panel}");
+                assert!(has(cx, window, panel), "{id}: dialog panel {panel} not found");
             }
             for window in cx.windows().into_iter().filter(|w| !existing.contains(w)) {
                 cx.update_window(window, |_, w, _| w.remove_window()).unwrap();
@@ -576,9 +569,15 @@ mod route {
     }
 
     #[test]
+    #[should_panic(expected = "registered Live dialog dialog.control must open")]
     fn route_rejects_other_errors() {
-        let result: Result<(), String> = Err(concat!("missing", " public x").into());
-        assert!(!route_outcome_ok("dialog.control", &result));
+        require_dialog::<()>("dialog.control", Err(concat!("missing", " public x").into()));
+    }
+
+    #[test]
+    #[should_panic(expected = "registered Live dialog dialog.control must open")]
+    fn route_rejects_unregistered_live_dialogs() {
+        require_dialog::<()>("dialog.control", Err("unregistered: target dialog.control state Live".into()));
     }
 }
 

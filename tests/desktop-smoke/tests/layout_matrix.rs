@@ -374,7 +374,13 @@ fn inspect(
             }
         }
         for id in target.panels {
-            match window.try_find(ElementId::Name((*id).into())) {
+            let panel_id = ElementId::Name((*id).into());
+            let count = window.elements().iter().filter(|element| element.path().last() == Some(&panel_id)).count();
+            if count > 1 {
+                failures.push(format!("registered panel {id} must appear once, found {count}"));
+                continue;
+            }
+            match window.try_find(panel_id) {
                 None => failures.push(format!("missing panel {id}")),
                 Some(panel) => {
                     let panel_id = ElementId::Name((*id).into());

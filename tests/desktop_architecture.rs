@@ -1257,6 +1257,18 @@ mod rules {
         assert!(!check("mini.rs", "use crate::base::{Failure, Res}; use crate::desktop::{model::Thing, ux::seams::Thing};", false, "view dependency"));
     }
     #[test]
+    fn restricted_visibility_is_not_a_dependency() {
+        assert!(
+            !check("composer/inputs.rs", "pub(in crate::desktop) struct Visible;", false, "view dependency"),
+            "the path in pub(in ...) restricts visibility without importing a view"
+        );
+        assert!(
+            check("composer/inputs.rs", "use crate::orch::Thing;", false, "view dependency"),
+            "the scanner must still refuse a real forbidden import"
+        );
+    }
+
+    #[test]
     fn parent_private_foundation_alias() {
         let fs = vec![
             ("mesh.rs".into(), "use super::theme;".into()),
