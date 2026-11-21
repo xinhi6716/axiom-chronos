@@ -705,7 +705,9 @@ fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut 
 
 #[gpui_kit::test]
 fn checklist_shift_f10_opens_a_menu_and_escape_restores_focus(cx: &mut TestAppContext) {
-    let (w, _) = ux_support::open(cx, Lang::En, seed(), Screen::Run);
+    let mut s = seed();
+    s.selection = Selection::Unit(0);
+    let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
     let press = |cx: &mut TestAppContext, key| {
         cx.update_window(w, |_, w, cx| w.press(key, cx)).unwrap();
         ux_support::capture(cx, w);
@@ -728,6 +730,11 @@ fn checklist_shift_f10_opens_a_menu_and_escape_restores_focus(cx: &mut TestAppCo
         w.try_find("popup-menu").is_some_and(|menu| menu.path().contains(&"todo-list".into()))
     }).unwrap();
     assert!(checklist_menu, "Shift+F10 must open the focused Checklist's popup menu");
+    assert!(cx.update_window(w, |_, w, _| {
+        w.elements().iter().any(|element| element.path().contains(&"popup-menu".into())
+            && element.role() == Some(gpui_kit::Role::MenuItem)
+            && element.label() == Some("Open details"))
+    }).unwrap(), "the focused unit's menu contains its details action");
     assert_ne!(focus(cx), Some(invoker.clone()), "the popup takes keyboard focus");
     press(cx, "escape");
     assert!(!has(cx, w, "popup-menu"), "Escape closes the Checklist popup");
