@@ -65,6 +65,32 @@ class WaitP99Tests(unittest.TestCase):
         self.assertEqual(sites["core"], {"completed": 100, "exited": 0, "open": 0, "p99_ms": 99})
         self.assertEqual(sites["build_test"]["p99_ms"], 7)
 
+    def test_nearest_rank_boundaries_and_unsorted_samples(self):
+        cases = [
+            ("orch", list(range(26, 51)) + list(range(1, 26)), "u", 50),
+            ("mcp", list(range(27, 52)) + list(range(1, 27)), "u", 51),
+            ("codex", list(range(51, 102)) + list(range(1, 51)), "u", 100),
+            ("bridge", [40, 10], None, 40),
+        ]
+        rows = []
+        cursor = 1_000
+        for site, durations, unit, _expected in cases:
+            for index, duration in enumerate(durations):
+                wait = f"{site}-{index}"
+                rows.extend([
+                    event("wait_started", cursor, wait=wait, unit=unit, site=site),
+                    event("wait_finished", cursor + duration, wait=wait, unit=unit),
+                ])
+                cursor += 200
+        self.write(rows)
+        sites = self.summary()["sites"]
+        for site, durations, _unit, expected_p99 in cases:
+            with self.subTest(site=site, n=len(durations)):
+                self.assertEqual(
+                    sites[site],
+                    {"completed": len(durations), "exited": 0, "open": 0, "p99_ms": expected_p99},
+                )
+
     def test_pairs_concurrent_attempts_and_keeps_unfinished_waits_visible(self):
         raw = self.write([
             event("heartbeat", 90),
@@ -118,18 +144,35 @@ class WaitP99Tests(unittest.TestCase):
 
     def test_invalid_wait_order_or_identity_is_refused(self):
         start = event("wait_started", 100, site="core")
-        for rows, reason in [
-            ([event("wait_finished", 120)], "wait_finished without matching wait_started"),
-            ([start, event("wait_finished", 120, unit="other")], "wait_finished without matching wait_started"),
-            ([start, event("wait_finished", 99)], "wait timestamp precedes its start"),
-            ([start, event("wait_finished", True)], "ts_ms must be a nonnegative i64"),
-            ([start, {**event("wait_finished", 120), "seq": 1}], "event sequence must increase"),
-            ([start, start], "duplicate wait_started"),
-            ([start, event("wait_finished", 120), event("wait_finished", 121)], "duplicate wait_finished"),
+        for case, rows, reason in [
+            ("orphan_finish", [event("wait_finished", 120)], "wait_finished without matching wait_started"),
+            ("mismatched_unit", [start, event("wait_finished", 120, unit="other")], "wait_finished without matching wait_started"),
+            ("orphan_exit", [event("wait_exit", 120)], "wait_exit without matching wait_started"),
+            ("reverse_ts", [start, event("wait_finished", 99)], "wait timestamp precedes its start"),
+            ("bool_ts", [start, event("wait_finished", True)], "ts_ms must be a nonnegative i64"),
+            ("negative_ts", [event("wait_started", -1, site="core")], "ts_ms must be a nonnegative i64"),
+            ("overflow_ts", [event("wait_started", 2**63, site="core")], "ts_ms must be a nonnegative i64"),
+            ("non_object_data", [{**start, "data": []}], "wait data must be an object"),
+            ("empty_id", [event("wait_started", 100, wait="", site="core")], "wait id and attempt must be nonempty strings"),
+            ("empty_attempt", [event("wait_started", 100, attempt="", site="core")], "wait id and attempt must be nonempty strings"),
+            ("non_string_id", [event("wait_started", 100, wait=7, site="core")], "wait id and attempt must be nonempty strings"),
+            ("bad_unit_type", [event("wait_started", 100, unit=123, site="core")], "wait unit must be a string or null"),
+            ("bad_site_id", [event("wait_started", 100, site="Bad-Site")], "wait site must be a site identifier"),
+            ("non_string_site", [event("wait_started", 100, site=123)], "wait site must be a site identifier"),
+            ("non_string_kind", [{**start, "kind": 7}], "expected an event object with a kind"),
+            ("bool_seq", [{**start, "seq": True}], "event sequence must increase within u64"),
+            ("overflow_seq", [{**start, "seq": 2**64}], "event sequence must increase within u64"),
+            ("repeated_seq", [start, {**event("wait_finished", 120), "seq": 1}], "event sequence must increase"),
+            ("duplicate_start", [start, start], "duplicate wait_started"),
+            ("duplicate_finish", [start, event("wait_finished", 120), event("wait_finished", 121)], "duplicate wait_finished"),
+            ("duplicate_exit", [start, event("wait_exit", 120), event("wait_exit", 121)], "duplicate wait_exit"),
         ]:
-            with self.subTest(reason=reason):
+            with self.subTest(case=case, reason=reason):
                 self.write(rows)
                 self.rejected(reason)
+        with self.subTest(case="non_object_event", reason="expected an event object with a kind"):
+            self.journal.write_bytes(b"[]\r\n")
+            self.rejected("line 1: expected an event object with a kind")
 
 
 if __name__ == "__main__":
