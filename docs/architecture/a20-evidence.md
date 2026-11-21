@@ -405,7 +405,20 @@ Fan-out 投影先移除 24 條裁定向上邊，再加入裁定需要的 sink、
 
 完整符號檢查另找到 `goal::accept_hold`（src/orch/lifecycle/scheduler.rs:75）與 `engine::interjections::paused`（同檔 :54）。兩者都是行為，不能當 base sink。前者的 importer 已由 R2-3 第 14 項交給 scheduler，結果可按 from-side pass-as-data 處理。第 13 項原只列 orch-core／accept-gate，ruling-r3「Edge 13 owners」已補上：scheduler 擁有 src/orch/lifecycle/scheduler.rs:54（`engine::interjections::paused`，由較高層呼叫者以資料傳入暫停狀態），briefs 擁有 src/orch/restore.rs:9（`engine::FILES` 只有在其閉包僅含 base 時才下移到 base，否則以資料傳入）。`goal::accept_hold`（:75）仍屬 scheduler 的第 14 項，結果以資料傳入；錯誤與 hold 的優先順序不變。PB-46 另將 scaffold 新增的 `src/orch/ext.rs`（`engine::arena` 與 `engine::pstack` 命令分支）歸入第 13 項 `orch-core` 的 `owner_files`，由 `orch-core` 依 `src/cli/compose.rs` 掛鉤方式拆邊，不放寬棘輪。以上皆已寫入 baseline.json 與 ruled_r2.json 的 owners 及 owner_files，`unassigned_files` 已清空，因此 `--merging scheduler`、`--merging briefs` 與 `--merging orch-core` 在各自仍 import engine 時皆會失敗。套用方式為 `measure.py --ratchet --rules`：既有列只能延伸 owners／owner_files，method、break_side、layers、fan-out 目標不可改，也不可把已解除的向上邊加回來。向上邊仍保留並阻擋 final。
 
-驗證命令為 `cargo test --locked --offline --no-fail-fast --test arch_gates` 與 `python -m unittest discover -s tools/arch -p "test_*.py"`。完整命令輸出、RED commit 與失敗斷言另存交接 report；本模組不執行其他 K／S5 的產品測試或效能量測。
+驗證命令為 `cargo test --locked --offline --no-fail-fast --test arch_gates`。完整命令輸出、RED commit 與失敗斷言另存交接 report；本模組不執行其他 K／S5 的產品測試或效能量測。
+
+## Q4：Rust 量測遷移與 Round 4 Potato 邊界分類
+
+依 `supreme-review.md` §arch-metrics（Q4、Departure 10）、`ruling-r4.md` Part (b) 與 `AM-2026-11-21-83`，`tests/arch_gates.rs` 改由 Rust `axiom::slop::edges`（基於 `syn` AST）與 `tools/arch/{ratchet,validate,bypass}.rs` 執行量測與棘輪檢查，並刪除 `tools/arch/*.py`。
+
+Parity 驗證（`rust_tool_matches_measure_py_on_deddcbde`、`rust_tool_matches_ruled_baseline`）：於 `deddcbde6f8935f15b71820280b9488f14b70e75` 上，`slop::edges` 與 `docs/architecture/data/metrics-r2-deddcbde.json` 在 `version`、`commit`、`top_modules`（34）、`edges`（218，含 `files` 與 `test_only`）、`cycles`（21）、`fan_out`、`domain_edges`（3）、`pub_mods`（34）、`group_skips`（12）、`line_comments`（1,195）、`sccs`（20、2）、`bin_uses`（4）、`reexports`（8）、`big_files`（>1,000 行的 25 個檔案；`slop::edges` 另依 PD8 列出 801–1,000 行的 11 個檔案）及全部 5,664 筆 `(from, to, file, line, symbol)` 用法完全一致。僅 6 筆 `test_only` 旗標（`src/desktop/live/quota.rs:43,46,48,49` 與 `src/desktop/ux/real/sessions.rs:45,49`）因舊版詞法掃描器將 `#[cfg(test)]` 結構欄位外洩至後續生產 `impl` 區塊而與 AST 不同。依 `tools/arch/ruled_r2.json` 計算得 24 條向上邊、88 筆向上 uses（Fable B1 別名解析後；原 `ruling-r2.md` 別名修正前為 56）、12 條同層邊、0 個同層 SCC。
+
+基準讀取（`gate_reads_base_tree_baseline_without_env`）：未設定任何 `AXIOM_ARCH_*` 環境變數時，棘輪透過 `git merge-base` 與 `git show <base>:engine/arch/baseline.json` 讀取基底樹基準並比對候選基準，不得靜默略過；無法解析基底參照時一律 fail closed。
+
+Round 4 Potato 邊界分類（`tools/arch/ruled_r4.json` 與 `engine/arch/baseline.json`，基準 `9e991c9c59b54fdd7c78a7b4d175f131a7a16815`）：
+- `presentation_bypass`：44 條邊（24 cli、20 desktop）、161 個 `(from, to, file)` 列；排除 `base`、`seams` 與定義或轉匯自 `service/protocol.rs`、`service/client.rs` 之符號。每個檔案具唯一 owner，`unassigned_files` 為空。
+- `research_bypass`：15 條邊（7 條出邊、8 條入邊）、43 個 `(from, to, file)` 列；排除研究三模組互指、`base`、`seams`、`workshop` 協定檔案與 `src/cli/compose.rs` 根組裝呼叫。與 `presentation_bypass` 重疊列具相同單一 owner。
+- `fan_out_targets` 依 `ruling-r4.md` 同步調降：`desktop` 與 `cli` 為 `["base", "seams", "service"]`，`paper` 為 `["base", "research_program", "seams"]`，`research_program` 為 `["base", "seams"]`。兩項分類與 targets 僅能單調縮減，`--final` 要求兩者皆為空。
 
 ## Limits
 
