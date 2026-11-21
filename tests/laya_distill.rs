@@ -933,6 +933,125 @@ fn routing_acceptance_wish_reserves_its_full_fix_component_before_fit() {
 }
 
 #[test]
+fn unlisted_model_inputs_invalidate_pd3_and_are_rejected_by_inference() {
+    let (_temp, home, store, _) = dirs();
+    let config = setup_model(&home);
+    let model = config.model_dir.clone().unwrap();
+    fs::remove_file(model.join("model.onnx")).unwrap();
+    for name in ["encoder.onnx", "head.onnx", "tokenizer.json", "rl_agent_config.json"] {
+        fs::write(model.join(name), b"verified fixture input").unwrap();
+    }
+    ort::write_manifest(&model, "distill-v1", "split", "fixture", "fixture").unwrap();
+    let (hash, _) = acceptance_path(&home, &config);
+    interior(&store, ["sol", "astra"], |units| {
+        for unit in units {
+            unit[0]["prediction"]["model_hash"] = json!(hash);
+        }
+    });
+    let out = home.join("laya/distill");
+    assert!(run(&home, &out, &[&store], true).status.success());
+    let mut active = router::load_config(&home).unwrap();
+    seed_candidate_comparison(&home, &active, &report(&out), 2);
+    active.mode = router::Mode::Active;
+    assert!(router::save_config(&home, &active).is_ok());
+
+    for name in ["model.onnx", "tokenizer/tokenizer.json"] {
+        let path = model.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"unlisted replacement").unwrap();
+        let gate = router::save_config(&home, &active);
+        let load = infer::Laya::load(&infer::LoadSpec {
+            model_dir: model.clone(),
+            calibration: active.calibration.clone(),
+            runtime: home.join("unused-runtime"),
+            intra_threads: 1,
+        });
+        assert!(gate.is_err_and(|e| e.kind == "laya_pd3_refused")
+            && load.is_err_and(|e| e.kind == "laya_manifest_invalid" && e.message.contains(name)),
+            "unlisted model input {name} must invalidate PD3 and be refused before loading");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn routing_acceptance_never_selects_the_calibration() {
+    let (temp, home, store, out) = dirs();
+    setup_model(&home);
+    improving(&store);
+    assert!(run(&home, &out, &[&store], false).status.success());
+    let baseline = report(&out);
+
+    let reserved = temp.path().join("routing");
+    let acceptance_wish = "w-1795250000000-000022";
+    let mut rows = pair("acceptance", acceptance_wish, "link", "sol", None);
+    for i in 0..4 {
+        rows.extend(pair(&format!("fix-{i}"), "w9", "link", "sol", None));
+    }
+    attempts(&reserved, &rows);
+    let result = run(&home, &out, &[&store, &reserved], true);
+    let tested = report(&out);
+    assert!(
+        result.status.success()
+            && tested["routing_acceptance_pairs"] == 5
+            && tested["heldout_scored"] == baseline["heldout_scored"]
+            && tested["ece_before"] == baseline["ece_before"]
+            && tested["ece_after"] == baseline["ece_after"],
+        "routing acceptance receipts and their fixes cannot enter ECE or change --apply: {}", stderr(&result)
+    );
+}
+
+#[test]
+fn pd3_checks_the_dataset_rows_and_assignment_in_the_installed_batch() {
+    let (_temp, home, store, _) = dirs();
+    let (mut active, path, good) = installed_candidate(&home, &store);
+    seed_candidate_comparison(&home, &active, &good, 2);
+    active.mode = router::Mode::Active;
+    assert!(router::save_config(&home, &active).is_ok());
+    let original = good["dataset_path"].as_str().unwrap();
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let target = original.replace(good["dataset_sha256"].as_str().unwrap(), empty);
+    let mut bad = good.clone();
+    bad["dataset_path"] = json!(target);
+    bad["dataset_sha256"] = json!(empty);
+    let empty_path = path.parent().unwrap().join(target);
+    fs::create_dir_all(empty_path.parent().unwrap()).unwrap();
+    fs::write(empty_path, []).unwrap();
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(
+        router::save_config(&home, &active).is_err_and(|e| e.kind == "laya_pd3_refused"),
+        "a correct digest of an empty dataset cannot substantiate positive pair counts"
+    );
+    let mut bad = good;
+    bad["assignment_sha256"] = json!("0".repeat(64));
+    fs::write(path, bad.to_string()).unwrap();
+    assert!(
+        router::save_config(&home, &active).is_err_and(|e| e.kind == "laya_pd3_refused"),
+        "PD3 must verify the assignment hash against the published pair assignments"
+    );
+}
+
+#[test]
+fn preview_cannot_invalidate_installed_pd3_evidence() {
+    let (temp, home, store, _) = dirs();
+    let (mut active, _, evidence) = installed_candidate(&home, &store);
+    let wish = "w-1795250000000-000022";
+    append_candidate_route(&home, &evidence["candidate"], wish);
+    assert!(eval_acceptance(&home).status.success());
+    active.mode = router::Mode::Active;
+    router::save_config(&home, &active).unwrap();
+
+    let preview = temp.path().join("preview");
+    attempts(&preview, &[]);
+    let out = home.join("laya/distill");
+    let result = run(&home, &out, &[&preview], false);
+    assert!(
+        result.status.success() && report(&out)["pairs_total"] == 0
+            && router::load_config(&home).is_ok_and(|config| config == active),
+        "publishing a preview at the default output cannot invalidate installed PD3 evidence"
+    );
+}
+
+#[test]
 fn pd3_refuses_incomplete_and_inconsistent_fit_evidence() {
     let (_temp, home, store, _) = dirs();
     let (mut config, path, good) = installed_candidate(&home, &store);
@@ -1018,6 +1137,27 @@ fn acceptance_rejects_corrupt_complete_receipts() {
 }
 
 #[test]
+fn acceptance_rejects_a_label_from_a_different_decision_kind() {
+    let (_temp, home, store, _) = dirs();
+    let (config, _, evidence) = installed_candidate(&home, &store);
+    let wrong = "w-1795250000000-000022";
+    append_candidate_route(&home, &evidence["candidate"], wrong);
+    append_candidate_route(&home, &evidence["candidate"], "wish-13");
+    curate::record_outcome(&home, &curate::Outcome {
+        record_id: format!("candidate-{wrong}"),
+        label: "blocker".into(),
+        verified_by: "adjudicated".into(),
+        ts_ms: 2,
+    }).unwrap();
+    let result = eval_acceptance(&home);
+    assert!(
+        !result.status.success() && stderr(&result).contains("outcomes.jsonl")
+            && !candidate_acceptance_path(&home, &config, &evidence).exists(),
+        "a later label from a different decision kind must not erase a scored routing receipt"
+    );
+}
+
+#[test]
 fn shadow_off_waits_for_the_router_update_lock() {
     let (_temp, home, _, _) = dirs();
     setup_model(&home);
@@ -1092,31 +1232,43 @@ fn interrupted_export_keeps_a_complete_committed_batch_and_retry_repairs_it() {
     improving(&store);
     assert!(run(&home, &out, &[&store], false).status.success());
     let previous = report(&out);
-    let export = out.join("dataset.jsonl");
+    let export = if out.join("dataset.jsonl").is_file() {
+        out.join("dataset.jsonl")
+    } else {
+        out.join("calibration.json")
+    };
     let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&export).unwrap();
     let other = temp.path().join("other");
     attempts(&other, &pair("one", "w1", "same", "sol", None));
     let mut worker = distill_command(&home, &out, &[&other], false)
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
+    let datasets = out.join("datasets");
     let committed = loop {
         let row = report(&out);
-        if row["pairs_total"] == 1 || worker.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+        if fs::read_dir(&datasets).unwrap().count() == 2 || worker.try_wait().unwrap().is_some() || Instant::now() >= deadline {
             break row;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    std::thread::sleep(Duration::from_millis(300));
+    let committed = if report(&out).is_object() { report(&out) } else { committed };
     let interrupted = worker.kill().is_ok() && !worker.wait().unwrap().success();
     drop(handle);
-    assert!(interrupted && committed["pairs_total"] == 1, "test must interrupt the producer while the committed report is visible");
+    assert!(interrupted && fs::read_dir(datasets).unwrap().count() == 2,
+        "test must interrupt the producer after it has staged the next dataset");
+    assert_eq!(committed, previous, "staging a new dataset must leave the complete previous public batch visible until commit");
     let canonical = out.join(committed["dataset_path"].as_str().unwrap());
     assert_eq!(committed["dataset_sha256"], ort::sha256_file(&canonical).unwrap(),
         "a process interruption must leave the report's committed dataset intact");
-    assert_eq!(previous["dataset_sha256"], ort::sha256_file(&export).unwrap());
     let result = run(&home, &out, &[&other], false);
-    assert!(result.status.success(), "retry must restore the export: {}", stderr(&result));
-    assert_eq!(report(&out), committed);
-    assert_eq!(fs::read(&export).unwrap(), fs::read(&canonical).unwrap());
+    assert!(result.status.success(), "retry must publish the entire next batch: {}", stderr(&result));
+    let next = report(&out);
+    assert_eq!(next["pairs_total"], 1);
+    let dataset = out.join(next["dataset_path"].as_str().unwrap());
+    assert_eq!(next["dataset_sha256"], ort::sha256_file(&dataset).unwrap());
+    assert_eq!(dataset.file_name().unwrap(), "dataset.jsonl");
+    assert_eq!(previous["dataset_sha256"], ort::sha256_file(&canonical).unwrap());
 }
 
 #[test]
