@@ -26,7 +26,7 @@ tests = [{ fn = "tests/fix_units.rs::scope_rule_failure_keeps_parent_route", fir
 id = "PR-01"
 module = "briefs"
 today = "partial"
-state = "mechanism"
+state = "planned"
 adds_change = true
 code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route", "src/engine/adjudicator.rs::adjudicate", "src/engine/adjudicator.rs::apply"]
 tests = [{ fn = "tests/fix_units.rs::third_fix_requires_engine_run_premise_check", first = "beta1-red" }, { fn = "tests/fix_units.rs::fix_rounds_adjudication_requires_current_standing_premise", first = "915b7ef0" }]
