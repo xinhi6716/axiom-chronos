@@ -96,6 +96,7 @@ pub fn engine_review_with_home(
     ) {
         return Ok(None);
     }
+    let attempt = orch::current_attempt(store, unit)?;
     if !matches!(
         orch::selfcheck_state(store, unit)?,
         orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
@@ -164,22 +165,90 @@ pub fn engine_review_with_home(
     if let Some(thread) = report["thread_id"].as_str() {
         object.insert("thread_id".into(), json!(thread));
     }
-    let text = serde_json::to_string_pretty(&value)
-        .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
-    let verdict = orch::parse_verdict(&text)?;
     let reviewer = format!("engine-astra:{model}");
-    let path = orch::review_verdict_path(store, unit, &reviewer);
-    base::atomic_write(&path, text.as_bytes()).map_err(|e| Failure::new("io", e.to_string()))?;
-    orch::record_review(
-        store,
-        &[unit.into()],
-        &reviewer,
-        orch::passes(&verdict, &BTreeSet::new()),
-        repo,
-    )?;
+    record_review(store, unit, repo, attempt.as_deref(), &tree, &reviewer, &model, &mut value)?;
     finding_verification::verify_review(&judge, store, unit, repo)?;
     orch::evidence::update_unit_state(store, unit)?;
     Ok(Some(value))
+}
+
+fn record_review(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+    attempt: Option<&str>,
+    tree: &str,
+    reviewer: &str,
+    model: &str,
+    value: &mut Value,
+) -> Res<()> {
+    value["attempt"] = json!(attempt);
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
+    let verdict = orch::parse_verdict(&text)?;
+    orch::with_lock(store, false, || {
+        let brief = orch::unit_brief(store, unit)?;
+        let rows = orch::evidence(store, unit)?;
+        let verify = rows.iter().rfind(|r| matches!(r.kind.as_str(), "run" | "verify"));
+        if orch::current_attempt(store, unit)?.as_deref() != attempt
+            || !verify.is_some_and(|r| r.kind == "verify" && r.exit_code == 0 && r.commit == tree)
+            || orch::snapshot(repo, &brief.scope) != tree
+        {
+            return Err(Failure::new("stale_review", format!("the reviewed attempt or tree changed for {unit}")));
+        }
+        if !matches!(
+            orch::selfcheck_state(store, unit)?,
+            orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
+        ) {
+            return Err(orch::selfcheck_required(unit));
+        }
+        orch::read_units(store)?.into_iter().find(|u| u.id == unit)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?
+            .refuse_superseded()?;
+        let is_astra = reviewer.starts_with("engine-astra:");
+        if !is_astra && rows.iter().any(|r| {
+            r.kind == "run" && base::family_of(&r.command) == base::family_of(reviewer)
+        }) {
+            return Err(Failure::new("same_family", format!("reviewer {reviewer} has the same family as worker for {unit}")));
+        }
+        let paths: Vec<_> = brief.scope.iter().filter_map(|s| {
+            let path = Path::new(s);
+            let relative = if path.is_absolute() { path.strip_prefix(repo).ok()? } else { path };
+            if relative.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return None;
+            }
+            Some(relative.to_string_lossy().replace('\\', "/"))
+        }).collect();
+        let routing = orch::receipts::read_routing(store)?.into_iter().rev()
+            .find(|r| r.unit == unit && attempt.is_none_or(|id| r.attempt == id));
+        let findings: Vec<_> = verdict.findings.iter().map(|f| json!({
+            "number":f.number, "location":f.location, "severity": match f.severity {
+                orch::Severity::Blocker => "blocker", orch::Severity::Major => "major",
+                orch::Severity::Minor => "minor",
+            }
+        })).collect();
+        let number = rows.iter().filter(|r| r.kind == "review").count().checked_add(1)
+            .ok_or_else(|| Failure::new("overflow", "review count overflowed"))?;
+        let pass = orch::passes(&verdict, &BTreeSet::new());
+        let path = orch::review_verdict_path(store, unit, reviewer);
+        base::atomic_write(&path, text.as_bytes()).map_err(|e| Failure::new("io", e.to_string()))?;
+        orch::append_evidence_locked(store, unit, &orch::Evidence {
+            kind: "review".into(), command: reviewer.into(), exit_code: i32::from(!pass),
+            commit: tree.into(), ts: base::now_iso(),
+        })?;
+        let role = if is_astra { "astra-max" } else if reviewer == "chronos:pm-qa" { "pm-qa" } else { "reviewer" };
+        orch::events::append_event(store, "review_recorded", None, Some(unit), json!({
+            "review_id":orch::review_id(unit, number), "unit":unit, "role":role, "reviewer":reviewer,
+            "model":model, "family":if is_astra { "openai" } else { "anthropic" },
+            "tree":tree, "paths":paths, "findings":findings, "pass":pass,
+            "worker_model":routing.as_ref().map(|r| r.model_used.as_ref().unwrap_or(&r.model_assigned)),
+            "worker_tier":routing.as_ref().and_then(|r| r.tier.as_ref()),
+            "worker_effort":routing.as_ref().and_then(|r| r.effort.as_ref()),
+            "risk":routing.as_ref().and_then(|r| r.risk.as_ref()),
+            "routing_rule":routing.as_ref().map(|r| &r.rule), "attempt":attempt,
+        }))?;
+        Ok(())
+    })
 }
 
 fn record_usage(store: &Path, model: &str, usage: &Value) -> Res<()> {
