@@ -272,7 +272,7 @@ pub struct ArenaModels {
 }
 
 fn configured_models(store: &Path) -> Res<ArenaModels> {
-    let local = load::<Value>(&store.join("policy.json"))?;
+    let local = load::<BTreeMap<String, Value>>(&store.join("policy.json"))?;
     let home = base::axiom_home()?;
     let document = match local.as_ref().and_then(|p| p.get("models")).filter(|v| !v.is_null()) {
         Some(models) => models.clone(),
@@ -617,15 +617,15 @@ fn prototype(frame: &Frame, note: &mut Value) -> Res<()> {
     let proof = &mut note["prototype"];
     let variants = proof["variants"].as_array().filter(|v| !v.is_empty()).ok_or_else(|| invalid("prototype needs labelled observations"))?;
     if variants.len() > 1 || frame.task.variants.len() > 1 {
-        let switcher = nonempty(&proof["switcher"]).ok_or_else(|| invalid("prototype variants need one shared switcher"))?;
+        let switcher = proof["switcher"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| invalid("prototype variants need one shared switcher"))?;
         scratch_artifact(&root, switcher)?;
     }
     let mut artifacts = BTreeMap::new();
     let mut labels = BTreeSet::new();
     let mut paths = BTreeSet::new();
     for variant in variants {
-        let label = nonempty(&variant["label"]).ok_or_else(|| invalid("observation needs a variant label"))?;
-        let name = nonempty(&variant["artifact"]).ok_or_else(|| invalid("observation needs an artifact"))?;
+        let label = variant["label"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| invalid("observation needs a variant label"))?;
+        let name = variant["artifact"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| invalid("observation needs an artifact"))?;
         let (path, hash) = scratch_artifact(&root, name)?;
         if !matches!(variant["kind"].as_str(), Some("screenshot" | "timing" | "observation")) || !labels.insert(label) || !paths.insert(path) {
             return Err(invalid("each labelled variant needs its own observation artifact"));
@@ -636,7 +636,7 @@ fn prototype(frame: &Frame, note: &mut Value) -> Res<()> {
         return Err(invalid("all declared prototype variants need labelled observations"));
     }
     let decision = &proof["decision"];
-    if nonempty(&decision["text"]).is_none() || !nonempty(&decision["artifact"]).is_some_and(|name| artifacts.contains_key(name)) {
+    if nonempty(&decision["text"]).is_none() || !decision["artifact"].as_str().is_some_and(|name| artifacts.contains_key(name)) {
         return Err(invalid("prototype decision must cite a recorded observation artifact"));
     }
     proof["artifact_hashes"] = json!(artifacts);
@@ -662,7 +662,7 @@ fn check_close(frame: &Frame, run: &Run, note: &mut Value) -> Res<()> {
     if (frame.task.novel || frame.task.one_way_door || frame.kind == "prototype") && (families.len() < 2 || artifacts.len() < 2) {
         return Err(invalid("at least two distinct submitted arms from different families are required"));
     }
-    let base = nonempty(&note["base"]).filter(|label| labels.contains(label)).ok_or_else(|| invalid("synthesis base must name a submitted candidate"))?;
+    let base = note["base"].as_str().filter(|label| labels.contains(label)).ok_or_else(|| invalid("synthesis base must name a submitted candidate"))?;
     if nonempty(&note["reason"]).is_none()
         || nonempty(&note["convergence"]).is_none()
         || note["rejections"].as_array().is_none_or(|rows| rows.iter().any(|row| nonempty(row).is_none()))
@@ -675,7 +675,7 @@ fn check_close(frame: &Frame, run: &Run, note: &mut Value) -> Res<()> {
     validate_scores(&scores, &labels, &frame.rubric)?;
     let grafts = note["grafts"].as_array().ok_or_else(|| invalid("synthesis requires a graft list"))?;
     for graft in grafts {
-        if !nonempty(&graft["source"]).is_some_and(|source| source != base && labels.contains(source)) || nonempty(&graft["change"]).is_none() {
+        if !graft["source"].as_str().is_some_and(|source| source != base && labels.contains(source)) || nonempty(&graft["change"]).is_none() {
             return Err(invalid("each graft needs a change and its non-base source candidate"));
         }
     }
