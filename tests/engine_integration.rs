@@ -423,6 +423,10 @@ fn wait_until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> Opt
 
 impl Fixture {
     fn supervisor(&self, slots: u64) -> FixtureChild {
+        self.start_supervisor(slots, self.orch())
+    }
+
+    fn start_supervisor(&self, slots: u64, mut cli: Command) -> FixtureChild {
         axiom::codex::slots::save_runtime(
             &self.home,
             &axiom::codex::slots::Runtime {
@@ -433,8 +437,7 @@ impl Fixture {
         .unwrap();
         let log = File::create(self.home.join("supervisor.log")).unwrap();
         FixtureChild(
-            self.orch()
-                .args(["supervise", "run", "--repo"])
+            cli.args(["supervise", "run", "--repo"])
                 .arg(&self.repo)
                 .stdout(Stdio::null())
                 .stderr(log)
@@ -697,6 +700,11 @@ fn production_wiring_has_no_stub_default() {
         "the planned defect refusal must name its owner: {}",
         detail(&output)
     );
+}
+
+#[test]
+fn deferred_race_has_a_named_refusal_and_cannot_register() {
+    let f = Fixture::new();
     f.map(&block("m", "src/", "none", "echo accepted"));
     let path = f.store.join("race.md");
     fs::write(&path, "GOAL race\nSCOPE src/lib.rs\nVERIFY echo verified\nCONTRACT preserve data\nRACE fixture\nRACE_ARM sol\n").unwrap();
@@ -952,7 +960,18 @@ fn write_evidence(f: &Fixture, unit: &str, kind: &str, command: &str) {
 fn supervisor_starts_dependent_after_only_its_input_is_verified() {
     let f = Fixture::new();
     f.map(&(block("a", "a/", "none", "echo accepted") + &block("b", "b/", "a", "echo accepted")));
-    f.unit("a1", "a", "pending", &brief("a/first.rs", ""));
+    let input = f.unit("a1", "a", "verified", &brief("a/first.rs", ""));
+    let input_branch = format!("w/{WISH}/a1");
+    let head = f.git(&["rev-parse", "HEAD"]);
+    f.git(&["branch", &input_branch, &head]);
+    fs::write(
+        f.store.join("units.tsv"),
+        format!(
+            "{HEADER}a1\ta\tverified\t{input_branch}\t\t{head}\t{}\n",
+            input.display()
+        ),
+    )
+    .unwrap();
     f.unit("a2", "a", "pending", &brief("a/second.rs", ""));
     f.unit(
         "b1",
@@ -1007,24 +1026,29 @@ fn real_watch_reclaims_a_hung_fake_turn_within_two_minutes() {
         &brief("src/lib.rs", &format!("FAKE_GATE {}", gate.display())),
     );
     let mut supervisor = f.supervisor(1);
+    let journal = f.store.join("receipts/attempts.jsonl");
     let observed = wait_until(Instant::now() + Duration::from_secs(60), || {
-        let events = base::events::read_events(&f.store, 0).unwrap();
-        events
+        if supervisor.0.try_wait().unwrap().is_some() {
+            return Some(None);
+        }
+        if f.turns().is_empty() {
+            return None;
+        }
+        rows(&journal)
             .into_iter()
-            .rev()
-            .find(|row| row.kind == "wait_started" && row.data["site"] == "codex")
-            .filter(|_| !f.turns().is_empty())
+            .find(|row| row["kind"] == "open" && row["stage"] == "codex")
             .map(Some)
-            .or_else(|| supervisor.0.try_wait().unwrap().map(|_| None))
     })
     .flatten();
-    let verdict = observed.as_ref().map(|started| {
-        let two_minutes = u64::try_from(started.ts_ms)
+    let verdict = observed.as_ref().map(|opened| {
+        let two_minutes = opened["claimed_ms"]
+            .as_u64()
             .unwrap()
             .checked_add(120_000)
             .unwrap();
         orch::watch::tick_at(&f.store, two_minutes, |_| Some(true)).unwrap()
     });
+    let status = fs::read(f.store.join("status.json")).unwrap();
     fs::write(gate, "release fake turn").unwrap();
     orch::supervise::stop(&f.store).unwrap();
     let finished = wait_until(Instant::now() + Duration::from_secs(30), || {
@@ -1032,7 +1056,7 @@ fn real_watch_reclaims_a_hung_fake_turn_within_two_minutes() {
     });
     assert!(
         observed.is_some(),
-        "Watch must observe a real supervisor wait and a live fake Codex turn: {}",
+        "Watch must observe a real supervisor attempt and a live fake Codex turn: {}",
         f.supervisor_diagnostics()
     );
     assert!(
@@ -1041,8 +1065,7 @@ fn real_watch_reclaims_a_hung_fake_turn_within_two_minutes() {
             .any(|row| row["why"] == "no_progress" && row["action"] == "reclaim")),
         "Watch must publish reclaim within two minutes of the hung turn: {verdict:?}"
     );
-    let status: Value =
-        serde_json::from_slice(&fs::read(f.store.join("status.json")).unwrap()).unwrap();
+    let status: Value = serde_json::from_slice(&status).unwrap();
     assert_eq!(
         status["wish"], WISH,
         "Watch status must name the active wish"
@@ -1104,11 +1127,7 @@ fn self_check_sees_unit_delta_and_cannot_write_outside_its_scope() {
         json!({"attempt_id":"a1","base_tree":baseline}).to_string(),
     )
     .unwrap();
-    fs::write(
-        f.repo.join("src/lib.rs"),
-        "pub fn selected_unit_delta() {}\n",
-    )
-    .unwrap();
+    fs::write(f.repo.join("src/lib.rs"), "fake-written\n").unwrap();
     fs::write(peer, "peer-only-delta").unwrap();
     let trace = f.home.join("selfcheck.jsonl");
     let flag = format!("--fake-log={}", trace.display());
@@ -1123,7 +1142,7 @@ fn self_check_sees_unit_delta_and_cannot_write_outside_its_scope() {
     );
     let trace = fs::read_to_string(trace).unwrap();
     assert!(
-        trace.contains("selected_unit_delta") && !trace.contains("peer-only-delta"),
+        trace.contains("+fake-written") && !trace.contains("peer-only-delta"),
         "self-check must get the unit's diff without its peer's change"
     );
     assert_eq!(
@@ -1208,6 +1227,167 @@ fn red_witness_is_produced_by_the_tests_first_turn() {
     assert!(
         exit.is_some_and(|exit| exit.success()),
         "the real lock order must permit tests-first and shutdown: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+fn open_fixture_goal(f: &mut Fixture) -> String {
+    let goal = axiom::goal::open(
+        &f.home,
+        "engine-integration",
+        "Keep the saved result in the engine fixture",
+        f.repo.to_str(),
+    )
+    .unwrap();
+    f.store = orch::store_for_goal(&f.home, &goal).unwrap();
+    fs::create_dir_all(f.store.join("inbox")).unwrap();
+    fs::write(f.store.join("units.tsv"), HEADER).unwrap();
+    goal.wish_id.unwrap()
+}
+
+#[test]
+fn selected_pstack_skill_reaches_the_production_review_pack() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "built", &brief("src/lib.rs", ""));
+    let verify = orch::record_verify(&f.store, "one", &f.repo);
+    assert!(
+        matches!(&verify, Ok(run) if run.exit_code == 0),
+        "the real VERIFY command must pass before packing: {verify:?}"
+    );
+    let pack = orch::report::review_pack(&f.store, "one", &f.repo);
+    assert!(
+        pack.is_ok(),
+        "passing VERIFY must produce its review pack: {pack:?}"
+    );
+    let text = fs::read_to_string(pack.unwrap().path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let selected = axiom::engine::pstack::skill("show-me-your-work")
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        text.contains(selected.trim()),
+        "review pack must carry the selected skill's actual text"
+    );
+}
+
+#[test]
+fn selected_pstack_skill_reaches_the_real_core_packet() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    let output = f.orch().arg("packet").output().unwrap();
+    assert!(
+        output.status.success(),
+        "active wish must build a core packet: {}",
+        detail(&output)
+    );
+    let value = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    let text = value.as_str().unwrap().replace("\r\n", "\n");
+    let selected = axiom::engine::pstack::skill("show-me-your-work")
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        text.contains(selected.trim()),
+        "core packet must carry the selected dispatcher skill text"
+    );
+}
+
+#[test]
+fn planned_reflect_keys_are_hidden_in_effective_models() {
+    let f = Fixture::new();
+    let model = axiom::engine::policy::effective_models(Some(&f.home), &f.store).unwrap();
+    let value = serde_json::to_value(model.models).unwrap();
+    let settings = value.as_object().unwrap();
+    assert!(
+        settings.contains_key("core") && settings.contains_key("self_check"),
+        "real model settings must retain live role controls"
+    );
+    for key in ["reflect_tooling", "reflect_judgment"] {
+        assert!(
+            !settings.contains_key(key),
+            "planned model setting {key} must not be exposed as an active control"
+        );
+    }
+}
+
+#[test]
+fn a_cold_core_decision_is_replayed_after_the_real_supervisor_is_killed() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    base::events::append_event(
+        &f.store,
+        "core_decision_pending",
+        None,
+        None,
+        json!({"id":"restart-decision","message":"Resume this fixture decision"}),
+    )
+    .unwrap();
+    let script = f.home.join("decision.py");
+    fs::write(
+        &script,
+        r#"import json, sys, time
+from pathlib import Path
+entered, release = [Path(p) for p in sys.argv[1:3]]
+prompt = sys.stdin.read()
+with entered.open("a", encoding="utf-8") as log:
+    log.write("call\n")
+until = time.monotonic() + 60
+while not release.exists() and time.monotonic() < until:
+    time.sleep(0.02)
+print(json.dumps({"type":"result","subtype":"success","is_error":False,
+    "result":json.dumps({"decision":"continue","reason":"fixture recovery"})}))
+"#,
+    )
+    .unwrap();
+    let entered = f.home.join("decision-calls");
+    let release = f.home.join("decision-release");
+    let command = json!([common::python(), "-I", script, entered, release]).to_string();
+    let start = || {
+        let mut cli = f.orch();
+        cli.env("AXIOM_CLAUDE_CMD", &command);
+        f.start_supervisor(1, cli)
+    };
+    let mut first = start();
+    let open = wait_until(Instant::now() + Duration::from_secs(30), || {
+        (entered.is_file() || first.0.try_wait().unwrap().is_some()).then(|| entered.is_file())
+    });
+    if open != Some(true) {
+        fs::write(&release, "release fixture").unwrap();
+    }
+    assert_eq!(
+        open,
+        Some(true),
+        "a pending decision must reach the fake CLI through the real supervisor: {}",
+        f.supervisor_diagnostics()
+    );
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    fs::write(&release, "allow resumed decision").unwrap();
+    let mut second = start();
+    let recovered = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let count = fs::read_to_string(&entered).unwrap().lines().count();
+        let events = base::events::read_events(&f.store, 0).unwrap();
+        let terminal = events
+            .iter()
+            .filter(|event| {
+                event.kind == "supervisor_decision"
+                    && event.data["id"] == "restart-decision"
+                    && event.data["status"] == "DONE"
+            })
+            .count();
+        (terminal > 0 || second.0.try_wait().unwrap().is_some()).then_some((count, terminal))
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        second.0.try_wait().unwrap()
+    });
+    assert_eq!(recovered, Some((2, 1)),
+        "the mid-call cut must replay one decision within 60 seconds and persist one completion: {:?}; {}",
+        base::events::read_events(&f.store, 0).unwrap().into_iter().filter(|event| event.data["id"] == "restart-decision").collect::<Vec<_>>(), f.supervisor_diagnostics());
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the restarted supervisor must release its locks: {}",
         f.supervisor_diagnostics()
     );
 }
