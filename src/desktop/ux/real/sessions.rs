@@ -281,6 +281,18 @@ impl Drop for ServiceSessions {
             let _ = tx.send(Command::Stop);
             let _ = worker.join();
         }
+        let owned_sessions: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.ticket.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for wish in owned_sessions {
+            let _ = self.steer(SteerRequest::ReleaseToDaemon { wish });
+        }
     }
 }
 fn live_entry<'a>(state: &'a State, id: &str) -> Res<&'a Entry> {
