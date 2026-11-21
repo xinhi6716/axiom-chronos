@@ -15,6 +15,35 @@ fn canvas() -> png_support::Png {
     }
 }
 
+#[test]
+fn prototype_capture_is_bound_to_scope_and_label() {
+    use png_support::prototype::capture_variant;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let artifact = scratch.join("first.png");
+    let bytes = panel_and_text().encode().unwrap();
+    std::fs::write(&artifact, &bytes).unwrap();
+    let outside = temp.path().join("outside.png");
+    std::fs::write(&outside, &bytes).unwrap();
+    let result = capture_variant(&scratch, "arena-1", "first", &artifact);
+    assert!(result.is_ok(), "capture must issue a receipt for an observation in the active scratch: {result:?}");
+    let receipt = result.unwrap();
+    assert_eq!(receipt.scratch, scratch.canonicalize().unwrap());
+    assert_eq!((receipt.scope.as_str(), receipt.label.as_str()), ("arena-1", "first"));
+    assert_eq!(receipt.artifact, std::path::Path::new("first.png"));
+    assert_eq!(receipt.sha256, png_support::hash(&bytes));
+    for (scope, label, path) in [
+        ("another-arena", "first", artifact.as_path()),
+        ("arena-1", "../first", artifact.as_path()),
+        ("arena-1", "first", outside.as_path()),
+        ("arena-1", "first", &scratch.join("../outside.png")),
+        ("arena-1", "first", &scratch.join("missing.png")),
+    ] {
+        assert!(capture_variant(&scratch, scope, label, path).is_err(), "refuse {scope} {label} {path:?}");
+    }
+}
+
 fn paint(png: &mut png_support::Png, rect: (u32, u32, u32, u32), rgb: [u8; 3]) {
     for y in rect.1..rect.3 {
         for x in rect.0..rect.2 {

@@ -23,6 +23,57 @@ fn tool() -> PathBuf {
 }
 
 #[test]
+fn shipped_chronos_feature_map_passes_lint() {
+    use axiom::verify_harness::feature_map::{lint, MapProfile};
+    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
+    let feature_map = skill.join("features");
+    let index = std::fs::read_to_string(feature_map.join("README.md")).unwrap();
+    assert!(
+        index.lines().any(|line| line == "## Feature entry contract"),
+        "the shipped index must define the SK-47 feature entry contract"
+    );
+    let issues = lint(&feature_map, MapProfile::Verify);
+    assert!(
+        issues.is_empty(),
+        "the shipped map must pass the verify-harness lint: {:?}",
+        issues.iter().map(|issue| (&issue.file, &issue.rule)).collect::<Vec<_>>()
+    );
+    let driver = std::fs::read(skill.join("driver.json"));
+    assert!(driver.is_ok(), "the shipped verification skill must declare a driver: {driver:?}");
+    let driver: serde_json::Value = serde_json::from_slice(&driver.unwrap()).unwrap();
+    for (section, keys) in [
+        ("commands", &["launch", "doctor", "drive", "evidence", "cleanup"][..]),
+        ("adapter", &["bring_up", "drive_ui", "drive_feature", "inspect_state", "screenshot", "record", "cleanup"][..]),
+    ] {
+        let commands = driver[section].as_object().unwrap();
+        assert_eq!(commands.len(), keys.len(), "exact {section} roster");
+        for key in keys {
+            let command = commands[*key].as_array().unwrap();
+            assert_eq!(command[0], "desk-drive", "{key} must call the real driver");
+            assert_eq!(command[1], "--verify-context", "{key} must use the scoped verification context");
+            let argv = command[2..].iter().map(|arg| arg.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            assert!(drive::parse(&argv).is_ok(), "{key} must bind a real desk-drive command: {argv:?}");
+        }
+    }
+    assert_eq!(driver["artifact"], "chronos.png");
+    assert_eq!(driver["harmless_feature"], "usage");
+}
+
+#[test]
+fn verify_cli_requires_explicit_run_context() {
+    let output = axiom::base::proc::cmd(tool())
+        .env_remove("AXIOM_VERIFY_OUT")
+        .env_remove("AXIOM_VERIFY_FEATURE")
+        .args(["--verify-context", "health", "cleanup"])
+        .output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("AXIOM_VERIFY_OUT"),
+        "verify CLI must refuse missing run output before touching any session: {error}"
+    );
+}
+
+#[test]
 fn cli_lists_six_groups_without_eval() {
     let (code, stdout, stderr) = drive::run_tool(&tool(), &["groups"]).expect("run desk-drive groups");
     assert_eq!(code, 0, "groups must succeed: {stderr}");

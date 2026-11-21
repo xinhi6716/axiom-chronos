@@ -85,6 +85,46 @@ fn late_window_on_primary_fails() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+#[test]
+fn harness_without_display_fails_fast_with_named_cause() {
+    let result = isolation_support::launch_place(&[]);
+    assert!(
+        matches!(result, Err(ref cause) if cause.starts_with("no_display")),
+        "an empty display inventory must refuse launch with no_display: {result:?}"
+    );
+}
+
+#[test]
+fn windows_only_tests_match_registry() {
+    use std::collections::BTreeSet;
+    let expected: BTreeSet<_> = [
+        ("isolation.rs", "sweep::own_creation_time_is_available"),
+        ("isolation.rs", "cleanup::normal_drop"),
+        ("isolation.rs", "cleanup::unwind_drop"),
+        ("isolation.rs", "live::demo_is_isolated_and_interactive"),
+        ("isolation.rs", "live::real_seams_and_service_are_isolated"),
+        ("isolation_support/mod.rs", "watch_tests::window_watch_native_wiring_and_poll_interval"),
+        ("png_capture.rs", "capture_before"),
+        ("png_capture.rs", "capture_after"),
+        ("desk_drive.rs", "six_groups_drive_isolated_instance"),
+        ("desk_drive.rs", "proving_run_keeps_evidence_after_cleanup"),
+    ].into_iter().collect();
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/registry/gates.json");
+    let registry: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(
+        windows_only_roster(&registry),
+        Ok(expected),
+        "the shipped registry must cover each native capture-harness test exactly once"
+    );
+}
+
+fn windows_only_roster(
+    registry: &serde_json::Value,
+) -> Result<std::collections::BTreeSet<(&str, &str)>, String> {
+    let _ = registry;
+    Err("not_implemented".into())
+}
+
 #[cfg(test)]
 mod placement {
     use super::isolation_support::*;

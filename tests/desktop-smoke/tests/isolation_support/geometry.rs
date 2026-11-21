@@ -19,6 +19,10 @@ pub fn place(monitors: &[Monitor]) -> Place {
         Place::Offscreen
     }
 }
+pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
+    let _ = monitors;
+    Err("not_implemented".into())
+}
 pub fn place_args(p: Place) -> [&'static str; 2] {
     [
         "--place",
