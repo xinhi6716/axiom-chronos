@@ -350,6 +350,22 @@ fn another_process_waits_then_reports_its_wait() {
 }
 
 #[test]
+fn corrupt_runtime_is_not_overwritten_as_version_one() {
+    let t = common::temp();
+    let settings = t.path().join("settings");
+    fs::create_dir(&settings).unwrap();
+    let path = settings.join("runtime.json");
+    let corrupt = b"{\"version\":\"not a number\"}";
+    fs::write(&path, corrupt).unwrap();
+    let result = axiom::codex::slots::save_runtime(t.path(), &axiom::codex::slots::Runtime {
+        codex_max_parallel: 2,
+        codex_command: vec![],
+    });
+    assert!(result.is_err(), "a corrupt saved runtime must fail closed: {result:?}");
+    assert_eq!(fs::read(path).unwrap(), corrupt);
+}
+
+#[test]
 fn queued_calls_honour_cancel_and_close_without_starting_codex() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     for action in ["cancel", "close", "stop"] {

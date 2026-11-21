@@ -393,6 +393,25 @@ fn claim_rechecks_a_withdrawn_offer() {
 }
 
 #[test]
+fn ready_reports_unit_dependencies_and_project_holds() {
+    let f = Fixture::new(&[("a", "a/", "none"), ("b", "b/", "none")]);
+    f.unit("a1", "a", "a/first", "");
+    f.unit("b1", "b", "b/first", "DEPENDS a1\n");
+    let ready = f.schedule(&["ready"]);
+    assert_eq!(ready["ready"], json!(["a1"]));
+    assert!(ready["waiting"].as_array().unwrap().iter()
+        .any(|row| row["unit"] == "b1" && row["next"].as_str().is_some_and(|s| s.starts_with("wait a1"))),
+        "ready must report waiting units by their unit dependencies: {ready}");
+
+    orch::events::append_event(&f.store, "interjection_classified", None, None,
+        json!({"id":"ij-1", "kind":"pause_batch"})).unwrap();
+    let next = f.schedule(&["schedule", "next", "--timeout", "0"]);
+    let ready = f.schedule(&["ready"]);
+    assert_eq!(next["held"], "interjection ij-1 paused");
+    assert_eq!(ready["ready"], next["units_ready"], "both commands must honor the same project hold");
+}
+
+#[test]
 fn unit_ready_when_own_inputs_verified() {
     let f = Fixture::new(&[]);
     f.unit("out", "main", "out", "DEPENDS input\n");
