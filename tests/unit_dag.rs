@@ -718,6 +718,8 @@ fn invalid_race_arm_count_fails_closed() {
     assert!(!output.status.success(), "a declared race must supply a route for every arm");
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("RACE"), "{error}");
+    assert!(orch::events::read_events(&f.store, 0).unwrap().is_empty(),
+        "an invalid race offer must fail before recording a module claim");
 }
 
 #[test]
@@ -733,6 +735,15 @@ fn released_module_units_wait_for_explicit_reclaim() {
     assert_eq!(stuck["units_ready"], json!(["b1"]),
         "a failed dispatcher stays released on the unit scheduling path");
     assert_eq!(f.ready(1), ["b1"]);
+    let repo = f.repo();
+    let result = orch::begin_unit(&f.store, "a1", "worker", &repo, false);
+    assert!(matches!(&result, Err(e) if e.kind == "not_ready" && e.message.contains("released")),
+        "the real claim must also block a released module: {:?}", result.as_ref().err());
+    assert!(!f.store.join("checkpoints/a1.json").exists());
     f.schedule(&["schedule", "claim", "a"]);
     assert_eq!(next()["units_ready"], json!(["a1", "b1"]));
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "a1", "worker", &repo, false).unwrap() else {
+        panic!("explicit reclaim must allow a new attempt");
+    };
+    orch::release_claim(&f.store, "a1", &attempt_id).unwrap();
 }
