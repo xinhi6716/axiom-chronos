@@ -19,7 +19,7 @@ pub(super) const PERIOD: std::time::Duration = std::time::Duration::from_millis(
 pub(super) struct Status {
     version: u32,
     pub(super) wish: String,
-    generated_ms: u64,
+    pub(super) generated_ms: u64,
     running: Vec<Running>,
     stuck: Vec<Stuck>,
     remaining: Remaining,
