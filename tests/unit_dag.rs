@@ -702,24 +702,130 @@ fn race_rule_declared_before_spawn_is_applied() {
     let path = f.store.join("compare.brief");
     let original = fs::read_to_string(&path).unwrap();
     assert_eq!(offer["brief_sha256"], axiom::seams::sha256_hex(original.as_bytes()));
-    fs::write(&path, original.replace("first_pass", "rank_all").replace("fake-one", "fake-other")).unwrap();
-    let fake_launch = |arm: &serde_json::Value| (arm["model"].as_str().unwrap().to_owned(), arm["effort"].as_str().unwrap().to_owned());
-    let routes: Vec<_> = offer["arms"].as_array().unwrap().iter().map(fake_launch).collect();
-    assert_eq!(routes, [("fake-one".into(), "high".into()), ("fake-two".into(), "max".into())],
-        "an already issued offer keeps every arm's route despite later brief edits");
-    assert_eq!(next()["race_offers"][0]["rule"], "rank_all");
+    assert_eq!(offer["arms"], json!([
+        {"model": "fake-one", "effort": "high"},
+        {"model": "fake-two", "effort": "max"}
+    ]));
+    let edited = original.replace("first_pass", "rank_all").replace("fake-one", "fake-other");
+    fs::write(&path, &edited).unwrap();
+    let refreshed = next();
+    let new_offer = &refreshed["race_offers"][0];
+    assert_eq!(new_offer["rule"], "rank_all");
+    assert_eq!(new_offer["arms"][0]["model"], "fake-other");
+    assert_ne!(new_offer["brief_sha256"], offer["brief_sha256"], "a consumer can detect that its issued offer no longer matches the brief");
+    assert_eq!(new_offer["brief_sha256"], axiom::seams::sha256_hex(edited.as_bytes()));
 }
 
 #[test]
 fn invalid_race_arm_count_fails_closed() {
     let f = Fixture::new(&[("m", "src/", "none")]);
     f.unit("compare", "m", "src/a", "RACE best_of 18446744073709551615\nRACE_ARM fake-one high\n");
+    let result = orch::begin_unit(&f.store, "compare", "worker", &f.repo(), false);
+    assert!(matches!(&result, Err(e) if e.message.contains("RACE")),
+        "a declared race must supply a route for every arm");
+    assert!(!f.store.join("checkpoints/compare.json").exists());
     let output = f.cli(&["schedule", "next", "--timeout", "0"]);
-    assert!(!output.status.success(), "a declared race must supply a route for every arm");
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("RACE"), "{error}");
-    assert!(orch::events::read_events(&f.store, 0).unwrap().is_empty(),
+    assert!(output.status.success(), "a malformed RACE must not fail the whole schedule");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["units_ready"], json!([]));
+    assert!(reply.get("race_offers").is_none());
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter()
+        .all(|e| e.kind != orch::events::MODULE_CLAIMED),
         "an invalid race offer must fail before recording a module claim");
+}
+
+#[test]
+fn broken_briefs_are_isolated_in_ready() {
+    let f = broken_brief_fixture();
+    let output = f.cli(&["ready"]);
+    assert!(output.status.success(), "bad briefs must not fail orch ready for independent units");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ready"], json!(["a1", "b1", "c1"]));
+    for (unit, reason) in [
+        ("unreadable", "brief_unreadable"),
+        ("invalid", "brief_invalid"),
+        ("bad-race", "race_invalid"),
+    ] {
+        assert!(value["waiting"].as_array().unwrap().iter().any(|entry|
+            entry["unit"] == unit && entry["next"].as_str().is_some_and(|next| next.contains(reason))),
+            "{unit} needs the waiting reason {reason}: {value}");
+    }
+    assert!(value["waiting"].as_array().unwrap().iter().any(|entry|
+        entry["unit"] == "dependent" && entry["next"] == "wait invalid"));
+}
+
+#[test]
+fn broken_briefs_are_isolated_in_schedule_and_reported_once() {
+    let f = broken_brief_fixture();
+    let args = ["schedule", "next", "--timeout", "0"];
+    let output = f.cli(&args);
+    assert!(output.status.success(), "bad briefs must not abort schedule next for healthy units");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["units_ready"], json!(["a1", "b1", "c1"]));
+    assert_eq!(reply["start"], json!(["a", "b", "c"]));
+    f.schedule(&args);
+    let history = orch::events::read_events(&f.store, 0).unwrap();
+    let rejected: Vec<_> = history.iter().filter(|e| e.kind == "unit_brief_rejected").collect();
+    assert_eq!(rejected.len(), 3, "repeated polls must report each unchanged brief failure once");
+    for (unit, reason) in [
+        ("unreadable", "brief_unreadable"),
+        ("invalid", "brief_invalid"),
+        ("bad-race", "race_invalid"),
+    ] {
+        assert!(rejected.iter().any(|e| e.unit.as_deref() == Some(unit) && e.data["reason"] == reason));
+    }
+    fs::write(f.store.join("unreadable.brief"), "GOAL repaired\nSCOPE broken/one\nVERIFY echo ok\n").unwrap();
+    let repaired = f.schedule(&args);
+    assert_eq!(repaired["units_ready"], json!(["unreadable", "a1", "b1", "c1"]));
+    assert_eq!(repaired["start"], json!(["broken", "a", "b", "c"]));
+}
+
+#[test]
+fn broken_briefs_do_not_stop_authoritative_claims_of_independent_units() {
+    let f = broken_brief_fixture();
+    let repo = f.repo();
+    let result = orch::begin_unit(&f.store, "a1", "worker", &repo, false);
+    assert!(matches!(&result, Ok(orch::Begin::Run { .. })),
+        "the real claim must ignore unrelated brief failures: {:?}", result.as_ref().err());
+    let Ok(orch::Begin::Run { attempt_id, .. }) = result else { unreachable!() };
+    orch::release_claim(&f.store, "a1", &attempt_id).unwrap();
+    let result = orch::begin_unit(&f.store, "dependent", "worker", &repo, false);
+    assert!(matches!(&result, Err(e) if e.kind == "not_ready" && e.message.contains("invalid")),
+        "a bad input must still block its dependent: {:?}", result.as_ref().err());
+    assert!(!f.store.join("checkpoints/dependent.json").exists());
+    assert_eq!(dag::unit_inputs(&f.store, "a1").unwrap(), Vec::<String>::new());
+    assert!(dag::unit_inputs(&f.store, "invalid").is_err());
+}
+
+fn broken_brief_fixture() -> Fixture {
+    let f = Fixture::new(&[
+        ("broken", "broken/", "none"),
+        ("a", "a/", "none"),
+        ("b", "b/", "none"),
+        ("c", "c/", "none"),
+    ]);
+    f.unit("unreadable", "broken", "broken/one", "");
+    f.unit("invalid", "broken", "broken/two", "");
+    f.unit("bad-race", "broken", "broken/three", "RACE rank_all 2\nRACE_ARM fake-one high\n");
+    fs::remove_file(f.store.join("unreadable.brief")).unwrap();
+    fs::write(f.store.join("invalid.brief"), "VERIFY echo ok\n").unwrap();
+    f.unit("a1", "a", "a/lib", "");
+    f.unit("b1", "b", "b/lib", "");
+    f.unit("c1", "c", "c/lib", "");
+    f.unit("dependent", "c", "c/dependent", "DEPENDS invalid\n");
+    f
+}
+
+#[test]
+fn scheduler_has_no_upper_layer_imports() {
+    let root = common::repo_root();
+    for file in ["src/orch/lifecycle/scheduler.rs", "src/orch/dag.rs"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        for target in ["engine", "playbook"] {
+            assert!(!text.contains(&format!("{target}::")),
+                "{file} must receive {target} through a composition port");
+        }
+    }
 }
 
 #[test]
