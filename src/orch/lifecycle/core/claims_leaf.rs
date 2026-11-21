@@ -217,11 +217,15 @@ pub(super) fn key(store: &Path, unit: &str) -> String {
 mod loom_claims {
     use super::*;
     use std::collections::BTreeMap;
+    use std::fs::{File, OpenOptions};
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::Arc;
 
     const STORE_RELEASE: &str = "claims leaf disagrees with claims.tsv at store release";
     const FINISH: &str = "finish";
     const BEGIN_A: &str = "begin-a";
     const BEGIN_B: &str = "begin-b";
+    const UNITS: [&str; 3] = [FINISH, BEGIN_A, BEGIN_B];
 
     loom::lazy_static! {
         static ref STORE: sync::Mutex<()> = sync::Mutex::new(());
@@ -240,21 +244,71 @@ mod loom_claims {
         }
     }
 
-    fn insert(store: &Path, row: &super::super::DiskClaim) {
+    struct StoreFiles {
+        claims: File,
+        directory: tempfile::TempDir,
+        snapshots: [Vec<u8>; 8],
+    }
+
+    impl StoreFiles {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("claims.tsv");
+            let snapshots = std::array::from_fn(|mask| {
+                let rows: Vec<_> = UNITS
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1 << bit) != 0)
+                    .map(|(_, unit)| row(unit))
+                    .collect();
+                store::save_claims(directory.path(), &rows).unwrap();
+                std::fs::read(&path).unwrap()
+            });
+            let claims = OpenOptions::new().write(true).open(path).unwrap();
+            Self {
+                directory,
+                claims,
+                snapshots,
+            }
+        }
+
+        fn path(&self) -> &Path {
+            self.directory.path()
+        }
+
+        fn publish(&self, rows: &[super::super::DiskClaim]) {
+            let mask: usize = rows.iter().fold(0, |mask, row| {
+                let bit = UNITS.iter().position(|unit| *unit == row.unit).unwrap();
+                mask | (1 << bit)
+            });
+            assert_eq!(rows.len(), mask.count_ones() as usize);
+            let bytes = &self.snapshots[mask];
+            let mut file = &self.claims;
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(bytes).unwrap();
+            file.set_len(bytes.len().try_into().unwrap()).unwrap();
+        }
+    }
+
+    fn insert(leaf: &mut ClaimsGuard, store: &Path, row: &super::super::DiskClaim) {
         let claim = Claim {
             dirty: BTreeSet::new(),
             attempt_id: row.attempt.clone(),
             base: "fixture-tree".into(),
         };
-        assert!(lock_claims()
-            .unwrap()
-            .insert(key(store, &row.unit), claim)
-            .is_none());
+        assert!(leaf.insert(key(store, &row.unit), claim).is_none());
     }
 
-    fn with_store(store: &Path, apply: impl FnOnce()) {
+    fn with_store(
+        files: &StoreFiles,
+        update_rows: impl FnOnce(&mut Vec<super::super::DiskClaim>),
+        update_leaf: impl FnOnce(&mut ClaimsGuard),
+    ) {
         let _store = STORE.lock().unwrap();
-        apply();
+        let store = files.path();
+        let mut rows = store::read_claims(store).unwrap();
+        update_rows(&mut rows);
+        files.publish(&rows);
         let disk = store::read_claims(store).unwrap();
         let expected: BTreeMap<_, _> = disk
             .iter()
@@ -265,57 +319,68 @@ mod loom_claims {
             expected.len(),
             "claims.tsv has one row per unit"
         );
-        let local: BTreeMap<_, _> = lock_claims()
-            .unwrap()
+        let mut leaf = lock_claims().unwrap();
+        update_leaf(&mut leaf);
+        let local: BTreeMap<_, _> = leaf
             .iter()
             .map(|(key, claim)| (key.clone(), claim.attempt_id.clone()))
             .collect();
         assert_eq!(local, expected, "{STORE_RELEASE}");
     }
 
-    fn begin(store: &Path, unit: &str, skip_insert: bool) {
-        with_store(store, || {
-            let mut rows = store::read_claims(store).unwrap();
-            let claim = row(unit);
-            rows.push(claim.clone());
-            store::save_claims(store, &rows).unwrap();
-            if !skip_insert {
-                insert(store, &claim);
-            }
-        });
+    fn begin(files: &StoreFiles, unit: &str, skip_insert: bool) {
+        let claim = row(unit);
+        with_store(
+            files,
+            |rows| rows.push(claim.clone()),
+            |leaf| {
+                if !skip_insert {
+                    insert(leaf, files.path(), &claim);
+                }
+            },
+        );
     }
 
     fn check_t11(skip_insert: bool) -> Result<(), &'static str> {
-        let temp = tempfile::tempdir().unwrap();
-        let store = temp.path().to_owned();
+        let files = Arc::new(StoreFiles::new());
         let result = std::panic::catch_unwind(move || {
             loom::model(move || {
-                with_store(&store, || {
-                    let finishing = row(FINISH);
-                    store::save_claims(&store, std::slice::from_ref(&finishing)).unwrap();
-                    insert(&store, &finishing);
-                });
-                let a = store.clone();
-                let b = store.clone();
-                let finished = store.clone();
+                let finishing = row(FINISH);
+                with_store(
+                    &files,
+                    |rows| {
+                        rows.clear();
+                        rows.push(finishing.clone());
+                    },
+                    |leaf| insert(leaf, files.path(), &finishing),
+                );
+                let a = Arc::clone(&files);
+                let b = Arc::clone(&files);
+                let finished = Arc::clone(&files);
                 let begin_a = loom::thread::spawn(move || begin(&a, BEGIN_A, skip_insert));
                 let begin_b = loom::thread::spawn(move || begin(&b, BEGIN_B, false));
                 let finish = loom::thread::spawn(move || {
-                    with_store(&finished, || {
-                        let mut rows = store::read_claims(&finished).unwrap();
-                        let before = rows.len();
-                        rows.retain(|claim| claim.unit != FINISH);
-                        assert_eq!(
-                            rows.len() + 1,
-                            before,
-                            "finish removes exactly its own claim"
-                        );
-                        store::save_claims(&finished, &rows).unwrap();
-                        super::super::discard_local(&finished, FINISH, &row(FINISH).attempt)
-                            .unwrap();
-                    })
+                    let attempt = row(FINISH).attempt;
+                    with_store(
+                        &finished,
+                        |rows| {
+                            let index = rows
+                                .iter()
+                                .position(|row| row.unit == FINISH && row.attempt == attempt)
+                                .expect("finish finds its matching persisted claim");
+                            rows.remove(index);
+                        },
+                        |leaf| {
+                            let local = leaf.remove(&key(finished.path(), FINISH));
+                            assert_eq!(
+                                local.map(|claim| claim.attempt_id),
+                                Some(attempt.clone()),
+                                "finish removes its matching local claim"
+                            );
+                        },
+                    );
                 });
-                let reader = loom::thread::spawn(|| {
+                {
                     let now = Instant::now();
                     let local = lock_leaf("reader", now, now, ()).unwrap();
                     let observed: Vec<_> = local
@@ -332,12 +397,11 @@ mod loom_claims {
                         observed.iter().all(|id| possible.contains(id)),
                         "reader copies only complete claims"
                     );
-                });
+                }
                 begin_a.join().unwrap();
                 begin_b.join().unwrap();
                 finish.join().unwrap();
-                reader.join().unwrap();
-                let mut units: Vec<_> = store::read_claims(&store)
+                let mut units: Vec<_> = store::read_claims(files.path())
                     .unwrap()
                     .into_iter()
                     .map(|row| row.unit)
