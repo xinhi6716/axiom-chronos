@@ -567,7 +567,7 @@ impl Render for Shell {
                 tr(cx, T, "What Chronos remembers between wishes").into(), RailTarget::Screen(Screen::Memory), 0),
             ("nav-usage", Emblem::Astrolabe, "Usage",
                 tr(cx, T, "Cost and context by wish").into(), RailTarget::Screen(Screen::Usage), 0),
-            ("nav-research", Emblem::StarBook, "Research",
+            ("nav-research", Emblem::ResearchLens, "Research",
                 tr(cx, T, "Open the research workspace").into(), RailTarget::Research, 0),
             ("nav-doctor", Emblem::Armillary, "Settings",
                 tr(cx, T, "Environment checks and preferences").into(), RailTarget::Screen(Screen::Doctor), 0),

@@ -107,6 +107,7 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find((ElementId::from("nav-memory"), "star-book")).is_some(), "Memory keeps its StarBook glyph");
         assert!(window.try_find((ElementId::from("nav-research"), "star-book")).is_none(), "Research must have a separate glyph from Memory");
+        assert!(window.try_find((ElementId::from("nav-research"), "research-lens")).is_some(), "Research renders its own lens glyph");
     }).unwrap();
     let highlighted = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(window, |_, w, _| {

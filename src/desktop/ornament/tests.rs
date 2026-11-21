@@ -187,6 +187,7 @@ fn emblem_geometry_is_bounded_and_distinct() {
         Emblem::StarBook,
         Emblem::Astrolabe,
         Emblem::Armillary,
+        Emblem::ResearchLens,
     ];
     let shapes: Vec<_> = kinds
         .into_iter()

@@ -543,7 +543,7 @@ pub fn section_label(t: &Tokens, text: &str) -> Div {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Emblem { Hourglass, Scroll, StarBook, Astrolabe, Armillary }
+pub enum Emblem { Hourglass, Scroll, StarBook, Astrolabe, Armillary, ResearchLens }
 
 impl Emblem {
     pub(crate) fn key(self) -> &'static str {
@@ -553,6 +553,7 @@ impl Emblem {
             Self::StarBook => "star-book",
             Self::Astrolabe => "astrolabe",
             Self::Armillary => "armillary",
+            Self::ResearchLens => "research-lens",
         }
     }
 }
@@ -568,6 +569,11 @@ pub fn emblem_strokes(kind: Emblem, side: f32) -> Vec<Vec<(f32, f32)>> {
         Emblem::StarBook => vec![vec![(0.12,0.24),(0.32,0.2),(0.5,0.27),(0.68,0.2),(0.88,0.24),(0.88,0.76),(0.68,0.72),(0.5,0.79),(0.32,0.72),(0.12,0.76),(0.12,0.24)], vec![(0.5,0.27),(0.5,0.79)], vec![(0.69,0.35),(0.72,0.43),(0.8,0.46),(0.72,0.49),(0.69,0.57),(0.66,0.49),(0.58,0.46),(0.66,0.43),(0.69,0.35)]],
         Emblem::Astrolabe => vec![circle(0.5,0.48,0.34,0.34), circle(0.5,0.48,0.25,0.25), vec![(0.5,0.1),(0.5,0.86)], vec![(0.12,0.48),(0.88,0.48)], vec![(0.28,0.7),(0.72,0.26)], vec![(0.37,0.9),(0.63,0.9)]],
         Emblem::Armillary => vec![circle(0.5,0.45,0.34,0.34), circle(0.5,0.45,0.15,0.34), circle(0.5,0.45,0.34,0.12), vec![(0.2,0.62),(0.8,0.28)], vec![(0.5,0.79),(0.5,0.9)], vec![(0.3,0.9),(0.7,0.9)]],
+        Emblem::ResearchLens => vec![
+            circle(0.42, 0.40, 0.28, 0.28),
+            vec![(0.62, 0.60), (0.85, 0.83)],
+            vec![(0.31, 0.40), (0.42, 0.51), (0.55, 0.30)],
+        ],
     };
     let side = side.max(0.0);
     lines.into_iter().map(|line| line.into_iter().map(|(x,y)| (x * side, y * side)).collect()).collect()
