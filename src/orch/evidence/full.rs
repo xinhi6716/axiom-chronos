@@ -28,6 +28,8 @@ enum CiSuiteEntry {
         platforms: Vec<String>,
         #[serde(default)]
         platform: Option<String>,
+        stage: Option<String>,
+        when_path: Option<PathBuf>,
     },
 }
 
@@ -39,6 +41,7 @@ impl CiSuiteEntry {
                 command,
                 platforms,
                 platform: single,
+                ..
             } => {
                 if !platforms.is_empty() {
                     platforms.iter().any(|p| p == platform).then_some(command.as_str())
@@ -82,7 +85,7 @@ pub struct FullTestRecord {
     pub release_gates: Vec<String>,
 }
 
-fn suites(repo: &Path) -> Vec<String> {
+fn suites(repo: &Path, engine_integration: bool, formal_verify: bool) -> Vec<String> {
     let mut suites = vec![
         "python tools/render_readme_workflow.py --check".into(),
         "python -m unittest discover -s tests -p test_readme_workflow_assets.py".into(),
@@ -100,15 +103,10 @@ fn suites(repo: &Path) -> Vec<String> {
             ));
         }
     }
-    if repo.join("tests/engine_integration.rs").is_file()
-        && repo.join("tests/pstack_drift.rs").is_file()
-    {
+    if engine_integration {
         suites.push(format!("{CT} --test pstack_drift -- --ignored real_tree_"));
     }
-    if ["formal_models", "formal_verify", "statechart"]
-        .into_iter()
-        .all(|target| repo.join(format!("tests/{target}.rs")).is_file())
-    {
+    if formal_verify {
         suites.extend(
             ["formal_models", "formal_verify", "statechart"]
                 .map(|target| format!("{CT} --test {target}")),
@@ -125,13 +123,69 @@ fn normalized(step: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String]) -> Res<()> {
+fn suite_plan(repo: &Path, platform: &str) -> Res<(Vec<String>, Vec<String>)> {
     let registry: Registry =
         serde_json::from_slice(&fs::read(repo.join("engine/registry/gates.json")).map_err(io)?)
             .map_err(invalid)?;
     if registry.version != 1 || registry.ci_suites.is_empty() {
         return Err(invalid("unsupported or empty CI gate registry"));
     }
+    let release = match std::env::var_os("AXIOM_FULLTEST_STAGE") {
+        None => false,
+        Some(stage) if stage == "F8" => true,
+        Some(_) => return Err(invalid("AXIOM_FULLTEST_STAGE must be F8 or unset")),
+    };
+    let engine_integration = release || (repo.join("tests/engine_integration.rs").try_exists().map_err(io)?
+        && repo.join("tests/pstack_drift.rs").try_exists().map_err(io)?);
+    let formal_verify = release || (repo.join("tests/formal_models.rs").try_exists().map_err(io)?
+        && repo.join("tests/formal_verify.rs").try_exists().map_err(io)?
+        && repo.join("tests/statechart.rs").try_exists().map_err(io)?);
+    let mut plan = suites(repo, engine_integration, formal_verify);
+    let mut required = Vec::new();
+    let mut has_release_suite = false;
+    for entry in &registry.ci_suites {
+        let Some(command) = entry.command_for(platform) else {
+            continue;
+        };
+        let stage = if let CiSuiteEntry::Qualified { stage, when_path, .. } = entry {
+            if let Some(path) = when_path {
+                if !repo.join(path).try_exists().map_err(io)? {
+                    continue;
+                }
+            }
+            stage.as_deref()
+        } else {
+            None
+        };
+        let active = match stage {
+            None => true,
+            Some("engine-integration") => engine_integration,
+            Some("formal-verify") => formal_verify,
+            Some("F8") => release,
+            Some(stage) => return Err(invalid(format!("unknown CI suite stage: {stage}"))),
+        };
+        if !active {
+            continue;
+        }
+        let command = command.strip_suffix(" -p test_*.py").map_or_else(
+            || command.to_owned(),
+            |prefix| format!("{prefix} -p \"test_*.py\""),
+        );
+        if stage == Some("F8") {
+            has_release_suite = true;
+            if !plan.contains(&command) {
+                plan.push(command.clone());
+            }
+        }
+        required.push(command);
+    }
+    if release && !has_release_suite {
+        return Err(invalid(format!("missing F8 CI suite for {platform}")));
+    }
+    Ok((plan, required))
+}
+
+fn validate_coverage(store: &Path, suites: &[String], required: &[String]) -> Res<()> {
     let map = fs::read_to_string(store.join("modules.md")).map_err(io)?;
     let full = super::super::parse_map(&map)
         .map_err(invalid)?
@@ -142,10 +196,7 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
         .iter()
         .map(|cmd| parse_portable(cmd))
         .collect::<Res<Vec<_>>>()?;
-    for entry in registry.ci_suites {
-        let Some(suite) = entry.command_for(platform) else {
-            continue;
-        };
+    for suite in required {
         let candidate = parse_portable(suite)?;
         let covered = |step: &[String]| {
             declared
@@ -219,7 +270,6 @@ fn run_fulltest(
     if !PLATFORMS.contains(&platform) {
         return Err(invalid("platform must be windows or linux"));
     }
-    let suites = suites(repo);
     let tree = tree_for(repo, &[".".into()])?;
     let mut retried = false;
     let mut toolchain = None;
@@ -232,7 +282,7 @@ fn run_fulltest(
             ));
         }
         let (row, outcome) = fulltest_attempt(
-            store, repo, platform, &tree, &suites, remote, &mut toolchain, &mut original_failure,
+            store, repo, platform, &tree, remote, &mut toolchain, &mut original_failure,
         )?;
         if retried || row["class"] != "infra" {
             return outcome.map(|()| row);
@@ -246,16 +296,17 @@ fn fulltest_attempt(
     repo: &Path,
     platform: &str,
     tree: &str,
-    suites: &[String],
     remote: Option<&FullRunner<'_>>,
     toolchain: &mut Option<String>,
     original_failure: &mut Option<(String, i32, Vec<String>)>,
 ) -> Res<(Value, Res<()>)> {
     let mut row = json!({"tree": tree, "platform": platform, "toolchain": null,
-        "command": suites.join(" && "), "status": "missing", "provenance": "local"});
+        "command": "", "status": "missing", "provenance": "local"});
     let mut log = String::new();
     let outcome = (|| {
-        validate_coverage(store, repo, platform, suites)?;
+        let (suites, required) = suite_plan(repo, platform)?;
+        row["command"] = json!(suites.join(" && "));
+        validate_coverage(store, &suites, &required)?;
         let scratch;
         let env;
         let local;
@@ -294,7 +345,7 @@ fn fulltest_attempt(
             *toolchain = Some(version.to_owned());
         }
         row["toolchain"] = json!(version);
-        for step in suites {
+        for step in &suites {
             row["failed_step"] = json!(step);
             super::check_build_space()?;
             let result = run(repo, step, Duration::from_secs(1800))?;
