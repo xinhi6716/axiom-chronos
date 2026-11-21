@@ -109,6 +109,7 @@ fn archived_evidence_read_by_store_and_report() {
     );
     let before = app::snapshot(home);
     assert_eq!(before.wishes[0].units[0].evidence.len(), 1);
+    axiom::install_arena_records().unwrap();
     let digest = report::digest(&store, home, None).unwrap();
     assert!(digest.contains("hello.rs"));
     assert!(digest.contains("sol: ran"));
@@ -129,6 +130,7 @@ fn archived_evidence_read_by_store_and_report() {
         serde_json::to_value(&before.wishes[0].stages).unwrap(),
         serde_json::to_value(&after.wishes[0].stages).unwrap()
     );
+    axiom::install_arena_records().unwrap();
     assert_eq!(digest, report::digest(&store, home, None).unwrap());
 }
 
