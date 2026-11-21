@@ -289,7 +289,9 @@ impl Shell {
                     self.applied_mode = WindowMode::Full;
                     settings::set_mode(WindowMode::Full, cx);
                     // gpui's Windows activate() restores minimized windows with SW_RESTORE.
-                    window.activate_window();
+                    if self.can_control_main_window() {
+                        window.activate_window();
+                    }
                     self.state.update(cx, |state, cx| {
                         state.report(
                             crate::desktop::model::Action::ReadData,
@@ -302,10 +304,10 @@ impl Shell {
                 }
             }
         }
-        if plan.minimize_main {
+        if plan.minimize_main && self.can_control_main_window() {
             window.minimize_window();
         }
-        if plan.restore_main {
+        if plan.restore_main && self.can_control_main_window() {
             // gpui's Windows activate() restores minimized windows with SW_RESTORE.
             window.activate_window();
         }
@@ -316,6 +318,17 @@ impl Shell {
         self.applied_mode = prefs.mode;
         self.applied_on_top = prefs.mini_on_top;
         cx.notify();
+    }
+
+    fn can_control_main_window(&self) -> bool {
+        if !self.may_flash {
+            return false;
+        }
+        #[cfg(windows)]
+        return crate::desktop::targets::place::process_windows()
+            .is_ok_and(|windows| !windows.is_empty());
+        #[cfg(not(windows))]
+        true
     }
 
     fn set_mode(&mut self, mode: WindowMode, cx: &mut Context<Self>) {

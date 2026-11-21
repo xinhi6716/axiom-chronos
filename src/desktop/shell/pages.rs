@@ -99,11 +99,10 @@ impl Shell {
    Opening::Page("research") => crate::desktop::targets::open(t, s, &self.state, window, cx),
    Opening::Screen(_) | Opening::Page(_) => Ok(()),
    Opening::Window("mini") => {
-    // The shell's normal Mini transition always opens on-screen.
-    if !self.may_flash { return Err(unavailable(t,s)); }
-    crate::desktop::settings::set_mode(crate::desktop::settings::WindowMode::Mini, cx);
-    self.apply_wanted(window, cx);
-    if self.mini.is_some() { Ok(()) } else { Err(unavailable(t,s)) }
+    if crate::desktop::targets::place::installed(cx).is_none() {
+        return Err(unavailable(t, s));
+    }
+    crate::desktop::targets::open(t, s, &self.state, window, cx)
    },
    Opening::Window("focus.graph" | "focus.checklist") => {
     let panel = if t.id == "focus.graph" { crate::desktop::settings::FocusPanel::Graph } else { crate::desktop::settings::FocusPanel::Checklist };

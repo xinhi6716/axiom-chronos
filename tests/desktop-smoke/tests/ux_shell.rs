@@ -462,39 +462,8 @@ fn low_disk_and_toggle_in_main_and_mini(cx: &mut TestAppContext) {
         cx.update(|cx| state.update(cx, |_, cx| cx.notify()));
         press(cx, main, "tab");
 
-        // The test platform creates the mini window, then panics when minimizing main.
         let existing = cx.windows();
-        let site = Arc::new(std::sync::Mutex::new(None));
-        let captured = site.clone();
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if let Some(p) = info.location() {
-                *captured.lock().unwrap() = Some((p.file().replace('\\', "/"), p.line()));
-            }
-        }));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cx.update_window(main, |_, window, cx| {
-                window.press(
-                    if cfg!(target_os = "macos") {
-                        "cmd-shift-m"
-                    } else {
-                        "ctrl-shift-m"
-                    },
-                    cx,
-                )
-            })
-            .unwrap();
-            cx.run_until_parked();
-        }));
-        std::panic::set_hook(previous);
-        if let Err(error) = result {
-            let allowed = site.lock().unwrap().as_ref().is_some_and(|(file, line)| {
-                file.ends_with("/gpui-pre-0.3.11/src/platform/test/window.rs") && *line == 473
-            }) && error.downcast_ref::<&str>() == Some(&"not implemented");
-            if !allowed {
-                std::panic::resume_unwind(error);
-            }
-        }
+        press(cx, main, if cfg!(target_os = "macos") { "cmd-shift-m" } else { "ctrl-shift-m" });
         let mini = cx
             .windows()
             .into_iter()
