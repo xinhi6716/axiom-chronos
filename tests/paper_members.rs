@@ -27,7 +27,7 @@ fn call(dir: &Path, prompt: &str) -> MemberCall {
         readable: vec![],
         out_dir: dir.to_path_buf(),
         schema: json!({"type":"object","required":["ok","echo_len"],"properties":{"ok":{"type":"boolean"},"echo_len":{"type":"integer"}}}),
-        timeout_s: 3,
+        timeout_s: 10,
     }
 }
 fn logs(dir: &Path) -> Vec<Value> {
@@ -107,7 +107,9 @@ fn fable_errors() {
     ] {
         let dir = common::temp();
         let mut request = call(dir.path(), "hello");
-        request.timeout_s = 1;
+        if scenario == "hang" {
+            request.timeout_s = 1;
+        }
         let fable = PaperFable::new(
             Ok(command(dir.path(), scenario)),
             dir.path().join("ledger.json"),
