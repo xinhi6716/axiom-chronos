@@ -351,7 +351,7 @@ fn decision_text(store: &Path, repo: &Path) -> String {
 
 #[test]
 fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
-    let (home, store) = fixture("finish client");
+    let (home, store) = fixture("finish the remaining work");
     let repo = home.path().join("demo");
     let git = |args: &[&str]| {
         let out = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
