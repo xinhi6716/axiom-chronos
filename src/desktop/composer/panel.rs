@@ -4,27 +4,6 @@ use super::*;
 use crate::desktop::i18n::Lang;
 use crate::desktop::ux::seams::{GhRunner, ModeKind, OptimizerRunner};
 
-enum Runner<R: ?Sized, D> {
-    Configured(Arc<R>),
-    Default(D),
-}
-
-fn optimizer_runner(
-    configured: Option<Arc<dyn OptimizerRunner>>,
-) -> Runner<dyn OptimizerRunner, optimizer::ClaudeOptimizer> {
-    match configured {
-        Some(runner) => Runner::Configured(runner),
-        None => Runner::Default(optimizer::ClaudeOptimizer),
-    }
-}
-
-fn github_runner(configured: Option<Arc<dyn GhRunner>>) -> Runner<dyn GhRunner, github::RealGh> {
-    match configured {
-        Some(runner) => Runner::Configured(runner),
-        None => Runner::Default(github::RealGh),
-    }
-}
-
 fn optimize_with_timeout(
     runner: Arc<dyn OptimizerRunner>,
     original: String,
@@ -170,11 +149,8 @@ impl Composer {
         )
     }
     fn run_optimizer(&mut self, original: String, window: &mut Window, cx: &mut Context<Self>) {
-        let configured = self.state.read(cx).ux.seams.optimizer.clone();
-        let runner: Arc<dyn OptimizerRunner> = match optimizer_runner(configured) {
-            Runner::Configured(runner) => runner,
-            Runner::Default(_) => return,
-        };
+        let runner = self.state.read(cx).ux.seams.optimizer.clone()
+            .unwrap_or_else(|| Arc::new(optimizer::ClaudeOptimizer));
         let lang = *cx.global::<Lang>();
         self.panel.generation += 1;
         let generation = self.panel.generation;
@@ -241,11 +217,8 @@ impl Composer {
                 return;
             }
         };
-        let configured = self.state.read(cx).ux.seams.github.clone();
-        let runner: Arc<dyn GhRunner> = match github_runner(configured) {
-            Runner::Configured(runner) => runner,
-            Runner::Default(_) => return,
-        };
+        let runner = self.state.read(cx).ux.seams.github.clone()
+            .unwrap_or_else(|| Arc::new(github::RealGh));
         self.panel.github_generation += 1;
         let generation = self.panel.github_generation;
         self.panel.github_error = None;
@@ -516,22 +489,6 @@ mod tests {
             })
         }
     }
-    #[test]
-    fn optimizer_action_selects_claude_when_unconfigured() {
-        assert!(
-            matches!(optimizer_runner(None), Runner::Default(optimizer::ClaudeOptimizer)),
-            "the Optimize action must select ClaudeOptimizer when its seam is absent"
-        );
-    }
-
-    #[test]
-    fn github_action_selects_real_gh_when_unconfigured() {
-        assert!(
-            matches!(github_runner(None), Runner::Default(github::RealGh)),
-            "the GitHub import action must select RealGh when its seam is absent"
-        );
-    }
-
     struct BlockingGh(AtomicUsize);
     impl GhRunner for BlockingGh {
         fn run(&self, _: &[String], _: Duration) -> GhOutcome {

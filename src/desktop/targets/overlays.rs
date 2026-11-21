@@ -1,10 +1,8 @@
 use super::*;
-use crate::desktop::components::{DialogFrame, Tokened as _};
+use crate::desktop::components::{Button, DialogFrame, Tokened as _};
 use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
 use crate::desktop::i18n::{tr, Table};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{div, App, Entity, InteractiveElement as _, ParentElement as _, Window};
 
@@ -89,22 +87,33 @@ pub(crate) fn open(
 
 fn open_evolve_notice(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
+        let tokens = cx.tokens();
         let notice = tr(cx, EVOLVE_NOTICE, "Planned (3.1)");
         dialog
             .title(tr(cx, EVOLVE_NOTICE, "Auto-evolve"))
             .close_button(false)
             .on_ok(|_, _, _| false)
             .child(
-                DialogFrame::new("dialog.evolve.prompt", &cx.tokens()).child(
-                    div().id("evolve-planned-notice").child(notice.test_text(notice)).test_support(),
-                ),
+                DialogFrame::new("dialog.evolve.prompt", &tokens)
+                    .child(
+                        div()
+                            .id("evolve-planned-notice")
+                            .child(notice.test_text(notice))
+                            .test_support(),
+                    )
+                    .footer(
+                        div()
+                            .id("action:dialog.evolve.cancel")
+                            .child(
+                                Button::new(
+                                    "action:dialog.evolve.confirm",
+                                    tr(cx, EVOLVE_NOTICE, "Close"),
+                                    &tokens,
+                                )
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .test_support(),
+                    ),
             )
-            .footer(DialogFooter::new().child(
-                div().id("action:dialog.evolve.cancel").child(
-                    Button::new("action:dialog.evolve.confirm")
-                        .label(tr(cx, EVOLVE_NOTICE, "Close"))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ).test_support(),
-            ))
     });
 }

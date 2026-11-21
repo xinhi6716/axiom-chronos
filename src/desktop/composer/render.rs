@@ -469,12 +469,6 @@ impl Composer {
                                     .child(summary.clone().test_text(summary))
                                     .test_support()
                             }))
-                            .when(self.research.is_on(), |row| {
-                                let link = tr(cx, &[("Change budgets in Settings", "到設定調整預算")], "Change budgets in Settings");
-                                let caps = "Fable $5.00 · Astra 200k · Argon 400k tokens";
-                                row.child(div().id("composer-budget-summary").child(caps.test_text(caps)).test_support())
-                                    .child(div().id("composer-budget-settings").child(link.test_text(link)).test_support())
-                            })
                             .children(shortfall.map(|text| {
                                 h_flex()
                                     .gap_1p5()

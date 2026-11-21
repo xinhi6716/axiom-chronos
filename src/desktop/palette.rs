@@ -210,6 +210,8 @@ impl Palette {
             KeyBinding::new("pageup", PageUp, Some(PALETTE_KEYS)),
             KeyBinding::new("pagedown", PageDown, Some(PALETTE_KEYS)),
             KeyBinding::new("enter", Confirm, Some(PALETTE_KEYS)),
+            KeyBinding::new("shift-enter", Confirm, Some(PALETTE_KEYS)),
+            KeyBinding::new("ctrl-enter", Confirm, Some(PALETTE_KEYS)),
             KeyBinding::new("escape", Cancel, Some(PALETTE_KEYS)),
         ]);
         let query = cx.new(|cx| InputState::new(window, cx));

@@ -83,18 +83,27 @@ fn palette_confirms_with_modified_enter(cx: &mut TestAppContext) {
     for keys in ["shift-enter", "ctrl-enter"] {
         let (window, state) = ux_support::open(cx, Lang::En, demo::state(), Screen::Run);
         let palette = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
-        cx.update_window(window, |_, w, cx| w.press(palette, cx)).unwrap();
+        cx.update_window(window, |_, w, cx| w.press(palette, cx))
+            .unwrap();
         ux_support::capture(cx, window);
-        cx.update_window(window, |_, w, cx| w.input("tiled sheets", cx)).unwrap();
+        assert!(cx.update_window(window, |_, w, _| w.try_find("palette-scrim").is_some()).unwrap());
+        cx.update_window(window, |_, w, cx| w.input("tiled sheets", cx))
+            .unwrap();
         ux_support::capture(cx, window);
-        cx.update_window(window, |_, w, cx| w.press(keys, cx)).unwrap();
+        cx.update_window(window, |_, w, cx| w.press(keys, cx))
+            .unwrap();
         ux_support::capture(cx, window);
-        let closed = cx.update_window(window, |_, w, _| w.try_find("palette-scrim").is_none()).unwrap();
+        let closed = cx
+            .update_window(window, |_, w, _| w.try_find("palette-scrim").is_none())
+            .unwrap();
         if !closed || state.read_with(cx, |s, _| s.view) != Screen::Memory {
             failures.push(keys);
         }
     }
-    assert!(failures.is_empty(), "modified Enter must open the selected memory and close the palette: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "modified Enter must open the selected memory and close the palette: {failures:?}"
+    );
 }
 
 fn run_with_fake_commands(test: &str) -> bool {
@@ -136,7 +145,11 @@ fn main() {
         .current_dir(sandbox.path())
         .output()
         .expect("compile the fake commands");
-    assert!(compiled.status.success(), "fake command compilation: {}", String::from_utf8_lossy(&compiled.stderr));
+    assert!(
+        compiled.status.success(),
+        "fake command compilation: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
     std::fs::copy(&claude, &gh).unwrap();
     let home = sandbox.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -148,6 +161,7 @@ fn main() {
         .env("AXIOM_HOME", home)
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("AXIOM_CLAUDE_CMD", serde_json::json!([claude]).to_string())
+        .env("AXIOM_GH_CMD", serde_json::json!([gh]).to_string())
         .env("AXIOM_AGY_CMD", serde_json::json!([claude]).to_string())
         .env("AXIOM_CODEX_CMD", serde_json::json!([claude]).to_string())
         .output()
@@ -240,15 +254,22 @@ fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContex
         let legacy_text = visible.iter().any(|line| {
             line.text.contains("Fable $") || line.text.contains(legacy_link)
         });
-        let legacy_ids = cx.update_window(window, |_, w, _| {
-            ["composer-budget-summary", "composer-budget-settings"]
-                .into_iter().filter(|id| w.try_find(*id).is_some()).collect::<Vec<_>>()
-        }).unwrap();
+        let legacy_ids = cx
+            .update_window(window, |_, w, _| {
+                ["composer-budget-summary", "composer-budget-settings"]
+                    .into_iter()
+                    .filter(|id| w.try_find(*id).is_some())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
         if legacy_text || !legacy_ids.is_empty() {
             legacy_controls.push((lang, legacy_text, legacy_ids));
         }
     }
-    assert!(legacy_controls.is_empty(), "advanced research must hide the legacy cap summary and Settings link in both languages: {legacy_controls:?}");
+    assert!(
+        legacy_controls.is_empty(),
+        "advanced research must hide the legacy cap summary and Settings link in both languages: {legacy_controls:?}"
+    );
 }
 
 #[gpui_kit::test]
