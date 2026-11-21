@@ -656,7 +656,10 @@ fn worktree_storage_uses_only_lower_layer_imports() {
         "comments are not imports"
     );
     let src = include_str!("../src/storage/worktree.rs");
-    let up = upward_refs(src);
+    let up: Vec<_> = [src, include_str!("../src/storage/worktree/removal.rs")]
+        .into_iter()
+        .flat_map(upward_refs)
+        .collect();
     assert!(
         up.is_empty(),
         "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events: {up:?}"
