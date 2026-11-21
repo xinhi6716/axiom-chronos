@@ -57,14 +57,14 @@ fn focus_border(cx: &mut TestAppContext, window: AnyWindowHandle, id: ElementId)
 #[gpui_kit::test]
 fn mini_placement_failure_rolls_back_only_its_own_window(cx: &mut TestAppContext) {
     use axiom::base::Failure;
-    use axiom::desktop::{mini, settings::WindowMode};
+    use axiom::desktop::{observe_next_mini_placement_for_test, settings::WindowMode, MiniPlacementCompletion};
     use std::{cell::RefCell, rc::Rc};
 
     let _guard = TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let pending = Rc::new(RefCell::new(None::<mini::PlacementCompletion>));
+    let pending = Rc::new(RefCell::new(None::<MiniPlacementCompletion>));
     let observe = |cx: &mut TestAppContext| {
         let pending = pending.clone();
-        cx.update(|cx| mini::observe_next_placement_for_test(cx, move |complete| {
+        cx.update(|cx| observe_next_mini_placement_for_test(cx, move |complete| {
             assert!(pending.borrow_mut().replace(complete).is_none());
         }));
     };
@@ -78,7 +78,7 @@ fn mini_placement_failure_rolls_back_only_its_own_window(cx: &mut TestAppContext
     cx.update(|cx| fail(Err(Failure::new("window_open", "synthetic placement refusal")), cx));
     frame(cx, main);
     assert_eq!(cx.windows(), vec![main], "failed hidden Mini must be closed");
-    assert_eq!(cx.update(|cx| Store::current(cx).ux.mode), WindowMode::Full);
+    assert_eq!(cx.update(|cx| Store::current(cx).mode), WindowMode::Full);
     assert!(state.read_with(cx, |state, _| state.errors.iter().any(|error| {
         error.message.contains("synthetic placement refusal")
     })), "the Shell reports the original placement failure");
@@ -96,7 +96,7 @@ fn mini_placement_failure_rolls_back_only_its_own_window(cx: &mut TestAppContext
     cx.update(|cx| old(Err(Failure::new("window_open", "stale placement refusal")), cx));
     frame(cx, main);
     assert!(cx.windows().contains(&current), "an older failure cannot close the newer Mini");
-    assert_eq!(cx.update(|cx| Store::current(cx).ux.mode), WindowMode::Mini);
+    assert_eq!(cx.update(|cx| Store::current(cx).mode), WindowMode::Mini);
     cx.update(|cx| latest(Ok(()), cx));
 }
 

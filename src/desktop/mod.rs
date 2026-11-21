@@ -47,6 +47,8 @@ use gpui_kit::*;
 use model::Screen;
 /// Exported so a headless test can install the same global `run` does, with `Store::open(true)`.
 pub use settings::Store;
+#[doc(hidden)]
+pub use mini::{observe_next_placement_for_test as observe_next_mini_placement_for_test, PlacementCompletion as MiniPlacementCompletion};
 pub use shell::Shell;
 pub use live::connect_service;
 use std::time::Duration;
