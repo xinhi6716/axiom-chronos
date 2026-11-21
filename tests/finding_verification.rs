@@ -176,6 +176,19 @@ fn verifier_same_family_as_reviewer_refused() {
 }
 
 #[test]
+fn verifier_rejects_unresolved_direct_claim() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(json!({"findings":[{"finding":1,"status":"rejected","reason":"assertion",
+        "confidence":"direct","quote":"> \"unsupported\" - evidence.txt"}]}));
+    fs::write(f.store.join("evidence.txt"), "reviewed observation").unwrap();
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let checks = f.check();
+    assert!(checks[0].failed && checks[0].status == Status::Inconclusive
+        && checks[0].reason.contains("resolving quote"),
+        "an unresolved direct claim cannot reject a finding: {checks:?}");
+}
+
+#[test]
 fn concurrent_verification_publishes_one_current_check() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("rejected"));

@@ -123,6 +123,21 @@ fn with_fake_seats(name: &str, models: Value, reply: Value, run: impl FnOnce(&Pa
     let script = root.join("reply.json");
     fs::write(&script, json!([{"match":"", "reply":reply}]).to_string()).unwrap();
     let mut codex = common::fake("fake_codex");
+    if name == "read_only_lane_that_changes_tree_fails" {
+        let fixture = root.join("fake_codex.py");
+        fs::write(&fixture, r#"import json, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request: continue
+    if request.get('method') == 'model/list':
+        time.sleep(2)
+        result = {'data': []}
+    else:
+        result = {'userAgent': 'fake'}
+    print(json.dumps({'id': request['id'], 'result': result}), flush=True)
+"#).unwrap();
+        codex[2] = fixture.to_string_lossy().into_owned();
+    }
     codex.extend([format!("--fake-script={}", script.display()),
         format!("--fake-log={}", root.join("codex.jsonl").display())]);
     let output = common::set_home(&mut proc::cmd(std::env::current_exe().unwrap()), &home)
@@ -198,7 +213,7 @@ fn anthropic_seat_without_confined_launcher_is_not_run() {
 #[test]
 fn panel_alias_entry_counts_toward_fan_out() {
     with_fake_seats("panel_alias_entry_counts_toward_fan_out",
-        json!({"core":{"planning":"gpt-6.2-sol"},"reviewer":{"model":"sonnet"},
+        json!({"core":{"planning":"gpt-6.2-sol","effort":"xhigh"},"reviewer":{"model":"sonnet","effort":"low"},
             "adversaries":["auto","gpt-6.2-sol"]}), json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
             let result = configured_lanes(root, &store, &repo, Lane::Adversary);
@@ -209,6 +224,10 @@ fn panel_alias_entry_counts_toward_fan_out() {
             assert_eq!(completed.len(), 2, "an inherited seat must count as a separate completed run");
             assert!(completed.iter().any(|event| event.data["alias"] == "auto"
                 && event.data["model"] == "gpt-6.2-sol"));
+            let log = fs::read_to_string(root.join("codex.jsonl")).unwrap();
+            let efforts: Vec<_> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|row| row["method"] == "turn/start").map(|row| row["params"]["effort"].clone()).collect();
+            assert_eq!(efforts, ["xhigh", "low"], "inherited and explicit seats must send their resolved effort");
         });
 }
 
@@ -338,6 +357,34 @@ fn unknown_review_author_never_satisfies_an_independence_gate() {
             assert!(matches!(result, Err(ref error) if error.kind == "unknown_family")
                 && !root.join("codex.jsonl").exists(),
                 "an unknown author cannot establish an independent judge: {result:?}");
+        });
+}
+
+#[test]
+fn read_only_lane_that_changes_tree_fails() {
+    with_fake_seats("read_only_lane_that_changes_tree_fails",
+        json!({"adversaries":["gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let log = root.join("codex.jsonl");
+            let result = std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    let start = std::time::Instant::now();
+                    while !fs::read_to_string(&log).is_ok_and(|text| text.contains("model/list")) {
+                        assert!(start.elapsed() < std::time::Duration::from_secs(20), "the fixture never started");
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    fs::write(repo.join("lib.rs"), "fn concurrently_changed() {}\n").unwrap();
+                });
+                let result = configured_lanes(root, &store, &repo, Lane::Adversary);
+                writer.join().unwrap();
+                result
+            });
+            assert!(matches!(result, Err(ref error) if error.kind == "review_tree_changed"),
+                "a tree change during a lane must discard its output: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|event| event.kind == "review_lane" && event.data["status"] == "failed"
+                && event.data["error_kind"] == "review_tree_changed"),
+                "the lane event must preserve the named tree failure");
         });
 }
 

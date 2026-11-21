@@ -76,6 +76,26 @@ fn waive_requires_countersign_by_default() {
     assert_eq!(countersigned_by_default(Kind::FixRounds), Verdict::Agree,
         "a fix-rounds waiver must reach co-core by default");
 }
+
+#[test]
+fn countersign_preserves_validated_direct_evidence() {
+    let home = common::temp();
+    let store = home.path();
+    let script = store.join("script.json");
+    let log = store.join("codex.jsonl");
+    fs::write(store.join("evidence.txt"), "independent observation").unwrap();
+    fs::write(&script, json!([{
+        "match":"AXIOM-ENGINE co_core module_map",
+        "reply":{"choice":"Accept","reason":"matching observation",
+            "confidence":"direct","quote":"> \"independent observation\" - evidence.txt"}
+    }]).to_string()).unwrap();
+    let server = AppServer::new(fake("fake_codex", &script, &log)).with_slots_home(store.join("slots"));
+    let mut d = decision();
+    d.kind = Kind::ModuleMap;
+    let result = judge(&server, store, store, &d);
+    assert!(matches!(result, Ok(Verdict::Agree)) && rows(store, kinds::DUAL_CORE)[0]["confidence"] == "direct",
+        "a countersign with a resolved direct citation must retain the confidence tier: {result:?}");
+}
 fn write_script(path: &Path, choice: &str, uphold: &str) {
     fs::write(path, json!([
         {"match":"AXIOM-ENGINE co_core plan_acceptance", "reply":{"choice":choice,"reason":"co-core evidence"}},
