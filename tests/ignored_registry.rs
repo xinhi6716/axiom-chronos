@@ -15,70 +15,17 @@ use syn::{
 };
 
 const MODULE_IDS: &[&str] = &[
-    "ab-freeze",
-    "ab-run",
-    "accept-gate",
-    "arch-close",
-    "arch-core-cycles",
-    "arch-ignores",
-    "arch-live",
-    "arch-metrics",
-    "arch-split-mesh",
-    "arch-split-overlays",
-    "arch-split-panels",
-    "arch-split-research",
-    "arch-split-run",
-    "arch-split-shell",
-    "arch-split-wishes",
-    "bench",
-    "briefs",
-    "capture-harness",
-    "captures-final",
-    "core-session",
-    "council",
-    "council-followup",
-    "council-gate",
-    "design-arms",
-    "desk-gates",
-    "desk-mini",
-    "desk-modes",
-    "desk-overlays",
-    "desk-panels",
-    "desk-run",
-    "desk-shell",
-    "desk-wishes",
-    "docs",
-    "engine-integration",
-    "evolve-loop",
-    "formal-verify",
-    "hygiene",
-    "investigate",
-    "laya-distill",
-    "modes-followup",
-    "orch-core",
-    "orch-stubs",
-    "perf-final",
-    "playbook-router",
-    "prompts",
-    "proof-receipts",
-    "prose-lint",
-    "pstack-drift-guard",
-    "pstack-gates",
-    "pstack-skills",
-    "pstack-stubs",
-    "receipts",
-    "registry",
-    "release",
-    "research-fixes",
-    "ro-sandbox",
-    "scheduler",
-    "serve-steer",
-    "slop-lint",
-    "supervise",
-    "verify-harness",
-    "visual-shared",
-    "watch",
-    "worktrees",
+    "ab-freeze", "ab-run", "accept-gate", "arch-close", "arch-core-cycles", "arch-ignores",
+    "arch-live", "arch-metrics", "arch-split-mesh", "arch-split-overlays", "arch-split-panels",
+    "arch-split-research", "arch-split-run", "arch-split-shell", "arch-split-wishes", "bench",
+    "briefs", "capture-harness", "captures-final", "core-session", "council", "council-followup",
+    "council-gate", "design-arms", "desk-gates", "desk-mini", "desk-modes", "desk-overlays",
+    "desk-panels", "desk-run", "desk-shell", "desk-wishes", "docs", "engine-integration",
+    "evolve-loop", "formal-verify", "hygiene", "investigate", "laya-distill", "modes-followup",
+    "orch-core", "orch-stubs", "perf-final", "playbook-router", "prompts", "proof-receipts",
+    "prose-lint", "pstack-drift-guard", "pstack-gates", "pstack-skills", "pstack-stubs",
+    "receipts", "registry", "release", "research-fixes", "ro-sandbox", "scheduler", "serve-steer",
+    "slop-lint", "supervise", "verify-harness", "visual-shared", "watch", "worktrees",
 ];
 
 const BETA1_MARKER: &str = "3.0.0-beta.1";
@@ -142,15 +89,14 @@ fn toml_string(value: &str) -> Option<String> {
 }
 
 fn valid_repo_rs_path(path: &str) -> bool {
-    if path.is_empty() || path.contains('\\') || path.starts_with('/') || !path.ends_with(".rs") {
-        return false;
-    }
-    if !(path.starts_with("src/") || path.starts_with("tests/")) {
-        return false;
-    }
-    Path::new(path)
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
+    !path.is_empty()
+        && !path.contains('\\')
+        && !path.starts_with('/')
+        && path.ends_with(".rs")
+        && (path.starts_with("src/") || path.starts_with("tests/"))
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
@@ -178,9 +124,7 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
                     fields: BTreeMap::new(),
                 });
             } else {
-                errors.push(format!(
-                    "{REGISTRY_PATH}:{line_no}: unsupported table header {line:?}"
-                ));
+                errors.push(format!("{REGISTRY_PATH}:{line_no}: unsupported table header {line:?}"));
             }
             continue;
         }
@@ -188,8 +132,7 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
             errors.push(format!("{REGISTRY_PATH}:{line_no}: expected key = value"));
             continue;
         };
-        let key = key.trim();
-        let value = value.trim();
+        let (key, value) = (key.trim(), value.trim());
         if raw_entries.is_empty() {
             if key == "version" && value == "1" && !saw_version {
                 saw_version = true;
@@ -201,9 +144,7 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
             continue;
         }
         let Some(parsed) = toml_string(value) else {
-            errors.push(format!(
-                "{REGISTRY_PATH}:{line_no}: invalid string value for {key:?}"
-            ));
+            errors.push(format!("{REGISTRY_PATH}:{line_no}: invalid string value for {key:?}"));
             continue;
         };
         let current = raw_entries.last_mut().expect("entry exists");
@@ -228,26 +169,16 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
         };
         for key in raw.fields.keys() {
             if !allowed_keys.contains(&key.as_str()) {
-                errors.push(format!(
-                    "{REGISTRY_PATH}:{}: unknown key {key:?}",
-                    raw.line
-                ));
+                errors.push(format!("{REGISTRY_PATH}:{}: unknown key {key:?}", raw.line));
             }
         }
-
         let file = raw.fields.get("file").cloned().unwrap_or_default();
         if !valid_repo_rs_path(&file) {
-            errors.push(format!(
-                "{REGISTRY_PATH}:{}: invalid file path {file:?}",
-                raw.line
-            ));
+            errors.push(format!("{REGISTRY_PATH}:{}: invalid file path {file:?}", raw.line));
         }
         let test = raw.fields.get("test").cloned().unwrap_or_default();
         if test.is_empty() || test.trim() != test || test.chars().any(char::is_whitespace) {
-            errors.push(format!(
-                "{REGISTRY_PATH}:{}: invalid test name {test:?}",
-                raw.line
-            ));
+            errors.push(format!("{REGISTRY_PATH}:{}: invalid test name {test:?}", raw.line));
         }
         let reason = raw.fields.get("reason").cloned().unwrap_or_default();
         if reason.trim().is_empty() {
@@ -260,20 +191,13 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
         }
         let owner = raw.fields.get("owner").cloned().unwrap_or_default();
         if !module_set.contains(owner.as_str()) {
-            errors.push(format!(
-                "{REGISTRY_PATH}:{}: unknown owner module {owner:?}",
-                raw.line
-            ));
+            errors.push(format!("{REGISTRY_PATH}:{}: unknown owner module {owner:?}", raw.line));
         }
-
         let runner = raw.fields.get("runner").cloned();
         let resolution = match raw.fields.get("resolution").map(String::as_str) {
             Some("remove") => {
                 if runner.is_some() {
-                    errors.push(format!(
-                        "{REGISTRY_PATH}:{}: remove entry must not specify runner",
-                        raw.line
-                    ));
+                    errors.push(format!("{REGISTRY_PATH}:{}: remove entry must not specify runner", raw.line));
                 }
                 Resolution::Remove
             }
@@ -288,31 +212,19 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
                     Resolution::ManualRunner { runner: value }
                 }
                 _ => {
-                    errors.push(format!(
-                        "{REGISTRY_PATH}:{}: manual_runner requires non-empty runner",
-                        raw.line
-                    ));
-                    Resolution::ManualRunner {
-                        runner: String::new(),
-                    }
+                    errors.push(format!("{REGISTRY_PATH}:{}: manual_runner requires non-empty runner", raw.line));
+                    Resolution::ManualRunner { runner: String::new() }
                 }
             },
             other => {
-                errors.push(format!(
-                    "{REGISTRY_PATH}:{}: invalid resolution {other:?}",
-                    raw.line
-                ));
+                errors.push(format!("{REGISTRY_PATH}:{}: invalid resolution {other:?}", raw.line));
                 Resolution::Remove
             }
         };
-
         let kind = if is_group_skip {
             let group = raw.fields.get("group").cloned().unwrap_or_default();
             if group.trim().is_empty() {
-                errors.push(format!(
-                    "{REGISTRY_PATH}:{}: group_skip requires non-empty group",
-                    raw.line
-                ));
+                errors.push(format!("{REGISTRY_PATH}:{}: group_skip requires non-empty group", raw.line));
             } else if file != DESKTOP_ARCH_PATH {
                 errors.push(format!(
                     "{REGISTRY_PATH}:{}: group_skip file must be {DESKTOP_ARCH_PATH}, got {file:?}",
@@ -328,30 +240,15 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
         } else {
             EntryKind::Ignore
         };
-
         if !file.is_empty() && !test.is_empty() && !seen.insert((file.clone(), test.clone())) {
             errors.push(format!(
                 "{REGISTRY_PATH}:{}: duplicate registry entry for {file}::{test}",
                 raw.line
             ));
         }
-
-        entries.push(RegistryEntry {
-            line: raw.line,
-            kind,
-            file,
-            test,
-            reason,
-            owner,
-            resolution,
-        });
+        entries.push(RegistryEntry { line: raw.line, kind, file, test, reason, owner, resolution });
     }
-
-    if errors.is_empty() {
-        Ok(entries)
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(entries) } else { Err(errors) }
 }
 
 fn clean_ident(ident: &Ident) -> String {
@@ -391,6 +288,14 @@ fn attrs_ignore_reasons(attrs: &[Attribute]) -> syn::Result<Vec<String>> {
     Ok(reasons)
 }
 
+fn bracket_tokens_contain_ignore(stream: TokenStream) -> bool {
+    stream.into_iter().any(|tree| match tree {
+        TokenTree::Ident(ident) => ident == "ignore",
+        TokenTree::Group(group) => bracket_tokens_contain_ignore(group.stream()),
+        _ => false,
+    })
+}
+
 fn tokens_contain_ignore_attr(stream: TokenStream) -> bool {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     for index in 0..trees.len() {
@@ -404,27 +309,7 @@ fn tokens_contain_ignore_attr(stream: TokenStream) -> bool {
                     }
                 }
             }
-            TokenTree::Group(group) => {
-                if tokens_contain_ignore_attr(group.stream()) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn bracket_tokens_contain_ignore(stream: TokenStream) -> bool {
-    let trees: Vec<TokenTree> = stream.into_iter().collect();
-    for tree in trees {
-        match tree {
-            TokenTree::Ident(ident) if ident == "ignore" => return true,
-            TokenTree::Group(group) => {
-                if bracket_tokens_contain_ignore(group.stream()) {
-                    return true;
-                }
-            }
+            TokenTree::Group(group) if tokens_contain_ignore_attr(group.stream()) => return true,
             _ => {}
         }
     }
@@ -480,10 +365,7 @@ impl Parse for LayoutGroup {
         let content;
         syn::braced!(content in input);
         let items = Punctuated::<LayoutTarget, Token![,]>::parse_terminated(&content)?;
-        Ok(Self {
-            group,
-            targets: items.into_iter().collect(),
-        })
+        Ok(Self { group, targets: items.into_iter().collect() })
     }
 }
 
@@ -494,12 +376,9 @@ struct FileScanner<'a> {
     errors: Vec<String>,
 }
 
-impl<'a> FileScanner<'a> {
+impl FileScanner<'_> {
     fn record(&mut self, kind: EntryKind, test: String, reasons: Vec<String>) {
-        self.found
-            .entry((kind, test))
-            .or_default()
-            .extend(reasons);
+        self.found.entry((kind, test)).or_default().extend(reasons);
     }
 
     fn qualified(&self, name: &str) -> String {
@@ -510,10 +389,21 @@ impl<'a> FileScanner<'a> {
         }
     }
 
-    fn is_known_skip_macro(&self, macro_name: &str) -> bool {
-        (self.file == DESKTOP_ARCH_PATH && macro_name == "group_tests")
-            || (self.file == LAYOUT_MATRIX_PATH && macro_name == "group")
-            || (self.file == FAULT_MATRIX_PATH && macro_name == "groups")
+    fn is_known_skip_macro(&self, name: &str) -> bool {
+        (self.file == DESKTOP_ARCH_PATH && name == "group_tests")
+            || (self.file == LAYOUT_MATRIX_PATH && name == "group")
+            || (self.file == FAULT_MATRIX_PATH && name == "groups")
+    }
+
+    fn check_fn_attrs(&mut self, ident: &Ident, attrs: &[Attribute]) {
+        match attrs_ignore_reasons(attrs) {
+            Ok(reasons) if !reasons.is_empty() => {
+                let test = self.qualified(&clean_ident(ident));
+                self.record(EntryKind::Ignore, test, reasons);
+            }
+            Ok(_) => {}
+            Err(error) => self.errors.push(format!("{}: invalid ignore attribute: {error}", self.file)),
+        }
     }
 }
 
@@ -529,70 +419,36 @@ impl<'ast> Visit<'ast> for FileScanner<'_> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        match attrs_ignore_reasons(&node.attrs) {
-            Ok(reasons) if !reasons.is_empty() => {
-                let test = self.qualified(&clean_ident(&node.sig.ident));
-                self.record(EntryKind::Ignore, test, reasons);
-            }
-            Ok(_) => {}
-            Err(error) => self
-                .errors
-                .push(format!("{}: invalid ignore attribute: {error}", self.file)),
-        }
+        self.check_fn_attrs(&node.sig.ident, &node.attrs);
         visit::visit_item_fn(self, node);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        match attrs_ignore_reasons(&node.attrs) {
-            Ok(reasons) if !reasons.is_empty() => {
-                let test = self.qualified(&clean_ident(&node.sig.ident));
-                self.record(EntryKind::Ignore, test, reasons);
-            }
-            Ok(_) => {}
-            Err(error) => self
-                .errors
-                .push(format!("{}: invalid ignore attribute: {error}", self.file)),
-        }
+        self.check_fn_attrs(&node.sig.ident, &node.attrs);
         visit::visit_impl_item_fn(self, node);
     }
 
     fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
         if node.mac.path.is_ident("macro_rules") {
-            let name = node
-                .ident
-                .as_ref()
-                .map(clean_ident)
-                .unwrap_or_else(|| "<unnamed>".into());
-            if tokens_contain_ignore_attr(node.mac.tokens.clone())
-                && !self.is_known_skip_macro(&name)
-            {
-                self.errors.push(format!(
-                    "{}: unhandled macro_rules! `{name}` defines #[ignore]",
-                    self.file
-                ));
+            let name = node.ident.as_ref().map(clean_ident).unwrap_or_else(|| "<unnamed>".into());
+            if tokens_contain_ignore_attr(node.mac.tokens.clone()) && !self.is_known_skip_macro(&name) {
+                self.errors.push(format!("{}: unhandled macro_rules! `{name}` defines #[ignore]", self.file));
             }
             return;
         }
+        let pairs_parser = Punctuated::<SkipPair, Token![,]>::parse_terminated;
         if self.file == DESKTOP_ARCH_PATH && node.mac.path.is_ident("group_tests") {
-            let parser = Punctuated::<SkipPair, Token![,]>::parse_terminated;
-            match parser.parse2(node.mac.tokens.clone()) {
+            match pairs_parser.parse2(node.mac.tokens.clone()) {
                 Ok(pairs) => {
                     for pair in pairs {
                         if let Some(reason) = pair.skip {
                             let group = self.qualified(&clean_ident(&pair.name));
                             let test = format!("{group}::violations");
-                            self.record(
-                                EntryKind::GroupSkip { group },
-                                test,
-                                vec![reason.value()],
-                            );
+                            self.record(EntryKind::GroupSkip { group }, test, vec![reason.value()]);
                         }
                     }
                 }
-                Err(error) => self.errors.push(format!(
-                    "{}: failed to parse group_tests! invocation: {error}",
-                    self.file
-                )),
+                Err(error) => self.errors.push(format!("{}: failed to parse group_tests!: {error}", self.file)),
             }
         } else if self.file == LAYOUT_MATRIX_PATH && node.mac.path.is_ident("group") {
             match syn::parse2::<LayoutGroup>(node.mac.tokens.clone()) {
@@ -605,27 +461,19 @@ impl<'ast> Visit<'ast> for FileScanner<'_> {
                         }
                     }
                 }
-                Err(error) => self.errors.push(format!(
-                    "{}: failed to parse group! invocation: {error}",
-                    self.file
-                )),
+                Err(error) => self.errors.push(format!("{}: failed to parse group!: {error}", self.file)),
             }
         } else if self.file == FAULT_MATRIX_PATH && node.mac.path.is_ident("groups") {
-            let parser = Punctuated::<SkipPair, Token![,]>::parse_terminated;
-            match parser.parse2(node.mac.tokens.clone()) {
+            match pairs_parser.parse2(node.mac.tokens.clone()) {
                 Ok(pairs) => {
                     for pair in pairs {
                         if let Some(reason) = pair.skip {
-                            let group = clean_ident(&pair.name);
-                            let test = format!("{group}::fault_matrix");
+                            let test = format!("{}::fault_matrix", clean_ident(&pair.name));
                             self.record(EntryKind::Ignore, test, vec![reason.value()]);
                         }
                     }
                 }
-                Err(error) => self.errors.push(format!(
-                    "{}: failed to parse groups! invocation: {error}",
-                    self.file
-                )),
+                Err(error) => self.errors.push(format!("{}: failed to parse groups!: {error}", self.file)),
             }
         }
     }
@@ -635,18 +483,16 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(dir)
         .map_err(|error| format!("cannot read directory {}: {error}", dir.display()))?;
     for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("cannot read entry in {}: {error}", dir.display()))?;
+        let entry = entry.map_err(|error| format!("cannot read entry in {}: {error}", dir.display()))?;
         let path = entry.path();
         let file_type = entry
             .file_type()
             .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
         if file_type.is_dir() {
             let name = entry.file_name();
-            if name == "target" || name == ".git" {
-                continue;
+            if name != "target" && name != ".git" {
+                collect_rs_files(&path, out)?;
             }
-            collect_rs_files(&path, out)?;
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
             out.push(path);
         }
@@ -700,12 +546,7 @@ fn scan_tree(repo: &Path) -> Result<Vec<FoundEntry>, Vec<String>> {
         }
         errors.extend(scanner.errors);
         for ((kind, test), source_reasons) in scanner.found {
-            found.push(FoundEntry {
-                kind,
-                file: relative.clone(),
-                test,
-                source_reasons,
-            });
+            found.push(FoundEntry { kind, file: relative.clone(), test, source_reasons });
         }
     }
     if errors.is_empty() {
@@ -717,58 +558,39 @@ fn scan_tree(repo: &Path) -> Result<Vec<FoundEntry>, Vec<String>> {
 }
 
 fn reconcile(repo: &Path) -> Result<Reconciled, Vec<String>> {
-    let registry_path = repo.join(REGISTRY_PATH);
-    let text = fs::read_to_string(&registry_path).map_err(|error| {
-        vec![format!(
-            "missing or unreadable {REGISTRY_PATH}: {error}"
-        )]
-    })?;
+    let text = fs::read_to_string(repo.join(REGISTRY_PATH))
+        .map_err(|error| vec![format!("missing or unreadable {REGISTRY_PATH}: {error}")])?;
     let mut errors = Vec::new();
-    let entries = match parse_registry(&text) {
-        Ok(entries) => entries,
-        Err(parse_errors) => {
-            errors.extend(parse_errors);
-            Vec::new()
-        }
-    };
-    let found = match scan_tree(repo) {
-        Ok(found) => found,
-        Err(scan_errors) => {
-            errors.extend(scan_errors);
-            Vec::new()
-        }
-    };
+    let entries = parse_registry(&text).unwrap_or_else(|e| {
+        errors.extend(e);
+        Vec::new()
+    });
+    let found = scan_tree(repo).unwrap_or_else(|e| {
+        errors.extend(e);
+        Vec::new()
+    });
     if !errors.is_empty() {
         return Err(errors);
     }
 
-    let mut by_key: BTreeMap<(EntryKind, String, String), &RegistryEntry> = BTreeMap::new();
-    for entry in &entries {
-        by_key.insert(
-            (entry.kind.clone(), entry.file.clone(), entry.test.clone()),
-            entry,
-        );
-    }
-
+    let by_key: BTreeMap<_, _> = entries
+        .iter()
+        .map(|entry| ((entry.kind.clone(), entry.file.clone(), entry.test.clone()), entry))
+        .collect();
     let mut found_keys = BTreeSet::new();
     for item in &found {
         let key = (item.kind.clone(), item.file.clone(), item.test.clone());
         found_keys.insert(key.clone());
         if !by_key.contains_key(&key) {
             match &item.kind {
-                EntryKind::Ignore => {
-                    errors.push(format!("unregistered ignore: {}::{}", item.file, item.test));
-                }
-                EntryKind::GroupSkip { group } => {
-                    errors.push(format!(
-                        "unregistered group_skip: {} {} ({})",
-                        item.file, group, item.test
-                    ));
-                }
+                EntryKind::Ignore => errors.push(format!("unregistered ignore: {}::{}", item.file, item.test)),
+                EntryKind::GroupSkip { group } => errors.push(format!(
+                    "unregistered group_skip: {} {} ({})",
+                    item.file, group, item.test
+                )),
             }
         }
     }
-
     for entry in &entries {
         let key = (entry.kind.clone(), entry.file.clone(), entry.test.clone());
         if !found_keys.contains(&key) {
@@ -778,12 +600,7 @@ fn reconcile(repo: &Path) -> Result<Reconciled, Vec<String>> {
             ));
         }
     }
-
-    if errors.is_empty() {
-        Ok(Reconciled { entries, found })
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(Reconciled { entries, found }) } else { Err(errors) }
 }
 
 fn write_file(root: &Path, relative: &str, content: &str) {
@@ -808,9 +625,8 @@ fn every_ignore_registered() {
         "engine/arch/ignored.toml must exist and reconcile every ignore and group skip:\n{}",
         result.err().unwrap_or_default().join("\n")
     );
-    let reconciled = result.unwrap();
     assert!(
-        !reconciled.entries.is_empty(),
+        !result.unwrap().entries.is_empty(),
         "real checkout must register its active manual runners and tracked skips"
     );
 }
@@ -828,7 +644,6 @@ fn owned_files_resolved_without_beta1_reasons() {
             "{file}::{test} must be enabled by default (not #[ignore])"
         );
     }
-
     let reconciled = reconcile(&repo).expect("registry must reconcile real tree");
     for (file, test) in [
         ("tests/graph_ab_live.rs", "live_graph_ab"),
@@ -844,7 +659,7 @@ fn owned_files_resolved_without_beta1_reasons() {
         assert!(
             item.source_reasons
                 .iter()
-                .all(|reason| !reason.trim().is_empty() && !contains_beta1(reason)),
+                .all(|r| !r.trim().is_empty() && !contains_beta1(r)),
             "{file}::{test} must declare a non-empty non-beta.1 #[ignore = ...] reason, got {:?}",
             item.source_reasons
         );
@@ -888,18 +703,9 @@ fn slop_lint_parses_real_ignored_registry() {
     let real_registry = fs::read_to_string(&registry_path).unwrap();
     let temp = common::temp();
     let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .current_dir(temp.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        let out = Command::new("git").current_dir(temp.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
     git(&["init", "-q"]);
     git(&["config", "user.email", "test@example.com"]);
@@ -934,10 +740,7 @@ fn slop_lint_parses_real_ignored_registry() {
     let registered = git(&["rev-parse", "HEAD"]);
     let after = axiom::slop::lint_diff(temp.path(), &base, &registered, None)
         .expect("slop::lint_diff must accept extended real engine/arch/ignored.toml");
-    assert!(
-        after.is_empty(),
-        "registered ignore must pass S04 cleanly: {after:?}"
-    );
+    assert!(after.is_empty(), "registered ignore must pass S04 cleanly: {after:?}");
 }
 
 #[test]
@@ -957,12 +760,7 @@ fn unregistered_ignore_and_cfg_attr_fail() {
     write_file(
         dir.path(),
         "src/lib.rs",
-        concat!(
-            "#[cfg(test)]\nmod inner {\n",
-            "    #[test]\n    #[ignore = \"kept\"]\n    fn registered() {}\n",
-            "    #[test]\n    #[ignore]\n    fn stray() {}\n",
-            "}\n",
-        ),
+        "#[cfg(test)]\nmod inner {\n    #[test]\n    #[ignore = \"kept\"]\n    fn registered() {}\n    #[test]\n    #[ignore]\n    fn stray() {}\n}\n",
     );
     write_file(
         dir.path(),
@@ -972,15 +770,7 @@ fn unregistered_ignore_and_cfg_attr_fail() {
     write_file(
         dir.path(),
         REGISTRY_PATH,
-        concat!(
-            "version = 1\n\n",
-            "[[ignore]]\n",
-            "file = \"src/lib.rs\"\n",
-            "test = \"inner::registered\"\n",
-            "reason = \"kept\"\n",
-            "owner = \"arch-ignores\"\n",
-            "resolution = \"remove\"\n",
-        ),
+        "version = 1\n\n[[ignore]]\nfile = \"src/lib.rs\"\ntest = \"inner::registered\"\nreason = \"kept\"\nowner = \"arch-ignores\"\nresolution = \"remove\"\n",
     );
     let errors = reconcile(dir.path()).unwrap_err();
     assert!(
@@ -1000,15 +790,7 @@ fn stale_entry_fails() {
     write_file(
         dir.path(),
         REGISTRY_PATH,
-        concat!(
-            "version = 1\n\n",
-            "[[ignore]]\n",
-            "file = \"tests/a.rs\"\n",
-            "test = \"now_enabled\"\n",
-            "reason = \"was skipped\"\n",
-            "owner = \"arch-ignores\"\n",
-            "resolution = \"remove\"\n",
-        ),
+        "version = 1\n\n[[ignore]]\nfile = \"tests/a.rs\"\ntest = \"now_enabled\"\nreason = \"was skipped\"\nowner = \"arch-ignores\"\nresolution = \"remove\"\n",
     );
     let errors = reconcile(dir.path()).unwrap_err();
     assert!(
@@ -1062,10 +844,7 @@ fn invalid_owner_resolution_runner_and_beta1_reason_fail() {
         "missing reason",
         "invalid resolution Some(\"bogus\")",
     ] {
-        assert!(
-            errors.iter().any(|e| e.contains(expected)),
-            "expected {expected:?} in {errors:?}"
-        );
+        assert!(errors.iter().any(|e| e.contains(expected)), "expected {expected:?} in {errors:?}");
     }
 }
 
@@ -1104,10 +883,7 @@ fn macro_generated_skips_reconciled_and_unhandled_macro_fails_closed() {
         "unregistered ignore: tests/desktop-smoke/tests/layout_matrix.rs::shell::run",
         "unregistered ignore: tests/desktop-smoke/tests/fault_matrix.rs::mini::fault_matrix",
     ] {
-        assert!(
-            missing.iter().any(|e| e.contains(expected)),
-            "expected {expected:?} in {missing:?}"
-        );
+        assert!(missing.iter().any(|e| e.contains(expected)), "expected {expected:?} in {missing:?}");
     }
 
     write_file(
@@ -1120,11 +896,7 @@ fn macro_generated_skips_reconciled_and_unhandled_macro_fails_closed() {
             "[[ignore]]\nfile = \"tests/desktop-smoke/tests/fault_matrix.rs\"\ntest = \"mini::fault_matrix\"\nreason = \"mini fault migration pending\"\nowner = \"desk-gates\"\nresolution = \"remove\"\n",
         ),
     );
-    assert!(
-        reconcile(dir.path()).is_ok(),
-        "registered macro skips must pass: {:?}",
-        reconcile(dir.path()).err()
-    );
+    assert!(reconcile(dir.path()).is_ok(), "registered macro skips must pass: {:?}", reconcile(dir.path()).err());
 
     write_file(
         dir.path(),
@@ -1153,23 +925,13 @@ fn malformed_rust_source_fails_closed() {
 #[test]
 fn in_flight_remove_entry_passes_while_ignore_remains() {
     let dir = base_fixture();
-    write_file(
-        dir.path(),
-        "tests/in_flight.rs",
-        "#[test]\n#[ignore = \"waiting on owner\"]\nfn pending_fix() {}\n",
-    );
+    write_file(dir.path(), "tests/in_flight.rs", "#[test]\n#[ignore = \"waiting on owner\"]\nfn pending_fix() {}\n");
     write_file(
         dir.path(),
         REGISTRY_PATH,
-        concat!(
-            "version = 1\n\n",
-            "[[ignore]]\nfile = \"tests/in_flight.rs\"\ntest = \"pending_fix\"\nreason = \"waiting on owner\"\nowner = \"desk-shell\"\nresolution = \"remove\"\n",
-        ),
+        "version = 1\n\n[[ignore]]\nfile = \"tests/in_flight.rs\"\ntest = \"pending_fix\"\nreason = \"waiting on owner\"\nowner = \"desk-shell\"\nresolution = \"remove\"\n",
     );
-    assert!(
-        reconcile(dir.path()).is_ok(),
-        "remove entry must be allowed while the ignore still exists"
-    );
+    assert!(reconcile(dir.path()).is_ok(), "remove entry must be allowed while the ignore still exists");
 
     write_file(dir.path(), "tests/in_flight.rs", "#[test]\nfn pending_fix() {}\n");
     let errors = reconcile(dir.path()).unwrap_err();
