@@ -48,7 +48,7 @@ pub fn maintenance_policy(store: &Path, repo: &Path, owner_enabled: bool) -> Res
     directories.dedup();
     let pd10 = if directories.iter().any(|dir| dir == project::CHRONOS) {
         chronos(&repo)?
-            && super::proof(store)?.is_some_and(|proof| {
+            && super::proof_for_reuse(store)?.is_some_and(|proof| {
                 proof["project"] == hash(repo.as_os_str().as_encoded_bytes())
                     && proof["harness"] == project::CHRONOS
                     && proof["e04_proof"]["status"] == "PASS"

@@ -51,9 +51,10 @@ PATHS      .axiom/verify/
 NEW_PATHS  .axiom/verify/
 DEPENDS    none
 CONTRACT   Use the shipped create-verification-skill to write SKILL.md (Launch, Doctor, Drive, Evidence, Cleanup, Helpers), driver.json and a feature map under .axiom/verify/.
-           With ORCH_STORE set to the wish store, run setup to launch the app, run Doctor, drive one mapped feature, capture evidence and clean up.
+           The evidence command emits JSON to stdout with the observed end_state and Boolean writes. For writes, include side_effects with checked=true and the observed store_diff or file_diff. Retain the declared artifact and evidence stdout through cleanup.
+           With ORCH_STORE set to the wish store, run setup prove to launch the app, run Doctor, drive one mapped feature, capture evidence and clean up.
            Require the verify-harness step to report succeeded and retain its PASS proof in the store after cleanup.
-ACCEPT     .axiom/verify/SKILL.md `axiom orch setup start --repo .`
+ACCEPT     .axiom/verify/SKILL.md `axiom orch setup prove --repo .`
 "#
         .into(),
     ))
@@ -65,6 +66,20 @@ pub fn proof(store: &Path) -> Res<Option<Value>> {
         run::retained(record, store)?;
     }
     Ok(record)
+}
+
+fn proof_for_reuse(store: &Path) -> Res<Option<Value>> {
+    match proof(store) {
+        Err(err)
+            if matches!(
+                err.kind.as_str(),
+                "verify_record" | "verify_scope" | "verify_artifact_missing"
+            ) =>
+        {
+            Ok(None)
+        }
+        result => result,
+    }
 }
 
 /// The scaffold entry lacks an authoritative tree and attempt, so it fails closed.
@@ -145,9 +160,9 @@ fn artifact(root: &Path, path: &str) -> Res<Vec<u8>> {
 }
 
 fn artifact_path(root: &Path, path: &str) -> Res<PathBuf> {
-    let resolved = fs::canonicalize(root.join(relative(path)?)).map_err(io)?;
+    let resolved = fs::canonicalize(root.join(relative(path)?)).map_err(artifact_io)?;
     let root = fs::canonicalize(root).map_err(io)?;
-    if !resolved.starts_with(root) || !fs::metadata(&resolved).map_err(io)?.is_file() {
+    if !resolved.starts_with(root) || !fs::metadata(&resolved).map_err(artifact_io)?.is_file() {
         return Err(error(
             "verify_scope",
             format!("invalid verification artifact {path}"),
@@ -156,8 +171,16 @@ fn artifact_path(root: &Path, path: &str) -> Res<PathBuf> {
     Ok(resolved)
 }
 
+fn artifact_io(err: stdio::Error) -> Failure {
+    if err.kind() == stdio::ErrorKind::NotFound {
+        error("verify_artifact_missing", err.to_string())
+    } else {
+        io(err)
+    }
+}
+
 fn read_artifact(path: &Path) -> Res<Vec<u8>> {
-    let bytes = fs::read(path).map_err(io)?;
+    let bytes = fs::read(path).map_err(artifact_io)?;
     if bytes.is_empty() {
         return Err(error(
             "verify_record",

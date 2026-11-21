@@ -212,21 +212,40 @@ fn generated_harness_must_have_launch_doctor_drive_evidence_cleanup() {
 fn concurrent_setup_publishes_one_proof_and_repairs_missing_state() {
     let p = Project::new();
     p.declare("pass", "change", true);
+    let start = || {
+        setup::start(&p.store, &p.repo)
+            .unwrap()
+            .into_iter()
+            .find(|step| step.id == "verify-harness")
+            .unwrap()
+    };
     let outcomes = std::thread::scope(|scope| {
-        let a = scope.spawn(|| p.prove());
-        let b = scope.spawn(|| p.prove());
+        let a = scope.spawn(start);
+        let b = scope.spawn(start);
         [a.join().unwrap(), b.join().unwrap()]
     });
     assert!(
         outcomes
             .iter()
-            .all(|o| matches!(o, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS")),
-        "concurrent setup must converge on one successful proof: {outcomes:?}"
+            .all(|step| matches!(step.state.as_str(), "running" | "succeeded"))
+            && outcomes.iter().any(|step| step.state == "succeeded"),
+        "concurrent setup must report the active or successful builtin: {outcomes:?}"
     );
-    assert_eq!(outcomes[0].as_ref().unwrap(), outcomes[1].as_ref().unwrap());
+    let proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    assert_eq!(proof["e04_proof"]["status"], "PASS");
     assert!(p.cli_setup().status.success());
     fs::remove_file(p.store.join("setup/verify-harness.json")).unwrap();
     assert!(p.cli_setup().status.success());
+    assert_eq!(verify_harness::proof(&p.store).unwrap(), Some(proof));
+    assert_eq!(
+        setup::status(&p.store)
+            .unwrap()
+            .into_iter()
+            .find(|step| step.id == "verify-harness")
+            .unwrap()
+            .state,
+        "succeeded"
+    );
     assert_eq!(
         fs::read_dir(p.store.join("verify/runs")).unwrap().count(),
         1
@@ -317,7 +336,9 @@ fn required_setup_proof_accepts_only_retained_pass() {
         "NOT_RUN must fail the required-proof entry: {skipped:?}"
     );
     assert_eq!(
-        verify_harness::proof(&skipped_project.store).unwrap().unwrap()["e04_proof"]["status"],
+        verify_harness::proof(&skipped_project.store)
+            .unwrap()
+            .unwrap()["e04_proof"]["status"],
         "NOT_RUN"
     );
     let missing_project = Project::new();
@@ -335,7 +356,9 @@ fn cli_setup_replays_after_retained_evidence_is_damaged() {
     assert!(p.cli_setup().status.success());
     let mut proof = verify_harness::proof(&p.store).unwrap().unwrap();
     for remove in [false, true] {
-        let artifact = p.store.join(proof["e04_proof"]["artifact"].as_str().unwrap());
+        let artifact = p
+            .store
+            .join(proof["e04_proof"]["artifact"].as_str().unwrap());
         if remove {
             fs::remove_file(artifact).unwrap();
         } else {
@@ -345,7 +368,8 @@ fn cli_setup_replays_after_retained_evidence_is_damaged() {
         let result = p.cli_setup();
         let fresh = verify_harness::proof(&p.store);
         assert!(
-            result.status.success() && matches!(&fresh, Ok(Some(row))
+            result.status.success()
+                && matches!(&fresh, Ok(Some(row))
                 if row["e04_proof"]["status"] == "PASS"
                 && row["e04_proof"]["artifact"] != proof["e04_proof"]["artifact"]),
             "running CLI setup must replace invalid proof with a fresh PASS: {result:?}, {fresh:?}"
@@ -503,7 +527,9 @@ fn cli_setup_reports_verification_failure_and_starts_later_step() {
         p.declare("pass", "change", true);
         assert!(p.cli_setup().status.success());
         let entry = p.repo.join(".axiom/verify/features/open.md");
-        let broken = fs::read_to_string(&entry).unwrap().replace("## Gotchas", "## Wrong");
+        let broken = fs::read_to_string(&entry)
+            .unwrap()
+            .replace("## Gotchas", "## Wrong");
         fs::write(entry, broken).unwrap();
         if malformed_declaration {
             fs::write(p.repo.join(".axiom/verify-project.json"), "{broken").unwrap();
@@ -513,11 +539,17 @@ fn cli_setup_reports_verification_failure_and_starts_later_step() {
             json!({"version":1,"steps":[
                 {"id":"index","argv":["unused"]},
                 {"id":"later","plan_independent":true,"argv":[common::python(),"-c","pass"]}
-            ]}).to_string(),
-        ).unwrap();
+            ]})
+            .to_string(),
+        )
+        .unwrap();
         let output = p.cli_setup();
         let steps = serde_json::from_slice::<Vec<setup::StepStatus>>(&output.stdout);
-        let expected = if malformed_declaration { "verify_driver" } else { "verify_map" };
+        let expected = if malformed_declaration {
+            "verify_driver"
+        } else {
+            "verify_map"
+        };
         assert!(
             output.status.success() && matches!(&steps, Ok(steps)
                 if steps.iter().any(|s| s.id == "verify-harness" && s.state == "failed"
@@ -582,7 +614,10 @@ fn generated_skill_missing_doctor_is_refused() {
 
 #[test]
 fn concurrent_cli_setup_returns_running_state_without_replaying() {
-    use std::{thread, time::{Duration, Instant}};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
 
     let p = Project::new();
     p.declare("pass", "change", true);
@@ -609,13 +644,20 @@ fn concurrent_cli_setup_returns_running_state_without_replaying() {
     });
     let steps = serde_json::from_slice::<Vec<setup::StepStatus>>(&second.stdout);
     assert!(
-        second.status.success() && matches!(&steps, Ok(steps) if steps.iter()
+        second.status.success()
+            && matches!(&steps, Ok(steps) if steps.iter()
             .any(|s| s.id == "verify-harness" && s.state == "running" && s.pid.is_some())),
         "a second CLI must return the active verification driver state: {second:?}, {steps:?}"
     );
     assert!(first.status.success(), "{first:?}");
-    assert_eq!(verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"], "PASS");
-    assert_eq!(fs::read_dir(p.store.join("verify/runs")).unwrap().count(), 1);
+    assert_eq!(
+        verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"],
+        "PASS"
+    );
+    assert_eq!(
+        fs::read_dir(p.store.join("verify/runs")).unwrap().count(),
+        1
+    );
 }
 
 #[test]

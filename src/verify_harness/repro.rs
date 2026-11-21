@@ -47,7 +47,7 @@ pub fn repro_enabled(store: &Path, project: &Path) -> Res<()> {
             "declare a harmless entry point for the repro adapter",
         ));
     };
-    if super::proof(store)?.is_some_and(|record| {
+    if super::proof_for_reuse(store)?.is_some_and(|record| {
         record["e04_proof"]["status"] == "PASS"
             && record["project"] == hash(repo.as_os_str().as_encoded_bytes())
             && record["driver_sha256"] == fingerprint

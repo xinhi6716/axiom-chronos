@@ -8,6 +8,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
+    fs::TryLockError,
     path::Path,
     process::{Child, Command},
     time::{Duration, Instant},
@@ -22,9 +23,13 @@ struct Verification<'a> {
 }
 
 impl Verification<'_> {
+    fn state(&self) -> Res<StepStatus> {
+        read_state(self.store, ID)?
+            .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))
+    }
+
     fn active(&self) -> Res<StepStatus> {
-        let state = read_state(self.store, ID)?
-            .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))?;
+        let state = self.state()?;
         match state.state.as_str() {
             "running" => Ok(state),
             "cancelled" => Err(Failure::new(
@@ -38,12 +43,18 @@ impl Verification<'_> {
         }
     }
 
-    fn finish(&self, mut state: StepStatus, outcome: &str, reason: Option<String>) -> Res<()> {
+    fn finish(
+        &self,
+        mut state: StepStatus,
+        outcome: &str,
+        reason: Option<String>,
+    ) -> Res<StepStatus> {
         state.state = outcome.into();
         state.pid = None;
         state.ended_at = Some(base::now_iso());
         state.reason = reason;
-        write_state(self.store, &state)
+        write_state(self.store, &state)?;
+        Ok(state)
     }
 }
 
@@ -95,7 +106,8 @@ impl DriverControl for Verification<'_> {
             _ => ("skipped", Some("missing verification check")),
         };
         write()?;
-        self.finish(state, outcome, reason.map(str::to_owned))
+        self.finish(state, outcome, reason.map(str::to_owned))?;
+        Ok(())
     }
 }
 
@@ -104,15 +116,20 @@ pub(super) fn start(
     repo: &Path,
     timeout_s: u64,
     clock: &dyn Fn() -> Instant,
+    require_pass: bool,
 ) -> Res<StepStatus> {
     let run_lock = lock_file(store, "verify-harness-run")?;
-    run_lock.lock().map_err(failure)?;
     let control = Verification { store };
     {
         let _lock = lock(store, ID)?;
+        match run_lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return active_run(control.state()?, require_pass),
+            Err(TryLockError::Error(err)) => return Err(failure(err)),
+        }
         if let Some(state) = read_state(store, ID)? {
             if state.state == "running" && state.pid.is_some_and(proc::pid_alive) {
-                return Ok(state);
+                return active_run(state, require_pass);
             }
         }
         write_state(
@@ -144,23 +161,43 @@ pub(super) fn start(
         verify_harness::setup(store, repo, Some(TEMPLATE), &execution)
     })();
     let _lock = lock(store, ID)?;
-    let state = read_state(store, ID)?
-        .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))?;
-    if state.state == "cancelled" {
-        return Ok(state);
-    }
-    match result {
-        Ok(Some(_)) => return Ok(state),
-        Ok(None) => control.finish(
-            state,
-            "missing",
-            Some("no verification skill or end-to-end harness detected".into()),
-        )?,
-        Err(err) => {
-            control.finish(state, "failed", Some(err.message.clone()))?;
-            return Err(err);
+    let mut state = control.state()?;
+    let mut recorded = None;
+    if state.state != "cancelled" {
+        match result {
+            Ok(Some(proof)) => recorded = Some(proof),
+            Ok(None) => {
+                state = control.finish(
+                    state,
+                    "missing",
+                    Some("no verification skill or end-to-end harness detected".into()),
+                )?;
+            }
+            Err(err) => state = control.finish(state, "failed", Some(err.to_string()))?,
         }
     }
-    read_state(store, ID)?
-        .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))
+    if require_pass
+        && (state.state != "succeeded"
+            || !recorded
+                .as_ref()
+                .is_some_and(|row| row["e04_proof"]["status"] == "PASS")
+            || verify_harness::proof(store)? != recorded)
+    {
+        let reason = state.reason.as_deref().unwrap_or("no retained PASS proof");
+        return Err(Failure::new(
+            "missing_check",
+            format!("{ID} {}: {reason}", state.state),
+        ));
+    }
+    Ok(state)
+}
+
+fn active_run(state: StepStatus, require_pass: bool) -> Res<StepStatus> {
+    if require_pass {
+        return Err(Failure::new(
+            "missing_check",
+            "verify-harness setup is active",
+        ));
+    }
+    Ok(state)
 }

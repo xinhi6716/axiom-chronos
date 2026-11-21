@@ -190,11 +190,15 @@ fn declare_journey(r: &Repo, observation: &Value, doctor: bool) {
     if doctor {
         commands["doctor"] = command("doctor");
     }
-    r.write(".axiom/verify-project.json", &json!({
-        "mode":"change","surface":"desktop","artifact":"proof",
-        "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
-        "commands":commands
-    }).to_string());
+    r.write(
+        ".axiom/verify-project.json",
+        &json!({
+            "mode":"change","surface":"desktop","artifact":"proof",
+            "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
+            "commands":commands
+        })
+        .to_string(),
+    );
 }
 
 fn bound_journey(r: &Repo) -> Value {
@@ -203,11 +207,17 @@ fn bound_journey(r: &Repo) -> Value {
         &r.root,
         Some(harness::UnitProof {
             unit: "unit",
-            binding: &|| Ok(harness::ProofBinding { tree: tree(r), attempt: "attempt-1".into() }),
+            binding: &|| {
+                Ok(harness::ProofBinding {
+                    tree: tree(r),
+                    attempt: "attempt-1".into(),
+                })
+            },
         }),
         Some("open"),
         &execution(Duration::from_secs(30)),
-    ).unwrap()
+    )
+    .unwrap()
 }
 
 fn ui_gate(r: &Repo, mut row: Value) -> axiom::base::Res<()> {
@@ -217,8 +227,12 @@ fn ui_gate(r: &Repo, mut row: Value) -> axiom::base::Res<()> {
     fs::write(&brief, "GOAL test\nSCOPE src/desktop/\nVERIFY fixture\n").unwrap();
     fs::write(
         r.store.join("units.tsv"),
-        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tm\tbuilt\t\t\t\t{}\n", brief.display()),
-    ).unwrap();
+        format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tm\tbuilt\t\t\t\t{}\n",
+            brief.display()
+        ),
+    )
+    .unwrap();
     row["e01_revision"] = json!({"status":"PASS","commit":git(&r.root, &["rev-parse", "HEAD"])});
     row["e02_repro"] = json!({"status":"NOT_RUN"});
     row["e03_run"] = json!([{"status":"PASS","command":"fixture","exit":0}]);
@@ -229,10 +243,14 @@ fn ui_gate(r: &Repo, mut row: Value) -> axiom::base::Res<()> {
 #[test]
 fn harness_journey_passes_real_ui_receipt_gate() {
     let r = Repo::new();
-    declare_journey(&r, &json!({
-        "end_state":"fixture note opened", "writes":true,
-        "side_effects":{"checked":true,"file_diff":"one fixture note added"}
-    }), true);
+    declare_journey(
+        &r,
+        &json!({
+            "end_state":"fixture note opened", "writes":true,
+            "side_effects":{"checked":true,"file_diff":"one fixture note added"}
+        }),
+        true,
+    );
     let row = bound_journey(&r);
     let result = ui_gate(&r, row.clone());
     assert!(
@@ -241,7 +259,26 @@ fn harness_journey_passes_real_ui_receipt_gate() {
     );
     assert_eq!(row["e04_proof"]["end_state"], "fixture note opened");
     assert_eq!(row["e04_proof"]["writes"], true);
-    assert_eq!(row["e04_proof"]["side_effects"]["file_diff"], "one fixture note added");
+    assert_eq!(
+        row["e04_proof"]["side_effects"]["file_diff"],
+        "one fixture note added"
+    );
+    let binding = harness::ProofBinding {
+        tree: tree(&r),
+        attempt: "attempt-1".into(),
+    };
+    assert!(harness::smoke_ok_for(&r.store, "unit", &binding.tree, Some(&binding)).is_ok());
+    let stdout = row["e04_proof"]["journey_stdout"].as_str().unwrap();
+    fs::write(
+        r.store.join(stdout),
+        r#"{"end_state":"altered","writes":false}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(harness::smoke_ok_for(&r.store, "unit", &binding.tree, Some(&binding)),
+            Err(err) if err.kind == "verify_record"),
+        "tampering with the retained journey observation must invalidate smoke proof"
+    );
 }
 
 #[test]
@@ -250,10 +287,14 @@ fn harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate() {
     declare_journey(&r, &json!({"end_state":"opened", "writes":false}), false);
     let row = bound_journey(&r);
     let result = ui_gate(&r, row.clone());
-    assert!(matches!(&result, Err(e) if e.kind == "blocked_missing_check"), "{result:?}");
+    assert!(
+        matches!(&result, Err(e) if e.kind == "blocked_missing_check"),
+        "{result:?}"
+    );
     let events = axiom::base::events::read_events(&r.store, 0).unwrap();
     assert!(
-        events.iter().any(|e| e.kind == "tool_gap" && e.data["check"] == "journey"
+        events.iter().any(|e| e.kind == "tool_gap"
+            && e.data["check"] == "journey"
             && e.data["missing_tool"] == "doctor"),
         "the UI gate must name the missing Doctor tool: {events:?}, {row:?}"
     );
@@ -658,7 +699,10 @@ fn assert_maintenance_outcome(edited: bool, expected: &str) {
     chronos(&r);
     let base = r.commit();
     let head = if edited {
-        r.write(&format!("{CHRONOS}/SKILL.md"), &format!("{SKILL}\nKeep fixture data isolated.\n"));
+        r.write(
+            &format!("{CHRONOS}/SKILL.md"),
+            &format!("{SKILL}\nKeep fixture data isolated.\n"),
+        );
         r.commit()
     } else {
         base.clone()
@@ -677,8 +721,11 @@ fn assert_maintenance_outcome(edited: bool, expected: &str) {
         audit["features"]["create-note"]["triage"] = json!("doc_drift");
     }
     let outcome = harness::maintenance(&r.store, &r.root, &audit).unwrap();
-    let reports = fs::read_dir(r.store.join("verify/maintenance")).unwrap()
-        .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+    let reports = fs::read_dir(r.store.join("verify/maintenance"))
+        .unwrap()
+        .map(|entry| {
+            serde_json::from_slice::<Value>(&fs::read(entry.unwrap().path()).unwrap()).unwrap()
+        })
         .collect::<Vec<_>>();
     assert!(
         outcome["outcome"] == expected && reports == [outcome.clone()],

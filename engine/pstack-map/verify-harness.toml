@@ -4,8 +4,8 @@ module = "verify-harness"
 today = "partial"
 state = "planned"
 adds_change = true
-owner = "verify-harness + briefs"
-code = ["src/setup/mod.rs::start", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
+owner = "verify-harness + briefs + orch-core"
+code = ["src/setup/mod.rs::start", "src/setup/mod.rs::prove", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
 tests = [
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
   { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "29ec684b" },
@@ -18,8 +18,11 @@ tests = [
   { fn = "tests/verify_skill.rs::generation_module_offered_without_project_declaration", first = "e15a2ba0" },
   { fn = "tests/verify_skill.rs::generation_module_fails_closed_on_discovery_errors", first = "e15a2ba0" },
   { fn = "tests/verify_skill.rs::cli_setup_persists_missing_verification_without_project_declaration", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_accepts_only_retained_pass", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::cli_setup_reports_verification_failure_and_starts_later_step", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::concurrent_cli_setup_returns_running_state_without_replaying", first = "6f5f8d44" },
 ]
-remaining = "Use the generation offer in briefs' change-map lint for a declared surface with no detected harness."
+remaining = "Wire the strict setup prove subcommand in the real CLI and use the offer in briefs' change-map lint for a declared surface with no detected harness."
 
 [[entry]]
 id = "GD-50"
@@ -32,6 +35,7 @@ code = ["src/verify_harness/run.rs::setup", "src/verify_harness/run.rs::run"]
 tests = [
   { fn = "tests/verify_skill.rs::generated_skill_proof_run_recorded", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::evidence_survives_cleanup", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::cli_setup_replays_after_retained_evidence_is_damaged", first = "6f5f8d44" },
 ]
 remaining = "Dispatch a unit's feature drive from the real VERIFY path and attach its attempt-bound proof."
 
@@ -133,6 +137,8 @@ tests = [
   { fn = "tests/verify_harness.rs::maintain_verify_records_source_and_live_per_feature", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::maintenance_branch_cannot_create_its_own_edit_scope", first = "6b4d533a" },
   { fn = "tests/verify_harness.rs::maintenance_without_an_edit_blocks_reported_doc_drift", first = "518e6e9b" },
+  { fn = "tests/verify_harness.rs::maintenance_persists_clean_without_changes_or_gaps", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::maintenance_persists_changed_for_in_scope_doc_drift_fix", first = "6f5f8d44" },
 ]
 
 [[entry]]
@@ -179,5 +185,10 @@ state = "planned"
 adds_change = true
 owner = "verify-harness + orch-core"
 code = ["src/verify_harness/run.rs::run"]
-tests = [{ fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "29ec684b" }]
+tests = [
+  { fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::harness_journey_passes_real_ui_receipt_gate", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::harness_journey_rejects_unchecked_writes", first = "6f5f8d44" },
+]
 remaining = "Propagate the harness check statuses through the authoritative E04/E05 receipt writer."

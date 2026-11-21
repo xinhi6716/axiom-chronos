@@ -1,5 +1,5 @@
 use super::{
-    artifact, error, git, git_oid, hash, io, portable, project, project_and_store, proof,
+    artifact, error, git, git_oid, hash, io, portable, project, project_and_store, proof_for_reuse,
     read_json, run_dir, store_lock, write_json, DriverExit, Execution, Harness, PROOF,
 };
 use crate::base::{self, proc, Res};
@@ -13,6 +13,7 @@ use std::{
 };
 
 const STAGES: [&str; 5] = ["launch", "doctor", "drive", "evidence", "cleanup"];
+const JOURNEY_STDOUT: &str = "evidence.stdout";
 
 pub(crate) fn setup_available(project: &Path) -> Res<bool> {
     let root = fs::canonicalize(project).map_err(io)?;
@@ -138,16 +139,63 @@ fn unit_record(store: &Path, unit: &str) -> PathBuf {
     store.join("verify").join(format!("unit-{unit}.json"))
 }
 
+fn retained_path<'a>(proof: &'a Value, key: &str) -> Res<&'a str> {
+    proof[key]
+        .as_str()
+        .filter(|name| name.starts_with("verify/runs/"))
+        .ok_or_else(|| {
+            error(
+                "verify_record",
+                format!("passing proof has no retained {key}"),
+            )
+        })
+}
+
+fn observed_journey(store: &Path, path: &str) -> Res<Value> {
+    let bytes = artifact(store, path)?;
+    let observation: Value = serde_json::from_slice(&bytes).map_err(|err| {
+        error(
+            "verify_record",
+            format!("invalid journey observation: {err}"),
+        )
+    })?;
+    let end_state = nonblank(&observation["end_state"])
+        .ok_or_else(|| error("verify_record", "journey observation has no end state"))?;
+    let writes = observation["writes"].as_bool().ok_or_else(|| {
+        error(
+            "verify_record",
+            "journey observation does not report writes",
+        )
+    })?;
+    let effects = &observation["side_effects"];
+    if writes
+        && (effects["checked"] != true
+            || ["store_diff", "file_diff"]
+                .iter()
+                .all(|key| nonblank(&effects[*key]).is_none()))
+    {
+        return Err(error(
+            "verify_record",
+            "writing journey has no checked side effects",
+        ));
+    }
+    Ok(json!({
+        "end_state":end_state, "writes":writes, "side_effects":effects,
+        "journey_stdout":path, "journey_sha256":hash(&bytes),
+    }))
+}
+
+fn nonblank(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| !value.trim().is_empty())
+}
+
 pub(super) fn retained(record: &Value, store: &Path) -> Res<()> {
     let proof = &record["e04_proof"];
     if record["v"] != 1 || !matches!(proof["status"].as_str(), Some("PASS" | "FAIL" | "NOT_RUN")) {
         return Err(error("verify_record", "invalid verification proof record"));
     }
     if proof["status"] == "PASS" {
-        let path = proof["artifact"]
-            .as_str()
-            .filter(|name| name.starts_with("verify/runs/"))
-            .ok_or_else(|| error("verify_record", "passing proof has no retained artifact"))?;
+        let path = retained_path(proof, "artifact")?;
         let checks = proof["checks"]
             .as_array()
             .ok_or_else(|| error("verify_record", "passing proof has no check records"))?;
@@ -164,6 +212,20 @@ pub(super) fn retained(record: &Value, store: &Path) -> Res<()> {
                 "verify_record",
                 "passing proof no longer matches its checks or artifact",
             ));
+        }
+        if record["unit"].is_string() {
+            let observed = observed_journey(store, retained_path(proof, "journey_stdout")?)?;
+            if proof["kind"] != "journey"
+                || nonblank(&proof["feature"]).is_none()
+                || observed
+                    .as_object()
+                    .is_none_or(|fields| fields.iter().any(|(key, value)| proof[key] != *value))
+            {
+                return Err(error(
+                    "verify_record",
+                    "passing proof no longer matches its journey",
+                ));
+            }
         }
     }
     Ok(())
@@ -225,13 +287,26 @@ fn run_stage(
     Ok(check)
 }
 
+fn collect_evidence(store: &Path, dir: &Path, spec: &project::Spec, journey: bool) -> Res<Value> {
+    let relative = |path: &Path| portable(path.strip_prefix(store).map_err(io)?);
+    let mut evidence = if journey {
+        observed_journey(store, &relative(&dir.join(JOURNEY_STDOUT))?)?
+    } else {
+        json!({})
+    };
+    evidence["artifact"] = json!(relative(&dir.join(&spec.artifact))?);
+    evidence["sha256"] = json!(hash(&artifact(dir, &spec.artifact)?));
+    Ok(evidence)
+}
+
 fn replay(
     store: &Path,
     repo: &Path,
     spec: &project::Spec,
     feature: &str,
+    journey: bool,
     execution: &Execution<'_, impl Sized>,
-) -> Res<(Vec<Value>, Option<(String, String)>)> {
+) -> Res<(Vec<Value>, Value)> {
     let dir = run_dir(store, "runs")?;
     let _lease = (execution.lease)(&dir)?;
     let mut checks = Vec::new();
@@ -261,8 +336,8 @@ fn replay(
             }
         }
         if stage == "evidence" && !blocked {
-            match artifact(&dir, &spec.artifact) {
-                Ok(bytes) => before_cleanup = Some(hash(&bytes)),
+            match collect_evidence(store, &dir, spec, journey) {
+                Ok(evidence) => before_cleanup = Some(evidence),
                 Err(err) => {
                     checks
                         .push(json!({"check":"artifact","status":"FAIL","reason":err.to_string()}));
@@ -274,20 +349,17 @@ fn replay(
         return Err(error);
     }
     let proof = if let Some(before) = before_cleanup {
-        match artifact(&dir, &spec.artifact) {
-            Ok(bytes) if hash(&bytes) == before => {
-                let path = dir.join(&spec.artifact);
-                Some((portable(path.strip_prefix(store).map_err(io)?)?, before))
-            }
+        match collect_evidence(store, &dir, spec, journey) {
+            Ok(after) if after == before => after,
             other => {
                 checks.push(json!({"check":"artifact","status":"FAIL",
                     "reason":"evidence did not survive cleanup",
                     "detail":other.err().map(|error| error.to_string())}));
-                None
+                json!({})
             }
         }
     } else {
-        None
+        json!({})
     };
     Ok((checks, proof))
 }
@@ -344,7 +416,7 @@ fn record(
         "attempt_id": candidate.attempt, "workspace": candidate.workspace,
         "harness": harness_id, "project": project_id, "driver_sha256": driver_id,
     });
-    let mut artifact = None;
+    let mut proof = json!({});
     let checks = match (harness.as_ref(), spec.as_ref()) {
         (_, None) => vec![not_run("journey", "surface driver", "missing check")],
         (harness, Some(spec)) => {
@@ -360,7 +432,7 @@ fn record(
                 feature.filter(|feature| spec.features.contains_key(*feature))
             {
                 if unit.is_none() {
-                    if let Some(old) = proof(store)? {
+                    if let Some(old) = proof_for_reuse(store)? {
                         const KEYS: [&str; 6] = [
                             "tree",
                             "workspace",
@@ -377,8 +449,9 @@ fn record(
                         }
                     }
                 }
-                let (checks, retained) = replay(store, repo, spec, feature, execution)?;
-                artifact = retained;
+                let (checks, evidence) =
+                    replay(store, repo, spec, feature, unit.is_some(), execution)?;
+                proof = evidence;
                 checks
             } else {
                 vec![not_run(
@@ -392,6 +465,14 @@ fn record(
     let limits: Vec<_> = checks
         .iter()
         .filter(|check| check["status"] == "NOT_RUN")
+        .map(|check| {
+            let mut limit = check.clone();
+            if check["reason"] == "missing check" {
+                limit["stage"] = check["check"].clone();
+                limit["check"] = json!("journey");
+            }
+            limit
+        })
         .collect();
     let status = if checks.iter().any(|check| check["status"] == "FAIL") {
         "FAIL"
@@ -400,12 +481,12 @@ fn record(
     } else {
         "PASS"
     };
-    row["e04_proof"] = json!({"kind":"harness","status":status,"feature":feature,"checks":checks});
+    proof["kind"] = json!("journey");
+    proof["status"] = json!(status);
+    proof["feature"] = json!(feature);
+    proof["checks"] = json!(checks);
+    row["e04_proof"] = proof;
     row["e05_limits"] = json!({"status":"PASS","not_run":limits});
-    if let Some((path, digest)) = artifact {
-        row["e04_proof"]["artifact"] = json!(path);
-        row["e04_proof"]["sha256"] = json!(digest);
-    }
     if candidate != Candidate::read(repo, unit.as_ref())? {
         return Err(error(
             "verify_stale",

@@ -128,8 +128,12 @@ fn relative(path: &str) -> bool {
 }
 
 pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
+    load_steps_for(repo, verify_harness::setup_available(repo)?)
+}
+
+fn load_steps_for(repo: &Path, include_verification: bool) -> Res<(Vec<Step>, Vec<String>)> {
     let mut steps = builtin_steps(repo);
-    if verify_harness::setup_available(repo)? {
+    if include_verification {
         steps.push(builtin_step(verification::ID, &[]));
     }
     let bytes = match fs::read(repo.join(MANIFEST)) {
@@ -248,8 +252,20 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
     start_with_clock(store, repo, Arc::new(Instant::now))
 }
 
-pub fn prove(_store: &Path, _repo: &Path) -> Res<StepStatus> {
-    Err(Failure::new("not_implemented", "required verification setup"))
+/// Runs the builtin verifier and requires its retained PASS proof for this repository.
+pub fn prove(store: &Path, repo: &Path) -> Res<StepStatus> {
+    let (store, repo) = setup_paths(store, repo)?;
+    verification::start(&store, &repo, default_timeout(), &Instant::now, true)
+}
+
+fn setup_paths(store: &Path, repo: &Path) -> Res<(PathBuf, PathBuf)> {
+    let repo = fs::canonicalize(repo).map_err(failure)?;
+    let store = resolved_path(store)?;
+    if store.starts_with(&repo) {
+        return Err(invalid("setup store must be outside the repository"));
+    }
+    fs::create_dir_all(store.join("setup")).map_err(failure)?;
+    Ok((store, repo))
 }
 
 #[doc(hidden)]
@@ -258,16 +274,12 @@ pub fn start_with_clock(
     repo: &Path,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 ) -> Res<Vec<StepStatus>> {
-    let (mut steps, _) = load_steps(repo)?;
+    let discovery = verify_harness::setup_available(repo);
+    let (mut steps, _) = load_steps_for(repo, !matches!(discovery, Ok(false)))?;
     if !steps.iter().any(|step| step.id == verification::ID) {
         steps.push(builtin_step(verification::ID, &[]));
     }
-    let repo = fs::canonicalize(repo).map_err(failure)?;
-    let store = resolved_path(store)?;
-    if store.starts_with(&repo) {
-        return Err(invalid("setup store must be outside the repository"));
-    }
-    fs::create_dir_all(store.join("setup")).map_err(failure)?;
+    let (store, repo) = setup_paths(store, repo)?;
     let mut result = Vec::new();
     for step in steps {
         if step.builtin && step.id == verification::ID {
@@ -276,6 +288,7 @@ pub fn start_with_clock(
                 &repo,
                 step.timeout_s,
                 clock.as_ref(),
+                false,
             )?);
             continue;
         }
