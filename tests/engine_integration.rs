@@ -227,6 +227,15 @@ fn accept_p95_on_150_units() {
 
 #[test]
 fn real_slop_finding_reaches_the_worker_before_verify() {
+    slop_correction(false);
+}
+
+#[test]
+fn external_constraint_runs_comment_lane_and_returns_to_same_worker() {
+    slop_correction(true);
+}
+
+fn slop_correction(external_constraint: bool) {
     let f = Fixture::new();
     let gate = f.home.join("slop");
     f.map(&block("m", "src/", "none", "echo accepted"));
@@ -236,7 +245,22 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
         "pending",
         &brief("src/", &format!("FAKE_GATE {}", gate.display())),
     );
-    let mut supervisor = f.supervisor(1);
+    let mut command = f.orch();
+    if external_constraint {
+        let reviewer = f.home.join("comment-review.py");
+        fs::write(&reviewer, r#"
+import json, os, pathlib, sys
+assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
+assert 'Why record trail:' in sys.stdin.read()
+snippet = '// Windows requires this order'
+assert pathlib.Path('src/lib.rs').read_text().splitlines()[0] == snippet
+print(json.dumps({'type':'result','subtype':'success','is_error':False,
+    'structured_output':{'comments':[{'file':'src/lib.rs','line':1,'snippet':snippet,
+      'verdict':'MUST KILL','directive':'Remove the unsupported Windows claim','encoding':None}]}}))
+"#).unwrap();
+        command.env("AXIOM_CLAUDE_CMD", json!([common::python(), "-I", reviewer]).to_string());
+    }
+    let mut supervisor = f.start_supervisor(1, command);
     let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
         if supervisor.0.try_wait().unwrap().is_some() {
             return Some(None);
@@ -252,7 +276,11 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
     if let Some(writer) = &writer {
         fs::write(
             writer.join("src/lib.rs"),
-            "pub fn fixture() {} // added narrative\n",
+            if external_constraint {
+                "// Windows requires this order\npub fn fixture() {}\n"
+            } else {
+                "pub fn fixture() {} // added narrative\n"
+            },
         )
         .unwrap();
     }
@@ -277,13 +305,26 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
         "the real supervisor must start the candidate writer: {}",
         f.supervisor_diagnostics()
     );
+    let evidence = base::events::read_events(&f.store, 0).unwrap();
+    if external_constraint {
+        assert!(evidence.iter().any(|event| event.kind == "review_lane"
+            && event.unit.as_deref() == Some("one")
+            && event.data["lane"] == "comment_sicko" && event.data["status"] == "completed"),
+            "unlinked external constraint must reach the real CommentSicko lane: {}",
+            f.supervisor_diagnostics());
+        assert!(evidence.iter().any(|event| event.kind == "why_trail"
+            && event.unit.as_deref() == Some("one") && event.data["tree"].is_string()),
+            "CommentSicko must receive and persist the candidate why trail");
+    }
     assert!(
         observed
             .as_ref()
             .is_some_and(|turns| turns.iter().skip(1).any(|row| {
-                row["params"]["input"][0]["text"]
+                row["params"]["threadId"] == turns[0]["params"]["threadId"]
+                    && row["params"]["input"][0]["text"]
                     .as_str()
-                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs"))
+                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs")
+                        && (!external_constraint || text.contains("Remove the unsupported Windows claim")))
             })),
         "real S01 correction must reach the fake worker on a subsequent turn: {}",
         f.supervisor_diagnostics()
@@ -295,7 +336,7 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
             .any(|row| row.kind == "verify"),
         "unfixed slop must not reach VERIFY"
     );
-    assert!(base::events::read_events(&f.store, 0).unwrap().iter().any(|event| {
+    assert!(evidence.iter().any(|event| {
         event.kind == "candidate_slop" && event.unit.as_deref() == Some("one")
             && event.data["detail"]["slop"] == json!({"rule_id": "S01", "location": "src/lib.rs:1"})
     }), "Watch must receive the S01 rule and location");
