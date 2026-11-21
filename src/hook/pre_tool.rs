@@ -52,29 +52,28 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             .and_then(|h| goal::load(h, session).ok().flatten())
             .is_some_and(|g| g.status == "active")
     {
-        let allowed = subagent == Some("chronos:dispatcher")
-            && home
-                .and_then(|h| {
-                    goal::load(h, session)
-                        .ok()
-                        .flatten()
-                        .and_then(|g| store_of_goal(h, &g))
-                })
-                .is_some_and(|store| {
-                    if !store.join("modules.md").is_file() {
-                        return false;
-                    }
-                    let Ok(pending) = crate::orch::pending_handoffs(&store) else {
-                        return false;
-                    };
-                    match target(&store, input, &pending) {
-                        Ok(Target::Module(m)) => {
-                            crate::orch::lifecycle::scheduler::claimed_modules(&store)
-                                .is_ok_and(|claims| claims.contains(&m))
-                        }
-                        _ => false,
-                    }
-                });
+        let store = home
+            .filter(|_| subagent == Some("chronos:dispatcher"))
+            .and_then(|h| {
+                goal::load(h, session)
+                    .ok()
+                    .flatten()
+                    .and_then(|g| store_of_goal(h, &g))
+            })
+            .filter(|store| store.join("modules.md").is_file());
+        let allowed = if let Some(store) = store {
+            let pending = match crate::orch::pending_handoffs(&store) {
+                Ok(pending) => pending,
+                Err(e) => return deny(&format!("Could not read pending handoffs: {e}")),
+            };
+            match target(&store, input, &pending) {
+                Ok(Target::Module(m)) => crate::orch::lifecycle::scheduler::claimed_modules(&store)
+                    .is_ok_and(|claims| claims.contains(&m)),
+                _ => false,
+            }
+        } else {
+            false
+        };
         if !allowed {
             return deny(&format!(
                 "Run {} in the foreground; waiting needs no polling.",

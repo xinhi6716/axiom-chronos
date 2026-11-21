@@ -7,6 +7,13 @@ fn wish_text(prompt: &str) -> Option<&str> {
         .map(|c| c.get(1).map_or("", |m| m.as_str()))
 }
 
+fn stop_read_error(event: &Value, reason: String) -> Option<Value> {
+    if event.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    Some(json!({"decision":"block","reason":reason}))
+}
+
 pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Value> {
     let kind = event.get("hook_event_name")?.as_str()?;
     let session = event
@@ -88,8 +95,7 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
             let g = match goal::load(home, session) {
                 Ok(g) => g?,
                 Err(e) if e.kind == "invalid_argument" => return None,
-                Err(e) => return Some(json!({"decision":"block","reason":
-                    format!("Chronos could not read the goal for Stop: {e}")})),
+                Err(e) => return stop_read_error(event, format!("Chronos could not read the goal for Stop: {e}")),
             };
             if g.status != "active" || (g.interjection.is_none() && agent_running(event)) {
                 return None;
@@ -99,8 +105,7 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                     Some(json!({"decision":"block", "reason":stop_reason_in(home, session, &g)}))
                 }
                 Ok(false) => None,
-                Err(e) => Some(json!({"decision":"block","reason":
-                    format!("Chronos could not check progress for Stop: {e}")})),
+                Err(e) => stop_read_error(event, format!("Chronos could not check progress for Stop: {e}")),
             }
         }
         "PreToolUse" => pre_tool::handle(event, home, headless, session),
