@@ -186,6 +186,10 @@ fn sync_conflict_notice(store: &Path, history: &[Row], row: &Row) -> Res<()> {
     Ok(())
 }
 
+fn landing_ref(ctx: &Context) -> String {
+    format!("refs/axiom/worktree-landing/{}", ctx.wish)
+}
+
 fn reconcile(
     store: &Path,
     repo: &Path,
@@ -193,23 +197,52 @@ fn reconcile(
     history: &mut Vec<Row>,
 ) -> Res<Option<Value>> {
     recover_wait(store, history)?;
-    let Some((last, previous)) = history.split_last() else {
-        return Ok(None);
-    };
-    sync_conflict_notice(store, previous, last)?;
-    if let (State::Gated, Some(landed)) = (last.state, last.land_commit.as_deref()) {
+    let mut recovered = None;
+    if let Some((last, previous)) = history.split_last() {
+        sync_conflict_notice(store, previous, last)?;
+    }
+    if let Some(last) = history
+        .last()
+        .filter(|row| row.state == State::Gated && row.land_commit.is_some())
+    {
         require_direct_ref(repo, &ctx.integration, "integration_ref")?;
         let head = commit(repo, &ctx.integration)?;
-        if landed != last.pre_ref && ancestor(repo, landed, &head)? {
-            let mut merged = last.clone();
-            merged.state = State::Merged;
-            merged.wait_id = None;
-            let outcome = record(store, &merged)?;
-            history.push(merged);
-            return Ok(Some(outcome));
+        let landed = last.land_commit.as_deref().unwrap();
+        let probe = run_git(
+            repo,
+            ["cat-file", "--batch-check=%(objecttype)"],
+            Some(&format!("{landed}\n")),
+        )?;
+        if !probe.stderr.is_empty() {
+            return Err(Failure::new("git", text(&probe.stderr)));
         }
+        let kind = checked(probe)?;
+        let mut row = last.clone();
+        row.wait_id = None;
+        match kind.as_str() {
+            "commit" if landed != last.pre_ref && ancestor(repo, landed, &head)? => {
+                row.state = State::Merged;
+            }
+            "commit" => return Ok(None),
+            missing if missing == format!("{landed} missing") => {
+                row.state = State::Queued;
+                row.land_commit = None;
+            }
+            _ => {
+                return Err(Failure::new(
+                    "queue_invalid",
+                    "landing object is not a commit",
+                ))
+            }
+        }
+        let result = record(store, &row)?;
+        if row.state == State::Merged {
+            recovered = Some(result);
+        }
+        history.push(row);
     }
-    Ok(None)
+    git(repo, &["update-ref", "--no-deref", "-d", &landing_ref(ctx)])?;
+    Ok(recovered)
 }
 
 fn modules(store: &Path) -> Res<Map> {
@@ -544,8 +577,8 @@ impl<'a> Checkout<'a> {
 impl Drop for Checkout<'_> {
     fn drop(&mut self) {
         drop(self.lease.take());
-        if let Err(e) = remove_checkout(
-            self.ctx,
+        if let Err(e) = worktree::remove_validation_checkout(
+            &self.ctx.common,
             &self.storage,
             self.repo,
             &self.path,
@@ -556,71 +589,12 @@ impl Drop for Checkout<'_> {
     }
 }
 
-fn stale_name(name: &str) -> bool {
-    name.strip_prefix("merge-")
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(pid, n)| {
-            [pid, n]
-                .into_iter()
-                .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-        })
-}
-
-fn remove_checkout(
-    ctx: &Context,
-    storage: &Ledger,
-    repo: &Path,
-    path: &Path,
-    identity: Option<&str>,
-) -> Res<()> {
-    if ledger::normalize(path) != path || storage.in_use(path)? {
-        return Ok(());
-    }
-    let exists = path.try_exists().map_err(io)?;
-    let (registered, mut owned) = worktree_lock(repo, path, identity)?;
-    if exists && owned {
-        owned = worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
-            && worktree::validation_identity(path)?.as_deref() == identity;
-    }
-    if !owned && (exists || registered) {
-        storage.set_meta(
-            path,
-            json!({"engine_created": false, "validation_checkout_id": null}),
-        )?;
-        return Ok(());
-    }
-    if owned {
-        worktree_cmd(
-            repo,
-            &["worktree", "remove", "--force", "--force", "--"],
-            path,
-            &[],
-        )?;
-    }
-    storage.mark_deleted(path, ledger::now())?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| io("validation checkout has no parent"))?;
-    match fs::remove_dir(parent) {
-        Ok(()) => Ok(()),
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-            ) =>
-        {
-            Ok(())
-        }
-        Err(err) => Err(io(err)),
-    }
-}
-
 fn sweep_checkouts(ctx: &Context, store: &Path, repo: &Path) -> Res<()> {
     let storage = Ledger::open(&ctx.home)?;
     for entry in fs::read_dir(ledger::normalize(store)).map_err(io)? {
         let entry = entry.map_err(io)?;
         if !entry.file_type().map_err(io)?.is_dir()
-            || !entry.file_name().to_str().is_some_and(stale_name)
+            || !worktree::validation_checkout_parent(&entry.file_name())
         {
             continue;
         }
@@ -635,8 +609,8 @@ fn sweep_checkouts(ctx: &Context, store: &Path, repo: &Path) -> Res<()> {
                 && (row.meta["engine_created"] == true
                     || row.meta["validation_checkout_id"].is_string())
         }) {
-            remove_checkout(
-                ctx,
+            worktree::remove_validation_checkout(
+                &ctx.common,
                 &storage,
                 repo,
                 &path,
@@ -749,6 +723,10 @@ pub fn merge_next_space(
             ));
         }
         row.land_commit = Some(head.clone());
+        git(
+            repo,
+            &["update-ref", "--no-deref", &landing_ref(&ctx), &head],
+        )?;
         record(store, &row)?;
         advance(
             repo,
@@ -768,7 +746,12 @@ pub fn merge_next_space(
         Ok(())
     })();
     wait_event(store, &row, &id, "wait_finished")?;
-    finish_merge(store, &history, row, result)
+    let outcome = finish_merge(store, &history, row, result)?;
+    git(
+        repo,
+        &["update-ref", "--no-deref", "-d", &landing_ref(&ctx)],
+    )?;
+    Ok(outcome)
 }
 
 fn moved(mut row: Row, error: &Failure) -> Row {

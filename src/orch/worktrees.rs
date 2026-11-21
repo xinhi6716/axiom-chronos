@@ -1,15 +1,15 @@
 use super::{dag, store};
 use crate::base::{self, Failure, Res};
+use crate::storage::worktree::{checked_git_output as checked, git_worktree as worktree_cmd, run_git};
 use crate::storage::{ledger, preflight, worktree, EntryState, Lease, Ledger, Owner};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     io::Write,
     path::{Path, PathBuf},
-    process::{Output, Stdio},
+    process::Stdio,
     sync::{Mutex, MutexGuard, OnceLock},
 };
 
@@ -26,57 +26,12 @@ fn io(err: impl std::fmt::Display) -> Failure {
     Failure::new("io", err.to_string())
 }
 
-fn run(repo: &Path, args: &[&OsStr]) -> Res<Output> {
-    base::proc::cmd("git")
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(io)
-}
-
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-fn checked(out: Output) -> Res<String> {
-    if out.status.success() {
-        Ok(text(&out.stdout))
-    } else {
-        Err(Failure::new("git", text(&out.stderr)))
-    }
-}
-
 fn git(repo: &Path, args: &[&str]) -> Res<String> {
-    checked(run(repo, &args.iter().map(OsStr::new).collect::<Vec<_>>())?)
-}
-
-fn worktree_cmd(repo: &Path, before: &[&str], path: &Path, after: &[&str]) -> Res<String> {
-    let mut args: Vec<_> = before.iter().map(OsStr::new).collect();
-    args.push(path.as_os_str());
-    args.extend(after.iter().map(OsStr::new));
-    checked(run(repo, &args)?)
-}
-
-fn worktree_lock(repo: &Path, path: &Path, identity: Option<&str>) -> Res<(bool, bool)> {
-    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
-    let mut entries = listed.split("\0\0").filter(|entry| {
-        entry
-            .split('\0')
-            .next()
-            .and_then(|field| field.strip_prefix("worktree "))
-            .is_some_and(|dir| ledger::normalize(Path::new(dir)) == path)
-    });
-    let Some(entry) = entries.next() else {
-        return Ok((false, false));
-    };
-    let matches = identity.is_some_and(|id| {
-        entry
-            .split('\0')
-            .any(|field| field.strip_prefix("locked ") == Some(id))
-    });
-    Ok((true, matches && entries.next().is_none()))
+    checked(run_git(repo, args, None)?)
 }
 
 fn commit(repo: &Path, reference: &str) -> Res<String> {
@@ -94,8 +49,7 @@ fn commit(repo: &Path, reference: &str) -> Res<String> {
 const CANDIDATE_MOVED: &str = "candidate_moved";
 
 fn require_direct_ref(repo: &Path, reference: &str, symbolic_kind: &str) -> Res<()> {
-    let query = ["symbolic-ref", "--quiet", reference].map(OsStr::new);
-    let out = run(repo, &query)?;
+    let out = run_git(repo, ["symbolic-ref", "--quiet", reference], None)?;
     match out.status.code() {
         Some(1) => Ok(()),
         Some(0) => Err(Failure::new(
@@ -132,7 +86,7 @@ fn require_candidate_tip(repo: &Path, reference: &str, tip: &str) -> Res<()> {
             format!("{reference} changed after queueing; verify its current tip"),
         )),
         Err(error) if error.kind == "git" => {
-            let out = run(repo, &["show-ref", "--exists", reference].map(OsStr::new))?;
+            let out = run_git(repo, ["show-ref", "--exists", reference], None)?;
             match out.status.code() {
                 Some(0) => Err(error),
                 Some(2) => Err(Failure::new(
@@ -156,28 +110,15 @@ fn advance(
 ) -> Res<()> {
     require_direct_ref(repo, integration, "integration_ref")?;
     require_direct_ref(repo, reference, CANDIDATE_MOVED)?;
-    let mut git = base::proc::cmd("git")
-        .args(["update-ref", "--stdin"])
-        .current_dir(repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(io)?;
     let commands = format!(
         "option no-deref\nverify {reference} {}\noption no-deref\nupdate {integration} {head} {}\n",
         tip, pre_ref
     );
-    let sent = git
-        .stdin
-        .take()
-        .ok_or_else(|| io("git update-ref stdin is unavailable"))
-        .and_then(|mut pipe| pipe.write_all(commands.as_bytes()).map_err(io));
-    if let Err(error) = checked(git.wait_with_output().map_err(io)?) {
+    if let Err(error) = checked(run_git(repo, ["update-ref", "--stdin"], Some(&commands))?) {
         require_candidate_tip(repo, reference, tip)?;
         return Err(error);
     }
-    sent
+    Ok(())
 }
 
 fn oid(value: &str) -> bool {
@@ -185,7 +126,7 @@ fn oid(value: &str) -> bool {
 }
 
 fn ancestor(repo: &Path, a: &str, b: &str) -> Res<bool> {
-    let out = run(repo, &["merge-base", "--is-ancestor", a, b].map(OsStr::new))?;
+    let out = run_git(repo, ["merge-base", "--is-ancestor", a, b], None)?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -502,7 +443,7 @@ fn writer_impl(
     let storage = Ledger::open(&ctx.home)?;
     let existing = storage.get(&path)?;
     let lease = storage.lease(&path)?;
-    let fresh = !path.exists();
+    let fresh = !path.try_exists().map_err(io)?;
     let new_branch = fresh && commit(repo, &branch_ref).is_err();
     if fresh {
         disk(space, &path)?;
@@ -524,7 +465,10 @@ fn writer_impl(
             )?;
         }
         worktree::mark_writer(&path, &branch_ref)?;
-    } else if !owned(&ctx, &storage, &path, unit)? {
+    } else if !writer_checkout(&ctx, &storage, &path, &branch_ref)?
+        || (!worktree::marked_writer(&path, &branch_ref)?
+            && !restore_legacy_writer(store, &path, unit, &branch, &branch_ref)?)
+    {
         return Err(Failure::new(
             "ownership_conflict",
             "writer path is not the engine's checkout",
@@ -534,11 +478,14 @@ fn writer_impl(
     let (writer, target) = (|| -> Res<_> {
         let work = worktree::register_engine(&ctx.home, &path, &ctx.owner)?
             .ok_or_else(|| Failure::new("git", "writer is not a linked worktree"))?;
-        storage.set_meta(&path, json!({"writer_lock": lock_path}))?;
+        let undelivered = new_branch || work.meta["writer_delivered"] == false;
+        storage.set_meta(
+            &path,
+            json!({"writer_lock": lock_path, "writer_delivered": !undelivered}),
+        )?;
         let head = commit(&path, "HEAD")?;
-        let resumed = work.meta["writer_base"]
-            .as_str()
-            .filter(|_| !fresh || head != integration);
+        let previous = work.meta["writer_base"].as_str();
+        let resumed = previous.filter(|_| !undelivered && (!fresh || head != integration));
         let (base, head) = if let Some(base) = resumed {
             if !oid(base) || !ancestor(repo, base, &head)? {
                 return Err(Failure::new(
@@ -556,8 +503,20 @@ fn writer_impl(
             };
             abort_merge()?;
             clean_checkout(&path, &head)?;
+            if undelivered && head != integration {
+                if previous.is_some_and(|old| old != head)
+                    || !git(&path, &["status", "--porcelain", "--ignored=matching"])?.is_empty()
+                {
+                    return Err(Failure::new(
+                        "tree_changed",
+                        "undelivered writer has unexpected work",
+                    ));
+                }
+                storage.set_meta(&path, json!({"writer_base": null}))?;
+                git(&path, &["reset", "--keep", &integration])?;
+            }
             let compose = || {
-                if !ancestor(repo, &integration, &head)? {
+                if !undelivered && !ancestor(repo, &integration, &head)? {
                     merge(&path, &integration)?;
                 }
                 tips.iter().try_for_each(|tip| merge(&path, tip))?;
@@ -602,6 +561,7 @@ fn writer_impl(
             "attempt changed during writer build",
         ));
     }
+    storage.set_meta(&path, json!({"writer_delivered": true}))?;
     held()?.insert(
         path,
         HeldWriter {
@@ -631,11 +591,59 @@ fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
 
 fn owned(ctx: &Context, storage: &Ledger, path: &Path, unit: &str) -> Res<bool> {
     let branch_ref = format!("refs/heads/{}", ctx.branch(unit));
+    Ok(writer_checkout(ctx, storage, path, &branch_ref)?
+        && worktree::marked_writer(path, &branch_ref)?)
+}
+
+fn writer_checkout(ctx: &Context, storage: &Ledger, path: &Path, branch_ref: &str) -> Res<bool> {
     Ok(storage.get(path)?.is_some_and(|e| {
         e.state == EntryState::Present && e.owner == ctx.owner && e.meta["engine_created"] == true
     }) && worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
-        && git(path, &["symbolic-ref", "HEAD"])? == branch_ref
-        && worktree::marked_writer(path, &branch_ref)?)
+        && git(path, &["symbolic-ref", "HEAD"])? == branch_ref)
+}
+
+fn restore_legacy_writer(
+    store: &Path,
+    path: &Path,
+    unit: &str,
+    branch: &str,
+    branch_ref: &str,
+) -> Res<bool> {
+    let data = match fs::read_to_string(store.join("writer-attempts").join(format!("{unit}.jsonl")))
+    {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io(e)),
+    };
+    let head = commit(path, "HEAD")?;
+    let matches = |row: &Value| {
+        row["v"] == 1
+            && row["unit"] == unit
+            && row["outcome"] == "paused"
+            && row["stage"] == "preserved"
+            && row["branch"] == branch
+            && row["path"] == json!(path)
+            && row["head"] == head
+    };
+    let mut rows = data.lines().rev().map(serde_json::from_str::<Value>);
+    let Some(latest) = rows.next().transpose().map_err(io)?.filter(matches) else {
+        return Ok(false);
+    };
+    let reflog = git(path, &["reflog", "show", "--format=%H%x09%gs", "HEAD"])?;
+    for row in std::iter::once(Ok(latest)).chain(rows) {
+        let row = row.map_err(io)?;
+        if !matches(&row) {
+            break;
+        }
+        if row["attempt_id"].as_str().is_some_and(|attempt| {
+            let entry = format!("{head}\tcommit: wip: {attempt}");
+            reflog.lines().any(|line| line == entry)
+        }) {
+            worktree::mark_writer(path, branch_ref)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn settle_writer(
@@ -688,18 +696,7 @@ pub fn settle_writer(
             row["archive"] = json!(location);
             append(&log, &row)?;
             git(&path, &["branch", "-m", &branch])?;
-            if let Err(error) = run(
-                repo,
-                &[
-                    OsStr::new("worktree"),
-                    OsStr::new("move"),
-                    OsStr::new("--"),
-                    path.as_os_str(),
-                    location.as_os_str(),
-                ],
-            )
-            .and_then(checked)
-            {
+            if let Err(error) = worktree::move_checkout(repo, &path, &location) {
                 git(&path, &["branch", "-m", &ctx.branch(unit)])?;
                 return Err(error);
             }

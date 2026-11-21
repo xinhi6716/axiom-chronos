@@ -1612,7 +1612,10 @@ fn replaced_validation_checkout_is_preserved(legacy: bool) {
             .unwrap();
     }
     let path_arg = path.to_str().unwrap();
-    git(&f.repo, &["worktree", "remove", "--force", "--force", "--", path_arg]);
+    git(
+        &f.repo,
+        &["worktree", "remove", "--force", "--force", "--", path_arg],
+    );
     let replacement = Fixture::commit(&f.repo, "earlier", "replacement commit");
     let advanced = Fixture::commit(&f.repo, "later", "later integration");
     git(&f.repo, &["update-ref", INTEGRATION, &advanced]);
@@ -1621,9 +1624,10 @@ fn replaced_validation_checkout_is_preserved(legacy: bool) {
         &["worktree", "add", "--detach", "--", path_arg, &replacement],
     );
     assert!(
-        worktree::scan(&f.home, 0).unwrap().iter().any(|entry| {
-            entry.path == path && entry.state == worktree::State::Merged
-        }),
+        worktree::scan(&f.home, 0)
+            .unwrap()
+            .iter()
+            .any(|entry| { entry.path == path && entry.state == worktree::State::Merged }),
         "fixture must make the replacement eligible for confirmed cleanup"
     );
     let result = worktree::remove(&f.home, &path, true, 0);
@@ -1669,8 +1673,22 @@ fn am121_gated_merge_commit_survives_checkout_cleanup_and_pruning() {
     let head = row["land_commit"].as_str().unwrap();
     prune_fixture_commits(&f.repo);
     assert!(
-        git(&f.repo, &["rev-list", "--all"]).lines().any(|oid| oid == head),
+        git(&f.repo, &["rev-list", "--all"])
+            .lines()
+            .any(|oid| oid == head),
         "an interrupted landing must keep its gated merge commit reachable after pruning"
+    );
+    let tip = row["tip"].as_str().unwrap().to_owned();
+    let queued = wt::enqueue(&f.store, &f.repo, "m", "candidate", &[tip]).unwrap();
+    assert_eq!(
+        queued["state"], "gated",
+        "enqueue must preserve an intact gate"
+    );
+    assert!(
+        git(&f.repo, &["rev-list", "--all"])
+            .lines()
+            .any(|oid| oid == head),
+        "re-enqueueing an intact landing must retain its temporary ref"
     );
     let outcome = f.step(&pass, &green);
     assert_eq!(outcome["state"], "merged");
@@ -1686,13 +1704,24 @@ fn am121_requeues_legacy_gated_commit_pruned_by_git() {
         let f = Fixture::new();
         let row = am121_interrupted_landing(&f);
         let head = row["land_commit"].as_str().unwrap();
-        let refs = git(&f.repo, &["for-each-ref", "--format=%(refname)", "refs/axiom/worktree-landing"]);
+        let refs = git(
+            &f.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/axiom/worktree-landing",
+            ],
+        );
         for reference in refs.lines() {
             git(&f.repo, &["update-ref", "-d", reference]);
         }
         prune_fixture_commits(&f.repo);
         assert!(
-            !f.repo.join(".git/objects").join(&head[..2]).join(&head[2..]).exists(),
+            !f.repo
+                .join(".git/objects")
+                .join(&head[..2])
+                .join(&head[2..])
+                .exists(),
             "legacy fixture must lose the unreferenced merge commit"
         );
         let tip = row["tip"].as_str().unwrap().to_owned();
@@ -1721,9 +1750,10 @@ fn am121_legacy_paused_writer(f: &Fixture) -> wt::Writer {
     wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", wt::Disposition::Paused).unwrap();
     let admin = git(&writer.path, &["rev-parse", "--absolute-git-dir"]);
     fs::remove_file(Path::new(&admin).join("axiom-writer")).unwrap();
-    Ledger::open(&f.home).unwrap().set_meta(
-        &writer.path, serde_json::json!({"writer_delivered": null})
-    ).unwrap();
+    Ledger::open(&f.home)
+        .unwrap()
+        .set_meta(&writer.path, serde_json::json!({"writer_delivered": null}))
+        .unwrap();
     writer
 }
 

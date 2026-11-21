@@ -1,6 +1,6 @@
 use super::{
-    git, io, marked_writer, own_cache, required, same, scan_inner, validation_identity, State,
-    Worktree,
+    git, io, marked_writer, own_cache, required, same, scan_inner, validation_checkout_parent,
+    validation_identity, State, Worktree,
 };
 use crate::base::{self, Failure, Res};
 use crate::storage::{
@@ -210,7 +210,11 @@ fn remove_inner(
             let (direct, reference, _) = git(path, ["symbolic-ref", "--quiet", "HEAD"])?;
             direct && marked_writer(path, &reference)?
         } else {
-            true
+            !(path.ends_with("checkout")
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(validation_checkout_parent))
         };
         if !matches {
             return Err(Failure::new(
