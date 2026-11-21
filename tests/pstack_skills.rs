@@ -810,8 +810,10 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
             "src/lib.rs: _ => return engine::pstack::skill(name),",
+            "src/research_program/runner.rs: for id in crate::engine::pstack::principle_ids() {",
+            "src/research_program/runner.rs: let leaf = crate::engine::pstack::skill(&format!(\"principle-{id}\"))?;",
         ],
-        "Pstack access stays in the registered CLI, review, hook, worker and routine call sites"
+        "Pstack access stays in the registered CLI, review, research, hook, worker and routine call sites"
     );
 }
 
