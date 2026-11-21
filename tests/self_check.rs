@@ -46,14 +46,25 @@ impl Fixture {
         }
         let base_tree = orch::snapshot(&repo, &["src/".into()]);
         assert!(base_tree.starts_with("tree:"), "fixture needs a scoped Git tree");
+        let brief = store.join("one.brief");
+        let brief_text = format!("GOAL test\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTRACT behavior\nTEST_MATRIX\ns1 | behaviour | src/test.py::test_case | checks behavior | echo ok\nCONTEXT\nFAKE_SELFCHECK {}\nFAKE_SELFCHECK_WRITE {}\n", answer, edit);
+        fs::write(&brief, &brief_text).unwrap();
         fs::create_dir_all(store.join("checkpoints")).unwrap();
         fs::write(
             store.join("checkpoints/one.json"),
-            json!({"unit":"one", "attempt_id":"a1", "base_tree":base_tree}).to_string(),
+            json!({
+                "unit": "one",
+                "attempt": 1,
+                "attempt_id": "a1",
+                "red_rows": {},
+                "base_tree": base_tree,
+                "brief_sha256": axiom::seams::sha256_hex(brief_text.as_bytes()),
+                "stage": "worker_done",
+                "pid": std::process::id(),
+                "updated": axiom::base::now_iso()
+            }).to_string(),
         )
         .unwrap();
-        let brief = store.join("one.brief");
-        fs::write(&brief,format!("GOAL test\nRISK trivial\nSCOPE src/\nVERIFY echo ok\nCONTRACT behavior\nTEST_MATRIX\ns1 | behaviour | src/test.py::test_case | checks behavior | echo ok\nCONTEXT\nFAKE_SELFCHECK {}\nFAKE_SELFCHECK_WRITE {}\n",answer,edit)).unwrap();
         fs::write(
             store.join("units.tsv"),
             format!(
