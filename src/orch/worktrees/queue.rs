@@ -240,8 +240,10 @@ pub fn enqueue(
     if let Some(existing) = history
         .into_iter()
         .rev()
-        .find(|r| r.module == module && r.branch == branch && r.tip == tip)
-        .filter(|r| r.state != State::Withdrawn && red_kind(r) != Some(CANDIDATE_MOVED))
+        .find(|r| r.module == module && r.branch == branch)
+        .filter(|r| {
+            r.tip == tip && r.state != State::Withdrawn && red_kind(r) != Some(CANDIDATE_MOVED)
+        })
     {
         return serde_json::to_value(existing).map_err(io);
     }
