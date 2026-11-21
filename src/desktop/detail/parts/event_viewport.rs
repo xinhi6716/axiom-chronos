@@ -97,10 +97,9 @@ fn matching_row(previous: &[LogLine], lines: &[LogLine], old_row: usize) -> Opti
     }
     let old_index = previous.len().checked_sub(old_row)?;
     let event = previous.get(old_index)?;
-    let dropped = previous
-        .iter()
-        .position(|line| Some(line) == lines.first())
-        .filter(|&dropped| lines.starts_with(&previous[dropped..]));
+    let first_possible_drop = previous.len().saturating_sub(lines.len());
+    let dropped = (first_possible_drop..previous.len())
+        .find(|&dropped| lines.starts_with(&previous[dropped..]));
     if let Some(dropped) = dropped {
         return old_index.checked_sub(dropped).map(|index| lines.len() - index);
     }
