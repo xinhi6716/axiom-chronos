@@ -269,42 +269,6 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
     frame(cx, window);
 }
 
-// The LOCKED gpui-pre 0.3.11 TestWindow::minimize is unimplemented at this exact
-// site. A panic interrupts GPUI's update stack, so the affected main window must
-// not be reused. Never catch a product panic or silently call it a platform limit.
-fn mini_platform_step(step: impl FnOnce()) -> bool {
-    let site = std::sync::Arc::new(Mutex::new(None));
-    let captured = site.clone();
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Some(location) = info.location() {
-            *captured.lock().unwrap() = Some((location.file().replace('\\', "/"), location.line()));
-        }
-    }));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step));
-    std::panic::set_hook(previous);
-    match result {
-        Ok(()) => true,
-        Err(error) => {
-            let location = site.lock().unwrap().clone();
-            let message = error
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| error.downcast_ref::<String>().map(String::as_str));
-            let unsupported = location
-                .as_ref()
-                .is_some_and(|(file, line)| file.ends_with("/gpui-pre-0.3.11/src/platform/test/window.rs") && *line == 473)
-                && message == Some("not implemented");
-            if !unsupported {
-                eprintln!("unexpected mini panic at {location:?}: {message:?}");
-                std::panic::resume_unwind(error);
-            }
-            eprintln!("HANDOFF OPEN: TestWindow::minimize is unimplemented; native main-window minimize/restore, mini cleanup and palette Mini Undo cannot be verified after its interrupted update.");
-            false
-        }
-    }
-}
-
 fn mini_window(cx: &mut TestAppContext, main: AnyWindowHandle) -> AnyWindowHandle {
     let windows = cx.windows();
     assert_eq!(windows.len(), 2, "the Shell reacts by opening a real mini window");
@@ -533,22 +497,15 @@ fn palette_mode_commands(cx: &mut TestAppContext) {
     assert!(!prefs(cx).mini_on_top);
     assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
 
-    // Last: an unsupported native minimize invalidates this main window's update
-    // stack, but must not prevent the other palette/Undo commands being checked.
     assert_eq!(prefs(cx).mode, "Full");
-    let native = mini_platform_step(|| command(cx, window, "Mini window"));
+    command(cx, window, "Mini window");
     assert_eq!(prefs(cx).mode, "Mini");
     assert_undo(&state, cx, mode_prior("Full"), 1);
-    let mini = mini_window(cx, window);
-    if native {
-        command(cx, window, "Undo the last change");
-        assert_full(cx, window);
-        assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
-    } else {
-        back_from_mini(cx, mini);
-        assert_eq!(prefs(cx).mode, "Full", "Back still calls the real settings setter");
-        assert_undo(&state, cx, mode_prior("Mini"), 2);
-    }
+    mini_window(cx, window);
+    command(cx, window, "Undo the last change");
+    assert_full(cx, window);
+    assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
+    assert_eq!(cx.windows(), vec![window], "Undo closes the Mini window");
 }
 
 #[gpui_kit::test]
@@ -617,16 +574,13 @@ fn ctrl_shift_m_mini_and_back(cx: &mut TestAppContext) {
     let (window, state) = open(cx);
     assert_full(cx, window);
     assert_eq!(cx.windows().len(), 1);
-    let native = mini_platform_step(|| press(cx, window, MINI));
+    press(cx, window, MINI);
     assert_eq!(prefs(cx).mode, "Mini");
     assert_undo(&state, cx, mode_prior("Full"), 1);
     let mini = mini_window(cx, window);
     back_from_mini(cx, mini);
     assert_eq!(prefs(cx).mode, "Full", "Back keeps Full in the real Store");
     assert_undo(&state, cx, mode_prior("Mini"), 2);
-    if !native {
-        return;
-    } // Only the exact dependency limitation above permits this branch.
     frame(cx, window);
     assert_full(cx, window);
     assert_eq!(cx.windows().len(), 1, "Back closes the mini window");
@@ -1534,21 +1488,18 @@ fn saved_selection_missing_falls_back_usage(cx: &mut TestAppContext) { saved_usa
 #[gpui_kit::test]
 fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("mini-back-close");
-    // Each native minimize interruption leaves that main window unusable. Use
-    // independent apps for Back and Close; never catch a product panic.
     let mut close_app = cx.new_app();
     for (app, close) in [(cx, false), (&mut close_app, true)] {
         let (main, state) = open_with(app, Store::open(true).unwrap(), seed_pair);
         let before = state.read_with(app, |s, _| (s.view, s.current, s.selection.clone(), s.runs.clone(), s.memory.clone()));
-        let native = mini_platform_step(|| press(app, main, MINI));
+        press(app, main, MINI);
         assert_eq!(prefs(app).mode, "Mini");
         let mini = mini_window(app, main);
         if close {
-            // Windows title-bar buttons are native WindowControlArea, not
-            // on_click handlers. Drive the real should-close hook; the locked
-            // kit keeps TestWindow's final close notification private.
-            let mut visual = gpui_kit::VisualTestContext::from_window(mini, app);
-            assert!(visual.simulate_close(), "the mini permits native close");
+            let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                gpui_kit::VisualTestContext::from_window(mini, app).simulate_close()
+            }));
+            assert!(matches!(closed, Ok(true)), "the native Mini close request returns before the shell removes the window");
             app.run_until_parked();
         } else {
             back_from_mini(app, mini);
@@ -1559,14 +1510,9 @@ fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
             assert!(s.backend.is_none(), "no Backend exists to shut down");
             assert_eq!((s.view, s.current, s.selection.clone(), s.runs.clone(), s.memory.clone()), before, "main window data survives the mini transition");
         });
-        if native {
-            frame(app, main);
-            assert_full(app, main);
-            assert_eq!(app.windows(), vec![main]);
-        }
-        // HANDOFF OPEN NOT VERIFIED: native main minimize/restore and Back's
-        // mini cleanup require TestWindow::minimize, unimplemented in the lock;
-        // final native close notification is private in this dependency.
+        frame(app, main);
+        assert_full(app, main);
+        assert_eq!(app.windows(), vec![main], "both Back and Close remove the Mini window");
     }
 }
 
