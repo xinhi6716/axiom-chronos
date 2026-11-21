@@ -789,14 +789,17 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
     assert_eq!(
         callers,
         [
+            "src/bridge/codex_tool/services.rs: pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
             "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
             "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
+            "src/lib.rs: _ => return engine::pstack::skill(name),",
         ],
-        "the CLI exposes help and sharpen; hook contracts load selected skills and roles"
+        "Pstack access stays in CLI commands, hook contracts and composed worker and routine ports"
     );
 }
 
