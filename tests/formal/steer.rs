@@ -204,6 +204,7 @@ fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
 
 pub fn view() -> View<'static> {
     View {
+        parent: None,
         state: Some(Box::new(label)),
         step: Some(Box::new(step_label)),
         group: None,
