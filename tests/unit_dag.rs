@@ -617,34 +617,39 @@ fn riskiest_unknown_first_among_equal_critical_path() {
 
 #[test]
 fn checkpointed_goal_holds_implementation_until_approval() {
-    let f = Fixture::new(&[("feature", "src/", "none"), ("scaffold", "api/", "none")]);
-    f.unit("build", "feature", "src/lib", "");
-    f.unit("types", "scaffold", "api/types", "");
+    let f = Fixture::new(&[("feature", "src/", "none"), ("interfaces", "api/", "none")]);
+    let map_path = f.store.join("modules.md");
+    let map = fs::read_to_string(&map_path).unwrap()
+        .replace("## interfaces\n", "## interfaces\nKIND scaffold\n");
+    fs::write(&map_path, &map).unwrap();
     let goal = f.store.join("goal.json");
     fs::write(&goal, r#"{"wish":"Build a library","design_checkpoint":"requested"}"#).unwrap();
-    fs::write(f.store.join("unit.json"), r#"{"id":"types","kind":"scaffold"}"#).unwrap();
     let next = || f.schedule(&["schedule", "next", "--timeout", "0"]);
     let first = next();
-    assert_eq!(first["start"], json!(["scaffold"]),
-        "a requested checkpoint only claims the scaffold before the current map is signed");
-    assert_eq!(first["units_ready"], json!(["types"]));
+    assert_eq!(first["start"], json!(["interfaces"]),
+        "the map-declared scaffold alone is claimed before any units are registered");
+    f.unit("build", "feature", "src/lib", "");
+    f.unit("types", "interfaces", "api/types", "");
+    assert_eq!(next()["units_ready"], json!(["types"]));
+    assert_eq!(f.schedule(&["ready"])["ready"], json!(["types"]));
     assert_eq!(f.ready(1), ["types"], "held work cannot consume the last ready slot");
     let attempt = f.cli(&["schedule", "claim", "feature"]);
     let diagnostic = format!("{}{}", String::from_utf8_lossy(&attempt.stdout), String::from_utf8_lossy(&attempt.stderr));
     assert!(!attempt.status.success() && diagnostic.contains("checkpoint"), "{diagnostic}");
 
-    let map = fs::read(f.store.join("modules.md")).unwrap();
     let approval = json!({"kind":"design_checkpoint","approved":true,"approved_by":"user",
-        "map_sha256":axiom::seams::sha256_hex(&map)});
+        "map_sha256":axiom::seams::sha256_hex(map.as_bytes())});
     let checkpoint = f.store.join("checkpoint.json");
     fs::write(&checkpoint, approval.to_string()).unwrap();
     assert_eq!(next()["units_ready"], json!(["build", "types"]), "a matching signature releases the feature");
-    let mut changed = map;
-    changed.extend_from_slice(b"\n");
-    fs::write(f.store.join("modules.md"), changed).unwrap();
+    fs::write(&map_path, format!("{map}\n")).unwrap();
     let stale = next();
     assert_eq!(stale["units_ready"], json!(["types"]), "an edit withdraws the previous approval");
-    assert_eq!(stale["start"], json!(["scaffold"]), "replaying an older claim cannot bypass a changed map");
+    assert_eq!(stale["start"], json!(["interfaces"]), "replaying an older claim cannot bypass a changed map");
+    let result = orch::begin_unit(&f.store, "build", "worker", &f.repo(), false);
+    assert!(matches!(&result, Err(e) if e.kind == "checkpoint_required"),
+        "an expired approval cannot start a real attempt: {:?}", result.as_ref().err());
+    assert!(!f.store.join("checkpoints/build.json").exists());
     fs::write(goal, r#"{"wish":"Build a library"}"#).unwrap();
     assert_eq!(next()["units_ready"], json!(["build", "types"]), "ordinary wishes need no approval");
 }
