@@ -39,8 +39,6 @@ pub(crate) fn window_inputs(chosen: &Chosen, size: Size<Pixels>) -> WindowInputs
   show: false, focus: false,
  }
 }
-pub(crate) fn may_show(monitor_is_primary: bool) -> bool { !monitor_is_primary }
-
 #[cfg(windows)]
 struct NativeMonitor {
     id: HMONITOR,
@@ -50,11 +48,80 @@ struct NativeMonitor {
 
 #[cfg(windows)]
 fn verify_native_geometry(
-    _: Result<RECT, String>,
-    _: Result<Vec<NativeMonitor>, String>,
-    _: Option<(HMONITOR, HMONITOR)>,
+    window: Result<RECT, String>,
+    monitors: Result<Vec<NativeMonitor>, String>,
+    selected: Option<(HMONITOR, HMONITOR)>,
 ) -> Result<(), String> {
-    Err("not_implemented".into())
+    let window = window?;
+    let monitors = monitors?;
+    if window.left >= window.right || window.top >= window.bottom {
+        return Err("window has empty physical bounds".into());
+    }
+    if !monitors.iter().any(|monitor| monitor.primary) {
+        return Err("cannot identify the primary monitor".into());
+    }
+    let intersects = |monitor: &NativeMonitor| {
+        window.left.max(monitor.bounds.left) < window.right.min(monitor.bounds.right)
+            && window.top.max(monitor.bounds.top) < window.bottom.min(monitor.bounds.bottom)
+    };
+    if let Some((expected, actual)) = selected {
+        if expected != actual || !monitors.iter().any(|monitor| {
+            monitor.id == expected && !monitor.primary && intersects(monitor)
+        }) {
+            return Err(format!("window landed on monitor {actual:p}, not the selected secondary monitor {expected:p}"));
+        }
+        if monitors.iter().any(|monitor| monitor.primary && intersects(monitor)) {
+            return Err("window overlaps the primary monitor".into());
+        }
+    } else if monitors.iter().any(intersects) {
+        return Err("offscreen window overlaps a monitor".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn monitor_snapshot() -> Result<Vec<NativeMonitor>, String> {
+    use windows_sys::Win32::{
+        Foundation::{BOOL, LPARAM},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, MONITORINFO},
+        UI::WindowsAndMessaging::MONITORINFOF_PRIMARY,
+    };
+
+    #[derive(Default)]
+    struct Snapshot {
+        monitors: Vec<NativeMonitor>,
+        error: Option<String>,
+    }
+
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR, _: HDC, _: *mut RECT, parameter: LPARAM,
+    ) -> BOOL {
+        let snapshot = unsafe { &mut *(parameter as *mut Snapshot) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            snapshot.error = Some(format!("cannot query monitor {monitor:p}: {}", std::io::Error::last_os_error()));
+            return 0;
+        }
+        snapshot.monitors.push(NativeMonitor {
+            id: monitor,
+            bounds: info.rcMonitor,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+        1
+    }
+
+    let mut snapshot = Snapshot::default();
+    let enumerated = unsafe {
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(collect), &mut snapshot as *mut _ as LPARAM)
+    };
+    if let Some(error) = snapshot.error {
+        return Err(error);
+    }
+    if enumerated == 0 {
+        return Err(format!("cannot enumerate monitors: {}", std::io::Error::last_os_error()));
+    }
+    Ok(snapshot.monitors)
 }
 #[cfg(test)]
 fn offscreen_origin_outside_displays(origin: Point<Pixels>, displays: &[DisplayInfo]) -> bool {
@@ -108,7 +175,7 @@ pub(crate) fn process_windows() -> Result<Vec<isize>, String> {
 
 #[cfg(windows)]
 pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, size: Size<Pixels>, displays: &[DisplayInfo], scale: f32, previous: &[isize]) -> Result<(), String> {
- use windows_sys::Win32::{Foundation::{HWND, POINT}, Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY}, UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
+ use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow, MONITOR_DEFAULTTONEAREST}, UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
  let new: Vec<_> = process_windows()?.into_iter().filter(|hwnd| !previous.contains(hwnd)).collect();
  let hwnd = match new.as_slice() {
   [hwnd] => *hwnd as HWND,
@@ -140,11 +207,16 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
  if matches!(chosen, Chosen::Offscreen) && unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), -3000, -3000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER) } == 0 {
   return Err(format!("cannot move window offscreen: {}", std::io::Error::last_os_error()));
  }
- let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
- let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
- if primary.is_null() || monitor.is_null() { return Err(format!("cannot determine window monitor (monitor {monitor:p}, primary {primary:p})")); }
- if !may_show(monitor == primary) { return Err(format!("window landed on primary monitor {monitor:p}")); }
- if expected_monitor.is_some_and(|expected| expected != monitor) { return Err(format!("window landed on monitor {monitor:p}, not the selected monitor {:p}", expected_monitor.unwrap())); }
+ let mut rect: RECT = unsafe { std::mem::zeroed() };
+ let rect = if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+  Err(format!("cannot query window bounds: {}", std::io::Error::last_os_error()))
+ } else {
+  Ok(rect)
+ };
+ let selected = expected_monitor.map(|expected| {
+  (expected, unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+ });
+ verify_native_geometry(rect, monitor_snapshot(), selected)?;
  unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
  Ok(())
 }
@@ -212,27 +284,12 @@ mod tests {
   assert!(!inputs.focus);
  }
  #[test]
- fn placements_show_only_off_primary() {
+ fn placements_choose_secondary_or_offscreen() {
   let displays = displays();
-  for place in [Place::Secondary, Place::Offscreen] {
-   for (layout, expected_show) in [(&displays[..], true), (&displays[..1], false)] {
-    let chosen = choose(place, layout);
-    let monitor_is_primary = match &chosen {
-     Chosen::Display { id, .. } => layout.iter().find(|display| display.id == *id).unwrap().primary,
-     Chosen::Offscreen => {
-      let bounds = window_bounds(&chosen, size(px(800.), px(600.)));
-      let distance = |display: &&DisplayInfo| {
-       let b = display.bounds;
-       let dx = f32::from((b.origin.x - (bounds.origin.x + bounds.size.width)).max(bounds.origin.x - (b.origin.x + b.size.width)).max(px(0.)));
-       let dy = f32::from((b.origin.y - (bounds.origin.y + bounds.size.height)).max(bounds.origin.y - (b.origin.y + b.size.height)).max(px(0.)));
-       dx * dx + dy * dy
-      };
-      layout.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap().primary
-     },
-    };
-    assert_eq!(may_show(monitor_is_primary), expected_show, "{place:?}");
-   }
-  }
+  let secondary = choose(Place::Secondary, &displays);
+  assert!(matches!(secondary, Chosen::Display { id: 2, .. }));
+  assert_eq!(choose(Place::Secondary, &displays[..1]), Chosen::Offscreen);
+  assert_eq!(choose(Place::Offscreen, &displays), Chosen::Offscreen);
  }
  #[test]
  fn offscreen_target_is_outside_single_display_and_selects_no_display() {
