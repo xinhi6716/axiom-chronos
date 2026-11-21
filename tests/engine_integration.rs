@@ -1439,7 +1439,10 @@ fn fresh_checkout_claims_its_first_unit_after_system_registration() {
         stored.owner, project,
         "the actual first claim must keep the goal's ledger ownership"
     );
-    orch::abort_unit(&f.store, "one", &attempt).unwrap();
+    assert!(
+        orch::abort_unit(&f.store, "one", &attempt),
+        "the first claim must release its own attempt"
+    );
 }
 
 #[test]
