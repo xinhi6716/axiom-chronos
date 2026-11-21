@@ -685,7 +685,7 @@ fn command(subcommand: &str, input: &str) -> (String, std::process::Output) {
         .args([subcommand, input])
         .current_dir(temp.path())
         .env("AXIOM_HOME", &home)
-        .env("AXIOM_DATA_HOME", &data)
+        .env("CLAUDE_PLUGIN_DATA", &data).env_remove("AXIOM_DATA_HOME")
         .env_remove("ORCH_STORE")
         .env("AXIOM_CLAUDE_CMD", "[\"must-not-launch\"]")
         .env("AXIOM_CODEX_CMD", "[\"must-not-launch\"]")
@@ -789,10 +789,17 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
     assert_eq!(
         callers,
         [
-            r#"src/orch/ext.rs: "help" => Some(crate::engine::pstack::help_command(args)),"#,
-            r#"src/orch/ext.rs: "sharpen" => Some(crate::engine::pstack::sharpen_command(args)),"#,
+            "src/bridge/codex_tool/services.rs: pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
+            "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
+            "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
+            "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
+            "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
+            "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
+            "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
+            "src/lib.rs: _ => return engine::pstack::skill(name),",
         ],
-        "only help and sharpen reach Pstack skills from the CLI"
+        "Pstack access stays in CLI commands, hook contracts and composed worker and routine ports"
     );
 }
 

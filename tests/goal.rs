@@ -1,6 +1,9 @@
 use axiom::{goal, orch};
 use std::fs;
 
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
+
 #[test]
 fn goal_persists_classified_playbook() {
     let home = tempfile::tempdir().unwrap();
@@ -210,49 +213,48 @@ fn modes_status_and_project_gate() {
 fn done_requires_verified_units_and_current_evidence() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    goal::open(home, "s", "wish", Some("project")).unwrap();
-    let store = orch::store_for(home, "project").unwrap();
+    let (store, repo) = completion_fixture::goal_repo(home);
     fs::create_dir_all(store.join("reports")).unwrap();
+    fs::create_dir(store.join("inbox")).unwrap();
+    let brief = store.join("unit.brief");
+    fs::write(&brief, "GOAL test\nSCOPE unit.txt\nVERIFY git diff --check\n").unwrap();
+    fs::write(repo.join("unit.txt"), "review me\n").unwrap();
     let header = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n";
     fs::write(
         store.join("units.tsv"),
-        format!("{header}unit\tt\tpending\t\t\t\t\n"),
+        format!("{header}unit\tt\tpending\t\t\t\t{}\n", brief.display()),
     )
     .unwrap();
     assert_eq!(
         goal::set_status(home, "s", "done", None).unwrap_err().kind,
         "not_done"
     );
-    fs::write(
-        store.join("units.tsv"),
-        format!("{header}unit\tt\tverified\t\t\t\t\n"),
-    )
-    .unwrap();
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "unit", "sol", &repo, false).unwrap() else {
+        panic!("the pending unit must run");
+    };
+    let worker = serde_json::json!({"status":"completed","file_changes":[]});
+    orch::finish_unit(&store, "unit", &attempt_id, &repo, "sol", "gpt-worker", &worker).unwrap();
+    let review = || orch::record_review(&store, &["unit".into()], "claude-review", true, &repo).unwrap();
+    assert_eq!(review(), [("unit".into(), "verified".into())]);
     assert_eq!(
         goal::set_status(home, "s", "done", None).unwrap_err().kind,
         "not_done"
     );
-    let evidence_header = "kind\tcommand\texit_code\tcommit\tts\n";
-    fs::write(
-        store.join("reports/_full.evidence.tsv"),
-        format!("{evidence_header}full\ttest\t0\t\t9999\n"),
-    )
-    .unwrap();
-    fs::write(
-        store.join("reports/_stages.evidence.tsv"),
-        format!("{evidence_header}rewrite\tmodel\t0\t\t9999\n"),
-    )
-    .unwrap();
-    fs::write(
-        store.join("reports/unit.evidence.tsv"),
-        format!("{evidence_header}unit\ttest\t0\t\t9999z\n"),
-    )
-    .unwrap();
+    let stale = orch::evidence(&store, "unit").unwrap().into_iter().map(|r| r.ts).min().unwrap();
+    completion_fixture::write_full(&store, &repo, || stale);
     assert_eq!(
         goal::set_status(home, "s", "done", None).unwrap_err().kind,
         "not_done"
     );
-    fs::remove_file(store.join("reports/unit.evidence.tsv")).unwrap();
+    let mut repeated = orch::evidence(&store, "unit").unwrap().into_iter().map(|r| r.ts).max();
+    completion_fixture::full_passes(&store, &repo, || {
+        repeated.take().unwrap_or_else(axiom::base::now_iso)
+    });
+    orch::append_evidence(&store, "_stages", &orch::Evidence {
+        kind: "rewrite".into(), command: "model".into(), exit_code: 0,
+        commit: String::new(), ts: axiom::base::now_iso(),
+    }).unwrap();
+    completion_fixture::assert_current_evidence(&store, &repo);
     assert_eq!(
         goal::set_status(home, "s", "done", None).unwrap()["status"],
         "completed"

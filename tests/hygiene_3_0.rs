@@ -11,7 +11,7 @@ fn doctor_graph_index_line(home: &Path) -> String {
         .arg("doctor")
         .current_dir(home)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("PATH", "")
         .stdin(Stdio::null());
     for name in [
@@ -94,6 +94,7 @@ fn doctor_db_without_g_meta_says_not_built_yet() {
 
 #[test]
 fn doctor_truncated_g_meta_reports_corrupt() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     axiom::graph::GraphStore::open(home.path()).unwrap();
     let db = rusqlite::Connection::open(home.path().join("memory/memory.db")).unwrap();
@@ -107,6 +108,7 @@ fn doctor_truncated_g_meta_reports_corrupt() {
 
 #[test]
 fn doctor_invalid_schema_or_fts_reports_corrupt() {
+    axiom::compose_graph();
     for sql in [
         "UPDATE g_meta SET schema_version = schema_version + 1",
         "DROP TABLE g_fts",
@@ -143,7 +145,7 @@ fn tectonic_resolution_order() {
     const EXPECTED: &str = "HYGIENE_TECTONIC_EXPECTED";
     if let Ok(raw) = std::env::var(EXPECTED) {
         let expected: Vec<String> = serde_json::from_str(&raw).unwrap();
-        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home());
+        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home().unwrap());
         if expected.is_empty() {
             assert_eq!(result.unwrap_err().kind, "not_installed");
             assert!(axiom::paper::tectonic::find_for_tests().is_none());
@@ -204,7 +206,7 @@ fn tectonic_resolution_order() {
             .args(["--exact", "tectonic_resolution_order", "--nocapture"])
             .current_dir(home.path())
             .env("AXIOM_HOME", home.path())
-            .env("AXIOM_DATA_HOME", home.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("PATH", if stage == 3 { Path::new("") } else { &bin })
             .env("PATHEXT", ".exe")
             .env(EXPECTED, serde_json::to_string(&expected).unwrap())

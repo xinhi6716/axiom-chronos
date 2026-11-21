@@ -3,15 +3,17 @@ use super::{archive, ledger, Class, Entry, EntryState, Ledger, Owner, Policy};
 use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    collections::HashSet,
+    ffi::OsStr,
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const SAFE_CLASSES: [Class; 3] = [Class::Scratch, Class::BuildCache, Class::EngineCopy];
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Delete,
@@ -22,7 +24,7 @@ pub enum Mode {
     Routine,
     Pressure,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Planned {
     pub path: PathBuf,
     pub class: Class,
@@ -185,6 +187,9 @@ fn collect_files(
     days: u64,
     plan: &mut Plan,
 ) -> Res<()> {
+    if path.file_name().is_some_and(is_tombstone) {
+        return Ok(());
+    }
     if !no_links(path) {
         return Ok(());
     }
@@ -221,31 +226,52 @@ fn collect_files(
     }
     Ok(())
 }
-pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64) -> Res<Plan> {
+fn installed_engine_directory(root: &Path, path: &Path) -> Res<Option<fs::Metadata>> {
+    if !path.parent().is_some_and(|parent| same(parent, root)) {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir().then_some(metadata)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e)),
+    }
+}
+
+fn obsolete_engine_copies(entries: &[Entry], root: &Path, current: &Path) -> Res<HashSet<i64>> {
+    let mut obsolete = HashSet::new();
+    let mut previous = None;
+    for entry in entries.iter().filter(|e| e.class == Class::EngineCopy && !same(&e.path, current)) {
+        let Some(metadata) = installed_engine_directory(root, &entry.path)? else {
+            continue;
+        };
+        let last_used = if entry.last_used_ms > 0 {
+            entry.last_used_ms
+        } else {
+            let modified = metadata.modified().map_err(error)?;
+            let age = modified.duration_since(UNIX_EPOCH).map_err(error)?;
+            age.as_millis().min(i64::MAX as u128) as i64
+        };
+        obsolete.insert(entry.id);
+        if previous.is_none_or(|(at, _)| last_used >= at) {
+            previous = Some((last_used, entry.id));
+        }
+    }
+    if let Some((_, id)) = previous {
+        obsolete.remove(&id);
+    }
+    Ok(obsolete)
+}
+
+pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64, build_id: &str) -> Res<Plan> {
     let ledger = Ledger::open(home)?;
     let entries = ledger.entries()?;
     let mut result = Plan::default();
-    let current = ledger::normalize(&home.join("engine").join(format!(
-        "{}-{}",
-        env!("CARGO_PKG_VERSION"),
-        crate::engine::build_id()
+    let root = ledger::normalize(&home.join("engine"));
+    let current = ledger::normalize(&root.join(format!(
+        "{}-{build_id}",
+        env!("CARGO_PKG_VERSION")
     )));
-    let previous = entries
-        .iter()
-        .filter(|e| e.class == Class::EngineCopy && !same(&e.path, &current))
-        .max_by_key(|e| {
-            if e.last_used_ms > 0 {
-                e.last_used_ms
-            } else {
-                fs::metadata(&e.path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-                    .unwrap_or(0)
-            }
-        })
-        .map(|e| e.id);
+    let obsolete = obsolete_engine_copies(&entries, &root, &current)?;
     let system_time = UNIX_EPOCH
         .checked_add(Duration::from_millis(now_ms.max(0) as u64))
         .unwrap_or(UNIX_EPOCH);
@@ -256,7 +282,7 @@ pub fn plan(home: &Path, policy: &Policy, mode: Mode, now_ms: i64) -> Res<Plan> 
                 Some("orphan_scratch")
             }
             Class::BuildCache if !used => cache_reason(e, policy, mode, now_ms),
-            Class::EngineCopy if !used && !same(&e.path, &current) && Some(e.id) != previous => {
+            Class::EngineCopy if !used && obsolete.contains(&e.id) => {
                 Some("engine_retention")
             }
             _ => None,
@@ -345,6 +371,11 @@ fn check(home: &Path, ledger: &Ledger, item: &Planned) -> Res<Option<String>> {
         if !SAFE_CLASSES.contains(&item.class) {
             return Ok(Some("class is protected".into()));
         }
+        if item.class == Class::EngineCopy
+            && installed_engine_directory(&ledger::normalize(&home.join("engine")), &item.path)?.is_none()
+        {
+            return Ok(Some("entry is not an installed engine directory".into()));
+        }
         if item.class == Class::BuildCache && shared_busy(e) {
             return Ok(Some("shared cache has users".into()));
         }
@@ -374,66 +405,242 @@ fn check(home: &Path, ledger: &Ledger, item: &Planned) -> Res<Option<String>> {
             return Ok(Some("compression outside permitted roots".into()));
         }
         let name = item.path.file_name().unwrap_or_default().to_string_lossy();
-        if name == "events.jsonl"
-            || name.ends_with(".lock")
-            || archive::archived_path(&item.path).exists()
-        {
+        if name == "events.jsonl" || name.ends_with(".lock") {
             return Ok(Some("protected file or archive exists".into()));
+        }
+        let archived = archive::archived_path(&item.path);
+        if metadata(&archived)?.is_some() {
+            return Ok(Some("protected file or archive exists".into()));
+        }
+        if ledger.in_use(&archived)? {
+            return Ok(Some("in use".into()));
         }
     }
     Ok(None)
 }
+const TOMBSTONE_PREFIX: &str = ".axiom-retention-";
+
+pub(super) fn is_tombstone(name: &OsStr) -> bool {
+    name.as_encoded_bytes().strip_prefix(TOMBSTONE_PREFIX.as_bytes()).is_some_and(|token| {
+        token.len() == 32 && token.iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
+struct Claim {
+    token: String,
+    item: Planned,
+}
+
+impl Claim {
+    fn tombstone(&self) -> PathBuf {
+        self.item.path.with_file_name(format!("{TOMBSTONE_PREFIX}{}", self.token))
+    }
+
+    fn try_lock(&self, ledger: &Ledger) -> Res<Option<File>> {
+        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(ledger.retention_lock_path(&self.token)).map_err(error)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(error(e)),
+        }
+    }
+
+    fn overlaps(&self, path: &Path) -> bool {
+        let overlaps = |other: &Path| within(other, path) || within(path, other);
+        overlaps(&self.item.path) || match self.item.action {
+            Action::Delete => overlaps(&self.tombstone()),
+            Action::Compress => overlaps(&archive::archived_path(&self.item.path)),
+        }
+    }
+}
+
+fn claims(ledger: &Ledger) -> Res<Vec<Claim>> {
+    let mut stmt = ledger.conn().prepare("SELECT token, item FROM ledger_retention").map_err(error)?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(error)?;
+    rows.map(|row| {
+        let (token, item) = row.map_err(error)?;
+        if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(error("invalid retention token"));
+        }
+        Ok(Claim { token, item: serde_json::from_str(&item).map_err(error)? })
+    }).collect()
+}
+
+pub(super) fn check_claim(ledger: &Ledger, path: &Path) -> Res<()> {
+    for claim in claims(ledger)?.into_iter().filter(|claim| claim.overlaps(path)) {
+        if claim.item.action == Action::Compress {
+            if let Some(lock) = claim.try_lock(ledger)? {
+                forget_claim(ledger, &claim, lock)?;
+                continue;
+            }
+        }
+        return Err(Failure::new("retention_in_progress", format!("retention owns {}", path.display())));
+    }
+    Ok(())
+}
+
+fn metadata(path: &Path) -> Res<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e)),
+    }
+}
+
+fn forget_claim(ledger: &Ledger, claim: &Claim, lock: File) -> Res<()> {
+    drop(lock);
+    match fs::remove_file(ledger.retention_lock_path(&claim.token)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(error(e)),
+    }
+    ledger.conn().execute("DELETE FROM ledger_retention WHERE token=?1", [&claim.token]).map_err(error)?;
+    Ok(())
+}
+
+fn finish_claim(
+    ledger: &Ledger,
+    claim: &Claim,
+    lock: File,
+) -> Res<(String, u64)> {
+    let result = match claim.item.action {
+        Action::Delete => remove_tombstone(claim),
+        Action::Compress => archive::compress(&claim.item.path)
+            .map(|c| c.original_bytes.saturating_sub(c.archived_bytes)),
+    };
+    if result.is_ok() || claim.item.action == Action::Compress {
+        let _paths = ledger.lock_paths()?;
+        forget_claim(ledger, claim, lock)?;
+    }
+    result.map(|bytes| ("done".into(), bytes))
+}
+
+fn remove_tombstone(claim: &Claim) -> Res<u64> {
+    let tombstone = claim.tombstone();
+    let payload = tombstone.join("payload");
+    if !no_links(&tombstone) {
+        return Err(error("retention tombstone contains a link"));
+    }
+    if let Some(m) = metadata(&payload)? {
+        if m.is_dir() && !link(&m) {
+            fs::remove_dir_all(&payload).map_err(error)?;
+        } else {
+            fs::remove_file(&payload).map_err(error)?;
+        }
+    }
+    fs::remove_dir(&tombstone).map_err(error)?;
+    Ok(claim.item.size_bytes.unwrap_or(0))
+}
+
 fn perform(
     home: &Path,
     ledger: &Ledger,
     item: &Planned,
     now_ms: i64,
-    cancelled: bool,
+    cancelled: &dyn Fn() -> bool,
+    before_io: impl FnOnce(),
 ) -> (AuditRecord, u64) {
-    let mut freed = 0;
-    let outcome = if cancelled {
-        "cancelled".into()
-    } else {
-        match check(home, ledger, item) {
-            Err(e) => format!("failed: {e}"),
-            Ok(Some(why)) => format!("skipped: {why}"),
-            Ok(None) => match item.action {
-                Action::Delete => {
-                    let result = fs::symlink_metadata(&item.path).and_then(|m| {
-                        if m.is_dir() {
-                            fs::remove_dir_all(&item.path)
-                        } else {
-                            fs::remove_file(&item.path)
-                        }
-                    });
-                    match result {
-                        Err(e) => format!("failed: {e}"),
-                        Ok(()) => match ledger.mark_deleted(&item.path, now_ms) {
-                            Ok(()) => {
-                                freed = item.size_bytes.unwrap_or(0);
-                                "done".into()
-                            }
-                            Err(e) => format!("failed: {e}"),
-                        },
-                    }
-                }
-                Action::Compress => match archive::compress(&item.path) {
-                    Ok(c) => {
-                        freed = c.original_bytes.saturating_sub(c.archived_bytes);
-                        "done".into()
-                    }
-                    Err(e) => format!("failed: {e}"),
-                },
-            },
+    let run = || -> Res<(String, u64)> {
+        if cancelled() {
+            return Ok(("cancelled".into(), 0));
         }
+        let paths = ledger.lock_paths()?;
+        if cancelled() {
+            return Ok(("cancelled".into(), 0));
+        }
+        if let Some(why) = check(home, ledger, item)? {
+            return Ok((format!("skipped: {why}"), 0));
+        }
+        check_claim(ledger, &item.path)?;
+        if item.action == Action::Compress {
+            check_claim(ledger, &archive::archived_path(&item.path))?;
+        }
+        let claim = Claim { token: base::unique(), item: item.clone() };
+        let description = serde_json::to_string(item).map_err(error)?;
+        ledger.conn().execute(
+            "INSERT INTO ledger_retention(token,item) VALUES(?1,?2)",
+            rusqlite::params![claim.token, description],
+        ).map_err(error)?;
+        let lock = claim.try_lock(ledger)?.ok_or_else(|| error("new retention claim is locked"))?;
+        if item.action == Action::Delete {
+            let tombstone = claim.tombstone();
+            if let Err(e) = fs::create_dir(&tombstone) {
+                forget_claim(ledger, &claim, lock)?;
+                return Err(error(e));
+            }
+            if let Err(e) = fs::rename(&item.path, tombstone.join("payload")) {
+                fs::remove_dir(&tombstone).map_err(error)?;
+                forget_claim(ledger, &claim, lock)?;
+                return Err(error(e));
+            }
+            ledger.mark_deleted(&item.path, now_ms)?;
+        }
+        drop(paths);
+        before_io();
+        finish_claim(ledger, &claim, lock)
     };
+    let (outcome, freed) = run().unwrap_or_else(|e| (format!("failed: {e}"), 0));
     (record(item, outcome), freed)
 }
+
+fn resume_delete(ledger: &Ledger, claim: &Claim, now_ms: i64) -> Res<Option<(String, u64)>> {
+    let paths = ledger.lock_paths()?;
+    let pending: bool = ledger.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM ledger_retention WHERE token=?1)",
+        [&claim.token], |r| r.get(0),
+    ).map_err(error)?;
+    if !pending {
+        return Ok(None);
+    }
+    let Some(lock) = claim.try_lock(ledger)? else {
+        return Ok(None);
+    };
+    let tombstone = claim.tombstone();
+    if !no_links(&tombstone) {
+        return Err(error("retention tombstone contains a link"));
+    }
+    if metadata(&tombstone.join("payload"))?.is_none() {
+        if metadata(&tombstone)?.is_some() {
+            fs::remove_dir(&tombstone).map_err(error)?;
+        }
+        forget_claim(ledger, claim, lock)?;
+        return Ok(None);
+    }
+    if metadata(&claim.item.path)?.is_none() {
+        ledger.mark_deleted(&claim.item.path, now_ms)?;
+    }
+    drop(paths);
+    finish_claim(ledger, claim, lock).map(Some)
+}
+
+fn recover(ledger: &Ledger, claim: &Claim, now_ms: i64) -> Option<(AuditRecord, u64)> {
+    let result = resume_delete(ledger, claim, now_ms)
+        .unwrap_or_else(|e| Some((format!("failed: {e}"), 0)));
+    result.map(|(outcome, bytes)| (record(&claim.item, outcome), bytes))
+}
+
 pub fn execute(home: &Path, plan: &Plan, now_ms: i64, cancel: &AtomicBool) -> Res<Outcome> {
     let ledger = Ledger::open(home)?;
     let mut out = Outcome::default();
+    let mut resumed = HashSet::new();
+    for claim in claims(&ledger)?.into_iter().filter(|c| c.item.action == Action::Delete) {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some((rec, bytes)) = recover(&ledger, &claim, now_ms) {
+            audit(home, &rec)?;
+            out.freed_bytes = out.freed_bytes.saturating_add(bytes);
+            out.records.push(rec);
+            resumed.insert((claim.item.path, claim.item.action));
+        }
+    }
     for item in &plan.items {
-        let (rec, bytes) = perform(home, &ledger, item, now_ms, cancel.load(Ordering::SeqCst));
+        if resumed.contains(&(item.path.clone(), item.action)) {
+            continue;
+        }
+        let (rec, bytes) = perform(home, &ledger, item, now_ms, &|| cancel.load(Ordering::SeqCst), || {});
         audit(home, &rec)?;
         out.freed_bytes = out.freed_bytes.saturating_add(bytes);
         out.records.push(rec);
@@ -462,6 +669,18 @@ fn remove_one(
 ) -> AuditRecord {
     let result = (|| -> Res<AuditRecord> {
         let ledger = Ledger::open(home)?;
+        if !cancelled && no_links(path) {
+            let normalized = ledger::normalize(path);
+            if let Some(claim) = claims(&ledger)?.into_iter().find(|claim| {
+                claim.item.action == Action::Delete
+                    && same(&claim.item.path, &normalized)
+                    && owner.is_none_or(|o| claim.item.class == Class::Scratch && claim.item.owner == *o)
+            }) {
+                if let Some((rec, _)) = recover(&ledger, &claim, now_ms) {
+                    return Ok(rec);
+                }
+            }
+        }
         let entry = ledger.entries()?.into_iter().find(|e| {
             same(&e.path, path) || (no_links(path) && same(&e.path, &ledger::normalize(path)))
         });
@@ -487,7 +706,7 @@ fn remove_one(
             item.owner = o.clone();
             item.class = Class::Scratch;
         }
-        Ok(perform(home, &ledger, &item, now_ms, cancelled).0)
+        Ok(perform(home, &ledger, &item, now_ms, &|| cancelled, || {}).0)
     })();
     let mut rec = result.unwrap_or_else(|e| AuditRecord {
         ts: base::now_iso(),
@@ -505,8 +724,68 @@ fn remove_one(
     }
     rec
 }
-pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64) -> Res<Outcome> {
-    let mut plan = plan(home, policy, Mode::Pressure, now_ms)?;
+pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64, build_id: &str) -> Res<Outcome> {
+    let mut plan = plan(home, policy, Mode::Pressure, now_ms, build_id)?;
     plan.items.retain(|i| i.action == Action::Delete);
     execute(home, &plan, now_ms, &AtomicBool::new(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread};
+
+    #[test]
+    fn unrelated_lease_does_not_wait_for_deletion() {
+        check_lease_during_io(Class::Scratch, Action::Delete);
+    }
+
+    #[test]
+    fn unrelated_lease_does_not_wait_for_compression() {
+        check_lease_during_io(Class::Logs, Action::Compress);
+    }
+
+    fn check_lease_during_io(class: Class, action: Action) {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let parent = root.join("target");
+        let child = parent.join("payload.txt");
+        fs::create_dir(&parent).unwrap();
+        fs::write(&child, b"payload").unwrap();
+        let owner = Owner { project: "test".into(), wish: None };
+        let ledger = Ledger::open(root).unwrap();
+        let entry = ledger.register(&parent, class, &owner, serde_json::json!({})).unwrap();
+        let path = if action == Action::Delete { &parent } else { &child };
+        let item = planned(&entry, path.to_path_buf(), action, "test", Some(7));
+        let (paused, pause) = mpsc::channel();
+        let (continue_io, resume) = mpsc::channel::<()>();
+        let (leased, lease) = mpsc::channel();
+        thread::scope(|scope| {
+            let cleanup = scope.spawn(move || {
+                let ledger = Ledger::open(root).unwrap();
+                perform(root, &ledger, &item, 42, &|| false, || {
+                    paused.send(()).unwrap();
+                    let _ = resume.recv();
+                }).0
+            });
+            pause.recv().unwrap();
+            let parent = &parent;
+            let child = &child;
+            scope.spawn(move || {
+                let ledger = Ledger::open(root).unwrap();
+                let unrelated = ledger.lease(&root.join("elsewhere"));
+                let overlaps = [parent, child].map(|p| ledger.lease(p).err().map(|e| e.kind));
+                let _ = leased.send((unrelated, overlaps));
+            });
+            let results = lease.recv_timeout(Duration::from_secs(3));
+            drop(continue_io);
+            assert!(matches!(results, Ok((Ok(_), _))),
+                "an unrelated lease must be granted while {action:?} I/O is paused");
+            let (_, overlaps) = results.unwrap();
+            assert!(overlaps.iter().all(|kind| kind.as_deref() == Some("retention_in_progress")),
+                "an overlapping lease must fail while {action:?} owns the path: {overlaps:?}");
+            assert_eq!(cleanup.join().unwrap().outcome, "done");
+        });
+        assert!(ledger.lease(path).is_ok(), "the path claim must be released after {action:?}");
+    }
 }

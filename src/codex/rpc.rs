@@ -5,8 +5,9 @@ use crate::base::{proc, Failure, Res};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Stdio},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -17,12 +18,20 @@ use std::{
 };
 
 pub const SANDBOXES: [&str; 2] = ["read-only", "workspace-write"];
+type Launcher = dyn Fn(&[String], &[String]) -> Res<proc::ManagedLaunch> + Send + Sync;
+
+impl proc::ManagedChild for Child {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> { self.try_wait() }
+    fn stop(&mut self) { proc::kill_tree(self); }
+}
+
 struct Connection {
     // extreme-mode begin
     stderr: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
     // extreme-mode end
-    child: Mutex<Child>,
-    input: Mutex<ChildStdin>,
+    child: Mutex<Box<dyn proc::ManagedChild>>,
+    input: Mutex<Box<dyn Write + Send>>,
+    cwd: Option<PathBuf>,
     alive: AtomicBool,
     pending: Mutex<HashMap<u64, Sender<Value>>>,
     events: Mutex<HashMap<String, (Sender<Value>, Option<Receiver<Value>>)>>,
@@ -30,7 +39,8 @@ struct Connection {
 }
 pub struct AppServer {
     command: Vec<String>,
-    pub(super) slots_home: std::path::PathBuf,
+    launcher: Option<Box<Launcher>>,
+    slots_home: Res<PathBuf>,
     connection: Mutex<Option<Arc<Connection>>>,
     start: Mutex<()>,
     ids: AtomicU64,
@@ -66,14 +76,23 @@ impl AppServer {
             })
     }
     // extreme-mode end
+    #[track_caller]
     pub fn new(command: Vec<String>) -> Self {
         Self::with_request_timeout(command, None)
     }
     #[doc(hidden)]
+    #[track_caller]
     pub fn with_request_timeout(command: Vec<String>, timeout: Option<Duration>) -> Self {
+        Self::configured(command, timeout, super::slots::home())
+    }
+    pub(crate) fn in_home(command: Vec<String>, home: PathBuf) -> Self {
+        Self::configured(command, None, Ok(home))
+    }
+    fn configured(command: Vec<String>, timeout: Option<Duration>, slots_home: Res<PathBuf>) -> Self {
         Self {
             command,
-            slots_home: super::slots::home(),
+            launcher: None,
+            slots_home,
             connection: Mutex::new(None),
             start: Mutex::new(()),
             ids: AtomicU64::new(1),
@@ -106,19 +125,32 @@ impl AppServer {
         self.close_connection();
     }
     pub fn with_slots_home(mut self, home: std::path::PathBuf) -> Self {
-        self.slots_home = home;
+        self.slots_home = Ok(home);
         self
+    }
+    pub(crate) fn confined(&self, launcher: Box<Launcher>) -> Self {
+        let mut server = Self::configured(self.command.clone(), self.request_timeout, self.slots_home.clone());
+        server.launcher = Some(launcher);
+        server
+    }
+    pub(crate) fn slot_home(&self) -> Res<&Path> {
+        self.slots_home.as_deref().map_err(Clone::clone)
+    }
+    pub(super) fn confined_cwd(&self) -> Res<Option<PathBuf>> {
+        self.launcher.as_ref().map(|_| self.ensure_started().map(|c| c.cwd.clone()))
+            .transpose().map(Option::flatten)
     }
     fn close_connection(&self) {
         if let Some(c) = self.connection.lock().unwrap().take() {
             c.alive.store(false, Ordering::Release);
-            proc::kill_tree(&mut c.child.lock().unwrap());
+            c.child.lock().unwrap().stop();
             c.pending.lock().unwrap().clear();
             c.events.lock().unwrap().clear();
         }
         self.turns.lock().unwrap().clear();
     }
     fn ensure_started(&self) -> Res<Arc<Connection>> {
+        self.slots_home.as_ref().map_err(Clone::clone)?;
         let _guard = self.start.lock().unwrap();
         if self.alive() {
             return self
@@ -132,23 +164,38 @@ impl AppServer {
         if self.command.is_empty() {
             return Err(Failure::new("not_installed", "empty codex command"));
         }
-        let mut cmd = proc::command(&self.command);
-        let mut child = cmd
-            .args(["app-server", "--listen", "stdio://"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Failure::new("codex_exited", e.to_string()))?;
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let args = ["app-server", "--listen", "stdio://"].map(String::from);
+        let child: Box<dyn proc::ManagedChild>;
+        let input: Box<dyn Write + Send>;
+        let output: Box<dyn Read + Send>;
+        let stderr: Box<dyn Read + Send>;
+        let fixture_log;
+        let cwd = if let Some(launch) = &self.launcher {
+            let run = launch(&self.command, &args)?;
+            fixture_log = run.fixture_log;
+            child = run.child;
+            input = run.stdin;
+            output = run.stdout;
+            stderr = run.stderr;
+            Some(run.cwd)
+        } else {
+            fixture_log = None;
+            let mut run = proc::command(&self.command).args(&args)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().map_err(|e| Failure::new("codex_exited", e.to_string()))?;
+            input = Box::new(run.stdin.take().unwrap());
+            output = Box::new(run.stdout.take().unwrap());
+            stderr = Box::new(run.stderr.take().unwrap());
+            child = Box::new(run);
+            None
+        };
         let c = Arc::new(Connection {
             // extreme-mode begin
             stderr: Mutex::new((0, std::collections::VecDeque::new())),
             // extreme-mode end
             child: Mutex::new(child),
             input: Mutex::new(input),
+            cwd,
             alive: AtomicBool::new(true),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(HashMap::new()),
@@ -217,6 +264,8 @@ impl AppServer {
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines() {
                 let Ok(line) = line else { break };
+                if fixture_log.as_ref().is_some_and(|log| log.record(&line)) { continue; }
+                if stderr_connection.cwd.is_some() { continue; }
                 let mut ring = stderr_connection.stderr.lock().unwrap();
                 ring.0 += 1;
                 let seq = ring.0;
@@ -298,9 +347,15 @@ impl AppServer {
             })
     }
     pub(crate) fn protocol_failure(&self, detail: &str) -> Failure {
+        if self.launcher.is_some() {
+            return Failure::new(PROTOCOL_MISMATCH, format!("sandboxed Codex app-server protocol error: {detail:.200}"));
+        }
         mismatch_failure(&self.command, detail)
     }
     pub(crate) fn note_untested_version(&self, message: &str) -> String {
+        if self.launcher.is_some() {
+            return message.to_owned();
+        }
         note_untested_version(&self.command, message)
     }
     pub(crate) fn subscribe(&self, thread_id: &str) -> Receiver<Value> {

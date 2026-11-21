@@ -1,8 +1,5 @@
 //! Shared OS locks, one per Chronos Codex turn. Files remain; only locks mean occupancy.
-use crate::{
-    base::{self, Failure, Res},
-    council::budgets::BudgetError,
-};
+use crate::base::{self, BudgetError, Failure, Res};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
@@ -38,7 +35,9 @@ struct SavedRuntime {
 }
 pub fn save_runtime(home: &Path, r: &Runtime) -> Res<u64> {
     r.validate()?;
-    let previous = load_runtime(home).ok().flatten().map(|(_, version)| version).unwrap_or(0);
+    let previous = read_runtime_bytes(home)?
+        .and_then(|bytes| parse_runtime(&bytes).ok())
+        .map_or(0, |(_, version)| version);
     let version = previous.checked_add(1).ok_or_else(|| Failure::new("codex_slots", "runtime version overflow"))?;
     let bytes = serde_json::to_vec(&serde_json::json!({
         "codex_max_parallel": r.codex_max_parallel,
@@ -51,19 +50,26 @@ pub fn save_runtime(home: &Path, r: &Runtime) -> Res<u64> {
     Ok(version)
 }
 pub fn load_runtime(home: &Path) -> Res<Option<(Runtime, u64)>> {
-    let bytes = match fs::read(home.join("settings/runtime.json")) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(failure(e)),
-    };
-    let saved: SavedRuntime = serde_json::from_slice(&bytes).map_err(|e| Failure::new("codex_slots", e.to_string()))?;
+    read_runtime_bytes(home)?.map(|bytes| parse_runtime(&bytes)).transpose()
+}
+
+fn read_runtime_bytes(home: &Path) -> Res<Option<Vec<u8>>> {
+    match fs::read(home.join("settings/runtime.json")) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+fn parse_runtime(bytes: &[u8]) -> Res<(Runtime, u64)> {
+    let saved: SavedRuntime = serde_json::from_slice(bytes).map_err(|e| Failure::new("codex_slots", e.to_string()))?;
     saved.runtime.validate()?;
-    Ok(Some((saved.runtime, saved.version)))
+    Ok((saved.runtime, saved.version))
 }
 pub fn cap(home: &Path) -> Res<u64> {
     match load_runtime(home)? {
         Some((runtime, _)) => Ok(runtime.codex_max_parallel),
-        None => parse(crate::council::budgets::env_value(ENV)).map_err(Into::into),
+        None => parse(base::env_value(ENV)).map_err(Into::into),
     }
 }
 
@@ -82,10 +88,11 @@ pub fn parse(value: Option<String>) -> Result<u64, BudgetError> {
     }
 }
 pub fn from_env() -> Res<u64> {
-    cap(&home())
+    cap(&home()?)
 }
-pub fn home() -> PathBuf {
-    base::data_home().unwrap_or_else(|_| base::axiom_home())
+#[track_caller]
+pub fn home() -> Res<PathBuf> {
+    base::data_home()
 }
 fn failure(e: std::io::Error) -> Failure {
     Failure::new("codex_slots", e.to_string())
@@ -141,12 +148,16 @@ pub fn occupancy(home: &Path) -> Res<Occupancy> {
         let Some(index) = name.strip_suffix(".lock").filter(|n| n.parse::<u64>().is_ok()) else { continue };
         let file = OpenOptions::new().read(true).write(true).open(entry.path()).map_err(failure)?;
         if try_lock(&file)? { continue; }
-        result.total += 1;
+        result.total = result.total.checked_add(1)
+            .ok_or_else(|| Failure::new("codex_slots", "occupancy overflow"))?;
         let model = fs::read(folder.join(format!("{index}.json"))).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .and_then(|v| v["model"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
         match (result.models.as_mut(), model) {
-            (Some(models), Some(model)) => *models.entry(model).or_default() += 1,
+            (Some(models), Some(model)) => {
+                let count = models.entry(model).or_default();
+                *count = count.checked_add(1).ok_or_else(|| Failure::new("codex_slots", "model occupancy overflow"))?;
+            }
             (_, None) => result.models = None,
             _ => {}
         }

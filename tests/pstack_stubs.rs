@@ -120,15 +120,28 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
             "uncomposed lint extension must not dispatch {mode}"
         );
     }
-    compose();
-    compose();
     let root = tempfile::tempdir().unwrap();
     seams::observe_verdict(root.path(), &Value::Null);
     assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     assert!(seams::conflict_oracle().is_none(), "scheduler decides the fallback");
-    for error in [seams::claude_call().err(), seams::repo_ops().err(), seams::graph_tx().err()] {
+    assert!(
+        seams::graph_tx().err().is_some_and(|e| e.kind == "seam_not_installed"),
+        "an uncomposed graph transaction must report seam_not_installed"
+    );
+    for error in [seams::claude_call().err(), seams::repo_ops().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
+    let uncomposed = axiom::memory::Memory::open(root.path());
+    assert!(
+        uncomposed.err().is_some_and(|error| error.kind == "seam_not_installed")
+            && !root.path().join("memory").exists(),
+        "uncomposed memory must report the missing graph adapter before writing"
+    );
+    assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
+    assert!(seams::graph_tx().is_ok(), "the CLI entry must install graph transactions");
+    compose();
+    assert!(seams::claude_call().is_ok(), "compose installs ClaudeCall");
+    assert!(seams::repo_ops().is_ok(), "compose installs RepoOps");
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);
@@ -186,7 +199,7 @@ impl Cli {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(args)
             .env("AXIOM_HOME", self.home.path())
-            .env("AXIOM_DATA_HOME", self.data.path())
+            .env("CLAUDE_PLUGIN_DATA", self.data.path()).env_remove("AXIOM_DATA_HOME")
             .env_remove("ORCH_STORE")
             .current_dir(self.root.path())
             .stdin(Stdio::null())
@@ -424,15 +437,12 @@ fn slop_signatures() {
 
 #[test]
 fn sandbox_signatures() {
-    require(
-        "src/sandbox/mod.rs",
-        &[
-            "pub struct Policy{pub read:Vec<PathBuf>, pub write:Vec<PathBuf>, pub network:bool",
-            "pub struct Guard",
-            "pub fn readonly(cmd:&mut std::process::Command, p:&Policy)->Res<Guard>",
-            "pub fn available()->Result<String, String>",
-        ],
-    );
+    use axiom::{base::Res, sandbox::{self, Guard, Policy, SandboxChild}};
+    let _: fn(Command, &Policy) -> Res<(SandboxChild, Guard)> = sandbox::spawn;
+    let _: fn(Command, &Policy, &Path) -> Res<(SandboxChild, Guard)> = sandbox::spawn_in;
+    let _: fn() -> Result<String, String> = sandbox::available;
+    let Policy { read: _, write: _, network: _ } =
+        Policy { read: Vec::new(), write: Vec::new(), network: false };
 }
 
 #[test]
@@ -464,72 +474,94 @@ fn orch_arena_close_reaches_stub() {
 }
 
 #[test]
-fn axiom_help_reaches_stub() {
+fn axiom_help_requires_a_question() {
     let cli = Cli::new();
-    assert_stub("axiom help", cli.run(&["help"]));
+    let output = cli.run(&["help"]);
+    assert_eq!(output.status.code(), Some(2), "{}", combined(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(combined(&output).trim(), "usage: axiom help <question>");
 }
 
 #[test]
-fn axiom_sharpen_reaches_stub() {
+fn axiom_sharpen_requires_a_wish() {
     let cli = Cli::new();
-    assert_stub("axiom sharpen", cli.run(&["sharpen"]));
+    let output = cli.run(&["sharpen"]);
+    assert_eq!(output.status.code(), Some(2), "{}", combined(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(combined(&output).trim(), "usage: axiom sharpen <wish>");
+}
+
+fn assert_missing_wish(command: &str) {
+    let output = Cli::new().run(&[command]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "axiom {command}: {stderr}");
+    assert!(stderr.contains("invalid_argument"), "axiom {command}: {stderr}");
+    assert!(stderr.contains("expected --wish <id>"), "axiom {command}: {stderr}");
 }
 
 #[test]
 fn axiom_attach_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom attach", cli.run(&["attach"]));
+    assert_missing_wish("attach");
 }
 
 #[test]
 fn axiom_steer_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom steer", cli.run(&["steer"]));
+    assert_missing_wish("steer");
 }
 
 #[test]
 fn axiom_release_reaches_stub() {
+    assert_missing_wish("release");
+}
+
+fn assert_prose_diagnostic(profile: Option<&str>, text: &str, diagnostic: &str) {
     let cli = Cli::new();
-    assert_stub("axiom release", cli.run(&["release"]));
+    std::fs::write(cli.root.path().join("text.md"), text).unwrap();
+    let mut args = vec!["lint", "--prose", "text.md"];
+    if let Some(profile) = profile {
+        args.extend(["--profile", profile]);
+    }
+    let output = cli.run(&args);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    assert!(output.stderr.is_empty(), "{}", combined(&output));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains(diagnostic), "expected {diagnostic}: {stdout}");
 }
 
 #[test]
-fn axiom_lint_prose_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom lint --prose x", cli.run(&["lint", "--prose", "x"]));
+fn axiom_lint_prose_reports_a_style_violation() {
+    assert_prose_diagnostic(None, "The check passed.\nIt works — now.", "2: 13");
 }
 
 #[test]
-fn axiom_lint_prose_docs_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile docs x",
-        cli.run(&["lint", "--prose", "--profile", "docs", "x"]),
+fn axiom_lint_prose_docs_requires_a_mode() {
+    assert_prose_diagnostic(Some("docs"), "The check passed.", "1: docs-mode:");
+}
+
+#[test]
+fn axiom_lint_prose_pr_body_reports_a_sha_list() {
+    assert_prose_diagnostic(
+        Some("pr-body"),
+        "Commits: 8f913d2 cfd921b 4c7fcd30",
+        "1: pr-sha-list:",
     );
 }
 
 #[test]
-fn axiom_lint_prose_pr_body_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile pr-body x",
-        cli.run(&["lint", "--prose", "--profile", "pr-body", "x"]),
+fn axiom_lint_prose_epistemics_reports_an_unsupported_claim() {
+    assert_prose_diagnostic(
+        Some("epistemics"),
+        "The check passed because the file changed.",
+        "1: epistemics-citation:",
     );
 }
 
 #[test]
-fn axiom_lint_prose_epistemics_reaches_stub() {
+fn axiom_lint_code_reaches_the_linter() {
     let cli = Cli::new();
-    assert_stub(
-        "axiom lint --prose --profile epistemics x",
-        cli.run(&["lint", "--prose", "--profile", "epistemics", "x"]),
-    );
-}
-
-#[test]
-fn axiom_lint_code_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom lint --code", cli.run(&["lint", "--code"]));
+    let out = cli.run(&["lint", "--code"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(combined(&out).contains("slop_git: git rev-parse"), "{}", combined(&out));
 }
 
 #[test]
@@ -578,7 +610,7 @@ fn compile_time_table() {
     let _: fn(Box<dyn ClaudeCall>) -> Res<()> = seams::install_claude_call;
     let _: fn() -> Res<&'static dyn ClaudeCall> = seams::claude_call;
     let _: fn(&dyn ClaudeCall, &ClaudeRequest) -> Res<(Value, CallUsage)> = |c, r| c.call(r);
-    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
+    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), config_home: PathBuf::new(), data_home: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
     let _ = CallUsage { model: String::new(), usd: None::<f64>, input_tokens: None::<u64>, output_tokens: None::<u64> };
     let _: fn(Box<dyn RepoOps>) -> Res<()> = seams::install_repo_ops;
     let _: fn() -> Res<&'static dyn RepoOps> = seams::repo_ops;
@@ -662,8 +694,8 @@ fn compile_time_table() {
     let _: Arc<dyn domain::DomainProgram> = Arc::new(Local);
     let _: fn(Arc<dyn domain::DomainProgram>) = domain::install;
     let _: fn() -> Vec<Arc<dyn domain::DomainProgram>> = domain::installed;
-    let slop::Violation { file, line, rule_id, why, how } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new() };
-    let _: (String, usize, String, String, String) = (file, line, rule_id, why, how);
+    let slop::Violation { file, line, rule_id, why, how, example, kind } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new(), example: String::new(), kind: slop::ViolationKind::Slop };
+    let _: (String, usize, String, String, String, String, slop::ViolationKind) = (file, line, rule_id, why, how, example, kind);
     let _: fn(&slop::Violation) -> String = slop::Violation::for_worker;
     let _: fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<slop::Violation>> = slop::lint_diff;
     let _: fn(&[String]) -> i32 = slop::command;
@@ -708,17 +740,33 @@ fn domain_installed_is_empty() {
 }
 
 #[test]
-fn sandbox_readonly_runs_child_unchanged() {
-    use axiom::sandbox::{readonly, Policy};
+fn sandbox_readonly_launches_a_managed_child() {
+    use axiom::{base::proc, sandbox::{self, Policy, SandboxChild}};
+    use std::io::Read;
+    let home = tempfile::tempdir().unwrap();
     #[cfg(windows)]
-    let mut cmd = { let mut cmd = Command::new("cmd"); cmd.args(["/C", "echo hi"]); cmd };
+    let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
     #[cfg(not(windows))]
-    let mut cmd = { let mut cmd = Command::new("sh"); cmd.args(["-c", "echo hi"]); cmd };
-    let _guard = readonly(&mut cmd, &Policy { read: vec![], write: vec![], network: false }).unwrap();
-    let output = cmd.output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("hi"));
-    assert_eq!(axiom::sandbox::available(), Err("not_implemented".to_string()));
+    let shell = std::path::PathBuf::from("/bin/sh");
+    let input = home.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let exe = input.join(shell.file_name().unwrap());
+    std::fs::copy(shell, &exe).unwrap();
+    let mut cmd = proc::cmd(&exe);
+    #[cfg(windows)]
+    cmd.args(["/D", "/C", "echo sandbox fake"]);
+    #[cfg(not(windows))]
+    cmd.args(["-c", "echo sandbox fake"]);
+    cmd.current_dir(&input).env("AXIOM_HOME", home.path());
+    let mechanism = sandbox::available().expect("the test host provides a sandbox");
+    assert!(!mechanism.is_empty());
+    let policy = Policy { read: vec![input], write: vec![], network: false };
+    let (mut child, guard): (SandboxChild, _) = sandbox::spawn_in(cmd, &policy, home.path()).unwrap();
+    assert!(guard.opted_out_reason().is_none());
+    assert!(child.wait().unwrap().success());
+    let mut output = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    assert!(output.contains("sandbox fake"));
 }
 
 #[test]
@@ -727,7 +775,7 @@ fn engine_files_still_install() {
     let files: &[(&str, &str)] = engine::FILES;
     assert!(!files.is_empty());
     assert!(files.ends_with(pstack_files::FILES));
-    assert_eq!(files[0].0, "agents/pm-qa.md");
+    assert!(files.iter().any(|(path, _)| *path == "agents/pm-qa.md"));
     assert_eq!(engine::content_id(files), engine::build_id());
     let home = tempfile::tempdir().unwrap();
     let dir = engine::install(home.path(), "test", files).unwrap();
@@ -739,8 +787,8 @@ fn engine_files_still_install() {
 
 #[test]
 fn for_worker_text_is_exact() {
-    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into() };
-    assert_eq!(violation.for_worker(), "[AST GATE VIOLATION: R1] at src/main.rs:42\n[WHY]: reason\n[HOW TO FIX]: repair\n");
+    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into(), example: "tests/examples.rs".into(), kind: axiom::slop::ViolationKind::Slop };
+    assert_eq!(violation.for_worker(), "[RULE R1] at src/main.rs:42\nWHY: reason\nHOW TO FIX: repair\nEXAMPLE: tests/examples.rs\n");
 }
 
 #[test]
@@ -778,14 +826,17 @@ fn confidence_has_three_tiers() {
 #[test]
 fn prose_unknown_profile_refused() {
     let cli = Cli::new();
-    let output = cli.run(&["lint", "--prose", "--profile", "unknown"]);
+    std::fs::write(cli.root.path().join("text.md"), "mode: reference\n\nThe check passed.\n").unwrap();
+    let output = cli.run(&["lint", "--prose", "text.md", "--profile", "unknown"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "axiom: lint --prose: unknown profile unknown");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().next(), Some("axiom: lint --prose: unknown profile unknown"));
+    assert!(stderr.lines().nth(1).unwrap().starts_with("usage: axiom lint --prose <file>"));
     for profile in ["en", "zh-tw", "owner", "docs", "pr-body", "epistemics"] {
-        let output = cli.run(&["lint", "--prose", "--profile", profile]);
-        assert_eq!(output.status.code(), Some(2));
+        let output = cli.run(&["lint", "--prose", "text.md", "--profile", profile]);
+        assert_eq!(output.status.code(), Some(0), "{profile}: {}", combined(&output));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("not_implemented"));
+        assert!(output.stderr.is_empty());
     }
 }

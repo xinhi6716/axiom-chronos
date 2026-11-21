@@ -308,14 +308,7 @@ fn quality_runs(receipt: &Value, brief: &parse::Brief) -> bool {
         }
 }
 
-/// Refuses ACCEPT and review unless the unit has passing class-specific evidence.
-pub fn gate(store: &Path, unit: &str) -> Res<()> {
-    unit_key(unit)?;
-    let u = read_units(store)?
-        .into_iter()
-        .find(|u| u.id == unit)
-        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-    let brief = unit_brief(store, unit)?;
+pub(super) fn check_selfcheck(store: &Path, unit: &str, brief: &parse::Brief) -> Res<()> {
     if let Some(report) = read_json(&store.join("reports").join(format!("{unit}.selfcheck.json")))?
     {
         let findings = report["findings"]
@@ -328,7 +321,7 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
                 text(&f["reference"]).unwrap_or_default(),
                 text(&f["detail"]).unwrap_or_default(),
             );
-            if kind == "untested" && route_coverage(store, unit, &brief, reference, detail)? {
+            if kind == "untested" && route_coverage(store, unit, brief, reference, detail)? {
                 continue;
             }
             blocked.push(format!("{kind} {reference}: {detail}"));
@@ -340,6 +333,18 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
             ));
         }
     }
+    Ok(())
+}
+
+/// Refuses ACCEPT and review unless the unit has passing class-specific evidence.
+pub fn gate(store: &Path, unit: &str) -> Res<()> {
+    unit_key(unit)?;
+    let u = read_units(store)?
+        .into_iter()
+        .find(|u| u.id == unit)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+    let brief = unit_brief(store, unit)?;
+    check_selfcheck(store, unit, &brief)?;
     let attempt = current_attempt(store, unit)?;
     let history = load(&store.join("evidence/proof.jsonl"))?;
     let receipt = history.iter().rev().find(|r| {

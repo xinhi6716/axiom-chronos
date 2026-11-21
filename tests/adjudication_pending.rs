@@ -12,8 +12,8 @@ impl Fixture {
         fs::create_dir_all(f.home.path().join("goals")).unwrap();
         fs::write(f.home.path().join("goals/s.json"), json!({"wish":"test", "status":"active", "project":"project", "wish_id":"w-1234567890123-abcdef"}).to_string()).unwrap();
         fs::create_dir_all(f.store.join("astra")).unwrap();
-        fs::write(f.store.join("astra/plan-final.md"), "plan").unwrap();
-        fs::write(f.store.join("modules.md"), "## core\nPURPOSE x\nPATHS src/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
+        fs::write(f.store.join("astra/plan-final.md"), "### A01 Core fixture\n").unwrap();
+        fs::write(f.store.join("modules.md"), "## core\nPURPOSE x\nPATHS src/ tests/\nDEPENDS none\nCONTRACT fn run()\nACCEPT test `echo ok`\nSERVES A01\nROUTING\n  default terra/medium trivial reason\n").unwrap();
         f
     }
     fn call(&self, args: &[&str]) -> orch::Output {
@@ -25,7 +25,7 @@ impl Fixture {
     }
     fn add(&self, id: &str, old: Option<&str>) -> orch::Output {
         let brief = self.store.join(format!("{id}.md"));
-        fs::write(&brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
+        fs::write(&brief, "GOAL g\nRISK trivial\nSCOPE src/a tests/core.py\nVERIFY python tests/core.py\nSERVES A01\nCONTRACT fn run()\nTEST_MATRIX\n  core | behaviour | tests/core.py::test_run | core works | python tests/core.py\nCONTEXT\n  PATHS src/ tests/\n  FILE_MAP src/ tests/\n  GRAPH_PACKET unavailable\n").unwrap();
         let mut args = vec!["unit", "add", id, "--track", "core", "--brief", brief.to_str().unwrap()];
         if let Some(old) = old { args.extend(["--fixes", old]); }
         self.call(&args)

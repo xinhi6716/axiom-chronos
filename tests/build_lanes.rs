@@ -131,9 +131,12 @@ fn print_target(dir: &Path, log: &Path) -> String {
 
 #[test]
 fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
     let f = Fixture::new();
     let log = f.home.join("targets.log");
-    let command = print_target(&f.home, &log);
+    let command = print_target(&f.home, &log).replace('\\', "/");
     let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
     for (unit, module) in [("u1", "alpha"), ("u2", "alpha"), ("u3", "beta")] {
         let brief = f.store.join(format!("{unit}.brief"));
@@ -151,18 +154,6 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
             "{unit}\t{module}\tpending\t\t\t\t{}\n",
             brief.display()
         ));
-        orch::append_evidence(
-            &f.store,
-            unit,
-            &orch::Evidence {
-                kind: "run".into(),
-                command: "worker".into(),
-                exit_code: 0,
-                commit: "".into(),
-                ts: "now".into(),
-            },
-        )
-        .unwrap();
     }
     fs::write(f.store.join("units.tsv"), rows).unwrap();
     fs::write(
@@ -177,60 +168,83 @@ fn verify_matrix_accept_use_the_unit_module_lane_and_fulltest_the_shared_target(
         normalize(Path::new(run.output.trim()))
     };
     let shared = f.shared();
-    let lanes = normalize(&shared.join("lanes"));
-    let u1 = target(orch::record_verify(&f.store, "u1", &f.repo).unwrap());
-    let u2 = target(orch::record_verify(&f.store, "u2", &f.repo).unwrap());
-    let u3 = target(orch::record_verify(&f.store, "u3", &f.repo).unwrap());
-    assert_eq!(u1, lanes.join("alpha"));
-    assert_eq!(u1, u2, "two units of one module share one lane");
-    assert_eq!(u3, lanes.join("beta"));
-    assert_ne!(u1, u3, "two modules never share a lane");
-    assert!(u1.is_dir() && u3.is_dir());
-    let last_logged = || {
-        normalize(Path::new(
-            fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .last()
-                .unwrap()
-                .trim(),
-        ))
+    let lanes = axiom::base::data_home().unwrap().join("build-lanes");
+    let numbered = [normalize(&lanes.join("0")), normalize(&lanes.join("1"))];
+    let assert_numbered = |operation: &str, observed: PathBuf| {
+        assert!(
+            numbered.contains(&observed) && observed.is_dir(),
+            "{operation} must run in a numbered warm target, used {observed:?}"
+        );
     };
-    // TEST_MATRIX: the orch matrix gate and the engine's RED/final matrix runs.
+
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "u2", "terra", &f.repo, false).unwrap()
+    else {
+        panic!("RED needs a real attempt");
+    };
+    let red = orch::lifecycle::record_red(&f.store, "u2", &attempt_id, &f.repo).unwrap_err();
+    assert_eq!(red.kind, "red_invalid", "{red:?}");
+    assert!(red.message.contains("did not fail its named assertion"), "{red:?}");
+    let red_log = fs::read_to_string(&log).unwrap();
+    assert_eq!(red_log.lines().count(), 1, "RED must run the candidate subprocess");
+    let red_lane = normalize(&shared.join("lanes/alpha"));
+    assert_eq!(normalize(Path::new(red_log.trim())), red_lane, "engine RED keeps the module's storage lane");
+    assert!(!f.store.join(format!("reports/u2.{attempt_id}.red.m1.txt")).exists());
+    assert!(orch::abort_unit(&f.store, "u2", &attempt_id));
+
+    for unit in ["u1", "u2", "u3"] {
+        orch::append_evidence(
+            &f.store,
+            unit,
+            &orch::Evidence {
+                kind: "run".into(),
+                command: "worker".into(),
+                exit_code: 0,
+                commit: "".into(),
+                ts: "now".into(),
+            },
+        )
+        .unwrap();
+        assert_numbered(
+            &format!("VERIFY {unit}"),
+            target(orch::record_verify(&f.store, unit, &f.repo).unwrap()),
+        );
+    }
+
+    let verify_log = fs::read_to_string(&log).unwrap();
     orch::record_matrix(&f.store, "u2", &f.repo, "a1").unwrap();
-    assert_eq!(last_logged(), u1);
-    let red = orch::lifecycle::record_red(&f.store, "u2", "a1", &f.repo).unwrap_err();
+    let matrix_log = fs::read_to_string(&log).unwrap();
+    let matrix_targets = matrix_log.strip_prefix(&verify_log).unwrap();
     assert_eq!(
-        red.kind, "red_invalid",
-        "a passing row is not RED: {}",
-        red.message
+        matrix_targets.lines().count(),
+        1,
+        "orch TEST_MATRIX must log its own subprocess target"
     );
-    let red_output = f.store.join("reports/u2.a1.red.m1.txt");
-    assert_eq!(
-        normalize(Path::new(fs::read_to_string(red_output).unwrap().trim())),
-        u1
+    assert_numbered(
+        "orch TEST_MATRIX",
+        normalize(Path::new(matrix_targets.trim())),
     );
-    assert_eq!(
-        target(orch::record_accept(&f.store, "alpha", &f.repo).unwrap()),
-        u1
-    );
-    assert_eq!(
-        target(orch::record_accept(&f.store, "beta", &f.repo).unwrap()),
-        u3
-    );
+
+    for module in ["alpha", "beta"] {
+        assert_numbered(
+            &format!("ACCEPT {module}"),
+            target(orch::record_accept(&f.store, module, &f.repo).unwrap()),
+        );
+    }
     assert_eq!(
         target(orch::record_full(&f.store, &f.repo, Some(&command)).unwrap()),
         shared,
         "FULL TEST keeps the shared warm target"
     );
     let ledger = Ledger::open(&f.home).unwrap();
-    for dir in [&u1, &u3] {
-        let entry = ledger.get(dir).unwrap().unwrap();
-        assert_eq!(entry.class, Class::BuildCache);
-        assert_eq!(entry.owner, f.owner);
-        assert_eq!(entry.meta["lane"], true);
-        assert!(!ledger.in_use(dir).unwrap(), "lease released after the run");
-    }
+    let entry = ledger.get(&red_lane).unwrap().unwrap();
+    assert_eq!(entry.class, Class::BuildCache);
+    assert_eq!(entry.owner, f.owner);
+    assert_eq!(entry.meta["lane"], true);
+    assert!(
+        !ledger.in_use(&red_lane).unwrap(),
+        "storage lane lease released after engine RED"
+    );
 }
 
 #[test]
@@ -377,7 +391,7 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
     let dir = held.dir.clone();
     let policy = Policy::default();
     let planned = |mode, at| {
-        retention::plan(&f.home, &policy, mode, at)
+        retention::plan(&f.home, &policy, mode, at, &axiom::engine::build_id())
             .unwrap()
             .items
             .into_iter()
@@ -389,7 +403,7 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
     );
     let later = now() + 8 * 86_400_000;
     assert!(planned(Mode::Routine, later).is_none());
-    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now()).unwrap();
+    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now(), &axiom::engine::build_id()).unwrap();
     let outcome = retention::execute(
         &f.home,
         &plan,

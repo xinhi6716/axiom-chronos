@@ -1,0 +1,414 @@
+use super::*;
+use crate::orch::lifecycle::Scan;
+
+pub(super) fn supersede<'a>(store: &'a Path, id: &str, by: &str) -> Res<(Unit, Scan<'a>)> {
+    let scan = Scan::new(store)?;
+    let mut rows = scan.units().to_vec();
+    let (out, cross_track) = supersede_rows(store, &mut rows, id, by, &scan)?;
+    save_units(store, &rows)?;
+    if let Some((old_track, new_track, basis)) = cross_track {
+        crate::orch::events::append_event(
+            store,
+            "unit_superseded_cross_track",
+            None,
+            None,
+            serde_json::json!({"old": id, "new": by, "old_track": old_track, "new_track": new_track, "basis": basis}),
+        )?;
+    }
+    Ok((out, scan.after_unit_change(rows)))
+}
+fn supersede_rows(
+    store: &Path,
+    rows: &mut [Unit],
+    id: &str,
+    by: &str,
+    scan: &Scan<'_>,
+) -> Res<(Unit, Option<(String, String, &'static str)>)> {
+    let find = |name: &str| {
+        rows.iter()
+            .find(|u| u.id == name)
+            .ok_or_else(|| Failure::new("not_found", format!("unit {name} not found")))
+    };
+    let (old, new) = (find(id)?, find(by)?);
+    if id == by {
+        return Err(fail(format!("unit {id} cannot supersede itself")));
+    }
+    if let Some(current) = old.superseded_by() {
+        return Err(fail(format!(
+            "unit {id} is already superseded by {current}"
+        )));
+    }
+    if new.superseded_by().is_some() {
+        return Err(fail(match standing_unit(rows, new) {
+            Some(end) if end.id == id => format!("superseding {id} by {by} would form a cycle"),
+            Some(end) => format!("unit {by} is already superseded; name {} instead", end.id),
+            None => format!("unit {by} is already superseded and its replacement chain is broken"),
+        }));
+    }
+    if read_claims(store)?.iter().any(|c| c.unit == id) {
+        return Err(Failure::new(
+            "busy",
+            format!("unit {id} has a running claim; wait for its result or release it, then supersede it"),
+        ));
+    }
+    let derived = scan.state(old)?;
+    if old.state == "verified" || derived == "verified" {
+        return Err(fail(format!(
+            "unit {id} is verified and cannot be superseded; if its files changed, run orch accept <module> --repo <dir> first"
+        )));
+    }
+    let cross_track = if old.track != new.track {
+        let basis = if new.state == "verified" {
+            Some("state")
+        } else if scan.units().iter().any(|u| u.id == by) && scan.state(new)? == "verified"
+        {
+            Some("evidence")
+        } else {
+            None
+        };
+        let Some(basis) = basis else {
+            return Err(fail(format!(
+                "unit {by} belongs to {}, not {}; a replacement stays in its unit's track",
+                new.track, old.track
+            )));
+        };
+        Some((old.track.clone(), new.track.clone(), basis))
+    } else {
+        None
+    };
+    // The replacement inherits the completion of `id` and of every unit that already stands on it.
+    let mut scope: Vec<String> = vec![];
+    for u in rows
+        .iter()
+        .filter(|u| standing_unit(rows, u).is_some_and(|end| end.id == id))
+    {
+        match brief_for_row(u) {
+            Ok(brief) => scope.extend(brief.scope),
+            Err(e) if e.kind == "no_brief" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let replacement = brief_for_row(new)?.scope;
+    let mut missing: Vec<&str> = scope
+        .iter()
+        .filter(|path| !crate::orch::covers(&replacement, path))
+        .map(String::as_str)
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if !missing.is_empty() {
+        return Err(fail(format!(
+            "unit {by} does not cover {} of the SCOPE it would take over from {id}; a replacement's SCOPE must cover every file of the units it replaces",
+            missing.join(", ")
+        )));
+    }
+    let row = rows.iter_mut().find(|u| u.id == id).unwrap();
+    row.state = format!("{SUPERSEDED}:{by}");
+    Ok((row.clone(), cross_track))
+}
+/// What `unit add --fixes` writes, decided from one reading of the units.
+pub(super) enum FixPlan {
+    /// The chain already has two fix units: record the adjudication, then refuse.
+    Rounds(Failure),
+    Write {
+        rows: Vec<Unit>,
+        record: crate::codex::routing::FixRecord,
+        brief_text: String,
+        updated: String,
+    },
+}
+/// Every check of `unit add <row> --fixes <old>` on `rows` except the readiness scan, in the
+/// order the command makes them. It writes nothing.
+#[derive(PartialEq)]
+pub(super) struct RouteInputs {
+    round: u32,
+    findings: Vec<serde_json::Value>,
+    failed_parent: bool,
+}
+impl RouteInputs {
+    pub(super) fn read(store: &Path, old: &str, rows: &[Unit]) -> Res<Self> {
+        let mut round = 0u32;
+        for u in rows.iter().filter(|u| standing_unit(rows,u).is_some_and(|end| end.id == old)) {
+            if fixed_unit(store,&u.id)?.is_some() {
+                round = round.checked_add(1).ok_or_else(|| fail("fix round count overflow"))?;
+            }
+        }
+        let findings = match std::fs::read(crate::orch::verdict_path(store,old)) {
+            Ok(bytes) => {
+                let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Failure::new("invalid_findings",format!("cannot read parent findings: {e}")))?;
+                v["findings"].as_array().cloned().ok_or_else(|| Failure::new("invalid_findings","expected parent findings array"))?
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(io(e)),
+        };
+        let evidence = crate::orch::evidence(store, old)?;
+        let active = evidence.iter().rposition(|row| row.kind == "run")
+            .map_or(evidence.as_slice(), |start| &evidence[start..]);
+        let failed_parent = ["run", "verify", "accept", "scope", "review"].into_iter().any(|kind| {
+            active.iter().rfind(|row| row.kind == kind).is_some_and(|row| row.exit_code != 0)
+        });
+        Ok(Self { round, findings, failed_parent })
+    }
+    pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<()> {
+        use crate::orch::hooks::{self,FixRoute,UnitId};
+        if self.findings.is_empty() && !self.failed_parent {
+            return Ok(());
+        }
+        let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), self.round, &self.findings)? {
+            FixRoute::Fix => return Ok(()),
+            FixRoute::Rebrief { reason } => ("rebrief", reason),
+            FixRoute::PremiseCheck { tree } => ("premise_check", format!("check the premise for {old} at {tree}")),
+        };
+        with_lock(store, force, || {
+            if Self::read(store, old, &read_units(store)?)? != *self {
+                return Err(Failure::new("conflict", "parent findings or fix round changed during routing"));
+            }
+            save_unit_state(store, old, state)
+        })?;
+        Err(Failure::new(state, format!("{state}: {message}")))
+    }
+}
+
+pub(crate) fn fix_rounds_exhausted(store: &Path, unit: &str) -> Res<bool> {
+    Ok(RouteInputs::read(store, unit, &read_units(store)?)?.round >= 2)
+}
+
+pub(super) fn plan_fix(
+    store: &Path,
+    mut rows: Vec<Unit>,
+    row: &Unit,
+    old: &str,
+    explicit: Option<(crate::codex::routing::Tier, crate::codex::routing::Effort)>,
+    reason: Option<&str>,
+) -> Res<FixPlan> {
+    use crate::codex::routing::{
+        self, Escalation, FixRecord, Risk, Routing, Rule,
+    };
+    if !rows.iter().any(|u| u.id == old) {
+        return Err(Failure::new("not_found", format!("unit {old} not found")));
+    }
+    if rows.iter().any(|u| u.id == row.id) {
+        return Err(fail(format!("unit {} already exists", row.id)));
+    }
+    let chain = rows
+        .iter()
+        .filter(|u| standing_unit(&rows, u).is_some_and(|end| end.id == old))
+        .map(|u| u.id.clone())
+        .collect::<Vec<_>>();
+    let scan = Scan::with_units(store, rows.clone());
+    rows.push(row.clone());
+    supersede_rows(store, &mut rows, old, &row.id, &scan)?;
+    let mut fix_units = Vec::new();
+    for unit in &chain {
+        if fixed_unit(store, unit)?.is_some() {
+            fix_units.push(unit.as_str());
+        }
+    }
+    if fix_units.len() >= 2 {
+        return Ok(FixPlan::Rounds(Failure::new("fix_rounds", format!(
+            "fix_rounds: fix units {} already belong to this chain; report to the core, which can waive the findings or close the wish as blocked",
+            fix_units.join(", ")
+        ))));
+    }
+    let parent = rows.iter().find(|u| u.id == old).unwrap();
+    let snapshot = routing::read_snapshot(store, old)?;
+    let map_text = match std::fs::read_to_string(store.join("modules.md")) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io(e)),
+    };
+    let line = crate::orch::parse::parse_map(&map_text)
+        .ok()
+        .and_then(|m| m.modules.into_iter().find(|m| m.id == parent.track))
+        .and_then(|m| {
+            m.routing
+                .iter()
+                .find(|r| r.key == old)
+                .or_else(|| m.routing.iter().find(|r| r.key == "default"))
+                .cloned()
+        });
+    let invalid = |e| Failure::new("invalid_argument", e);
+    let missing = || Failure::new(
+        "routing_missing",
+        format!("routing_missing: parent unit {old} needs a routing decision and risk (ROUTING or RISK)"),
+    );
+    let (parent_tier, parent_effort) =
+        if let Some(s) = snapshot.as_ref().filter(|s| s.tier.is_some()) {
+            (s.tier, s.effort)
+        } else if snapshot.as_ref().is_some_and(|s| {
+            s.rule == Rule::ExplicitModel && s.tier.is_none()
+        }) {
+            if explicit.is_none() {
+                return Err(Failure::new("routing_missing", format!("routing_missing: parent unit {old} has an explicit model without a tier; supply --routing <tier>/<effort> --reason")));
+            }
+            (None, snapshot.as_ref().unwrap().effort)
+        } else if let Some(l) = &line {
+            (
+                Some(routing::parse_tier(&l.tier).map_err(invalid)?),
+                Some(routing::parse_effort(&l.effort).map_err(invalid)?),
+            )
+        } else {
+            return Err(missing());
+        };
+    let risk = if let Some(r) = snapshot.as_ref().and_then(|s| s.risk) {
+        r
+    } else if let Some(l) = &line {
+        serde_json::from_value(serde_json::Value::String(l.risk.clone()))
+            .map_err(|e| invalid(format!("{e}")))?
+    } else {
+        let text = std::fs::read_to_string(&parent.brief).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound || parent.brief.is_empty() {
+                missing()
+            } else {
+                io(e)
+            }
+        })?;
+        let parent_brief = parse_brief(&text).map_err(invalid)?;
+        let value = parent_brief.risk.ok_or_else(missing)?;
+        serde_json::from_value::<Risk>(serde_json::Value::String(value))
+            .map_err(|e| invalid(format!("{e}")))?
+    };
+    let (route, rule) = if let Some((tier, effort)) = explicit {
+        let r = Routing {
+            tier,
+            effort,
+            risk: Some(risk),
+            reason: reason.unwrap().trim().into(),
+        };
+        routing::check_rubric(&r).map_err(|e| {
+            Failure::new("routing_rubric", format!("routing_rubric: {e}"))
+        })?;
+        (r, Rule::PlanException)
+    } else {
+        match routing::escalate(parent_tier.ok_or_else(missing)?, parent_effort) {
+            Escalation::Next(r) => (r, Rule::FixEscalation),
+            Escalation::Saturated => {
+                return Err(Failure::new(
+                    "escalation_saturated",
+                    "escalation_saturated: parent routing is saturated",
+                ))
+            }
+        }
+    };
+    let brief_text = std::fs::read_to_string(&row.brief).map_err(io)?;
+    let parsed = parse_brief(&brief_text).map_err(invalid)?;
+    if parsed
+        .tier
+        .as_deref()
+        .is_some_and(|s| routing::parse_tier(s).ok() != Some(route.tier))
+        || parsed.effort.as_deref().is_some_and(|s| {
+            routing::parse_effort(s).ok() != Some(route.effort)
+        })
+    {
+        return Err(Failure::new(
+            "routing_mismatch",
+            "routing_mismatch: brief conflicts with routing",
+        ));
+    }
+    let tier = serde_json::to_value(route.tier)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let effort = serde_json::to_value(route.effort)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut additions = String::new();
+    if parsed.tier.is_none() {
+        additions.push_str(&format!("TIER {tier}\n"));
+    }
+    if parsed.effort.is_none() {
+        additions.push_str(&format!("EFFORT {effort}\n"));
+    }
+    let mut updated = String::new();
+    for part in brief_text.split_inclusive('\n') {
+        updated.push_str(part);
+        if part
+            .strip_prefix("GOAL")
+            .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+            && !additions.is_empty()
+        {
+            if !part.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(&additions);
+            additions.clear();
+        }
+    }
+    let record = FixRecord {
+        unit: row.id.clone(),
+        parent: old.to_string(),
+        parent_tier,
+        parent_effort,
+        tier: route.tier,
+        effort: route.effort,
+        rule,
+        reason: route.reason,
+    };
+    Ok(FixPlan::Write {
+        rows,
+        record,
+        brief_text,
+        updated,
+    })
+}
+/// The add response computes readiness: reject existing invalid data before changing either
+/// the units or evidence files. It reads the evidence of every unit, so it runs without the lock.
+pub(super) fn fix_readiness_scan(store: &Path, unit: &str) -> Res<()> {
+    crate::orch::evidence(store, unit)?;
+    crate::orch::ready_units(store)?;
+    crate::orch::waiting_units(store)?;
+    Ok(())
+}
+pub(crate) fn push(
+    store: &Path,
+    agent: &str,
+    unit: &str,
+    status: &str,
+    report: Option<&str>,
+) -> Res<(serde_json::Value, String)> {
+    let ts = base::now_iso();
+    let a = required(agent, "agent")?;
+    let u = required(unit, "unit")?;
+    let s = required(status, "status")?;
+    let r = report
+        .map(|x| required(x, "report"))
+        .transpose()?
+        .unwrap_or_default();
+    let filename = format!(
+        "{}-{}-{}.tsv",
+        ts.replace([':', '.'], "-"),
+        std::process::id(),
+        base::unique()
+    );
+    write(
+        store,
+        &format!("inbox/{filename}"),
+        &format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            clean(&ts),
+            clean(&a),
+            clean(&u),
+            clean(&s),
+            clean(&r)
+        ),
+    )?;
+    Ok((
+        serde_json::json!({"ts":ts,"agent":a,"unit":u,"status":s,"report":r}),
+        filename,
+    ))
+}
+pub fn append_inbox(
+    store: &Path,
+    agent: &str,
+    unit: &str,
+    status: &str,
+    report: Option<&str>,
+) -> Res<()> {
+    with_lock(store, false, || {
+        push(store, agent, unit, status, report)?;
+        Ok(())
+    })
+}

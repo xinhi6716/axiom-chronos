@@ -3,6 +3,20 @@ use axiom::orch::{
 };
 use std::path::Path;
 
+#[test]
+fn scaffold_kind_parses_and_dependents_start_together() {
+    let text = section("foundation", "src/base/", "none", "KIND scaffold", "echo ok")
+        + &section("feature", "src/feature/", "foundation", "", "echo ok");
+    let map = axiom::orch::parse_map(&text).unwrap();
+    assert_eq!(
+        map.module_kind("foundation"), Some("scaffold"),
+        "the parsed map must expose scaffold KIND for an arbitrary id before registration"
+    );
+    assert_eq!(map.module_kind("feature"), None);
+    assert_eq!(map.module_kind("missing"), None);
+    assert_eq!(map.modules[1].depends, ["foundation"]);
+}
+
 fn section(id: &str, paths: &str, deps: &str, extra: &str, command: &str) -> String {
     format!("## {id}\nPURPOSE purpose\nPATHS {paths}\nDEPENDS {deps}\nCONTRACT contract\nACCEPT test, `{command}`\n{extra}\n")
 }
@@ -20,6 +34,30 @@ fn init(p: &Path) {
 }
 fn write(p: &Path, name: &str, text: &str) {
     std::fs::write(p.join(name), text).unwrap();
+}
+
+#[test]
+fn surface_and_architecture_requirements_name_each_gap() {
+    let map = section("lib", "src/lib.rs", "none", "SERVES A01", "cargo test") + &section("ui", "src/desktop/", "lib", "SERVES A02", "cargo test");
+    let plan = "### A01 storage\n### A02 Improve performance of panels\n";
+    let problems = lint_map(&map, Some(plan), None);
+    for kind in ["depends_reason", "contract_usage", "shared_api_doc", "verify_live", "verify_perf", "accept_path", "alternatives"] {
+        assert!(problems.iter().any(|p| p.kind == kind), "map lint must name the missing {kind} obligation: {problems:?}");
+    }
+}
+
+#[test]
+fn check_plan_markdown_port() {
+    let map = section("lib", "src/lib.rs", "none", "", "cargo test");
+    let issues = |extra: &str| lint_map(&map, Some(&format!("# Demo\n## Close the program\nClose.\n## Appendix Prototype evidence\nRecorded.\n{extra}")), None).into_iter().filter(|p| p.kind == "plan_prose").map(|p| p.message).collect::<Vec<_>>();
+    let heading = "\"## Example only\" after Close the program is not an appendix";
+    assert!(issues("## Example only\n").iter().any(|m| m.contains(heading)), "outside headings must be rejected by the Rust check-plan port");
+    for indent in ["", " ", "  ", "   "] { assert!(issues(&format!("{indent}```markdown\n## Example only\n{indent}```\n")).is_empty()); }
+    for (open, inside, close) in [("```markdown", "", "````"), ("````markdown", "```markdown", "````"), ("~~~markdown `info`", "", " ~~~"), ("````markdown", "~~~", "````"), ("````markdown", "```", "````"), ("````markdown", "``` info", "````")] { assert!(issues(&format!("{open}\n{inside}\n## Example only\n{close}\n")).is_empty()); }
+    for suffix in ["  ", "\t"] { assert!(issues(&format!("```markdown\n## Example only\n```{suffix}\n## Example only\n")).iter().any(|m| m.contains(heading))); }
+    for example in ["```markdown\nThis prose has a mid-sentence colon: inside code\n```\nThis prose has a mid-sentence colon: bad.", "Use ``echo `x`: y``. Bad: prose.", "Use ``unclosed: bad` here."] { assert!(issues(example).iter().any(|p| p.contains("mid-sentence colon"))); }
+    assert!(issues("```markdown `invalid`\n## Example only\n```\n").iter().any(|m| m.contains(heading)));
+    for count in [2,3,4] { let d = "`".repeat(count); assert!(issues(&format!("Use {d}echo `x`: “quoted” — example{d}.")).is_empty()); }
 }
 
 #[test]
@@ -228,6 +266,35 @@ fn outside_paths_are_unmatched_and_do_not_exist_in_context() {
 }
 
 #[test]
+fn context_carries_the_plans_restated_wish_goal() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path();
+    init(p);
+    write(
+        p,
+        "modules.md",
+        &section("a", "src/", "none", "SERVES X", "cargo test"),
+    );
+    write(p, "astra/plan-final.md", "### X Search\nAdd a search filter.\n");
+    let goal = "Let users find saved work.";
+    write(
+        p,
+        "astra/plan.json",
+        &serde_json::json!({"restated_goal": goal}).to_string(),
+    );
+    let args = ["module-context", "a", "--repo", p.to_str().unwrap()];
+    let json = call(p, &args, true);
+    assert_eq!(json.exit_code, 0, "{}", json.stderr);
+    let object: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(
+        object["restated_goal"], goal,
+        "module context must provide the approved restatement beside the unit plan"
+    );
+    let plain = call(p, &args, false);
+    assert!(plain.stdout.lines().any(|line| line == format!("RESTATED_GOAL {goal}")));
+}
+
+#[test]
 fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
@@ -262,8 +329,14 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
         v
     };
     let expected = |sections: &[(&str, &str)]| {
-        serde_json::Value::Array(sections.iter().map(|(section, source)|
-        serde_json::json!({"section": section, "source": source.split('/').fold(p.to_path_buf(), |path, part| path.join(part)).display().to_string()})).collect())
+        serde_json::Value::Array(sections.iter().map(|(section, source)| {
+            let path = source.split('/').fold(p.to_path_buf(), |path, part| path.join(part));
+            serde_json::json!({
+                "section": section,
+                "source": path.display().to_string(),
+                "sha256": axiom::seams::sha256_hex(&std::fs::read(&path).unwrap()),
+            })
+        }).collect())
     };
 
     write(
@@ -275,7 +348,8 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
     let v = read_context();
     assert_eq!(
         v["incomplete"],
-        expected(&[("plan", "astra/plan-final.md")])
+        expected(&[("plan", "astra/plan-final.md")]),
+        "an over-budget plan must reference the complete source by SHA-256"
     );
     assert!(v["plan"].as_array().unwrap().is_empty());
     assert_eq!(v["decisions"].as_array().unwrap().len(), 1);
@@ -287,7 +361,11 @@ fn context_budget_marks_exact_cut_sources_and_keeps_headers() {
         &format!("- {}\n", "decision ".repeat(3000)),
     );
     let v = read_context();
-    assert_eq!(v["incomplete"], expected(&[("decisions", "decisions.md")]));
+    assert_eq!(
+        v["incomplete"],
+        expected(&[("decisions", "decisions.md")]),
+        "over-budget decisions must reference the complete source by SHA-256"
+    );
     assert_eq!(v["plan"].as_array().unwrap().len(), 1);
 
     let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
@@ -410,14 +488,7 @@ fn context_units_and_entry_boundaries() {
     );
     write(p, "astra/plan-final.md", "### X Unrelated\nsrc/ab/file\n### Y Related\nsrc/a/file\n## Coverage\n### Z Hidden\nsrc/a/file\n");
     write(p, "decisions.md", "- general choice\n  - src/ab/file secret continuation\n- src/a/file selected\n1. ab secret\nplain global\n");
-    assert_eq!(
-        call(p, &["unit", "add", "u-a", "--track", "a"], false).exit_code,
-        0
-    );
-    assert_eq!(
-        call(p, &["unit", "add", "u-ab", "--track", "ab"], false).exit_code,
-        0
-    );
+    write(p, "units.tsv", "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu-a\ta\tpending\t\t\t\t\nu-ab\tab\tpending\t\t\t\t\n");
     let c = module_context(p, "a", p).unwrap();
     assert_eq!(c.units.len(), 1);
     assert_eq!(c.units[0].unit, "u-a");
@@ -579,22 +650,17 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
         posix_env_prefix(r#"RUSTFLAGS="-D warnings" cargo test"#).as_deref(),
         Some(r#"RUSTFLAGS="-D warnings""#)
     );
-    // sh runs the prefix as an environment assignment, as intended.
-    assert!(problems(&map(prefixed, prefixed), false).is_empty());
+    let posix = problems(&map(prefixed, prefixed), false);
+    assert_eq!(posix.iter().filter(|(k, _)| k == "accept_shell").count(), 2);
     assert_eq!(posix_env_prefix(prefixed).as_deref(), Some("CARGO_HOME=x"));
     assert_eq!(posix_env_prefix(plain), None);
-    // orch map applies the rule of the host it runs on.
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
     init(p);
     write(p, "modules.md", &map(prefixed, plain));
     let o = call(p, &["map"], false);
-    if cfg!(windows) {
-        assert_eq!(o.exit_code, 1, "{}", o.stdout);
-        assert!(o.stderr.contains("accept_env:") && o.stderr.contains("wish environment"), "{}", o.stderr);
-    } else {
-        assert_eq!(o.exit_code, 0, "{}", o.stderr);
-    }
+    assert_eq!(o.exit_code, 1, "{}", o.stdout);
+    assert!(o.stderr.contains("accept_shell:") && o.stderr.contains("wish environment"), "{}", o.stderr);
     write(p, "modules.md", &map(plain, plain));
     assert_eq!(call(p, &["map"], false).exit_code, 0);
 }

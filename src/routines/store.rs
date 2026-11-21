@@ -1,4 +1,4 @@
-use super::{validate, Cause, LaunchRequest, Routine};
+use super::{followup::FollowupState, validate, Cause, EventKind, LaunchRequest, Routine};
 use crate::base::{atomic_write, Failure, Res};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -84,10 +84,41 @@ impl Store {
         let _lock = self.lock()?;
         self.read("routines.json")
     }
+    pub(super) fn insert_templates(&self, templates: Vec<Routine>) -> Res<()> {
+        for template in &templates {
+            validate(template)?;
+        }
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        for template in templates {
+            if !routines.iter().any(|r| r.id == template.id) {
+                routines.push(template);
+            }
+        }
+        self.write("routines.json", &routines)
+    }
+
+    pub(super) fn update_followup<T>(
+        &self,
+        update: impl FnOnce(&mut FollowupState) -> Res<T>,
+    ) -> Res<T> {
+        let _lock = self.lock()?;
+        let mut state = self.read("followup.json")?;
+        let result = update(&mut state)?;
+        self.write("followup.json", &state)?;
+        Ok(result)
+    }
+    pub(super) fn followup(&self) -> Res<FollowupState> {
+        let _lock = self.lock()?;
+        self.read("followup.json")
+    }
     pub fn put(&self, routine: &Routine) -> Res<()> {
         validate(routine)?;
         let _lock = self.lock()?;
         let mut routines: Vec<Routine> = self.read("routines.json")?;
+        if is_benny(&routine.id) && routine.enabled && !routines.iter().any(|r| r == routine) {
+            return Err(benny_enable_required());
+        }
         if let Some(existing) = routines.iter_mut().find(|r| r.id == routine.id) {
             *existing = routine.clone();
         } else {
@@ -102,6 +133,9 @@ impl Store {
         self.write("routines.json", &routines)
     }
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Res<()> {
+        if enabled && is_benny(id) {
+            return Err(benny_enable_required());
+        }
         let _lock = self.lock()?;
         let mut routines: Vec<Routine> = self.read("routines.json")?;
         let routine = routines
@@ -109,6 +143,17 @@ impl Store {
             .find(|r| r.id == id)
             .ok_or_else(|| Failure::new("not_found", "routine not found"))?;
         routine.enabled = enabled;
+        self.write("routines.json", &routines)
+    }
+    pub(super) fn checked_enable_benny(&self, project: &Path, repo: &str) -> Res<()> {
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        for id in ["triage", "repro"] {
+            let routine = routines.iter_mut().find(|r| r.id == id && r.project_dir == project && r.schedule.is_none() &&
+                r.triggers.len() == 1 && r.triggers[0].kind == EventKind::GithubIssue && r.triggers[0].repo.eq_ignore_ascii_case(repo))
+                .ok_or_else(|| Failure::new("invalid_benny_template", "registered Benny templates must target the validated project and repository"))?;
+            routine.enabled = true;
+        }
         self.write("routines.json", &routines)
     }
     pub fn state(&self) -> Res<State> {
@@ -126,4 +171,15 @@ impl Store {
         self.write("state.json", &state)?;
         Ok(result)
     }
+}
+
+fn is_benny(id: &str) -> bool {
+    matches!(id, "triage" | "repro")
+}
+
+fn benny_enable_required() -> Failure {
+    Failure::new(
+        "benny_enable_required",
+        "use checked Benny enable to validate both routines before launching",
+    )
 }

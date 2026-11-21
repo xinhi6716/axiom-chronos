@@ -28,8 +28,12 @@ pub fn before_fix_route(
     brief_gate::fix_route(store, unit, fix_round, findings)
 }
 pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo> {
-    proof::gate(store, unit.as_str())?;
-    crate::orch::report::review_pack(store, unit.as_str(), repo)
+    let tree = require_review_ready(store, unit.as_str(), repo)?;
+    let pack = crate::orch::report::review_pack(store, unit.as_str(), repo)?;
+    if pack.tree != tree {
+        return Err(Failure::new("stale_review", "VERIFY changed while producing the review pack"));
+    }
+    Ok(pack)
 }
 pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
     #[cfg(test)]
@@ -41,14 +45,52 @@ pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
 pub fn on_settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
     attempts::settle(store, attempt, end, u)
 }
+#[cfg(test)]
+#[path = "lifecycle/core/recovery_tests.rs"]
+pub(crate) mod recovery_tests;
 pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     #[cfg(test)]
     if let Some(rows) = review_fixes::review_rows(unit) {
         return Ok(rows);
     }
     let rows = brief_gate::pre_review_lint(store, unit, repo)?;
-    proof::gate(store, unit)?;
+    if rows.is_empty() {
+        proof::gate(store, unit)?;
+    }
     Ok(rows)
+}
+pub(crate) fn require_review_ready(store: &Path, unit: &str, repo: &Path) -> Res<String> {
+    let brief = super::unit_brief(store, unit)?;
+    proof::check_selfcheck(store, unit, &brief)?;
+    let verify = || {
+        let rows = super::evidence(store, unit)?;
+        rows.iter().rev().enumerate()
+            .find(|(_, row)| matches!(row.kind.as_str(), "run" | "verify"))
+            .filter(|(_, row)| row.kind == "verify" && row.exit_code == 0 && row.commit.starts_with("tree:"))
+            .map(|(offset, row)| (rows.len() - offset - 1, row.clone()))
+            .ok_or_else(|| Failure::new("not_built", format!("unit {unit} has no current passing VERIFY")))
+    };
+    let before = verify()?;
+    let current = || super::snapshot(repo, &brief.scope) == before.1.commit;
+    if !current() {
+        return Err(Failure::new("stale_review", "working tree no longer matches VERIFY"));
+    }
+    refuse_lint(before_review(store, unit, repo)?)?;
+    if !current() || verify()? != before || super::unit_brief(store, unit)?.text != brief.text {
+        return Err(Failure::new("stale_review", "candidate changed during pre-review lint"));
+    }
+    Ok(before.1.commit)
+}
+pub(crate) fn current_review_pack(store: &Path, unit: &str, tree: &str) -> Res<String> {
+    let pack = std::fs::read_to_string(super::pack_path(store, unit))
+        .map_err(|e| Failure::new("no_review_pack", e.to_string()))?;
+    let mut lines = pack.lines();
+    if lines.next() != Some(format!("# Review pack for unit {unit}").as_str())
+        || lines.nth(1).and_then(|line| line.strip_prefix("Tree reviewed: ")) != Some(tree)
+    {
+        return Err(Failure::new("no_review_pack", "review pack is not current"));
+    }
+    Ok(pack)
 }
 pub fn on_registry_change(repo: &Path, change: &Value) -> Res<()> {
     registry::check_change(repo, change)
@@ -135,8 +177,11 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
         &k,
         &|k| Ok(validation::key_for(store, module, repo)? == *k),
         &mut || {
-            let result = super::record_accept(store, module, repo)?;
-            let value = json!({"exit_code": result.exit_code, "output": result.output, "timed_out": result.timed_out});
+            let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
+            let value = json!({
+                "exit_code": result.exit_code, "output": result.output,
+                "timed_out": result.timed_out, "lane": lane
+            });
             ran = Some(result);
             Ok(value)
         },
@@ -252,6 +297,13 @@ mod review_fixes {
             let repo = root.path().join("repo");
             fs::create_dir_all(&store).unwrap();
             fs::create_dir(&repo).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "fixture"],
+            ] {
+                let output = crate::base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
             let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
             for (unit, track) in [("a", "m"), ("other", "n"), ("b", "m")] {
                 let brief = store.join(format!("{unit}.brief"));
@@ -321,8 +373,13 @@ mod review_fixes {
         let id = f.begin();
         lifecycle::suspend_claim(&f.store, "a", &id).unwrap();
         assert_eq!(f.begin(), id);
+        let checkpoint: Value = serde_json::from_slice(&fs::read(f.checkpoint()).unwrap()).unwrap();
+        let resumed_id = checkpoint["receipt_id"].as_str().expect("resumed accounting ID");
+        assert_ne!(resumed_id, id, "each ownership period must have a distinct accounting ID");
         orch::release_claim(&f.store, "a", &id).unwrap();
-        assert_eq!(OPENED.take().len(), 1, "re-begin must not re-open the same attempt");
+        let opened = OPENED.take();
+        let opened_ids: Vec<_> = opened.iter().map(|row| row.attempt_id.as_str()).collect();
+        assert_eq!(opened_ids, [id.as_str(), resumed_id], "each accounting ID must open exactly once");
     }
 
     #[test]

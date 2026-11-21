@@ -7,6 +7,7 @@ mod visuals;
 
 use std::{fs, path::Path};
 use text::{sorted, Markdown};
+pub(crate) use repo::install_command_factory;
 
 pub enum Profile {
     En,

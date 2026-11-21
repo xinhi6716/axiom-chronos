@@ -50,21 +50,22 @@ impl ModelBackend for LazyBackend {
         backend.call(call, cancel)
     }
 }
-fn host() -> Host {
+fn host() -> Res<Host> {
     let backend = |codex| {
         Arc::new(LazyBackend {
             codex,
             backend: Mutex::new(None),
         }) as Arc<dyn ModelBackend>
     };
-    let engine_home = codex::slots::home();
-    let laya_home = base::data_home().unwrap_or_else(|_| base::axiom_home());
+    let home = base::axiom_home()?;
+    let engine_home = codex::slots::home()?;
+    let laya_home = engine_home.clone();
     let claude = backend(false);
     let router = BackendRouter {
         backend: claude.clone(),
         model: std::env::var("AXIOM_WORKSHOP_ROUTER_MODEL").unwrap_or_else(|_| "sonnet".into()),
         engine_home: engine_home.clone(),
-        cwd: std::env::current_dir().unwrap_or_else(|_| base::axiom_home()),
+        cwd: std::env::current_dir().unwrap_or_else(|_| home.clone()),
         laya_home,
         timeout_s: 120,
     };
@@ -77,14 +78,14 @@ fn host() -> Host {
         router: Arc::new(router),
         network: Arc::new(NoNetwork),
     };
-    Host::new(
+    Ok(Host::new(
         HostConfig {
-            home: base::axiom_home(),
+            home,
             python: None,
         },
         Arc::new(Api::new(services)),
         Arc::new(TtyApproval),
-    )
+    ))
 }
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -181,7 +182,13 @@ pub(super) fn command(args: &[String]) -> i32 {
     if !valid {
         return super::usage("workshop: invalid command or arguments");
     }
-    let host = host();
+    let host = match host() {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("axiom: {e}");
+            return 1;
+        }
+    };
     let result = match args[0].as_str() {
         "list" => host.list().map(|state| {
             println!("{}", serde_json::to_string(&state).unwrap());

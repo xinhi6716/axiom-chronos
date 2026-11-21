@@ -21,6 +21,7 @@ fn write(p: &Path, s: &str) {
     fs::write(p, s).unwrap()
 }
 fn setup() -> (tempfile::TempDir, tempfile::TempDir, GraphStore) {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let repo = repo();
     let store = GraphStore::open(home.path()).unwrap();

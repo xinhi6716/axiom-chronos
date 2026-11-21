@@ -10,7 +10,7 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::ZhTw);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     initial.view = Screen::Run;
@@ -75,7 +75,7 @@ fn zero_height_first_frame_then_real_view_is_fitted(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::ZhTw);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     initial.view = Screen::Run;
@@ -112,7 +112,7 @@ fn open_large_host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<SizedShe
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::ZhTw);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     initial.view = Screen::Run;

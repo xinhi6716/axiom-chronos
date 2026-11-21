@@ -50,6 +50,7 @@ struct RoutineFixture {
 }
 
 fn routine_fixture(denied: bool) -> RoutineFixture {
+    axiom::compose_routines();
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();
     store.put(&Routine {

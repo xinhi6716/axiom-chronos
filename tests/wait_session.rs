@@ -470,7 +470,7 @@ fn axiom_wait_refuses_what_it_could_not_resume_before_waiting() {
 
 fn axiom(home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    c.env("AXIOM_HOME", home).env("AXIOM_DATA_HOME", home);
+    c.env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
     c
 }
 

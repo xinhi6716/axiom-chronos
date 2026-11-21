@@ -1,0 +1,15 @@
+classes = [
+    "security",
+    "privacy",
+    "auth",
+    "billing",
+    "data_retention",
+    "training_data",
+    "permission_boundary",
+    "migration",
+    "schema",
+    "idempotency",
+    "concurrency",
+    "cross_system_behavior",
+    "data_loss",
+]

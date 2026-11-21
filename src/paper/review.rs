@@ -187,7 +187,7 @@ pub fn review_with_venue(
         material.push_str(&format!("{name}\0{hash}\n"));
         if name == "manuscript.pdf" {
             prompt.push_str(&format!(
-                "=== manuscript.pdf === sha256 {hash}, file in the input directory"
+                "=== manuscript.pdf === sha256 {hash}, staged as input/manuscript.pdf"
             ));
         } else {
             let content = std::str::from_utf8(&bytes)
@@ -204,7 +204,7 @@ pub fn review_with_venue(
         member: "reviewer".into(),
         stage: "paper-review".into(),
         prompt,
-        readable: vec![input],
+        readable: files.iter().map(|(name, _)| input.join(name)).collect(),
         out_dir: dir,
         schema: schema.clone(),
         timeout_s: cfg.timeout_s,

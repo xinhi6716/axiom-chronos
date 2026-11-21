@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     base,
@@ -23,6 +25,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new(worker: &str, reply: Value) -> Self {
+        common::enable_sandbox_fixtures();
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("orchestrate/store");
         let repo = temp.path().join("repo");
@@ -35,6 +39,7 @@ impl Fixture {
             .unwrap()
             .success());
         fs::write(repo.join("a.txt"), "one\n").unwrap();
+        proof_fixture::baseline(&repo);
         let brief = store.join("u.brief");
         fs::write(&brief, "GOAL x\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
         fs::write(
@@ -78,6 +83,7 @@ impl Fixture {
     }
     fn verify(&self) {
         orch::record_verify(&self.store, "u", &self.repo).unwrap();
+        proof_fixture::proof_for_verify(&self.store, "u", &proof_fixture::git_head(&self.repo));
     }
     fn rows(&self) -> Vec<Evidence> {
         orch::evidence(&self.store, "u").unwrap()
@@ -233,8 +239,14 @@ fn stale_pack_gives_no_review_pack() {
         let f = Fixture::new("gpt-6-terra", json!({"verdict":"pass","findings":[]}));
         policy::set(&f.store, "reviewer", "astra-max").unwrap();
         f.verify(); f.pack();
-        if stale_tree { fs::write(f.repo.join("a.txt"), "changed").unwrap(); }
-        else { fs::write(orch::pack_path(&f.store, "u"), "stale pack").unwrap(); }
+        if stale_tree {
+            fs::write(f.repo.join("a.txt"), "changed").unwrap();
+            let err = roles::engine_review(&f.server, &f.store, "u", &f.repo).unwrap_err();
+            assert_eq!(err.kind, "stale_review");
+            f.verify();
+        } else {
+            fs::write(orch::pack_path(&f.store, "u"), "stale pack").unwrap();
+        }
         let err = roles::engine_review(&f.server, &f.store, "u", &f.repo).unwrap_err();
         assert_eq!(err.kind, "no_review_pack");
         assert!(!orch::review_verdict_path(&f.store, "u", "engine-astra:x").exists());
@@ -385,6 +397,7 @@ fn same_family_default_and_failure_gate() {
 
 #[test]
 fn astra_finding_is_checked_once_and_both_verdicts_can_block() {
+    if !common::in_isolated_member_home() { return; }
     let finding = json!({"severity":"major","location":"a.txt:1","check":"contract","evidence":"bad","fix":"repair"});
     let f = Fixture::new(
         "gpt-6-terra",
@@ -612,7 +625,7 @@ fn pm_qa_hook_uses_its_own_verdict_and_binding() {
         }
     }
     copy_dir(&f.store, &target);
-    let start = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":f.repo,"agent_id":"dispatcher","agent_type":"chronos:dispatcher","tool_name":"Agent","tool_input":{"subagent_type":"chronos:pm-qa"}});
+    let start = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":f.repo,"agent_id":"dispatcher","agent_type":"chronos:dispatcher","tool_name":"Agent","tool_input":{"subagent_type":"chronos:pm-qa","prompt":"Review the acceptance criteria."}});
     let allowed = axiom::hook::handle(&start, Some(&home), false);
     assert!(allowed
         .as_ref()

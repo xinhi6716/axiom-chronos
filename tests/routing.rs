@@ -1,6 +1,25 @@
 use axiom::codex::routing::*;
+use axiom::orch::brief_gate::routed_store;
+
+fn for_attempt(
+    server: &axiom::codex::AppServer,
+    home: Option<&std::path::Path>,
+    store: &std::path::Path,
+    unit: &str,
+    attempt: &str,
+    role: &str,
+    brief: &axiom::orch::Brief,
+    model: Option<&str>,
+) -> axiom::base::Res<RoutingSnapshot> {
+    axiom::orch::brief_gate::for_attempt(server, store, unit, attempt, role, brief, model, || {
+        axiom::engine::policy::effective_models(home, store).map(|settings| settings.version)
+    })
+}
 use axiom::orch::receipts::*;
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 struct RunFixture {
     _temp: tempfile::TempDir,
     repo: std::path::PathBuf,
@@ -10,33 +29,16 @@ struct RunFixture {
 }
 impl RunFixture {
     fn new(route: &str, settings: &str) -> Self {
-        use std::{fs, process::Command};
+        use std::fs;
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
         fs::create_dir_all(repo.join("tests")).unwrap();
         fs::write(repo.join("tests/routing.py"), "import pathlib, unittest\nclass Routing(unittest.TestCase):\n    def test_routing_fixture(self):\n        self.assertEqual(pathlib.Path('src/mod.py').read_text(), 'implemented')\nunittest.main(verbosity=2)\n").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py", "tests/routing.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         let store = axiom::orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py tests/routing.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
@@ -46,9 +48,10 @@ impl RunFixture {
         } else {
             format!("CONTRACT routing fixture completes with the assigned model and effort\nTEST_MATRIX routing | behaviour | tests/routing.py::test_routing_fixture | fixture implementation completes | \"{}\" tests/routing.py\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n", common::python())
         };
+        let verify = proof_fixture::verify_with_quality(&store, "u1", "echo ok");
         fs::write(
             &path,
-            format!("GOAL build\nSCOPE src/mod.py tests/routing.py\nVERIFY echo ok\n{settings}\n{matrix}"),
+            format!("GOAL build\nSCOPE src/mod.py tests/routing.py\nVERIFY {verify}\n{settings}\n{matrix}"),
         )
         .unwrap();
         fs::write(
@@ -91,8 +94,7 @@ sys.stdin = Input()
             )
             .unwrap();
         }
-        let mut config = axiom::bridge::Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = axiom::bridge::Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![
             common::python(),
             wrapper.to_string_lossy().into_owned(),
@@ -101,6 +103,7 @@ sys.stdin = Input()
                 .join("tests/fakes/fake_codex.py")
                 .to_string_lossy()
                 .into_owned(),
+            format!("--fake-log={}", log.display()),
         ]);
         config.wsl = None;
         config.on_windows = false;

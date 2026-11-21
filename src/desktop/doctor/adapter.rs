@@ -11,11 +11,11 @@ pub(super) struct SettingsSnapshot {
     pub argon: bool,
     pub fast_cost: Option<crate::desktop::ux::seams::FastCost>,
 }
-pub(super) struct SettingsSource(pub std::path::PathBuf, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
+pub(super) struct SettingsSource(pub crate::base::Res<std::path::PathBuf>, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
 impl Source<SettingsSnapshot> for SettingsSource {
     fn poll(&mut self, cursor: Cursor) -> crate::base::Res<(Delta<SettingsSnapshot>, Cursor)> {
         Ok((Delta::Replace(SettingsSnapshot {
-            argon: crate::desktop::model::facade::usage::argon_every_round(&self.0),
+            argon: crate::desktop::model::facade::usage::argon_every_round(self.0.as_ref().map_err(Clone::clone)?),
             fast_cost: self.1.as_ref().and_then(|policy| policy.fast_cost()),
         }), cursor))
     }

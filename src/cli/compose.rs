@@ -13,9 +13,41 @@ use std::{
 pub fn compose() {
     static COMPOSED: OnceLock<()> = OnceLock::new();
     COMPOSED.get_or_init(|| {
+        crate::council::sandbox_guard::install_codex_launcher();
+        crate::bridge::codex_tool::install_unit_services();
+        crate::orch::ext::install_engine(crate::orch::ext::EngineCommands {
+            arena: crate::engine::arena::command,
+            help: crate::engine::pstack::help_command,
+            sharpen: crate::engine::pstack::sharpen_command,
+        });
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {
+            Ok(crate::slop::lint_diff(repo, base, head, layers)?
+                .into_iter()
+                .map(|v| serde_json::json!({
+                    "kind": "slop",
+                    "path": v.file,
+                    "line": v.line,
+                    "rule": v.rule_id,
+                    "why": v.why,
+                    "how": v.how,
+                    "message": v.for_worker(),
+                }))
+                .collect())
+        });
+        crate::orch::ext::install_setup(super::orch_upper);
+        crate::install_cli_schedule_ports();
+        crate::research_program::install_domain();
+        crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
+        crate::install_cli_evidence_gates();
+        crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
+        crate::compose_graph();
+        crate::compose_routines();
         for installed in [
+            crate::seams::install_conflict_oracle(Box::new(
+                crate::graph::conflicts::ConfiguredGraphConflictOracle,
+            )),
             crate::council::MemberUsage::install_claude_call(),
             crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),
             review_stats::install_store_source(Box::new(OrchReviewStoreSource)),
@@ -25,6 +57,10 @@ pub fn compose() {
             }
         }
     });
+}
+
+pub fn narrator_prose_passes(text: &str, digest: &str) -> bool {
+    crate::prose::against_digest(text, digest).is_empty()
 }
 
 struct OrchReviewStoreSource;
@@ -234,6 +270,8 @@ mod tests {
             model: "claude-experimental-x".into(),
             prompt: "compose adapter test".into(),
             cwd: dir.path().to_owned(),
+            config_home: dir.path().to_owned(),
+            data_home: dir.path().to_owned(),
             schema: json!({"type":"object","required":["answer"]}),
             timeout: Duration::from_secs(15),
         };

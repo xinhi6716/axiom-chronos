@@ -1,11 +1,13 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
     goal, orch,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -16,36 +18,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{accept}`\n")).unwrap();
         let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
         for (id, verify) in units {
             let brief = store.join(format!("{id}.brief"));
+            let verify = proof_fixture::verify_with_quality(&store, id, verify);
             fs::write(
                 &brief,
                 format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"),
@@ -54,8 +40,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(common::fake("fake_codex"));
         config.wsl = None;
         config.on_windows = false;
@@ -86,7 +71,7 @@ impl Fixture {
         orch::record_stage(&self.store, "astra", "gpt-6-astra", true).unwrap();
         fs::create_dir_all(self.store.join("astra")).unwrap();
         for file in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
-            fs::write(self.store.join("astra").join(file), "ok").unwrap();
+            fs::write(self.store.join("astra").join(file), if file == "plan.json" { "{}" } else { "ok" }).unwrap();
         }
         let mut g = goal::open(
             self.temp.path(),
@@ -208,7 +193,8 @@ fn registers_the_unit_in_the_dispatch_call() {
     let f = Fixture::new(&[], "echo accepted");
     fs::create_dir_all(f.store.join("briefs")).unwrap();
     let brief = f.store.join("briefs/new.md");
-    fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+    let verify = proof_fixture::verify_with_quality(&f.store, "new", "echo ok");
+    fs::write(&brief, format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
     let dispatch = |track: &str| {
         call(
             &f.bridge,

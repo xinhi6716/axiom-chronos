@@ -7,6 +7,7 @@ use std::fs;
 
 #[test]
 fn digest_lines_from_many_processes_stay_whole() {
+    axiom::compose_graph();
     const WRITERS: usize = 8;
     const LINES: usize = 40;
     if let Some((dir, i)) = child() {
@@ -35,6 +36,7 @@ fn digest_lines_from_many_processes_stay_whole() {
 
 #[test]
 fn memory_created_and_recorded_by_many_processes_keeps_every_entry() {
+    axiom::compose_graph();
     const WRITERS: usize = 8;
     if let Some((dir, i)) = child() {
         let memory = Memory::open(&dir).unwrap();

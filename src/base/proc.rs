@@ -1,4 +1,57 @@
 use super::{Failure, Res};
+
+pub(crate) trait ManagedChild: Send {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn stop(&mut self);
+}
+
+pub(crate) struct ManagedLaunch {
+    pub(crate) child: Box<dyn ManagedChild>,
+    pub(crate) stdin: Box<dyn std::io::Write + Send>,
+    pub(crate) stdout: Box<dyn std::io::Read + Send>,
+    pub(crate) stderr: Box<dyn std::io::Read + Send>,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) fixture_log: Option<FixtureLog>,
+}
+
+pub(crate) struct FixtureLog {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) pid: u32,
+}
+
+impl FixtureLog {
+    pub(crate) fn record(&self, line: &str) -> bool {
+        use std::io::Write;
+        let Some(data) = line.strip_prefix("AXIOM_FAKE_TRANSCRIPT ") else { return false };
+        let Ok(mut record) = serde_json::from_str::<serde_json::Value>(data) else { return false };
+        if let Some(pid) = record.get_mut("pid") {
+            *pid = self.pid.into();
+        }
+        let result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
+            file.lock()?;
+            writeln!(file, "{record}")
+        })();
+        if let Err(err) = result {
+            eprintln!("Could not record fixture transcript: {err}");
+        }
+        true
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ReadScope {
+    pub(crate) home: std::path::PathBuf,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) tree: std::collections::BTreeMap<String, String>,
+    pub(crate) files: Vec<std::path::PathBuf>,
+}
+
+impl ReadScope {
+    pub(crate) fn new(home: &std::path::Path, cwd: &std::path::Path) -> Self {
+        Self { home: home.into(), cwd: cwd.into(), tree: Default::default(), files: Vec::new() }
+    }
+}
 use std::{
     cell::Cell,
     io::Read,
@@ -27,6 +80,10 @@ fn has_console() -> bool {
 fn no_window(has_console: bool) -> bool {
     !has_console
 }
+pub fn checked_cmd(program: impl AsRef<std::ffi::OsStr>) -> Res<Command> {
+    super::locks::child_allowed()?;
+    Ok(cmd(program))
+}
 pub fn command(argv: &[String]) -> Command {
     let mut c = cmd(argv.first().map(String::as_str).unwrap_or(""));
     c.args(argv.iter().skip(1));
@@ -38,6 +95,7 @@ pub fn command(argv: &[String]) -> Command {
     c
 }
 pub fn spawn_group(command: &mut Command) -> std::io::Result<Child> {
+    super::locks::child_allowed().map_err(std::io::Error::other)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -50,6 +108,97 @@ pub fn spawn_group(command: &mut Command) -> std::io::Result<Child> {
     }
     command.spawn()
 }
+
+#[cfg(unix)]
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[&std::ffi::OsStr],
+    stderr: &Path,
+) -> std::io::Result<u32> {
+    use std::os::unix::process::CommandExt;
+    let mut command = checked_cmd(exe).map_err(std::io::Error::other)?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(stderr)?;
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[&std::ffi::OsStr],
+    _stderr: &Path,
+) -> std::io::Result<u32> {
+    use std::{io, os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            CreateProcessW, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION,
+            STARTUPINFOW,
+        },
+    };
+    super::locks::child_allowed().map_err(io::Error::other)?;
+    let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut line = Vec::new();
+    let slash = u16::from(b'\\');
+    let quote = u16::from(b'"');
+    for arg in std::iter::once(exe.as_os_str()).chain(args.iter().copied()) {
+        if !line.is_empty() {
+            line.push(u16::from(b' '));
+        }
+        line.push(quote);
+        let mut trailing = 0;
+        for code in arg.encode_wide() {
+            if code == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "nul in process argument"));
+            }
+            if code == quote {
+                line.extend(std::iter::repeat_n(slash, trailing + 1));
+            }
+            line.push(code);
+            trailing = if code == slash { trailing + 1 } else { 0 };
+        }
+        line.extend(std::iter::repeat_n(slash, trailing));
+        line.push(quote);
+    }
+    line.push(0);
+    unsafe {
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut child: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut child,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+        Ok(child.dwProcessId)
+    }
+}
+
 pub fn kill_pid_tree(pid: u32) -> Res<()> {
     #[cfg(unix)]
     if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
@@ -232,6 +381,7 @@ pub fn run_shell_env(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Res<ShellRun> {
+    super::locks::child_allowed()?;
     #[cfg(unix)]
     let args = vec!["sh".into(), "-c".into(), cmd.into()];
     #[cfg(windows)]

@@ -44,7 +44,7 @@ fn session_usage(argv: &[String], prompt: &str, repo: &Path, home: &Path) -> Res
     let session = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .and_then(|v| v["session_id"].as_str().map(str::to_owned));
-    let mut locations = Locations::from_env();
+    let mut locations = Locations::from_env().unwrap();
     locations.home = home.to_path_buf();
     // Only accept a transcript in this fresh working directory.
     let project = locations
@@ -133,6 +133,7 @@ fn limit_report(report: &mut AbReport, options: &AbOptions) {
 }
 
 fn run_ab(claude_argv: Option<String>, out_dir: &Path, options: AbOptions) -> Result<AbReport> {
+    axiom::compose_graph();
     if let Some(marker) = &options.marker {
         match fs::remove_file(marker) {
             Ok(()) => (),

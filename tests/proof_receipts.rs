@@ -15,6 +15,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(scope: &str) -> Self {
+        axiom::cli::compose::compose();
         let root = common::temp();
         let store = root.path().join("orchestrate/demo");
         fs::create_dir_all(store.join("reports")).unwrap();
@@ -315,6 +316,8 @@ fn self_check_uses_attempt_base_and_read_only_scoped_diff() {
     fs::write(repo.join("in.txt"), "new marker\n").unwrap();
     fs::write(repo.join("out.txt"), "peer marker\n").unwrap();
     fs::write(f.store.join("one.brief"), "GOAL test\nSCOPE in.txt\nVERIFY echo ok\nCONTEXT\nFAKE_SELFCHECK {\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}\n").unwrap();
+    common::enable_sandbox_fixtures();
+    axiom::cli::compose::compose();
     let log = f.root.path().join("fake.log");
     let flag = format!("--fake-log={}", log.display());
     let codex =
@@ -390,6 +393,8 @@ FAKE_SELFCHECK {answer}
 "),
     )
     .unwrap();
+    common::enable_sandbox_fixtures();
+    axiom::cli::compose::compose();
     let codex = AppServer::new(common::fake_codex(&[])).with_slots_home(f.root.path().join("slots"));
     let check = self_check::run(&codex, Some(f.root.path()), &f.store, "one", "a1", &repo)
         .expect("self-check completes");
@@ -433,7 +438,7 @@ fn follow_on_closes_obligation_only_with_matching_passing_matrix_on_verify_tree(
     let obligation = json!({"id":id,"kind":"check","file":"tests/external.rs","case":"regression","assertion":"assert the returned value","command":null});
     let row = |command: &str| orch::parse::MatrixRow {
         id: id.into(),
-        kind: "check".into(),
+        kind: orch::parse::MatrixKind::Check,
         file: "tests/external.rs".into(),
         case: "regression".into(),
         assertion: "assert the returned value".into(),

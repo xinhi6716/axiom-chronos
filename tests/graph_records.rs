@@ -3,6 +3,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 fn supports_edge(src_kind: &str, dst_kind: &str, kind: &str) {
+    axiom::compose_graph();
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -99,6 +100,7 @@ struct Records {
 }
 impl Records {
     fn new() -> Self {
+        axiom::compose_graph();
         let t = tempfile::tempdir().unwrap();
         let repo = t.path().join("repo");
         fs::create_dir_all(repo.join("src")).unwrap();

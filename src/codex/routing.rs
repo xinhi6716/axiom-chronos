@@ -1,48 +1,35 @@
 use crate::base::Res;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-pub fn for_attempt(
+pub struct RouteFields<'a> {
+    pub tier: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub risk: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteLine {
+    pub key: String,
+    pub tier: String,
+    pub effort: String,
+    pub risk: String,
+    pub reason: String,
+}
+
+pub fn resolve_attempt(
     server: &super::rpc::AppServer,
-    home: Option<&Path>,
     store: &Path,
     unit: &str,
     attempt_id: &str,
     role: &str,
-    brief: &crate::orch::parse::Brief,
+    brief: RouteFields<'_>,
+    fix: Option<FixRecord>,
+    map_line: Option<RouteLine>,
     explicit_model: Option<&str>,
+    settings_version: impl FnOnce() -> Res<String>,
 ) -> Res<RoutingSnapshot> {
     use crate::base::Failure;
-    if let Some(s) = read_snapshot(store, unit)? {
-        if s.attempt_id == attempt_id {
-            check_floor(s.tier, &s.model)?;
-            return Ok(s);
-        }
-    }
     let invalid = |s: String| Failure::new("invalid_argument", s);
-    let fix = read_fix(store, unit)?;
-    let map_line = if fix.is_none() {
-        let text = std::fs::read_to_string(store.join("modules.md")).unwrap_or_default();
-        let track = crate::orch::store::read_units(store)?
-            .into_iter()
-            .find(|u| u.id == unit)
-            .map(|u| u.track);
-        crate::orch::parse::parse_map(&text)
-            .ok()
-            .and_then(|m| {
-                m.modules
-                    .into_iter()
-                    .find(|m| Some(&m.id) == track.as_ref())
-            })
-            .and_then(|m| {
-                m.routing
-                    .iter()
-                    .find(|r| r.key == unit)
-                    .or_else(|| m.routing.iter().find(|r| r.key == "default"))
-                    .cloned()
-            })
-    } else {
-        None
-    };
     let brief_tier = brief
         .tier
         .as_deref()
@@ -57,8 +44,7 @@ pub fn for_attempt(
         .map_err(invalid)?;
     let brief_risk: Option<Risk> = brief
         .risk
-        .as_ref()
-        .map(|s| serde_json::from_value(serde_json::Value::String(s.clone())))
+        .map(|s| serde_json::from_value(serde_json::Value::String(s.into())))
         .transpose()
         .map_err(|e| invalid(format!("{e}")))?;
     let missing = || {
@@ -132,22 +118,27 @@ pub fn for_attempt(
         if explicit_model.is_some() {
             return Err(invalid("explicit model conflicts with routing".into()));
         }
-        if brief
-            .tier
-            .as_deref()
-            .is_some_and(|v| parse_tier(v).ok() != tier)
-            || brief
-                .effort
-                .as_deref()
-                .is_some_and(|v| parse_effort(v).ok() != effort)
-        {
+        let mismatches: Vec<_> = [
+            ("TIER", brief_tier.is_some() && brief_tier != tier),
+            ("EFFORT", brief_effort.is_some() && brief_effort != effort),
+            (
+                "RISK",
+                brief_risk
+                    .zip(risk)
+                    .is_some_and(|(given, routed)| given != routed),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, differs)| differs.then_some(field))
+        .collect();
+        if !mismatches.is_empty() {
             return Err(Failure::new(
                 "routing_mismatch",
-                "brief conflicts with routing",
+                format!("brief conflicts with routing: {}", mismatches.join(", ")),
             ));
         }
     }
-    let settings = crate::engine::policy::effective_models(home, store)?;
+    let settings_version = settings_version()?;
     let model = match explicit_model {
         Some(m) => m.to_owned(),
         None => {
@@ -166,7 +157,7 @@ pub fn for_attempt(
         model,
         rule,
         reason,
-        settings_version: Some(settings.version),
+        settings_version: Some(settings_version),
     };
     write_snapshot(store, &snapshot)?;
     Ok(snapshot)
@@ -366,24 +357,4 @@ pub fn read_snapshot(store: &Path, unit: &str) -> Res<Option<RoutingSnapshot>> {
 }
 pub fn write_snapshot(store: &Path, record: &RoutingSnapshot) -> Res<()> {
     write(&snapshot_path(store, &record.unit), record)
-}
-
-pub fn routed_store(store: &Path) -> Res<bool> {
-    let text = match std::fs::read_to_string(store.join("modules.md")) {
-        Ok(text) => text,
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                || e.kind() == std::io::ErrorKind::InvalidData =>
-        {
-            return Ok(false)
-        }
-        Err(e) => return Err(crate::base::Failure::new("io", e.to_string())),
-    };
-    Ok(crate::orch::parse::parse_map(&text).is_ok_and(|map| {
-        !map.modules.is_empty()
-            && map
-                .modules
-                .iter()
-                .all(|m| m.routing.iter().any(|r| r.key == "default"))
-    }))
 }

@@ -1,5 +1,6 @@
 pub use super::RoutineStatus;
 use super::{
+    followup,
     store::{LaunchRecord, Outcome, PendingRetry, State, Store},
     Cause, Event, LaunchRequest, Routine, WishLauncher,
 };
@@ -145,8 +146,13 @@ impl Drop for RetryGuard<'_> {
 pub fn status(store: &Store, clock: &dyn Clock) -> Res<Vec<RoutineStatus>> {
     let now = clock.now_ms();
     let state = store.state()?;
-    Ok(store
-        .routines()?
+    let routines = store.routines()?;
+    let followup = routines
+        .iter()
+        .any(|routine| followup::builtin(&routine.id))
+        .then(|| store.followup())
+        .transpose()?;
+    Ok(routines
         .into_iter()
         .map(|routine| {
             let last = state
@@ -176,7 +182,8 @@ pub fn status(store: &Store, clock: &dyn Clock) -> Res<Vec<RoutineStatus>> {
                             (Some("failed".into()), Some(message.clone()))
                         }
                     };
-                    (Some(record.at_ms), outcome, error)
+                    let saved = followup.as_ref().and_then(|state| state.outcome(record));
+                    (Some(record.at_ms), saved.map(str::to_owned).or(outcome), error)
                 }
                 None => (None, None, None),
             };
@@ -220,6 +227,12 @@ pub fn retry(
         .into_iter()
         .find(|r| r.id == routine_id)
         .ok_or_else(|| Failure::new("not_found", "routine not found"))?;
+    if followup::builtin(routine_id) {
+        return Err(Failure::new(
+            "builtin_retry_refused",
+            "built-in routines cannot replay claimed actions",
+        ));
+    }
     let now = clock.now_ms();
     let token = LiveToken::acquire();
     let request = store.update_state(|state| {
@@ -337,6 +350,18 @@ pub(crate) fn tick_while(
         if !keep_going() {
             break;
         }
+        let builtin = followup::builtin(&routine.id);
+        let services = || {
+            launcher
+                .followup_services()
+                .map(|services| services.run(store, clock, approval))
+                .ok_or_else(|| {
+                    Failure::new(
+                        "routine_runtime_unavailable",
+                        "built-in routine runtime is not configured",
+                    )
+                })
+        };
         let scheduled = store.update_state(|state| {
             let slot = due(&routine, state.last_due_ms.get(&routine.id).copied(), now)?;
             state.last_due_ms.insert(routine.id.clone(), slot);
@@ -349,7 +374,44 @@ pub(crate) fn tick_while(
                 wish: routine.wish.clone(),
                 cause: Cause::Schedule { due_ms },
             };
-            records.push(run(store, now, request, launcher, approval)?);
+            if builtin {
+                let result = services().and_then(|run| match routine.id.as_str() {
+                    "maintain-verify" => run
+                        .work
+                        .maintenance_directory(&routine.project_dir)
+                        .and_then(|dir| run.begin_maintenance(&routine, &dir)),
+                    "laya-distill" => run
+                        .distill(&format!("slot:{due_ms}"))
+                        .map(|_| format!("distill:{due_ms}")),
+                    _ => Err(Failure::new(
+                        "invalid_schedule",
+                        "this built-in requires an issue event",
+                    )),
+                });
+                records.push(append(store, now, request, result_outcome(result))?);
+            } else {
+                records.push(run(store, now, request, launcher, approval)?);
+            }
+        }
+        if routine.id == "repro" {
+            if let Ok(run) = services() {
+                for (source, result) in run.poll_project(&routine)? {
+                    let request = LaunchRequest {
+                        routine: routine.id.clone(),
+                        project_dir: routine.project_dir.clone(),
+                        wish: routine.wish.clone(),
+                        cause: Cause::Event {
+                            id: source.event_id,
+                            kind: super::EventKind::GithubIssue,
+                            url: format!(
+                                "https://github.com/{}/issues/{}",
+                                source.issue.repo, source.issue.number
+                            ),
+                        },
+                    };
+                    records.push(append(store, now, request, result_outcome(result))?);
+                }
+            }
         }
         for event in events.iter().filter(|event| {
             routine.triggers.iter().any(|trigger| {
@@ -363,14 +425,35 @@ pub(crate) fn tick_while(
             let request = LaunchRequest {
                 routine: routine.id.clone(),
                 project_dir: routine.project_dir.clone(),
-                wish: format!("{}\n\n{}\n{}", routine.wish, event.title, event.url),
+                wish: format!(
+                    "{}\n\n{}\n{}",
+                    routine.wish,
+                    event.title.replace(['\r', '\n'], " "),
+                    event.url
+                ),
                 cause: Cause::Event {
                     id: event.id.clone(),
                     kind: event.kind.clone(),
                     url: event.url.clone(),
                 },
             };
-            records.push(run(store, now, request, launcher, approval)?);
+            if builtin {
+                let result = services().and_then(|run| match routine.id.as_str() {
+                    "triage" => run
+                        .begin_triage(&routine, event)
+                        .map(|source| source.event_id),
+                    "repro" => run
+                        .begin_repro(&routine, event, i64::MAX)
+                        .map(|source| format!("watch:{}", source.event_id)),
+                    _ => Err(Failure::new(
+                        "invalid_trigger",
+                        "this built-in requires a schedule",
+                    )),
+                });
+                records.push(append(store, now, request, result_outcome(result))?);
+            } else {
+                records.push(run(store, now, request, launcher, approval)?);
+            }
         }
     }
     Ok(records)
@@ -392,6 +475,21 @@ fn run_inner(
     approval: &dyn PersonApproval,
     pending_token: Option<&str>,
 ) -> Res<LaunchRecord> {
+    let configured_wish = match &request.cause {
+        Cause::Schedule { .. } => Some(request.wish.as_str()),
+        Cause::Event { url, .. } => request
+            .wish
+            .strip_suffix(url)
+            .and_then(|wish| wish.strip_suffix('\n'))
+            .and_then(|wish| wish.rsplit_once("\n\n"))
+            .map(|(wish, _)| wish),
+    };
+    let policy = super::ports().and_then(|ports| {
+        followup::check_playbook(configured_wish.and_then(ports.classify).unwrap_or_default())
+    });
+    if let Err(error) = policy {
+        return append_launch(store, now, request, result_outcome(Err(error)), pending_token);
+    }
     let serialized =
         serde_json::to_vec(&request).map_err(|e| Failure::new("json", e.to_string()))?;
     let approval_request = ApprovalRequest {
@@ -409,6 +507,30 @@ fn run_inner(
             },
         },
     };
+    append_launch(store, now, request, outcome, pending_token)
+}
+
+fn result_outcome(result: Res<String>) -> Outcome {
+    match result {
+        Ok(id) => Outcome::Launched { id },
+        Err(error) if error.kind == "denied" => Outcome::Denied,
+        Err(error) => Outcome::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
+fn append(store: &Store, now: i64, request: LaunchRequest, outcome: Outcome) -> Res<LaunchRecord> {
+    append_launch(store, now, request, outcome, None)
+}
+
+fn append_launch(
+    store: &Store,
+    now: i64,
+    request: LaunchRequest,
+    outcome: Outcome,
+    pending_token: Option<&str>,
+) -> Res<LaunchRecord> {
     let record = LaunchRecord {
         routine: request.routine.clone(),
         cause: request.cause.clone(),

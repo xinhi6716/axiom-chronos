@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 
 use axiom::{
     bridge::server::{call, Bridge, Config},
@@ -36,39 +39,23 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         member_setup();
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture\n").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_completion_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(
             store.join("modules.md"),
             "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
         )
         .unwrap();
         let brief = store.join("u1.brief");
-        fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+        let verify = proof_fixture::verify_with_quality(&store, "u1", "echo ok");
+        fs::write(&brief, format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
         fs::write(
             store.join("units.tsv"),
             format!(
@@ -83,8 +70,7 @@ impl Fixture {
             {"match":"AXIOM-ENGINE adjudicator needs_check", "reply":{"decision":"pass","reason":"capture confirms the check", "evidence":["E1"]}},
             {"match":"AXIOM-ENGINE verifier", "reply":{"findings":[{"finding":1,"status":"rejected","reason":"the contract is already satisfied"}]}}
         ]).to_string()).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut cmd = common::fake("fake_codex");
         cmd.push(format!("--fake-script={}", script.display()));
         cmd.push(format!("--fake-log={}", log.display()));
@@ -185,7 +171,12 @@ fn of_kind<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 #[test]
 fn needs_manual_wish_finishes_through_adjudicator() {
     let f = Fixture::new();
-    let policy = f.orch(json!(["policy", "set", "adjudicator", "on"]));
+    let policy = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+        .args(["orch", "--store", f.store.to_str().unwrap(), "--json", "policy", "set", "adjudicator", "on"])
+        .env("AXIOM_HOME", f.temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
+        .output()
+        .unwrap();
     let capture = f.temp.path().join("capture.txt");
     fs::write(&capture, "E1: checked manually\n").unwrap();
     f.build_and_review(
@@ -202,12 +193,10 @@ fn needs_manual_wish_finishes_through_adjudicator() {
         "echo ok"
     ]));
     assert_eq!(full["status"], "completed", "fulltest: {full}");
+    proof_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
     let result = f.invoke("goal", json!({"session":"s","status":"done"}));
     assert_eq!(result["goal"]["status"], "done", "goal: {result}");
-    assert_eq!(
-        policy["status"], "completed",
-        "adjudicator policy: {policy}"
-    );
+    assert!(policy.status.success(), "adjudicator policy: {policy:?}");
     let decisions = fs::read_to_string(f.store.join("decisions.md")).unwrap_or_default();
     assert!(decisions
         .lines()
@@ -218,15 +207,16 @@ fn needs_manual_wish_finishes_through_adjudicator() {
     assert_eq!(adjudication[0]["data"]["on_behalf_of_person"], true);
     assert_eq!(adjudication[0]["data"]["decision"], "pass");
     let log = f.turn("AXIOM-ENGINE adjudicator needs_check", "max");
-    let turn = log
+    let turn_index = log
         .iter()
-        .find(|v| {
+        .position(|v| {
             v["method"] == "turn/start"
                 && v["params"]["input"]
                     .to_string()
                     .contains("AXIOM-ENGINE adjudicator needs_check")
         })
         .unwrap();
+    let turn = &log[turn_index];
     let thread = &turn["params"]["threadId"];
     assert_eq!(
         log.iter()
@@ -234,10 +224,10 @@ fn needs_manual_wish_finishes_through_adjudicator() {
             .count(),
         1
     );
-    let start = log
+    let start = log[..turn_index]
         .iter()
         .rev()
-        .find(|v| v["method"] == "thread/start" && v["time"].as_f64() < turn["time"].as_f64())
+        .find(|v| v["method"] == "thread/start")
         .unwrap();
     assert!(
         start["params"].get("developerInstructions").is_none(),
@@ -273,7 +263,7 @@ fn approval_runs_exactly_once() {
                 "--digest",
                 digest,
             ])
-            .env("AXIOM_DATA_HOME", f.temp.path())
+            .env("AXIOM_HOME", f.temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .output()
             .unwrap()
     };

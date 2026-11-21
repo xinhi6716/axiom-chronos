@@ -77,7 +77,7 @@ pub fn load(store: &Path) -> Res<Policy> {
     let fields: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
     if fields.get("reviewer").is_none()
-        && crate::codex::routing::routed_store(store).unwrap_or(false)
+        && crate::orch::brief_gate::routed_store(store).unwrap_or(false)
     {
         p.reviewer = ReviewerMode::AstraMax;
     }

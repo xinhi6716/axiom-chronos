@@ -81,6 +81,7 @@ fn all_unresolved_fails_recall() {
 }
 #[test]
 fn holdout_through_index() {
+    axiom::compose_graph();
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graph/holdout/resolution");
     let home = tempfile::tempdir().unwrap();

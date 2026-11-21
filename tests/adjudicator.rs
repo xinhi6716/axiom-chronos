@@ -23,6 +23,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(reply: Value) -> Self {
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("store");
         let repo = temp.path().join("repo");
@@ -247,16 +248,25 @@ fn council_answer_and_overturn() {
 }
 #[test]
 fn fix_rounds_apply_only_waives_remaining_failures() {
-    let f = Fixture::new(json!({}));
+    let f = Fixture::new(json!({"decision":"waive","reason":"ok","evidence":["E1"]}));
+    f.enable();
+    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(&f.repo).status().unwrap().success());
+    let brief = f.store.join("u.brief");
+    fs::write(&brief, "GOAL fixture\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
+    fs::create_dir(f.repo.join("src")).unwrap();
+    let scope = ["src/a".to_string()];
+    let base = orch::snapshot(&f.repo, &scope);
+    fs::write(f.repo.join("src/a"), "fixture").unwrap();
+    let tree = orch::snapshot(&f.repo, &scope);
     fs::write(
         f.store.join("units.tsv"),
-        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n",
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display()),
     )
     .unwrap();
-    verdict(
-        &f.store,
-        json!([{ "severity":"major" },{"severity":"blocker"},{"severity":"minor"}]),
-    );
+    fs::write(f.store.join("reports/u.verdict.json"), json!({
+        "unit":"u", "tree":tree, "verdict":"fail",
+        "findings":[{"severity":"major"},{"severity":"blocker"},{"severity":"minor"}]
+    }).to_string()).unwrap();
     for (kind, exit_code) in [("run", 0), ("verify", 0), ("review", 1)] {
         orch::append_evidence(
             &f.store,
@@ -270,15 +280,17 @@ fn fix_rounds_apply_only_waives_remaining_failures() {
                 }
                 .into(),
                 exit_code,
-                commit: "abc".into(),
+                commit: if kind == "run" { base.clone() } else { tree.clone() },
                 ts: "now".into(),
             },
         )
         .unwrap();
     }
-    orch::append_evidence(&f.store, "u", &orch::waive_row(1, "already", "abc", false)).unwrap();
+    orch::append_evidence(&f.store, "u", &orch::waive_row(1, "already", &tree, false)).unwrap();
+    orch::brief_gate::pre_review_lint(&f.store, "u", &f.repo).unwrap();
+    orch::premise::record(&f.store, "u", "The premise is in src/a.", "git hash-object src/a").unwrap();
     let case = Case::FixRounds { unit: "u".into() };
-    let mut r = Ruling {
+    let block = Ruling {
         id: "adj-1".into(),
         decision: "block".into(),
         reason: "ok".into(),
@@ -286,9 +298,9 @@ fn fix_rounds_apply_only_waives_remaining_failures() {
         answer: None,
     };
     let before = orch::evidence(&f.store, "u").unwrap().len();
-    adjudicator::apply(&f.store, &case, &r).unwrap();
+    adjudicator::apply(&f.store, &case, &block).unwrap();
     assert_eq!(orch::evidence(&f.store, "u").unwrap().len(), before);
-    r.decision = "waive".into();
+    let r = ruling(f.run(&case, item(), false));
     adjudicator::apply(&f.store, &case, &r).unwrap();
     let rows = orch::evidence(&f.store, "u").unwrap();
     let ws = orch::waivers(&rows);

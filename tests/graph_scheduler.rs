@@ -9,6 +9,7 @@ use std::{fs, path::Path, time::Duration};
 fn module(id: &str, path: &str, owner: Option<&str>) -> Module {
     Module {
         id: id.into(),
+        kind: None,
         purpose: "x".into(),
         paths: vec![path.into()],
         depends: vec![],
@@ -22,6 +23,7 @@ fn module(id: &str, path: &str, owner: Option<&str>) -> Module {
     }
 }
 fn setup(home: &Path, linked: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    axiom::compose_graph();
     let repo = home.join("repo");
     fs::create_dir_all(repo.join("a")).unwrap();
     fs::create_dir_all(repo.join("b")).unwrap();

@@ -1,10 +1,11 @@
 use super::{
-    add_dirs, checked, excerpt, json_in, quota, run_process, spawn_failure, Answer, Ask, End,
+    checked, excerpt, json_in, launch_member, quota, run_process, spawn_failure, Answer, Ask, End,
     ARGV_LIMIT_UTF16,
 };
 use crate::{
-    base::{proc, schema, Res},
-    council::{evidence::{agy_evidence, plain_path, PlanTemp}, Status, ARGON_MODEL, ENV},
+    base::{schema, Res},
+    council::{evidence::plain_path, Status, ARGON_MODEL},
+    sandbox::provider::Provider,
 };
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
@@ -24,7 +25,7 @@ fn token_count(value: &Value) -> Option<u64> {
     let input = find(&["promptTokenCount", "input_tokens", "inputTokens"]);
     let output = find(&["candidatesTokenCount", "output_tokens", "outputTokens"]);
     if input.is_some() || output.is_some() {
-        return Some(input.unwrap_or(0) + output.unwrap_or(0));
+        return input.unwrap_or(0).checked_add(output.unwrap_or(0));
     }
     match value {
         Value::Object(map) => map.values().find_map(token_count),
@@ -157,33 +158,25 @@ pub(in crate::council) fn ask_agy(
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    match agy_evidence(&ask, schema_path) {
-        Err(e) => Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
-        Ok(None) => ask_agy_direct(command, ask.cwd, ask, schema_path, model),
-        Ok(Some(view)) => ask_agy_direct(
-            command,
-            ask.cwd,
-            Ask {
-                prompt: view.prompt.clone(),
-                cwd: &view.cwd,
-                readable: &view.readable,
-                schema: ask.schema,
-                timeout: ask.timeout,
-                stop: ask.stop,
-                raw_path: ask.raw_path,
-            },
-            schema_path,
-            model,
-        ),
-    }
+    ask_with_leaves(command, ask, schema_path, model, "")
 }
-fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_path: &Path, model: &str) -> Answer {
+
+pub(in crate::council) fn ask_argon_with_leaves(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, leaves: &str) -> Answer {
+    ask_with_leaves(command, ask, schema_path, ARGON_MODEL, leaves)
+}
+
+fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path, model: &str, leaves: &str) -> Answer {
+    ask.prompt.push_str(leaves);
+    ask_agy_direct(command, ask, schema_path, model)
+}
+fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
+    let configured = argv.len();
     if ask.prompt.encode_utf16().count() > ARGV_LIMIT_UTF16 {
-        return ask_agy_stdin_direct(command, project, ask, schema_path, model);
+        return ask_agy_stdin(command, ask, schema_path, model);
     }
     argv.extend([
         "--model".to_string(),
@@ -198,7 +191,6 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
         "--mode".to_string(),
         "plan".to_string(),
     ]);
-    add_dirs(&mut argv, ask.readable);
     if argv
         .iter()
         .map(|a| a.encode_utf16().count() + 3)
@@ -206,24 +198,20 @@ fn ask_agy_direct(command: &Res<Vec<String>>, project: &Path, ask: Ask, schema_p
         + ask.prompt.encode_utf16().count()
         > COMMAND_LINE_LIMIT_UTF16
     {
-        return ask_agy_stdin_direct(command, project, ask, schema_path, model);
+        return ask_agy_stdin(command, ask, schema_path, model);
     }
     argv.extend(["--print".to_string(), ask.prompt.clone()]);
-    let mut child = proc::command(&argv);
-    child.current_dir(plain_path(ask.cwd));
-    child.env_remove(ENV);
-    let _temp = match PlanTemp::open(&mut child, project, schema_path) {
-        Ok(temp) => temp,
-        Err(e) => return spawn_failure(e),
+    let child = match launch_member(Provider::Agy, &argv, configured, &ask, Some(schema_path)) {
+        Ok(child) => child,
+        Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
     };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
         child,
         None,
         limit,
-        ask.stop,
         "argon",
-        ask.raw_path,
+        &ask,
         &mut |_| true,
     ) {
         Ok(f) => f,
@@ -272,37 +260,11 @@ pub(in crate::council) fn ask_agy_stdin(
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    match agy_evidence(&ask, schema_path) {
-        Err(e) => Answer::bad(Status::Failed, 0, format!("agy evidence isolation: {e}")),
-        Ok(None) => ask_agy_stdin_direct(command, ask.cwd, ask, schema_path, model),
-        Ok(Some(view)) => ask_agy_stdin_direct(
-            command,
-            ask.cwd,
-            Ask {
-                prompt: view.prompt.clone(),
-                cwd: &view.cwd,
-                readable: &view.readable,
-                schema: ask.schema,
-                timeout: ask.timeout,
-                stop: ask.stop,
-                raw_path: ask.raw_path,
-            },
-            schema_path,
-            model,
-        ),
-    }
-}
-fn ask_agy_stdin_direct(
-    command: &Res<Vec<String>>,
-    project: &Path,
-    ask: Ask,
-    schema_path: &Path,
-    model: &str,
-) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
+    let configured = argv.len();
     argv.extend([
         "--model".to_owned(),
         model.to_owned(),
@@ -318,26 +280,21 @@ fn ask_agy_stdin_direct(
         "--mode".to_owned(),
         "plan".to_owned(),
     ]);
-    add_dirs(&mut argv, ask.readable);
     let input = format!(
         "{}\n",
         json!({"event":"user","message":{"role":"user","content":[{"type":"text","text":ask.prompt}]}})
     );
-    let mut child = proc::command(&argv);
-    child.current_dir(plain_path(ask.cwd));
-    child.env_remove(ENV);
-    let _temp = match PlanTemp::open(&mut child, project, schema_path) {
-        Ok(temp) => temp,
-        Err(e) => return spawn_failure(e),
+    let child = match launch_member(Provider::Agy, &argv, configured, &ask, Some(schema_path)) {
+        Ok(child) => child,
+        Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
     };
     let limit = ask.timeout + Duration::from_secs(30);
     let finished = match run_process(
         child,
         Some(input),
         limit,
-        ask.stop,
         "argon",
-        ask.raw_path,
+        &ask,
         &mut |_| true,
     ) {
         Ok(f) => f,

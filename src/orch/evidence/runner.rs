@@ -1,0 +1,439 @@
+use super::*;
+
+pub fn accept_output_path(store: &Path, module: &str) -> PathBuf {
+    store.join("reports").join(format!("{module}.accept.txt"))
+}
+
+pub fn scratch_dir(store: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(store.join("scratch"), |path, part| path.join(part))
+}
+
+/// The build lane of `module` (its own Cargo target), leased while the value lives; None
+/// when `repo` is not an eligible Cargo repository.
+pub fn module_lane(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+) -> Res<Option<crate::storage::lane::Lane>> {
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    crate::storage::lane::acquire(&home, repo, &owner, module)
+}
+
+/// The module (track) of `unit`.
+pub(super) fn unit_module(store: &Path, unit: &str) -> Res<String> {
+    read_units(store)?
+        .into_iter()
+        .find(|u| u.id == unit)
+        .map(|u| u.track)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))
+}
+
+/// The build lane of the module of `unit`.
+pub fn unit_lane(store: &Path, unit: &str, repo: &Path) -> Res<Option<crate::storage::lane::Lane>> {
+    module_lane(store, &unit_module(store, unit)?, repo)
+}
+
+/// Where a command's Cargo builds land.
+#[derive(Clone, Copy)]
+pub(super) enum Build<'a> {
+    /// The repository's shared warm target: FULL TEST.
+    Shared,
+    /// The lane of a module for unit VERIFY and TEST_MATRIX.
+    Lane(&'a str),
+    /// Module ACCEPT uses the portable language in the module's lane.
+    Accept(&'a str),
+}
+
+pub(super) fn run_scratch(
+    store: &Path,
+    command: &str,
+    repo: &Path,
+    dir: &Path,
+    build: Build,
+) -> Res<(ShellRun, Option<usize>)> {
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
+    let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
+    let result = (|| {
+        crate::orch::validation::check_build_space()?;
+        let (mut env, runtime) = crate::orch::validation::scratch_environment(
+            dir,
+            repo,
+            &home,
+            std::env::var_os("AXIOM_LAYA_ORT_LIB"),
+        )?;
+        crate::orch::validation::append_row(
+            &store.join("evidence/environment.jsonl"),
+            &serde_json::json!({"command": command,"scratch":dir,"runtime":runtime}),
+        )?;
+        let lane = match build {
+            Build::Shared => {
+                env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+                None
+            }
+            Build::Lane(module) | Build::Accept(module) => {
+                crate::orch::validation::lease_build_lane(repo, module, &mut env)?
+            }
+        };
+        let run = match build {
+            Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
+            Build::Lane(_) => base::proc::run_shell_env,
+        };
+        let result = run(command, repo, Duration::from_secs(1800), &env)?;
+        Ok((result, lane.map(|(number, _lease)| number)))
+    })();
+    drop(lease);
+    let cleanup =
+        crate::storage::retention::remove_scratch(&home, dir, &owner, "unit_ended", false);
+    if cleanup.outcome != "done" {
+        return Err(Failure::new("storage", cleanup.outcome));
+    }
+    result
+}
+
+pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
+    record_accept_with_lane(store, module, repo).map(|(result, _)| result)
+}
+
+pub(in crate::orch) fn record_accept_with_lane(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+) -> Res<(ShellRun, Option<usize>)> {
+    let m = map(store)?
+        .modules
+        .into_iter()
+        .find(|m| m.id == module)
+        .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
+    let units: Vec<_> = read_units(store)?
+        .into_iter()
+        .filter(|u| u.track == module && u.superseded_by().is_none())
+        .collect();
+    let scopes = units
+        .iter()
+        .map(|u| {
+            crate::orch::validation::gates::check_unit_ceiling(store, repo, &u.id)?;
+            unit_brief(store, &u.id).map(|b| b.scope)
+        })
+        .collect::<Res<Vec<_>>>()?;
+    let candidate = snapshot(repo, &m.paths);
+    let (result, lane) = run_scratch(
+        store,
+        &m.accept_command,
+        repo,
+        &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
+        Build::Accept(module),
+    )?;
+    if snapshot(repo, &m.paths) != candidate {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "ACCEPT changed the candidate; discarded its unit results",
+        ));
+    }
+    if result.exit_code == 0 {
+        crate::orch::validation::check_legacy_symbols(store, module, repo)?;
+    }
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    crate::storage::ensure_dir(
+        &home,
+        &store.join("reports"),
+        crate::storage::Class::Evidence,
+        &owner,
+    )?;
+    base::atomic_write(&accept_output_path(store, module), result.output.as_bytes()).map_err(io)?;
+    for (u, scope) in units.into_iter().zip(scopes) {
+        append_check(
+            store,
+            &u.id,
+            repo,
+            &row(
+                "accept",
+                &m.accept_command,
+                result.exit_code,
+                snapshot(repo, &scope),
+            ),
+        )?;
+    }
+    Ok((result, lane))
+}
+pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    let mut matching = Vec::new();
+    if !base::wish_store(&home, &owner.project, owner.wish.as_deref()).is_ok_and(|p| p == store) {
+        return Ok(matching);
+    }
+    let goals = match std::fs::read_dir(home.join("goals")) {
+        Ok(goals) => goals,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(matching),
+        Err(e) => return Err(io(e)),
+    };
+    for entry in goals {
+        let entry = entry.map_err(io)?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(session) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if session.is_empty()
+            || session.len() > 64
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            continue;
+        }
+        let Some(goal) = load_goal(&path)? else {
+            continue;
+        };
+        if crate::orch::store::store_for_goal(&home, &goal).is_ok_and(|p| p == store) {
+            matching.push((session.to_owned(), goal));
+        }
+    }
+    Ok(matching)
+}
+
+pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
+    use crate::storage::{preflight, Policy};
+
+    let (home, _) = crate::orch::store::storage_context(store)?;
+    let mut session_goal = None;
+    for (session, goal) in store_goals(store)? {
+        if !(goal.status == "active"
+            || goal.status == "blocked" && goal.reason.as_deref() == Some(preflight::REASON))
+        {
+            continue;
+        }
+        let path = home.join("goals").join(format!("{session}.json"));
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(io)?;
+        if session_goal
+            .as_ref()
+            .is_none_or(|(time, _, _)| modified > *time)
+        {
+            session_goal = Some((modified, session, goal));
+        }
+    }
+    let policy = Policy::load(&home)?;
+    let need = preflight::need(
+        &policy,
+        preflight::Kind::Wish,
+        session_goal
+            .as_ref()
+            .and_then(|(_, _, goal)| goal.need_bytes),
+        Some(repo),
+        None,
+    )?;
+    if let Some(check) = preflight::guard(
+        &home,
+        &*preflight::os_probe(),
+        &policy,
+        &[repo, &home],
+        preflight::Kind::Wish,
+        need,
+    )? {
+        let line = check.owner_line();
+        if let Some((_, session, _)) = &session_goal {
+            let path = home.join("goals").join(format!("{session}.json"));
+            let _guard = crate::orch::lock_store(&home.join("goals"))?;
+            if let Some(mut goal) = load_goal(&path)? {
+                if crate::orch::store_for_goal(&home, &goal)? == store
+                    && (goal.status == "active"
+                        || (goal.status == "blocked"
+                            && goal.reason.as_deref() == Some(preflight::REASON)))
+                {
+                    goal.status = "blocked".into();
+                    goal.note = Some(line.clone());
+                    goal.reason = Some(preflight::REASON.into());
+                    goal.interjection = None;
+                    goal.batch = None;
+                    base::atomic_write(
+                        &path,
+                        &serde_json::to_vec_pretty(&goal).map_err(|e| invalid(e.to_string()))?,
+                    )
+                    .map_err(io)?;
+                }
+            }
+        }
+        preflight::notify_paused(
+            store,
+            preflight::EVENT_DISK_PAUSE,
+            &check,
+            serde_json::json!({"unit": unit, "stage": "verify"}),
+        )?;
+        return Err(Failure::new(preflight::REASON, line));
+    }
+    Ok(())
+}
+
+fn load_goal(path: &Path) -> Res<Option<base::goal::Goal>> {
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| Failure::new("invalid_json", e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io(e)),
+    }
+}
+
+pub type RequiredReviews = fn(&Path) -> Res<Vec<&'static str>>;
+pub static REQUIRED_REVIEWS: std::sync::OnceLock<RequiredReviews> = std::sync::OnceLock::new();
+
+fn required_reviews(store: &Path) -> Res<Vec<&'static str>> {
+    if let Some(load) = REQUIRED_REVIEWS.get() {
+        return load(store);
+    }
+    if store.join("policy.json").try_exists().map_err(io)? {
+        return Err(Failure::new(
+            "seam_not_installed",
+            "Install the engine reviewer policy projection before VERIFY",
+        ));
+    }
+    Ok(if crate::orch::brief_gate::routed_store(store)? {
+        vec!["engine-astra:"]
+    } else {
+        vec![]
+    })
+}
+
+pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
+    if let Some(u) = read_units(store)?.iter().find(|u| u.id == unit) {
+        u.refuse_superseded()?;
+    }
+    let rows = evidence(store, unit)?;
+    let base = rows
+        .iter()
+        .rev()
+        .find(|r| r.kind == "run")
+        .filter(|r| r.exit_code == 0)
+        .ok_or_else(|| {
+            invalid(format!(
+                "unit {unit} has no completed worker run to verify; dispatch it with codex_run"
+            ))
+        })?
+        .commit
+        .as_str();
+    let brief = unit_brief(store, unit)?;
+    guard_verify(store, unit, repo)?;
+    let module = unit_module(store, unit)?;
+    let tree = snapshot(repo, &brief.scope);
+    let cached = if store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
+        crate::orch::validation::verify_reuse_for_tree(
+            store,
+            &module,
+            repo,
+            &brief.verify,
+            Some(&tree),
+        )?
+    } else {
+        None
+    };
+    let run = |command: &str| {
+        run_scratch(
+            store,
+            command,
+            repo,
+            &scratch_dir(store, &[unit, &format!("verify-{}", base::unique())]),
+            Build::Lane(&module),
+        )
+        .map(|(result, _)| result)
+    };
+    let mut result = match cached {
+        Some(pass) => ShellRun {
+            exit_code: 0,
+            output: pass["output"]
+                .as_str()
+                .ok_or_else(|| invalid("cached ACCEPT has no output"))?
+                .into(),
+            timed_out: false,
+        },
+        None => run(&brief.verify)?,
+    };
+    if result.exit_code == 0
+        && !result.timed_out
+        && base.starts_with("tree:")
+        && tree.starts_with("tree:")
+        && base != tree
+    {
+        let targets =
+            crate::orch::validation::caller_verify_targets(repo, base, &tree, &brief.scope)?;
+        if !targets.is_empty() {
+            let mut command = String::from("cargo test --locked --offline --no-fail-fast");
+            for name in targets {
+                if name.contains('"') {
+                    return Err(invalid(format!(
+                        "unrepresentable Cargo test target: {name}"
+                    )));
+                }
+                command.push_str(&format!(" --test \"{name}\""));
+            }
+            crate::orch::validation::parse_portable(&command)?;
+            let callers = run(&command)?;
+            result
+                .output
+                .push_str(&format!("\n$ {command}\n{}", callers.output));
+            result.exit_code = callers.exit_code;
+            result.timed_out = callers.timed_out;
+        }
+    }
+    if result.exit_code == 0 && !result.timed_out && !brief.test_matrix.is_empty() {
+        let behavior = brief
+            .test_matrix
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.kind.as_str(),
+                    "new" | "repro" | "behaviour" | "failure" | "edge"
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let outcomes = if base.starts_with("tree:") && tree.starts_with("tree:") {
+            mutation::probe(store, unit, repo, base, &tree, &behavior)?
+        } else {
+            vec![serde_json::json!({"status":"NOT_RUN","reason":"missing run or VERIFY tree"})]
+        };
+        for mut outcome in outcomes {
+            outcome["unit"] = serde_json::json!(unit);
+            outcome["tree"] = serde_json::json!(tree);
+            outcome["attempt_id"] = serde_json::json!(current_attempt(store, unit)?);
+            if outcome["status"] == "FAIL" {
+                result.exit_code = 1;
+                result
+                    .output
+                    .push_str(&format!("\nmutation probe: {outcome}\n"));
+            }
+            crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
+        }
+    }
+    if snapshot(repo, &brief.scope) != tree {
+        return Err(Failure::new(
+            "validation_key_stale",
+            "candidate changed during VERIFY",
+        ));
+    }
+    let dir = store.join("reports");
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    crate::storage::ensure_dir(
+        &home,
+        &dir,
+        crate::storage::Class::Evidence,
+        &owner,
+    )?;
+    base::atomic_write(
+        &dir.join(format!("{unit}.verify.txt")),
+        result.output.as_bytes(),
+    )
+    .map_err(io)?;
+    let required = required_reviews(store)?;
+    append_check_with_requirements(
+        store,
+        unit,
+        repo,
+        &row("verify", &brief.verify, result.exit_code, tree.clone()),
+        &required,
+    )?;
+    Ok(result)
+}

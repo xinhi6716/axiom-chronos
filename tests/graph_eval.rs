@@ -32,6 +32,7 @@ fn usage(n: u64) -> ClaudeUsage {
 }
 #[test]
 fn frozen_scenarios_seed_and_brief() {
+    axiom::compose_graph();
     let m = measure::load_manifest(fixtures()).unwrap();
     assert_eq!(m.version, 1);
     assert_eq!(m.frozen, "2026-11-12");

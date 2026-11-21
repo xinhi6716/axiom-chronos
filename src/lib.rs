@@ -40,3 +40,53 @@ pub mod prose;
 pub mod verify_harness;
 pub mod slop;
 pub mod sandbox;
+
+/// Installs the built-in graph transaction adapter for direct library use.
+/// An explicitly installed adapter takes precedence.
+pub fn compose_graph() {
+    crate::seams::install_default_graph_tx(&crate::graph::store::GraphTxAdapter);
+}
+
+pub fn compose_routines() {
+    routines::install_ports(routines::Ports {
+        skill: |name| {
+            let template = match name {
+                "benny/triage-automation-prompt" => {
+                    "pstack/automations/benny/templates/triage-automation-prompt.md"
+                }
+                "benny/reproduce-automation-prompt" => {
+                    "pstack/automations/benny/templates/reproduce-automation-prompt.md"
+                }
+                _ => return engine::pstack::skill(name),
+            };
+            engine::pstack_files::FILES
+                .iter()
+                .find(|(path, _)| *path == template)
+                .map(|(_, text)| (*text).to_owned())
+                .ok_or_else(|| base::Failure::new("missing_template", format!("missing shipped {template}")))
+        },
+        classify: |wish| playbook::classify(wish, "routine").map(playbook::id),
+    });
+}
+
+/// Assembles evidence providers at the crate boundary for the CLI composition root.
+fn install_cli_evidence_gates() {
+    crate::install_accept_gates!(
+        crate::engine::policy,
+        crate::engine::pstack,
+        crate::playbook,
+        crate::prose,
+        crate::linux::run_validation
+    )
+    .expect("install the CLI evidence gates");
+}
+
+fn install_cli_schedule_ports() {
+    orch::dag::install_ports(orch::dag::SchedulePorts {
+        pause: engine::interjections::paused,
+        checkpoint_required: |store, map| {
+            playbook::checkpoint_state(store, "goal.json", (map, None))
+                .map(|state| state == playbook::Checkpoint::Required)
+        },
+    });
+}

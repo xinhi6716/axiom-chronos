@@ -154,6 +154,7 @@ fn deduplicates_amendments_and_waivers_only_in_same_wish_and_project() {
 
 #[test]
 fn wishes_are_isolated_and_ingestion_is_revision_stable() {
+    axiom::compose_graph();
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
     let project = t.path().join("project");

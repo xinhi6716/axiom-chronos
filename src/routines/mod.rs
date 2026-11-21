@@ -1,3 +1,5 @@
+pub mod benny_config;
+pub mod followup;
 pub mod runner;
 pub mod store;
 
@@ -5,8 +7,25 @@ use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
+
+pub(crate) struct Ports {
+    pub skill: fn(&str) -> Res<String>,
+    pub classify: fn(&str) -> Option<&'static str>,
+}
+
+static PORTS: OnceLock<Ports> = OnceLock::new();
+
+pub(crate) fn install_ports(ports: Ports) {
+    PORTS.get_or_init(|| ports);
+}
+
+fn ports() -> Res<&'static Ports> {
+    PORTS.get().ok_or_else(|| {
+        Failure::new("seam_not_installed", "install routine providers during application composition")
+    })
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +92,10 @@ pub struct LaunchRequest {
 }
 pub trait WishLauncher: Send + Sync {
     fn launch(&self, request: &LaunchRequest) -> Res<String>;
+
+    fn followup_services(&self) -> Option<followup::Services<'_>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]

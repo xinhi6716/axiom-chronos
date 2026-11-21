@@ -16,6 +16,11 @@ use std::{
     },
 };
 
+fn temporary_home() -> tempfile::TempDir {
+    axiom::compose_routines();
+    tempfile::tempdir().unwrap()
+}
+
 fn routine() -> Routine {
     Routine {
         id: "my-routine".into(),
@@ -44,7 +49,7 @@ fn event() -> Event {
 
 #[test]
 fn schedule_coalesces_and_persists_across_restart() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut r = routine();
     r.triggers.clear();
@@ -74,7 +79,7 @@ fn schedule_coalesces_and_persists_across_restart() {
 
 #[test]
 fn event_redelivery_restart_matching_and_approval_request() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut r = routine();
     r.schedule = None;
@@ -128,7 +133,7 @@ fn event_redelivery_restart_matching_and_approval_request() {
 
 #[test]
 fn disabled_does_not_consume_event() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut r = routine();
     r.schedule = None;
@@ -154,7 +159,7 @@ fn disabled_does_not_consume_event() {
 
 #[test]
 fn denied_is_claimed_and_not_retried() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     store.put(&routine()).unwrap();
     let clock = FakeClock::new(1_000);
@@ -185,7 +190,7 @@ impl WishLauncher for FailingLauncher {
 }
 #[test]
 fn failed_launch_is_logged_and_not_retried() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut r = routine();
     r.schedule = None;
@@ -206,7 +211,7 @@ fn failed_launch_is_logged_and_not_retried() {
 
 #[test]
 fn status_reports_next_and_last_run() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut scheduled = routine();
     scheduled.id = "z-scheduled".into();
@@ -355,7 +360,7 @@ fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
         return;
     }
 
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     store.put(&routine).unwrap();
     let approval = Arc::new(FakeApproval::approving());
@@ -366,7 +371,7 @@ fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
         .args(["--exact", "retry_recovers_the_saved_request_after_a_process_exits_during_approval"])
         .env(CHILD_HOME, home.path())
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .status()
         .unwrap();
     assert_eq!(child.code(), Some(APPROVAL_EXIT), "child must exit at the approval boundary");
@@ -392,7 +397,7 @@ fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
 
 #[test]
 fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     std::fs::write(
         home.path().join("routines/state.json"),
@@ -440,7 +445,7 @@ fn retry_rechecks_approval_and_each_failed_attempt_has_its_own_claim() {
 
 #[test]
 fn event_retry_preserves_the_original_launch_context() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut original = routine();
     original.schedule = None;
@@ -463,7 +468,7 @@ fn event_retry_preserves_the_original_launch_context() {
 
 #[test]
 fn validation_and_store_operations() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     let mut r = routine();
     assert!(validate(&r).is_ok());
@@ -496,7 +501,7 @@ fn validation_and_store_operations() {
 
 #[test]
 fn concurrent_ticks_claim_once() {
-    let home = tempfile::tempdir().unwrap();
+    let home = temporary_home();
     let store = Store::open(home.path()).unwrap();
     store.put(&routine()).unwrap();
     let launcher = Arc::new(FakeLauncher::new());

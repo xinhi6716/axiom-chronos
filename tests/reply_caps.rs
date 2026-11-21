@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, call_body, tools::bound_reply, Bridge, Config},
@@ -25,10 +27,12 @@ fn check_commands_save_capture_and_summarize() {
         .success());
     fs::write(repo.path().join("a.txt"), "a").unwrap();
     fs::write(repo.path().join("emit.py"), "import sys\nprint('FIRST_MARKER')\nprint('x' * 120000)\nprint('error last failure')\nprint('LAST_MARKER')\nprint('test result: FAILED. 2 passed; 1 failed; 3 ignored;')\nsys.exit(1)\n").unwrap();
-    let command = format!("{} emit.py", common::python());
+    let command = format!("\"{}\" emit.py", common::python().replace('\\', "/"));
     let store = home.path().join("orchestrate/demo");
     fs::create_dir_all(store.join("reports")).unwrap();
     let brief = store.join("a.brief");
+    let accept_brief = store.join("b.brief");
+    fs::write(&accept_brief, "GOAL test\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
     fs::write(
         &brief,
         format!("GOAL test\nSCOPE a.txt\nVERIFY {command}\n"),
@@ -37,8 +41,8 @@ fn check_commands_save_capture_and_summarize() {
     fs::write(
         store.join("units.tsv"),
         format!(
-            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tm\tpending\t\t\t\t{}\n",
-            brief.display()
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tverify-only\tpending\t\t\t\t{}\nb\tm\tbuilt\t\t\t\t{}\n",
+            brief.display(), accept_brief.display()
         ),
     )
     .unwrap();
@@ -54,6 +58,9 @@ fn check_commands_save_capture_and_summarize() {
         "kind\tcommand\texit_code\tcommit\tts\nrun\tgpt-worker\t0\t\t1\n",
     )
     .unwrap();
+    let revision = proof_fixture::baseline(repo.path());
+    let tree = axiom::orch::snapshot(repo.path(), &["a.txt".into()]);
+    proof_fixture::quality_receipt(&store, "b", "1", &revision, &tree);
     let bridge = Bridge::new(Config {
         data_home: Some(home.path().into()),
         codex: Ok(common::fake("fake_codex")),
@@ -65,7 +72,8 @@ fn check_commands_save_capture_and_summarize() {
         let result = call(&bridge, "orch", &args);
         assert!(serde_json::to_vec(&result).unwrap().len() <= MAX_REPLY_BYTES);
         let payload = &result["structuredContent"];
-        let summary: Value = serde_json::from_str(payload["stdout"].as_str().unwrap()).unwrap();
+        let summary: Value = serde_json::from_str(payload["stdout"].as_str().unwrap())
+            .unwrap_or_else(|error| panic!("{cmd}: {error}: {payload}"));
         assert!(summary.get("output").is_none());
         assert_eq!(summary["tests"], json!({"passed":2,"failed":1,"ignored":3}));
         assert_eq!(
@@ -217,6 +225,7 @@ fn bound_replies_at_boundary_and_for_large_payloads() {
 
 #[test]
 fn unit_mode_omits_check_output_and_reports_accept_file() {
+    proof_fixture::compose();
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let store = home.path().join("orchestrate/demo");
@@ -253,7 +262,8 @@ fn unit_mode_omits_check_output_and_reports_accept_file() {
     let brief = store.join("a.brief");
     fs::write(
         &brief,
-        "GOAL test\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo check-marker\n",
+        format!("GOAL test\nRISK trivial\nSCOPE src/mod.py\nVERIFY {}\n",
+            proof_fixture::verify_with_quality(&store, "a", "echo check-marker")),
     )
     .unwrap();
     fs::write(
@@ -264,7 +274,7 @@ fn unit_mode_omits_check_output_and_reports_accept_file() {
         ),
     )
     .unwrap();
-    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo accept-marker`\n").unwrap();
+    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo accept-marker`\n").unwrap();
     let bridge = Bridge::new(Config {
         data_home: Some(home.path().into()),
         codex: Ok(common::fake("fake_codex")),

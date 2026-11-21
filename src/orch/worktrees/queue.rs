@@ -280,7 +280,7 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
             store,
             repo,
             &|path, _| {
-                let target = validation::lane_target(0);
+                let target = validation::lane_target(0)?;
                 fs::create_dir_all(&target).map_err(io)?;
                 let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
                 cargo_check(path, &target, space)

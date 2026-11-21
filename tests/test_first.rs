@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 struct RunFixture {
     _temp: tempfile::TempDir,
     repo: std::path::PathBuf,
@@ -8,39 +11,24 @@ struct RunFixture {
 }
 impl RunFixture {
     fn new(route: &str, settings: &str) -> Self {
-        use std::{fs, process::Command};
+        common::enable_sandbox_fixtures();
+        use std::fs;
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         let store = axiom::orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
-        fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
+        fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py tests/matrix.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
         let path = store.join("u1.brief");
+        let verify = proof_fixture::verify_with_quality(&store, "u1", "echo ok");
         let risk = if route.is_empty() { "RISK trivial\n" } else { "" };
         fs::write(
             &path,
-            format!("GOAL build\n{risk}SCOPE src/mod.py\nVERIFY echo ok\n{settings}\n"),
+            format!("GOAL build\n{risk}SCOPE src/mod.py\nVERIFY {verify}\n{settings}\n"),
         )
         .unwrap();
         fs::write(
@@ -54,8 +42,7 @@ impl RunFixture {
         let log = temp.path().join("codex.log");
         let wrapper = temp.path().join("fake.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-        let mut config = axiom::bridge::Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = axiom::bridge::Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![
             common::python(),
             wrapper.to_string_lossy().into_owned(),
@@ -64,6 +51,7 @@ impl RunFixture {
                 .join("tests/fakes/fake_codex.py")
                 .to_string_lossy()
                 .into_owned(),
+            format!("--fake-log={}", log.display()),
         ]);
         config.wsl = None;
         config.on_windows = false;
@@ -103,6 +91,138 @@ fn unrouted_store_needs_no_matrix() {
     RunFixture::matrix("passing").failure("red_invalid");
 }
 
+#[test]
+fn checkpointed_worker_keeps_its_lease_through_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["status"], "completed", "checkpointed finish must keep the lease through VERIFY and ACCEPT: {result}");
+    assert_eq!(result["accept"]["ran"], true, "the normal cycle must execute its automatic ACCEPT: {result}");
+    assert_eq!(f.rows().iter().filter(|r| r.kind == "accept").count(), 1);
+}
+
+#[test]
+fn pb48_verify_records_engine_observations_before_automatic_accept() {
+    let f = RunFixture::new("", "");
+    let result = f.run("terra");
+    assert_eq!(result["accept"]["ran"], true, "{result}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(f.store.join("reports/u1.json")).unwrap()).unwrap();
+    assert!(report.get("engine_verify").is_none(), "engine observations must preserve the public worker report shape");
+    let saved = std::fs::read(f.store.join("reports/u1.engine-verify.json")).ok();
+    assert!(saved.is_some(), "automatic ACCEPT needs a separately persisted engine VERIFY observation");
+    let observation: serde_json::Value = serde_json::from_slice(&saved.unwrap()).unwrap();
+    assert_eq!(observation["attempt_id"], result["attempt_id"], "automatic ACCEPT needs the engine's attempt-bound VERIFY observation");
+    let rows = f.rows();
+    let verify = rows.iter().find(|r| r.kind == "verify").unwrap();
+    assert_eq!(observation["tree"], verify.commit);
+    assert_eq!(observation["command"], verify.command);
+    assert_eq!(observation["exit"], verify.exit_code);
+    let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&f.repo).output().unwrap();
+    assert_eq!(observation["revision"], String::from_utf8(head.stdout).unwrap().trim());
+    let bytes = std::fs::read(f.store.join("reports/u1.verify.txt")).unwrap();
+    assert_eq!(observation["output_sha256"], axiom::seams::sha256_hex(&bytes));
+}
+
+fn claim_matrix(f: &RunFixture) -> String {
+    let axiom::orch::Begin::Run { attempt_id, .. } =
+        axiom::orch::begin_unit(&f.store, "u1", "terra", &f.repo, false).unwrap()
+    else { panic!("fixture must claim its unit") };
+    std::fs::copy(f._temp.path().join("test-template"), f.repo.join("tests/matrix.py")).unwrap();
+    attempt_id
+}
+
+#[test]
+fn new_row_must_fail_on_the_original_base() {
+    let f = RunFixture::matrix("normal");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git")
+        .args(args).current_dir(&f.repo).status().unwrap().success());
+    std::fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    std::fs::write(f.repo.join("verified.txt"), "present").unwrap();
+    git(&["add", "src/mod.py", "verified.txt"]);
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qm","working original"]);
+    let attempt = claim_matrix(&f);
+    std::fs::write(f.repo.join("src/mod.py"), "later break").unwrap();
+    git(&["-c","user.name=Test","-c","user.email=test@example.com","commit","-qam","different head"]);
+    let result = axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_invalid" && e.message.contains("row a")),
+        "a failure introduced after the claim must not count as original-base RED");
+    assert_eq!(std::fs::read_to_string(f.repo.join("src/mod.py")).unwrap(), "later break");
+}
+
+#[test]
+fn recorded_red_output_is_bound_to_its_row() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join(format!("reports/u1.{attempt}.red.b.txt"));
+    std::fs::write(&path, "FAIL: test_case\nchanged transcript\n").unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(result.is_err_and(|e| e.kind == "red_tampered" && e.message.contains("row b")),
+        "a replacement transcript containing the same failure name must be refused for row b");
+}
+
+#[test]
+fn rerun_does_not_wedge_red() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let count = f.rows().len();
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    assert_eq!(f.rows().len(), count, "retrying unchanged RED must reuse its row evidence");
+}
+
+#[test]
+fn rerun_does_not_trigger_red_tampered_when_content_unchanged() {
+    let f = RunFixture::matrix("normal");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    let path = f.store.join("checkpoints/u1.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cp["red_tree"] = serde_json::json!("tree:historical-aggregate");
+    std::fs::write(path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    let result = axiom::orch::lifecycle::validate_red(&f.store, "u1", &attempt, &f.repo);
+    assert!(matches!(result, Ok(true)), "unchanged per-row test bytes and evidence must survive aggregate tree drift: {result:?}");
+}
+
+#[test]
+fn stale_matrix_cannot_publish_after_the_disk_lease_changes() {
+    use std::{fs, time::{Duration, Instant}};
+    let f = RunFixture::matrix("lease");
+    let attempt = claim_matrix(&f);
+    axiom::orch::lifecycle::record_red(&f.store, "u1", &attempt, &f.repo).unwrap();
+    fs::write(f.repo.join("src/mod.py"), "implemented").unwrap();
+    fs::write(f.repo.join("verified.txt"), "yes").unwrap();
+    let store = &f.store;
+    let repo = &f.repo;
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| axiom::orch::lifecycle::final_matrix(store, "u1", repo, &attempt));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !repo.join(".git/matrix-entered").is_file() {
+            assert!(Instant::now() < until, "fixture matrix command must enter");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        axiom::orch::with_lock(store, false, || {
+            let path = store.join("claims.tsv");
+            fs::write(&path, fs::read_to_string(&path).unwrap().replace(&attempt, "2-successor")).unwrap();
+            Ok(())
+        }).unwrap();
+        fs::write(repo.join(".git/matrix-proceed"), "").unwrap();
+        worker.join().unwrap()
+    });
+    assert!(result.is_err_and(|e| e.kind == "conflict") && !f.rows().iter().any(|r| r.kind == "matrix")
+        && !store.join(format!("reports/u1.{attempt}.matrix.a.txt")).exists(),
+        "a changed disk lease must refuse matrix output and evidence before either is published");
+}
+
+#[test]
+fn zero_executed_tests_cannot_be_published_as_passing_matrix_proof() {
+    let f = RunFixture::matrix("zero");
+    f.failure("matrix_not_run");
+    let rows = f.rows();
+    assert!(!rows.iter().any(|r| r.kind == "matrix" && r.exit_code == 0)
+        && rows.iter().any(|r| r.kind == "matrix-not-run" && r.exit_code == 0),
+        "zero executed tests must retain their real exit without providing passing matrix evidence");
+}
+
 
 impl RunFixture {
     fn matrix(mode: &str) -> Self {
@@ -111,6 +231,11 @@ impl RunFixture {
         let test = r#"import pathlib,sys,unittest
 mode = sys.argv.pop() if len(sys.argv)>1 else 'normal'
 green = pathlib.Path('src/mod.py').read_text() == 'implemented'
+if mode == 'lease' and green:
+    import time
+    pathlib.Path('.git/matrix-entered').touch()
+    until = time.monotonic() + 8
+    while not pathlib.Path('.git/matrix-proceed').exists() and time.monotonic() < until: time.sleep(.01)
 if mode == 'compile':
     print('error[E0425]: could not compile'); sys.exit(1)
 if mode == 'missing': sys.exit(127)
@@ -128,7 +253,8 @@ unittest.main(verbosity=2)
 "#;
         std::fs::write(f._temp.path().join("test-template"), test).unwrap();
         let command = format!("\"{}\" tests/matrix.py {mode}", common::python());
-        std::fs::write(f.store.join("u1.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/ tests/\nVERIFY echo verified > verified.txt\nCONTRACT matrix behavior is protected\nTEST_MATRIX\na | behaviour | tests/matrix.py::test_case | checks implementation | {command}\nb | edge | tests/matrix.py::test_case | checks again | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n")).unwrap();
+        let verify = proof_fixture::verify_with_quality(&f.store, "u1", "echo verified > verified.txt");
+        std::fs::write(f.store.join("u1.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/ tests/\nVERIFY {verify}\nCONTRACT matrix behavior is protected\nTEST_MATRIX\na | behaviour | tests/matrix.py::test_case | checks implementation | {command}\nb | edge | tests/matrix.py::test_case | checks again | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n")).unwrap();
         let wrapper = f._temp.path().join("fake.py");
         let original = std::fs::read_to_string(&wrapper).unwrap();
         let hook = format!(r#"
@@ -168,7 +294,7 @@ sys.stdin = Input()
 fn verified_unit_never_refused() {
     let f=RunFixture::new("ROUTING\n  default sol/xhigh parser reason", "");
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"run".into(),command:"gpt-6-terra".into(),exit_code:0,commit:String::new(),ts:"now".into()}).unwrap();
-    axiom::orch::record_verify(&f.store,"u1",&f.repo).unwrap();
+    assert_eq!(axiom::orch::record_verify(&f.store,"u1",&f.repo).unwrap().exit_code, 0);
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"accept".into(),command:"echo ok".into(),exit_code:0,commit:axiom::orch::snapshot(&f.repo,&["src/mod.py".into()]),ts:"now".into()}).unwrap();
     assert!(matches!(axiom::orch::begin_unit(&f.store,"u1","sol",&f.repo,true).unwrap(),axiom::orch::Begin::Reused));
     axiom::orch::append_evidence(&f.store,"u1",&axiom::orch::Evidence{kind:"review".into(),command:"engine-astra:gpt-6-astra".into(),exit_code:0,commit:axiom::orch::snapshot(&f.repo,&["src/mod.py".into()]),ts:"now".into()}).unwrap();
@@ -236,7 +362,7 @@ fn matrix_runs_after_verify() {
     assert_eq!(turns[0]["params"]["outputSchema"]["title"],"axiom.self_check.v1");
 }
 #[test]
-fn every_codex_turn_of_a_unit_builds_in_its_module_lane() {
+fn writing_turns_build_in_the_module_lane_and_selfcheck_is_read_only() {
     let f = RunFixture::matrix("normal");
     std::fs::write(f.repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
     for args in [
@@ -254,16 +380,21 @@ fn every_codex_turn_of_a_unit_builds_in_its_module_lane() {
         .filter(|v: &serde_json::Value| v["method"] == "thread/start")
         .collect();
     assert_eq!(starts.len(), 3, "tests-first worker, worker and self-check: {log}");
-    let targets: Vec<&str> = starts
+    let (workers, selfcheck) = starts.split_at(2);
+    let targets: Vec<&str> = workers
         .iter()
         .map(|s| s["params"]["config"]["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"].as_str().unwrap_or("missing"))
         .collect();
     assert!(targets.iter().all(|t| *t == targets[0]), "{targets:?}");
     assert!(std::path::Path::new(targets[0]).ends_with(std::path::Path::new("lanes").join("m")), "{targets:?}");
-    for s in &starts {
+    for s in workers {
         let roots = s["params"]["config"]["sandbox_workspace_write"]["writable_roots"].as_array().unwrap();
         assert!(roots.iter().any(|root| root == targets[0]), "{s}");
     }
+    let review = &selfcheck[0]["params"];
+    assert_eq!(review["sandbox"], "read-only", "{review}");
+    assert!(review["config"]["shell_environment_policy"]["set"]["CARGO_TARGET_DIR"].is_null(), "{review}");
+    assert!(review["config"]["sandbox_workspace_write"].is_null(), "{review}");
 }
 #[test]
 fn matrix_failed_and_not_run() {

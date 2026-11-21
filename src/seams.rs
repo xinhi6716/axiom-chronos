@@ -10,6 +10,19 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+type CodexLauncher = fn(&[String], &[String], &crate::base::proc::ReadScope) -> Res<crate::base::proc::ManagedLaunch>;
+static CODEX_LAUNCHER: OnceLock<CodexLauncher> = OnceLock::new();
+
+pub(crate) fn install_codex_launcher(launch: CodexLauncher) {
+    CODEX_LAUNCHER.get_or_init(|| launch);
+}
+
+pub(crate) fn launch_codex(
+    argv: &[String], args: &[String], scope: &crate::base::proc::ReadScope,
+) -> Res<crate::base::proc::ManagedLaunch> {
+    CODEX_LAUNCHER.get().ok_or_else(|| Failure::new("sandbox_unavailable", "Codex sandbox launcher is not installed"))?(argv, args, scope)
+}
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn install<T: ?Sized>(slot: &OnceLock<Box<T>>, name: &str, adapter: Box<T>) -> Res<()> {
@@ -73,6 +86,8 @@ pub struct ClaudeRequest {
     pub model: String,
     pub prompt: String,
     pub cwd: PathBuf,
+    pub config_home: PathBuf,
+    pub data_home: PathBuf,
     pub schema: Value,
     pub timeout: Duration,
 }
@@ -135,13 +150,21 @@ pub trait GraphTx: Send + Sync {
 }
 
 static GRAPH_TX: OnceLock<Box<dyn GraphTx>> = OnceLock::new();
+static DEFAULT_GRAPH_TX: OnceLock<&'static dyn GraphTx> = OnceLock::new();
+
+pub(crate) fn install_default_graph_tx(adapter: &'static dyn GraphTx) {
+    DEFAULT_GRAPH_TX.get_or_init(|| adapter);
+}
 
 pub fn install_graph_tx(g: Box<dyn GraphTx>) -> Res<()> {
     install(&GRAPH_TX, "graph_tx", g)
 }
 
 pub fn graph_tx() -> Res<&'static dyn GraphTx> {
-    required(&GRAPH_TX, "graph_tx")
+    match DEFAULT_GRAPH_TX.get() {
+        Some(default) => Ok(GRAPH_TX.get().map_or(*default, Box::as_ref)),
+        None => required(&GRAPH_TX, "graph_tx"),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

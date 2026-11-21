@@ -158,7 +158,7 @@ fn registered_research_targets_open_their_actual_tab(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut model = demo::state();
     model.ux.research = seams(&temp_dir());

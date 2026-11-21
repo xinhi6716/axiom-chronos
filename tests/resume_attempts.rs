@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -16,6 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
@@ -54,8 +57,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![common::python(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned(), format!("--fake-log={}", temp.path().join("codex.log").display())]);
         config.wsl = None;
         config.on_windows = false;
@@ -100,13 +102,19 @@ fn dead_claim(f: &Fixture) -> Value {
         .args(["--exact", "claim_child", "--nocapture"])
         .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo).spawn().unwrap();
     let path = f.store.join("checkpoints/one.json");
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let mut opened = false;
     for _ in 0..200 {
-        if path.exists() { break; }
+        opened = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|cp| cp["attempt_id"].as_str().map(str::to_owned))
+            .is_some_and(|id| fs::read_to_string(&journal).unwrap_or_default().contains(&id));
+        if opened { break; }
         if child.try_wait().unwrap().is_some() { break; }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let checkpoint = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
     child.kill().ok(); child.wait().ok();
+    assert!(opened, "child claim must persist an open receipt before being killed");
     checkpoint.expect("child claim must write checkpoint")
 }
 
@@ -119,11 +127,11 @@ fn claim_child() {
         return;
     }
     if let Ok(home) = std::env::var("RESUME_BRIDGE_HOME") {
+        proof_fixture::compose();
         let log = std::path::Path::new(&home).join("codex.log");
         let wrapper = std::path::Path::new(&home).join("wrapper.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(PathBuf::from(&home));
+        let mut config = Config::from_home(Some(PathBuf::from(&home)));
         config.codex = Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]);
         config.wsl = None; config.on_windows = false;
         let bridge = Bridge::new(config);
@@ -251,9 +259,11 @@ fn kill_after_verify_no_extra_worker() {
 
 #[test]
 fn kill_after_review() {
+    proof_fixture::compose();
     let f = Fixture::new(&[("one", "echo ok")], "echo ok");
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
-    fs::write(f.store.join("one.brief"), "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\nFAKE_REVIEW {\"verdict\":\"pass\",\"findings\":[]}\n").unwrap();
+    let verify = proof_fixture::verify_with_quality(&f.store, "one", "echo ok");
+    fs::write(f.store.join("one.brief"), format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n")).unwrap();
     crash_cycle(&f, "after_review");
     let cp: Value = serde_json::from_slice(&fs::read(f.store.join("checkpoints/one.json")).expect("checkpoint must survive review crash")).unwrap();
     assert_eq!(cp["stage"], "reviewed");
@@ -275,6 +285,7 @@ fn tree_change_invalidates_evidence() {
     let _ = f.cycle("one");
     assert_eq!(turns(&f), before);
     fs::write(f.repo.join("src/mod.py"), "changed").unwrap();
+    common::refresh_brief_receipts(&f.store, &f.store.join("one.brief"));
     let _ = f.cycle("one");
     assert!(turns(&f) > before);
     assert_eq!(evidence_count(&f, "verify"), 2);
@@ -289,7 +300,13 @@ fn tree_change_invalidates_evidence() {
 
 #[test]
 fn resume_idempotent_for_verified() {
+    proof_fixture::compose();
     let f = Fixture::new(&[("one", "echo ok"), ("two", "echo ok")], "echo ok");
+    for unit in ["one", "two"] {
+        let verify = proof_fixture::verify_with_quality(&f.store, unit, "echo ok");
+        fs::write(f.store.join(format!("{unit}.brief")),
+            format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
+    }
     assert_eq!(f.cycle("one")["state"], "built");
     let before = turns(&f);
     let _ = f.cycle("one");
@@ -314,8 +331,7 @@ fn usage_child(store: &str, repo: &str, mode: &str) {
     let _ = fs::remove_file(home.join("codex.log"));
     let wrapper = home.join("usage-wrapper.py");
     fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-    let mut config = Config::from_env();
-    config.data_home = Some(home.clone());
+    let mut config = Config::from_home(Some(home.clone()));
     config.codex = Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), home.join("codex.log").to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]);
     config.wsl = None;
     config.on_windows = false;
@@ -329,16 +345,11 @@ fn usage_child(store: &str, repo: &str, mode: &str) {
                 assert!(std::time::Instant::now() < deadline, "worker did not start");
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            // claude_quick uses a plain prompt; the CLI fake expects stream-json input.
             let adapter = home.join("claude-adapter.py");
-            fs::write(&adapter, "import json,subprocess,sys\nprompt=sys.stdin.read()\nmessage={'type':'user','message':{'content':[{'type':'text','text':prompt}]}}\nsys.exit(subprocess.run(sys.argv[1:],input=json.dumps(message)+'\\n',text=True).returncode)\n").unwrap();
+            fs::write(&adapter, "import json,sys\nassert sys.stdin.read()\nprint(json.dumps({'type':'result','is_error':True,'result':\"You've hit your usage limit\"}))\n").unwrap();
             std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::to_string(&vec![
-                common::python(), adapter.to_string_lossy().into_owned(),
-                common::python(), "-I".into(),
-                common::repo_root().join("tests/fakes/fake_claude.py").to_string_lossy().into_owned(),
+                common::python(), "-I".into(), adapter.to_string_lossy().into_owned(),
             ]).unwrap());
-            std::env::set_var("FAKE_CLAUDE_SCENARIO", "limit");
-            std::env::set_var("FAKE_CLAUDE_RECORD", home.join("claude.json"));
             let claude = axiom::engine::calls::claude_quick(
                 std::path::Path::new(store),
                 &axiom::engine::calls::EngineCall {
@@ -387,6 +398,8 @@ fn interrupted_attempt_resume(mode: &str) {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "claim_child", "--nocapture"])
             .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo)
+            .env("AXIOM_HOME", f.temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
             .env("RESUME_BRIDGE_HOME", f.temp.path()).env("RESUME_USAGE_MODE", mode);
         if mode == "codex" { child.env("FAKE_USAGE_LIMIT", "1"); }
         assert!(child.status().unwrap().success(), "interruption must not count a run");
@@ -420,3 +433,67 @@ fn codex_usage_limit_resumes_same_attempt() { interrupted_attempt_resume("codex"
 
 #[test]
 fn claude_limit_caller_cancel_resumes_same_attempt() { interrupted_attempt_resume("claude_limit_caller_cancel"); }
+
+#[test]
+fn release_without_open_receipt_keeps_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::release_claim(&f.store, "one", &attempt_id).err().expect("release without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed settle must leave the claim in place");
+    assert!(f.store.join("checkpoints/one.json").exists(), "a failed settle must leave the checkpoint in place");
+}
+
+#[test]
+fn release_with_a_corrupt_experiment_settles_and_clears_the_claim() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } =
+        orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected claim") };
+    let dir = f.store.join("receipts/experiments");
+    fs::create_dir_all(&dir).unwrap();
+    let hash = axiom::seams::sha256_hex(attempt_id.as_bytes());
+    fs::write(dir.join(format!("{hash}.json")), b"{").unwrap();
+
+    let result = orch::release_claim(&f.store, "one", &attempt_id);
+    assert!(result.is_ok(), "a corrupt experiment must allow release to settle its claim: {result:?}");
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&attempt_id));
+    assert!(!f.store.join("checkpoints/one.json").exists());
+    orch::attempts::settle(&f.store, &attempt_id, orch::attempts::AttemptEnd::Failed,
+        &orch::attempts::Usage::default()).unwrap();
+    let journal = fs::read_to_string(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let rows: Vec<Value> = journal.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "a settlement retry must preserve the first terminal receipt");
+    assert_eq!(rows[1]["attempt_id"], attempt_id);
+    assert_eq!(rows[1]["end"], "interrupted");
+    assert!(rows[1]["evidence_errors"]["experiment"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn finish_without_open_receipt_keeps_claim_and_checkpoint() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "terra", &f.repo, false).unwrap() else { panic!("expected run") };
+    fs::remove_file(f.store.join("receipts/attempts.jsonl")).unwrap();
+    let err = orch::finish_unit(
+        &f.store,
+        "one",
+        &attempt_id,
+        &f.repo,
+        "terra",
+        "gpt-6.1-terra",
+        &json!({"status": "completed", "final_message": "done"}),
+    )
+    .err()
+    .expect("finish without a receipt must fail");
+    assert_eq!(err.kind, "attempt_not_open");
+    let claims = fs::read_to_string(f.store.join("claims.tsv")).unwrap();
+    assert!(claims.contains(&attempt_id), "a failed finish settle must leave the claim in place");
+    let cp_path = f.store.join("checkpoints/one.json");
+    assert!(cp_path.exists(), "a failed finish settle must leave the checkpoint in place");
+    let cp: Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    assert!(
+        cp.get("finished").is_none_or(Value::is_null),
+        "a failed finish settle must leave checkpoint.finished unset: {cp}"
+    );
+}

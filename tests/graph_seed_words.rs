@@ -19,6 +19,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 fn evaluate() -> Vec<Value> {
+    axiom::compose_graph();
     let manifest = measure::load_manifest(fixtures()).unwrap();
     assert_eq!(manifest.scenarios.len(), 12);
     manifest.scenarios.iter().map(|s| {
@@ -107,6 +108,7 @@ fn print_after() {
 
 #[test]
 fn ranking_snippets_scope_and_budget() {
+    axiom::compose_graph();
     use axiom::graph::{
         query::{explore, ExploreRequest, View},
         Direction,
@@ -164,6 +166,7 @@ fn ranking_snippets_scope_and_budget() {
 
 #[test]
 fn word_scores_deduplication_and_cjk_fallback() {
+    axiom::compose_graph();
     use axiom::graph::{
         query::{explore, ExploreRequest, View},
         types::{Batch, Direction, NodeSpec, SourceSpec},
@@ -250,6 +253,7 @@ fn word_scores_deduplication_and_cjk_fallback() {
 
 #[test]
 fn exact_then_alias_then_higher_fts_score() {
+    axiom::compose_graph();
     use axiom::graph::{
         query::{explore, ExploreRequest, View},
         types::{Batch, Direction, NodeSpec, SourceSpec},

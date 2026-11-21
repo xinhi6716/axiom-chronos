@@ -296,6 +296,7 @@ fn queued_promotes_in_submission_order_and_persists_counter() {
 
 #[test]
 fn pause_blocks_dispatch_until_applied_or_declined() {
+    axiom::cli::compose::compose();
     let (home, store) = setup();
     let id = submit(home.path(), "pause");
     interjections::classify(home.path(), "s", "pause_batch").unwrap();
@@ -396,6 +397,7 @@ fn new_interjection_inherits_oldest_outstanding_prior_state() {
 
 #[test]
 fn pause_does_not_replay_an_earlier_claim_as_a_start() {
+    axiom::cli::compose::compose();
     let (home, store) = setup();
     scheduler::claim(&store, "m").unwrap();
     let id = submit(home.path(), "pause");

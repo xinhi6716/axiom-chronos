@@ -183,14 +183,14 @@ fn nested_cache_survives_dirty_active_and_leased_cleanup() {
     f.register(&p);
     let policy = Policy::default();
     worktree::scan(&f.home, now()).unwrap();
-    retention::pressure_cleanup(&f.home, &policy, now()).unwrap();
+    retention::pressure_cleanup(&f.home, &policy, now(), &axiom::engine::build_id()).unwrap();
     assert!(nested.is_dir());
     fs::write(p.join("dirty"), "x").unwrap();
     assert_eq!(
         worktree::scan(&f.home, now()).unwrap()[0].state,
         State::Dirty
     );
-    retention::pressure_cleanup(&f.home, &policy, now()).unwrap();
+    retention::pressure_cleanup(&f.home, &policy, now(), &axiom::engine::build_id()).unwrap();
     assert!(nested.is_dir());
     fs::remove_file(p.join("dirty")).unwrap();
     f.merge(&p, "protected");
@@ -198,14 +198,14 @@ fn nested_cache_survives_dirty_active_and_leased_cleanup() {
         worktree::scan(&f.home, now()).unwrap()[0].state,
         State::Merged
     );
-    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now()).unwrap();
+    let plan = retention::plan(&f.home, &policy, Mode::Pressure, now(), &axiom::engine::build_id()).unwrap();
     assert!(plan
         .items
         .iter()
         .any(|item| item.path == normalize(&nested)));
     let ledger = Ledger::open(&f.home).unwrap();
     let lease = ledger.lease(&p).unwrap();
-    assert!(!retention::plan(&f.home, &policy, Mode::Pressure, now())
+    assert!(!retention::plan(&f.home, &policy, Mode::Pressure, now(), &axiom::engine::build_id())
         .unwrap()
         .items
         .iter()
@@ -358,7 +358,7 @@ fn shared_target_survives_one_worktree_removal() {
         normalize(&q).to_string_lossy().as_ref()
     );
     assert!(
-        !retention::plan(&f.home, &Policy::default(), Mode::Pressure, now())
+        !retention::plan(&f.home, &Policy::default(), Mode::Pressure, now(), &axiom::engine::build_id())
             .unwrap()
             .items
             .iter()
@@ -685,7 +685,7 @@ fn finished_worktree_target_reclaimed_unless_kept() {
         .set_meta(&cache, serde_json::json!({"keep":true}))
         .unwrap();
     worktree::scan(&f.home, now()).unwrap();
-    let plan = retention::plan(&f.home, &Policy::default(), Mode::Pressure, now()).unwrap();
+    let plan = retention::plan(&f.home, &Policy::default(), Mode::Pressure, now(), &axiom::engine::build_id()).unwrap();
     assert!(
         !plan.items.iter().any(|i| i.path == cache),
         "PL-133: a kept writer target must not enter a pressure plan"

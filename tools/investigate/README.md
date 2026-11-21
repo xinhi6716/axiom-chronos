@@ -81,8 +81,10 @@ independent review, missing usage recovery or a controlled performance run.
 `release_review.json` holds the second reader's per-sequence reading of the
 original release reasons (immediate refusal, contributing cause, reader class,
 disposition, note), keyed by seq and bound to each reason's sha256.
-`events.release_table` refuses a release with no reader row or a mismatched
-hash, and `events.py --releases` reads the file next to the module. `run.py`
+`release_classes.json` freezes the historical and Round 4 adjudicated classes
+by sequence. `events.py --releases` reads both files beside the module and
+rejects missing classes, duplicate sequences and mismatched reader hashes.
+`run.py` records both file hashes in `inputs.json` on recomputation. It also
 passes the fin wish id to `sessions.attribute_sessions`, which labels every log
 session attributed, mention_only or unrelated, and `cost_by_attribution` prices
 each class apart from the all-logs total. Failure rows carry `matched_gate`

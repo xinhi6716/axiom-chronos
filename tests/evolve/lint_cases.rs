@@ -43,6 +43,7 @@ fn missing_database_is_unobserved_without_creating_memory() {
 }
 #[test]
 fn current_lint_finds_bad_research_quote_and_collect_uses_all_in_window_goals() {
+    axiom::compose_graph();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let project = tmp.path().join("project");
@@ -124,6 +125,7 @@ fn old_database_is_read_without_migration_or_writes() {
 
 #[test]
 fn read_only_lint_matches_memory_checks() {
+    axiom::compose_graph();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let project = tmp.path().join("project");

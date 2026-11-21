@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -22,31 +25,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(with_goal: bool) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let home = temp.path();
         let repo = home.join("repo");
+        proof_fixture::init_repo(&repo);
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::baseline(&repo);
         fs::create_dir_all(home.join("storage")).unwrap();
         fs::write(
             home.join("storage/policy.json"),
@@ -93,7 +79,7 @@ impl Fixture {
             orch::record_stage(&store, "astra", "gpt-6-astra", true).unwrap();
             fs::create_dir_all(store.join("astra")).unwrap();
             for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
-                fs::write(store.join("astra").join(name), "ok").unwrap();
+                fs::write(store.join("astra").join(name), if name == "plan.json" { "{}" } else { "ok" }).unwrap();
             }
         }
         let wrapper = home.join("logged_codex.py");
@@ -205,7 +191,7 @@ fn bridge_pause_and_resume_reuses_worker_checkpoint() {
     assert_eq!(repeated["attempt_id"], first["attempt_id"]);
     assert_eq!(f.count("verify"), 0);
     assert_eq!(f.calls("thread/start"), 1);
-    f.space(1000);
+    f.space(110 * 1024 * 1024 * 1024);
     let second = f.cycle();
     assert_eq!(second["attempt_id"], first["attempt_id"], "{second}");
     assert_eq!(f.count("run"), 1);
@@ -235,7 +221,7 @@ fn orch_verify_pauses_then_succeeds() {
     assert_eq!(f.count("verify"), 0);
     assert_eq!(f.count("fixes"), 0);
     assert!(!f.repo.join("verify-marker").exists());
-    f.space(1000);
+    f.space(110 * 1024 * 1024 * 1024);
     let result = f.verify_cli();
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
     assert_eq!(f.count("verify"), 1);

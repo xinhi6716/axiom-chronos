@@ -137,6 +137,20 @@ fn releasing_last_unit_claim_notifies_a_verified_module() {
         "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu\ta1\tx\tt\tm\tdemo\t0\t\n",
     )
     .unwrap();
+    orch::hooks::on_claim(
+        &store,
+        &orch::attempts::AttemptOpen {
+            unit: Some("u".into()),
+            attempt_id: "a1".into(),
+            stage: "codex".into(),
+            role: "terra".into(),
+            model: "gpt-6.1-terra".into(),
+            effort: "high".into(),
+            reason: "fixture".into(),
+            claimed_ms: 100,
+        },
+    )
+    .unwrap();
     for (kind, command) in [
         ("run", "terra"),
         ("verify", "verify"),
@@ -200,9 +214,10 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
             .success());
     }
     let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+    let release_slow = temp.path().join("release-slow");
     for (unit, delay) in [
         ("fast", 100),
-        ("slow", 4000),
+        ("slow", 0),
         ("later", 100),
         ("rogue", 100),
     ] {
@@ -212,7 +227,12 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         } else {
             format!("{unit}.txt")
         };
-        fs::write(&brief, format!("GOAL build\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_DELAY_MS {delay}\nFAKE_WRITE {write}\n")).unwrap();
+        let gate = if unit == "slow" {
+            format!("FAKE_GATE {}\n", release_slow.display())
+        } else {
+            String::new()
+        };
+        fs::write(&brief, format!("GOAL build\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_DELAY_MS {delay}\nFAKE_WRITE {write}\n{gate}")).unwrap();
         units.push_str(&format!(
             "{unit}\t{unit}\tpending\t\t\t\t{}\n",
             brief.display()
@@ -298,6 +318,8 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
     .unwrap();
     let accept = call(&bridge, "orch", &json!({"project":"demo","args":["--json","accept","fast","--repo",repo]}))["structuredContent"].clone();
     assert_eq!(accept["status"], "completed", "{accept}");
+    let pack = call(&bridge, "orch", &json!({"project":"demo","args":["--json","review-pack","fast","--repo",repo]}))["structuredContent"].clone();
+    assert_eq!(pack["status"], "completed", "{pack}");
     let verdict = store.join("fast.verdict.json");
     fs::write(
         &verdict,
@@ -313,6 +335,7 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         !slow.is_finished(),
         "slow module finished before dependent was started"
     );
+    fs::write(release_slow, "release").unwrap();
     let rogue = spawn("rogue").join().unwrap();
     assert_eq!(rogue["error"]["kind"], "outside_scope", "{rogue}");
     assert_eq!(rogue["outside_scope"], json!(["outside.txt"]));
@@ -621,13 +644,12 @@ fn release_cancels_activities_and_cursor_handles_truncated_replay() {
 #[test]
 fn scheduled_workers_respect_codex_slot_cap() {
     use std::{
-        process::Command,
-        sync::Arc,
+        sync::{mpsc, Arc},
         thread,
         time::{Duration, Instant},
     };
     if std::env::var_os("DAG_SLOT_CHILD").is_none() {
-        let result = Command::new(std::env::current_exe().unwrap())
+        let result = axiom::base::proc::cmd(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "scheduled_workers_respect_codex_slot_cap",
@@ -664,7 +686,7 @@ fn scheduled_workers_respect_codex_slot_cap() {
             "fixture",
         ],
     ] {
-        assert!(Command::new("git")
+        assert!(axiom::base::proc::cmd("git")
             .args(args)
             .current_dir(&repo)
             .status()
@@ -673,9 +695,14 @@ fn scheduled_workers_respect_codex_slot_cap() {
     }
     let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
     let mut map = String::new();
+    let gate = home.join("release-first-worker");
     for unit in ["one", "two"] {
         let brief = store.join(format!("{unit}.brief"));
-        fs::write(&brief,format!("GOAL x\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_DELAY_MS 1200\nFAKE_WRITE {unit}.txt\n")).unwrap();
+        let mut text = format!("GOAL x\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_WRITE {unit}.txt\n");
+        if unit == "one" {
+            text.push_str(&format!("FAKE_GATE {}\n", gate.display()));
+        }
+        fs::write(&brief, text).unwrap();
         units.push_str(&format!(
             "{unit}\t{unit}\tpending\t\t\t\t{}\n",
             brief.display()
@@ -696,34 +723,42 @@ fn scheduled_workers_respect_codex_slot_cap() {
         &json!({"project":"demo","args":["--json","schedule","next","--timeout","0"]}),
     );
     assert_eq!(first["structuredContent"]["status"], "completed");
-    let launch = |unit: &'static str| {
+    let launch = |unit: &'static str, progress| {
         let b = Arc::clone(&bridge);
         let repo = repo.clone();
         thread::spawn(move || {
-            call(
-                &b,
-                "codex_run",
-                &json!({"project":"demo","unit":unit,"role":"terra","cwd":repo}),
-            )["structuredContent"]
-                .clone()
+            axiom::base::progress::scope(progress, || {
+                call(&b, "codex_run", &json!({"project":"demo","unit":unit,"role":"terra","cwd":repo}))
+                    ["structuredContent"].clone()
+            })
         })
     };
-    let one = launch("one");
+    let one = launch("one", None);
     let deadline = Instant::now() + Duration::from_secs(10);
     while axiom::codex::slots::occupancy(home).unwrap().total == 0 {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
     }
-    let two = launch("two");
+    let (queued, waiting) = mpsc::channel();
+    let progress = axiom::base::progress::Progress::new(Value::Null, move |event| {
+        if event["params"]["message"] == "waiting for a Codex slot" {
+            let _ = queued.send(());
+        }
+    });
+    let two = launch("two", Some(progress));
+    let contention_seen = waiting.recv_timeout(Duration::from_secs(45)).is_ok();
+    fs::write(&gate, "release").unwrap();
     let a = one.join().unwrap();
     let b = two.join().unwrap();
     assert_eq!(a["status"], "completed", "{a}");
     assert_eq!(b["status"], "completed", "{b}");
+    assert!(contention_seen, "the second worker must observe the first worker holding its slot");
     assert!(b["slot_wait_ms"].as_u64().unwrap_or(0) > 200, "{b}");
 }
 
 #[test]
 fn setup_commands_route_through_the_bridge() {
+    axiom::cli::compose::compose();
     let temp = common::temp();
     let home = temp.path();
     let repo = home.join("repo");

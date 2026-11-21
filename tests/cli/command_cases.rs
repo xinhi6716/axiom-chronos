@@ -8,7 +8,7 @@ use std::{
 };
 fn command(home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    c.env("AXIOM_HOME", home).env("AXIOM_DATA_HOME", home);
+    c.env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
     c.env_remove("ORCH_STORE");
     c
 }
@@ -136,7 +136,7 @@ fn pipe(
     let mut p = Command::new(exe)
         .arg(sub)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -194,7 +194,7 @@ fn bridge_hook_and_unicode_path() {
     let o = Command::new(&exe)
         .arg("doctor")
         .env("AXIOM_HOME", t.path())
-        .env("AXIOM_DATA_HOME", t.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("AXIOM_CLAUDE_CMD", &fake)
         .env("AXIOM_CODEX_CMD", &codex)
         .env("AXIOM_WSL_CMD", &fake)
@@ -216,6 +216,7 @@ fn bridge_hook_and_unicode_path() {
 }
 #[test]
 fn orch_and_memory() {
+    axiom::compose_graph();
     let t = common::temp();
     let store = t.path().join("store");
     for args in [

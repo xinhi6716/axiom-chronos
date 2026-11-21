@@ -34,10 +34,15 @@ pub struct Config {
     pub clock: Clock,
 }
 impl Config {
-    pub fn from_env() -> Self {
+    #[track_caller]
+    pub fn from_env() -> Res<Self> {
+        Ok(Self::with_home(base::axiom_home()?))
+    }
+
+    pub fn with_home(home: PathBuf) -> Self {
         Self {
             claude: base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
-            home: base::axiom_home(),
+            home,
             bin: std::env::current_exe().unwrap_or_default(),
             clock: Clock::system(),
         }

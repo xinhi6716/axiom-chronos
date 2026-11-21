@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 fn routed_store() -> tempfile::TempDir {
     let store = tempfile::tempdir().unwrap();
     fs::write(store.path().join("modules.md"), "## m\nPURPOSE test\nPATHS m\nDEPENDS none\nCONTRACT test\nACCEPT file `test`\nROUTING\n  default sol/xhigh standard reason\n").unwrap();
-    assert!(axiom::codex::routing::routed_store(store.path()).unwrap());
+    assert!(axiom::orch::brief_gate::routed_store(store.path()).unwrap());
     store
 }
 
@@ -43,7 +43,7 @@ fn unrouted_defaults_claude() {
         ReviewerMode::Claude
     );
     fs::create_dir(store.path().join("modules.md")).unwrap();
-    assert!(axiom::codex::routing::routed_store(store.path()).is_err());
+    assert!(axiom::orch::brief_gate::routed_store(store.path()).is_err());
     assert_eq!(
         policy::load(store.path()).unwrap().reviewer,
         ReviewerMode::Claude

@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{engine::policy, orch};
 use serde_json::{json, Value};
@@ -28,7 +30,8 @@ impl Fixture {
             assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
         }
         let brief = store.join("one.brief");
-        fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+        let verify = proof_fixture::verify_with_quality(&store, "one", "echo ok");
+        fs::write(&brief, format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
         fs::write(store.join("units.tsv"), format!(
             "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tm\tpending\t\t\t\t{}\n", brief.display()
         )).unwrap();
@@ -55,7 +58,8 @@ impl Fixture {
         codex.push(format!("--fake-script={}", self.script.display()));
         let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
             .arg("bridge")
-            .env("AXIOM_DATA_HOME", self.home.path())
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_HOME", self.home.path())
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&codex).unwrap())
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
