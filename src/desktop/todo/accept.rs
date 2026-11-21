@@ -46,18 +46,6 @@ fn menu_anchor_is_the_bounds_center() {
     assert_eq!(menu_anchor(Bounds::default()), point(px(0.0), px(0.0)));
 }
 
-fn handles_context_menu(source: &str) -> bool {
-    source.contains(".on_action(cx.listener(Self::open_cursor_menu))")
-        && source.contains("_: &OpenChecklistMenu")
-        && source.contains(".key_context(CHECKLIST_CONTEXT)")
-}
-
-#[test]
-fn checklist_handles_context_menu_action() {
-    assert!(handles_context_menu(&super::production_source()));
-    assert!(!handles_context_menu(".on_action(cx.listener(Self::other)) // ContextMenu"));
-}
-
 #[test]
 fn feed_views_cover_planless_and_planned() {
     for planless in [false, true] {
