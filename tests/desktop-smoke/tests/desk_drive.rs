@@ -234,6 +234,15 @@ fn perf_summary_reports_readiness_and_counts() {
 }
 
 #[test]
+fn perf_summary_reports_unknown_latency_without_samples() {
+    let absent = drive::perf_summary("{\"t\":\"pixel\",\"latency_us\":null}\n");
+    assert!(absent.contains("pixel_latency_max_us: unknown"),
+        "a missing latency sample must remain unknown: {absent}");
+    let zero = drive::perf_summary("{\"t\":\"pixel\",\"latency_us\":0}\n");
+    assert!(zero.contains("pixel_latency_max_us: 0"), "a measured zero is a valid sample: {zero}");
+}
+
+#[test]
 fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let session = session_in(dir.path());
