@@ -2,6 +2,7 @@
 mod guard;
 
 include!("fixtures/pstack_drift/resume.rs");
+include!("fixtures/pstack_drift/release_split.rs");
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -285,6 +286,7 @@ impl Fixture {
         };
         fixture.refresh_source();
         fixture.save_map();
+        fixture.save_potato_index("");
         fixture
     }
 
