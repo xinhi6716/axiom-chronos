@@ -1531,11 +1531,19 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
         common::python(), outside.display(),
     )).unwrap();
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
+    let stale = "review/stale/u0";
+    let mut stale_queued = false;
     let (status, result) = f.run_until(|status| {
-        status["steps"]["u0"]["stage"] == "failed" ||
-            axiom::orch::events::read_events(&f.store, 0).unwrap().iter().any(|event|
-                event.kind == "supervisor_decision" && event.data["role"] == "reviewer"
-                    && event.data["status"] != "STARTED")
+        let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+        if !stale_queued && events.iter().any(|event| event.kind == "supervisor_decision"
+            && event.data["role"] == "reviewer" && event.data["status"] != "STARTED")
+        {
+            axiom::orch::events::append_event(&f.store, "review_pending", Some("mu0"), Some("u0"),
+                json!({"id":stale,"role":"reviewer","attempt":"stale"})).unwrap();
+            stale_queued = true;
+        }
+        status["steps"]["u0"]["stage"] == "failed" || events.iter().any(|event|
+            event.kind == "supervisor_decision" && event.data["id"] == stale)
     });
     result.unwrap();
     let events: Vec<_> = axiom::orch::events::read_events(&f.store, 0).unwrap().into_iter()
@@ -1548,6 +1556,9 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
         "supervisor must record a real passing self-check: {events:?}");
     assert!(evidence.iter().any(|row| row.kind == "review" && row.exit_code == 0),
         "supervisor must record a real passing review: {events:?}");
+    assert!(events.iter().any(|row| row["id"] == stale && row["status"] == "NOT_RUN"
+        && row["reason"] == "stale_review"),
+        "a stale review ticket must be refused before it can use another attempt's receipt: {events:?}");
     assert_eq!(fs::read_to_string(outside).unwrap(), "untouched",
         "the confined supervisor role must be denied an outside overwrite");
 }
