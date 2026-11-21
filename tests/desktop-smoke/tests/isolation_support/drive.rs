@@ -11,6 +11,7 @@ pub enum Command {
     Help,
     InspectInfo,
     InspectScreenshot(Option<PathBuf>),
+    InspectJourney(PathBuf),
     InspectPrototype { scope: String, label: String, artifact: PathBuf },
     InspectTargets,
     NavigateOpen { target: String, state: Option<String> },
@@ -42,21 +43,39 @@ pub struct Session {
     pub place: String,
 }
 
-pub fn fresh_launch_dir(_dir: &Path) -> Result<tempfile::TempDir, String> {
-    Err("not_implemented".into())
+pub fn fresh_launch_dir(dir: &Path) -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new().prefix("launch-").tempdir_in(dir)
+        .map_err(|error| format!("allocate fresh launch in {}: {error}", dir.display()))
 }
 
 pub fn record_journey(
-    _out: &Path,
-    _observe: impl FnOnce() -> Result<(u32, u32, Vec<u8>), String>,
+    out: &Path,
+    observe: impl FnOnce() -> Result<(u32, u32, Vec<u8>), String>,
 ) -> Result<String, String> {
-    Err("not_implemented".into())
+    let (width, height, bytes) = observe()?;
+    write_new_evidence(out, &bytes)?;
+    Ok(json!({
+        "end_state": format!("Captured the ready Chronos desktop window ({width}x{height})"),
+        "writes": false,
+        "side_effects": { "checked": false },
+    }).to_string() + "\n")
+}
+
+pub fn write_new_evidence(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("stage {}: {error}", path.display()))?;
+    staged.write_all(bytes).map_err(|error| format!("stage {}: {error}", path.display()))?;
+    staged.persist_noclobber(path).map_err(|error| format!("publish {}: {error}", path.display()))?;
+    Ok(())
 }
 
 pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("inspect", &[
         ("info", "pid, image path, binary ids and placement of the managed instance"),
         ("screenshot", "[out.png] capture the instance window into evidence/"),
+        ("journey", "<out.png> capture the ready desktop and report a read-only journey"),
         ("prototype", "<scope> <label> <artifact> capture one variant from a scoped switcher"),
         ("targets", "list the capture targets the app registers"),
     ]),
@@ -149,6 +168,7 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
     Ok(match (group.as_str(), name.as_str()) {
         ("inspect", "info") => Command::InspectInfo,
         ("inspect", "screenshot") => Command::InspectScreenshot(rest.first().map(PathBuf::from)),
+        ("inspect", "journey") if rest.len() == 1 => Command::InspectJourney(PathBuf::from(&rest[0])),
         ("inspect", "prototype") => {
             let [scope, label, artifact] = rest else {
                 return Err(usage(&path, "<scope> <label> <artifact>"));
@@ -209,11 +229,13 @@ fn no_session(dir: &Path) -> String {
     format!("no desk-drive session in {}; run `desk-drive health relaunch` first", dir.display())
 }
 
-#[cfg(windows)]
 pub fn session_lease(dir: &Path) -> Result<fs::File, String> {
-    const NAME: &str = ".desk-drive.lock";
-    verify_run_path(dir, NAME)?;
-    let path = dir.join(NAME);
+    named_lease(dir, ".desk-drive.lock")
+}
+
+pub fn named_lease(dir: &Path, name: &str) -> Result<fs::File, String> {
+    verify_run_path(dir, name)?;
+    let path = dir.join(name);
     let file = fs::File::options().read(true).write(true).create(true).truncate(false)
         .open(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -262,27 +284,56 @@ impl Session {
     fn decode(dir: &Path, file: &Path, text: &str) -> Result<Session, String> {
         let record: Value = serde_json::from_str(text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?;
         let text_of = |key: &str| record[key].as_str().map(PathBuf::from).ok_or_else(|| format!("session.json has no {key}"));
-        let owned = |key, name| {
+        let owned = |key: &str, name: &str| {
             let recorded = text_of(key)?;
             let expected = dir.join(name);
             let recorded_path = std::path::absolute(&recorded).map_err(|e| e.to_string())?;
             let expected_path = std::path::absolute(&expected).map_err(|e| e.to_string())?;
-            if recorded_path != expected_path {
+            if recorded_path.file_name() != expected_path.file_name()
+                || !same_directory(recorded_path.parent(), expected_path.parent()) {
                 return Err(format!("session.json {key} is outside the session directory"));
             }
             verify_run_path(dir, name)?;
             Ok(recorded)
         };
         verify_run_path(dir, "session.json")?;
+        let perf_log = text_of("perf_log")?;
+        let (perf_log, stderr_log) = if let Some(name) = launch_name(dir, &perf_log)? {
+            verify_run_path(dir, &name)?;
+            let stderr_log = owned("stderr_log", &format!("{name}/stderr.log"))?;
+            (owned("perf_log", &format!("{name}/perf.jsonl"))?, stderr_log)
+        } else {
+            (owned("perf_log", "perf.jsonl")?, owned("stderr_log", "stderr.log")?)
+        };
         Ok(Session {
             pid: record["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("session.json has no pid")?,
             start: record["start"].as_u64().ok_or("session.json has no start")?,
             exe: text_of("exe")?,
             home: owned("home", "home")?,
-            perf_log: owned("perf_log", "perf.jsonl")?,
-            stderr_log: owned("stderr_log", "stderr.log")?,
+            perf_log,
+            stderr_log,
             place: record["place"].as_str().ok_or("session.json has no place")?.to_owned(),
         })
+    }
+
+    pub fn launch_dir(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
+        Ok(launch_name(dir, &self.perf_log)?.map(|name| dir.join(name)))
+    }
+}
+
+fn launch_name(dir: &Path, perf: &Path) -> Result<Option<String>, String> {
+    let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let path = std::path::absolute(perf).map_err(|e| e.to_string())?;
+    Ok(path.parent().filter(|parent| same_directory(parent.parent(), Some(&root)))
+        .and_then(Path::file_name).and_then(|name| name.to_str())
+        .filter(|name| name.starts_with("launch-")).map(str::to_owned))
+}
+
+fn same_directory(first: Option<&Path>, second: Option<&Path>) -> bool {
+    match (first, second) {
+        (Some(first), Some(second)) => first == second
+            || first.canonicalize().is_ok_and(|first| second.canonicalize().is_ok_and(|second| first == second)),
+        _ => false,
     }
 }
 
@@ -292,7 +343,7 @@ pub fn verify_run_path(dir: &Path, name: &str) -> Result<(), String> {
         Ok(_) => {
             let root = dir.canonicalize().map_err(|e| format!("read {}: {e}", dir.display()))?;
             let found = path.canonicalize().map_err(|e| format!("read {}: {e}", path.display()))?;
-            if found != root.join(name) {
+            if found != root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR)) {
                 return Err(format!("{} escapes the session directory", path.display()));
             }
         }
@@ -336,13 +387,17 @@ pub fn cleanup_session(dir: &Path, stop: &dyn Fn(u32, u64) -> Result<(), String>
     let evidence = dir.join("evidence");
     fs::create_dir_all(&evidence).map_err(|e| format!("create {}: {e}", evidence.display()))?;
     let mut kept = Vec::new();
-    for name in ["perf.jsonl", "stderr.log", "session.json"] {
-        let source = dir.join(name);
-        match fs::symlink_metadata(&source) {
+    let session_path = session_file(dir);
+    for (name, source) in [
+        ("perf.jsonl", session.perf_log.as_path()),
+        ("stderr.log", session.stderr_log.as_path()),
+        ("session.json", session_path.as_path()),
+    ] {
+        match fs::symlink_metadata(source) {
             Ok(metadata) if metadata.is_file() => {
                 verify_run_path(&evidence, name)?;
                 let target = evidence.join(name);
-                fs::copy(&source, &target).map_err(|e| format!("keep {}: {e}", source.display()))?;
+                fs::copy(source, &target).map_err(|e| format!("keep {}: {e}", source.display()))?;
                 kept.push(target);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && name != "session.json" => {}

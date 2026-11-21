@@ -204,7 +204,6 @@ pub struct Launched {
     exe: PathBuf,
     home: PathBuf,
     since: u64,
-    detached: bool,
     recorded_service: Mutex<Option<(u32, u64)>>,
 }
 pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched {
@@ -212,7 +211,8 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
     let launch = (|| {
         let chosen = launch_place(&try_monitors()?)?;
         FIRST.call_once(|| sweep_stale(&path));
-        spawn_isolated(exe, home, args, stderr, &path, chosen).map(|(launched, _)| launched)
+        spawn_isolated(exe, home, args, stderr, &path, chosen, |_, _| ())
+            .map(|(launched, _, ())| launched)
     })();
     launch.unwrap_or_else(|error: String| panic!("{error}"))
 }
@@ -232,9 +232,10 @@ pub fn sweep_stale(path: &Path) {
         },
     );
 }
-fn spawn_isolated(
+fn spawn_isolated<T>(
     exe: &Path, home: &Path, args: &[&str], stderr: Stdio, path: &Path, chosen: Place,
-) -> Result<(Launched, u64), String> {
+    on_spawn: impl FnOnce(u32, Place) -> T,
+) -> Result<(Launched, u64, T), String> {
     let since = filetime(SystemTime::now());
     let child = axiom::base::proc::cmd(exe)
         .args(args)
@@ -252,17 +253,17 @@ fn spawn_isolated(
         exe: exe.to_owned(),
         home: home.to_owned(),
         since,
-        detached: false,
         recorded_service: Mutex::new(None),
     };
+    let pid = launched.child.id();
+    let observer = on_spawn(pid, chosen);
     homes()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(home.to_owned(), since);
-    let pid = launched.child.id();
     let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
     record(path, pid, start);
-    Ok((launched, start))
+    Ok((launched, start, observer))
 }
 struct Search {
     pid: u32,
@@ -296,22 +297,21 @@ pub fn main_window(pid: u32) -> Result<HWND, String> {
         Ok(search.hwnd)
     }
 }
-pub fn launch_detached(
+pub fn launch_watched(
     exe: &Path,
     home: &Path,
     args: &[&str],
     stderr: Stdio,
     path: &Path,
-    save: impl FnOnce(u32, u64, Place) -> Result<(), String>,
-) -> Result<(u32, Place), String> {
+) -> Result<(Launched, u64, WindowWatch), String> {
     let chosen = launch_place(&try_monitors()?)?;
-    let (mut launched, start) = spawn_isolated(exe, home, args, stderr, path, chosen)?;
-    let pid = launched.child.id();
-    save(pid, start, chosen)?;
-    launched.detached = true;
-    Ok((pid, chosen))
+    spawn_isolated(exe, home, args, stderr, path, chosen, WindowWatch::start)
 }
 pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
+    stop_process(pid, start)?;
+    stop_serve_since(home, Duration::from_secs(10), Some(start))
+}
+pub fn stop_process(pid: u32, start: u64) -> Result<(), String> {
     stop_if_same(pid, start);
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(pid, start) {
@@ -320,7 +320,7 @@ pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    stop_serve_since(home, Duration::from_secs(10), Some(start))
+    Ok(())
 }
 pub fn instance_alive(pid: u32, start: u64) -> bool {
     alive(pid, start)
@@ -357,9 +357,6 @@ impl Launched {
 }
 impl Drop for Launched {
     fn drop(&mut self) {
-        if self.detached {
-            return;
-        }
         let pid = self.child.id();
         let _ = self.child.kill();
         let _ = self.child.wait();
