@@ -2,7 +2,7 @@ use super::*;
 use crate::base::Res;
 use crate::desktop;
 use crate::desktop::model::{AppState, Usage};
-use crate::desktop::ux::real::wiring::live::pools_refresh::with_app;
+use crate::desktop::ux::real::wiring::live::{pools_refresh::with_app, tests::diagnostic_probe};
 use gpui_kit::AppContext;
 use gpui_kit::{App, Entity};
 use std::fs;
@@ -94,67 +94,9 @@ fn public_live_entry_points_resolve() {
 
 #[test]
 fn connect_service_uses_the_installed_background() {
-    const PROBE_HOME: &str = "AXIOM_SPLIT_ACCEPT_PROBE_HOME";
-    if let Some(home) = std::env::var_os(PROBE_HOME) {
-        background_connection_probe(PathBuf::from(home));
-        return;
-    }
-
-    let home = tempfile::tempdir().unwrap();
-    let cli = home.path().join("doctor_cli.py");
-    fs::write(
-        &cli,
-        r#"from pathlib import Path
-import sys
-
-tool, *args = sys.argv[1:]
-record = Path(__file__).parent
-if tool == "claude" and args == ["plugin", "list", "--json"]:
-    (record / "claude-plugins").touch()
-    print("[]")
-elif args == ["--version"]:
-    (record / f"{tool}-version").touch()
-    print({"claude": "2.1.281 (Claude Code)", "codex": "codex-cli 0.128.0"}.get(tool, "test"))
-else:
-    sys.exit(2)
-"#,
-    )
-    .unwrap();
-    let python = std::env::var("AXIOM_TEST_PYTHON")
-        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
-    let fake_cli = |tool: &str| {
-        serde_json::json!([python, "-I", cli, tool]).to_string()
-    };
-    let test = format!("{}::connect_service_uses_the_installed_background", module_path!())
-        .split_once("::")
-        .unwrap()
-        .1
-        .to_owned();
-    let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(PROBE_HOME, home.path())
-        .env("AXIOM_HOME", home.path())
-        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-        .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
-        .env("AXIOM_CLAUDE_CMD", fake_cli("claude"))
-        .env("AXIOM_CODEX_CMD", fake_cli("codex"))
-        .env("AXIOM_AGY_CMD", fake_cli("agy"))
-        .env("AXIOM_PWSH_CMD", fake_cli("pwsh"))
-        .env("AXIOM_WSL_CMD", fake_cli("wsl"))
-        .env_remove("AXIOM_DATA_HOME")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "the isolated connect_service test must pass: {}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert!(
-        ["claude-version", "claude-plugins", "codex-version"]
-            .iter()
-            .all(|name| home.path().join(name).is_file()),
-        "real connect_service diagnostics must call the per-test fake CLIs",
+    diagnostic_probe(
+        concat!(module_path!(), "::connect_service_uses_the_installed_background"),
+        |home| background_connection_probe(home.to_owned()),
     );
 }
 

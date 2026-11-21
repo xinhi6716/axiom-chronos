@@ -425,13 +425,6 @@ pub fn connect(state: Entity<AppState>, home: PathBuf, cx: &mut App) {
     connect_service(state, home, spawn, cx);
 }
 
-#[cfg(test)]
-fn probe_pools_for_red(home: &Path) {
-    if std::env::var_os("AXIOM_LIVE_TEST_PROBE_HOME").is_some() {
-        let _ = quota::pool_snapshot(home, 0);
-    }
-}
-
 fn install_service_background(
     s: &mut AppState,
     backend: Box<dyn Backend>,
@@ -448,8 +441,6 @@ pub fn connect_service(
     spawn: Option<PathBuf>,
     cx: &mut App,
 ) {
-    #[cfg(test)]
-    probe_pools_for_red(&home);
     quota::publish_pools(crate::desktop::quota::unknown_pools(), cx);
     let (commands, receiver) = mpsc::channel();
     let inbox = Inbox::default();

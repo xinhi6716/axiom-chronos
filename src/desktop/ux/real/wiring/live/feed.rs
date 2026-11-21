@@ -21,6 +21,7 @@ fn note_received(events: &[OrchEvent], after_seq: u64) {
     for event in events {
         if event.seq > last_seq {
             last_seq = event.seq;
+            crate::desktop::perf::event_received(event.seq);
             #[cfg(test)]
             RECEIVED.with(|received| received.borrow_mut().push(event.seq));
         }

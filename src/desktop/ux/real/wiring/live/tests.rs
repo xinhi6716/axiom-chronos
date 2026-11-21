@@ -23,8 +23,26 @@ pub(in crate::desktop) fn isolated_probe(
     let home = tempfile::tempdir().unwrap();
     let python = std::env::var("AXIOM_TEST_PYTHON")
         .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
-    let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
-    let fake_cli = |name: &str| serde_json::json!([python, "-I", fakes.join(name)]).to_string();
+    let cli = home.path().join("doctor_cli.py");
+    fs::write(
+        &cli,
+        r#"from pathlib import Path
+import sys
+
+tool, *args = sys.argv[1:]
+record = Path(__file__).parent
+if tool == "claude" and args == ["plugin", "list", "--json"]:
+    (record / "claude-plugins").touch()
+    print("[]")
+elif args == ["--version"]:
+    (record / f"{tool}-version").touch()
+    print({"claude": "2.1.281 (Claude Code)", "codex": "codex-cli 0.128.0"}.get(tool, "test"))
+else:
+    sys.exit(2)
+"#,
+    )
+    .unwrap();
+    let fake_cli = |tool: &str| serde_json::json!([python, "-I", cli, tool]).to_string();
     let test = name.split_once("::").unwrap().1;
     let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
@@ -32,14 +50,11 @@ pub(in crate::desktop) fn isolated_probe(
         .env("AXIOM_HOME", home.path())
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
-        .env("AXIOM_CLAUDE_CMD", fake_cli("fake_claude.py"))
-        .env("AXIOM_CODEX_CMD", fake_cli("fake_codex.py"))
-        .env("AXIOM_AGY_CMD", fake_cli("fake_member.py"))
-        .env(
-            "AXIOM_PWSH_CMD",
-            serde_json::json!([python, "-I", "--version"]).to_string(),
-        )
-        .env("AXIOM_WSL_CMD", fake_cli("fake_wsl.py"))
+        .env("AXIOM_CLAUDE_CMD", fake_cli("claude"))
+        .env("AXIOM_CODEX_CMD", fake_cli("codex"))
+        .env("AXIOM_AGY_CMD", fake_cli("agy"))
+        .env("AXIOM_PWSH_CMD", fake_cli("pwsh"))
+        .env("AXIOM_WSL_CMD", fake_cli("wsl"))
         .env_remove("AXIOM_DATA_HOME")
         .env_remove("CLAUDE_PLUGIN_DATA")
         .output()
