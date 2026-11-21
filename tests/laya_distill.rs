@@ -784,3 +784,23 @@ fn acceptance_eval_records_a_paired_comparison_against_verified_outcomes() {
     assert!(!retry.status.success() && stderr(&retry).contains("acceptance_already_scored"));
     assert_eq!(fs::read(path).unwrap(), bytes, "retry leaves frozen acceptance evidence intact");
 }
+
+#[test]
+fn acceptance_report_case_alias_cannot_replace_frozen_evidence() {
+    let (_temp, home, _, _) = dirs();
+    let config = setup_model(&home);
+    let (hash, path) = acceptance_path(&home, &config);
+    let report = acceptance_report(&hash);
+    shadow::save_report(&home, &report).unwrap();
+    let frozen = fs::read(&path).unwrap();
+    let alias = shadow::EvalReport {
+        split: "Acceptance".into(),
+        ts_ms: 2,
+        ..report
+    };
+    let attempt = shadow::save_report(&home, &alias);
+    assert!(
+        attempt.is_err() && fs::read(&path).unwrap() == frozen,
+        "a differently cased split must be rejected without replacing frozen evidence: {attempt:?}"
+    );
+}
