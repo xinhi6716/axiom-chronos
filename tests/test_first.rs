@@ -11,6 +11,7 @@ struct RunFixture {
 }
 impl RunFixture {
     fn new(route: &str, settings: &str) -> Self {
+        common::enable_sandbox_fixtures();
         use std::fs;
         proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();

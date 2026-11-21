@@ -66,6 +66,7 @@ struct Case {
 }
 impl Case {
     fn new() -> Self {
+        common::enable_sandbox_fixtures();
         let temp = common::temp();
         let log = temp.path().join("agy.jsonl");
         Self { temp, log }

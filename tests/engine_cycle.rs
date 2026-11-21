@@ -19,6 +19,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        common::enable_sandbox_fixtures();
         proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");

@@ -11,6 +11,7 @@ mod reading_tests;
 pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
 pub(super) use claude::{ask_fable, ask_fable_model};
 pub use claude::{claude_call, MemberUsage};
+pub(crate) use claude::claude_call_scoped;
 
 use super::Status;
 use crate::{

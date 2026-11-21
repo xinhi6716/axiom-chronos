@@ -77,6 +77,7 @@ impl Fixture {
         }
     }
     fn bridge(home: &Path, log: &Path) -> Bridge {
+        common::enable_sandbox_fixtures();
         let wrapper = home.join("logged.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
         Bridge::new(Config {

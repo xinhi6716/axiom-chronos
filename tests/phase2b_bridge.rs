@@ -772,6 +772,7 @@ struct WireFixture {
 }
 impl WireFixture {
     fn new(script: Value) -> Self {
+        common::enable_sandbox_fixtures();
         use axiom::{
             bridge::server::{Bridge, Config},
             council,

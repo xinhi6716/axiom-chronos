@@ -174,9 +174,14 @@ mod tests {
 
     #[test]
     fn canonical_paths_have_plain_cli_spelling() {
-        assert_eq!(plain_path(Path::new(r"\\?\C:\store\argon\schema.json")), PathBuf::from(r"C:\store\argon\schema.json"));
-        assert_eq!(plain_path(Path::new(r"\\?\UNC\server\share\argon")), PathBuf::from(r"\\server\share\argon"));
-        assert_eq!(plain_path(Path::new(r"C:\store\argon")), PathBuf::from(r"C:\store\argon"));
+        for (source, windows) in [
+            (r"\\?\C:\store\argon\schema.json", r"C:\store\argon\schema.json"),
+            (r"\\?\UNC\server\share\argon", r"\\server\share\argon"),
+            (r"C:\store\argon", r"C:\store\argon"),
+        ] {
+            let expected = if cfg!(windows) { windows } else { source };
+            assert_eq!(plain_path(Path::new(source)), PathBuf::from(expected));
+        }
     }
 
     #[test]

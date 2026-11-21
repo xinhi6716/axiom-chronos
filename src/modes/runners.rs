@@ -130,13 +130,14 @@ impl ModelProvider {
         budgets::check_model(store, &self.context.meter_root, role, "modes", model)
             .map_err(map_error)?;
         let timeout = Duration::from_secs(180);
+        let scope = base::proc::ReadScope::new(&self.context.config_home, &self.context.cwd);
         let (result, usd, input, output, tokens) = match member {
             Member::Opus | Member::Fable => {
-                let (value, usage) = council::claude_call(
+                let (value, usage) = council::claude_call_scoped(
                     &Ok(command.clone()),
                     model,
                     prompt,
-                    &self.context.cwd,
+                    &scope,
                     &json!({"type":"object"}),
                     timeout,
                 )
@@ -155,10 +156,10 @@ impl ModelProvider {
                     std::env::temp_dir().join(format!("axiom-modes-{}.json", base::unique()));
                 std::fs::write(&path, schema.to_string())
                     .map_err(|e| Failure::new("io", e.to_string()))?;
-                let reply = council::ask_agy(
+                let reply = council::ask_agy_scoped(
                     &Ok(command.clone()),
                     &prompt,
-                    &self.context.cwd,
+                    &scope,
                     &schema,
                     &path,
                     timeout,
@@ -596,15 +597,19 @@ mod tests {
             "import json, os\nprint(json.dumps({'type':'result','result':json.dumps({'text':os.getcwd(),'tool_requests':[]}),'usage':{'input_tokens':11,'output_tokens':4}}))\n",
         )
         .unwrap();
+        let assert_staged_cwd = |reported: &str, expected: &Path| {
+            let cwd = Path::new(reported);
+            assert!(
+                cwd.starts_with(home.join("sandbox")) && cwd.file_name() == expected.file_name(),
+                "A2a: expected a staged copy of {}, got {reported}", expected.display()
+            );
+            assert!(!cwd.exists(), "the sandbox must release its staging directory");
+        };
         let default_reply = ModelProvider::with_commands(home.clone(), fake_commands(&ask_script))
             .ask(&sample_ask(Member::Opus))
             .unwrap();
         assert_eq!(default_reply.tokens, Some(15));
-        assert_eq!(
-            std::fs::canonicalize(&default_reply.text).unwrap(),
-            std::fs::canonicalize(&home).unwrap(),
-            "A2a: default context runs in home"
-        );
+        assert_staged_cwd(&default_reply.text, &home);
         let split_ctx = InvocationContext {
             config_home: home.clone(),
             cwd: work.clone(),
@@ -615,11 +620,7 @@ mod tests {
             .ask(&sample_ask(Member::Opus))
             .unwrap();
         assert_eq!(split_reply.tokens, Some(15));
-        assert_eq!(
-            std::fs::canonicalize(&split_reply.text).unwrap(),
-            std::fs::canonicalize(&work).unwrap(),
-            "A2a: split cwd context runs subprocess in ctx.cwd"
-        );
+        assert_staged_cwd(&split_reply.text, &work);
         let route_script = dir.path().join("route.py");
         std::fs::write(
             &route_script,

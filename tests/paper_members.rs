@@ -53,6 +53,7 @@ fn run(
 
 #[test]
 fn fable_ok_and_cumulative_resume_past_budget() {
+    if !common::in_isolated_member_home() { return; }
     let dir = common::temp();
     let path = dir.path();
     let ledger = path.join("fable-meter.json");
@@ -96,6 +97,7 @@ fn fable_ok_and_cumulative_resume_past_budget() {
 
 #[test]
 fn fable_errors() {
+    if !common::in_isolated_member_home() { return; }
     for (scenario, expected) in [
         ("missing-usage", Status::Ok),
         ("wrong-model", Status::Failed),

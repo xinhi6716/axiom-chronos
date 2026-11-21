@@ -23,6 +23,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new(worker: &str, reply: Value) -> Self {
+        common::enable_sandbox_fixtures();
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("orchestrate/store");
         let repo = temp.path().join("repo");
@@ -385,7 +387,7 @@ fn same_family_default_and_failure_gate() {
 
 #[test]
 fn astra_finding_is_checked_once_and_both_verdicts_can_block() {
-    axiom::cli::compose::compose();
+    if !common::in_isolated_member_home() { return; }
     let finding = json!({"severity":"major","location":"a.txt:1","check":"contract","evidence":"bad","fix":"repair"});
     let f = Fixture::new(
         "gpt-6-terra",

@@ -191,6 +191,7 @@ fn zero_core_budget_allows_call_and_records_unpriced_usage() {
 }
 #[test]
 fn astra_uses_codex_appserver_read_only() {
+    common::enable_sandbox_fixtures();
     let d = tempfile::tempdir().unwrap();
     let fake = d.path().join("codex.py");
     fs::copy(common::repo_root().join("tests/fakes/fake_codex.py"), &fake).unwrap();
@@ -238,6 +239,7 @@ fn routing_rejects_duplicate_members() {
 }
 #[test]
 fn bounds_context_and_disables_native_claude_tools() {
+    common::enable_sandbox_fixtures();
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake.py");
     let log = d.path().join("input.json");

@@ -11,6 +11,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(answer: Value, edit: &str) -> Self {
+        common::enable_sandbox_fixtures();
         axiom::cli::compose::compose();
         std::env::set_var("FAKE_CODEX_MODELS", "gpt-6-sol,gpt-6-astra");
         let temp = common::temp();

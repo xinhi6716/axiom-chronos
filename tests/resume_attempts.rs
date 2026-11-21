@@ -342,16 +342,11 @@ fn usage_child(store: &str, repo: &str, mode: &str) {
                 assert!(std::time::Instant::now() < deadline, "worker did not start");
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            // claude_quick uses a plain prompt; the CLI fake expects stream-json input.
             let adapter = home.join("claude-adapter.py");
-            fs::write(&adapter, "import json,subprocess,sys\nprompt=sys.stdin.read()\nmessage={'type':'user','message':{'content':[{'type':'text','text':prompt}]}}\nsys.exit(subprocess.run(sys.argv[1:],input=json.dumps(message)+'\\n',text=True).returncode)\n").unwrap();
+            fs::write(&adapter, "import json,sys\nassert sys.stdin.read()\nprint(json.dumps({'type':'result','is_error':True,'result':\"You've hit your usage limit\"}))\n").unwrap();
             std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::to_string(&vec![
-                common::python(), adapter.to_string_lossy().into_owned(),
-                common::python(), "-I".into(),
-                common::repo_root().join("tests/fakes/fake_claude.py").to_string_lossy().into_owned(),
+                common::python(), "-I".into(), adapter.to_string_lossy().into_owned(),
             ]).unwrap());
-            std::env::set_var("FAKE_CLAUDE_SCENARIO", "limit");
-            std::env::set_var("FAKE_CLAUDE_RECORD", home.join("claude.json"));
             let claude = axiom::engine::calls::claude_quick(
                 std::path::Path::new(store),
                 &axiom::engine::calls::EngineCall {
@@ -400,6 +395,8 @@ fn interrupted_attempt_resume(mode: &str) {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "claim_child", "--nocapture"])
             .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo)
+            .env("AXIOM_HOME", f.temp.path()).env("AXIOM_DATA_HOME", f.temp.path())
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
             .env("RESUME_BRIDGE_HOME", f.temp.path()).env("RESUME_USAGE_MODE", mode);
         if mode == "codex" { child.env("FAKE_USAGE_LIMIT", "1"); }
         assert!(child.status().unwrap().success(), "interruption must not count a run");

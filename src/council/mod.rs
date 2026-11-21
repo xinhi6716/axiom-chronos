@@ -17,6 +17,7 @@ pub(crate) use evidence::plain_path;
 pub(crate) mod commands;
 pub use crate::base::FABLE_MODEL;
 pub use member::{claude_call, MemberUsage};
+pub(crate) use member::claude_call_scoped;
 pub mod running;
 pub use converge::{digest, stage_note, DIGEST_MAX_CHARS};
 

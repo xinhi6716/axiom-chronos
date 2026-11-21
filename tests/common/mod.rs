@@ -49,6 +49,11 @@ pub fn temp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+pub fn enable_sandbox_fixtures() {
+    static ENABLE: std::sync::Once = std::sync::Once::new();
+    ENABLE.call_once(|| std::env::set_var("AXIOM_TEST_FORBID_DEFAULT_HOME", "1"));
+}
+
 pub fn in_isolated_member_home() -> bool {
     let thread = std::thread::current();
     let name = thread.name().unwrap();
@@ -58,6 +63,7 @@ pub fn in_isolated_member_home() -> bool {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_MEMBER_TEST_CHILD", name)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&fake("fake_claude")).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&fake("fake_member")).unwrap())

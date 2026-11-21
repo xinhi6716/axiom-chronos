@@ -3,7 +3,7 @@ use super::{
     Meter, Tools, READ_ONLY_TOOLS,
 };
 use crate::{
-    base::{Failure, Res},
+    base::{proc::ReadScope, Failure, Res},
     council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL},
     sandbox::provider::Provider,
     usage::{self, price},
@@ -166,6 +166,7 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
             &request.cwd,
             &request.schema,
             request.timeout,
+            None,
         )?;
         Ok((
             value,
@@ -188,7 +189,20 @@ pub fn claude_call(
     schema: &Value,
     timeout: Duration,
 ) -> Res<(Value, MemberUsage)> {
-    let (answer, usage, _) = metered_claude_call(command, model, prompt, cwd, schema, timeout)?;
+    let (answer, usage, _) = metered_claude_call(command, model, prompt, cwd, schema, timeout, None)?;
+    Ok((answer, usage))
+}
+
+pub(crate) fn claude_call_scoped(
+    command: &Res<Vec<String>>,
+    model: &str,
+    prompt: String,
+    scope: &ReadScope,
+    schema: &Value,
+    timeout: Duration,
+) -> Res<(Value, MemberUsage)> {
+    let (answer, usage, _) =
+        metered_claude_call(command, model, prompt, &scope.cwd, schema, timeout, Some(scope))?;
     Ok((answer, usage))
 }
 
@@ -199,6 +213,7 @@ fn metered_claude_call(
     cwd: &Path,
     schema: &Value,
     timeout: Duration,
+    scope: Option<&ReadScope>,
 ) -> Res<(Value, MemberUsage, ReportedTokens)> {
     if let Err(error) = command {
         return Err(error.clone());
@@ -221,7 +236,7 @@ fn metered_claude_call(
             timeout,
             stop: &stop,
             raw_path: None,
-            scope: None,
+            scope,
         },
         Tools::None,
         &mut meter,

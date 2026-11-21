@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import threading
+from uuid import uuid4
 
 sys.stdin.reconfigure(encoding='utf-8')
 sys.stdout.reconfigure(encoding='utf-8')
@@ -167,7 +168,7 @@ for line in sys.stdin:
         send({'id': message['id'], 'result': {'config': {'mcp_servers': servers}, 'origins': {}}})
     elif method == 'thread/start':
         threads += 1
-        thread_id = f'thread-{threads}'
+        thread_id = str(uuid4()) if os.getenv('AXIOM_FAKE_CONFINED') else f'thread-{threads}'
         models[thread_id] = params.get('model')
         config = params.get('config') or {}
         configs[thread_id] = config

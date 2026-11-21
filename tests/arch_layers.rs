@@ -543,6 +543,7 @@ fn compose_preserves_a_preinstalled_adapter_and_installs_the_others() {
 
 #[test]
 fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
+    if !common::in_isolated_member_home() { return; }
     use axiom::{
         base::events,
         engine::{
