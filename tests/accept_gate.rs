@@ -2184,13 +2184,27 @@ fn wait_for_accept_marker(path: &Path) {
     }
 }
 
-fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option<bool>) {
+const IDENTITY_CLEAN_FILTER: &str = "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n";
+
+fn install_accept_clean_filter(work: &Path, path: &str, script: &str) {
+    let python = common::python().replace('\\', "/");
+    fs::write(work.join(".gitattributes"), format!("{path} filter=accept-fence\n")).unwrap();
+    let config = axiom::base::proc::cmd("git")
+        .current_dir(work)
+        .args(["config", "filter.accept-fence.clean", &format!("\"{python}\" filter.py")])
+        .output()
+        .unwrap();
+    assert!(config.status.success(), "fixture config: {config:?}");
+    fs::write(work.join("filter.py"), script).unwrap();
+}
+
+fn assert_accept_candidate_at_publication(with_review: bool, change_filter: bool) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
     let tree = repo(&work);
     let store = report_store(root.path());
-    let scope = if filter_edit.is_some() { "candidate.txt" } else { "candidate.txt, scoped.txt" };
+    let scope = if change_filter { "candidate.txt" } else { "candidate.txt, scoped.txt" };
     unit_with_run(&store, scope, "echo ok", &tree);
     if with_review {
         orch::append_evidence(
@@ -2208,19 +2222,12 @@ fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option
         fs::write(work.join("candidate.txt"), "candidate after earlier review").unwrap();
     }
     let python = common::python().replace('\\', "/");
-    let attribute = if filter_edit.is_some() { "candidate.txt" } else { "unrelated.txt" };
-    fs::write(work.join(".gitattributes"), format!("{attribute} filter=accept-fence\n")).unwrap();
-    let config = axiom::base::proc::cmd("git")
-        .current_dir(&work)
-        .args(["config", "filter.accept-fence.clean", &format!("\"{python}\" filter.py")])
-        .output()
-        .unwrap();
-    assert!(config.status.success(), "fixture config: {:?}", config);
-    fs::write(
-        work.join("filter.py"),
+    let attribute = if change_filter { "candidate.txt" } else { "unrelated.txt" };
+    install_accept_clean_filter(
+        &work,
+        attribute,
         "from pathlib import Path\nimport sys\ncontent = sys.stdin.buffer.read()\nif Path('release').exists():\n    Path('snapshotted').touch()\nsys.stdout.buffer.write(content)\n",
-    )
-    .unwrap();
+    );
     let initial_tree = orch::snapshot(&work, &["candidate.txt".into()]);
     assert!(!initial_tree.is_empty());
     fs::write(work.join("scoped.txt"), "new Git blob for the post-command unit snapshot").unwrap();
@@ -2249,12 +2256,11 @@ fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option
         wait_for_accept_marker(&work.join("running"));
         let lock = orch::lock_store(&store).unwrap();
         fs::write(work.join("release"), "").unwrap();
-        if let Some(edit_filter) = filter_edit {
+        if change_filter {
             wait_for_accept_marker(&work.join("snapshotted"));
-            let suffix = if edit_filter { "new tree" } else { "" };
             fs::write(
                 work.join("filter.py"),
-                format!("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'{suffix}')\n"),
+                "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
             )
             .unwrap();
         } else {
@@ -2263,18 +2269,7 @@ fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option
         }
         drop(lock);
         let result = publisher.join().unwrap();
-        if filter_edit == Some(false) {
-            let rows = orch::evidence(&store, "u").unwrap();
-            assert!(
-                result.as_ref().is_ok_and(|run| run.exit_code == 0)
-                    && store.join("reports/m.accept.txt").is_file()
-                    && rows.iter().any(|row| row.kind == "accept" && row.commit == initial_tree),
-                "ACCEPT must publish evidence when Git clean output is unchanged: {:?}",
-                result.as_ref().map(|run| (run.exit_code, &run.output))
-            );
-            return;
-        }
-        if filter_edit == Some(true) {
+        if change_filter {
             assert_ne!(orch::snapshot(&work, &["candidate.txt".into()]), initial_tree);
         }
         assert!(
@@ -2290,18 +2285,47 @@ fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option
 
 #[test]
 fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
-    assert_accept_candidate_at_publication(false, None);
-    assert_accept_candidate_at_publication(true, None);
+    assert_accept_candidate_at_publication(false, false);
+    assert_accept_candidate_at_publication(true, false);
 }
 
 #[test]
 fn am122_accept_refuses_changed_clean_filter_outside_paths() {
-    assert_accept_candidate_at_publication(false, Some(true));
+    assert_accept_candidate_at_publication(false, true);
 }
 
 #[test]
 fn am125_accept_publishes_with_unchanged_clean_filter() {
-    assert_accept_candidate_at_publication(false, Some(false));
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    repo(&work);
+    install_accept_clean_filter(&work, "candidate.txt", IDENTITY_CLEAN_FILTER);
+    let tree = orch::snapshot(&work, &["candidate.txt".into()]);
+    assert!(!tree.is_empty());
+    let store = report_store(root.path());
+    unit_with_run(&store, "candidate.txt", "echo ok", &tree);
+    fs::write(work.join("replacement.py"), format!("{IDENTITY_CLEAN_FILTER}\n")).unwrap();
+    fs::write(
+        work.join("accept.py"),
+        "from shutil import copyfile\ncopyfile('replacement.py', 'filter.py')\n",
+    )
+    .unwrap();
+    let python = common::python().replace('\\', "/");
+    fs::write(
+        store.join("modules.md"),
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `\"{python}\" accept.py`\n"),
+    )
+    .unwrap();
+    let result = orch::record_accept(&store, "m", &work);
+    assert!(
+        result.as_ref().is_ok_and(|run| run.exit_code == 0)
+            && fs::read_to_string(work.join("filter.py")).unwrap() == format!("{IDENTITY_CLEAN_FILTER}\n")
+            && store.join("reports/m.accept.txt").is_file()
+            && orch::evidence(&store, "u").unwrap().iter().any(|row| row.kind == "accept" && row.commit == tree),
+        "ACCEPT must publish evidence when Git clean output is unchanged: {:?}",
+        result.as_ref().map(|run| (run.exit_code, &run.output))
+    );
 }
 
 #[test]
