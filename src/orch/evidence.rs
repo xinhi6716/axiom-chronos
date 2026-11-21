@@ -294,13 +294,17 @@ fn git(repo: &Path, args: &[&str]) -> String {
 /// The tree of the paths in `scope` as they are now. A path that does not exist (deleted, or
 /// not yet created) is left out, since `git add` refuses a pathspec that matches nothing.
 pub fn snapshot(repo: &Path, scope: &[String]) -> String {
-    if git(repo, &["rev-parse", "--is-inside-work-tree"]) != "true" {
-        return String::new();
-    }
     let (dirs, files): (Vec<&String>, Vec<&String>) = scope
         .iter()
         .filter(|path| repo.join(path).exists())
         .partition(|path| path.ends_with('/') || !repo.join(path).is_file());
+    if dirs.is_empty() && files.is_empty() {
+        if git(repo, &["rev-parse", "--is-inside-work-tree"]) != "true" {
+            return String::new();
+        }
+        let tree = git(repo, &["mktree"]);
+        return if tree.is_empty() { tree } else { format!("tree:{tree}") };
+    }
     let index = std::env::temp_dir().join(format!(
         "orch-index-{}-{}",
         std::process::id(),
@@ -314,9 +318,6 @@ pub fn snapshot(repo: &Path, scope: &[String]) -> String {
             .output()
     };
     let result = (|| {
-        if !run(&["read-tree", "--empty"]).ok()?.status.success() {
-            return None;
-        }
         if !dirs.is_empty() {
             let mut args = vec!["add", "-A", "--"];
             args.extend(dirs.iter().map(|path| path.as_str()));
