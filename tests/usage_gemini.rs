@@ -809,6 +809,218 @@ fn extension_records(ext: &usage::extensions::ExtRecord) -> Vec<usage::extension
 }
 
 #[test]
+fn extension_ledger_preserves_missing_counters_in_a_mixed_group() {
+    use usage::extensions::{self, ExtRecord, Tier};
+    use std::io::Write as _;
+
+    let home = tempfile::tempdir().unwrap();
+    extensions::append(
+        home.path(),
+        &ExtRecord {
+            module: Some("module".into()),
+            project: Some("project".into()),
+            provider: "codex".into(),
+            input_tokens: 10,
+            cached_input_tokens: 0,
+            output_tokens: 5,
+            usd: Some(0.5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(extensions::path(home.path()))
+        .unwrap()
+        .write_all(concat!(
+            r#"{"provider":"codex","module":"module","project":"project","tier":"extreme","turn":"missing","output_tokens":6,"cached_input_tokens":0}"#,
+            "\n",
+        ).as_bytes())
+        .unwrap();
+
+    let (records, skipped) = extensions::read(home.path()).unwrap();
+    assert_eq!((records.len(), skipped), (2, 0));
+    for totals in [
+        extensions::total(&records),
+        extensions::by_module(&records).remove("module").unwrap(),
+        extensions::by_project(&records).remove("project").unwrap(),
+    ] {
+        let row = serde_json::to_value(&totals).unwrap();
+        assert_eq!(
+            row.get("input_tokens"),
+            Some(&Value::Null),
+            "L21: a missing turn input must make only that counter unknown"
+        );
+        assert_eq!(row["cached_input_tokens"], 0);
+        assert_eq!(row["output_tokens"], 11);
+        assert_eq!(row.get("usd"), Some(&Value::Null));
+        assert_eq!(row["priced_usd"], 0.5);
+        assert_eq!(row["unpriced_records"], 1);
+        assert_eq!(row["unknown"], json!(["input_tokens"]));
+    }
+    let tiers = extensions::by_tier(&records);
+    let extreme = serde_json::to_value(&tiers[&Tier::Extreme]).unwrap();
+    assert_eq!(extreme.get("input_tokens"), Some(&Value::Null));
+    assert_eq!(extreme["output_tokens"], 6);
+}
+
+#[test]
+fn extension_ledger_round_trips_null_and_out_of_range_counters() {
+    use usage::extensions;
+
+    let home = tempfile::tempdir().unwrap();
+    let path = extensions::path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        concat!(
+            r#"{"provider":"codex","tier":"extreme","turn":"overflow","input_tokens":18446744073709551616,"cached_input_tokens":null,"output_tokens":7}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let (records, skipped) = extensions::read(home.path()).unwrap();
+    assert_eq!(
+        (records.len(), skipped),
+        (1, 0),
+        "L21: a bad counter must not discard the other measurements in its receipt"
+    );
+
+    let copy = tempfile::tempdir().unwrap();
+    extensions::append(copy.path(), &records[0]).unwrap();
+    let raw: Value =
+        serde_json::from_slice(&fs::read(extensions::path(copy.path())).unwrap()).unwrap();
+    assert_eq!(raw.get("input_tokens"), Some(&Value::Null));
+    assert_eq!(raw.get("cached_input_tokens"), Some(&Value::Null));
+    assert_eq!(raw["output_tokens"], 7);
+    let (round_trip, skipped) = extensions::read(copy.path()).unwrap();
+    assert_eq!((round_trip.len(), skipped), (1, 0));
+    let row = serde_json::to_value(extensions::total(&round_trip)).unwrap();
+    assert_eq!(row["unknown"], json!(["cached_input_tokens", "input_tokens"]));
+    assert_eq!(row["output_tokens"], 7);
+    assert_eq!(row.get("usd"), Some(&Value::Null));
+}
+
+fn extension_ledger_fixture(rows: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let path = usage::extensions::path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, rows).unwrap();
+    home
+}
+
+fn module_extension_usage(home: &std::path::Path) -> Value {
+    use axiom::workshop::{
+        api::Api,
+        host::{ModuleCtx, RequestHandler},
+        services::{FakeBackend, FakeRouter, FakeSlots, NoNetwork, Services},
+        DataDirs, Grants, Manifest, Panel,
+    };
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let backend = Arc::new(FakeBackend::default());
+    let api = Api::new(Services {
+        engine_home: home.into(),
+        slots: Arc::new(FakeSlots::default()),
+        claude: backend.clone(),
+        codex: backend,
+        router: Arc::new(FakeRouter::default()),
+        network: Arc::new(NoNetwork),
+    });
+    let manifest = Manifest {
+        name: "module".into(),
+        version: "1".into(),
+        entry: vec!["fake".into()],
+        permissions: Vec::new(),
+        max_parallel: 1,
+        panel: Panel { title: "Test".into(), description: "Ledger test".into() },
+    };
+    let ctx = ModuleCtx {
+        name: manifest.name.clone(),
+        dirs: DataDirs::new(home, &manifest.name),
+        grants: Grants::from_manifest(&manifest).unwrap(),
+        manifest,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let reply = api.handle(&ctx, json!({"v":1,"id":1,"method":"usage.get","params":{}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn extension_ledger_keeps_valid_meters_beside_unrepresentable_numbers() {
+    let home = extension_ledger_fixture(concat!(
+        r#"{"provider":"codex","module":"module","input_tokens":1e309,"cached_input_tokens":0,"output_tokens":7,"gpu_seconds":-1e309,"compute_units":4.5,"usd":2.5}"#, "\r\n",
+        r#"{"provider":"codex","module":"module","output_tokens":2,"usd":1e1000}"#, "\n",
+        r#"{"provider":"codex","module":"module","input_tokens":1e+,"output_tokens":99}"#, "\n",
+    ));
+    let row = module_extension_usage(home.path());
+    assert_eq!(
+        row["records"], 2,
+        "L21: exponent overflow must keep its receipt and malformed JSON must still be skipped"
+    );
+    assert_eq!(row["output_tokens"], 9);
+    assert_eq!(row["cached_input_tokens"], 0);
+    assert_eq!(row["compute_units"], 4.5);
+    for field in ["input_tokens", "gpu_seconds", "usd"] {
+        assert_eq!(row.get(field), Some(&Value::Null), "{field}");
+    }
+    assert_eq!(row["priced_usd"], 2.5);
+    assert_eq!(usage::extensions::read(home.path()).unwrap().1, 1);
+}
+
+#[test]
+fn extension_ledger_keeps_duplicate_meters_unknown() {
+    let home = extension_ledger_fixture(concat!(
+        r#"{"provider":"codex","module":"module","input_tokens":null,"input_\u0074okens":0,"cached_input_tokens":0,"output_tokens":7,"gpu_seconds":3,"gpu_seconds":3,"usd":2.5,"usd":0,"other":{"output_tokens":5,"output_tokens":6}}"#, "\n",
+    ));
+    let row = module_extension_usage(home.path());
+    assert_eq!(
+        row.get("input_tokens"), Some(&Value::Null),
+        "L21: a repeated meter must not turn unknown input into measured zero"
+    );
+    assert_eq!(row["records"], 1);
+    assert_eq!(row["cached_input_tokens"], 0);
+    assert_eq!(row["output_tokens"], 7);
+    assert_eq!(row.get("gpu_seconds"), Some(&Value::Null));
+    assert_eq!(row.get("usd"), Some(&Value::Null));
+}
+
+#[test]
+fn extension_ledger_preserves_the_first_append_after_an_unterminated_tail() {
+    use usage::extensions::{self, ExtRecord};
+
+    let prefix = "{\"provider\":\"codex\",\"module\":\"module\",\"output_tokens\":3}\r\n";
+    let complete = r#"{"provider":"codex","module":"module","output_tokens":5}"#;
+    let partial = r#"{"provider":"codex","module":"module","output_tokens":"#;
+    for (tail, prior_output, prior_rows, skipped) in [(partial, 3, 1, 1), (complete, 8, 2, 0)] {
+        let before = format!("{prefix}{tail}");
+        let home = extension_ledger_fixture(&before);
+        for output_tokens in [7, 11] {
+            extensions::append(
+                home.path(),
+                &ExtRecord {
+                    provider: "codex".into(),
+                    module: Some("module".into()),
+                    output_tokens,
+                    ..ExtRecord::default()
+                },
+            )
+            .unwrap();
+        }
+        let row = module_extension_usage(home.path());
+        assert_eq!(
+            row["output_tokens"], prior_output + 18,
+            "L21: restarting after an unterminated tail must keep the first new receipt"
+        );
+        assert_eq!(row["records"], prior_rows + 2);
+        assert_eq!(extensions::read(home.path()).unwrap().1, skipped);
+        assert!(fs::read(extensions::path(home.path())).unwrap().starts_with(before.as_bytes()));
+    }
+}
+
+#[test]
 fn usage_cost_extension_totals_keep_unpriced_records_unknown() {
     use usage::extensions::{self, ExtRecord, Tier};
     use usage::price::CodexUsage;

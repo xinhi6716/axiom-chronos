@@ -6,11 +6,15 @@
 //! (5-minute and 1-hour cache writes) and Haiku 5.5 (both prompt-length tiers).
 //!
 //! Codex source: https://developers.openai.com/api/docs/pricing, read 2026-11-10.
+//! GPT-6.2 standard rates (AM-32, 2026-11-20): docs.litellm.ai/blog/gpt-6-2-astra-sol,
+//! aipricing.guru, and aicatchup.com.
 
 pub const PRICES_AS_OF: &str = "2026-11-09";
 pub const PRICES_SOURCE: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
 
+/// Source for the legacy Codex rows. See [`codex_price`] for a model's source.
 pub const CODEX_PRICES_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
+/// Date for the legacy Codex rows. See [`codex_price`] for a model's version.
 pub const CODEX_PRICES_AS_OF: &str = "2026-11-10";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,42 +26,101 @@ pub struct CodexUsage {
     pub output: u64,
 }
 
-// USD per million tokens: model, input, cached input, output.
+struct CodexRate {
+    model: &'static str,
+    rates: [f64; 3],
+    sources: &'static [&'static str],
+    as_of: &'static str,
+    long_context_after: Option<u64>,
+}
+
+const fn legacy_codex_rate(model: &'static str, rates: [f64; 3]) -> CodexRate {
+    CodexRate {
+        model,
+        rates,
+        sources: &[CODEX_PRICES_SOURCE],
+        as_of: CODEX_PRICES_AS_OF,
+        long_context_after: None,
+    }
+}
+
+const GPT_6_2_SOURCES: &[&str] = &[
+    "docs.litellm.ai/blog/gpt-6-2-astra-sol",
+    "aipricing.guru",
+    "aicatchup.com",
+];
+const GPT_6_2_AS_OF: &str = "2026-11-20";
+
+// USD per million tokens: uncached input, cached input, output.
 #[rustfmt::skip]
-const CODEX_RATES: &[(&str, f64, f64, f64)] = &[
-    ("gpt-6-astra",   10.0,  1.0,   50.0), // gpt-6-astra
-    ("gpt-6.1-sol",    2.0,  0.1,   10.0), // gpt-6.1-sol
-    ("gpt-6.1-terra",  1.0,  0.05,   5.0), // gpt-6.1-terra
-    ("gpt-6-luna",     0.1,  0.01,   0.5), // gpt-6-luna
-    ("gpt-6-sol",      2.0,  0.2,   10.0), // gpt-6-sol
-    ("gpt-5.6-sol",    4.0,  0.4,   20.0), // gpt-5.6-sol
-    ("gpt-5.6-terra",  2.0,  0.2,   12.0), // gpt-5.6-terra
-    ("gpt-5.6-luna",   0.2,  0.02,   1.2), // gpt-5.6-luna
-    ("gpt-5.4-mini",  0.75,  0.075,  4.5), // gpt-5.4-mini
-    ("gpt-5.4-nano",   0.2,  0.02,  1.25), // gpt-5.4-nano
-    ("gpt-5.2",       1.75,  0.175, 14.0), // gpt-5.2
-    ("gpt-5.1",       1.25,  0.125, 10.0), // gpt-5.1
-    ("gpt-5",         1.25,  0.125, 10.0), // gpt-5
-    ("gpt-5-mini",    0.25,  0.025,  2.0), // gpt-5-mini
-    ("gpt-5-nano",    0.05,  0.005,  0.4), // gpt-5-nano
-    ("gpt-4.1",        2.0,  0.5,    8.0), // gpt-4.1
-    ("gpt-4.1-mini",   0.4,  0.1,    1.6), // gpt-4.1-mini
-    ("gpt-4o",         2.5,  1.25,  10.0), // gpt-4o
-    ("gpt-4o-mini",   0.15,  0.075,  0.6), // gpt-4o-mini
-    ("o3",             2.0,  0.5,    8.0), // o3
+const CODEX_RATES: &[CodexRate] = &[
+    CodexRate {
+        model: "gpt-6.2-sol",
+        rates: [2.0, 0.10, 10.0],
+        sources: GPT_6_2_SOURCES,
+        as_of: GPT_6_2_AS_OF,
+        long_context_after: None,
+    },
+    CodexRate {
+        model: "gpt-6.2-astra",
+        rates: [8.0, 0.40, 40.0],
+        sources: GPT_6_2_SOURCES,
+        as_of: GPT_6_2_AS_OF,
+        long_context_after: Some(272_000),
+    },
+    legacy_codex_rate("gpt-6-astra",   [10.0, 1.0,   50.0]),
+    legacy_codex_rate("gpt-6.1-sol",   [ 2.0, 0.1,   10.0]),
+    legacy_codex_rate("gpt-6.1-terra", [ 1.0, 0.05,   5.0]),
+    legacy_codex_rate("gpt-6-luna",    [ 0.1, 0.01,   0.5]),
+    legacy_codex_rate("gpt-6-sol",     [ 2.0, 0.2,   10.0]),
+    legacy_codex_rate("gpt-5.6-sol",   [ 4.0, 0.4,   20.0]),
+    legacy_codex_rate("gpt-5.6-terra", [ 2.0, 0.2,   12.0]),
+    legacy_codex_rate("gpt-5.6-luna",  [ 0.2, 0.02,   1.2]),
+    legacy_codex_rate("gpt-5.4-mini",  [0.75, 0.075,  4.5]),
+    legacy_codex_rate("gpt-5.4-nano",  [ 0.2, 0.02,  1.25]),
+    legacy_codex_rate("gpt-5.2",       [1.75, 0.175, 14.0]),
+    legacy_codex_rate("gpt-5.1",       [1.25, 0.125, 10.0]),
+    legacy_codex_rate("gpt-5",         [1.25, 0.125, 10.0]),
+    legacy_codex_rate("gpt-5-mini",    [0.25, 0.025,  2.0]),
+    legacy_codex_rate("gpt-5-nano",    [0.05, 0.005,  0.4]),
+    legacy_codex_rate("gpt-4.1",       [ 2.0, 0.5,    8.0]),
+    legacy_codex_rate("gpt-4.1-mini",  [ 0.4, 0.1,    1.6]),
+    legacy_codex_rate("gpt-4o",        [ 2.5, 1.25,  10.0]),
+    legacy_codex_rate("gpt-4o-mini",   [0.15, 0.075,  0.6]),
+    legacy_codex_rate("o3",            [ 2.0, 0.5,    8.0]),
 ];
 
 pub fn codex_usd(model: &str, usage: &CodexUsage) -> Option<f64> {
-    let &(_, input_rate, cached_rate, output_rate) = CODEX_RATES
-        .iter()
-        .find(|(id, _, _, _)| *id == without_date(model))?;
+    codex_price(model, usage).map(|price| price.usd)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodexPrice {
+    pub usd: f64,
+    pub sources: &'static [&'static str],
+    pub as_of: &'static str,
+}
+
+/// Price one request using its total input, including cache hits, for the tier threshold.
+/// AM-32 records the Astra long-context tier and its multipliers from one source.
+pub fn codex_price(model: &str, usage: &CodexUsage) -> Option<CodexPrice> {
+    let model = without_date(model);
+    let row = CODEX_RATES.iter().find(|row| row.model == model)?;
+    let [input_rate, cached_rate, output_rate] = row.rates;
+    let (input_multiplier, output_multiplier) =
+        if row.long_context_after.is_some_and(|threshold| usage.input > threshold) {
+            (2.0, 1.5)
+        } else {
+            (1.0, 1.0)
+        };
     let cached = usage.cached_input.min(usage.input);
-    Some(
-        ((usage.input - cached) as f64 * input_rate
-            + cached as f64 * cached_rate
-            + usage.output as f64 * output_rate)
-            / 1e6,
-    )
+    let input_cost = (usage.input - cached) as f64 * input_rate + cached as f64 * cached_rate;
+    let output_cost = usage.output as f64 * output_rate;
+    Some(CodexPrice {
+        usd: (input_cost * input_multiplier + output_cost * output_multiplier) / 1e6,
+        sources: row.sources,
+        as_of: row.as_of,
+    })
 }
 
 /// Council pricing accepts total input (including cache hits), unlike `CallUsage`.
@@ -66,8 +129,13 @@ pub fn council_usd(model: &str, input: u64, cached_input: u64, output: u64) -> O
     council_usd_on(model, &crate::base::today(), input, cached_input, output)
 }
 
-/// Standard Gemini USD/million prices from https://aistudio.google.com/docs/pricing,
-/// read 2026-11-16. Argon doubles on 2026-12-01; effort does not affect prices.
+/// Argon and Hydrogen USD/million prices from https://aistudio.google.com/docs/pricing,
+/// read 2026-11-16. Argon doubles on 2026-12-01. Effort does not affect prices.
+///
+/// AM-86 Neon sources, read 2026-11-21: datacamp.com/blog/gemini-4-neon,
+/// lindy.ai/blog/gemini-4-neon, models.litellm.ai/models/gemini-4-neon, and
+/// ofox.ai/blog/gemini-4-neon-pricing. Google's own Neon pricing page was not checked.
+/// Thinking tokens are billed at the Neon output rate.
 /// The date is the call date in YYYY-MM-DD format.
 pub fn council_usd_on(model: &str, date: &str, input: u64, cached_input: u64, output: u64) -> Option<f64> {
     let cached = cached_input.min(input);
@@ -97,6 +165,7 @@ pub fn council_usd_on(model: &str, date: &str, input: u64, cached_input: u64, ou
         .filter(|(_, effort)| matches!(*effort, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
         .map_or(model, |(base, _)| base);
     let (i, c, o) = match model {
+        "gemini-4-neon" => (3.0, 0.15, 15.0),
         "gemini-4-argon" if date >= "2026-12-01" => (4.0, 0.2, 20.0),
         "gemini-4-argon" => (2.0, 0.1, 10.0),
         "gemini-4-hydrogen" => (1.5, 0.075, 7.5),
@@ -315,6 +384,84 @@ mod codex_tests {
     use super::*;
 
     #[test]
+    fn gpt_6_2_prices_uncached_cached_and_output_separately() {
+        for (model, rates) in [
+            ("gpt-6.2-sol", [2.0, 0.10, 10.0]),
+            ("gpt-6.2-astra", [8.0, 0.40, 40.0]),
+        ] {
+            for ((input, cached_input, output), rate) in
+                [(250_000, 0, 0), (250_000, 250_000, 0), (0, 0, 250_000)]
+                    .into_iter()
+                    .zip(rates.map(|rate| rate / 4.0))
+            {
+                let usage = CodexUsage {
+                    input,
+                    cached_input,
+                    output,
+                };
+                assert_eq!(
+                    codex_usd(model, &usage),
+                    Some(rate),
+                    "AM-32: Codex runtime must price {model} at the approved list rate for {usage:?}"
+                );
+                assert_eq!(
+                    council_usd_on(model, "2026-11-21", input, cached_input, output),
+                    Some(rate)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn astra_long_context_prices_all_tokens_above_272k_input() {
+        for (input, expected) in [(271_999, 5.415_992), (272_000, 5.416), (272_001, 8.832_016)] {
+            let usage = CodexUsage {
+                input,
+                cached_input: 100_000,
+                output: 100_000,
+            };
+            for (entry, cost) in [
+                ("Codex", codex_usd("gpt-6.2-astra-20261120", &usage)),
+                (
+                    "council",
+                    council_usd_on("gpt-6.2-astra", "2026-11-21", input, 100_000, 100_000),
+                ),
+            ] {
+                assert!(
+                    cost.is_some_and(|cost| (cost - expected).abs() < 1e-12),
+                    "AM-32: {entry} Astra with {input} total input must cost ${expected}, got {cost:?}"
+                );
+            }
+        }
+        let usage = CodexUsage {
+            input: 272_001,
+            cached_input: 100_000,
+            output: 100_000,
+        };
+        assert!(
+            codex_usd("gpt-6.2-sol", &usage).is_some_and(|cost| (cost - 1.354_002).abs() < 1e-12),
+            "AM-32: Sol keeps its standard rates above 272K input"
+        );
+    }
+
+    #[test]
+    fn neon_prices_both_efforts_at_flat_rates() {
+        for model in ["gemini-4-neon-high", "gemini-4-neon-xhigh"] {
+            for (input, cached, output, rate) in [
+                (1_000_000, 0, 0, 3.0),
+                (1_000_000, 1_000_000, 0, 0.15),
+                (0, 0, 1_000_000, 15.0),
+            ] {
+                let cost = council_usd_on(model, "2026-12-01", input, cached, output);
+                assert!(
+                    cost.is_some_and(|cost| (cost - rate).abs() < 1e-12),
+                    "AM-86: {model} must account for input={input}, cached={cached}, output={output} at ${rate}, got {cost:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn computes_cost_from_literal_rates() {
         let terra = CodexUsage {
             input: 1_000_000,
@@ -361,26 +508,35 @@ mod codex_tests {
     }
 
     #[test]
-    fn source_and_date_are_documented() {
+    fn codex_price_reports_its_model_tariff_source_and_date() {
+        let usage = CodexUsage {
+            input: 250_000,
+            ..CodexUsage::default()
+        };
         assert_eq!(
-            CODEX_PRICES_SOURCE,
-            "https://developers.openai.com/api/docs/pricing"
+            codex_price("gpt-6.1-sol", &usage),
+            Some(CodexPrice {
+                usd: 0.5,
+                sources: &["https://developers.openai.com/api/docs/pricing"],
+                as_of: "2026-11-10",
+            }),
+            "legacy Codex rows retain their original provenance"
         );
-        let parts: Vec<_> = CODEX_PRICES_AS_OF.split('-').collect();
-        assert_eq!(parts.len(), 3);
-        assert_eq!((parts[0].len(), parts[1].len(), parts[2].len()), (4, 2, 2));
-        assert!(parts
-            .iter()
-            .all(|part| part.bytes().all(|b| b.is_ascii_digit())));
-        let month: u32 = parts[1].parse().unwrap();
-        let day: u32 = parts[2].parse().unwrap();
-        assert!((1..=12).contains(&month));
-        assert!((1..=31).contains(&day));
-        let docs = include_str!("price.rs")
-            .split_once("pub const PRICES_AS_OF")
-            .unwrap()
-            .0;
-        assert!(docs.contains(CODEX_PRICES_SOURCE));
-        assert!(docs.contains(CODEX_PRICES_AS_OF));
+        for (model, usd) in [("gpt-6.2-sol", 0.5), ("gpt-6.2-astra-20261120", 2.0)] {
+            assert_eq!(
+                codex_price(model, &usage),
+                Some(CodexPrice {
+                    usd,
+                    sources: &[
+                        "docs.litellm.ai/blog/gpt-6-2-astra-sol",
+                        "aipricing.guru",
+                        "aicatchup.com",
+                    ],
+                    as_of: "2026-11-20",
+                }),
+                "AM-32: {model} must report its own tariff date and sources together with the price"
+            );
+        }
+        assert_eq!(codex_price("gpt-9-unknown", &usage), None);
     }
 }
