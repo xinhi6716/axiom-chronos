@@ -270,6 +270,69 @@ fn constraint_comment_finding_without_in_scope_encoding_refused() {
 }
 
 #[test]
+fn unit_adding_comments_gets_comment_review() {
+    let row = json!({"file":"lib.rs","line":1,"snippet":"// extra explanation",
+        "verdict":"MUST KILL","directive":"Remove the redundant restatement"});
+    with_fake_seats("unit_adding_comments_gets_comment_review",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"comments":[row]}), |root| {
+            let (store, repo) = committed_review(root);
+            fs::write(repo.join("lib.rs"), "// extra explanation\n// actual comment\nfn a() {}\n").unwrap();
+            let home = root.join("home");
+            let models = policy::effective_models(Some(&home), &store).unwrap().models;
+            let scope = ["lib.rs".to_owned()];
+            let tree = orch::snapshot(&repo, &scope);
+            let result = lanes::run(&ReviewInput {
+                home: &home, store: &store, repo: &repo, unit:"unit",
+                author: base::Family::Anthropic, core_model: "opus", models: &models,
+                packet: ReviewPacket {
+                    intent: "verify intent", scope: &scope, contract:&[], base_tree:"HEAD", verified_tree:&tree,
+                },
+            }, &[]);
+            assert!(matches!(result, Ok(ref findings) if findings.len() == 1 && findings[0].lane == Lane::CommentSicko),
+                "added comments must select a fresh comment review on the verified diff: {result:?}");
+        });
+}
+
+#[test]
+fn blast_radius_requires_rerun_backed_safety_fact() {
+    with_fake_seats("blast_radius_requires_rerun_backed_safety_fact",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = configured_lanes(root, &store, &repo, Lane::BlastRadius);
+            assert!(matches!(result, Err(ref error) if error.kind == "blast_radius_unproven"),
+                "an empty report must not establish blast-radius safety: {result:?}");
+        });
+}
+
+#[test]
+fn close_audit_adds_rows_for_unlogged_waivers() {
+    with_fake_seats("close_audit_adds_rows_for_unlogged_waivers",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}),
+        json!({"flags":[{"row":2,"event":null,"why":"inspect recovered waiver"}]}), |root| {
+            let store = root.join("store");
+            fs::create_dir(&store).unwrap();
+            let waiver = events::append_event(&store, "waive", None, Some("unit"), json!({"finding":1})).unwrap();
+            let first = lanes::close_audit(&store);
+            assert!(first.is_ok(), "an audit must recover the unlogged waiver before resolving row 2: {first:?}");
+            let first = first.unwrap();
+            let path = store.join("decisions.tsv");
+            assert_eq!(fs::read_to_string(&path).unwrap().matches(&format!("event:{}", waiver.seq)).count(), 1);
+            fs::remove_file(store.join("attention.json")).unwrap();
+            assert_eq!(lanes::close_audit(&store).unwrap(), first,
+                "restart after the completed event must recover the same audit");
+            events::append_event(&store, "waive", None, Some("unit"), json!({"finding":2})).unwrap();
+            let second = lanes::close_audit(&store).unwrap();
+            assert_ne!(second["trail_digest"], first["trail_digest"], "a new decision must invalidate close attention");
+            fs::create_dir(store.join("receipts")).unwrap();
+            fs::write(store.join("receipts/runs.jsonl"), "{}\n").unwrap();
+            let third = lanes::close_audit(&store).unwrap();
+            assert_ne!(third["trail_digest"], second["trail_digest"], "a changed receipt must invalidate close attention");
+            let rows = fs::read_to_string(path).unwrap();
+            assert_eq!(rows.lines().count(), 3, "audit retries must recover each waiver once");
+        });
+}
+
+#[test]
 fn sandbox_rerun_requires_matching_failure_and_preserves_the_tree() {
     let repo = common::temp();
     let store = common::temp();

@@ -150,6 +150,32 @@ fn confirmed_finding_without_failing_rerun_is_dropped() {
 }
 
 #[test]
+fn blocker_without_evidence_rejected() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("inconclusive"));
+    f.review("tree:a", "chronos:reviewer", findings("blocker"));
+    let checks = f.check();
+    assert_eq!((checks[0].status, checks[0].reason.as_str()), (Status::Rejected, "no_command"),
+        "a blocker with no reproducer must not survive an inconclusive review");
+}
+
+#[test]
+fn verifier_same_family_as_reviewer_refused() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    base::events::append_event(&f.store, "finding_verified", None, Some("u1"), json!({
+        "review_id":"u1#1", "unit":"u1", "tree":"tree:a", "finding":1,
+        "location":"src/a:1", "severity":"major", "status":"rejected", "reason":"same family",
+        "failed":false, "reviewer":"chronos:reviewer", "verifier_model":"opus", "proof_checked":true,
+    })).unwrap();
+    let checks = f.check();
+    assert_eq!(base::family_of(&checks[0].verifier_model), base::Family::OpenAi,
+        "a persisted same-family check must be replaced by an independent verifier");
+    assert_eq!(f.turns().len(), 1);
+}
+
+#[test]
 fn security_finding_is_never_auto_rejected() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("rejected"));

@@ -230,6 +230,91 @@ fn failed_why_history_is_reported_before_adjudication() {
         .is_some_and(|message| message.contains("deleted.rs:1"))));
     assert!(f.log().is_empty());
 }
+
+fn why_fixture(test: &str, reply: Value, title: &str, run: impl FnOnce(&Fixture, &Path)) {
+    if std::env::var_os("AXIOM_TEST_WHY").is_some() {
+        let f = Fixture::new(reply);
+        let git = |args: &[&str]| {
+            let output = axiom::base::proc::cmd("git").current_dir(&f.repo).args(args).output().unwrap();
+            assert!(output.status.success(), "git fixture: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q"]);
+        fs::write(f.repo.join("lib.rs"), "fn a() {}\n").unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+            "-c", "commit.gpgsign=false", "commit", "-qm", title]);
+        verdict(&f.store, json!([{
+            "severity":"major","location":"lib.rs:1","check":"contract","evidence":"failure","fix":"fix"
+        }]));
+        run(&f, Path::new(&std::env::var_os("AXIOM_TEST_WHY").unwrap()));
+        return;
+    }
+    let home = common::temp();
+    let invocations = home.path().join("github.jsonl");
+    let python = r#"import json,sys
+path, *argv = sys.argv[1:]
+with open(path, 'a', encoding='utf-8') as f: print(json.dumps(argv), file=f)
+if argv[:2]==['pr','view']: print(json.dumps({'number':17,'body':'why from the author','comments':[],'reviews':[]}))
+elif argv[:2]==['pr','list']: print('[]')
+elif argv[:2]!=['auth','status']: sys.exit(2)
+"#;
+    let github = json!([common::python(), "-I", "-c", python, invocations]);
+    let output = common::set_home(
+        &mut axiom::base::proc::cmd(std::env::current_exe().unwrap()), home.path())
+        .args(["--exact", test, "--nocapture"])
+        .env("AXIOM_TEST_WHY", &invocations)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("AXIOM_GH_CMD", github.to_string())
+        .output().unwrap();
+    assert!(output.status.success(), "{test}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn trail_includes_pr_discussion_for_each_pr_commit() {
+    why_fixture("trail_includes_pr_discussion_for_each_pr_commit", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"],
+        "why_answer":{"cited":[{"source":"pr:17","quote":"why from the author"}],"inferred":[],"unanswered":[]}
+    }), "Introduce the fixture (#17)", |f, _| {
+        let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        assert!(matches!(outcome, Outcome::Ruled(_)),
+            "a cited PR body must resolve in the commit's recorded PR discussion: {outcome:?}");
+        assert!(f.events().iter().any(|event| event.kind == "why_trail"
+            && event.data["pr_discussions"]["pr:17"].as_str().unwrap().contains("why from the author")));
+    });
+}
+
+#[test]
+fn thin_trail_starts_one_investigator_per_available_source() {
+    why_fixture("thin_trail_starts_one_investigator_per_available_source", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"]
+    }), "A title without a body", |f, log| {
+        f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        let sources: Vec<_> = f.events().into_iter().filter(|e| e.kind == "why_source").map(|e| e.data).collect();
+        assert!(sources.iter().any(|row| row["source"] == "git" && row["status"] == "completed")
+            && sources.iter().any(|row| row["source"] == "github" && row["status"] == "completed" && row["result"].is_null()),
+            "git and configured GitHub must each run once and preserve empty evidence: {sources:?}");
+        let calls = fs::read_to_string(log).unwrap();
+        assert_eq!(calls.lines().filter(|line| line.contains(r#""pr", "list""#)).count(), 1);
+        assert!(sources.iter().any(|row| row["source"] == "slack"
+            && row["status"] == "skipped" && row["reason"] == "no connector"));
+    });
+}
+
+#[test]
+fn why_answer_quote_not_in_trail_refused() {
+    why_fixture("why_answer_quote_not_in_trail_refused", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"],
+        "why_answer":{"cited":[{"source":"pr:17","quote":"invented quote"}],"inferred":[],"unanswered":[]}
+    }), "Introduce the fixture (#17)", |f, _| {
+        let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        assert!(matches!(outcome, Outcome::Person { .. })
+            && f.events().iter().any(|event| event.kind == "why_unanswered"
+                && event.data["reason"] == "why citation does not match the record trail"
+                && event.data["searched"].as_array().is_some_and(|items| items.contains(&json!("pr:17")))),
+            "a retried unsupported citation must remain unanswered with its searched sources");
+    });
+}
 #[test]
 fn missing_or_unknown_evidence_falls_back() {
     let f = Fixture::new(json!({"decision":"pass","reason":"x","evidence":["E99"]}));
