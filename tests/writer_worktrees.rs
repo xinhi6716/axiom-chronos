@@ -996,6 +996,31 @@ fn enqueue_after_withdraw_queues_the_same_tip_again() {
 }
 
 #[test]
+fn enqueue_can_restore_a_previously_superseded_tip() {
+    let f = Fixture::new();
+    let earlier = f.queue("candidate", "new", "earlier verified tip");
+    let newer = Fixture::commit(&f.repo, "other", "newer verified tip");
+    let reference = "refs/heads/candidate";
+    let enqueue = |tip: &str| {
+        f.units(&[&format!("a\tm\tverified\tcandidate\t\t{tip}\t")]);
+        let result = wt::enqueue(&f.store, &f.repo, "m", "candidate", &[tip.to_owned()]);
+        assert!(matches!(&result, Ok(row) if row["state"] == "queued" && row["tip"] == tip));
+    };
+    git(&f.repo, &["update-ref", reference, &newer, &earlier]);
+    enqueue(&newer);
+    git(&f.repo, &["update-ref", reference, &earlier, &newer]);
+    enqueue(&earlier);
+
+    assert_queue_continues(
+        &f,
+        "m",
+        "candidate",
+        "re-enqueue must make the restored tip the latest candidate",
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), earlier);
+}
+
+#[test]
 fn validation_checkout_is_registered_and_gone_after_a_red_build() {
     let f = Fixture::new();
     f.queue("candidate", "new", "candidate");
