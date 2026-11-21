@@ -1117,8 +1117,13 @@ fn stubs_behave() {
     assert!(integration_gate(path, &repo, &key.tree).is_err());
     assert!(done_gate(path, &repo).is_err());
     proof_fixture::write_full(path, &repo, base::now_iso);
-    assert!(integration_gate(path, &repo, &key.tree).is_ok());
+    assert!(integration_gate(path, &repo, &key.tree)
+        .is_err_and(|error| error.message.contains("missing candidate verdict")));
     assert!(done_gate(path, &repo).is_ok());
+    std::fs::write(path.join("evidence/candidate-verdict.json"), json!({
+        "tree": key.tree, "verdict": "pass", "reviewer": "claude-opus", "worker": "gpt-6.2-sol"
+    }).to_string()).unwrap();
+    assert!(integration_gate(path, &repo, &key.tree).is_ok());
     assert!(orch::brief_gate::check_brief(path, "m", "text").is_ok());
     std::fs::write(path.join("units.tsv"),
         "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n").unwrap();
