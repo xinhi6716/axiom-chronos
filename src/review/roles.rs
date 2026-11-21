@@ -9,7 +9,7 @@ use crate::{
         policy::{self, ReviewerMode},
     },
     orch,
-    usage::price::{self, CodexUsage},
+    usage::price,
 };
 use serde_json::{json, Value};
 use std::{
@@ -229,7 +229,7 @@ impl<'a> Review<'a> {
             timeout_s: 900,
             keep_plugins: vec![],
         })?;
-        record_usage(self.store, &model, &report["usage"])?;
+        record_usage(self.store, &model, &report)?;
         if report["status"] != "completed" {
             return Err(Failure::new(
                 report["error"]["kind"].as_str().unwrap_or("codex_call"),
@@ -370,17 +370,13 @@ fn review_schema() -> Value {
     json!({"type":"object","properties":{"verdict":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"location":{"type":"string"},"check":{"type":"string"},"evidence":{"type":"string"},"fix":{"type":"string"},"needs":{"type":["string","null"]}}}}},"required":["verdict","findings"]})
 }
 
-fn record_usage(store: &Path, model: &str, usage: &Value) -> Res<()> {
+fn record_usage(store: &Path, model: &str, report: &Value) -> Res<()> {
+    let usage = &report["usage"];
     let input = usage["inputTokens"].as_u64();
     let cached = usage["cachedInputTokens"].as_u64();
     let output = usage["outputTokens"].as_u64();
     let uncached = input.zip(cached).and_then(|(input, cached)| input.checked_sub(cached));
-    let usd = match (input, cached, output) {
-        (Some(input), Some(cached_input), Some(output)) if uncached.is_some() => price::codex_usd(
-            model, &CodexUsage { input, cached_input, output },
-        ),
-        _ => None,
-    };
+    let usd = price::codex_report_usd(model, report);
     let unpriced = if usd.is_some() {
         Some(0)
     } else {
@@ -405,7 +401,7 @@ mod tests {
     #[test]
     fn missing_reviewer_usage_stays_unknown() {
         let store = tempfile::tempdir().unwrap();
-        record_usage(store.path(), "unpriced", &json!({"inputTokens":19})).unwrap();
+        record_usage(store.path(), "unpriced", &json!({"usage":{"inputTokens":19}})).unwrap();
         let rows = base::events::read_events(store.path(), 0).unwrap();
         assert_eq!(rows.len(), 1);
         let data = &rows[0].data;
