@@ -1,10 +1,301 @@
-use axiom::orch;
+mod common;
+
+use axiom::{base, orch};
+use serde_json::{json, Value};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[path = "fixtures/orch_command_cost.rs"]
 mod orch_command_cost;
+
+const WISH: &str = "w-1234567890123-abcdef";
+const INTEGRATION: &str = "refs/heads/integration/w-1234567890123-abcdef";
+const HEADER: &str = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n";
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    store: PathBuf,
+    repo: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = common::temp();
+        let home = temp.path().join("home");
+        let store = home.join("orchestrate/demo").join(WISH);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(store.join("inbox")).unwrap();
+        fs::create_dir_all(home.join("data")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(store.join("units.tsv"), HEADER).unwrap();
+        let fixture = Self {
+            _temp: temp,
+            home,
+            store,
+            repo,
+        };
+        fixture.git(&["init", "-qb", "main"]);
+        fixture.git(&["config", "user.name", "Fixture"]);
+        fixture.git(&["config", "user.email", "fixture@example.invalid"]);
+        fixture.git(&["config", "commit.gpgsign", "false"]);
+        fixture.git(&["add", "."]);
+        fixture.git(&["commit", "-qm", "fixture"]);
+        fixture.git(&["update-ref", INTEGRATION, "HEAD"]);
+        fixture
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = base::proc::cmd("git")
+            .current_dir(&self.repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "fixture git {args:?}: {}",
+            detail(&out)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn map(&self, blocks: &str) {
+        fs::write(self.store.join("modules.md"), blocks).unwrap();
+    }
+
+    fn unit(&self, id: &str, module: &str, state: &str, text: &str) -> PathBuf {
+        use std::io::Write;
+        let brief = self.store.join(format!("{id}.brief"));
+        fs::write(&brief, text).unwrap();
+        let mut units = fs::OpenOptions::new()
+            .append(true)
+            .open(self.store.join("units.tsv"))
+            .unwrap();
+        writeln!(units, "{id}\t{module}\t{state}\t\t\t\t{}", brief.display()).unwrap();
+        brief
+    }
+
+    fn cli(&self) -> Command {
+        let mut command = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+        let log = format!("--fake-log={}", self.home.join("codex.jsonl").display());
+        command
+            .current_dir(&self.repo)
+            .env("AXIOM_HOME", &self.home)
+            .env_remove("AXIOM_DATA_HOME")
+            .env("CLAUDE_PLUGIN_DATA", self.home.join("data"))
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env_remove("ORCH_STORE")
+            .env(
+                "AXIOM_CODEX_CMD",
+                json!(common::fake_codex(&[&common::tested_codex_flag(), &log])).to_string(),
+            )
+            .env(
+                "AXIOM_CLAUDE_CMD",
+                json!(common::fake("fake_claude")).to_string(),
+            )
+            .env(
+                "AXIOM_AGY_CMD",
+                json!(common::fake("fake_member")).to_string(),
+            )
+            .env("FAKE_CLAUDE_RECORD", self.home.join("claude.json"));
+        command
+    }
+
+    fn orch(&self) -> Command {
+        let mut cli = self.cli();
+        cli.args(["orch", "--store"]).arg(&self.store).arg("--json");
+        cli
+    }
+
+    fn turns(&self) -> Vec<Value> {
+        rows(&self.home.join("codex.jsonl"))
+            .into_iter()
+            .filter(|row| row["method"] == "turn/start")
+            .collect()
+    }
+}
+
+fn rows(path: &Path) -> Vec<Value> {
+    match fs::read_to_string(path) {
+        Ok(text) => text
+            .split_inclusive('\n')
+            .take_while(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("read fixture output {}: {error}", path.display()),
+    }
+}
+
+fn detail(output: &Output) -> String {
+    format!(
+        "{} stdout={} stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn block(module: &str, paths: &str, depends: &str, accept: &str) -> String {
+    format!("## {module}\nPURPOSE fixture {module}\nPATHS {paths}\nDEPENDS {depends}\nCONTRACT preserve each unit result\nACCEPT check `{accept}`\n")
+}
+
+fn brief(path: &str, context: &str) -> String {
+    format!("GOAL implement {path}\nRISK trivial\nSCOPE {path}\nVERIFY echo verified\nCONTEXT\n{context}\n")
+}
+
+struct FixtureChild(Child);
+impl Drop for FixtureChild {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> Option<T> {
+    loop {
+        if let Some(result) = check() {
+            return Some(result);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl Fixture {
+    fn supervisor(&self, slots: u64) -> FixtureChild {
+        self.start_supervisor(slots, self.orch())
+    }
+
+    fn start_supervisor(&self, slots: u64, mut cli: Command) -> FixtureChild {
+        axiom::codex::slots::save_runtime(
+            &self.home,
+            &axiom::codex::slots::Runtime {
+                codex_max_parallel: slots,
+                codex_command: common::fake("fake_codex"),
+            },
+        )
+        .unwrap();
+        let log = File::create(self.home.join("supervisor.log")).unwrap();
+        FixtureChild(
+            cli.args(["supervise", "run", "--repo"])
+                .arg(&self.repo)
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn supervisor_diagnostics(&self) -> String {
+        let log = fs::read_to_string(self.home.join("supervisor.log")).unwrap();
+        format!(
+            "status={:?}, log={log}",
+            orch::supervise::status(&self.store)
+        )
+    }
+
+}
 
 #[test]
 #[ignore = "engine-integration ACCEPT after the accept-gate A11 fix (AM-2026-11-21-05)"]
 fn accept_p95_on_150_units() {
     orch_command_cost::p95_on_150_units(true);
+}
+
+#[test]
+fn real_slop_finding_reaches_the_worker_before_verify() {
+    let f = Fixture::new();
+    let gate = f.home.join("slop");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/", &format!("FAKE_GATE {}", gate.display())),
+    );
+    let mut supervisor = f.supervisor(1);
+    let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
+        if supervisor.0.try_wait().unwrap().is_some() {
+            return Some(None);
+        }
+        if f.turns().is_empty() {
+            return None;
+        }
+        orch::supervise::status(&f.store).unwrap()["steps"]["one"]["writer"]["path"]
+            .as_str()
+            .map(|p| Some(PathBuf::from(p)))
+    })
+    .flatten();
+    if let Some(writer) = &writer {
+        fs::write(
+            writer.join("src/lib.rs"),
+            "pub fn fixture() {} // added narrative\n",
+        )
+        .unwrap();
+    }
+    fs::write(&gate, "release first turn").unwrap();
+    let observed = writer.as_ref().and_then(|_| {
+        wait_until(Instant::now() + Duration::from_secs(30), || {
+            let turns = f.turns();
+            let status = orch::supervise::status(&f.store).unwrap();
+            let terminal = status["steps"]["one"]["stage"]
+                .as_str()
+                .is_some_and(|s| matches!(s, "failed" | "done" | "interrupted"));
+            (turns.len() > 1 || terminal || supervisor.0.try_wait().unwrap().is_some())
+                .then_some(turns)
+        })
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        writer.is_some(),
+        "the real supervisor must start the candidate writer: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        observed
+            .as_ref()
+            .is_some_and(|turns| turns.iter().skip(1).any(|row| {
+                row["params"]["input"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs"))
+            })),
+        "real S01 correction must reach the fake worker on a subsequent turn: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        !orch::evidence(&f.store, "one")
+            .unwrap()
+            .iter()
+            .any(|row| row.kind == "verify"),
+        "unfixed slop must not reach VERIFY"
+    );
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the supervisor must stop after the lint check: {}",
+        f.supervisor_diagnostics()
+    );
 }
