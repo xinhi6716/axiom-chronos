@@ -516,9 +516,28 @@ fn indirect_prompt_wording_assertions_are_refused() {
         #[test]
         fn equality() { assert_eq!(WISH, "pinned prompt"); }
         #[test]
+        fn derived_line() {
+            let step = WISH.lines().find(|line| line.starts_with("6. ")).unwrap();
+            assert!(step.contains("pinned words"));
+        }
+        #[test]
+        fn match_count() {
+            let count = WISH.matches("pinned words").count();
+            assert_eq!(count, 1);
+        }
+        #[test]
+        fn direct_match_count() { assert_eq!(WISH.matches("pinned words").count(), 1); }
+        #[test]
         fn ordinary_contract() { assert!(invoke().contains("error reason")); }
         #[test]
         fn size_budget() { assert!(WISH.replace("\r\n", "\n").len() < 8072); }
+        #[test]
+        fn line_count() { assert_eq!(WISH.lines().count(), 50); }
+        #[test]
+        fn tool_list() {
+            let tools: Vec<_> = WISH.lines().find_map(|line| line.strip_prefix("tools:")).unwrap().split(',').collect();
+            assert!(tools.contains(&"Read"));
+        }
         #[test]
         fn non_prompt_asset() { assert!(include_str!("../engine/registry/gates.json").contains("version")); }
     "#;
@@ -531,7 +550,10 @@ fn indirect_prompt_wording_assertions_are_refused() {
             "direct_include",
             "embedded_alias",
             "included_const",
-            "equality"
+            "equality",
+            "derived_line",
+            "match_count",
+            "direct_match_count",
         ],
         "must detect indirect wording pins without flagging behavior or size checks"
     );
@@ -828,6 +850,12 @@ fn no_new_prompt_text_only_assertions() {
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let registry = installed_registry(&plugin);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let pins = prompt_wording_pins(&root, &registry);
+    assert!(pins.is_empty(), "test tree pins prompt wording in {pins:?}");
+}
+
+fn prompt_wording_pins(root: &Path, registry: &Value) -> BTreeSet<String> {
+    let mut pins = BTreeSet::new();
     for suite in [
         "engine_text.rs",
         "phase11_prompts.rs",
@@ -836,8 +864,30 @@ fn no_new_prompt_text_only_assertions() {
         "hook.rs",
         "pstack_mechanisms.rs",
     ] {
-        let source = fs::read_to_string(root.join(suite)).unwrap();
-        let pins = prompt_wording_tests(&source, &registry);
-        assert!(pins.is_empty(), "{suite} pins prompt wording in {pins:?}");
+        if root.join(suite).exists() {
+            let source = fs::read_to_string(root.join(suite)).unwrap();
+            pins.extend(prompt_wording_tests(&source, registry).into_iter().map(|test| format!("{suite}::{test}")));
+        }
     }
+    pins
+}
+
+#[test]
+fn whole_test_tree_is_checked_for_prompt_wording() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let root = home.path().join("tests");
+    fs::create_dir_all(root.join("support")).unwrap();
+    let source = r#"
+        #[test]
+        fn pin() { assert!(include_str!("../../engine/DISPATCH.md").contains("pinned words")); }
+    "#;
+    fs::write(root.join("outside_accept.rs"), source).unwrap();
+    fs::write(root.join("support/nested.rs"), source).unwrap();
+    fs::write(root.join("support/fixture.txt"), source).unwrap();
+    assert_eq!(
+        prompt_wording_pins(&root, &installed_registry(&plugin)),
+        BTreeSet::from(["outside_accept.rs::pin".into(), "support/nested.rs::pin".into()]),
+        "must discover Rust wording pins outside the ACCEPT binaries, including nested paths"
+    );
 }

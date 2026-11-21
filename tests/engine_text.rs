@@ -8,6 +8,7 @@ fn asset(path: &str) -> &'static str {
 fn reviewer_and_critic_use_claude() {
     let reviewer = asset("agents/reviewer.md");
     assert!(reviewer.lines().any(|line| line == "model: sonnet"));
+    assert!(!reviewer.contains("Gemini"), "reviewer must not describe a conflicting provider");
     let critic = asset("agents/critic.md");
     assert!(critic.lines().any(|line| line == "model: sonnet"));
     assert!(!critic.contains("Gemini"));

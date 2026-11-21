@@ -337,6 +337,16 @@ fn unreadable_handoff_refuses_dispatch_before_recording_it() {
     );
     assert!(!goal::load(h, "s").unwrap().unwrap().dispatched,
         "a denied dispatch must not consume the dispatch state");
+    std::fs::write(store.join("modules.md"), "## a\n").unwrap();
+    let mut background = dispatch("Agent");
+    background["tool_input"]["run_in_background"] = json!(true);
+    let reason = denial(call(h, &background));
+    assert_eq!(
+        reason,
+        format!("Could not read pending handoffs: {}", axiom::orch::pending_handoffs(&store).unwrap_err()),
+        "background dispatch must report the handoff read error"
+    );
+    std::fs::remove_file(store.join("modules.md")).unwrap();
     std::fs::remove_file(note).unwrap();
     assert_eq!(call_dispatch()["hookSpecificOutput"]["permissionDecision"], "allow");
     assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
@@ -354,6 +364,9 @@ fn unreadable_goal_blocks_wish_and_stop() {
         [json!("block"), json!("block")],
         "wish startup and Stop must refuse an unreadable goal"
     );
+    let mut retry = event("Stop");
+    retry["stop_hook_active"] = json!(true);
+    assert!(call(h, &retry).is_none(), "a retry must end after reporting an unreadable goal");
 }
 
 #[test]
@@ -367,8 +380,11 @@ fn unreadable_progress_blocks_stop_until_recovery() {
     let reply = call(h, &stop).unwrap_or_default();
     assert_eq!(reply["decision"], "block", "a progress read error must block Stop");
     assert!(reply["reason"].as_str().unwrap().contains("progress"));
+    let mut retry = stop.clone();
+    retry["stop_hook_active"] = json!(true);
+    assert!(call(h, &retry).is_none(), "a retry must end after reporting unreadable progress");
     std::fs::remove_file(progress).unwrap();
-    assert_eq!(call(h, &stop).unwrap()["decision"], "block");
+    assert_eq!(call(h, &retry).unwrap()["decision"], "block", "an active Stop still blocks when progress is readable");
     assert!(call(h, &stop).is_none(), "unchanged progress follows the existing Stop rule");
 }
 
