@@ -11,6 +11,7 @@ use std::{
 
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
+const RELEASE_PLATFORMS: [&str; 1] = ["windows"];
 
 pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
 
@@ -222,6 +223,7 @@ fn run_fulltest(
     let tree = tree_for(repo, &[".".into()])?;
     let mut retried = false;
     let mut toolchain = None;
+    let mut original_failure = None;
     loop {
         if retried && tree_for(repo, &[".".into()])? != tree {
             return Err(Failure::new(
@@ -229,9 +231,10 @@ fn run_fulltest(
                 "candidate tree changed before FULL TEST retry",
             ));
         }
-        let (row, outcome) =
-            fulltest_attempt(store, repo, platform, &tree, &suites, remote, &mut toolchain, retried)?;
-        if row["class"] != "infra" {
+        let (row, outcome) = fulltest_attempt(
+            store, repo, platform, &tree, &suites, remote, &mut toolchain, &mut original_failure,
+        )?;
+        if retried || row["class"] != "infra" {
             return outcome.map(|()| row);
         }
         retried = true;
@@ -246,7 +249,7 @@ fn fulltest_attempt(
     suites: &[String],
     remote: Option<&FullRunner<'_>>,
     toolchain: &mut Option<String>,
-    retried: bool,
+    original_failure: &mut Option<(String, i32, Vec<String>)>,
 ) -> Res<(Value, Res<()>)> {
     let mut row = json!({"tree": tree, "platform": platform, "toolchain": null,
         "command": suites.join(" && "), "status": "missing", "provenance": "local"});
@@ -302,11 +305,17 @@ fn fulltest_attempt(
                 } else {
                     result.exit_code
                 };
-                let class = test_failure_class(repo, tree, &result)?;
-                let (class, status) = match (class, retried) {
-                    ("infra", false) => ("infra", "infra"),
-                    ("infra", true) => ("real", "fail"),
-                    (class, _) => (class, "fail"),
+                let failure = super::gates::infra_signature(&result.output, result.timed_out)
+                    .map(|signature| (step.clone(), exit, signature));
+                let (class, status) = if let Some(failure) = failure {
+                    if original_failure.as_ref() == Some(&failure) {
+                        ("real", "fail")
+                    } else {
+                        *original_failure = Some(failure);
+                        ("infra", "infra")
+                    }
+                } else {
+                    (test_failure_class(repo, tree, &result)?, "fail")
                 };
                 let cause = if result.timed_out { "deadline" } else { "exit" };
                 row["exit"] = json!(exit);
@@ -424,7 +433,7 @@ fn require_passes<'a>(
     repo: &Path,
     tree: &str,
 ) -> Res<Vec<&'a FullTestRecord>> {
-    PLATFORMS
+    RELEASE_PLATFORMS
         .into_iter()
         .map(|platform| {
             let missing = || {
@@ -546,7 +555,7 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
 
 fn check_ci_observations(store: &Path, candidate: &str) -> Res<()> {
     let rows = load_rows(&store.join("evidence/ci.jsonl"))?;
-    for platform in PLATFORMS {
+    for platform in RELEASE_PLATFORMS {
         if let Some(failure) = rows.iter().rfind(|row| {
             row["exit"] != 0
                 && row["platform"] == platform
@@ -677,6 +686,9 @@ pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
                 ))
             }
         };
+        if platform.is_some_and(|platform| !RELEASE_PLATFORMS.contains(&platform)) {
+            continue;
+        }
         if entry["value"]["ignored"] == true
             || entry["value"]["waived"] == true
             || !passes

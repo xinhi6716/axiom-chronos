@@ -254,6 +254,7 @@ pub fn run_once_checked(
         }
     }
     let mut retried = false;
+    let mut original_failure = None;
     loop {
         validate()?;
         let started = now_ms();
@@ -270,9 +271,12 @@ pub fn run_once_checked(
             .ok_or_else(|| invalid("ACCEPT result is missing timeout status"))?;
         let hash = digest(log.as_bytes());
         let failed = exit != 0 || timeout;
-        let infra = value["class"] == "infra"
-            || (failed && classify_failure(&[], log, timeout) == "infra");
-        let class = if infra && !retried {
+        let cause = gates::infra_signature(log, timeout)
+            .filter(|_| failed)
+            .map(|signature| (exit, signature));
+        let infra = value["class"] == "infra" || cause.is_some();
+        let repeated = cause.is_some() && cause == original_failure;
+        let class = if infra && !repeated {
             Some("infra")
         } else if infra || failed {
             Some("real")
@@ -305,6 +309,7 @@ pub fn run_once_checked(
         if !infra || retried {
             return Ok(value);
         }
+        original_failure = cause;
         retried = true;
     }
 }

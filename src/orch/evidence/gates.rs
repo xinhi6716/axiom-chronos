@@ -182,12 +182,29 @@ pub(super) fn extract_error_paths(output: &str) -> Vec<String> {
     paths
 }
 
+pub(super) fn infra_signature(output: &str, timed_out: bool) -> Option<Vec<String>> {
+    if timed_out {
+        return Some(vec!["deadline".into()]);
+    }
+    let mut diagnostics = Vec::new();
+    for line in output.lines() {
+        for marker in [
+            "STATUS_ACCESS_VIOLATION",
+            "internal compiler error",
+            "No space left on device",
+        ] {
+            if let Some(offset) = line.find(marker) {
+                diagnostics.push(line[offset..].trim_end().to_owned());
+            }
+        }
+    }
+    diagnostics.sort_unstable();
+    diagnostics.dedup();
+    (!diagnostics.is_empty()).then_some(diagnostics)
+}
+
 pub fn classify_failure(diff_paths: &[String], output: &str, timed_out: bool) -> &'static str {
-    if timed_out
-        || output.contains("STATUS_ACCESS_VIOLATION")
-        || output.contains("internal compiler error")
-        || output.contains("No space left on device")
-    {
+    if infra_signature(output, timed_out).is_some() {
         return "infra";
     }
     let norm_diff: Vec<String> = diff_paths

@@ -106,7 +106,7 @@ impl Fixture {
         assert!(
             !stop.contains("Completion blocker:")
                 && result.as_ref().is_ok_and(|r| r["status"] == "completed"),
-            "both current platform passes must let the hook and goal complete: {result:?}, {stop}"
+            "current Windows evidence must let the hook and goal complete: {result:?}, {stop}"
         );
     }
 }
@@ -212,23 +212,35 @@ fn am122_goal_and_hook_complete_with_only_windows_evidence() {
 }
 
 #[test]
+fn am122_goal_and_hook_ignore_linux_release_gates_and_red_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    f.registry(json!({"release":true,"platform":"linux","ignored":true}));
+    let [mut windows, mut linux] = f.passes();
+    windows["release_gates"] = json!([]);
+    linux["exit"] = json!(1);
+    f.full(&[windows, linux]);
+    f.completed();
+}
+
+#[test]
 fn review_round_3_goal_and_hook_require_bound_release_and_platform_evidence() {
     let temp = tempfile::tempdir().unwrap();
     let f = Fixture::new(temp.path());
     f.legacy_pass();
-    let [windows, mut linux] = f.passes();
-    f.full(std::slice::from_ref(&windows));
-    f.blocked("linux");
-    linux["tree"] = json!("tree:other");
-    f.full(&[windows.clone(), linux]);
-    f.blocked("linux");
-    let [_, mut linux] = f.passes();
-    linux["provenance"] = json!("ci");
-    linux["run_id"] = json!("unattested-run");
-    f.full(&[windows.clone(), linux]);
-    f.blocked("linux");
-    let [_, mut linux] = f.passes();
-    linux["release_gates"] = json!([]);
+    let [mut windows, linux] = f.passes();
+    f.full(std::slice::from_ref(&linux));
+    f.blocked("windows");
+    windows["tree"] = json!("tree:other");
+    f.full(&[windows, linux.clone()]);
+    f.blocked("windows");
+    let [mut windows, _] = f.passes();
+    windows["provenance"] = json!("ci");
+    windows["run_id"] = json!("unattested-run");
+    f.full(&[windows, linux.clone()]);
+    f.blocked("windows");
+    let [mut windows, _] = f.passes();
+    windows["release_gates"] = json!([]);
     f.full(&[windows, linux]);
     f.blocked("ship");
     for flag in ["ignored", "waived"] {
@@ -315,14 +327,14 @@ fn done_without_rewrite_row() {
     .unwrap();
     f.blocked("running attempt");
     fs::remove_file(claims).unwrap();
-    let [windows, mut linux] = passes;
-    linux["exit"] = json!(1);
+    let [mut windows, linux] = passes;
+    windows["exit"] = json!(1);
     f.full(&[windows.clone(), linux.clone()]);
-    f.blocked("linux");
-    linux["exit"] = json!(0);
-    linux["ts"] = json!(REVIEWED);
+    f.blocked("windows");
+    windows["exit"] = json!(0);
+    windows["ts"] = json!(REVIEWED);
     f.full(&[windows, linux]);
-    f.blocked("linux");
+    f.blocked("windows");
     f.full(&f.passes());
     f.completed();
 

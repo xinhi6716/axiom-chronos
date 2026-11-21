@@ -102,18 +102,26 @@ pub(in crate::orch) fn record_accept_with_lane(
     module: &str,
     repo: &Path,
 ) -> Res<(ShellRun, Option<usize>)> {
-    let m = map(store)?
-        .modules
-        .into_iter()
-        .find(|m| m.id == module)
-        .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
-    let units: Vec<_> = read_units(store)?
-        .into_iter()
-        .filter(|u| u.track == module && u.superseded_by().is_none())
-        .collect();
+    let (m, units) = with_lock(store, false, || {
+        let m = map(store)?
+            .modules
+            .into_iter()
+            .find(|m| m.id == module)
+            .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
+        let units = read_units(store)?
+            .into_iter()
+            .filter(|u| u.track == module && u.superseded_by().is_none())
+            .map(|unit| {
+                let rows = evidence(store, &unit.id)?;
+                let verify = carry::verify_rows(&rows).cloned().collect();
+                Ok((unit, verify))
+            })
+            .collect::<Res<Vec<_>>>()?;
+        Ok((m, units))
+    })?;
     let briefs_and_scopes = units
         .iter()
-        .map(|u| {
+        .map(|(u, _)| {
             crate::orch::validation::gates::check_unit_ceiling(store, repo, &u.id)?;
             if u.brief.is_empty() {
                 return Err(Failure::new(
@@ -154,9 +162,10 @@ pub(in crate::orch) fn record_accept_with_lane(
     let checks = units
         .into_iter()
         .zip(briefs_and_scopes.into_iter().zip(trees))
-        .map(|(unit, ((brief, _), tree))| carry::AcceptCheck {
+        .map(|((unit, verify), ((brief, _), tree))| carry::AcceptCheck {
             unit,
             brief,
+            verify,
             row: row("accept", &m.accept_command, result.exit_code, tree),
         })
         .collect::<Vec<_>>();

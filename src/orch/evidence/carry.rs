@@ -5,7 +5,12 @@ use std::collections::BTreeMap;
 pub(super) struct AcceptCheck {
     pub(super) unit: Unit,
     pub(super) brief: String,
+    pub(super) verify: Vec<Evidence>,
     pub(super) row: Evidence,
+}
+
+pub(super) fn verify_rows(rows: &[Evidence]) -> impl Iterator<Item = &Evidence> {
+    rows.iter().filter(|row| row.kind == "verify")
 }
 
 type Histories = BTreeMap<String, Vec<Evidence>>;
@@ -28,6 +33,14 @@ pub(super) fn append_accept_checks(
     let snapshot = with_lock(store, false, || {
         let units = accept_fence(store, spec, checks)?;
         let histories = accept_histories(store, &units)?;
+        for check in checks {
+            if verify_rows(&histories[&check.unit.id]).ne(&check.verify) {
+                return Err(Failure::new(
+                    "conflict",
+                    format!("VERIFY history for unit {} changed during ACCEPT", check.unit.id),
+                ));
+            }
+        }
         if checks
             .iter()
             .any(|check| carryable_review(&histories[&check.unit.id], &check.row).is_some())

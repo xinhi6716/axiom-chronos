@@ -4,8 +4,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Seek, Write},
     path::{Component, Path, PathBuf},
+    process::Command,
 };
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -42,6 +43,10 @@ fn git_output(repo: &Path, index: Option<&Path>, args: &[&str]) -> Res<String> {
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+    read_git(command)
+}
+
+fn read_git(mut command: Command) -> Res<String> {
     let output = command.output().map_err(io)?;
     if !output.status.success() {
         return Err(invalid(format!(
@@ -130,6 +135,7 @@ pub(super) struct PublicationFence {
     roots: BTreeSet<PathBuf>,
     ignored: BTreeMap<PathBuf, bool>,
     files: FileStamps,
+    external_filter: Option<String>,
 }
 
 impl PublicationFence {
@@ -152,8 +158,10 @@ impl PublicationFence {
             }
         }
         let scan_ignored = roots.iter().any(|path| path.is_dir());
+        let scopes = roots.clone();
         roots.extend(controls);
         if repo.join(".git").is_file() {
+            roots.insert(repo.join(".git"));
             let config = git_output(
                 &repo,
                 None,
@@ -197,14 +205,22 @@ impl PublicationFence {
             BTreeMap::new()
         };
         let files = file_stamps(&roots, &ignored)?;
+        let external_filter = external_filter(&repo, &scopes, &files)?;
         Ok(Self {
             roots,
             ignored,
             files,
+            external_filter,
         })
     }
 
     pub(super) fn check(&self) -> Res<()> {
+        if let Some(driver) = &self.external_filter {
+            return Err(Failure::new(
+                "validation_key_stale",
+                format!("cannot prove the ACCEPT candidate is unchanged with Git filter {driver}"),
+            ));
+        }
         if file_stamps(&self.roots, &self.ignored)? != self.files {
             return Err(Failure::new(
                 "validation_key_stale",
@@ -213,6 +229,61 @@ impl PublicationFence {
         }
         Ok(())
     }
+}
+
+fn external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) -> Res<Option<String>> {
+    let config = git_output(repo, None, &["config", "--null", "--list"])?;
+    let drivers: BTreeSet<_> = config
+        .split_terminator('\0')
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('\n')?;
+            let (driver, operation) = key.strip_prefix("filter.")?.rsplit_once('.')?;
+            (!value.is_empty() && matches!(operation, "clean" | "process")).then_some(driver)
+        })
+        .collect();
+    if drivers.is_empty() {
+        return Ok(None);
+    }
+    let paths = Index(std::env::temp_dir().join(format!(
+        "orch-filter-paths-{}-{}",
+        std::process::id(),
+        base::unique()
+    )));
+    let mut input = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&paths.0)
+        .map_err(io)?;
+    for (path, stamp) in files {
+        if matches!(stamp, FileStamp::Directory)
+            || !path.ancestors().any(|ancestor| scopes.contains(ancestor))
+        {
+            continue;
+        }
+        let relative = path.strip_prefix(repo).map_err(|error| invalid(error.to_string()))?;
+        let relative = relative
+            .to_str()
+            .ok_or_else(|| invalid("cannot check Git attributes on a non-UTF-8 candidate path"))?;
+        #[cfg(windows)]
+        let relative = relative.replace('\\', "/");
+        write!(input, "{relative}\0").map_err(io)?;
+    }
+    input.rewind().map_err(io)?;
+    let mut cmd = base::proc::cmd("git");
+    cmd.current_dir(repo)
+        .args(["check-attr", "-z", "--stdin", "filter"])
+        .stdin(input);
+    let attributes = read_git(cmd)?;
+    let mut fields = attributes.split_terminator('\0');
+    while let Some(_path) = fields.next() {
+        let _name = fields.next();
+        let driver = fields.next().ok_or_else(|| invalid("incomplete Git attributes"))?;
+        if drivers.contains(driver) {
+            return Ok(Some(driver.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn file_stamps(roots: &BTreeSet<PathBuf>, ignored: &BTreeMap<PathBuf, bool>) -> Res<FileStamps> {

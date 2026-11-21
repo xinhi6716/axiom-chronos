@@ -170,14 +170,13 @@ fn review_round_ci_requires_independent_full_run_provenance() {
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
     record_candidate_verdict(store.path(), &tree);
-    let windows = full_row(&tree, "windows", 0);
-    let mut ci = full_row(&tree, "linux", 0);
+    let mut ci = full_row(&tree, "windows", 0);
     ci["provenance"] = json!("ci");
     ci["run_id"] = json!("fixture-verified-run");
     let attested = work.path().join(".git/fixture-ci-attestation.json");
     fs::write(&attested, ci.to_string()).unwrap();
     let gate = |row: Value| {
-        record_full_rows(store.path(), &[windows.clone(), row]);
+        record_full_rows(store.path(), &[row]);
         validation::integration_gate(store.path(), work.path(), &tree)
     };
     assert!(
@@ -283,16 +282,18 @@ fn integration_gate_refuses_pass_on_different_tree() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     record_full_rows(
         store.path(),
         &[
-            full_row(&tree, "windows", 0),
-            full_row("tree:other", "linux", 0),
+            full_row(&tree, "linux", 0),
+            full_row("tree:other", "windows", 0),
         ],
     );
     assert!(
-        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
-        "a Linux pass on another tree does not authorize this tree"
+        validation::integration_gate(store.path(), work.path(), &tree)
+            .is_err_and(|e| e.message.contains("passing windows full test")),
+        "a Windows pass on another tree does not authorize this tree"
     );
 }
 
@@ -1006,7 +1007,7 @@ fn ci_failure_for_candidate_tree_blocks_integration() {
     let recorded = validation::record_ci_observation(
         store.path(),
         &tree,
-        "linux",
+        "windows",
         "gh-run-101",
         1,
         "cargo test",
@@ -1521,14 +1522,16 @@ fn integration_gate_runs_per_candidate() {
 }
 
 #[test]
-fn integration_gate_refuses_windows_only() {
+fn integration_gate_refuses_linux_only() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
-    record_full_rows(store.path(), &[full_row(&tree, "windows", 0)]);
+    record_candidate_verdict(store.path(), &tree);
+    record_full_rows(store.path(), &[full_row(&tree, "linux", 0)]);
     assert!(
-        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
-        "integration_gate must refuse when only Windows passed"
+        validation::integration_gate(store.path(), work.path(), &tree)
+            .is_err_and(|e| e.message.contains("passing windows full test")),
+        "integration_gate must refuse when only Linux passed"
     );
 }
 
@@ -1905,7 +1908,7 @@ fn fulltest_step_deadline_records_the_step_and_stops() {
 }
 
 #[test]
-fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
+fn unavailable_linux_replaces_its_prior_pass_without_blocking_windows() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     fulltest_fixture(work.path(), store.path());
@@ -1923,19 +1926,26 @@ fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
     };
     let outcome =
         validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &runner);
-    let gate = validation::integration_gate(store.path(), work.path(), &tree);
+    let log = store.path().join("evidence/full.jsonl");
+    let latest = || -> Value {
+        let contents = fs::read_to_string(&log).unwrap();
+        serde_json::from_str(contents.lines().last().unwrap()).unwrap()
+    };
     assert!(
         outcome.is_err_and(|e| e.kind == "platform_unavailable")
-            && gate.is_err_and(|e| e.kind == "integration_gate" && e.message.contains("linux")),
-        "an unavailable Linux rerun must invalidate the previous pass for the same candidate"
+            && latest()["status"] == "missing"
+            && latest()["platform"] == "linux"
+            && latest()["tree"] == tree
+            && validation::integration_gate(store.path(), work.path(), &tree).is_ok(),
+        "an unavailable Linux rerun must supersede its pass and leave Windows eligibility intact"
     );
     validation::fulltest_with_linux_runner(store.path(), work.path(), Some("linux"), &|_, _, _| {
         Ok(linux_output())
     })
     .unwrap();
     assert!(
-        validation::integration_gate(store.path(), work.path(), &tree).is_ok(),
-        "a subsequent completed Linux pass must restore eligibility"
+        latest()["status"] == "pass" && latest()["platform"] == "linux" && latest()["tree"] == tree,
+        "a subsequent completed Linux run must record the passing result"
     );
 }
 
@@ -2010,7 +2020,8 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
     fs::create_dir(&work).unwrap();
     let tree = repo(&work);
     let store = report_store(root.path());
-    unit_with_run(&store, "candidate.txt", "echo ok", &tree);
+    let scope = if edit_filter { "candidate.txt" } else { "candidate.txt, scoped.txt" };
+    unit_with_run(&store, scope, "echo ok", &tree);
     if with_review {
         orch::append_evidence(
             &store,
@@ -2027,7 +2038,8 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
         fs::write(work.join("candidate.txt"), "candidate after earlier review").unwrap();
     }
     let python = common::python().replace('\\', "/");
-    fs::write(work.join(".gitattributes"), "candidate.txt filter=accept-fence\n").unwrap();
+    let attribute = if edit_filter { "candidate.txt" } else { "unrelated.txt" };
+    fs::write(work.join(".gitattributes"), format!("{attribute} filter=accept-fence\n")).unwrap();
     let config = axiom::base::proc::cmd("git")
         .current_dir(&work)
         .args(["config", "filter.accept-fence.clean", &format!("\"{python}\" filter.py")])
@@ -2041,6 +2053,17 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
     .unwrap();
     let initial_tree = orch::snapshot(&work, &["candidate.txt".into()]);
     assert!(!initial_tree.is_empty());
+    fs::write(work.join("scoped.txt"), "new Git blob for the post-command unit snapshot").unwrap();
+    let blob = axiom::base::proc::cmd("git")
+        .current_dir(&work)
+        .args(["hash-object", "scoped.txt"])
+        .output()
+        .unwrap();
+    assert!(blob.status.success(), "fixture hash-object: {blob:?}");
+    let blob = String::from_utf8(blob.stdout).unwrap();
+    let (folder, name) = blob.trim().split_at(2);
+    let staged = work.join(".git/objects").join(folder).join(name);
+    assert!(!staged.exists());
     fs::write(
         work.join("accept.py"),
         "from pathlib import Path\nimport time\nPath('running').touch()\nend = time.monotonic() + 15\nwhile not Path('release').exists():\n    assert time.monotonic() < end\n    time.sleep(.015)\n",
@@ -2056,15 +2079,16 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
         wait_for_accept_marker(&work.join("running"));
         let lock = orch::lock_store(&store).unwrap();
         fs::write(work.join("release"), "").unwrap();
-        wait_for_accept_marker(&work.join("snapshotted"));
         if edit_filter {
+            wait_for_accept_marker(&work.join("snapshotted"));
             fs::write(
                 work.join("filter.py"),
                 "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
             )
             .unwrap();
         } else {
-            fs::write(work.join("candidate.txt"), "edited during publication wait").unwrap();
+            wait_for_accept_marker(&staged);
+            fs::write(work.join("scoped.txt"), "edited during publication wait").unwrap();
         }
         drop(lock);
         let result = publisher.join().unwrap();
@@ -2072,7 +2096,8 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
             assert_ne!(orch::snapshot(&work, &["candidate.txt".into()]), initial_tree);
         }
         assert!(
-            result.as_ref().is_err_and(|error| error.kind == "validation_key_stale")
+            result.as_ref().is_err_and(|error| error.kind == "validation_key_stale"
+                && (!edit_filter || error.message.contains("Git filter accept-fence")))
                 && !store.join("reports/m.accept.txt").exists()
                 && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "accept"),
             "ACCEPT must refuse a changed candidate after the publication wait without writing evidence: {:?}",
@@ -2635,7 +2660,7 @@ fn a_caller_verified_flag_cannot_clear_a_candidate_ci_failure() {
         validation::record_ci_observation(
             store.path(),
             &tree,
-            "linux",
+            "windows",
             id,
             exit,
             "cargo test",
@@ -2645,7 +2670,7 @@ fn a_caller_verified_flag_cannot_clear_a_candidate_ci_failure() {
     };
     ci("failed-run", 1).unwrap();
     let offered = ci("unverified-run", 0);
-    let old_pass = json!({"tree": tree, "platform": "linux", "exit": 0, "run_id": "old-pass", "verified": true});
+    let old_pass = json!({"tree": tree, "platform": "windows", "exit": 0, "run_id": "old-pass", "verified": true});
     writeln!(
         fs::OpenOptions::new()
             .append(true)
@@ -2925,14 +2950,13 @@ mod installed_evidence {
         }
 
         let tree = orch::snapshot(work, &[".".into()]);
-        let windows = full_row(&tree, "windows", 0);
-        let mut ci = full_row(&tree, "linux", 0);
+        let mut ci = full_row(&tree, "windows", 0);
         ci["provenance"] = json!("ci");
         ci["run_id"] = json!("job-17");
         let store = root.join("ci-store");
         record_candidate_verdict(&store, &tree);
         let gate = |row: &Value| {
-            record_full_rows(&store, &[windows.clone(), row.clone()]);
+            record_full_rows(&store, &[row.clone()]);
             validation::integration_gate(&store, work, &tree)
         };
         assert!(
@@ -3062,7 +3086,7 @@ print(json.dumps(row))
                         && record["cause"] == "platform_unavailable"
                         && record["status"] == "missing"
                         && record["exit"].is_null()
-                        && validation::integration_gate(&store, &work, &tree).is_err(),
+                        && validation::integration_gate(&store, &work, &tree).is_ok(),
                     "missing Linux composition must refuse FULL TEST and invalidate an earlier pass: {record}"
                 );
             },
