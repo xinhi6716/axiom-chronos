@@ -4,14 +4,19 @@ use axiom::desktop::model::{Backend, WishRequest};
 use axiom::desktop::{
     demo,
     i18n::Lang,
-    model::Screen,
+    model::{facade::keys, AppState, MenuAction, MenuTarget, RunStatus, Screen},
     ux::{
         seams::{FakeGh, FakeOptimizer, GhOutcome, Proposal},
         Page,
     },
 };
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
+use gpui_kit::{
+    div, px, AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _,
+    Window, WindowOptions,
+};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
@@ -103,6 +108,155 @@ fn palette_confirms_with_modified_enter(cx: &mut TestAppContext) {
     assert!(
         failures.is_empty(),
         "modified Enter must open the selected memory and close the palette: {failures:?}"
+    );
+}
+
+#[derive(Clone)]
+struct MenuTrigger {
+    state: Entity<AppState>,
+    target: MenuTarget,
+    dispatched: Rc<RefCell<Vec<(MenuAction, MenuTarget)>>>,
+}
+
+impl Render for MenuTrigger {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let Self {
+            state,
+            target,
+            dispatched,
+        } = self.clone();
+        div()
+            .id("menu-trigger")
+            .test_support()
+            .w(px(120.))
+            .h(px(40.))
+            .child("Actions")
+            .context_menu(move |menu, _, cx| {
+                let dispatched = dispatched.clone();
+                keys::context_menu(
+                    menu,
+                    target.clone(),
+                    state.clone(),
+                    Rc::new(move |action, target, _, _| {
+                        dispatched.borrow_mut().push((action, target));
+                    }),
+                    cx,
+                )
+            })
+    }
+}
+
+fn click_after_menu_state_change(
+    cx: &mut TestAppContext,
+    initial: AppState,
+    target: MenuTarget,
+    label: &str,
+    change: impl FnOnce(&mut AppState),
+) -> Vec<(MenuAction, MenuTarget)> {
+    let state = cx.new(|_| initial);
+    let dispatched = Rc::new(RefCell::new(Vec::new()));
+    let trigger = MenuTrigger {
+        state: state.clone(),
+        target,
+        dispatched: dispatched.clone(),
+    };
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| trigger)).unwrap()
+    });
+    ux_support::capture(cx, window);
+    cx.update_window(window, |_, w, cx| w.right_click("menu-trigger", cx))
+        .unwrap();
+    ux_support::capture(cx, window);
+    cx.update_window(window, |_, w, _| {
+        let item = w.within("popup-menu").find_by_label(label);
+        assert_eq!(
+            item.disabled(),
+            Some(false),
+            "{label} must be enabled when the menu opens",
+        );
+    })
+    .unwrap();
+
+    state.update(cx, |state, cx| {
+        change(state);
+        cx.notify();
+    });
+    ux_support::capture(cx, window);
+    cx.update_window(window, |_, w, cx| {
+        let mut menu = w.within("popup-menu");
+        let item = menu.find_by_label(label);
+        menu.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    ux_support::capture(cx, window);
+    assert!(
+        cx.update_window(window, |_, w, _| w.try_find("popup-menu").is_none())
+            .unwrap(),
+        "clicking {label} must dismiss the open menu",
+    );
+    dispatched.take()
+}
+
+#[gpui_kit::test]
+fn context_menu_rechecks_targets_at_click(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        axiom::desktop::i18n::set(Lang::En, cx);
+    });
+    let initial = demo::state();
+    let run = &initial.runs[0];
+    let session = run.session.clone();
+    let unit = run.units[0].id.clone();
+    let run_target = MenuTarget::Run(session.clone());
+    let unit_target = MenuTarget::Unit {
+        session: session.clone(),
+        unit: unit.clone(),
+    };
+    let reordered = click_after_menu_state_change(
+        cx,
+        demo::state(),
+        run_target.clone(),
+        "Open",
+        |state| {
+            let mut other = state.runs[0].clone();
+            other.session = "inserted-run".into();
+            state.runs.insert(0, other);
+        },
+    );
+    assert_eq!(
+        reordered,
+        vec![(MenuAction::OpenRun, run_target.clone())],
+        "clicking Open must dispatch the original run after reordering",
+    );
+    let removed_run =
+        click_after_menu_state_change(cx, demo::state(), run_target, "Open", |state| {
+            state.runs.retain(|run| run.session != session);
+        });
+    let removed_unit =
+        click_after_menu_state_change(cx, initial, unit_target, "Open details", |state| {
+            state.runs[0].units.retain(|item| item.id != unit);
+        });
+    assert!(
+        removed_run.is_empty() && removed_unit.is_empty(),
+        "clicking menu items for removed targets must not dispatch: run={removed_run:?}, unit={removed_unit:?}",
+    );
+}
+
+#[gpui_kit::test]
+fn context_menu_rechecks_run_status_at_click(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        axiom::desktop::i18n::set(Lang::En, cx);
+    });
+    let mut initial = demo::state();
+    initial.runs[0].status = RunStatus::Waiting;
+    let target = MenuTarget::Run(initial.runs[0].session.clone());
+    let dispatched = click_after_menu_state_change(cx, initial, target, "Resume", |state| {
+        state.runs[0].status = RunStatus::Done;
+    });
+    assert!(
+        dispatched.is_empty(),
+        "clicking Resume after the run finishes must not dispatch: {dispatched:?}",
     );
 }
 
