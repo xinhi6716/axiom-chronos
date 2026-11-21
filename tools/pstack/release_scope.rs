@@ -1,5 +1,6 @@
+use regex::Regex;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 fn approved_owner(id: &str) -> Option<&'static str> {
     Some(match id {
@@ -19,7 +20,7 @@ fn approved_owner(id: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn is_deferral_ruling(ruling: &str) -> bool {
+fn is_deferral_ruling(ruling: &str) -> bool {
     matches!(ruling, "PB-51" | "PB-52")
 }
 
@@ -77,6 +78,7 @@ pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
     let mut paragraph = None;
     let mut open_fence = None;
     let mut html_end = None;
+    let mut html_containers = Vec::new();
     for raw in readiness.lines() {
         let line = raw.trim_start_matches(' ');
         let top_level = raw.len() - line.len() <= 3 && !line.starts_with('\t');
@@ -93,17 +95,19 @@ pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
                 open_fence = None;
             }
             ""
-        } else if !top_level {
-            ""
         } else if let Some((marker, width, _)) =
-            fence(line).filter(|(c, _, info)| *c == '~' || !info.contains('`'))
+            fence(line).filter(|(c, _, info)| top_level && (*c == '~' || !info.contains('`')))
         {
             open_fence = Some((marker, width));
             ""
-        } else if let Some(end) = html_block_end(line) {
+        } else if let Some(end) =
+            html_block_end(line).filter(|_| top_level || !html_containers.is_empty())
+        {
             if !line.to_ascii_lowercase().contains(end) {
                 html_end = Some(end);
             }
+            ""
+        } else if html_container_line(line, top_level, &mut html_containers) || !top_level {
             ""
         } else {
             line
@@ -153,6 +157,38 @@ fn html_block_end(line: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+fn html_container_line<'a>(line: &'a str, top_level: bool, containers: &mut Vec<&'a str>) -> bool {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<(/?)([a-z][a-z0-9-]*)(?:[ \t]+(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>"#)
+            .expect("HTML tag pattern")
+    });
+    if containers.is_empty() && !(top_level && line.starts_with('<')) {
+        return false;
+    }
+    let mut tags = TAG.captures_iter(line).peekable();
+    if containers.is_empty() && tags.peek().is_none_or(|tag| tag.get(0).unwrap().start() != 0) {
+        return false;
+    }
+    for tag in tags {
+        let name = tag.get(2).unwrap().as_str();
+        if &tag[1] == "/" {
+            if let Some(index) = containers
+                .iter()
+                .rposition(|open| open.eq_ignore_ascii_case(name))
+            {
+                containers.truncate(index);
+            }
+        } else if !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta"
+                | "param" | "source" | "track" | "wbr"
+        ) {
+            containers.push(name);
+        }
+    }
+    true
 }
 
 fn table_cells(line: &str) -> Option<Vec<&str>> {

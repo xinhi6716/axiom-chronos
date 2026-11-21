@@ -51,6 +51,26 @@ fn exists(repo: &Path, reference: &str) -> bool {
     }
 }
 
+fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
+    if ruling != "R13" {
+        return false;
+    }
+    match id {
+        // D11 and Pstack §3.5, as amended by the supreme review and PB-12.
+        "GD-16" | "GD-33" | "GD-80" | "PK-04" | "PK-08" | "PK-12" | "PK-13" | "PK-14"
+        | "PL-054" | "PL-064" | "PL-071" | "PL-072" | "PL-074" | "PM-39" | "SK-28" | "SK-42" => {
+            state == "deviation"
+        }
+        "AG-02" | "AU-01" | "AU-04" | "AU-05" | "AU-07" | "GD-05" | "GD-58" | "GD-87"
+        | "PK-06" | "PK-11" | "PK-15" | "PL-017" | "PL-018" | "PL-043" | "PL-047" | "PL-056"
+        | "PL-079" | "PL-082" | "PL-133" | "PM-16" | "PM-24" | "PM-27" | "SK-32" | "SK-37"
+        | "SK-38" | "SK-40" | "SK-52" | "SK-53" | "SK-56" => {
+            matches!(state, "planned" | "mechanism" | "skill")
+        }
+        _ => false,
+    }
+}
+
 fn fragment_paths(
     entries: impl Iterator<Item = std::io::Result<PathBuf>>,
     findings: &mut Vec<String>,
@@ -247,11 +267,15 @@ fn validate_entry(
             if string(d, "reason").trim().is_empty()
                 || evidence.is_empty()
                 || evidence.iter().any(|e| !exists(repo, e))
-                || !rulings.contains(&ruling)
-                || release_scope::is_deferral_ruling(ruling)
             {
                 findings.push(format!(
-                    "{id}: deviation needs reason, existing evidence and approved ruling {ruling}"
+                    "{id}: deviation needs a reason and existing evidence"
+                ));
+            }
+            if !rulings.contains(&ruling) || !approved_deviation(id, state, ruling) {
+                let kind = if state == "deviation" { "full" } else { "partial" };
+                findings.push(format!(
+                    "{id}: {kind} deviation is not authorized by ruling {ruling}"
                 ));
             }
         } else {

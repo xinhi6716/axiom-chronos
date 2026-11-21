@@ -66,11 +66,12 @@ The evidence file should live outside the repository. Release readiness must
 also list named-assertion RED evidence under `## Fail-first evidence`. Each row
 has the exact test reference, stub tree, `FAIL` result and assertion, in that
 order. List each deviation's id, reason and ruling under `## Pstack adoption`.
+R13 authorizes specific rows and their full or partial deviation types under
+D11 and the later Plan B rulings. Partial deviations retain their named
+mechanism tests.
 
 PB-51 and PB-52 allow specific planned Pstack and Potato rows to defer to 3.1.
-These rulings authorize deferrals only. Full and partial deviations need a
-separate approved deviation ruling.
-Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
+Each deferral needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
 `"PB-52"` in the map. Record each deferral once in the release-readiness section
 `## Planned (3.1)` using these columns.
 
@@ -80,8 +81,8 @@ Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
 
 Release fails for any planned map row outside the approved 3.1 scope and for
 any readiness row without a corresponding approved planned map entry. The
-validator reads four-column Markdown tables under the matching H2 and ignores
-examples in code blocks.
+validator reads standalone four-column Markdown tables under the matching H2.
+Code blocks and raw HTML containers cannot supply release evidence.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test

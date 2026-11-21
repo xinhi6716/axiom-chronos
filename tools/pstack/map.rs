@@ -226,8 +226,7 @@ pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, Strin
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .peekable();
-    let (key, value) = registry_assignment(lines.next().ok_or("missing ignore registry version")?)?;
-    if key != "version" || value.as_u64() != Some(1) {
+    if lines.next() != Some("version = 1") {
         return Err("expected ignore registry version = 1".into());
     }
 
