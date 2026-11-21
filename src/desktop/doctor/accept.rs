@@ -165,7 +165,7 @@ fn settings_spend_refuses_unreadable_or_malformed_ledger() {
     use crate::desktop::data::{Cursor, Delta, Source};
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("research/program/budget.json");
-    let mut source = adapter::SettingsSource(home.path().to_owned(), None);
+    let mut source = adapter::SettingsSource(Ok(home.path().to_owned()), None);
     let mut spend = || {
         let (Delta::Replace(snapshot), _) = source.poll(Cursor(0)).expect("settings snapshot") else {
             panic!("expected the settings snapshot");
@@ -189,7 +189,7 @@ fn settings_spend_refreshes_and_missing_files_are_empty() {
     use crate::desktop::data::{Cursor, Delta, Source};
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("research/program/budget.json");
-    let mut source = adapter::SettingsSource(home.path().to_owned(), None);
+    let mut source = adapter::SettingsSource(Ok(home.path().to_owned()), None);
     let mut rows = || {
         let (Delta::Replace(snapshot), _) = source.poll(Cursor(0)).unwrap() else { panic!("expected snapshot"); };
         snapshot.spend

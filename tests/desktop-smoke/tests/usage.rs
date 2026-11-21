@@ -39,6 +39,25 @@ fn open(cx: &mut TestAppContext, width: f32, height: f32) -> AnyWindowHandle {
 }
 
 #[gpui_kit::test]
+fn usage_summary_contains_the_scrollable_content_and_its_action(cx: &mut TestAppContext) {
+    let window = open(cx, 1100., 700.);
+    cx.update_window(window, |_, window, _| {
+        let viewport_id: ElementId = "usage-scroll".into();
+        let summary_id: ElementId = "usage.summary".into();
+        let action_id: ElementId = "action:usage.make-wish".into();
+        let elements = window.elements();
+        let summary = elements.iter().find(|element| {
+            element.path().last() == Some(&summary_id) && element.path().contains(&viewport_id)
+        }).expect("usage.summary must identify the content inside the scrolling viewport");
+        assert!(summary.bounds().bottom() > window.find("usage-scroll").bounds().bottom(),
+            "the summary must include the offscreen content");
+        assert!(elements.iter().any(|element| {
+            element.path().last() == Some(&action_id) && element.path().starts_with(summary.path())
+        }), "the registered Make a wish action must be inside the summary");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn compact_models_are_visible_before_context(cx: &mut TestAppContext) {
     let window = open(cx, 1100., 700.);
     cx.update_window(window, |_, window, _| {

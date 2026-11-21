@@ -392,6 +392,41 @@ use super::super::model::*;
     }
 
     #[test]
+    fn invalid_or_unrepresentable_costs_do_not_display_as_money() {
+        for value in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(fmt_usd(value), UNKNOWN, "invalid or unrepresentable cost {value}");
+        }
+    }
+
+    #[test]
+    fn overflowing_dollars_stay_unknown_in_subsequent_sums() {
+        let mut dollars = Dollars::default();
+        for value in [f64::MAX, f64::MAX, 1.0] {
+            dollars.add(Some(value));
+        }
+        assert_eq!(dollars.known, None, "an overflowing sum must stay unknown after another amount");
+    }
+
+    #[test]
+    fn overflowing_wish_cost_is_unknown_in_the_snapshot() {
+        let sessions = ["one", "two"].map(|id| crate::desktop::model::facade::usage::UsageSession {
+            session: id.into(),
+            wish: "wish".into(),
+            label: "Wish".into(),
+            started_at: None,
+            usage: Usage {
+                total_usd: Some(f64::MAX),
+                models: vec![model("example-model", Some(f64::MAX), [1, 0, 1])],
+                ..Default::default()
+            },
+            complete: true,
+        });
+        let aggregate = wish_scope::aggregate(&sessions, Some("wish"));
+        assert_eq!((aggregate.total_usd, aggregate.models[0].usd, aggregate.incomplete),
+            (None, None, true), "overflow must mark the wish and model costs unknown");
+    }
+
+    #[test]
     fn tokens_format_in_three_significant_digits() {
         assert_eq!(fmt_tokens(999), "999");
         assert_eq!(fmt_tokens(1_234), "1.2k");
