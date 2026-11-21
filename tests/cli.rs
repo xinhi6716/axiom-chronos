@@ -35,20 +35,43 @@ fn preview_cases() -> (bool, bool) {
     let address = listener.local_addr().unwrap().to_string(); let remote = format!("http://{address}");
     for args in [vec!["init", "-q"], vec!["remote", "add", "origin", remote.as_str()]] {assert!(Command::new("git").current_dir(&repo).args(args).status().unwrap().success());}
     let before = tree(home);
+    let sandbox_home = tempfile::tempdir().unwrap();
+    let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_axiom"));
     let mut unchanged=true;
     let mut offline=true;
     let sandbox = axiom::sandbox::available();
     for args in DESTRUCTIVE_ORCH {
         for isolate in [false,true] {
             if isolate && sandbox.is_err() {continue;}
-            let mut cli=Command::new(env!("CARGO_BIN_EXE_axiom"));
+            let mut cli=Command::new(&executable);
             cli.current_dir(&repo).env("AXIOM_HOME",home).env("AXIOM_DATA_HOME",home).env("ORCH_STORE",&store)
                 .env("HTTP_PROXY",&remote).env("HTTPS_PROXY",&remote).env("ALL_PROXY",&remote).env("GH_HOST",&address)
                 .args(["orch","--json"]).args(*args).arg("--dry-run");
-            let _guard=if isolate {Some(axiom::sandbox::readonly(&mut cli,&axiom::sandbox::Policy{read:vec![home.into()],write:vec![],network:false}).unwrap())}else{None};
-            let out=cli.output().unwrap();
-            let plan=serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
-            assert!(out.status.success() && plan.is_some_and(|v| v["dry_run"] == true && v["effects"].as_array().is_some_and(|a| !a.is_empty())), "{args:?} must return an explicit read-only effects plan: {}", String::from_utf8_lossy(&out.stderr));
+            let (status, stdout, stderr) = if isolate {
+                use std::io::Read;
+                let policy = axiom::sandbox::Policy {
+                    read: vec![home.into(), executable.clone()],
+                    write: vec![],
+                    network: false,
+                };
+                let (mut child, _guard) =
+                    axiom::sandbox::spawn_in(cli, &policy, sandbox_home.path()).unwrap();
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let mut errors = child.stderr.take().unwrap();
+                let drain = std::thread::spawn(move || {
+                    errors.read_to_end(&mut stderr).unwrap();
+                    stderr
+                });
+                child.stdin.take();
+                child.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
+                (child.wait().unwrap(), stdout, drain.join().unwrap())
+            } else {
+                let output = cli.output().unwrap();
+                (output.status, output.stdout, output.stderr)
+            };
+            let plan=serde_json::from_slice::<serde_json::Value>(&stdout).ok();
+            assert!(status.success() && plan.is_some_and(|v| v["dry_run"] == true && v["effects"].as_array().is_some_and(|a| !a.is_empty())), "{args:?} must return an explicit read-only effects plan (sandbox: {isolate}): {}", String::from_utf8_lossy(&stderr));
             unchanged &= tree(home)==before;
             offline &= listener.accept().is_err_and(|e|e.kind()==std::io::ErrorKind::WouldBlock);
         }
