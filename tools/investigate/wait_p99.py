@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -12,6 +13,10 @@ import re
 START = "wait_started"
 FINISH = "wait_finished"
 EXIT = "wait_exit"
+WAIT_KINDS = (START, FINISH, EXIT)
+U64_MAX = (1 << 64) - 1
+EVENT_DEPTH_LIMIT = 128
+NUMBER = re.compile(r"-?([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?)([0-9]+))?")
 
 
 @dataclass
@@ -20,6 +25,42 @@ class Wait:
     started_at: int
     finished_at: int | None = None
     exited: bool = False
+
+
+@dataclass(frozen=True)
+class JsonNumber:
+    token: str
+
+    def validate_range(self):
+        """Match the locked serde_json default decoder's u64-to-f64 conversion."""
+        whole, fraction, exponent_sign, exponent_digits = NUMBER.fullmatch(self.token).groups()
+        digits = whole + (fraction or "")
+        significant = digits.lstrip("0")
+        if not significant or exponent_sign == "-":
+            return
+
+        prefix = significant[:20]
+        significand = int(prefix)
+        if significand > U64_MAX:
+            prefix = prefix[:-1]
+            significand //= 10
+
+        shift = len(whole) - (len(digits) - len(significant)) - len(prefix)
+        exponent_digits = (exponent_digits or "").lstrip("0")
+        if len(exponent_digits) > 10:
+            raise ValueError("JSON number out of range")
+        exponent = int(exponent_digits or "0")
+        shift += exponent
+        if exponent > 2**31 - 1 or shift > 308:
+            raise ValueError("JSON number out of range")
+        if shift > 0 and not math.isfinite(float(significand) * float(f"1e{shift}")):
+            raise ValueError("JSON number out of range")
+
+
+def json_integer(token):
+    if token == "-0" or len(token.removeprefix("-")) > 20:
+        return JsonNumber(token)
+    return int(token)
 
 
 def record_wait(event, kind, at, waits):
@@ -31,10 +72,7 @@ def record_wait(event, kind, at, waits):
         raise ValueError("wait id and attempt must be nonempty strings")
     if "unit" not in event:
         raise ValueError("wait event is missing unit")
-    unit = event["unit"]
-    if unit is not None and not isinstance(unit, str):
-        raise ValueError("wait unit must be a string or null")
-    key = (unit, wait_id, attempt)
+    key = (event["unit"], wait_id, attempt)
     if kind == START:
         site = data.get("site")
         if not isinstance(site, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", site):
@@ -71,6 +109,50 @@ def reject_json_constant(token):
     raise ValueError(f"invalid JSON constant {token}")
 
 
+def validate_json_string(value):
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("invalid JSON string") from error
+
+
+def validate_event_data(value, depth):
+    if isinstance(value, (dict, list)) and depth == EVENT_DEPTH_LIMIT:
+        raise ValueError("JSON nesting exceeds the event decoder limit")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            validate_json_string(key)
+            validate_event_data(child, depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            validate_event_data(child, depth + 1)
+    elif isinstance(value, str):
+        validate_json_string(value)
+    elif isinstance(value, JsonNumber):
+        value.validate_range()
+
+
+def validate_event_fields(event):
+    if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
+        raise ValueError("expected an event object with a kind")
+    for key in event:
+        validate_json_string(key)
+    for field in ("kind", "ts", "wish"):
+        value = event.get(field)
+        if not isinstance(value, str):
+            raise ValueError(f"event {field} must be a string")
+        validate_json_string(value)
+    for field in ("module", "unit"):
+        value = event.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            scope = "wait" if field == "unit" and event["kind"] in WAIT_KINDS else "event"
+            raise ValueError(f"{scope} {field} must be a string or null")
+        validate_json_string(value)
+    validate_event_data(event.get("data"), depth=2)
+
+
 def replay(journal):
     digest = hashlib.sha256()
     waits = {}
@@ -84,13 +166,14 @@ def replay(journal):
                     raw.decode("utf-8"),
                     object_pairs_hook=unique_json_object,
                     parse_constant=reject_json_constant,
+                    parse_int=json_integer,
+                    parse_float=JsonNumber,
                 )
                 if not raw.endswith(b"\n"):
                     raise ValueError("missing event newline")
-                if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
-                    raise ValueError("expected an event object with a kind")
+                validate_event_fields(event)
                 seq = event.get("seq")
-                if type(seq) is not int or not previous_seq < seq < 2**64:
+                if type(seq) is not int or not previous_seq < seq <= U64_MAX:
                     raise ValueError("event sequence must increase within u64")
                 if seq != line_number:
                     raise ValueError("event sequence must be contiguous")
@@ -98,7 +181,7 @@ def replay(journal):
                 if type(at) is not int or not 0 <= at < 2**63:
                     raise ValueError("ts_ms must be a nonnegative i64")
                 kind = event["kind"]
-                if kind in (START, FINISH, EXIT):
+                if kind in WAIT_KINDS:
                     record_wait(event, kind, at, waits)
                 if at < previous_timestamp:
                     raise ValueError("event timestamp moved backwards")
@@ -106,6 +189,8 @@ def replay(journal):
                 previous_timestamp = at
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"line {line_number}: invalid JSON") from error
+            except RecursionError as error:
+                raise ValueError(f"line {line_number}: JSON nesting exceeds the event decoder limit") from error
             except ValueError as error:
                 raise ValueError(f"line {line_number}: {error}") from error
 
