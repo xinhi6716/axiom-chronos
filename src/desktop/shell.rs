@@ -295,6 +295,7 @@ impl Shell {
                     .track_focus(&focus.clone().tab_stop(true))
                     .custom(colors)
                     .selected(active)
+                    .aria_selected(active)
                     .w(px(RAIL_ITEM_WIDTH))
                     .h(px(RAIL_ITEM_HEIGHT))
                     .rounded(theme::RADIUS)
