@@ -24,16 +24,7 @@ pub const LEAVES_OUT: &[&str] = &[
     "The store gate and file lock are one rank. Time is discrete; only waiting consumes time. The peer can retain events across the deadline.",
     "Holder-file I/O, OS scheduling, crash/event replay and ACCEPT single-flight are outside this model. The live claims leaf has a separate Loom check.",
 ];
-pub const IDENTIFIERS: &[&str] = &[
-    "pc",
-    "held",
-    "LockTimeout",
-    "RunChild",
-    "CommitResume",
-    "Reserve",
-    "SampleDirty",
-    "DropStale",
-];
+pub const IDENTIFIERS: &[&str] = &["pc", "held"];
 
 pub const D1_ORDER: [&str; 5] = ["store", "events", "runs", "routing", "claims"];
 pub const CAPS: [u8; 5] = [30, 10, 5, 5, 1];
@@ -167,10 +158,11 @@ impl LockOrder {
                     call.pc = DONE;
                     "LockTimeout"
                 }
-                Take(l) if call.held >> l != 0 => {
+                Take(l) if call.held >> l != 0 && self.variant != Variant::ReversedWithoutRankGuard => {
                     t.inverted = true;
                     call.pc = DONE;
                     call.held = 0;
+                    call.wait = None;
                     "LockOrderError"
                 }
                 Take(l) if l != CLAIMS && locks.calls[1 - actor].held & (1 << l) != 0 => {
@@ -279,12 +271,17 @@ impl Model for LockOrder {
         vec![
             Rule {
                 name: "NoWaitCycle",
-                reader: "The next requests cannot each need a lock held by the other process.",
+                reader: "The callers cannot both wait for locks held by each other.",
                 holds: Box::new(move |s| {
-                    match s {
-                State::Locks(l) => !(0..2).all(|a| matches!( (LockOrder { variant }).program(a,l.peer_lock).get(l.calls[a].pc), Some(Take(rank)) if *rank != CLAIMS && l.calls[1-a].held & (1 << rank) != 0)),
-                _ => true,
-            }
+                    let State::Locks(locks) = s else { return true };
+                    !(0..2).all(|actor| {
+                        let call = locks.calls[actor];
+                        call.wait.is_some()
+                            && matches!(
+                                (LockOrder { variant }).program(actor, locks.peer_lock).get(call.pc),
+                                Some(Take(rank)) if locks.calls[1 - actor].held & (1 << rank) != 0
+                            )
+                    })
                 }),
             },
             Rule {

@@ -249,7 +249,7 @@ fn review_parent_shared_exit_uses_one_arrow() {
     let out = chart(&draw(&graph, &parent_view()));
     assert_eq!(
         out,
-        "stateDiagram-v2\n  state \"Open\" as p0 {\n    s0: x\n    s1: y\n    [*] --> s0\n    s0 --> s1: Next\n  }\n  s2: Closed\n  [*] --> p0\n  p0 --> s2: Quit",
+        "stateDiagram-v2\n  state \"Open\" as p0 {\n    s0: x\n    s2: y\n    [*] --> s0\n    s0 --> s2: Next\n  }\n  s1: Closed\n  [*] --> p0\n  p0 --> s1: Quit",
         "a parent exits by one shared arrow when every child takes the same step",
     );
 }
@@ -592,33 +592,28 @@ fn a_graph_of_10000_states_draws_in_seconds_with_no_view() {
     assert!(seconds < 5.0, "drawing took {seconds:.1} s");
 }
 
-fn sha256_lf(path: &Path) -> String {
-    let text = std::fs::read(path).unwrap_or_default();
-    let lf: Vec<u8> = text.iter().copied().filter(|b| *b != b'\r').collect();
-    Sha256::digest(&lf).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[test]
 fn pstack_map_records_each_port_with_its_upstream_hash() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join("engine/pstack-map/formal-verify.toml")).unwrap_or_default();
-    let ports = sync::parse_tables(&text, "port").unwrap_or_default();
+    let text = std::fs::read_to_string(root.join("engine/pstack-map/formal-verify.toml")).expect("read formal port map");
+    let ports = sync::parse_tables(&text, "rust_port").expect("read Rust port records");
     assert!(ports.len() >= 11, "the map lists every ported upstream file: {}", ports.len());
     let mut goldens = 0;
     for port in &ports {
-        let upstream = port.str("upstream").unwrap_or_default();
-        let rust = port.str("rust").unwrap_or_default();
-        let sha = port.str("sha256").unwrap_or_default();
-        assert_eq!(sha.len(), 64, "{upstream} records a sha256");
-        assert!(root.join(rust).is_file(), "{upstream}'s port {rust} exists");
+        let upstream = port.str("upstream").expect("upstream path");
+        let (rust, _) = port.str("port").and_then(|link| link.split_once("::")).expect("Rust evidence test reference");
+        let sha = port.str("sha256").expect("upstream hash");
+        assert!(root.join(rust).is_file(), "{upstream}'s Rust test file {rust} exists");
+        assert_eq!(port.str("state"), Some("ported"), "{upstream} records ported state");
         assert!(matches!(port.str("decision"), Some("adopt" | "adapt")), "{upstream} records adopt or adapt");
-        if rust.starts_with("tests/formal/golden/") {
-            goldens += 1;
-            assert_eq!(sha256_lf(&root.join(rust)), sha, "{rust} is a byte copy of {upstream}");
-        }
         let vendored = root.join("third_party/pstack").join(upstream);
-        if vendored.is_file() {
-            assert_eq!(sha256_lf(&vendored), sha, "the vendored {upstream} still matches its port; update the port and re-map");
+        let raw = std::fs::read(&vendored).expect("read vendored Pstack port source");
+        assert_eq!(format!("{:x}", Sha256::digest(&raw)), sha, "the vendored {upstream} still matches its port; update the port and re-map");
+        if let Some(golden) = port.str("golden") {
+            goldens += 1;
+            let copy = std::fs::read_to_string(root.join(golden)).expect("read corpus golden");
+            let original = String::from_utf8(raw).expect("read corpus source as UTF-8");
+            assert_eq!(copy.replace("\r\n", "\n"), original.replace("\r\n", "\n"), "{golden} copies {upstream}");
         }
     }
     assert_eq!(goldens, 6, "every corpus golden is mapped");

@@ -1,7 +1,6 @@
 # LockOrder
 
-The checker reached 3445 states and 4014 steps. The chart draws 9 states and 10 arrows.
-The chart does not draw 2516 steps that stay in one chart state.
+The checker reached 3,445 states, more than the chart budget of 500, so the command wrote no chart.mmd.
 
 ## Rules that hold
 NoWaitCycle, IncreasingRank, BoundedWait, NoChildUnderLock, FenceUnchanged

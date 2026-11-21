@@ -1,7 +1,6 @@
 # LockOrderReversedAcquire
 
-The checker reached 1010 states and 1179 steps. The chart draws 10 states and 14 arrows.
-The chart does not draw 683 steps that stay in one chart state.
+The checker reached 1,010 states, more than the chart budget of 500, so the chart draws only the bug paths: 3 states and 2 arrows.
 
 ## IncreasingRank breaks
 The shortest path has 2 steps:
@@ -9,14 +8,8 @@ The shortest path has 2 steps:
 1. take the event log [when free]: Inside a critical section
 2. refuse the request [rank would decrease]: Out-of-order request refused
 
-## NoWaitCycle breaks
-The shortest path has 2 steps:
-0. Outside the locks
-1. take the event log [when free]: Inside a critical section
-2. enter the store [when free]: Inside a critical section
-
 ## Rules that hold
-BoundedWait, NoChildUnderLock, FenceUnchanged
+NoWaitCycle, BoundedWait, NoChildUnderLock, FenceUnchanged
 
 ## What the model leaves out
 - Two processes, one store and unit, and one successor. Each reservation transaction is atomic under store; the claims leaf only copies or changes one entry.

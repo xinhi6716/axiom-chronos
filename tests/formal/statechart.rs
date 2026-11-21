@@ -1,12 +1,15 @@
 //! Statechart in Rust (PB-8, SK-37, GD-54): from a checked state graph, write chart.mmd
 //! (Mermaid) and the report (the shortest path to each broken rule, states in the reader's
-//! words, what the model leaves out, the rerun command). A port of the flat-chart part of
+//! words, what the model leaves out, the rerun command). A Rust port of
 //! Pstack 0.15.42 skills/statechart/scripts (passes/reach.ts, passes/label.ts,
 //! passes/regions.ts, passes/lift.ts, backends/mermaid.ts, backends/report.ts).
 
 use crate::checker::{Model, Outcome};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
+
+#[path = "compound.rs"]
+mod compound;
 
 pub type Vars = Vec<(String, String)>;
 
@@ -135,6 +138,9 @@ pub fn compile_with_budget(spec: &Spec, graph: &Graph, view: &View, budget: usiz
 /// a conditional arrow whose label has no bracketed condition (SK-37). An arrow is
 /// conditional when only some of the model states behind its source chart state take it.
 pub fn check_labels(graph: &Graph, view: &View, identifiers: &[&str]) -> Result<Vec<String>, String> {
+    let identifiers: BTreeSet<_> = identifiers.iter().copied()
+        .chain(graph.steps.iter().map(|step| step.action.as_str()))
+        .collect();
     let walked = walk(graph);
     let found = bugs(graph, &walked);
     let answers = ask(graph, view)?;
@@ -363,6 +369,7 @@ fn path_graph(graph: &Graph, found: &[Bug]) -> Graph {
 
 struct Answers {
     shapes: Vec<String>,
+    parents: Vec<Option<String>>,
     labels: Vec<Option<String>>,
     groups: Vec<Option<String>>,
 }
@@ -398,7 +405,11 @@ fn ask(graph: &Graph, view: &View) -> Result<Answers, String> {
         Some(f) => graph.states.iter().map(|s| f(&s.vars)).collect(),
         None => vec![None; graph.states.len()],
     };
-    Ok(Answers { shapes, labels, groups })
+    let parents = match &view.parent {
+        Some(f) => graph.states.iter().map(|s| f(&s.vars)).collect(),
+        None => vec![None; graph.states.len()],
+    };
+    Ok(Answers { shapes, parents, labels, groups })
 }
 
 struct Labels {
@@ -434,11 +445,11 @@ fn label_graph(graph: &Graph, w: &Walk, answers: &Answers, found: &[Bug]) -> Res
             path_steps.insert(j);
         }
     }
-    let mut kind_of: HashMap<&str, usize> = HashMap::new();
+    let mut kind_of = HashMap::new();
     let mut key_of = Vec::new();
     let mut kinds = Vec::with_capacity(graph.states.len());
-    for shape in &answers.shapes {
-        let k = *kind_of.entry(shape.as_str()).or_insert_with(|| {
+    for (shape, parent) in answers.shapes.iter().zip(&answers.parents) {
+        let k = *kind_of.entry((parent.as_deref(), shape.as_str())).or_insert_with(|| {
             key_of.push(shape.clone());
             key_of.len() - 1
         });
@@ -452,6 +463,7 @@ fn label_graph(graph: &Graph, w: &Walk, answers: &Answers, found: &[Bug]) -> Res
 #[derive(Default)]
 struct ChartState {
     label: String,
+    parent: Option<String>,
     start: bool,
     works: bool,
     lead: bool,
@@ -473,11 +485,13 @@ struct Chart {
     quiet: usize,
     colors: Vec<(String, String)>,
     paths: Vec<String>,
+    compound: Option<compound::Layout>,
 }
 
 impl Chart {
     fn size(&self) -> (usize, usize) {
-        (self.states.len(), self.steps.len())
+        let arrows = self.compound.as_ref().map_or(self.steps.len(), compound::Layout::step_count);
+        (self.states.len(), arrows)
     }
 }
 
@@ -514,7 +528,11 @@ fn project(graph: &Graph, view: &View) -> Result<Projection, String> {
     for &i in &order {
         let k = labels.kinds[i];
         let p = *position.entry(k).or_insert_with(|| {
-            states.push(ChartState { label: labels.key_of[k].clone(), ..ChartState::default() });
+            states.push(ChartState {
+                label: labels.key_of[k].clone(),
+                parent: answers.parents[i].clone(),
+                ..ChartState::default()
+            });
             members.push(Vec::new());
             states.len() - 1
         });
@@ -544,6 +562,7 @@ fn project(graph: &Graph, view: &View) -> Result<Projection, String> {
         let groups: BTreeSet<&Option<String>> = ms.iter().map(|&i| &answers.groups[i]).collect();
         o.group = if groups.len() == 1 { groups.into_iter().next().cloned().flatten() } else { None };
     }
+    let has_parents = states.iter().any(|s| s.parent.is_some());
     let mut steps: Vec<ChartStep> = Vec::new();
     let mut seen = HashSet::new();
     let mut merged: HashMap<(usize, usize), usize> = HashMap::new();
@@ -555,6 +574,10 @@ fn project(graph: &Graph, view: &View) -> Result<Projection, String> {
         let to = position[&labels.kinds[graph.steps[j].to]];
         let label = labels.drawn[j].clone().unwrap_or_default();
         if !seen.insert((from, to, label.clone())) {
+            continue;
+        }
+        if has_parents {
+            steps.push(ChartStep { from, to, label });
             continue;
         }
         match merged.get(&(from, to)) {
@@ -578,6 +601,7 @@ fn project(graph: &Graph, view: &View) -> Result<Projection, String> {
             (b.rule.clone(), story)
         })
         .collect();
+    let compound = has_parents.then(|| compound::Layout::new(&states, &steps));
     let chart = Chart {
         title: view.title.clone(),
         states,
@@ -586,6 +610,7 @@ fn project(graph: &Graph, view: &View) -> Result<Projection, String> {
         quiet: graph.steps.len() - labels.sorted.len(),
         colors: view.colors.clone(),
         paths: found.iter().map(|b| b.rule.name.clone()).collect(),
+        compound,
     };
     Ok(Projection { chart, stories })
 }
@@ -648,9 +673,9 @@ fn mermaid(chart: &Chart) -> String {
     let mut marks = Vec::new();
     let mut used: HashSet<&str> = HashSet::new();
     let (mut breaks, mut may_break) = (BTreeSet::new(), BTreeSet::new());
-    let mut body = Vec::new();
+    let mut state_lines = Vec::new();
     for (i, s) in chart.states.iter().enumerate() {
-        body.push(format!("  s{i}: {}", esc(&s.label, false)));
+        state_lines.push(format!("s{i}: {}", esc(&s.label, false)));
         let mut mark = (!s.breaks.is_empty() && !s.works).then_some("mayBreak");
         if mark.is_some() && s.breaks.iter().any(|(_, always)| *always) {
             mark = Some("breaks");
@@ -665,14 +690,20 @@ fn mermaid(chart: &Chart) -> String {
             marks.push(format!("  class s{i} {cls}"));
         }
     }
-    for (i, s) in chart.states.iter().enumerate() {
-        if s.start {
-            body.push(format!("  [*] --> s{i}"));
+    let body = if let Some(layout) = &chart.compound {
+        layout.lines(&state_lines)
+    } else {
+        let mut body: Vec<_> = state_lines.into_iter().map(|line| format!("  {line}")).collect();
+        for (i, s) in chart.states.iter().enumerate() {
+            if s.start {
+                body.push(format!("  [*] --> s{i}"));
+            }
         }
-    }
-    for t in &chart.steps {
-        body.push(format!("  s{} --> s{}: {}", t.from, t.to, esc(&t.label, false)));
-    }
+        for t in &chart.steps {
+            body.push(format!("  s{} --> s{}: {}", t.from, t.to, esc(&t.label, false)));
+        }
+        body
+    };
     let mut legend: Vec<(String, &str)> = chart.colors.iter().map(|(k, c)| (k.clone(), c.as_str())).collect();
     legend.push((format!("Breaks {}", or(&breaks)), "breaks"));
     legend.push((format!("Breaks {} in some cases", or(&may_break)), "mayBreak"));

@@ -4,43 +4,18 @@ title: "Who may resume work and when callers wait"
 stateDiagram-v2
   state "Legend" as legend {
     lg0: Breaks IncreasingRank
-    lg1: Breaks NoWaitCycle in some cases
-    lg2: Path to the IncreasingRank or NoWaitCycle bug
+    lg1: Path to the IncreasingRank bug
   }
   class lg0 breaks
-  class lg1 mayBreak
-  class lg2 bugPath
+  class lg1 bugPath
   s0: Outside the locks
-  s1: Ready to resume
-  s2: Inside a critical section
-  s3: Reservation written
-  s4: Out-of-order request refused
-  s5: Sampling finished
-  s6: Waiting for a peer
-  s7: Call ended
-  s8: Runner launched
-  s9: Caller timed out
+  s1: Inside a critical section
+  s2: Out-of-order request refused
   [*] --> s0
-  [*] --> s1
-  s0 --> s2: take the event log [when free] or enter the store [when free] or take the run log [when free] or take the routing log [when free]
-  s1 --> s3: save a reservation [unit is free]
-  s2 --> s4: refuse the request [rank would decrease]
-  s2 --> s0: leave the critical section [when finished]
-  s2 --> s6: wait for a lock [another process owns it]
-  s2 --> s2: enter the store [when free]
-  s3 --> s5: sampling failed [outside the locks] or read the dirty files [outside the locks] or find no dirty files [outside the locks]
-  s5 --> s7: stop the resume [baseline unavailable] or refuse the commit [inputs changed]
-  s5 --> s8: start the worker [baseline available]
-  s6 --> s4: refuse the request [rank would decrease]
-  s8 --> s7: close the attempt [ownership confirmed] or forget the old entry [disk ownership changed]
-  s6 --> s9: unwind the call [deadline reached]
-  s6 --> s2: take the event log [when free]
-  s9 --> s4: refuse the request [rank would decrease]
+  s0 --> s1: take the event log [when free]
+  s1 --> s2: refuse the request [rank would decrease]
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
-  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
   class s0 bugPath
-  class s2 mayBreak
+  class s1 bugPath
+  class s2 breaks
   class s2 bugPath
-  class s4 breaks
-  class s4 bugPath
-  class s6 mayBreak

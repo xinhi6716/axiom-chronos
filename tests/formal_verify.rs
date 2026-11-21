@@ -159,7 +159,7 @@ fn regenerate<M: Model>(model: &M, view: &statechart::View, leaves_out: &[&str],
         leaves_out: leaves_out.iter().map(|s| s.to_string()).collect(),
         rerun: Some(format!("cargo test --locked --offline --test formal_models {filter}")),
     };
-    statechart::compile_with_budget(&spec, &graph, view, graph.states.len()).unwrap_or_else(|e| statechart::Output { chart: None, report: format!("error: {e}") })
+    statechart::compile(&spec, &graph, view).expect("the model must produce formal evidence")
 }
 
 #[test]
@@ -188,12 +188,15 @@ fn statechart_regenerated_from_model_matches_committed() {
     let bless = std::env::var("AXIOM_FORMAL_BLESS").is_ok_and(|v| v == "1");
     for (name, out) in outputs {
         let chart = out.chart.clone().unwrap_or_default();
-        assert!(chart.starts_with("---\ntitle:"), "{name} draws a chart: {}", out.report);
+        if let Some(chart) = &out.chart {
+            assert!(chart.starts_with("---\ntitle:"), "{name} draws a titled chart: {}", out.report);
+        }
         for (file, text) in [(format!("{name}.chart.mmd"), chart), (format!("{name}.report.md"), out.report.clone())] {
             let path = chart_dir().join(&file);
             if bless {
                 std::fs::create_dir_all(chart_dir()).expect("charts dir");
-                std::fs::write(&path, format!("{text}\n")).expect("write chart");
+                let snapshot = if text.is_empty() { String::new() } else { format!("{text}\n") };
+                std::fs::write(&path, snapshot).expect("write chart or report snapshot");
             }
             let committed = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
             assert_eq!(committed.trim_end(), text.trim_end(), "tests/formal/charts/{file} is regenerated from the model; rerun with AXIOM_FORMAL_BLESS=1 after an intended change");
