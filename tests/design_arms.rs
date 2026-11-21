@@ -13,23 +13,23 @@ const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
 const FAKE: &str = r#"
 import json, sys, time
 from pathlib import Path
-root = Path(sys.argv[1])
+config = Path(sys.argv[1].split('=', 1)[1])
 if '--version' in sys.argv:
     print('2.1.281 (Claude Code)')
     sys.exit()
 model = sys.argv[sys.argv.index('--model') + 1]
 cwd = Path.cwd()
 prompt = sys.stdin.buffer.read().decode('utf-8')
-with (cwd / 'invocations').open('a') as log:
-    log.write(model + '\n')
-(cwd / 'prompt.txt').write_text(prompt, encoding='utf-8')
-replies = json.loads((root / 'replies.json').read_text())
-if replies.get('barrier') and cwd.name.startswith('candidate-'):
-    deadline = time.monotonic() + 10
-    while len(list(cwd.parent.glob('candidate-*/invocations'))) < 2:
-        if time.monotonic() > deadline:
-            sys.exit(7)
-        time.sleep(0.01)
+replies = json.loads(config.read_text(encoding='utf-8'))
+def log(event):
+    print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
+        'provider':'claude','event':event,'seat':cwd.name,'model':model,
+        'prompt':prompt,'timestamp':time.monotonic_ns(),'cwd':str(cwd)
+    }), flush=True)
+log('start')
+if replies.get('hold') and cwd.name.startswith('candidate-'):
+    time.sleep(2)
+log('finish')
 reply = replies.get(model, replies.get(cwd.name))
 if model == 'claude-unavailable':
     print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'model_not_found'}), flush=True)
@@ -47,11 +47,12 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
 const FAKE_AGY: &str = r#"
 import json, sys
 from pathlib import Path
-root = Path(sys.argv[1])
+config = Path(sys.argv[1].split('=', 1)[1])
 model = sys.argv[sys.argv.index('--model') + 1]
-with (root / 'agy.log').open('a') as log:
-    log.write(model + '\n')
-replies = json.loads((root / 'replies.json').read_text(encoding='utf-8'))
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
+    'provider':'agy','event':'start','model':model,'seat':Path.cwd().name
+}), flush=True)
+replies = json.loads(config.read_text(encoding='utf-8'))
 reply = replies.get(model, replies.get(Path.cwd().name))
 if reply is None:
     sys.exit(6)
@@ -70,6 +71,7 @@ impl Case {
         };
         fs::create_dir(case.path().join("store")).unwrap();
         fs::create_dir(case.path().join("settings")).unwrap();
+        axiom::council::sandbox_guard::set_opt_out(case.path(), true).unwrap();
         fs::write(case.path().join("provider.py"), FAKE).unwrap();
         fs::write(case.path().join("agy.py"), FAKE_AGY).unwrap();
         case.write(
@@ -103,10 +105,10 @@ impl Case {
 
     fn command(&self) -> Command {
         let python = common::python();
-        let provider = self.path().join("provider.py").to_str().unwrap().to_owned();
-        let invocation = json!([python, "-I", provider, self.path()]);
+        let provider = |script| json!([python, "-I", self.path().join(script),
+            format!("--fake-input-replies={}", self.path().join("replies.json").display()),
+            format!("--fake-log={}", self.path().join("provider.log").display())]);
         let missing = json!([self.path().join("absent-binary")]);
-        let agy = json!([python, "-I", self.path().join("agy.py"), self.path()]);
         let codex_script = self.path().join("codex.json");
         let codex = if codex_script.is_file() {
             json!(common::fake_codex(&[
@@ -126,9 +128,9 @@ impl Case {
             .env_remove("AXIOM_DATA_HOME")
             .env_remove("AXIOM_CONFIG_HOME")
             .env_remove("CLAUDE_PLUGIN_DATA")
-            .env("AXIOM_CLAUDE_CMD", invocation.to_string())
+            .env("AXIOM_CLAUDE_CMD", provider("provider.py").to_string())
             .env("AXIOM_CODEX_CMD", codex.to_string())
-            .env("AXIOM_AGY_CMD", agy.to_string());
+            .env("AXIOM_AGY_CMD", provider("agy.py").to_string());
         cmd
     }
 
@@ -167,6 +169,15 @@ impl Case {
 
     fn record(&self) -> Option<Value> {
         arena::record(&self.store(), "case").unwrap()
+    }
+
+    fn calls(&self, provider: &str) -> Vec<Value> {
+        match fs::read_to_string(self.path().join("provider.log")) {
+            Ok(log) => log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["provider"] == provider).collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("read fixture transcript: {error}"),
+        }
     }
 }
 
@@ -240,7 +251,7 @@ fn same_vendor_judge_refused() {
     }}));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
     assert!(out.status.success(), "arena starts with the planning picker: {}", detail(&out));
-    assert!(!case.run_dir().join("judge/invocations").exists(), "an available Fable judge cannot judge an Opus picker");
+    assert!(case.calls("claude").iter().all(|call| call["seat"] != "judge"), "an available Fable judge cannot judge an Opus picker");
 }
 
 #[test]
@@ -252,7 +263,7 @@ fn judge_vendor_differs_from_coordinator_vendor() {
     let case = Case::new(json!({"brief":"Explore"}), replies, "opus", json!(["claude-fable-5-2", model]));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
     assert!(out.status.success(), "named cross-vendor judge can run: {}", detail(&out));
-    assert_eq!(fs::read_to_string(case.path().join("agy.log")).ok().as_deref().map(str::trim), Some(model), "the named Gemini model is actually passed to agy");
+    assert_eq!(case.calls("agy").iter().map(|call| call["model"].as_str().unwrap()).collect::<Vec<_>>(), [model], "the named Gemini model is actually passed to agy");
     let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(out.status.success(), "named judge's assessment is usable: {}", detail(&out));
     assert_eq!(case.record().unwrap()["judge"]["model"], model);
@@ -270,16 +281,149 @@ fn advertised_gemini_replacement_is_used_and_recorded() {
     }), "opus", json!([]));
     let out = case.start("design", &["--runners", "gemini-4-unavailable,opus"]);
     assert!(out.status.success(), "runner refusal is handled: {}", detail(&out));
-    assert_eq!(fs::read_to_string(case.path().join("agy.log")).ok().as_deref(), Some("gemini-4-unavailable\ngemini-4-neon-low\n"), "only a valid advertised same-family seat replaces the refusal");
+    assert_eq!(case.calls("agy").iter().map(|call| call["model"].as_str().unwrap()).collect::<Vec<_>>(), [refused, replacement], "only a valid advertised same-family seat replaces the refusal");
     let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(out.status.success(), "replacement submitted a usable arm: {}", detail(&out));
     assert_eq!(case.record().unwrap()["candidates"][0]["seat"]["model"], replacement);
 }
 
 #[test]
+fn base_and_grafts_recorded_before_build() {
+    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "candidates available: {}", detail(&out));
+    assert!(case.record().is_none(), "ready candidates alone cannot authorize build");
+    let mut note = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
+    note["grafts"] = json!([{"source":"candidate-1","change":"Use an explicit rollback"}]);
+    note["rejections"] = json!(["Reject the implicit fallback because it hides failures"]);
+    for (field, replacement, diagnostic) in [
+        ("grafts", json!([{"source":"candidate-0","change":"use rollback"}]), "non-base source"),
+        ("grafts", json!([{"source":"candidate-2","change":"use rollback"}]), "non-base source"),
+        ("grafts", json!([{"source":"candidate-1","change":" "}]), "needs a change"),
+        ("scores", json!(scores(&["candidate-0"])), "scores must cover"),
+        ("rejections", json!([""]), "rejections"),
+        ("verify", json!({"passed":false,"result":"rollback failed"}), "passing verify"),
+    ] {
+        let mut bad = note.clone();
+        bad[field] = replacement;
+        let out = case.close(bad);
+        assert!(!out.status.success() && detail(&out).contains(diagnostic), "invalid synthesis {field} is refused: {}", detail(&out));
+        assert!(case.record().is_none(), "invalid {field} cannot publish a record");
+    }
+    let out = case.close(note.clone());
+    assert!(out.status.success(), "valid sourced graft closes: {}", detail(&out));
+    assert_eq!(case.record().unwrap()["synthesis"], note, "the closed record carries base, graft and verification");
+}
+
+#[test]
+fn divergent_candidates_force_reframe_flag() {
+    let mut replies = two();
+    let candidate_labels = ["candidate-0", "candidate-1"];
+    replies["judge"] = json!({"base":"candidate-0","reason":"requirements conflict","scores":scores(&candidate_labels),"reframe":true});
+    let case = Case::new(json!("Explore"), replies, "gpt-6-astra", json!(["opus"]));
+    fs::write(case.path().join("task.json"), "Explore").unwrap();
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "judge records divergence: {}", detail(&out));
+    let ready: Value = serde_json::from_slice(&fs::read(case.run_dir().join("ready.json")).unwrap()).unwrap();
+    assert_eq!(ready["reframe"], true, "judged divergence marks the frame for rework");
+    let out = case.close(synthesis("candidate-0", &candidate_labels));
+    assert!(!out.status.success() && detail(&out).contains("refram"), "divergence cannot publish synthesis: {}", detail(&out));
+    assert!(case.record().is_none());
+}
+
+#[test]
+fn runner_seats_typed_by_longest_prefix_family() {
+    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
+    let out = case.start("design", &["--runners", "cursor-claude-fable-5-2,cursor-claude-opus-4-6"]);
+    assert!(out.status.success(), "runner prefixes preserve provider launch: {}", detail(&out));
+    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
+    assert!(out.status.success(), "prefixed candidates can close: {}", detail(&out));
+    let record = case.record().unwrap();
+    assert_eq!(record["candidates"][0]["seat"]["family"], "claude-fable", "Fable's longer prefix wins");
+    assert_eq!(record["candidates"][1]["seat"]["family"], "claude", "other Claude slugs retain the Claude family");
+}
+
+#[test]
+fn skipped_judge_reported() {
+    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!(["auto","claude-fable-5-2"]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "no eligible judge leaves candidates available: {}", detail(&out));
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["judge"], "skipped", "start reports an unavailable cross-vendor judge");
+    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
+    assert!(out.status.success(), "coordinator can pick alone: {}", detail(&out));
+    assert_eq!(case.record().unwrap()["judge"]["status"], "skipped", "closed record retains the skipped decision");
+}
+
+#[test]
+fn one_way_door_requires_three_submitted_arms() {
+    let case = Case::new(json!({"brief":"Explore","one_way_door":true}), two(), "opus", json!([]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2,gemini-4-neon-high"]);
+    assert!(out.status.success(), "dropout remains inspectable: {}", detail(&out));
+    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
+    assert!(!out.status.success() && detail(&out).contains("three submitted arms"), "expensive reversal cannot use two candidates: {}", detail(&out));
+    assert!(case.record().is_none());
+
+    let mut replies = two();
+    replies["gemini-4-neon-high"] = answer("Third design");
+    let case = Case::new(json!({"brief":"Explore","one_way_door":true}), replies, "opus", json!([]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2,gemini-4-neon-high"]);
+    assert!(out.status.success(), "three independent seats start: {}", detail(&out));
+    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1","candidate-2"]));
+    assert!(out.status.success(), "three submitted designs qualify: {}", detail(&out));
+}
+
+fn prototype_fixture() -> (Case, Value) {
+    let case = Case::new(json!({"brief":"Choose interaction","variants":["a","b"]}), two(), "opus", json!([]));
+    let out = case.start("prototype", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "prototype candidates started: {}", detail(&out));
+    let frame: Value = serde_json::from_slice(&fs::read(case.run_dir().join("frame.json")).unwrap()).unwrap();
+    let scratch = Path::new(frame["scratch"].as_str().unwrap());
+    for (path, text) in [("switcher.html","shared switcher"), ("a.png","capture A"), ("b.png","capture B")] {
+        fs::write(scratch.join(path), text).unwrap();
+    }
+    let mut note = synthesis("candidate-0", &["candidate-0","candidate-1"]);
+    note["prototype"] = json!({"switcher":"switcher.html","variants":[
+        {"label":"a","artifact":"a.png","kind":"screenshot"},
+        {"label":"b","artifact":"b.png","kind":"screenshot"}],
+        "decision":{"text":"Use A","artifact":"a.png"}});
+    (case, note)
+}
+
+#[test]
+fn prototype_variants_share_one_switcher_and_each_has_labelled_capture() {
+    let (case, note) = prototype_fixture();
+    let mut incomplete = note.clone();
+    incomplete["prototype"]["variants"].as_array_mut().unwrap().pop();
+    let out = case.close(incomplete);
+    assert!(!out.status.success() && detail(&out).contains("all declared prototype variants"), "every variant must have its own labelled capture: {}", detail(&out));
+    let mut repeated = note.clone();
+    repeated["prototype"]["variants"][1]["artifact"] = json!("a.png");
+    let out = case.close(repeated);
+    assert!(!out.status.success() && detail(&out).contains("own observation artifact"), "variants cannot reuse a capture: {}", detail(&out));
+    let mut no_switcher = note.clone();
+    no_switcher["prototype"]["switcher"] = Value::Null;
+    let out = case.close(no_switcher);
+    assert!(!out.status.success() && detail(&out).contains("shared switcher"), "variant evidence requires a shared switcher: {}", detail(&out));
+    assert!(case.close(note).status.success());
+}
+
+#[test]
+fn prototype_result_recorded_as_ruling_input() {
+    let (case, note) = prototype_fixture();
+    let out = case.close(note.clone());
+    assert!(out.status.success(), "observation-backed ruling input is recorded: {}", detail(&out));
+    let record = case.record().unwrap();
+    assert_eq!(record["merge_eligible"], false);
+    assert_eq!(record["synthesis"]["prototype"]["decision"], note["prototype"]["decision"]);
+    assert_eq!(record["synthesis"]["prototype"]["artifact_hashes"]["a.png"],
+        axiom::seams::sha256_hex(b"capture A"), "ruling input binds decision to observed bytes");
+}
+
+#[test]
 fn runners_get_separate_outputs() {
     let mut replies = two();
-    replies["barrier"] = json!(true);
+    replies["hold"] = json!(true);
     let case = Case::new(json!({"brief":"Same task"}), replies, "opus", json!([]));
     let args = Case::start_args("design", &["--runners", "opus,claude-fable-5-2"]);
     let mut explicit = case.command();
@@ -302,6 +446,15 @@ fn runners_get_separate_outputs() {
         detail(&out),
         detail(&second)
     );
+    let calls = case.calls("claude");
+    let starts: Vec<_> = calls.iter().filter(|call| call["event"] == "start").collect();
+    let finishes: Vec<_> = calls.iter().filter(|call| call["event"] == "finish").collect();
+    assert_eq!(starts.len(), 2, "concurrent start does not duplicate runner calls");
+    assert_eq!(finishes.len(), 2, "both runners returned");
+    assert!(starts.iter().all(|start| finishes.iter().all(|finish|
+        start["timestamp"].as_u64().unwrap() < finish["timestamp"].as_u64().unwrap())),
+        "both runners are active concurrently");
+    assert_ne!(starts[0]["cwd"], starts[1]["cwd"], "each runner has its own working directory");
     for (seat, artifact) in [
         ("candidate-0", "First design"),
         ("candidate-1", "Second design"),
@@ -316,16 +469,8 @@ fn runners_get_separate_outputs() {
             fs::read_to_string(work.join("artifact.md")).unwrap(),
             artifact
         );
-        assert_eq!(
-            fs::read_to_string(work.join("invocations"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-        assert!(fs::read_to_string(work.join("prompt.txt"))
-            .unwrap()
-            .contains("Same task"));
+        let call = starts.iter().find(|call| call["seat"] == seat).unwrap();
+        assert!(call["prompt"].as_str().unwrap().contains("Same task"));
     }
     assert!(
         case.record().is_none(),
@@ -349,11 +494,8 @@ fn runners_get_separate_outputs() {
         detail(&retry)
     );
     assert_eq!(
-        fs::read_to_string(work.join("invocations"))
-            .unwrap()
-            .lines()
-            .count(),
-        1,
+        case.calls("claude").len(),
+        calls.len(),
         "restart does not invoke a completed paid seat again"
     );
 }
@@ -382,7 +524,7 @@ fn dropout_recorded_and_n_minus_1_proceeds() {
     assert_eq!(record["candidates"][2]["status"], "dropout");
     assert!(record["candidates"][2]["error"].is_object());
     assert_eq!(record["judge"]["status"], "skipped");
-    assert!(!case.run_dir().join("judge/invocations").exists());
+    assert!(case.calls("claude").iter().all(|call| call["seat"] != "judge"));
 }
 
 #[test]
@@ -429,7 +571,8 @@ fn alias_seat_never_judges() {
         "cross-vendor judge runs after submissions: {}",
         detail(&out)
     );
-    let prompt = fs::read_to_string(case.run_dir().join("judge/prompt.txt")).unwrap();
+    let calls = case.calls("claude");
+    let prompt = calls.iter().find(|call| call["seat"] == "judge").unwrap()["prompt"].as_str().unwrap();
     assert!(prompt.contains("Second design") && prompt.contains("correctness"));
     assert!(
         !prompt.contains("claude-fable") && !prompt.contains("opus"),

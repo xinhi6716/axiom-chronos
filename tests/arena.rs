@@ -1,32 +1,41 @@
-use axiom::{
-    base::proc,
-    engine::arena::{self, ArenaSpec},
-};
-use std::fs;
+use axiom::{base::proc, engine::arena};
+use std::{fs, path::Path, process::Command};
+
+fn command(home: &Path) -> Command {
+    let mut cmd = proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+    cmd.args(["orch", "arena"])
+        .current_dir(home)
+        .env("ORCH_STORE", home)
+        .env("AXIOM_HOME", home)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("AXIOM_CONFIG_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA")
+        .env("AXIOM_CLAUDE_CMD", home.join("absent-claude"))
+        .env("AXIOM_AGY_CMD", home.join("absent-agy"))
+        .env("AXIOM_CODEX_CMD", home.join("absent-codex"));
+    cmd
+}
+
+fn refusal(home: &Path, kind: &str, task: &str) -> String {
+    fs::write(home.join("task.json"), task).unwrap();
+    fs::write(home.join("rubric.json"), r#"["correctness","clarity","depth"]"#).unwrap();
+    let out = command(home)
+        .args(["start", "--id", "case", "--kind", kind, "--task", "task.json",
+            "--rubric", "rubric.json", "--runners", "opus"])
+        .output().unwrap();
+    assert!(!out.status.success(), "invalid request must fail at the CLI");
+    String::from_utf8(out.stderr).unwrap()
+}
 
 #[test]
 fn partitioned_task_refused_with_swarm_route() {
     let root = tempfile::tempdir().unwrap();
-    let task = root.path().join("task.json");
-    fs::write(
-        &task,
+    let err = refusal(root.path(), "design",
         r#"{"brief":"Review each area","slices":["engine","desktop"]}"#,
-    )
-    .unwrap();
-    let rubric = root.path().join("rubric.json");
-    fs::write(&rubric, r#"["correctness"]"#).unwrap();
-    let spec = ArenaSpec {
-        id: "coverage".into(),
-        kind: "design".into(),
-        task,
-        rubric,
-        runners: vec!["opus".into()],
-        incumbent: None,
-        references: None,
-    };
-    let err = arena::start(root.path(), &spec).unwrap_err();
+    );
     assert!(
-        err.message.contains("unit DAG"),
+        err.contains("unit DAG"),
         "partition routes to the unit DAG: {err}"
     );
     assert!(!root.path().join("arena").exists());
@@ -35,22 +44,9 @@ fn partitioned_task_refused_with_swarm_route() {
 #[test]
 fn open_space_prototype_requires_references_before_arms() {
     let root = tempfile::tempdir().unwrap();
-    let task = root.path().join("task.json");
-    fs::write(&task, r#"{"brief":"Explore navigation","open_space":true}"#).unwrap();
-    let rubric = root.path().join("rubric.json");
-    fs::write(&rubric, r#"["legibility"]"#).unwrap();
-    let spec = ArenaSpec {
-        id: "open-space".into(),
-        kind: "prototype".into(),
-        task,
-        rubric,
-        runners: vec!["opus".into()],
-        incumbent: None,
-        references: None,
-    };
-    let err = arena::start(root.path(), &spec).unwrap_err();
+    let err = refusal(root.path(), "prototype", r#"{"brief":"Explore navigation","open_space":true}"#);
     assert!(
-        err.message.contains("references"),
+        err.contains("references"),
         "open space requires references: {err}"
     );
     assert!(!root.path().join("arena").exists());
@@ -82,14 +78,8 @@ fn close_without_synthesis_refused() {
 #[test]
 fn cli_rejects_duplicate_flags() {
     let root = tempfile::tempdir().unwrap();
-    let out = proc::cmd(env!("CARGO_BIN_EXE_axiom"))
-        .args([
-            "orch", "arena", "start", "--kind", "map", "--kind", "design",
-        ])
-        .env("ORCH_STORE", root.path())
-        .env("AXIOM_HOME", root.path())
-        .env_remove("AXIOM_DATA_HOME")
-        .env_remove("AXIOM_CONFIG_HOME")
+    let out = command(root.path())
+        .args(["start", "--kind", "map", "--kind", "design"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
