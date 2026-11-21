@@ -4,21 +4,25 @@ use super::*;
 use crate::desktop::i18n::Lang;
 use crate::desktop::ux::seams::{GhRunner, ModeKind, OptimizerRunner};
 
-#[cfg(test)]
 enum Runner<R: ?Sized, D> {
-    #[allow(dead_code)]
+    Configured(Arc<R>),
     Default(D),
-    NotImplemented(std::marker::PhantomData<Arc<R>>),
 }
 
-#[cfg(test)]
-fn optimizer_runner(_: Option<Arc<dyn OptimizerRunner>>) -> Runner<dyn OptimizerRunner, optimizer::ClaudeOptimizer> {
-    Runner::NotImplemented(std::marker::PhantomData)
+fn optimizer_runner(
+    configured: Option<Arc<dyn OptimizerRunner>>,
+) -> Runner<dyn OptimizerRunner, optimizer::ClaudeOptimizer> {
+    match configured {
+        Some(runner) => Runner::Configured(runner),
+        None => Runner::Default(optimizer::ClaudeOptimizer),
+    }
 }
 
-#[cfg(test)]
-fn github_runner(_: Option<Arc<dyn GhRunner>>) -> Runner<dyn GhRunner, github::RealGh> {
-    Runner::NotImplemented(std::marker::PhantomData)
+fn github_runner(configured: Option<Arc<dyn GhRunner>>) -> Runner<dyn GhRunner, github::RealGh> {
+    match configured {
+        Some(runner) => Runner::Configured(runner),
+        None => Runner::Default(github::RealGh),
+    }
 }
 
 fn optimize_with_timeout(
@@ -166,14 +170,11 @@ impl Composer {
         )
     }
     fn run_optimizer(&mut self, original: String, window: &mut Window, cx: &mut Context<Self>) {
-        let runner: Arc<dyn OptimizerRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .optimizer
-            .clone()
-            .unwrap_or_else(|| Arc::new(optimizer::ClaudeOptimizer));
+        let configured = self.state.read(cx).ux.seams.optimizer.clone();
+        let runner: Arc<dyn OptimizerRunner> = match optimizer_runner(configured) {
+            Runner::Configured(runner) => runner,
+            Runner::Default(runner) => Arc::new(runner),
+        };
         let lang = *cx.global::<Lang>();
         self.panel.generation += 1;
         let generation = self.panel.generation;
@@ -240,14 +241,11 @@ impl Composer {
                 return;
             }
         };
-        let runner: Arc<dyn GhRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .github
-            .clone()
-            .unwrap_or_else(|| Arc::new(github::RealGh));
+        let configured = self.state.read(cx).ux.seams.github.clone();
+        let runner: Arc<dyn GhRunner> = match github_runner(configured) {
+            Runner::Configured(runner) => runner,
+            Runner::Default(runner) => Arc::new(runner),
+        };
         self.panel.github_generation += 1;
         let generation = self.panel.github_generation;
         self.panel.github_error = None;
