@@ -70,7 +70,10 @@ fn field<'a>(value: &'a Value, key: &str) -> Res<&'a str> {
 }
 pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<Verdict> {
     let policy = policy::load(store)?;
-    if !policy.dual_core || (!policy.dual_core_all && !matches!(d.kind, Kind::ModuleMap | Kind::ScopeReduction)) {
+    if !policy.dual_core
+        || (!policy.dual_core_all
+            && !matches!(d.kind, Kind::ModuleMap | Kind::ScopeReduction | Kind::FixRounds))
+    {
         return Ok(Verdict::Off);
     }
     if d.reserved {

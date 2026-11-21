@@ -176,7 +176,10 @@ pub(crate) fn adjudicate_from(
         return person(store, case, "missing_evidence");
     }
     let trail = match case {
-        Case::FixRounds { unit } => why_trail(store, repo, unit)?,
+        Case::FixRounds { unit } => match why_trail(store, repo, unit) {
+            Ok(trail) => trail,
+            Err(error) => return failed(store, case, error),
+        },
         _ => BTreeMap::new(),
     };
     let mut pack = format!(

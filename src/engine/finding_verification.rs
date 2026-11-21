@@ -12,6 +12,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -66,15 +67,10 @@ pub fn checks(store: &Path, unit: &str) -> Res<Vec<Check>> {
 }
 pub fn rejection_rate(store: &Path) -> Res<(u64, u64)> {
     let checks = all_checks(store)?;
-    let valid = checks.values().filter(|c| !c.failed);
-    let mut rejected = 0;
-    let mut verified = 0;
-    for c in valid {
-        verified += 1;
-        if c.status == Status::Rejected {
-            rejected += 1;
-        }
-    }
+    let valid = || checks.values().filter(|c| !c.failed && c.reason != "deprecated_target");
+    let count = |n| u64::try_from(n).map_err(|_| Failure::new("invalid_finding_record", "finding count overflow"));
+    let verified = count(valid().count())?;
+    let rejected = count(valid().filter(|c| c.status == Status::Rejected).count())?;
     Ok((rejected, verified))
 }
 
@@ -229,7 +225,8 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
             .filter(|f| {
                 !latest
                     .get(&(review.id.clone(), review.row.commit.clone(), f.number))
-                    .is_some_and(|c| !c.failed && c.proof_checked)
+                    .is_some_and(|c| !c.failed && c.proof_checked
+                        && (c.reason != "deprecated_target" || c.severity == "minor"))
             })
             .collect();
         if !missing.is_empty() {
@@ -319,6 +316,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                         }
                     }
                 }
+                let mut finding_severity = severity(f);
                 if requires_adjudication {
                     let case = Case::NeedsCheck {
                         unit: unit.into(),
@@ -341,9 +339,8 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                 } else if f.location.rsplit_once(':').is_some_and(|(path, line)| {
                     deletions.contains(path) && line.parse::<usize>().is_ok_and(|line| line > 0)
                 }) {
-                    status = Status::Rejected;
+                    finding_severity = "minor";
                     reason = "deprecated_target".into();
-                    failed = false;
                 }
                 let check = Check {
                     review_id: review.id.clone(),
@@ -351,7 +348,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     tree: review.row.commit.clone(),
                     finding: f.number,
                     location: f.location.clone(),
-                    severity: severity(f).into(),
+                    severity: finding_severity.into(),
                     status,
                     reason,
                     failed,
@@ -386,12 +383,12 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                 r.waived.contains(&f.number)
                     || latest
                         .get(&(r.id.clone(), r.row.commit.clone(), f.number))
-                        .is_some_and(|c| !c.failed && c.status == Status::Rejected)
+                        .is_some_and(|c| !c.failed && c.reason != "deprecated_target" && c.status == Status::Rejected)
             })
     });
     for check in result
         .iter()
-        .filter(|c| !c.failed && c.status == Status::Rejected)
+        .filter(|c| !c.failed && c.reason != "deprecated_target" && c.status == Status::Rejected)
     {
         let command = format!("{} rejected {}", check.finding, check.reason);
         let code = if closed { 0 } else { 1 };
@@ -453,13 +450,89 @@ pub fn fix_gate(codex: &AppServer, store: &Path, old_unit: &str, repo: &Path) ->
     Ok(())
 }
 
-pub(crate) fn run_close_audit(store: &Path) -> Res<Value> {
+const AUDIT_COMPLETED: &str = "close_audit_completed";
+
+fn audit_trail(store: &Path, decisions: &str, history: &[events::Event]) -> Res<Value> {
+    let audited: Vec<_> = history.iter().filter(|event| {
+        event.kind != AUDIT_COMPLETED
+            && !(event.kind == kinds::ROLE_SPEND && event.data["call"] == "close_audit")
+    }).collect();
+    Ok(json!({
+        "decisions_tsv": decisions,
+        "event_high_water": audited.last().map(|event| event.seq),
+        "events": audited,
+        "proof_receipts": optional_text(&store.join("evidence/proof.jsonl"))?,
+        "run_receipts": optional_text(&store.join("receipts/runs.jsonl"))?,
+    }))
+}
+
+fn trail_digest(trail: &Value) -> String {
+    format!("{:x}", Sha256::digest(trail.to_string().as_bytes()))
+}
+
+pub(crate) fn close_audit(store: &Path) -> Res<Value> {
+    let path = store.join("attention.json");
+    let history = events::read_events(store, 0)?;
+    let cached = match fs::read_to_string(&path) {
+        Ok(text) => Some(serde_json::from_str::<Value>(&text)
+            .map_err(|err| Failure::new("invalid_audit_record", err.to_string()))?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(audit_io(err)),
+    };
+    if cached.as_ref().is_some_and(|record| !history.iter().any(|event| {
+        event.kind == AUDIT_COMPLETED && event.data == *record
+    })) {
+        return Err(Failure::new("invalid_audit_record", "attention record lacks a matching audit event"));
+    }
+    let decisions = recover_decision_rows(store, &history)?;
+    let trail = audit_trail(store, &decisions, &history)?;
+    let digest = trail_digest(&trail);
     let home = base::axiom_home()?;
-    if sandbox::opt_out_enabled(&home)? {
+    let models = policy::effective_models(Some(&home), store)?.models;
+    let core = &models.core.planning;
+    let matches_audit = |event: &&events::Event| {
+        event.kind == AUDIT_COMPLETED && event.data["trail_digest"] == digest
+            && event.data["core_model"] == core.as_str()
+            && event.data["reviewed_by"].as_str().is_some_and(|model| {
+                models.cross_judge_pool.iter().any(|seat| seat == model)
+            })
+    };
+    let record = if let Some(event) = history.iter().rev().find(matches_audit) {
+        event.data.clone()
+    } else {
+        let mut record = run_close_audit(store, &home, &models, &trail)?;
+        record["trail_digest"] = json!(digest);
+        record
+    };
+    let confirm = |current: &[events::Event]| {
+        let decisions = optional_text(&store.join("decisions.tsv"))?;
+        if trail_digest(&audit_trail(store, &decisions, current)?) != digest {
+            return Err(Failure::new("audit_inconclusive", "decision trail changed during close audit"));
+        }
+        Ok(())
+    };
+    orch::with_lock(store, false, || {
+        let current = events::read_events(store, 0)?;
+        confirm(&current)?;
+        let matching = current.iter().rev().find(matches_audit);
+        let record = matching.map_or(record, |event| event.data.clone());
+        lanes::validate_audit(&record, &decisions, &current)?;
+        if matching.is_none() {
+            events::append_if(store, AUDIT_COMPLETED, None, None, record.clone(), confirm)?;
+        }
+        if cached.as_ref() != Some(&record) {
+            let text = serde_json::to_vec_pretty(&record).map_err(|err| Failure::new("invalid_response", err.to_string()))?;
+            base::atomic_write(&path, &text).map_err(audit_io)?;
+        }
+        Ok(record)
+    })
+}
+
+fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Value) -> Res<Value> {
+    if sandbox::opt_out_enabled(home)? {
         return Err(Failure::new("sandbox_unavailable", "close audit requires sandbox confinement"));
     }
     sandbox::available().map_err(|reason| Failure::new("sandbox_unavailable", reason))?;
-    let models = policy::effective_models(Some(&home), store)?.models;
     let core = &models.core.planning;
     let core_family = base::family_of(core);
     if core_family == Family::Unknown {
@@ -472,11 +545,6 @@ pub(crate) fn run_close_audit(store: &Path) -> Res<Value> {
             family != core_family && matches!(family, Family::Anthropic | Family::OpenAi)
         })
         .ok_or_else(|| Failure::new("audit_inconclusive", "no independent reviewer configured"))?;
-    let history = events::read_events(store, 0)?;
-    let decisions = recover_decision_rows(store, &history)?;
-    let receipts = optional_text(&store.join("evidence/proof.jsonl"))?;
-    let runs = optional_text(&store.join("receipts/runs.jsonl"))?;
-    let pack = json!({"decisions_tsv":decisions,"events":history,"proof_receipts":receipts,"run_receipts":runs});
     let instructions = super::pstack::skill("show-me-your-work")?;
     let call = EngineCall {
         role: Role::Reviewer,
@@ -491,15 +559,11 @@ pub(crate) fn run_close_audit(store: &Path) -> Res<Value> {
         }}},"additionalProperties":false}),
     };
     let answer = if base::family_of(model) == Family::OpenAi {
-        lanes::codex_seat(store, &ReadScope::new(&home, store), model, &call)?
+        lanes::codex_seat(store, &ReadScope::new(home, store), model, &call)?
     } else {
         calls::claude_quick(store, &call, model)?
     };
-    let record = json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]});
-    lanes::validate_audit(&record, &decisions, &history)?;
-    let text = serde_json::to_vec_pretty(&record).map_err(|err| Failure::new("invalid_response", err.to_string()))?;
-    base::atomic_write(&store.join("attention.json"), &text).map_err(audit_io)?;
-    Ok(record)
+    Ok(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]}))
 }
 
 fn audit_io(error: io::Error) -> Failure {

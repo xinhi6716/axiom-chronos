@@ -243,7 +243,7 @@ impl Default for CodexStage {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "CoreModelSettings", into = "CoreModelSettings")]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreModels {
     pub planning: String,
     pub build: String,
@@ -265,52 +265,6 @@ impl Default for CoreModels {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct CoreModelSettings {
-    planning: Option<String>,
-    model: Option<String>,
-    build: Option<String>,
-    escalation: Option<String>,
-    close: Option<String>,
-    effort: Option<String>,
-    fast: bool,
-}
-
-impl TryFrom<CoreModelSettings> for CoreModels {
-    type Error = &'static str;
-
-    fn try_from(settings: CoreModelSettings) -> Result<Self, Self::Error> {
-        if let (Some(planning), Some(model)) = (&settings.planning, &settings.model) {
-            if planning != model {
-                return Err("conflicting core planning and model values");
-            }
-        }
-        let defaults = Self::default();
-        Ok(Self {
-            planning: settings.planning.or(settings.model).unwrap_or(defaults.planning),
-            build: settings.build.unwrap_or(defaults.build),
-            escalation: settings.escalation.unwrap_or(defaults.escalation),
-            close: settings.close.unwrap_or(defaults.close),
-            effort: settings.effort.unwrap_or(defaults.effort),
-            fast: settings.fast,
-        })
-    }
-}
-
-impl From<CoreModels> for CoreModelSettings {
-    fn from(core: CoreModels) -> Self {
-        Self {
-            model: Some(core.planning.clone()),
-            planning: Some(core.planning),
-            build: Some(core.build),
-            escalation: Some(core.escalation),
-            close: Some(core.close),
-            effort: Some(core.effort),
-            fast: core.fast,
-        }
-    }
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleModel {

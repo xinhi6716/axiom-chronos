@@ -505,15 +505,7 @@ impl Drop for ProofHome {
 }
 
 pub fn close_audit(store: &Path) -> Res<Value> {
-    let path = store.join("attention.json");
-    if let Some(text) = read_optional(&path)? {
-        let record: Value = serde_json::from_str(&text).map_err(invalid)?;
-        let decisions = read_optional(&store.join("decisions.tsv"))?.unwrap_or_default();
-        let history = events::read_events(store, 0)?;
-        validate_audit(&record, &decisions, &history)?;
-        return Ok(record);
-    }
-    super::finding_verification::run_close_audit(store)
+    super::finding_verification::close_audit(store)
 }
 
 pub(crate) fn validate_audit(record: &Value, decisions: &str, history: &[events::Event]) -> Res<()> {
