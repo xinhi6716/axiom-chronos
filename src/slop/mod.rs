@@ -51,12 +51,8 @@ pub fn lint_diff(
     layers: Option<&Value>,
 ) -> Res<Vec<Violation>> {
     let git = Git(repo);
-    lint(
-        &git,
-        &git.tree(base)?,
-        &git.tree(head)?,
-        layers.map(layer_map).transpose()?.as_ref(),
-    )
+    let (base, head) = git.trees(base, head)?;
+    lint(&git, &base, &head, layers.map(layer_map).transpose()?.as_ref())
 }
 
 fn lint(
