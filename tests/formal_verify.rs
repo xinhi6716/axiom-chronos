@@ -162,6 +162,19 @@ fn regenerate<M: Model>(model: &M, view: &statechart::View, leaves_out: &[&str],
     statechart::compile_with_budget(&spec, &graph, view, graph.states.len()).unwrap_or_else(|e| statechart::Output { chart: None, report: format!("error: {e}") })
 }
 
+#[test]
+fn review_committed_lock_charts_obey_the_default_budget() {
+    use lock_order::{LockOrder, Variant};
+    let run = |variant| regenerate(&LockOrder { variant }, &lock_order::view(), lock_order::LEAVES_OUT, "fixture_lock_order");
+    let correct = run(Variant::Correct);
+    assert!(correct.chart.is_none(), "a production model over 500 states with no bugs emits the report only");
+    assert!(correct.report.contains("chart budget of 500, so the command wrote no chart.mmd"));
+    let reversed = run(Variant::ReversedAcquire);
+    assert!(reversed.report.contains("chart budget of 500, so the chart draws only the bug paths"), "an oversized broken model must draw only its shortest counterexamples");
+    assert!(reversed.report.contains("The shortest path has 2 steps:"));
+    assert!(reversed.chart.as_deref().is_some_and(|chart| chart.contains("refuse the request") && !chart.contains("read the dirty files")), "the broken chart shows the rejection and omits unrelated transitions");
+}
+
 /// Set AXIOM_FORMAL_BLESS=1 to write the charts after an intended model change.
 #[test]
 fn statechart_regenerated_from_model_matches_committed() {

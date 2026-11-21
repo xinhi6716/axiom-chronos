@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn review_rank_rejection_is_not_a_wait_cycle() {
+    use lock_order::{LockOrder, Variant};
+    let run = check(&LockOrder { variant: Variant::ReversedAcquire });
+    assert!(run.holds("NoWaitCycle"), "the rank guard prevents an inverted request from waiting");
+    assert_eq!(run.actions("IncreasingRank"), ["TakeEvents", "LockOrderError"]);
+}
+
+#[test]
+fn review_unguarded_requests_enter_a_real_wait_cycle() {
+    use lock_order::{LockOrder, Variant};
+    let run = check(&LockOrder { variant: Variant::ReversedWithoutRankGuard });
+    assert_eq!(
+        run.actions("NoWaitCycle"),
+        ["TakeEvents", "TakeStore", "Wait", "Wait"],
+        "a wait cycle must witness both callers blocked on each other's locks",
+    );
+}
+
+#[test]
+fn review_chart_rejects_model_actions_even_with_brackets() {
+    let mut view = lock_order::view();
+    let words = view.step.take().unwrap();
+    view.step = Some(Box::new(move |action, before, after| {
+        if action == "TakeStore" {
+            Some("TakeStore [when free]".into())
+        } else {
+            words(action, before, after)
+        }
+    }));
+    let problems = labels_of(&lock_order::LockOrder { variant: lock_order::Variant::ReversedAcquire }, &view, lock_order::IDENTIFIERS);
+    assert!(problems.iter().any(|p| p.contains("model identifier TakeStore")), "chart labels must reject every raw model action, even with a condition: {problems:?}");
+}
+
+#[test]
+fn review_sync_uses_the_parent_that_introduced_the_ledger() {
+    let (repo, mut record) = moved_fixture();
+    let old = repo.git(&["rev-parse", "HEAD~2"]);
+    record.previous_sync = Some(old.clone());
+    record.commits_read = vec![record.sync_commit.clone()];
+    record.rerun = record.as_is.clone();
+    record.broken_rerun = vec![("Fenced".into(), "breaks".into())];
+    repo.write("tests/formal/sync.toml", &format!(
+        "[[model]]\nname = \"Lease\"\ncovered = [\"src/lease.rs\"]\nsync_commit = \"{}\"\n",
+        record.sync_commit
+    ));
+    repo.commit("publish advanced ledger");
+    repo.git(&["switch", "-c", "official", &old]);
+    repo.write("src/other.rs", "pub fn other() { /* official change */ }\n");
+    repo.commit("official change without ledger");
+    repo.git(&["merge", "--no-ff", "--no-edit", "main"]);
+    assert_eq!(refusal_code(&repo, &record), "accepted", "a second-parent import must retain the original sync advance and its evidence");
+    record.previous_sync = None;
+    record.rerun.clear();
+    assert_eq!(refusal_code(&repo, &record), "sync_move_without_rerun", "a second-parent import cannot hide a missing rerun");
+}
+
+#[test]
 fn fix_final_order_uses_an_external_oracle() {
     assert_eq!(
         lock_order::D1_ORDER,

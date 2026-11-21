@@ -190,6 +190,70 @@ fn over_budget_with_no_bug_writes_no_chart() {
     assert!(has_line(&out.report, "TLC reached 600 states, more than the chart budget of 500, so the command wrote no chart.mmd."), "{}", out.report);
 }
 
+fn parent_view() -> View<'static> {
+    View {
+        state: Some(Box::new(|v| n(v).rsplit('.').next().unwrap().into())),
+        parent: Some(Box::new(|v| n(v).split_once('.').map(|(parent, _)| parent.into()))),
+        ..View::default()
+    }
+}
+
+#[test]
+fn review_parent_single_entrance_preserves_child_labels() {
+    let graph = graph_of(
+        &[
+            (&[("n", "Asking")], true, &[]),
+            (&[("n", "Layout.Flat")], false, &[]),
+            (&[("n", "Layout.Parents")], false, &[]),
+            (&[("n", "Done.Drawn")], false, &[]),
+        ],
+        &[(0, 1, "String"), (0, 2, "Array"), (1, 3, "Draw")],
+    );
+    let out = chart(&draw(&graph, &parent_view()));
+    assert_eq!(
+        out,
+        "stateDiagram-v2\n  s0: Asking\n  state \"Layout\" as p0 {\n    s1: Flat\n    s2: Parents\n    [*] --> s1: String\n    [*] --> s2: Array\n  }\n  state \"Done\" as p1 {\n    s3: Drawn\n    [*] --> s3\n  }\n  [*] --> s0\n  s0 --> p0\n  s1 --> p1: Draw",
+        "a single outside source enters at the parent and child start arrows carry the original labels",
+    );
+}
+
+#[test]
+fn review_parent_multiple_entrances_keep_separate_arrows() {
+    let graph = graph_of(
+        &[
+            (&[("n", "A")], true, &[]),
+            (&[("n", "B")], false, &[]),
+            (&[("n", "P.p")], false, &[]),
+            (&[("n", "P.q")], false, &[]),
+        ],
+        &[(0, 1, "Go"), (0, 2, "Left"), (1, 3, "Right")],
+    );
+    let out = chart(&draw(&graph, &parent_view()));
+    assert_eq!(
+        out,
+        "stateDiagram-v2\n  s0: A\n  s1: B\n  state \"P\" as p0 {\n    s2: p\n    s3: q\n  }\n  [*] --> s0\n  s0 --> s1: Go\n  s0 --> s2: Left\n  s1 --> s3: Right",
+        "different outside sources keep their separate child arrows",
+    );
+}
+
+#[test]
+fn review_parent_shared_exit_uses_one_arrow() {
+    let graph = graph_of(
+        &[
+            (&[("n", "Open.x")], true, &[]),
+            (&[("n", "Open.y")], false, &[]),
+            (&[("n", "Closed")], false, &[]),
+        ],
+        &[(0, 1, "Next"), (0, 2, "Quit"), (1, 2, "Quit")],
+    );
+    let out = chart(&draw(&graph, &parent_view()));
+    assert_eq!(
+        out,
+        "stateDiagram-v2\n  state \"Open\" as p0 {\n    s0: x\n    s1: y\n    [*] --> s0\n    s0 --> s1: Next\n  }\n  s2: Closed\n  [*] --> p0\n  p0 --> s2: Quit",
+        "a parent exits by one shared arrow when every child takes the same step",
+    );
+}
+
 #[test]
 fn the_pipeline_turns_a_hand_built_graph_into_the_report() {
     let broken = graph_of(&[(&[("x", "0")], true, &[]), (&[("x", "1")], false, &["Small"])], &[(0, 1, "Grow")]);

@@ -63,6 +63,7 @@ type GroupFn<'a> = Box<dyn Fn(&Vars) -> Option<String> + 'a>;
 #[derive(Default)]
 pub struct View<'a> {
     pub state: Option<StateFn<'a>>,
+    pub parent: Option<GroupFn<'a>>,
     pub step: Option<StepFn<'a>>,
     pub group: Option<GroupFn<'a>>,
     pub colors: Vec<(String, String)>,

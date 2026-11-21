@@ -49,6 +49,7 @@ pub enum Variant {
     Correct,
     ClaimsSpansStore,
     ReversedAcquire,
+    ReversedWithoutRankGuard,
     NoEventsDeadline,
     ChildUnderLock,
     MissingFence,
@@ -129,7 +130,7 @@ impl LockOrder {
                 ops.remove(4);
                 ops.insert(0, Take(CLAIMS));
             }
-            Variant::ReversedAcquire => ops.swap(0, 1),
+            Variant::ReversedAcquire | Variant::ReversedWithoutRankGuard => ops.swap(0, 1),
             Variant::ChildUnderLock => {
                 ops.pop();
                 ops.insert(1, Child);
@@ -235,6 +236,7 @@ impl Model for LockOrder {
         match self.variant {
             Correct => "LockOrder",
             ReversedAcquire => "LockOrderReversedAcquire",
+            ReversedWithoutRankGuard => "ReversedWithoutRankGuard",
             ClaimsSpansStore => "ClaimsSpansStore",
             NoEventsDeadline => "NoEventsDeadline",
             ChildUnderLock => "ChildUnderLock",
