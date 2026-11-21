@@ -142,7 +142,7 @@ impl PublicationFence {
                 || scope.components().any(|part| part == Component::ParentDir)
             {
                 return Err(invalid(format!(
-                    "candidate scope is outside Git worktree: {}",
+                    "could not snapshot candidate tree: scope {} is outside the Git worktree",
                     scope.display()
                 )));
             }
