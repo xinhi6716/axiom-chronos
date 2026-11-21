@@ -2,14 +2,56 @@ use super::{
     derive_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
     standing_unit, Brief, Map, Module, Unit,
 };
-use crate::{base::{Failure, Res}, codex::routing::{parse_effort, Effort}, playbook::{self, Checkpoint}};
+use crate::{
+    base::{Failure, Res},
+    codex::routing::{parse_effort, Effort},
+};
 use serde::Serialize;
+use serde_json::json;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::Path,
+    sync::OnceLock,
 };
+
+type PauseQuery = fn(&Path) -> Res<Option<String>>;
+type CheckpointQuery = fn(&Path, Option<&str>) -> Res<bool>;
+
+pub(crate) struct SchedulePorts {
+    pub pause: PauseQuery,
+    pub checkpoint_required: CheckpointQuery,
+}
+
+static PORTS: OnceLock<SchedulePorts> = OnceLock::new();
+
+pub(crate) fn install_ports(ports: SchedulePorts) {
+    assert!(PORTS.set(ports).is_ok(), "scheduler ports already installed");
+}
+
+pub(super) fn pause_state(store: &Path) -> Res<Option<String>> {
+    if let Some(ports) = PORTS.get() {
+        return (ports.pause)(store);
+    }
+    if events::read_events(store, 0)?.iter().any(|event| {
+        event.kind == "interjection_classified" && event.data["kind"] == "pause_batch"
+    }) {
+        return Err(Failure::new("seam_not_installed", "scheduler pause query is unavailable"));
+    }
+    Ok(None)
+}
+
+pub(super) fn checkpoint_required(store: &Path, map: Option<&str>) -> Res<bool> {
+    if let Some(ports) = PORTS.get() {
+        return (ports.checkpoint_required)(store, map);
+    }
+    match fs::symlink_metadata(store.join("goal.json")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Failure::new("io", error.to_string())),
+        Ok(_) => Err(Failure::new("seam_not_installed", "scheduler checkpoint query is unavailable")),
+    }
+}
 
 struct Node {
     unit: Unit,
@@ -18,6 +60,17 @@ struct Node {
     phase: Phase,
     risk: usize,
     race: Option<RaceOffer>,
+    brief_error: Option<Failure>,
+}
+
+fn read_brief(unit: &Unit) -> Res<(Brief, String)> {
+    let text = fs::read_to_string(&unit.brief).map_err(|error| {
+        Failure::new("brief_unreadable", format!("brief {}: {error}", unit.brief))
+    })?;
+    let brief = parse_brief(&text).map_err(|error| {
+        Failure::new("brief_invalid", format!("brief {}: {error}", unit.brief))
+    })?;
+    Ok((brief, text))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -43,7 +96,7 @@ pub struct RaceOffer {
 }
 
 fn race_offer(unit: &str, text: &str) -> Res<Option<RaceOffer>> {
-    let invalid = |message| Failure::new("invalid_argument", format!("unit {unit} RACE: {message}"));
+    let invalid = |message| Failure::new("race_invalid", format!("unit {unit} RACE: {message}"));
     let mut declaration = None;
     let mut arms = Vec::new();
     let lines = text.lines().skip_while(|line| !field(line, "GOAL"))
@@ -197,11 +250,10 @@ pub(super) fn load_map(store: &Path) -> Res<(Option<Map>, Option<String>)> {
 
 impl Dag {
     fn load(store: &Path) -> Res<Self> {
-        Self::with_units(read_units(store)?, load_map(store)?.0)
+        Ok(Self::with_units(read_units(store)?, load_map(store)?.0))
     }
 
-    fn with_units(units: Vec<Unit>, map: Option<Map>) -> Res<Self> {
-        let io = |err: std::io::Error| Failure::new("io", err.to_string());
+    fn with_units(units: Vec<Unit>, map: Option<Map>) -> Self {
         let module_indices: HashMap<_, _> = map
             .iter()
             .flat_map(|m| &m.modules)
@@ -222,14 +274,16 @@ impl Dag {
         for (i, unit) in units.into_iter().enumerate() {
             tracks.entry(unit.track.clone()).or_default().push(i);
             let module = module_indices.get(unit.track.as_str()).copied();
-            let (brief, race) = if unit.brief.is_empty() || unit.superseded_by().is_some() {
-                (None, None)
+            let (brief, race, brief_error) = if unit.brief.is_empty() || unit.superseded_by().is_some() {
+                (None, None, None)
             } else {
-                let text = fs::read_to_string(&unit.brief).map_err(io)?;
-                let brief = parse_brief(&text).map_err(|e| {
-                    Failure::new("invalid_argument", format!("brief {} {e}", unit.brief))
-                })?;
-                (Some(brief), race_offer(&unit.id, &text)?)
+                match read_brief(&unit) {
+                    Ok((brief, text)) => match race_offer(&unit.id, &text) {
+                        Ok(race) => (Some(brief), race, None),
+                        Err(error) => (Some(brief), None, Some(error)),
+                    },
+                    Err(error) => (None, None, Some(error)),
+                }
             };
             let phase = if scaffold(map.as_ref(), &unit.track) {
                 Phase::Scaffold
@@ -245,15 +299,16 @@ impl Dag {
                 phase,
                 risk,
                 race,
+                brief_error,
             });
         }
-        Ok(Self {
+        Self {
             map,
             nodes,
             ids,
             tracks,
             standing,
-        })
+        }
     }
 
     fn prerequisites(&self, index: usize) -> Prerequisites {
@@ -326,7 +381,7 @@ impl Dag {
     fn input_state(&self, index: usize, rows: &[super::Evidence]) -> (bool, bool) {
         let node = &self.nodes[index];
         let known = self.map.is_none() || node.module.is_some();
-        let eligible = known && node.brief.is_some();
+        let eligible = known && node.brief.is_some() && node.brief_error.is_none();
         let verified = eligible && derive_state(rows, false) == "verified";
         let accepted = eligible && derive_state(rows, node.module.is_some()) == "verified";
         (verified, accepted)
@@ -391,8 +446,14 @@ pub(super) fn ready_units_with_states(
     states: &HashMap<String, String>,
 ) -> Res<Vec<String>> {
     let (map, text) = load_map(store)?;
-    let checkpoint = playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?;
-    Ok(ready_offers_for_map(store, free, states, map, checkpoint, None)?.ready)
+    let required = checkpoint_required(store, text.as_deref())?;
+    Ok(ready_offers_for_map(store, free, states, map, required, None)?.ready)
+}
+
+struct BriefRejection {
+    unit: String,
+    module: String,
+    failure: Failure,
 }
 
 #[derive(Default)]
@@ -400,6 +461,28 @@ pub(super) struct Selection {
     pub ready: Vec<String>,
     pub races: Vec<RaceOffer>,
     pub waiting: Vec<super::lifecycle::Waiting>,
+    pub blocked_modules: HashSet<String>,
+    rejected: Vec<BriefRejection>,
+}
+
+impl Selection {
+    pub(super) fn record_rejections(&self, store: &Path, history: &[events::Event]) -> Res<()> {
+        const KIND: &str = "unit_brief_rejected";
+        for BriefRejection { unit, module, failure } in &self.rejected {
+            if history.iter().any(|event| {
+                event.kind == KIND
+                    && event.unit.as_deref() == Some(unit)
+                    && event.module.as_deref() == Some(module)
+                    && event.data["reason"] == failure.kind
+                    && event.data["detail"] == failure.message
+            }) {
+                continue;
+            }
+            events::append_event(store, KIND, Some(module), Some(unit),
+                json!({"reason": failure.kind, "detail": failure.message}))?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn ready_offers_for_map(
@@ -407,13 +490,35 @@ pub(super) fn ready_offers_for_map(
     free: usize,
     states: &HashMap<String, String>,
     map: Option<Map>,
-    checkpoint: Checkpoint,
+    checkpoint_required: bool,
     held: Option<&str>,
 ) -> Res<Selection> {
-    if free == 0 {
-        return Ok(Selection::default());
+    let dag = Dag::with_units(read_units(store)?, map);
+    let mut selection = Selection::default();
+    for node in &dag.nodes {
+        let Some(failure) = &node.brief_error else { continue };
+        selection.rejected.push(BriefRejection {
+            unit: node.unit.id.clone(),
+            module: node.unit.track.clone(),
+            failure: failure.clone(),
+        });
+        selection.waiting.push(super::lifecycle::Waiting {
+            unit: node.unit.id.clone(),
+            state: node.unit.state.clone(),
+            next: failure.to_string(),
+        });
     }
-    let dag = Dag::with_units(read_units(store)?, map)?;
+    for rejected in &selection.rejected {
+        if dag.tracks[&rejected.module].iter().all(|&i| {
+            let node = &dag.nodes[i];
+            node.unit.superseded_by().is_some() || node.brief_error.is_some()
+        }) {
+            selection.blocked_modules.insert(rejected.module.clone());
+        }
+    }
+    if free == 0 {
+        return Ok(selection);
+    }
     let claims = read_claims(store)?;
     let claimed: HashSet<_> = claims.iter().map(|c| c.unit.as_str()).collect();
     let mut scope: Vec<_> = claims.iter().map(|c| c.scope.as_slice()).collect();
@@ -422,7 +527,7 @@ pub(super) fn ready_offers_for_map(
     let mut pending = vec![false; dag.nodes.len()];
     let mut runnable = vec![None; dag.nodes.len()];
     for (i, node) in dag.nodes.iter().enumerate() {
-        if node.brief.is_none() || (dag.map.is_some() && node.module.is_none()) {
+        if node.brief.is_none() || node.brief_error.is_some() || (dag.map.is_some() && node.module.is_none()) {
             continue;
         }
         let rows = evidence(store, &node.unit.id)?;
@@ -451,7 +556,6 @@ pub(super) fn ready_offers_for_map(
             i,
         )
     });
-    let mut selection = Selection::default();
     let mut remaining = free;
     for i in order {
         let deps = &edges[i];
@@ -462,7 +566,7 @@ pub(super) fn ready_offers_for_map(
         let slots = node.race.as_ref().map_or(1, |race| race.arms.len());
         let reason = if let Some(held) = held {
             format!("hold {held}")
-        } else if checkpoint == Checkpoint::Required && !scaffold(dag.map.as_ref(), &node.unit.track) {
+        } else if checkpoint_required && !scaffold(dag.map.as_ref(), &node.unit.track) {
             "checkpoint_required".into()
         } else if states.get(&node.unit.track).is_some_and(|s| s == events::MODULE_RELEASED) {
             "module_released".into()
@@ -511,9 +615,7 @@ impl Dag {
 
 pub(super) fn ready_for_command(store: &Path, held: Option<&str>) -> Res<(Option<Map>, Selection)> {
     let (map, text) = load_map(store)?;
-    let checkpoint = if held.is_some() { Checkpoint::Open } else {
-        playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?
-    };
+    let checkpoint = held.is_none() && checkpoint_required(store, text.as_deref())?;
     let states = super::lifecycle::scheduler::states(store)?;
     let selection = ready_offers_for_map(store, usize::MAX, &states, map.clone(), checkpoint, held)?;
     Ok((map, selection))
@@ -531,12 +633,15 @@ pub(super) fn missing_for_claim(
         return Err(Failure::new("not_ready", format!("module {} is released; claim it before starting a unit", unit.track)));
     }
     let (map, text) = load_map(store)?;
-    let kind = scaffold(map.as_ref(), &unit.track).then_some("scaffold");
-    if playbook::checkpoint_state(store, "goal.json", (text.as_deref(), kind))? == Checkpoint::Required {
+    if !scaffold(map.as_ref(), &unit.track) && checkpoint_required(store, text.as_deref())? {
         return Err(checkpoint_error());
     }
-    let dag = Dag::with_units(units.to_vec(), map)?;
-    let deps = dag.prerequisites(dag.ids[&unit.id]);
+    let dag = Dag::with_units(units.to_vec(), map);
+    let index = dag.ids[&unit.id];
+    if let Some(error) = &dag.nodes[index].brief_error {
+        return Err(error.clone());
+    }
+    let deps = dag.prerequisites(index);
     let mut verified = vec![false; dag.nodes.len()];
     let mut accepted = vec![false; dag.nodes.len()];
     for input in &deps.inputs {
@@ -555,6 +660,9 @@ pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {
         .ids
         .get(unit)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+    if let Some(error) = &dag.nodes[i].brief_error {
+        return Err(error.clone());
+    }
     Ok(dag
         .prerequisites(i)
         .inputs

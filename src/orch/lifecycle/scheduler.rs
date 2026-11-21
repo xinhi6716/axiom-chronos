@@ -1,7 +1,6 @@
 use crate::{
     base::{goal, Failure, Res},
     orch::{self, events},
-    playbook::{self, Checkpoint},
     seams::{self, ConflictVerdict},
 };
 use serde::Serialize;
@@ -81,8 +80,8 @@ mod tests {
     }
 }
 
-fn checkpoint_allows(checkpoint: Checkpoint, map: &orch::Map, module: &str) -> bool {
-    checkpoint == Checkpoint::Open || orch::dag::scaffold(Some(map), module)
+fn checkpoint_allows(required: bool, map: &orch::Map, module: &str) -> bool {
+    !required || orch::dag::scaffold(Some(map), module)
 }
 fn store_home_project(store: &Path) -> Res<(&Path, &str)> {
     let project_store = if store
@@ -136,11 +135,11 @@ impl ScheduleInputs {
     }
 }
 
-fn legacy_holds(store: &Path) -> ScheduleInputs {
-    holds_with_pause(store, crate::engine::interjections::paused(store))
+pub(in crate::orch) fn runtime_holds(store: &Path) -> ScheduleInputs {
+    holds_with_pause(store, orch::dag::pause_state(store))
 }
 
-pub(in crate::orch) fn holds_with_pause(store: &Path, paused: Res<Option<String>>) -> ScheduleInputs {
+fn holds_with_pause(store: &Path, paused: Res<Option<String>>) -> ScheduleInputs {
     let mut inputs = ScheduleInputs {
         interjection_paused: paused,
         ..Default::default()
@@ -150,10 +149,6 @@ pub(in crate::orch) fn holds_with_pause(store: &Path, paused: Res<Option<String>
             .and_then(|(home, project)| goal::accept_hold(home, project));
     }
     inputs
-}
-
-fn legacy_inputs(store: &Path) -> ScheduleInputs {
-    with_repo(store, legacy_holds(store))
 }
 
 fn with_repo(store: &Path, mut inputs: ScheduleInputs) -> ScheduleInputs {
@@ -400,13 +395,13 @@ fn claimed_modules_using(store: &Path, map: &orch::Map, state: &HashMap<String, 
     Ok(out)
 }
 pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
-    let checks = &mut ConflictChecks::prepare(store, &legacy_inputs(store))?;
-    Ok(claim_ready_using(store, checks, false, || legacy_holds(store).hold())?.started)
+    let checks = &mut ConflictChecks::prepare(store, &with_repo(store, runtime_holds(store)))?;
+    Ok(claim_ready_using(store, checks, false, || runtime_holds(store).hold())?.started)
 }
 
 struct ClaimPass {
     map: orch::Map,
-    checkpoint: Checkpoint,
+    checkpoint: bool,
     started: Vec<String>,
     selection: orch::dag::Selection,
 }
@@ -420,20 +415,22 @@ fn claim_ready_using(
     orch::with_lock(store, false, || {
         let (map, text) = map_with_text(store)?;
         let held = hold()?;
-        let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
+        let checkpoint = orch::dag::checkpoint_required(store, Some(&text))?;
         let mut pass = ClaimPass { map, checkpoint, started: vec![], selection: Default::default() };
         if held.is_some() {
             return Ok(pass);
         }
         let map = &pass.map;
-        let state = states(store)?;
-        if offer_units {
+        let history = events::read_events(store, 0)?;
+        let state = states_from(&history);
+        let free = if offer_units {
             let (home, _) = store_home_project(store)?;
             let cap = crate::codex::slots::cap(home)?;
             let occupied = crate::codex::slots::in_use(home)?;
-            let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            pass.selection = orch::dag::ready_offers_for_map(store, free, &state, Some(map.clone()), checkpoint, None)?;
-        }
+            usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX)
+        } else { 0 };
+        pass.selection = orch::dag::ready_offers_for_map(store, free, &state, Some(map.clone()), checkpoint, None)?;
+        pass.selection.record_rejections(store, &history)?;
         let mut active = Vec::new();
         for m in &map.modules {
             if state
@@ -445,7 +442,7 @@ fn claim_ready_using(
             }
         }
         for m in &map.modules {
-            if !checkpoint_allows(checkpoint, map, &m.id) || state
+            if !checkpoint_allows(checkpoint, map, &m.id) || pass.selection.blocked_modules.contains(&m.id) || state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED || s == events::MODULE_RELEASED)
                 || module_verified_using(store, &m.id, Some(map))?
@@ -475,10 +472,10 @@ fn claim_ready_using(
     })
 }
 pub fn claim(store: &Path, module: &str) -> Res<()> {
-    claim_with_pause(store, module, || crate::engine::interjections::paused(store))
+    claim_with_pause(store, module, || orch::dag::pause_state(store))
 }
 
-pub(in crate::orch) fn claim_with_pause(
+pub fn claim_with_pause(
     store: &Path,
     module: &str,
     paused: impl Fn() -> Res<Option<String>>,
@@ -508,8 +505,7 @@ fn claim_using(
         if let Some(reason) = hold()? {
             return Err(Failure::new("held", reason));
         }
-        let kind = orch::dag::scaffold(Some(&map), module).then_some("scaffold");
-        if playbook::checkpoint_state(store, "goal.json", (Some(&text), kind))? == Checkpoint::Required {
+        if !orch::dag::scaffold(Some(&map), module) && orch::dag::checkpoint_required(store, Some(&text))? {
             return Err(orch::dag::checkpoint_error());
         }
         if module_verified_using(store, module, Some(&map))? {
@@ -595,10 +591,10 @@ pub fn release(store: &Path, module: &str, reason: &str) -> Res<()> {
     })
 }
 pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<ScheduleReply> {
-    next_with_pause(store, cursor, timeout, || crate::engine::interjections::paused(store))
+    next_with_pause(store, cursor, timeout, || orch::dag::pause_state(store))
 }
 
-pub(in crate::orch) fn next_with_pause(
+pub fn next_with_pause(
     store: &Path,
     cursor: Option<u64>,
     timeout: Duration,
@@ -741,6 +737,7 @@ fn next_using(
                 .filter(|module| {
                     held.is_none()
                         && checkpoint_allows(checkpoint, &m, module)
+                        && !selection.blocked_modules.contains(*module)
                         && all.iter().any(|e| {
                             e.kind == events::MODULE_CLAIMED && e.module.as_ref() == Some(*module)
                         })
@@ -787,5 +784,12 @@ fn next_using(
                 .saturating_sub(start_time.elapsed())
                 .min(Duration::from_millis(100)),
         )?;
+    }
+}
+
+impl super::Scan<'_> {
+    pub(in crate::orch) fn waiting_with_ready(&self, ready: Vec<String>) -> Res<&[super::Waiting]> {
+        self.ready.get_or_init(|| ready);
+        self.waiting()
     }
 }

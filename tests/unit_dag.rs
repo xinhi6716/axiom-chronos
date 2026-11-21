@@ -636,6 +636,7 @@ fn riskiest_unknown_first_among_equal_critical_path() {
 
 #[test]
 fn checkpointed_goal_holds_implementation_until_approval() {
+    axiom::cli::compose::compose();
     let f = Fixture::new(&[("feature", "src/", "none"), ("interfaces", "api/", "none")]);
     let map_path = f.store.join("modules.md");
     let map = fs::read_to_string(&map_path).unwrap()
