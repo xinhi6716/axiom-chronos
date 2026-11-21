@@ -45,8 +45,7 @@ impl Fixture {
         let mut member = common::fake("fake_member");
         member.push(format!("--fake-script={}", script.display()));
         member.push(format!("--fake-log={}", member_log.display()));
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(codex);
         config.wsl = None;
         config.on_windows = false;
@@ -229,15 +228,17 @@ fn isolated_home(full_name: &str) -> bool {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

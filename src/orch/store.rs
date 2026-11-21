@@ -124,7 +124,8 @@ pub fn store_for_goal(home: &Path, goal: &base::goal::Goal) -> Res<PathBuf> {
         .ok_or_else(|| fail("goal has no project"))?;
     wish_store(home, project, goal.wish_id.as_deref())
 }
-pub(crate) fn storage_context(store: &Path) -> (std::path::PathBuf, crate::storage::Owner) {
+#[track_caller]
+pub(crate) fn storage_context(store: &Path) -> Res<(std::path::PathBuf, crate::storage::Owner)> {
     let name = store
         .file_name()
         .unwrap_or_default()
@@ -141,13 +142,15 @@ pub(crate) fn storage_context(store: &Path) -> (std::path::PathBuf, crate::stora
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let home = project_dir
+    let home = match project_dir
         .parent()
         .filter(|p| p.file_name().is_some_and(|n| n == "orchestrate"))
         .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(crate::base::axiom_home);
-    (home, crate::storage::Owner { project, wish })
+    {
+        Some(home) => home.to_path_buf(),
+        None => crate::base::axiom_home()?,
+    };
+    Ok((home, crate::storage::Owner { project, wish }))
 }
 
 pub use crate::base::wish_of_store;

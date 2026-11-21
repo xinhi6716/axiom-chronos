@@ -21,7 +21,7 @@ use std::{
 fn command(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
     c.env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .stdin(Stdio::null());
     c
 }
@@ -151,7 +151,7 @@ fn estimates() {
         &RunSummary {
             run_id: "run".into(),
             program_type: PROGRAM_TYPE.into(),
-            models: research_budget::default_models(),
+            models: research_budget::default_models_for(home).unwrap(),
             per_provider: BTreeMap::new(),
             completed: true,
             at: "now".into(),

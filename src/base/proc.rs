@@ -1,4 +1,57 @@
 use super::{Failure, Res};
+
+pub(crate) trait ManagedChild: Send {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn stop(&mut self);
+}
+
+pub(crate) struct ManagedLaunch {
+    pub(crate) child: Box<dyn ManagedChild>,
+    pub(crate) stdin: Box<dyn std::io::Write + Send>,
+    pub(crate) stdout: Box<dyn std::io::Read + Send>,
+    pub(crate) stderr: Box<dyn std::io::Read + Send>,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) fixture_log: Option<FixtureLog>,
+}
+
+pub(crate) struct FixtureLog {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) pid: u32,
+}
+
+impl FixtureLog {
+    pub(crate) fn record(&self, line: &str) -> bool {
+        use std::io::Write;
+        let Some(data) = line.strip_prefix("AXIOM_FAKE_TRANSCRIPT ") else { return false };
+        let Ok(mut record) = serde_json::from_str::<serde_json::Value>(data) else { return false };
+        if let Some(pid) = record.get_mut("pid") {
+            *pid = self.pid.into();
+        }
+        let result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
+            file.lock()?;
+            writeln!(file, "{record}")
+        })();
+        if let Err(err) = result {
+            eprintln!("Could not record fixture transcript: {err}");
+        }
+        true
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ReadScope {
+    pub(crate) home: std::path::PathBuf,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) tree: std::collections::BTreeMap<String, String>,
+    pub(crate) files: Vec<std::path::PathBuf>,
+}
+
+impl ReadScope {
+    pub(crate) fn new(home: &std::path::Path, cwd: &std::path::Path) -> Self {
+        Self { home: home.into(), cwd: cwd.into(), tree: Default::default(), files: Vec::new() }
+    }
+}
 use std::{
     cell::Cell,
     io::Read,

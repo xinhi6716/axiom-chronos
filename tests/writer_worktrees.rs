@@ -784,7 +784,7 @@ fn real_lane() -> (MutexGuard<'static, ()>, PathBuf) {
     static DATA: OnceLock<tempfile::TempDir> = OnceLock::new();
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let data = DATA.get_or_init(|| tempfile::tempdir().unwrap());
-    std::env::set_var("AXIOM_DATA_HOME", data.path());
+    std::env::set_var("CLAUDE_PLUGIN_DATA", data.path());
     (guard, data.path().join("build-lanes").join("0"))
 }
 

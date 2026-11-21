@@ -10,7 +10,7 @@ fn open(cx: &mut TestAppContext, width: f32, height: f32) -> (AnyWindowHandle, E
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let state = cx.new(|_| demo::state());
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(width), px(height)) })), ..Default::default() };

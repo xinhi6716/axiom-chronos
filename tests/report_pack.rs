@@ -141,6 +141,18 @@ fn run_row_keeps_the_scope_as_it_was_before_the_worker() {
 }
 
 #[test]
+fn review_pack_manifest_names_only_verified_tree_files() {
+    let f = Fixture::new();
+    f.built();
+    let pack = review_pack(&f.store, "u", &f.repo).unwrap();
+    let manifest = fs::read_to_string(f.store.join("reports/u.review.files.json")).ok();
+    assert!(manifest.is_some(), "review pack must publish a structured file manifest");
+    let manifest: Value = serde_json::from_str(&manifest.unwrap()).unwrap();
+    assert_eq!(manifest["tree"], pack.tree);
+    assert_eq!(manifest["files"], json!(["a.txt", "new.txt"]));
+}
+
+#[test]
 fn pack_has_contract_changed_lines_and_new_files_only() {
     let f = Fixture::new();
     f.built();

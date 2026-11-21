@@ -15,7 +15,10 @@ use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 fn seeds() -> PathBuf {
     common::repo_root().join("tests/fixtures/phase7/acceptance")
 }
-fn workload() -> phase7::Workload { phase7::run_workload(&seeds()) }
+fn workload() -> phase7::Workload {
+    common::enable_sandbox_fixtures();
+    phase7::run_workload(&seeds())
+}
 fn before() -> phase7::Metrics {
     serde_json::from_slice(&fs::read(seeds().parent().unwrap().join("before.json")).unwrap()).unwrap()
 }

@@ -710,8 +710,7 @@ fn fix_dispatch_applies_model_and_effort() {
     let log = d.path().join("codex.log");
     let wrapper = d.path().join("fake.py");
     fs::write(&wrapper,"import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6-astra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-    let mut cfg = axiom::bridge::Config::from_env();
-    cfg.data_home = Some(d.path().into());
+    let mut cfg = axiom::bridge::Config::from_home(Some(d.path().into()));
     cfg.codex = Ok(vec![
         common::python(),
         wrapper.to_string_lossy().into_owned(),

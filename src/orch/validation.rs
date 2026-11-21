@@ -68,17 +68,19 @@ pub fn lanes() -> usize {
 }
 const BUILD_LANES_DIR: &str = "build-lanes";
 
-pub fn lane_target(lane: usize) -> PathBuf {
-    build_lane_home(lane)
-        .join(BUILD_LANES_DIR)
-        .join(lane.to_string())
+pub fn lane_target(lane: usize) -> Res<PathBuf> {
+    Ok(build_lane_home(lane)?.join(BUILD_LANES_DIR).join(lane.to_string()))
 }
 
-fn build_lane_home(lane: usize) -> PathBuf {
-    base::configured_data_home().unwrap_or_else(|| {
-        eprintln!("build lane {lane}: AXIOM_DATA_HOME and CLAUDE_PLUGIN_DATA are unset or empty; using config home for build-lanes");
-        base::axiom_home()
-    })
+fn build_lane_home(lane: usize) -> Res<PathBuf> {
+    match base::configured_data_home()? {
+        Some(home) => Ok(home),
+        None => {
+            let home = base::axiom_home()?;
+            eprintln!("build lane {lane}: AXIOM_DATA_HOME and CLAUDE_PLUGIN_DATA are unset or empty; using config home for build-lanes");
+            Ok(home)
+        }
+    }
 }
 
 pub(super) struct BuildLaneLease {
@@ -96,7 +98,7 @@ pub(super) fn lease_build_lane(
     }
     let count = lanes();
     let preferred = usize::from(Sha256::digest(module.as_bytes())[0]) % count;
-    let home = std::path::absolute(build_lane_home(preferred)).map_err(io)?;
+    let home = std::path::absolute(build_lane_home(preferred)?).map_err(io)?;
     let home = storage::ledger::normalize(&home);
     let pool = home.join(BUILD_LANES_DIR);
     fs::create_dir_all(&pool).map_err(io)?;
@@ -467,7 +469,7 @@ pub(crate) fn isolated_env(dir: &Path, repo: &Path) -> Res<(Vec<(String, String)
     scratch_environment(
         dir,
         repo,
-        &base::axiom_home(),
+        &base::axiom_home()?,
         std::env::var_os("AXIOM_LAYA_ORT_LIB"),
     )
 }

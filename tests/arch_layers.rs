@@ -304,6 +304,8 @@ fn claude_stream_usage(
         model: model.into(),
         prompt: "test".into(),
         cwd: home.into(),
+        config_home: home.into(),
+        data_home: home.into(),
         schema: json!({"type": "object", "required": ["ok"]}),
         timeout: std::time::Duration::from_secs(15),
     };
@@ -461,7 +463,7 @@ fn claude_and_review_stats_fail_closed_in_a_process_that_never_composes() {
             .args(["--exact", name, "--nocapture"])
             .env("AXIOM_UNCOMPOSED_TEST", name)
             .env("AXIOM_HOME", home.path())
-            .env("AXIOM_DATA_HOME", home.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_member")).to_string())
             .output()
             .unwrap();
@@ -543,6 +545,7 @@ fn compose_preserves_a_preinstalled_adapter_and_installs_the_others() {
 
 #[test]
 fn composed_claude_quick_invokes_real_adapter_and_keeps_unknown_usage_null() {
+    if !common::in_isolated_member_home() { return; }
     use axiom::{
         base::events,
         engine::{

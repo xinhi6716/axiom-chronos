@@ -235,7 +235,11 @@ fn lifecycle_reuse_scope_and_limit() {
 }
 #[test]
 fn sol_and_extra_commands() {
-    let (store, repo) = setup();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path().join("home/orchestrate/demo");
+    let repo = temp.path().join("repo");
+    completion_fixture::init_repo(&repo);
+    seed_unit_a(&store, &repo);
     assert_eq!(sol_refusal(&store, &repo), None);
     assert_eq!(
         begin_unit(&store, "a", "worker", &repo, true)
@@ -261,14 +265,13 @@ fn sol_and_extra_commands() {
         false,
     );
     assert_eq!(fail.exit_code, 1);
-    assert!(fail.stdout.contains("fulltest\texit=7"));
+    assert!(fail.stdout.contains("fulltest\texit=7"), "stdout: {:?}, stderr: {:?}", fail.stdout, fail.stderr);
     assert_eq!(fail.stderr, "");
     assert!(matches!(
         begin_unit(&store, "a", "sol", &repo, false).unwrap(),
         Begin::Run { .. }
     ));
     abort_unit(&store, "a", &attempt(&store, "a"));
-    fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 fn sol_refusal(store: &Path, repo: &Path) -> Option<String> {

@@ -281,7 +281,7 @@ pub fn start_with_clock(
             result.push(state);
             continue;
         }
-        let (home, owner) = crate::orch::store::storage_context(&store);
+        let (home, owner) = crate::orch::store::storage_context(&store)?;
         let policy = crate::storage::Policy::load(&home)?;
         let kind = if step.id == "cargo-fetch" || !step.cache_dirs.is_empty() {
             crate::storage::preflight::Kind::CacheBuild
@@ -545,7 +545,7 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
             }
         }
         remove_file(&marker(store, &state.id))?;
-        let (home, owner) = crate::orch::store::storage_context(store);
+        let (home, owner) = crate::orch::store::storage_context(store)?;
         let expected = scratch_dir(store, &["setup", &state.id]);
         if crate::storage::ledger::normalize(&state.scratch)
             != crate::storage::ledger::normalize(&expected)

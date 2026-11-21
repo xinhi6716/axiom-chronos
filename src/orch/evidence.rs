@@ -249,11 +249,12 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
             )
             .as_bytes(),
         );
+        let (home, owner) = super::store::storage_context(store)?;
         crate::storage::ensure_dir(
-            &super::store::storage_context(store).0,
+            &home,
             &dir,
             crate::storage::Class::Evidence,
-            &super::store::storage_context(store).1,
+            &owner,
         )?;
         return base::atomic_write(&path, &text).map_err(io);
     }
@@ -271,11 +272,12 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
         ));
     }
     let dir = store.join("reports");
+    let (home, owner) = super::store::storage_context(store)?;
     crate::storage::ensure_dir(
-        &super::store::storage_context(store).0,
+        &home,
         &dir,
         crate::storage::Class::Evidence,
-        &super::store::storage_context(store).1,
+        &owner,
     )?;
     base::atomic_write(&dir.join(format!("{unit}.evidence.tsv")), text.as_bytes()).map_err(io)
 }
@@ -494,11 +496,12 @@ pub fn record_external_full(
         .rev()
         .collect();
     let dir = store.join("reports");
+    let (home, owner) = super::store::storage_context(store)?;
     crate::storage::ensure_dir(
-        &super::store::storage_context(store).0,
+        &home,
         &dir,
         crate::storage::Class::Evidence,
-        &super::store::storage_context(store).1,
+        &owner,
     )?;
     let saved = format!("_full.external-{}.txt", base::unique());
     base::atomic_write(&dir.join(&saved), output.as_bytes()).map_err(io)?;

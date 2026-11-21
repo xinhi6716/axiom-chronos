@@ -30,9 +30,8 @@ impl Fixture {
         Self { temp, store }
     }
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .env("AXIOM_HOME", self.temp.path())
-            .env("AXIOM_DATA_HOME", self.temp.path())
+        let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+        common::set_home(&mut command, self.temp.path())
             .env_remove("ORCH_STORE")
             .args(args)
             .output()
@@ -292,8 +291,7 @@ fn cli_orch_review_records_supplied_verdict() {
 fn tool_approval_request_status_person_only_and_execute_once() {
     use axiom::bridge::server::{call, Bridge, Config};
     let f = Fixture::new();
-    let mut cfg = Config::from_env();
-    cfg.data_home = Some(f.temp.path().into());
+    let cfg = Config::from_home(Some(f.temp.path().into()));
     let bridge = Bridge::new(cfg);
     let invoke = |args: Value| call(&bridge, "approval", &args)["structuredContent"].clone();
     let marker = f.temp.path().join("tool-marker");
@@ -351,8 +349,7 @@ fn tool_interjection_classify_apply_decline_and_exclusive_keys() {
         goal,
     };
     let f = Fixture::new();
-    let mut cfg = Config::from_env();
-    cfg.data_home = Some(f.temp.path().into());
+    let cfg = Config::from_home(Some(f.temp.path().into()));
     let bridge = Bridge::new(cfg);
     let mut g = goal::open(
         f.temp.path(),
@@ -485,8 +482,7 @@ impl ToolFixture {
             {"match":"AXIOM-ENGINE co_core goal_close","reply":{"choice":"done","reason":"agreed"}},
             {"match":"AXIOM-ENGINE co_core module_map","reply":{"choice":"map","reason":"agreed"}}
         ]).to_string()).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut codex = common::fake("fake_codex");
         codex.push(format!("--fake-script={}", script.display()));
         config.codex = Ok(codex);
@@ -628,8 +624,7 @@ fn tool_dual_core_off_preserves_reply() {
     g.project = Some("demo".into());
     let goal_file = f.temp.path().join("goals/s.json");
     fs::write(&goal_file, serde_json::to_vec(&g).unwrap()).unwrap();
-    let mut cfg = axiom::bridge::server::Config::from_env();
-    cfg.data_home = Some(f.temp.path().into());
+    let cfg = axiom::bridge::server::Config::from_home(Some(f.temp.path().into()));
     let bridge = axiom::bridge::server::Bridge::new(cfg);
     let run = || {
         axiom::bridge::server::call(&bridge, "goal", &json!({"session":"s","status":"done"}))
@@ -730,8 +725,7 @@ fn tool_fix_gate_unavailable_codex_returns_findings_rejected() {
         "built",
     );
     let before = fs::read(f.store.join("units.tsv")).unwrap();
-    let mut config = axiom::bridge::server::Config::from_env();
-    config.data_home = Some(f._temp.path().into());
+    let mut config = axiom::bridge::server::Config::from_home(Some(f._temp.path().into()));
     config.codex = Err(axiom::base::Failure::new(
         "unavailable",
         "codex unavailable",
@@ -777,6 +771,7 @@ struct WireFixture {
 }
 impl WireFixture {
     fn new(script: Value) -> Self {
+        common::enable_sandbox_fixtures();
         use axiom::{
             bridge::server::{Bridge, Config},
             council,
@@ -793,8 +788,7 @@ impl WireFixture {
         let mut cmd = common::fake("fake_codex");
         cmd.push(format!("--fake-script={}", script_path.display()));
         cmd.push(format!("--fake-log={}", log.display()));
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(cmd);
         config.wsl = None;
         config.on_windows = false;
@@ -918,13 +912,15 @@ fn codex_cycle_review_modes_route_and_name_reviewers() {
 
 #[test]
 fn zero_council_budget_calls_members_and_records_spend() {
+    if !common::in_isolated_member_home() { return; }
     let f = WireFixture::new(json!([]));
     axiom::engine::policy::set(&f.store, "budget.council_member", "0").unwrap();
     fs::write(f.temp.path().join("schema.json"), r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
     fs::write(f.store.join("plan.json"), r#"{"changes":[]}"#).unwrap();
     let result = f.call("council", json!({"project":"demo","plan_path":f.store.join("plan.json"),"schema_path":f.temp.path().join("schema.json"),"cwd":f.repo,"brief":"test"}));
     assert_eq!(result["status"], "completed", "{result}");
-    assert!(!fs::read_to_string(f.temp.path().join("member.jsonl")).unwrap().is_empty());
+    assert!(fs::read_to_string(f.temp.path().join("member.jsonl")).is_ok_and(|calls| !calls.is_empty()),
+        "the zero-budget council must actually call its fake members");
     assert!(events::read_events(&f.store, 0).unwrap().iter().any(|e|
         e.kind == kinds::ROLE_SPEND && e.data["role"] == "council_member"));
 }

@@ -456,7 +456,9 @@ impl EvidencePanel {
                     if cx.try_global::<persist::LayoutState>().is_some()
                         && this.wb.read(cx).layout_persistence_safe()
                     {
-                        persist::remember("research.evidence", next, cx);
+                        if let Err(error) = persist::remember("research.evidence", next, cx) {
+                            eprintln!("axiom: {error}");
+                        }
                     }
                     cx.notify();
                 })

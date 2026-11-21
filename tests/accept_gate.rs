@@ -1864,7 +1864,7 @@ while not ((root / peer).exists() and (root / "retention-checked").exists()):
         .unwrap();
         let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
         cli.env("AXIOM_HOME", &home)
-            .env("AXIOM_DATA_HOME", &data)
+            .env("CLAUDE_PLUGIN_DATA", &data).env_remove("AXIOM_DATA_HOME")
             .env("LANE_TEST_DIR", root)
             .arg("orch")
             .arg("--store")
@@ -2373,7 +2373,7 @@ mod installed_evidence {
             .args(["--exact", test, "--nocapture"])
             .env(ROOT, root)
             .env("AXIOM_HOME", root.join("home"))
-            .env("AXIOM_DATA_HOME", root.join("data"))
+            .env("CLAUDE_PLUGIN_DATA", root.join("data")).env_remove("AXIOM_DATA_HOME")
             .env_remove("AXIOM_CI_FULL_PROVENANCE_CMD")
             .status()
             .unwrap();
@@ -2532,7 +2532,12 @@ print(json.dumps(row))
         fs::write(work.path().join("candidate.txt"), "candidate").unwrap();
         let result = axiom::linux::run_validation(
             work.path(),
-            r#"test -f candidate.txt && test -d "$AXIOM_HOME" && test "$AXIOM_HOME" = "$AXIOM_DATA_HOME" && printf isolated"#,
+            r#"test -f candidate.txt && test -d "$AXIOM_HOME" &&
+            if [ "$AXIOM_TEST_FORBID_DEFAULT_HOME" = 1 ]; then
+                test "${AXIOM_DATA_HOME+x}" != x
+            else
+                test "$AXIOM_HOME" = "$AXIOM_DATA_HOME"
+            fi && printf isolated"#,
             Duration::from_secs(30),
         );
         assert!(result.as_ref().is_ok_and(|run| run.exit_code == 0 && run.output == "isolated"),

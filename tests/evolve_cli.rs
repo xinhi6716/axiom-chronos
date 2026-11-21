@@ -35,7 +35,7 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
         cmd.env("AXIOM_HOME", &self.home)
-            .env("AXIOM_DATA_HOME", &self.data)
+            .env("CLAUDE_PLUGIN_DATA", &self.data).env_remove("AXIOM_DATA_HOME")
             .env("CLAUDE_CONFIG_DIR", &self.config)
             .env("AXIOM_CLAUDE_CMD", "axiom-nonexistent-claude-command")
             .current_dir(self.root.path());

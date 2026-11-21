@@ -95,6 +95,20 @@ fn map_amend_refuses_invalid_map_without_writing() {
 }
 
 #[test]
+fn map_amend_refuses_registry_conflict_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path();
+    let map = MAP.replace("PATHS src/a", "PATHS src/a engine/agents/new.md");
+    fs::write(store.join("modules.md"), &map).unwrap();
+    let amendment = store.join("amendment");
+    fs::write(&amendment, "Clarify the check.").unwrap();
+    let out = call(store, &["map", "amend", "first", "--text", amendment.to_str().unwrap()]);
+    assert_ne!(out.exit_code, 0, "the registry must reject mixed prompt and product paths");
+    assert!(out.stderr.contains("separate engine prompts"), "{out:?}");
+    assert_eq!(fs::read_to_string(store.join("modules.md")).unwrap(), map);
+}
+
+#[test]
 fn shared_store_sources_fit_the_size_limit() {
     for (file, text) in [("store.rs", include_str!("../src/orch/store.rs")), ("lifecycle.rs", include_str!("../src/orch/lifecycle.rs"))] {
         assert!(text.lines().count() <= 1000, "{file} must have at most 1,000 lines");

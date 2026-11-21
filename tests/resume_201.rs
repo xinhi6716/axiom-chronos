@@ -332,8 +332,7 @@ fn cycle(home: &Path, store: &Path, id: &str, project: &str, completed: Option<&
     for _ in 0..2 {
         let wrapper = home.join("fake-claude-wrapper.py");
         fs::write(&wrapper, format!("import os,runpy,sys,json,pathlib\nos.environ['FAKE_CLAUDE_SCENARIO']='resume'\nos.environ['FAKE_CLAUDE_SESSION']={}\nos.environ['FAKE_CLAUDE_RECORD']={}\nwrite=pathlib.Path.write_text\ndef pause(path,data,*args,**kwargs):\n if path.parent.name=='goals' and path.name==os.environ['FAKE_CLAUDE_SESSION']+'.json':\n  goal=json.loads(data); goal['status']='blocked'; goal['reason']='interrupted'; data=json.dumps(goal)\n return write(path,data,*args,**kwargs)\npathlib.Path.write_text=pause\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n", json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
-        let mut cfg = session::Config::from_env();
-        cfg.home = home.into();
+        let mut cfg = session::Config::with_home(home.into());
         cfg.bin = home.join("axiom");
         let fake = common::fake("fake_claude");
         cfg.claude = Ok(vec![

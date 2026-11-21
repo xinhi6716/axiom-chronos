@@ -132,6 +132,8 @@ fn handoff(r: &Run, module: &str, next: &str) {
 #[test]
 fn a_dispatcher_past_the_threshold_is_refused_with_the_handoff_instruction() {
     let r = run();
+    fs::create_dir_all(r.store.join("agents")).unwrap();
+    fs::write(r.store.join("agents/d1"), "m1").unwrap();
     transcript(&r.own, &[30_000, 120_000, 210_000]);
     let reason = refusal(&r, &codex(&r)).expect("codex_run past 150k is refused");
     assert!(
@@ -366,11 +368,8 @@ fn a_fresh_dispatcher_prompt_carries_the_digest_and_the_handoff() {
             json!({"subagent_type":"chronos:dispatcher","description":"m1","prompt":prompt}),
         )
     };
-    assert!(
-        call(&r, &start("Carry out module m12 only.")).is_none(),
-        "m12 is not m1"
-    );
-    assert!(call(&r, &start("Carry out module m2.")).is_none());
+    assert_no_handoff(&r, &start("Carry out module m12 only."));
+    assert_no_handoff(&r, &start("Carry out module m2."));
 
     let out = call(&r, &start("Carry out module m1. Project dir given.")).unwrap();
     let hso = &out["hookSpecificOutput"];
@@ -379,7 +378,7 @@ fn a_fresh_dispatcher_prompt_carries_the_digest_and_the_handoff() {
     assert_eq!(updated["subagent_type"], "chronos:dispatcher");
     assert_eq!(updated["description"], "m1");
     let prompt = updated["prompt"].as_str().unwrap();
-    assert!(prompt.starts_with("Carry out module m1. Project dir given."));
+    assert!(dispatcher_input(prompt).starts_with("Carry out module m1. Project dir given."));
     assert!(prompt.contains("HANDOFF for module m1"));
     assert!(prompt.contains("next: dispatch fix unit a1-fix"));
     assert!(prompt.contains("DIGEST\n"));
@@ -393,10 +392,7 @@ fn a_fresh_dispatcher_prompt_carries_the_digest_and_the_handoff() {
             .unwrap()
             .taken
     );
-    assert!(
-        call(&r, &start("Carry out module m1.")).is_none(),
-        "a handoff is given to one fresh dispatcher"
-    );
+    assert_no_handoff(&r, &start("Carry out module m1."));
 }
 
 fn start_with(r: &Run, description: &str, prompt: &str) -> Value {
@@ -411,6 +407,21 @@ fn given_prompt(out: &Value) -> String {
         .as_str()
         .unwrap()
         .to_string()
+}
+fn dispatcher_input(prompt: &str) -> &str {
+    prompt
+        .split_once("</chronos-contract>\n\n")
+        .expect("dispatcher receives the installed contract first")
+        .1
+}
+fn assert_no_handoff(r: &Run, event: &Value) {
+    let out = call(r, event).expect("dispatcher receives the installed contract");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(
+        dispatcher_input(&given_prompt(&out)),
+        event["tool_input"]["prompt"].as_str().unwrap(),
+        "dispatcher must receive only its task after the contract"
+    );
 }
 fn pending_modules(r: &Run) -> Vec<String> {
     orch::pending_handoffs(&r.store)
@@ -452,10 +463,7 @@ fn only_the_module_a_dispatcher_carries_out_gets_its_handoff() {
     assert!(why.contains("m1, m2") && why.contains("description"), "{why}");
     let out = call(&r, &start_with(&r, "Dispatch m1", "Carry out m1, after m2.")).unwrap();
     assert!(given_prompt(&out).contains("HANDOFF for module m1"));
-    assert!(
-        call(&r, &start_with(&r, "Dispatch m2", "Carry out module m2 (m1 is done).")).is_none(),
-        "m2's note is taken and m1's goes to no m2 dispatcher"
-    );
+    assert_no_handoff(&r, &start_with(&r, "Dispatch m2", "Carry out module m2 (m1 is done)."));
 }
 
 #[test]
@@ -481,7 +489,7 @@ fn a_handoff_stays_pending_until_a_dispatcher_runs_with_it() {
     assert!(retry.contains("next: dispatch fix unit a1-fix"));
     dispatcher_runs(&r, &retry);
     assert!(pending_modules(&r).is_empty());
-    assert!(call(&r, &start).is_none(), "a delivered note is given once");
+    assert_no_handoff(&r, &start);
     goal::set_status(&r.home, "s", "blocked", Some("needs a key")).unwrap();
 }
 

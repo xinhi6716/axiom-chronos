@@ -499,7 +499,7 @@ fn stdin_entrypoint_accepts_post_tool_use() {
     f.verdict("a", json!([]));
     let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .arg("hook")
-        .env("AXIOM_DATA_HOME", &f.home)
+        .env("AXIOM_HOME", &f.home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

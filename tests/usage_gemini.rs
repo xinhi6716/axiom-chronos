@@ -407,7 +407,7 @@ fn run_usage_cli(loc: &Locations, json: bool, assertion: &str) -> String {
         .args(["usage", "--session", "usage-test"])
         .current_dir(&loc.home)
         .env("AXIOM_HOME", &loc.home)
-        .env("AXIOM_DATA_HOME", &loc.home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("CLAUDE_CONFIG_DIR", &loc.home);
     if json {
         command.arg("--json");

@@ -66,6 +66,7 @@ struct Case {
 }
 impl Case {
     fn new() -> Self {
+        common::enable_sandbox_fixtures();
         let temp = common::temp();
         let log = temp.path().join("agy.jsonl");
         Self { temp, log }
@@ -88,6 +89,7 @@ impl Case {
             codex_timeout: Duration::from_secs(60),
             agy_timeout: Duration::from_secs(60),
             schema_dir: self.temp.path().join("schemas"),
+            data_home: self.temp.path().to_path_buf(),
         }
     }
     /// Prompts agy was started with.
@@ -160,6 +162,26 @@ fn codex_absent_falls_back_to_agy() {
     let r = reviewed(run(&case.config(false, Some("")), &temp).unwrap());
     assert_eq!(r.reviewer, "agy");
     assert_eq!(r.fallback.as_deref(), Some("codex is not installed"));
+}
+
+#[test]
+fn agy_reads_only_the_changed_files_from_the_reviewed_tree() {
+    let case = Case::new();
+    let temp = repo(&source("committed"));
+    let repo = repo_dir(&temp);
+    fs::write(repo.join("src/a.py"), "unverified working copy").unwrap();
+    let fake = case.temp.path().join("read-verified.py");
+    fs::write(&fake, r#"import json
+from pathlib import Path
+assert Path('src/a.py').read_text(encoding='utf-8').endswith('# committed\n')
+assert not Path('README').exists()
+print(json.dumps({'result':json.dumps({'verdict':'pass','findings':[]})}))
+"#).unwrap();
+    let mut config = case.config(false, None);
+    config.agy = Ok(vec![common::python(), "-I".into(), fake.to_string_lossy().into_owned()]);
+    let resolved = reviewed(run(&config, &temp).unwrap());
+    assert_eq!(resolved.reviewer, "agy");
+    assert!(resolved.pass());
 }
 
 #[test]
@@ -313,13 +335,11 @@ fn a_bad_range_is_refused() {
 
 fn axiom(case: &Case, temp: &tempfile::TempDir, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    command
+    common::set_home(&mut command, case.temp.path())
         .arg("review")
         .args(args)
         .arg("--project")
-        .arg(repo_dir(temp))
-        .env("AXIOM_HOME", case.temp.path())
-        .env("AXIOM_DATA_HOME", case.temp.path());
+        .arg(repo_dir(temp));
     command
 }
 
@@ -327,11 +347,21 @@ fn axiom(case: &Case, temp: &tempfile::TempDir, args: &[&str]) -> Command {
 fn command_exits_zero_when_skipped_and_prints_the_reason() {
     let case = Case::new();
     let temp = repo(&source("plain"));
-    // PATH holds git alone, so neither codex nor agy can be found.
+    #[cfg(windows)]
     let git_dir = Path::new(&base::on_path("git").expect("git on PATH"))
         .parent()
         .unwrap()
         .to_path_buf();
+    #[cfg(unix)]
+    let git_dir = {
+        let dir = case.temp.path().join("git-bin");
+        fs::create_dir(&dir).unwrap();
+        for command in ["git", "bash"] {
+            let binary = base::on_path(command).expect("test Git runtime on PATH");
+            std::os::unix::fs::symlink(binary, dir.join(command)).unwrap();
+        }
+        dir
+    };
     let output = {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
         command
@@ -396,10 +426,8 @@ fn doctor_lists_agy_as_optional() {
         serde_json::to_string(&common::fake_codex(&[&common::tested_codex_flag()])).unwrap();
     let doctor = |agy: Option<Vec<String>>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        command
+        common::set_home(&mut command, case.temp.path())
             .arg("doctor")
-            .env("AXIOM_HOME", case.temp.path())
-            .env("AXIOM_DATA_HOME", case.temp.path())
             .env("AXIOM_CLAUDE_CMD", &fake)
             .env("AXIOM_CODEX_CMD", &codex)
             .env("AXIOM_WSL_CMD", &fake)
@@ -422,10 +450,9 @@ fn doctor_lists_agy_as_optional() {
         "{text}"
     );
     // A broken agy setting only warns: agy is never required.
-    let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    let output = common::set_home(&mut command, case.temp.path())
         .arg("doctor")
-        .env("AXIOM_HOME", case.temp.path())
-        .env("AXIOM_DATA_HOME", case.temp.path())
         .env("AXIOM_CLAUDE_CMD", &fake)
         .env("AXIOM_CODEX_CMD", &codex)
         .env("AXIOM_WSL_CMD", &fake)

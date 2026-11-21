@@ -153,7 +153,7 @@ struct Context {
 
 impl Context {
     fn storage(store_path: &Path, repo: &Path) -> Res<(PathBuf, Owner, String)> {
-        let (home, mut owner) = store::storage_context(store_path);
+        let (home, mut owner) = store::storage_context(store_path)?;
         base::require_slug("project", &owner.project)?;
         let wish = owner.wish.clone().unwrap_or_else(|| owner.project.clone());
         let home = if store_path

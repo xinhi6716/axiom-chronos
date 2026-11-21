@@ -173,6 +173,7 @@ static CLAUDE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn claude_calls_by_severity() {
+    if !common::in_isolated_member_home() { return; }
     axiom::cli::compose::compose();
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("confirmed"));

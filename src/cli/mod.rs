@@ -111,7 +111,7 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
     }
     // p5b-cli begin
     if launch.advanced_research {
-        match base::data_home().and_then(|home| crate::research_program::history::estimate(&home, crate::research_program::PROGRAM_TYPE, &research_budget::default_models())) {
+        match base::data_home().and_then(|home| crate::research_program::history::estimate(&home, crate::research_program::PROGRAM_TYPE, &research_budget::default_models()?)) {
             Ok(estimate) => eprintln!("{}", estimate.line()),
             Err(e) => eprintln!("estimate unavailable: {}", e.message),
         }
@@ -122,14 +122,14 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
             return usage(RESUME_USAGE);
         }
         let message = (i < args.len()).then(|| args[i..].join(" "));
-        return match session::resume(
-            &session::Config::from_env(),
+        return match session::Config::from_env().and_then(|config| session::resume(
+            &config,
             &id,
             turns,
             message.as_deref(),
             Box::new(io::BufReader::new(io::stdin())),
             &mut io::stdout(),
-        ) {
+        )) {
             Ok(code) => code,
             Err(e) if e.kind == "disk_space" => {
                 println!("{}", e.message);
@@ -164,7 +164,7 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
     // space requirement to research as well.
     if skill == "research" && launch.need_bytes.is_some() {
         let result = (|| -> crate::base::Res<Option<String>> {
-            let home = base::axiom_home();
+            let home = base::axiom_home()?;
             let policy = crate::storage::Policy::load(&home)?;
             let probe = crate::storage::preflight::os_probe();
             let need = crate::storage::preflight::need(
@@ -202,8 +202,8 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
         }
     }
     let text = session::wish_text(&args[i..].join(" "), creative, no_architect);
-    match session::run_with(
-        &session::Config::from_env(),
+    match session::Config::from_env().and_then(|config| session::run_with(
+        &config,
         skill,
         &text,
         &project,
@@ -211,7 +211,7 @@ fn session_command(skill: &str, args: &[String]) -> i32 {
         Box::new(io::BufReader::new(io::stdin())),
         &mut io::stdout(),
         &launch,
-    ) {
+    )) {
         Ok(code) => code,
         Err(e) if e.kind == "disk_space" => {
             println!("{}", e.message);
@@ -224,12 +224,12 @@ fn wait_command(args: &[String]) -> i32 {
     let [id] = args else {
         return usage("wait takes only a session id");
     };
-    match session::wait_and_resume(
-        &session::Config::from_env(),
+    match session::Config::from_env().and_then(|config| session::wait_and_resume(
+        &config,
         id,
         Box::new(io::BufReader::new(io::stdin())),
         &mut io::stdout(),
-    ) {
+    )) {
         Ok(code) => code,
         Err(e) => usage(e.message),
     }
@@ -365,7 +365,7 @@ fn memory_command(args: &[String]) -> i32 {
     if !matches!(command, "search" | "get" | "digest") {
         return usage(format!("memory: unknown command {command}"));
     }
-    let result = Memory::open(&base::axiom_home()).and_then(|m| match command {
+    let result = base::axiom_home().and_then(|home| Memory::open(&home)).and_then(|m| match command {
         "search" => m.search(&query.join(" "), project.as_deref(), limit),
         "get" => m.get(id.unwrap()),
         _ => m.digest(&query[0], None),
@@ -410,7 +410,7 @@ fn lint_command(args: &[String]) -> i32 {
         return usage(format!("--project is not a directory: {}", project.display()));
     }
     let slug = base::slug_for_dir(&project);
-    match Memory::open(&base::axiom_home()).and_then(|m| m.lint(&slug, &project)) {
+    match base::axiom_home().and_then(|home| Memory::open(&home)).and_then(|m| m.lint(&slug, &project)) {
         Ok(problems) if problems.is_empty() => {
             println!("axiom lint: no problems ({slug})");
             0
@@ -441,10 +441,10 @@ fn usage_command(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    match crate::usage::ledger(&crate::usage::Locations::from_env(), session.as_deref()) {
+    match crate::usage::Locations::from_env().and_then(|locations| crate::usage::ledger(&locations, session.as_deref())) {
         // laya: begin
         Ok(ledger) if as_json => {
-            let laya = crate::laya::home_from_env()
+            let laya = crate::laya::home_from_env().ok()
                 .and_then(|home| crate::usage::laya::cli_json(&home).ok().flatten());
             if let Some(laya) = laya {
                 let mut value = serde_json::to_value(&ledger).unwrap();
@@ -457,7 +457,7 @@ fn usage_command(args: &[String]) -> i32 {
         }
         Ok(ledger) => {
             print!("{}", crate::usage::render(&ledger));
-            if let Some(home) = crate::laya::home_from_env() {
+            if let Ok(home) = crate::laya::home_from_env() {
                 if let Ok(text) = crate::usage::laya::cli_text(&home) {
                     print!("{text}");
                 }
@@ -497,7 +497,10 @@ fn evolve_command(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let inputs = evolve::Inputs::from_env(since);
+    let inputs = match evolve::Inputs::from_env(since) {
+        Ok(inputs) => inputs,
+        Err(e) => return usage(e),
+    };
     if dry_run {
         return match evolve::preview(&inputs) {
             Ok(preview) => {
@@ -525,7 +528,7 @@ fn evolve_command(args: &[String]) -> i32 {
     match evolve::start(
         &inputs,
         repo.as_deref(),
-        &session::Config::from_env(),
+        &session::Config::with_home(inputs.home.clone()),
         Box::new(io::BufReader::new(io::stdin())),
         &mut io::stdout(),
     ) {
@@ -563,7 +566,10 @@ fn graph_command(args: &[String]) -> i32 {
     }
     if !dir.is_absolute() || !dir.is_dir() { return usage("--dir must be an absolute directory") }
     if project.as_deref().is_some_and(|s| base::require_slug("project", s).is_err()) { return usage("--project must be a valid slug") }
-    let home = base::axiom_home();
+    let home = match base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => return usage(e),
+    };
     if command == "explore" {
         if query.is_empty() || query.join(" ").trim().is_empty() { return usage("graph explore: missing query") }
         let req = ExploreRequest { project_dir: dir, worktree: None, project, query: Some(query.join(" ")), node: None, view, direction: Direction::Both, hops: graph::query::MAX_HOPS, budget, refresh: false };
@@ -742,11 +748,10 @@ pub fn main(args: Vec<OsString>) -> i32 {
         #[cfg(not(feature = "app"))]
         "app" => usage("this build has no desktop app; build with --features app"),
         "doctor" if rest.is_empty() => doctor::doctor(&mut io::stdout()),
-        "bridge" if rest.is_empty() => bridge::serve(
-            bridge::Config::from_env(),
-            io::BufReader::new(io::stdin()),
-            io::stdout(),
-        ),
+        "bridge" if rest.is_empty() => match bridge::Config::from_env() {
+            Ok(config) => bridge::serve(config, io::BufReader::new(io::stdin()), io::stdout()),
+            Err(e) => usage(e),
+        },
         "hook" if rest.is_empty() => hook::main_stdin(),
         "status" => status::command(rest),
         "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),

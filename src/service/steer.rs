@@ -139,7 +139,7 @@ fn parse(cmd: &str, args: &[String]) -> Res<SteerRequest> {
 
 pub fn command(cmd: &str, args: &[String]) -> i32 {
     let result = parse(cmd, args).and_then(|op| {
-        let home = base::axiom_home();
+        let home = base::axiom_home()?;
         let attaching = matches!(op, SteerRequest::AttachSteer { .. });
         let client = cli_client()?;
         let anonymous = client.is_none();
