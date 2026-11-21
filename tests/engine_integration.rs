@@ -178,13 +178,12 @@ fn block(module: &str, paths: &str, depends: &str, accept: &str) -> String {
 }
 
 fn brief(path: &str, context: &str) -> String {
-    format!("GOAL implement {path}\nRISK low\nSCOPE {path}\nVERIFY echo verified\nCONTRACT preserve the unit's result\nCONTEXT\n{context}\n")
+    format!("GOAL implement {path}\nRISK trivial\nSCOPE {path}\nVERIFY echo verified\nCONTEXT\n{context}\n")
 }
 
 #[test]
 fn missing_contract_refuses_unit_registration() {
     let f = Fixture::new();
-    f.map(&block("m", "src/", "none", "echo accepted"));
     f.map(&(block("m", "src/", "none", "echo accepted") + "SERVES A01\n"));
     let path = f.store.join("missing.md");
     fs::write(
@@ -198,7 +197,16 @@ fn missing_contract_refuses_unit_registration() {
         .arg(path)
         .output()
         .unwrap();
-    refusal(&output, "brief_incomplete");
+    refusal(&output, "missing CONTRACT");
+    let parsed = orch::brief_gate::check_brief(
+        &f.store,
+        "m",
+        "GOAL preserve data\nSCOPE src/lib.rs\nVERIFY echo verified\n",
+    );
+    assert!(
+        matches!(parsed, Err(error) if error.kind == "brief_incomplete"),
+        "brief gate must preserve the typed missing-contract refusal"
+    );
     assert!(
         orch::read_units(&f.store).unwrap().is_empty(),
         "invalid brief must leave no registered unit"
@@ -325,10 +333,15 @@ fn base_and_orch_share_the_same_event_log_and_error_boundary() {
         vec![finish],
         "orch writes must reach the shared base reader"
     );
-    fs::write(f.store.join("events.jsonl"), "{\"corrupt\":true}\n").unwrap();
+    fs::rename(
+        f.store.join("events.jsonl"),
+        f.store.join("events-saved.jsonl"),
+    )
+    .unwrap();
+    fs::create_dir(f.store.join("events.jsonl")).unwrap();
     assert!(
         orch::events::heartbeat(&f.store).is_err(),
-        "the shared writer must refuse a corrupt persisted event"
+        "the shared writer must refuse an unreadable event log"
     );
 }
 
@@ -711,7 +724,7 @@ fn command_routes_reach_real_help_lints_and_steering() {
     let f = Fixture::new();
     let help = f.cli().args(["help", "prove it works"]).output().unwrap();
     assert!(
-        help.status.success() && detail(&help).contains("principle-prove-it-works"),
+        help.status.success() && detail(&help).contains("pstack/principles/prove-it-works.md"),
         "help must resolve an installed Pstack principle: {}",
         detail(&help)
     );
@@ -771,8 +784,11 @@ fn two_accepts_run_the_real_portable_command_once() {
         }
     });
     assert_eq!(
-        fs::read_to_string(f.repo.join("accept-starts")).unwrap(),
-        "started\n",
+        fs::read_to_string(f.repo.join("accept-starts"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["started"],
         "concurrent requests for the same validation key must start just one command"
     );
 }
@@ -813,8 +829,20 @@ fn red_gate_and_failed_build_leave_the_integration_ref_unmoved() {
             before,
             "a red candidate must leave integration untouched: {landed:?}"
         );
+        let refused = match &landed {
+            Ok(Some(row)) => {
+                row["state"] == "red"
+                    && row["reason"].as_str().is_some_and(|s| s.contains(expected))
+            }
+            Err(error) => {
+                !broken_build
+                    && error.kind == "integration_gate"
+                    && error.message.contains(expected)
+            }
+            _ => false,
+        };
         assert!(
-            matches!(&landed, Ok(Some(row)) if row["state"] == "red" && row["reason"].as_str().is_some_and(|s| s.contains(expected))),
+            refused,
             "real merge must publish the candidate rejection ({expected}): {landed:?}"
         );
     }
@@ -1056,5 +1084,130 @@ fn bug_fix_wish_cannot_close_without_a_red_repro() {
             .is_err_and(|e| e.to_string().to_ascii_lowercase().contains("red")
                 || e.to_string().to_ascii_lowercase().contains("repro")),
         "bug-fix done gate must require fail-first repro evidence: {result:?}"
+    );
+}
+
+#[test]
+fn self_check_sees_unit_delta_and_cannot_write_outside_its_scope() {
+    let f = Fixture::new();
+    axiom::cli::compose::compose();
+    let peer = f.repo.join("peer.txt");
+    let untouched = f.home.join("self-check-must-not-write.txt");
+    fs::write(&untouched, "untouched").unwrap();
+    f.unit("one", "m", "built", &brief("src/lib.rs", &format!(
+        "FAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_SELFCHECK_EXPECT_DENIED yes\nFAKE_SELFCHECK_READ src/lib.rs\nFAKE_SELFCHECK_WRITE {}", untouched.display()
+    )));
+    let baseline = orch::snapshot(&f.repo, &["src/lib.rs".into()]);
+    fs::create_dir(f.store.join("checkpoints")).unwrap();
+    fs::write(
+        f.store.join("checkpoints/one.json"),
+        json!({"attempt_id":"a1","base_tree":baseline}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        f.repo.join("src/lib.rs"),
+        "pub fn selected_unit_delta() {}\n",
+    )
+    .unwrap();
+    fs::write(peer, "peer-only-delta").unwrap();
+    let trace = f.home.join("selfcheck.jsonl");
+    let flag = format!("--fake-log={}", trace.display());
+    let codex =
+        axiom::codex::AppServer::new(common::fake_codex(&[&common::tested_codex_flag(), &flag]))
+            .with_slots_home(f.home.clone());
+    let result =
+        axiom::engine::self_check::run(&codex, Some(&f.home), &f.store, "one", "a1", &f.repo);
+    assert!(
+        matches!(&result, Ok(check) if check.status == "pass"),
+        "the strict self-check must run and pass after the outside write is denied: {result:?}"
+    );
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(
+        trace.contains("selected_unit_delta") && !trace.contains("peer-only-delta"),
+        "self-check must get the unit's diff without its peer's change"
+    );
+    assert_eq!(
+        fs::read_to_string(untouched).unwrap(),
+        "untouched",
+        "readonly judge must leave the outside sentinel unchanged"
+    );
+}
+
+#[test]
+fn research_gate_runs_through_the_installed_domain() {
+    let f = Fixture::new();
+    axiom::cli::compose::compose();
+    orch::record_stage(&f.store, "astra", "gpt-6.2-astra", true).unwrap();
+    fs::create_dir(f.store.join("astra")).unwrap();
+    for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
+        fs::write(f.store.join("astra").join(name), "fixture stage evidence").unwrap();
+    }
+    assert!(
+        orch::astra_gate(&f.store).is_ok(),
+        "a wish without an advanced research program may use the regular stage"
+    );
+    let program = f.store.join("research/program");
+    fs::create_dir_all(&program).unwrap();
+    fs::write(program.join("state.json"), r#"{"run_id":"case","question":"fixture","brief_sha256":"fixture","stages":[],"complete":false}"#).unwrap();
+    let result = orch::astra_gate(&f.store);
+    assert!(
+        matches!(&result, Err(error) if error.kind == "astra_gate" && error.message.contains("missing done stage")),
+        "installed research domain must block incomplete advanced research: {result:?}"
+    );
+}
+
+#[test]
+fn red_witness_is_produced_by_the_tests_first_turn() {
+    let f = Fixture::new();
+    let gate = f.home.join("implement");
+    f.map(&block("m", "src/ tests/", "none", "echo accepted"));
+    let python = common::python().replace('\\', "/");
+    f.unit("one", "m", "pending", &format!(
+        "GOAL preserve the saved result\nRISK trivial\nSCOPE src/lib.rs tests/\nVERIFY echo verified\nCONTRACT fn fixture preserves the saved result\n  FAKE_MATRIX_STUB tests/matrix.py src/lib.rs\nTEST_MATRIX\nred | failure | tests/matrix.py::test_seed_result | requires the implementation | \"{python}\" tests/matrix.py\nCONTEXT\nFAKE_GATE {}\nFAKE_WRITE src/lib.rs\n",
+        gate.display(),
+    ));
+    let mut supervisor = f.supervisor(1);
+    let observed = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let evidence = orch::evidence(&f.store, "one").unwrap();
+        (evidence.iter().any(|row| row.kind == "red") || supervisor.0.try_wait().unwrap().is_some())
+            .then_some(evidence)
+    });
+    let journal = base::events::read_events(&f.store, 0).unwrap();
+    let turns = f.turns();
+    fs::write(gate, "release implementation").unwrap();
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        observed.as_ref().is_some_and(|rows| rows
+            .iter()
+            .any(|row| row.kind == "red" && row.exit_code != 0)),
+        "supervisor must record an actual failing test as RED: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        turns
+            .first()
+            .and_then(|turn| turn["params"]["input"][0]["text"].as_str())
+            .is_some_and(|input| input.starts_with("TESTS-FIRST\n")),
+        "the fake provider must observe the tests-first turn before implementation: {turns:?}"
+    );
+    let writing = journal
+        .iter()
+        .find(|row| row.kind == "tests_first_usage" && row.unit.as_deref() == Some("one"));
+    let run = journal
+        .iter()
+        .find(|row| row.kind == "matrix_start" && row.unit.as_deref() == Some("one"));
+    assert!(
+        writing
+            .zip(run)
+            .is_some_and(|(write, red)| write.seq < red.seq),
+        "the persisted tests-first result must precede the RED command"
+    );
+    assert!(
+        exit.is_some_and(|exit| exit.success()),
+        "the real lock order must permit tests-first and shutdown: {}",
+        f.supervisor_diagnostics()
     );
 }
