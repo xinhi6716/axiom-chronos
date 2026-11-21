@@ -3,7 +3,7 @@ use super::super::model::{MenuTarget, PanelState, Run};
 use gpui_kit::{point, Bounds, Pixels, Point, SharedString};
 
 pub(super) fn menu_anchor(bounds: Bounds<Pixels>) -> Point<Pixels> {
-    point(bounds.origin.x + bounds.size.width / 2.0, bounds.origin.y + bounds.size.height / 2.0)
+    bounds.center()
 }
 
 impl Filter {

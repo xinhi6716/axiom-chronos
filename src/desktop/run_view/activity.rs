@@ -1,10 +1,20 @@
 use super::*;
-use crate::desktop::{
-    live::activity::{self, LiveStage, Worker},
-    ux::activity::{OpenActivity, Pulse},
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::ElementExt as _;
+use crate::desktop::model::facade::work::{self as activity, LiveStage, OpenActivity, Pulse, Worker};
 use gpui_kit::base::TestTextExt as _;
 use std::rc::Rc;
+use crate::desktop::viz;
+
+pub(super) const TIMELINE_WINDOW: usize = 64;
+
+pub(super) fn timeline(id: &'static str, items: impl IntoIterator<Item = viz::TimelineItem>, t: &Tokens, d: Density) -> AnyElement {
+    let mut window = viz::Bounded::new(TIMELINE_WINDOW);
+    for item in items { window.insert((item.at_ms, item.id.clone()), item); }
+    let items: Vec<_> = window.iter().map(|(_, item)| item.clone()).collect();
+    let labels = items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>().join(" · ");
+    viz::timeline(id, &items, &viz::Selection::default(), t, d).test_text(labels).into_any_element()
+}
 
 pub(super) fn heartbeat(p: Pulse, now_ms: i64, lang: Lang, t: &Tokens, d: Density) -> AnyElement {
     let text = activity::heartbeat_text(p, now_ms, lang);
@@ -49,7 +59,7 @@ pub(super) fn claude_card(
         .border_color(t.border)
         .text_size(theme::font(d, TypeSize::Caption))
         .text_color(t.text)
-        .child(text.clone().test_text(text))
+        .child(timeline("run-activity-timeline", [viz::TimelineItem { id: a.id.to_string(), at_ms: a.since_ms, label: text, tone: viz::Tone::Neutral }], t, d))
         .into_any_element()
 }
 pub(super) fn who_running(
@@ -92,13 +102,9 @@ pub(super) fn who_running(
                         .child(div().flex_1().min_w_0().child(text.clone().test_text(text)))
                         .when_some(session, |row, session| {
                             row.child(
-                                Button::new(("watch-session", i))
-                                    .small()
-                                    .accessibility_label(watch_label)
-                                    .child(watch_label.test_text(watch_label))
-                                    .on_click(move |_, window, cx| {
+                                div().id(("watch-session", i)).child(Button::new(("watch-session-control", i), watch_label, &t).accessibility_label(watch_label).on_click(move |_, window, cx| {
                                         on_watch(session.clone(), window, cx)
-                                    }),
+                                    }).test_text(watch_label)),
                             )
                         })
                 }),

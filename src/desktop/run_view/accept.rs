@@ -1,3 +1,4 @@
+use super::columns::*;
 use super::board::*;
 use super::super::i18n::Lang;
 use super::super::model::{board_facts, board_runs, BoardEntry, BoardFacts, BoardStatus, BoardText, RunStatus};
@@ -5,33 +6,20 @@ use super::super::model::{board_facts, board_runs, BoardEntry, BoardFacts, Board
 fn board_layout(height: f32, count: usize, padding: f32) -> Option<super::BoardLayout> {
     super::board_layout(height, count, count, padding)
 }
-
-// Estimate the full Run screen with its taller, running control bar. The real
-// board always uses the measured column height, including any optional cards.
 fn details_column_height(window_height: f32, d: super::theme::Density) -> f32 {
-    use super::{chrome_heights, control, theme::{self, Step}};
+    use super::{chrome_heights, work as control, theme::{self, Step}};
     use gpui_kit::{px, Pixels};
-    // Window title bar above the Run screen.
     const TITLE_BAR: Pixels = gpui_kit::component::TITLE_BAR_HEIGHT;
-    // Height of the running message composer entry.
     const COMPOSER: Pixels = control::RUNNING_ENTRY_HEIGHT;
-    // Conservative height of the control header and hint text.
     const CONTROL_HEADER: Pixels = theme::TARGET_MIN;
-    // Minimum height of the density-dependent quota strip row.
     const QUOTA_ROW_MIN: Pixels = theme::TARGET_MIN;
-    // Width of each border included in the control/chrome allowance.
     const BORDER: Pixels = px(1.);
-    // Allowance for the two horizontal borders around the surrounding chrome.
     const BORDER_COUNT: f32 = 2.0;
-    // Control bar top and bottom padding plus the gap between its rows.
     const CONTROL_PADDING_COUNT: f32 = 3.0;
-    // Density-dependent spacing used for control bar padding and row gap.
     const CONTROL_PADDING_STEP: Step = Step::Sm;
-    // Brief, header, and stage rail heights come from the production layout.
     let chrome = chrome_heights(d);
     let control = COMPOSER + CONTROL_HEADER
         + theme::space(d, CONTROL_PADDING_STEP) * CONTROL_PADDING_COUNT + BORDER * BORDER_COUNT;
-    // Allow one quota strip row, at least the minimum target height.
     let quota_strip = theme::row_height(d).max(QUOTA_ROW_MIN);
     window_height - f32::from(TITLE_BAR)
         - f32::from(chrome.brief + chrome.header + chrome.rail)
@@ -275,7 +263,7 @@ fn stage_rail_fits_two_caption_lines() {
 
 #[test]
 fn panel_states_keep_content_only_for_stale() {
-    use super::{panel_view, PanelView};
+    use super::columns::{panel_view, PanelView};
     use super::super::model::PanelState;
     assert_eq!(panel_view(&PanelState::Loading), PanelView::Skeleton);
     assert_eq!(panel_view(&PanelState::Empty), PanelView::Empty);
@@ -294,9 +282,9 @@ fn bad_run_source(source: &str) -> bool {
 
 #[test]
 fn production_source_uses_scaled_type_and_radii() {
-    let source = include_str!("../run_view.rs").split_once("#[cfg(test)]").unwrap().0;
+    let source = super::production_source();
     assert!(source.contains("fn details_column"));
-    assert!(!bad_run_source(source));
+    assert!(!bad_run_source(&source));
     assert!(bad_run_source("div().rounded(px(10.))"));
     assert!(!bad_run_source("div().rounded(px(4.))"));
 }
@@ -378,8 +366,8 @@ fn column_keys_step_and_reset() {
 
 #[test]
 fn column_handler_keys_are_palette_columns_shortcuts() {
-    use super::super::palette::{Area, SHORTCUTS};
-    let source = include_str!("../run_view.rs");
+    use crate::desktop::model::facade::keys::{Area, SHORTCUTS};
+    let source = super::production_source();
     let handler = source.split_once(".key_context(\"RunColumns\")").unwrap().1.split_once(".child(").unwrap().0;
     let arms = regex::Regex::new(r#"(?m)^\s*((?:"[a-z0-9-]+"\s*\|\s*)*"[a-z0-9-]+")\s*=>"#).unwrap();
     let literal = regex::Regex::new(r#""([a-z0-9-]+)""#).unwrap();
@@ -414,9 +402,7 @@ fn overview_board_share_is_bounded() {
 fn board_appears_at_1100x700_in_both_densities() {
     use super::{DETAIL_OVERVIEW_MIN, theme::{self, Density, Step}};
     const OLD_RESERVE: f32 = 340.0;
-    // Extra space above the board's minimum threshold.
     const BOARD_MARGIN: f32 = 8.0;
-    // Capture-measured column heights; update with fresh captures when chrome changes.
     const MEASURED_COMFORTABLE: f32 = 363.0;
     const MEASURED_DENSE: f32 = 413.0;
     let comfortable = details_column_height(700.0, Density::Comfortable);

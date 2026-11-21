@@ -14,9 +14,40 @@ use axiom::{
         },
     },
 };
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    env, ffi::OsString, fs,
+    rc::Rc,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+struct TestHome {
+    dir: tempfile::TempDir,
+    prior: Option<OsString>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        static HOME: Mutex<()> = Mutex::new(());
+        let lock = HOME.lock().unwrap_or_else(|err| err.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prior = env::var_os("AXIOM_HOME");
+        env::set_var("AXIOM_HOME", dir.path());
+        Self { dir, prior, _lock: lock }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        match &self.prior {
+            Some(prior) => env::set_var("AXIOM_HOME", prior),
+            None => env::remove_var("AXIOM_HOME"),
+        }
+    }
+}
 
 const NOW: i64 = 1_000_000;
 fn seed() -> AppState {
@@ -391,4 +422,377 @@ fn notices_and_actions(cx: &mut TestAppContext) {
             Selection::None
         );
     }
+}
+
+#[gpui_kit::test]
+fn run_timelines_show_activity_and_keep_recent_notices(cx: &mut TestAppContext) {
+    let s = seed();
+    let session = s.run().unwrap().session.clone();
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    assert!(
+        shows(cx, w, "run-activity-timeline", "Core · reviewing"),
+        "active work must paint in the Run timeline"
+    );
+
+    let notices = (0..=64)
+        .map(|index| Notice {
+            key: format!("window-{index}"),
+            kind: NoticeKind::DegradedCouncil {
+                member: format!("timeline-member-{index:02}"),
+                phase: "review".into(),
+                round: 1,
+                status: "failed".into(),
+                reason: "offline".into(),
+            },
+            at_ms: Some(NOW - 64 + index),
+        })
+        .collect();
+    state.update(cx, |s, cx| {
+        s.ux.activity.clear();
+        s.ux.notices.insert(session, notices);
+        cx.notify();
+    });
+    let lines = ux_support::capture(cx, w);
+    assert!(
+        !ux_support::shows(&lines, "run-notice-timeline", "timeline-member-00"),
+        "the oldest notice must leave the rendered 64-notice window"
+    );
+    assert!(
+        ux_support::shows(&lines, "run-notice-timeline", "timeline-member-01"),
+        "the first retained notice must paint in the Run timeline"
+    );
+}
+
+#[gpui_kit::test]
+fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppContext) {
+    use axiom::desktop::{i18n, theme, Shell, Store};
+    use gpui_kit::component::ThemeMode;
+    use gpui_kit::{px, size, Bounds, Pixels, Point, WindowBounds, WindowOptions};
+
+    let mut failures = Vec::new();
+    for (width, height) in [(1100., 700.), (1920., 1080.)] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(ThemeMode::Dark, None, cx);
+            i18n::set(Lang::En, cx);
+            cx.set_global(Store::open(true).unwrap());
+        });
+        let mut s = seed();
+        s.reduce_motion = true;
+        s.selection = Selection::None;
+        s.ux.activity.clear();
+        s.ux.notices.clear();
+        let run = &mut s.runs[s.current.unwrap()];
+        run.needs.clear();
+        run.warnings.clear();
+        for (index, unit) in run.units.iter_mut().enumerate() {
+            unit.state = if index == 0 {
+                UnitState::Failed
+            } else {
+                UnitState::Verified
+            };
+        }
+        assert_eq!(run.count(UnitState::Failed), 1, "the Failed tab fixture must contain exactly one failure");
+        s.view = Screen::Run;
+        let state = cx.new(|_| s);
+        let shell_state = state.clone();
+        let viewport = Bounds {
+            origin: Point::default(),
+            size: size(px(width), px(height)),
+        };
+        let (w, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(viewport)),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| Shell::new(shell_state, false, window, cx)),
+                )
+            })
+            .expect("open in-process run Shell");
+        for _ in 0..4 {
+            ux_support::capture(cx, w);
+        }
+        assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Run);
+        cx.update_window(w, |_, window, _| {
+            assert_eq!(window.viewport_size(), viewport.size, "test must use the requested viewport");
+            let elements = window.elements();
+            let texts = gpui_kit::base::test_support::texts(window);
+            let filters: Vec<_> = (0usize..4)
+                .map(|index| ElementId::from(("todo-filter", index)))
+                .collect();
+            let button_bounds: Vec<_> = filters.iter().map(|id| {
+                elements.iter()
+                    .find(|e| e.path().last() == Some(id))
+                    .unwrap_or_else(|| panic!("{width}x{height}: missing filter {id:?}"))
+                    .bounds()
+            }).collect();
+            let filter_bottom = button_bounds.iter()
+                .map(|b| b.origin.y + b.size.height).max().unwrap();
+            let first_row = elements.iter().filter(|e| {
+                matches!(e.path().last(), Some(ElementId::NamedInteger(name, _))
+                    if matches!(name.as_ref(), "todo-goal" | "todo-section" | "todo-module" | "todo-unit"))
+            }).map(|e| e.bounds()).min_by(|a, b| a.origin.y.partial_cmp(&b.origin.y).unwrap())
+                .expect("the seeded checklist must paint at least one row");
+            if first_row.origin.y < filter_bottom {
+                failures.push(format!("{width}x{height}: first row top {:?} overlaps filter bottom {filter_bottom:?}", first_row.origin.y));
+            }
+
+            let all = texts.iter().find(|t| t.visible() && t.path().contains(&filters[0]) && t.text().starts_with("All "));
+            let failed_texts: Vec<_> = texts.iter()
+                .filter(|t| t.visible() && t.path().contains(&filters[3]))
+                .collect();
+            let label = failed_texts.iter().find(|t| t.text() == "Failed");
+            let count = failed_texts.iter().find(|t| t.text() == "1");
+            let combined = failed_texts.iter().find(|t| t.text() == "Failed 1");
+            let mut observed_bounds = button_bounds.clone();
+            observed_bounds.push(first_row);
+            let failed_bounds = if let Some(text) = combined {
+                Some((text.bounds(), text.bounds()))
+            } else {
+                label.zip(count).map(|(label, count)| (label.bounds(), count.bounds()))
+            };
+            if let (Some(all), Some((label, count))) = (all, failed_bounds) {
+                let text_top = label.origin.y.min(count.origin.y);
+                let text_bottom = (label.origin.y + label.size.height).max(count.origin.y + count.size.height);
+                let single_line: Pixels = all.bounds().size.height;
+                if single_line <= px(0.) || text_bottom - text_top != single_line {
+                    failures.push(format!("{width}x{height}: Failed 1 text height {:?}, expected one line {single_line:?}", text_bottom - text_top));
+                }
+                if combined.is_none() && count.origin.x < label.origin.x + label.size.width {
+                    failures.push(format!("{width}x{height}: Failed and 1 are not side by side: {label:?}, {count:?}"));
+                }
+                let tab = button_bounds[3];
+                for text in [label, count] {
+                    if text.origin.x < tab.origin.x || text.origin.y < tab.origin.y
+                        || text.origin.x + text.size.width > tab.origin.x + tab.size.width
+                        || text.origin.y + text.size.height > tab.origin.y + tab.size.height
+                    {
+                        failures.push(format!("{width}x{height}: Failed 1 text escapes its tab: {text:?}, tab {tab:?}"));
+                    }
+                }
+                observed_bounds.extend([label, count]);
+            } else {
+                let viewport = window.viewport_size();
+                let observed: Vec<_> = texts.iter().filter(|t| filters.iter().any(|id| t.path().contains(id))).map(|t| format!("{}: {:?}", t.text(), t.bounds())).collect();
+                let overflow: Vec<_> = elements.iter().filter(|e| { let b=e.bounds(); b.origin.x < px(0.) || b.origin.y < px(0.) || b.origin.x+b.size.width > viewport.width || b.origin.y+b.size.height > viewport.height }).map(|e| format!("{:?}: {:?}", e.path().last(), e.bounds())).collect();
+                failures.push(format!("{width}x{height}: missing observed All / Failed / 1 tab text; one-line height is unverified; observed={observed:#?}; overflow={overflow:#?}"));
+            }
+            for b in observed_bounds {
+                if b.size.width <= px(0.) || b.size.height <= px(0.)
+                    || b.origin.x < px(0.) || b.origin.y < px(0.)
+                    || b.origin.x + b.size.width > viewport.size.width
+                    || b.origin.y + b.size.height > viewport.size.height
+                {
+                    failures.push(format!("{width}x{height}: observed row/tab is not fully inside the viewport: {b:?}"));
+                }
+            }
+        }).unwrap();
+    }
+    assert!(
+        failures.is_empty(),
+        "M2 layout violations:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[gpui_kit::test]
+fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut TestAppContext) {
+    use axiom::{
+        base::wish_store,
+        desktop::data::faults::{self, Fault, FaultPlan},
+    };
+    use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let home = TestHome::new();
+    let wish = "w-1794742052141-5b5cb8";
+    let current = "The selected Watch status";
+    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis())
+        .unwrap();
+    let fixture = |wish, generated, summary| json!({
+        "version": 1, "wish": wish, "generated_ms": generated,
+        "running": [], "stuck": [], "remaining": {"units": 17, "modules": 3},
+        "eta": null, "alerts": [], "summary": summary
+    });
+    for (case, fault) in [
+        ("ready", None),
+        ("missing", None),
+        ("corrupt", None),
+        ("offline", Some(Fault::Offline)),
+        ("stale", None),
+    ] {
+        let project = format!("status-{case}");
+        let store = wish_store(home.dir.path(), &project, Some(wish)).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let path = store.join("status.json");
+        match case {
+            "missing" => (),
+            "corrupt" => fs::write(path, "{broken").unwrap(),
+            _ => fs::write(path, fixture(wish, if case == "stale" { 1 } else { now }, current).to_string()).unwrap(),
+        }
+        fs::write(store.parent().unwrap().join("status.json"), fixture(wish, now, "The project-level decoy").to_string()).unwrap();
+        cx.update(|cx| {
+            let plan = fault.into_iter().map(|fault| ("run.status".to_owned(), fault)).collect();
+            faults::install(FaultPlan(plan), cx);
+        });
+
+        let mut s = seed();
+        s.reduce_motion = true;
+        let run = &mut s.runs[s.current.unwrap()];
+        run.project = project.into();
+        s.ux.wish_ids.insert(run.session.clone(), wish.into());
+        let (window, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+        let capture = ux_support::capture(cx, window);
+        let expected = if case == "ready" { "Remaining: 17 units, 3 modules" } else { "status not available" };
+        assert!(
+            ux_support::shows(&capture, "run-status-feed", expected),
+            "{case}: the Run status panel must show {expected:?}"
+        );
+        assert!(!ux_support::shows(&capture, "run-status-feed", "The project-level decoy"));
+        assert!(has(cx, window, "action:run.make-wish"), "{case}: Run actions must remain usable");
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn run_restores_columns_from_layout_on_first_open(cx: &mut TestAppContext) {
+    let home = TestHome::new();
+    let desktop = home.dir.path().join("desktop");
+    fs::create_dir(&desktop).unwrap();
+    fs::write(desktop.join("layout.json"), r#"{"version":1,"panels":{"run.columns":[420,460]}}"#).unwrap();
+
+    let (w, _) = ux_support::open(cx, Lang::En, seed(), Screen::Run);
+    let widths = cx.update_window(w, |_, w, _| {
+        ["run.checklist", "run.details"].map(|id| f32::from(w.find(id).bounds().size.width))
+    }).unwrap();
+    assert_eq!(widths, [420.0, 460.0],
+        "first Run render must restore both widths from layout.json without legacy settings");
+}
+
+#[gpui_kit::test]
+fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        model::{Need, NeedKind},
+        settings::{self, FocusPanel, WindowMode},
+    };
+
+    let mut s = seed();
+    let run = &mut s.runs[s.current.unwrap()];
+    run.status = RunStatus::Blocked;
+    run.needs = vec![Need {
+        kind: NeedKind::Blocked,
+        title: "Approve the migration".into(),
+        note: "".into(),
+    }];
+    let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    for (name, mode, marker) in [
+        ("Run", WindowMode::Full, "action:run.make-wish"),
+        ("Graph focus", WindowMode::Focus(FocusPanel::Graph), "action:focus.graph.exit"),
+        ("Checklist focus", WindowMode::Focus(FocusPanel::Checklist), "action:focus.checklist.exit"),
+    ] {
+        cx.update(|cx| settings::set_mode(mode, cx));
+        let lines = ux_support::capture(cx, w);
+        assert!(has(cx, w, marker), "{name}: the requested view must be open");
+        assert!(ux_support::shows(&lines, "run-brief-text", "Approve the migration"),
+            "{name}: the blocked Run brief must retain its AppState reason");
+        assert!(ux_support::shows(&lines, "run-status-feed", "status not available"),
+            "{name}: the Watch feed must independently report unavailable");
+    }
+}
+
+#[gpui_kit::test]
+fn checklist_shift_f10_opens_a_menu_and_escape_restores_focus(cx: &mut TestAppContext) {
+    let mut s = seed();
+    s.selection = Selection::Unit(0);
+    let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    let press = |cx: &mut TestAppContext, key| {
+        cx.update_window(w, |_, w, cx| w.press(key, cx)).unwrap();
+        ux_support::capture(cx, w);
+    };
+    let focus = |cx: &mut TestAppContext| cx.update_window(w, |_, w, cx| w.focused(cx)).unwrap();
+    let in_checklist = |cx: &mut TestAppContext| cx.update_window(w, |_, w, _| {
+        w.context_stack().iter().any(|context| {
+            context.primary().is_some_and(|entry| entry.key.as_ref() == "ChecklistList")
+        })
+    }).unwrap();
+    assert!((0..60).any(|_| {
+        press(cx, "tab");
+        in_checklist(cx)
+    }), "Tab must reach the Checklist's focus scope");
+    let invoker = focus(cx).expect("the Checklist owns keyboard focus");
+    press(cx, "shift-f10");
+    ux_support::capture(cx, w);
+    ux_support::capture(cx, w);
+    let checklist_menu = cx.update_window(w, |_, w, _| {
+        w.try_find("popup-menu").is_some_and(|menu| menu.path().contains(&"todo-list".into()))
+    }).unwrap();
+    assert!(checklist_menu, "Shift+F10 must open the focused Checklist's popup menu");
+    assert!(cx.update_window(w, |_, w, _| {
+        w.elements().iter().any(|element| element.path().contains(&"popup-menu".into())
+            && element.role() == Some(gpui_kit::Role::MenuItem)
+            && element.label() == Some("Open details"))
+    }).unwrap(), "the focused unit's menu contains its details action");
+    assert_ne!(focus(cx), Some(invoker.clone()), "the popup takes keyboard focus");
+    press(cx, "escape");
+    assert!(!has(cx, w, "popup-menu"), "Escape closes the Checklist popup");
+    assert_eq!(focus(cx), Some(invoker), "Escape restores the invoking Checklist focus");
+}
+
+#[gpui_kit::test]
+fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut TestAppContext) {
+    use axiom::{base::wish_store, orch::watch};
+    use gpui_kit::component::WindowExt as _;
+    use serde_json::{json, Value};
+
+    let home = TestHome::new();
+    let wish = "w-1794742052141-5b5cb8";
+    let store = wish_store(home.dir.path(), "run-alert-history", Some(wish)).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    let history = |unit: &str| json!({
+        "key": unit, "unit": unit, "what": "dispatcher",
+        "why": "stall", "action": "inspect", "at_ms": 10,
+    });
+    let publish = |units: &[&str]| {
+        let rows: Vec<_> = units.iter().map(|unit| history(*unit).to_string()).collect();
+        fs::write(store.join("watch-events.jsonl"), rows.join("\n") + "\n").unwrap();
+        let path = watch::write_status(&store).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let alerts = status["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), units.len(), "Watch publishes every fixture incident");
+        assert!(alerts.windows(2).all(|pair| {
+            ["kind", "at_ms", "text"].iter().all(|field| pair[0][*field] == pair[1][*field])
+        }));
+    };
+    publish(&["unit-a", "unit-b"]);
+
+    let mut s = seed();
+    let run = &mut s.runs[s.current.unwrap()];
+    run.project = "run-alert-history".into();
+    s.ux.wish_ids.insert(run.session.clone(), wish.into());
+    let selected = s.current.unwrap();
+    let other = s.runs.iter().enumerate().find(|(i, _)| *i != selected).unwrap().0;
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    let notifications = |cx: &mut TestAppContext| {
+        ux_support::capture(cx, w);
+        ux_support::capture(cx, w);
+        cx.update_window(w, |_, w, cx| w.notifications(cx)).unwrap()
+    };
+    let reread = |cx: &mut TestAppContext| {
+        state.update(cx, |s, cx| s.open_run(other, cx));
+        ux_support::capture(cx, w);
+        state.update(cx, |s, cx| s.open_run(selected, cx));
+        notifications(cx)
+    };
+
+    let first = notifications(cx);
+    assert_eq!(first.len(), 2, "two distinct Watch incidents with identical display fields must each notify");
+    assert_eq!(reread(cx).as_ref(), first.as_ref(),
+        "polling unchanged Watch history must preserve the two original notifications");
+    publish(&["unit-a", "unit-b", "unit-c"]);
+    let updated = reread(cx);
+    assert_eq!(updated.len(), 3, "a new matching incident must add one notification");
+    assert!(first.iter().all(|old| updated.contains(old)), "the updated history must not replay old incidents");
 }
