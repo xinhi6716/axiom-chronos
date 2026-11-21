@@ -288,6 +288,90 @@ fn dispatcher_stays_on_its_module() {
     denial(call(h, &run("u4", Some("a"))));
     denial(call(h, &run("u4", None)));
 }
+
+#[test]
+fn dispatcher_requires_durable_module_binding() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for(h, "demo").unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("modules.md"), "## a\n## b\n").unwrap();
+    std::fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    ).unwrap();
+    let agents = store.join("agents");
+    std::fs::write(&agents, "file blocks binding directory").unwrap();
+    let run = sub(tool(CODEX, json!({
+        "project":"demo","unit":"u1","track":"a","role":"terra","sandbox":"workspace-write"
+    })));
+    let result = call(h, &run).unwrap_or_default();
+    assert_eq!(
+        result["hookSpecificOutput"]["permissionDecision"], "deny",
+        "dispatch must fail when its module binding cannot be saved"
+    );
+    std::fs::remove_file(agents).unwrap();
+    assert!(call(h, &run).is_none(), "a retry can bind after I/O recovery");
+    assert_eq!(std::fs::read_to_string(store.join("agents/a")).unwrap(), "a");
+}
+
+#[test]
+fn unreadable_handoff_refuses_dispatch_before_recording_it() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    let note = axiom::orch::handoff_path(&store, None);
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "{broken").unwrap();
+
+    let call_dispatch = || call(h, &dispatch("Agent")).unwrap_or_default();
+    let out = call_dispatch();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "an unreadable handoff must prevent dispatch"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched,
+        "a denied dispatch must not consume the dispatch state");
+    std::fs::remove_file(note).unwrap();
+    assert_eq!(call_dispatch()["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+}
+
+#[test]
+fn unreadable_goal_blocks_wish_and_stop() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    std::fs::write(h.join("goals/s.json"), "{broken").unwrap();
+    let decision = |e| call(h, &e).unwrap_or_default()["decision"].clone();
+    assert_eq!(
+        [decision(prompt("/chronos:wish repair")), decision(event("Stop"))],
+        [json!("block"), json!("block")],
+        "wish startup and Stop must refuse an unreadable goal"
+    );
+}
+
+#[test]
+fn unreadable_progress_blocks_stop_until_recovery() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    let progress = h.join("goals/s.progress");
+    std::fs::write(&progress, "{broken").unwrap();
+    let stop = event("Stop");
+    let reply = call(h, &stop).unwrap_or_default();
+    assert_eq!(reply["decision"], "block", "a progress read error must block Stop");
+    assert!(reply["reason"].as_str().unwrap().contains("progress"));
+    std::fs::remove_file(progress).unwrap();
+    assert_eq!(call(h, &stop).unwrap()["decision"], "block");
+    assert!(call(h, &stop).is_none(), "unchanged progress follows the existing Stop rule");
+}
+
 #[test]
 fn nested_agents_only_reviewer() {
     let d = tempfile::tempdir().unwrap();
