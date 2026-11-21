@@ -1823,6 +1823,79 @@ fn accept_refuses_a_unit_whose_scope_cannot_be_snapshotted() {
     );
 }
 
+fn assert_accept_rejects_changed_scope(with_review: bool) {
+    for (file, old, new) in [
+        ("u.brief", "SCOPE candidate.txt", "SCOPE changed.txt"),
+        ("units.tsv", "m\tbuilt", "m\tsuperseded:replacement"),
+        ("modules.md", "CONTRACT original", "CONTRACT changed"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("repo");
+        fs::create_dir(&work).unwrap();
+        let reviewed = repo(&work);
+        let store = report_store(root.path());
+        unit_with_run(&store, "candidate.txt", "echo ok", &reviewed);
+        if with_review {
+            orch::append_evidence(
+                &store,
+                "u",
+                &orch::Evidence {
+                    kind: "review".into(),
+                    command: "claude-review".into(),
+                    exit_code: 0,
+                    commit: reviewed.clone(),
+                    ts: "1001".into(),
+                },
+            )
+            .unwrap();
+        }
+        fs::write(work.join("candidate.txt"), "new candidate").unwrap();
+        fs::write(work.join("changed.txt"), "different scope").unwrap();
+        let candidate = orch::snapshot(&work, &["candidate.txt".into()]);
+        assert_ne!(reviewed, candidate, "passing review is for an older tree");
+        fs::write(
+            work.join("edit.py"),
+            format!(
+                "from pathlib import Path\nimport sys\np = Path(sys.argv[1])\ns = p.read_text()\nassert {old:?} in s\np.write_text(s.replace({old:?}, {new:?}))\n"
+            ),
+        )
+        .unwrap();
+        let target = store.join(file);
+        let python = common::python().replace('\\', "/");
+        let target_arg = target.to_string_lossy().replace('\\', "/");
+        let command = format!("\"{python}\" edit.py \"{target_arg}\"");
+        fs::write(
+            store.join("modules.md"),
+            format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT original\nACCEPT t `{command}`\n"),
+        )
+        .unwrap();
+
+        let result = orch::record_accept(&store, "m", &work);
+        let rows = orch::evidence(&store, "u").unwrap();
+        assert!(
+            fs::read_to_string(&target).unwrap().contains(new),
+            "the ACCEPT command must actually change {file}"
+        );
+        assert!(
+            result.as_ref().is_err_and(|error| error.kind == "conflict")
+                && rows.iter().all(|row| row.kind != "accept")
+                && !store.join("reports/m.accept.txt").exists(),
+            "ACCEPT must refuse a changed {file} before publishing (older passing review: {with_review}): {:?}",
+            result.as_ref().map(|run| (run.exit_code, &run.output))
+        );
+    }
+}
+
+#[test]
+fn accept_rejects_changed_scope_without_review() {
+    assert_accept_rejects_changed_scope(false);
+}
+
+#[test]
+fn accept_rejects_changed_scope_with_carryable_review() {
+    assert_accept_rejects_changed_scope(true);
+}
+
 #[test]
 fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
     use axiom::storage::{
@@ -2588,12 +2661,37 @@ print(json.dumps(row))
     }
 
     #[test]
-    fn numbered_lane_propagates_data_home_configuration_failure() {
-        if std::env::var_os("ACCEPT_GATE_FORBIDDEN_DATA_OVERRIDE").is_some() {
-            let result = validation::lane_target(0);
+    fn accept_refuses_forbidden_data_home_before_spawning() {
+        const ROOT: &str = "ACCEPT_GATE_FORBIDDEN_DATA_OVERRIDE";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let work = root.join("repo");
+            fs::create_dir(&work).unwrap();
+            let tree = repo(&work);
+            let store = report_store(&root.join("config"));
+            fs::write(work.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
+            fs::write(work.join("marker.py"), "from pathlib import Path\nPath('started').touch()\n").unwrap();
+            let python = common::python().replace('\\', "/");
+            let command = format!("\"{python}\" marker.py");
+            unit_with_run(&store, "candidate.txt", &command, &tree);
+            fs::write(
+                store.join("modules.md"),
+                format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `{command}`\n"),
+            )
+            .unwrap();
+
+            let result = orch::record_accept(&store, "m", &work);
+            let rows = orch::evidence(&store, "u").unwrap();
             assert!(
-                result.is_err_and(|error| error.kind == "default_home_forbidden"),
-                "a data-home configuration failure must reach the lane caller"
+                store.join("evidence/environment.jsonl").is_file(),
+                "ACCEPT must reach the scratch build setup before resolving the build lane"
+            );
+            assert!(
+                result.as_ref().is_err_and(|error| error.kind == "default_home_forbidden")
+                    && !work.join("started").exists()
+                    && rows.iter().all(|row| row.kind != "accept"),
+                "forbidden data home must abort ACCEPT before spawning or writing an accept row: {:?}",
+                result.as_ref().map(|run| (run.exit_code, &run.output))
             );
             return;
         }
@@ -2601,16 +2699,16 @@ print(json.dumps(row))
         let status = axiom::base::proc::cmd(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "installed_evidence::numbered_lane_propagates_data_home_configuration_failure",
+                "installed_evidence::accept_refuses_forbidden_data_home_before_spawning",
+                "--nocapture",
             ])
-            .env("ACCEPT_GATE_FORBIDDEN_DATA_OVERRIDE", "1")
+            .env(ROOT, root.path())
             .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
             .env("AXIOM_HOME", root.path().join("config"))
             .env("AXIOM_DATA_HOME", root.path().join("data"))
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(!root.path().join("config/build-lanes").exists());
     }
 
     #[test]
