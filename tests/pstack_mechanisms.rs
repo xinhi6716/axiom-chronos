@@ -575,6 +575,27 @@ fn indirect_prompt_wording_assertions_are_refused() {
             }
         }
         #[test]
+        fn typed_path_and_text() {
+            let path: &str = "agents/dispatcher.md";
+            let text: String = fs::read_to_string(root.join(path)).unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        #[test]
+        fn borrowed_tuple_table() {
+            let cases: &[(&str, &str)] = &[("agents/dispatcher.md", "dispatch words")];
+            for &(asset, phrase) in cases {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert!(text.contains(phrase));
+            }
+        }
+        #[test]
+        fn shadowed_prompt() {
+            let data = WISH;
+            for (data, label) in [("artifacts/run.log", "artifacts/")] {
+                assert!(data.contains(label));
+            }
+        }
+        #[test]
         fn non_prompt_table_field() {
             for (label, asset) in [("agents/dispatcher.md", "artifacts/run.log")] {
                 let text = fs::read_to_string(root.join(asset)).unwrap();
@@ -616,6 +637,8 @@ fn indirect_prompt_wording_assertions_are_refused() {
             "direct_read",
             "path_alias",
             "tuple_table",
+            "typed_path_and_text",
+            "borrowed_tuple_table",
         ],
         "must detect indirect wording pins without flagging behavior or size checks"
     );
