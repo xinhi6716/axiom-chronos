@@ -517,7 +517,7 @@ class Requests:
                 if 'completed_error' in response:
                     turn = {'id': 'fixture-failed', 'status': 'failed', 'error': response['completed_error']}
                     print(json.dumps({'id': row['id'], 'result': {'turn': turn}}), flush=True)
-                    print(json.dumps({'method': 'turn/completed', 'params': {'turn': turn}}), flush=True)
+                    print(json.dumps({'method': 'turn/completed', 'params': {'threadId': row['params']['threadId'], 'turn': turn}}), flush=True)
                 else:
                     print(json.dumps({'id': row['id'], **response}), flush=True)
             else:
