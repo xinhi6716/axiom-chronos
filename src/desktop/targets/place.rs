@@ -1,4 +1,6 @@
 use gpui_kit::*;
+#[cfg(windows)]
+use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::HMONITOR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place { Secondary, Offscreen }
@@ -38,6 +40,22 @@ pub(crate) fn window_inputs(chosen: &Chosen, size: Size<Pixels>) -> WindowInputs
  }
 }
 pub(crate) fn may_show(monitor_is_primary: bool) -> bool { !monitor_is_primary }
+
+#[cfg(windows)]
+struct NativeMonitor {
+    id: HMONITOR,
+    bounds: RECT,
+    primary: bool,
+}
+
+#[cfg(windows)]
+fn verify_native_geometry(
+    _: Result<RECT, String>,
+    _: Result<Vec<NativeMonitor>, String>,
+    _: Option<(HMONITOR, HMONITOR)>,
+) -> Result<(), String> {
+    Err("not_implemented".into())
+}
 #[cfg(test)]
 fn offscreen_origin_outside_displays(origin: Point<Pixels>, displays: &[DisplayInfo]) -> bool {
  displays.iter().all(|display| {
@@ -135,6 +153,49 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
 mod tests {
  use super::*;
  use std::prelude::v1::test;
+
+ #[cfg(windows)]
+ fn native_rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+  RECT { left, top, right, bottom }
+ }
+
+ #[cfg(windows)]
+ fn native_monitors() -> Vec<NativeMonitor> {
+  vec![
+   NativeMonitor { id: 1usize as HMONITOR, bounds: native_rect(0, 0, 100, 100), primary: true },
+   NativeMonitor { id: 2usize as HMONITOR, bounds: native_rect(-100, 0, 0, 100), primary: false },
+  ]
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn native_offscreen_allows_no_positive_area_intersection() {
+  let primary_only = || native_monitors().into_iter().take(1).collect();
+  let verify = |rect| verify_native_geometry(Ok(rect), Ok(primary_only()), None);
+  assert!(verify(native_rect(-95, -90, -1, -1)).is_ok(), "a fully offscreen window must pass on a single monitor");
+  assert!(verify(native_rect(-50, 0, 0, 90)).is_ok(), "touching only the monitor edge is offscreen");
+  assert!(verify(native_rect(-50, 0, 1, 90)).is_err(), "any positive overlap must refuse show");
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn native_secondary_requires_the_selected_nonprimary_monitor() {
+  let primary = 1usize as HMONITOR;
+  let secondary = 2usize as HMONITOR;
+  let verify = |rect, landed| verify_native_geometry(Ok(rect), Ok(native_monitors()), Some((secondary, landed)));
+  assert!(verify(native_rect(-99, 1, -1, 99), secondary).is_ok(), "the selected secondary monitor must pass");
+  assert!(verify(native_rect(-99, 1, -1, 99), primary).is_err(), "the wrong monitor must refuse show");
+  assert!(verify(native_rect(-99, 1, 1, 99), secondary).is_err(), "a secondary window must not overlap the primary monitor");
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn native_geometry_preserves_query_failures() {
+  let rect = native_rect(-95, -90, -1, -1);
+  assert_eq!(verify_native_geometry(Err("window query failed".into()), Ok(native_monitors()), None).unwrap_err(), "window query failed");
+  assert_eq!(verify_native_geometry(Ok(rect), Err("monitor query failed".into()), None).unwrap_err(), "monitor query failed");
+  assert!(verify_native_geometry(Ok(rect), Ok(Vec::new()), None).is_err(), "an empty monitor inventory must refuse show");
+ }
 
  fn displays() -> Vec<DisplayInfo> {
   vec![

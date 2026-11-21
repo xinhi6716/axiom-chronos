@@ -81,6 +81,19 @@ fn finish_check(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
 }
 
 #[gpui_kit::test]
+fn usage_evolve_opens_the_planned_notice(cx: &mut TestAppContext) {
+    let recording = Rc::new(Recording::default());
+    let mut initial = demo::state();
+    initial.backend = Some(Box::new(Fake(recording.clone())));
+    let (window, state) = open(cx, initial);
+    view(cx, window, &state, Screen::Usage);
+    click(cx, window, "evolve-open");
+    assert!(shown(cx, window, "evolve-planned-notice"), "the Usage Auto-evolve action must open the registered 3.1 notice");
+    assert_eq!(recording.checks.get(), 0, "the planned notice must not check a live loop");
+    assert!(recording.starts.borrow().is_empty(), "the planned notice must not start a live loop");
+}
+
+#[gpui_kit::test]
 fn navigation_refresh_open_and_cancel_never_start(cx: &mut TestAppContext) {
     let recording = Rc::new(Recording::default());
     let mut initial = demo::state();
