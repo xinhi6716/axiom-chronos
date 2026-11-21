@@ -38,6 +38,7 @@ code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs
 tests = [
   { fn = "tests/design_arms.rs::prototype_result_recorded_as_ruling_input", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::prototype_scratch_matches_base_scratch_root", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::prototype_gate_keeps_incomplete_decisions_parked", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]

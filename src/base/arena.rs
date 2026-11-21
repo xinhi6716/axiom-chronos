@@ -108,7 +108,7 @@ pub struct ArenaSummary {
 }
 
 impl ArenaKind {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Design => "design",
             Self::Map => "map",

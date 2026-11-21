@@ -1,6 +1,6 @@
 use super::{
     canonical, dir_under, existing_dir, io_error, load, lock_path, save, ArenaRecord, Frame, Judge,
-    Run, Synthesis,
+    Run,
 };
 use crate::{
     base::{
@@ -141,11 +141,7 @@ pub(super) fn arm_verify(value: &Value) -> Option<ArmVerify> {
     })
 }
 
-fn prototype_decision(synthesis: &Synthesis, subject: &str) -> Res<PrototypeDecision> {
-    let proof = synthesis
-        .evidence
-        .get("prototype")
-        .ok_or_else(|| inconsistent(subject, "missing recorded prototype decision"))?;
+fn prototype_decision(proof: &Value, subject: &str) -> Res<PrototypeDecision> {
     let decision = &proof["decision"];
     let error = || inconsistent(subject, "invalid recorded prototype decision");
     let text = super::nonempty(&decision["text"]).ok_or_else(error)?;
@@ -211,12 +207,8 @@ pub fn active(store: &Path, subject: &str) -> Res<Option<ArenaSummary>> {
     };
     let closed: Option<ArenaRecord> = load(&root.join("closed.json"))?;
     let ready: Option<Run> = load(&root.join("ready.json"))?;
-    let merge_eligible = kind != ArenaKind::Prototype;
     if closed.as_ref().is_some_and(|record| {
-        record.id != frame.id
-            || record.kind != frame.kind
-            || record.merge_eligible != merge_eligible
-            || ready.as_ref() != Some(&record.run)
+        record.id != frame.id || record.kind != frame.kind || ready.as_ref() != Some(&record.run)
     }) {
         return Err(inconsistent(
             subject,
@@ -232,7 +224,9 @@ pub fn active(store: &Path, subject: &str) -> Res<Option<ArenaSummary>> {
         closed: closed.is_some(),
         reframe: false,
         one_way_door: frame.task.one_way_door,
-        merge_eligible,
+        merge_eligible: closed
+            .as_ref()
+            .map_or(kind != ArenaKind::Prototype, |record| record.merge_eligible),
         arms: Vec::new(),
         judge: JudgeOutcome::Skipped {
             failures: Vec::new(),
@@ -290,7 +284,11 @@ pub fn active(store: &Path, subject: &str) -> Res<Option<ArenaSummary>> {
             })
             .collect();
         if kind == ArenaKind::Prototype {
-            result.prototype = Some(prototype_decision(synthesis, subject)?);
+            result.prototype = synthesis
+                .evidence
+                .get("prototype")
+                .map(|proof| prototype_decision(proof, subject))
+                .transpose()?;
         }
     }
     Ok(Some(result))
