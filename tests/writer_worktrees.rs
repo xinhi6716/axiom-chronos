@@ -1743,11 +1743,19 @@ fn am121_requeues_legacy_gated_commit_pruned_by_git() {
     }
 }
 
-fn am121_legacy_paused_writer(f: &Fixture) -> wt::Writer {
+fn am121_legacy_paused_writer(f: &Fixture, committed: bool) -> wt::Writer {
     claim(f, "attempt-1");
     let writer = f.writer("a");
-    fs::write(writer.path.join("resume-me"), "saved WIP").unwrap();
+    let head = if committed {
+        Some(Fixture::commit(&writer.path, "resume-me", "saved work"))
+    } else {
+        fs::write(writer.path.join("resume-me"), "saved WIP").unwrap();
+        None
+    };
     wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", wt::Disposition::Paused).unwrap();
+    if let Some(head) = head {
+        assert_eq!(git(&writer.path, &["rev-parse", "HEAD"]), head, "pause keeps already committed work");
+    }
     let admin = git(&writer.path, &["rev-parse", "--absolute-git-dir"]);
     fs::remove_file(Path::new(&admin).join("axiom-writer")).unwrap();
     Ledger::open(&f.home)
@@ -1760,7 +1768,7 @@ fn am121_legacy_paused_writer(f: &Fixture) -> wt::Writer {
 #[test]
 fn am121_legacy_paused_writer_resumes_its_checkpoint() {
     let f = Fixture::new();
-    let old = am121_legacy_paused_writer(&f);
+    let old = am121_legacy_paused_writer(&f, false);
     claim(&f, "attempt-2");
     let resumed = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
     assert!(
@@ -1773,20 +1781,38 @@ fn am121_legacy_paused_writer_resumes_its_checkpoint() {
 }
 
 #[test]
-fn am121_legacy_paused_writer_refuses_replacement_at_the_same_checkpoint() {
+fn am121_legacy_paused_writer_resumes_already_committed_work() {
     let f = Fixture::new();
-    let old = am121_legacy_paused_writer(&f);
-    let path = old.path.to_str().unwrap();
-    git(&f.repo, &["worktree", "remove", "--", path]);
-    git(&f.repo, &["worktree", "add", "--", path, &old.branch]);
-    let result = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
+    let old = am121_legacy_paused_writer(&f, true);
+    let head = git(&old.path, &["rev-parse", "HEAD"]);
+    claim(&f, "attempt-2");
+    let resumed = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
     assert!(
-        matches!(result, Err(e) if e.kind == "ownership_conflict"),
-        "a replacement with the same branch and WIP must not inherit legacy ownership"
+        matches!(&resumed, Ok(writer) if writer.path == old.path && writer.base == old.base),
+        "a legacy paused writer that committed its work must reopen on its saved base: {resumed:?}"
     );
-    let admin = git(&old.path, &["rev-parse", "--absolute-git-dir"]);
-    assert!(!Path::new(&admin).join("axiom-writer").exists());
-    assert_eq!(git(&old.path, &["show", "HEAD:resume-me"]), "saved WIP");
+    assert_eq!(git(&old.path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&old.path, &["show", "HEAD:resume-me"]), "saved work");
+    wt::settle_writer(&f.store, &f.repo, "a", "attempt-2", wt::Disposition::Paused).unwrap();
+}
+
+#[test]
+fn am121_legacy_paused_writer_refuses_replacement_at_the_same_checkpoint() {
+    for (committed, contents) in [(false, "saved WIP"), (true, "saved work")] {
+        let f = Fixture::new();
+        let old = am121_legacy_paused_writer(&f, committed);
+        let path = old.path.to_str().unwrap();
+        git(&f.repo, &["worktree", "remove", "--", path]);
+        git(&f.repo, &["worktree", "add", "--", path, &old.branch]);
+        let result = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
+        assert!(
+            matches!(result, Err(e) if e.kind == "ownership_conflict"),
+            "a replacement with the same branch and checkpoint must not inherit legacy ownership"
+        );
+        let admin = git(&old.path, &["rev-parse", "--absolute-git-dir"]);
+        assert!(!Path::new(&admin).join("axiom-writer").exists());
+        assert_eq!(git(&old.path, &["show", "HEAD:resume-me"]), contents);
+    }
 }
 
 #[test]
