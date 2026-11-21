@@ -281,6 +281,10 @@ fn unit_adding_comments_gets_comment_review() {
             let models = policy::effective_models(Some(&home), &store).unwrap().models;
             let scope = ["lib.rs".to_owned()];
             let tree = orch::snapshot(&repo, &scope);
+            orch::append_evidence(&store, "unit", &orch::Evidence {
+                kind:"verify".into(), command:"fixture check".into(), exit_code:0,
+                commit:tree.clone(), ts:base::now_iso(),
+            }).unwrap();
             let result = lanes::run(&ReviewInput {
                 home: &home, store: &store, repo: &repo, unit:"unit",
                 author: base::Family::Anthropic, core_model: "opus", models: &models,
@@ -290,6 +294,50 @@ fn unit_adding_comments_gets_comment_review() {
             }, &[]);
             assert!(matches!(result, Ok(ref findings) if findings.len() == 1 && findings[0].lane == Lane::CommentSicko),
                 "added comments must select a fresh comment review on the verified diff: {result:?}");
+        });
+}
+
+#[test]
+fn lane_refuses_tree_without_current_verified_receipt() {
+    with_fake_seats("lane_refuses_tree_without_current_verified_receipt",
+        json!({"adversaries":["gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            fs::write(repo.join("lib.rs"), "fn changed() {}\n").unwrap();
+            let home = root.join("home");
+            let models = policy::effective_models(Some(&home), &store).unwrap().models;
+            let scope = ["lib.rs".to_owned()];
+            let tree = orch::snapshot(&repo, &scope);
+            let result = lanes::run(&ReviewInput {
+                home: &home, store: &store, repo: &repo, unit:"unit",
+                author: base::Family::Anthropic, core_model: "opus", models: &models,
+                packet: ReviewPacket {
+                    intent: "verify intent", scope: &scope, contract:&[], base_tree:"HEAD", verified_tree:&tree,
+                },
+            }, &[Lane::Adversary]);
+            assert!(matches!(result, Err(ref error) if error.kind == "no_review_tree") && !root.join("codex.jsonl").exists(),
+                "a matching snapshot without successful verify evidence must refuse before launching: {result:?}");
+        });
+}
+
+#[test]
+fn unknown_review_author_never_satisfies_an_independence_gate() {
+    with_fake_seats("unknown_review_author_never_satisfies_an_independence_gate",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let home = root.join("home");
+            let models = policy::effective_models(Some(&home), &store).unwrap().models;
+            let scope = ["lib.rs".to_owned()];
+            let tree = orch::snapshot(&repo, &scope);
+            let result = lanes::run(&ReviewInput {
+                home: &home, store: &store, repo: &repo, unit:"unit",
+                author: base::Family::Unknown, core_model: "opus", models: &models,
+                packet: ReviewPacket {
+                    intent: "verify intent", scope: &scope, contract:&[], base_tree:"HEAD", verified_tree:&tree,
+                },
+            }, &[Lane::Judge]);
+            assert!(matches!(result, Err(ref error) if error.kind == "unknown_family")
+                && !root.join("codex.jsonl").exists(),
+                "an unknown author cannot establish an independent judge: {result:?}");
         });
 }
 

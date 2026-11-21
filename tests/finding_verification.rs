@@ -176,6 +176,30 @@ fn verifier_same_family_as_reviewer_refused() {
 }
 
 #[test]
+fn concurrent_verification_publishes_one_current_check() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let other = AppServer::new(common::fake_codex(&[
+        &format!("--fake-script={}", f.script.display()),
+    ])).with_slots_home(f.store.join("other-slots"));
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            barrier.wait();
+            fv::verify_review(&other, &f.store, "u1", &f.store).unwrap();
+        });
+        barrier.wait();
+        f.check();
+        worker.join().unwrap();
+    });
+    let history = base::events::read_events(&f.store, 0).unwrap();
+    assert_eq!(history.iter().filter(|event| event.kind == "finding_verified").count(), 1,
+        "concurrent verifiers must publish one durable check for the same current review and tree");
+    assert_eq!(orch::evidence(&f.store, "u1").unwrap().iter().filter(|row| row.kind == "checked").count(), 1);
+}
+
+#[test]
 fn security_finding_is_never_auto_rejected() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("rejected"));
