@@ -39,6 +39,21 @@ pub fn fake_codex(flags: &[&str]) -> Vec<String> {
     command.extend(flags.iter().map(|flag| flag.to_string()));
     command
 }
+
+pub fn tiered_usage_script(path: &Path) {
+    use serde_json::json;
+    let half = json!({"inputTokens":150000,"cachedInputTokens":25000,"outputTokens":400});
+    let total = json!({"inputTokens":300000,"cachedInputTokens":50000,"outputTokens":800});
+    let cases = [
+        ("meter-split", vec![json!({"total":half,"last":half}), json!({"total":total,"last":half})]),
+        ("meter-single", vec![json!({"total":total,"last":total})]),
+        ("meter-aggregate", vec![json!({"total":total})]),
+    ];
+    let rows = cases.iter().map(|(name, updates)| {
+        json!({"match":name,"reply":{"answer":"done"},"usage_updates":updates})
+    }).collect::<Vec<_>>();
+    std::fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
+}
 pub fn tested_codex_flag() -> String {
     format!(
         "--fake-version=codex-cli {}",

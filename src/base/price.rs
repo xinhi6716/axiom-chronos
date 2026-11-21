@@ -26,6 +26,23 @@ pub struct CodexUsage {
     pub output: u64,
 }
 
+impl CodexUsage {
+    pub(crate) fn from_tokens(value: &serde_json::Value) -> Option<Self> {
+        let input = value["inputTokens"].as_u64()?;
+        let cached_input = value["cachedInputTokens"].as_u64()?;
+        let output = value["outputTokens"].as_u64()?;
+        (cached_input <= input).then_some(Self { input, cached_input, output })
+    }
+
+    pub(crate) fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            input: self.input.checked_add(other.input)?,
+            cached_input: self.cached_input.checked_add(other.cached_input)?,
+            output: self.output.checked_add(other.output)?,
+        })
+    }
+}
+
 struct CodexRate {
     model: &'static str,
     rates: [f64; 3],
@@ -92,6 +109,23 @@ const CODEX_RATES: &[CodexRate] = &[
 
 pub fn codex_usd(model: &str, usage: &CodexUsage) -> Option<f64> {
     codex_price(model, usage).map(|price| price.usd)
+}
+
+pub(crate) fn codex_has_context_tier(model: &str) -> bool {
+    CODEX_RATES.iter().any(|row| row.model == without_date(model) && row.long_context_after.is_some())
+}
+
+pub(crate) fn codex_report_usd(model: &str, report: &serde_json::Value) -> Option<f64> {
+    let total = CodexUsage::from_tokens(&report["usage"])?;
+    if !codex_has_context_tier(model) {
+        return codex_usd(model, &total);
+    }
+    let requests = report["request_usage"].as_array().filter(|requests| !requests.is_empty())?;
+    let (observed, usd) = requests.iter().try_fold((CodexUsage::default(), 0.0), |(sum, usd), row| {
+        let usage = CodexUsage::from_tokens(row)?;
+        Some((sum.checked_add(usage)?, usd + codex_usd(model, &usage)?))
+    })?;
+    (observed == total && usd.is_finite()).then_some(usd)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -39,9 +39,9 @@ fn priced_receipt_and_render() {
     assert_eq!(
         receipt.parts[0].usage,
         Some(Usage {
-            input: 1_000_000,
-            cached_input: 0,
-            output: 100_000
+            input: Some(1_000_000),
+            cached_input: Some(0),
+            output: Some(100_000)
         })
     );
     assert_eq!(receipt.parts[1].label, "review");
@@ -67,14 +67,17 @@ fn unknown_costs_and_serialization() {
     assert_eq!(
         unknown_model.usage,
         Some(Usage {
-            input: 1,
-            cached_input: 0,
-            output: 1
+            input: Some(1),
+            cached_input: Some(0),
+            output: Some(1)
         })
     );
     let null = codex_part("codex", "gpt-6.1-terra", &Value::Null, 1);
     assert_eq!(null.cost, Cost::Unknown);
     assert_eq!(null.usage, None);
+    let partial = codex_part("codex", "gpt-6.2-astra", &json!({"inputTokens":0}), 1);
+    assert_eq!(partial.cost, Cost::Unknown);
+    assert_eq!(partial.usage, Some(Usage { input: Some(0), cached_input: None, output: None }));
     for usage in [
         json!({}),
         json!([]),

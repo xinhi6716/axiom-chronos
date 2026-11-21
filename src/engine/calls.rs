@@ -6,9 +6,9 @@ use crate::{
     base::{self, Failure, Res},
     codex::{AppServer, RunRequest},
     seams::{self, ClaudeRequest},
-    usage::price::{self, CodexUsage},
+    usage::price,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 pub struct EngineCall<'a> {
     pub role: Role,
@@ -45,24 +45,17 @@ fn codex_call(
     let input = u["inputTokens"].as_u64();
     let cached = u["cachedInputTokens"].as_u64();
     let output = u["outputTokens"].as_u64();
-    let usd = match (input, cached, output) {
-        (Some(input), Some(cached_input), Some(output)) => price::codex_usd(
-            &model,
-            &CodexUsage {
-                input,
-                cached_input,
-                output,
-            },
-        ),
-        _ => None,
+    let uncached = input.zip(cached).and_then(|(input, cached)| input.checked_sub(cached));
+    let usd = price::codex_report_usd(&model, &report);
+    let unpriced = if usd.is_some() { Some(0) } else {
+        input.zip(output).and_then(|(input, output)| input.checked_add(output))
     };
-    budgets::record(
+    budgets::record_receipt(
         store,
         c.role,
-        &model,
-        usd,
-        input.unwrap_or(0),
-        output.unwrap_or(0),
+        &json!({"model":model,"usd":usd,"input_tokens":input,"cached_input_tokens":cached,
+            "uncached_input_tokens":uncached,"output_tokens":output,"unpriced_tokens":unpriced,
+            "usage_unknown":input.is_none() || output.is_none() || uncached.is_none()}),
         c.case,
     )?;
     if report["status"] != "completed" {
