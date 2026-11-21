@@ -56,7 +56,10 @@ fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<S
     if let Some(runner) = LINUX_RUNNER.get() {
         return runner(repo, text, timeout);
     }
-    Err(Failure::new("not_implemented", "missing Linux runner"))
+    Err(Failure::new(
+        "platform_unavailable",
+        "Linux validation runner is not installed",
+    ))
 }
 
 #[derive(Deserialize, PartialEq, Eq)]

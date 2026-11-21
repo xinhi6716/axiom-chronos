@@ -2431,15 +2431,18 @@ mod installed_evidence {
     }
 
     fn ci_and_linux(root: &Path, work: &Path) {
-        let runner = validation::LINUX_RUNNER.get().unwrap();
-        let run = runner(
-            work,
-            "test -f candidate.txt && test -d \"$AXIOM_HOME\" && printf linux-gate",
-            Duration::from_secs(30),
-        )
-        .unwrap();
-        assert!(run.exit_code == 0 && run.output == "linux-gate" && !run.timed_out,
-            "the installed Linux runner must execute in the requested repository with a scratch home: {}", run.output);
+        assert!(validation::LINUX_RUNNER.get().is_some());
+        #[cfg(target_os = "linux")]
+        {
+            let run = validation::LINUX_RUNNER.get().unwrap()(
+                work,
+                "test -f candidate.txt && test -d \"$AXIOM_HOME\" && printf linux-gate",
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            assert!(run.exit_code == 0 && run.output == "linux-gate" && !run.timed_out,
+                "the installed Linux runner must execute in the requested repository with a scratch home: {}", run.output);
+        }
 
         let tree = orch::snapshot(work, &[".".into()]);
         let windows = full_row(&tree, "windows", 0);
@@ -2611,6 +2614,7 @@ print(json.dumps(row))
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn linux_validation_uses_a_scratch_home_on_its_host() {
         let work = tempfile::tempdir().unwrap();
         fs::write(work.path().join("candidate.txt"), "candidate").unwrap();

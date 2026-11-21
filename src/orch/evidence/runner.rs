@@ -115,10 +115,19 @@ pub(in crate::orch) fn record_accept_with_lane(
         .iter()
         .map(|u| {
             crate::orch::validation::gates::check_unit_ceiling(store, repo, &u.id)?;
-            unit_brief(store, &u.id).map(|b| b.scope)
+            if u.brief.is_empty() {
+                return Err(Failure::new(
+                    "no_brief",
+                    format!("unit {} has no brief", u.id),
+                ));
+            }
+            let text = std::fs::read_to_string(&u.brief).map_err(io)?;
+            super::super::parse_brief(&text)
+                .map(|brief| brief.scope)
+                .map_err(|why| invalid(format!("brief {} {why}", u.brief)))
         })
         .collect::<Res<Vec<_>>>()?;
-    let candidate = snapshot(repo, &m.paths);
+    let candidate = required_snapshot(repo, &m.paths)?;
     let (result, lane) = run_scratch(
         store,
         &m.accept_command,
@@ -126,7 +135,9 @@ pub(in crate::orch) fn record_accept_with_lane(
         &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
         Build::Accept(module),
     )?;
-    if snapshot(repo, &m.paths) != candidate {
+    let scopes_and_module = scopes.iter().chain(std::iter::once(&m.paths));
+    let mut trees = snapshots::scoped_snapshots(repo, scopes_and_module)?;
+    if trees.pop().as_deref() != Some(candidate.as_str()) {
         return Err(Failure::new(
             "validation_key_stale",
             "ACCEPT changed the candidate; discarded its unit results",
@@ -143,19 +154,15 @@ pub(in crate::orch) fn record_accept_with_lane(
         &owner,
     )?;
     base::atomic_write(&accept_output_path(store, module), result.output.as_bytes()).map_err(io)?;
-    for (u, scope) in units.into_iter().zip(scopes) {
-        append_check(
-            store,
-            &u.id,
-            repo,
-            &row(
-                "accept",
-                &m.accept_command,
-                result.exit_code,
-                snapshot(repo, &scope),
-            ),
-        )?;
-    }
+    let checks = units
+        .into_iter()
+        .zip(trees)
+        .map(|(unit, tree)| {
+            let check = row("accept", &m.accept_command, result.exit_code, tree);
+            (unit, check)
+        })
+        .collect::<Vec<_>>();
+    carry::append_accept_checks(store, repo, &m, &checks)?;
     Ok((result, lane))
 }
 pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {

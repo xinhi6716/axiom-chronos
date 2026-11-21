@@ -1,5 +1,66 @@
 use super::*;
 
+pub(super) fn append_accept_checks(
+    store: &Path,
+    repo: &Path,
+    spec: &super::super::Module,
+    checks: &[(super::super::Unit, Evidence)],
+) -> Res<()> {
+    let published = with_lock(store, false, || {
+        let module = spec.id.as_str();
+        let units = read_units(store)?;
+        let active = units.iter()
+            .filter(|unit| unit.track == module && unit.superseded_by().is_none());
+        let latest = active.collect::<Vec<_>>();
+        if latest.len() != checks.len()
+            || latest.iter().zip(checks).any(|(current, (expected, _))| {
+                current.id != expected.id || current.brief != expected.brief
+            })
+        {
+            return Err(Failure::new(
+                "conflict",
+                format!("module {module} units or briefs changed during ACCEPT"),
+            ));
+        }
+        if !map(store)?.modules.iter().any(|current| {
+            current.id == module && current.paths == spec.paths
+                && current.accept_command == spec.accept_command && current.contract == spec.contract
+        }) {
+            return Err(Failure::new("conflict", format!("module {module} changed during ACCEPT")));
+        }
+        let mut pending = Vec::with_capacity(checks.len());
+        for (unit, (_, check)) in latest.into_iter().zip(checks) {
+            let rows = evidence(store, &unit.id)?;
+            if may_carry(&rows, check) {
+                return Ok(false);
+            }
+            pending.push((unit, rows, check));
+        }
+        for (unit, mut rows, check) in pending {
+            let path = store.join("reports").join(format!("{}.evidence.tsv", unit.id));
+            crate::storage::archive::restore(&path).map_err(io)?;
+            rows.push(stamp_row(store, check)?);
+            write_evidence_rows(&path, &rows)?;
+            update_unit_state_from_rows(store, unit, &rows, true)?;
+        }
+        Ok(true)
+    })?;
+    if !published {
+        for (unit, check) in checks {
+            append_check(store, &unit.id, repo, check)?;
+        }
+    }
+    Ok(())
+}
+
+fn may_carry(rows: &[Evidence], check: &Evidence) -> bool {
+    check.exit_code == 0
+        && std::env::var_os(CARRY_ENV).as_deref() != Some(std::ffi::OsStr::new("0"))
+        && rows.iter().rposition(|r| r.kind == "review").is_some_and(|index| {
+            rows[index].commit != check.commit && review_passes(rows, index)
+        })
+}
+
 fn changed_paths(repo: &Path, from: &str, to: &str) -> Option<std::collections::BTreeSet<String>> {
     let from = from.strip_prefix("tree:").filter(|s| !s.is_empty())?;
     let to = to.strip_prefix("tree:").filter(|s| !s.is_empty())?;
@@ -54,11 +115,7 @@ pub(super) fn append_check_with_requirements(
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         let rs = evidence(store, unit)?;
         let mut peers = Vec::new();
-        if check.exit_code == 0
-            && rs
-                .iter()
-                .any(|r| r.kind == "review" && r.commit != check.commit)
-        {
+        if may_carry(&rs, check) {
             for other in units
                 .iter()
                 .filter(|u| u.id != unit && u.track == target.track)
