@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+use axiom::desktop::targets::place::WindowRole;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub rect: (i32, i32, i32, i32),
@@ -54,6 +56,23 @@ pub struct WinInfo {
     pub rect: (i32, i32, i32, i32),
     pub visible: bool,
 }
+
+pub fn select_window(
+    windows: &[WinInfo], pid: u32, _wanted: WindowRole,
+    _role_of: impl Fn(usize) -> Option<WindowRole>,
+) -> Result<usize, String> {
+    windows.iter().rev().filter(|window| window.pid == pid && window.visible)
+        .filter_map(|window| {
+            let (left, top, right, bottom) = window.rect;
+            let width = i64::from(right) - i64::from(left);
+            let height = i64::from(bottom) - i64::from(top);
+            (width > 0 && height > 0).then(|| (i128::from(width) * i128::from(height), window.hwnd))
+        })
+        .max_by_key(|&(area, _)| area)
+        .map(|(_, hwnd)| hwnd)
+        .ok_or_else(|| "no visible application window".into())
+}
+
 pub fn window_violations(
     windows: &[WinInfo],
     monitors: &[Monitor],

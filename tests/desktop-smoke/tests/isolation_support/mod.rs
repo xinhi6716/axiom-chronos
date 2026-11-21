@@ -265,37 +265,11 @@ fn spawn_isolated<T>(
     record(path, pid, start);
     Ok((launched, start, observer))
 }
-struct Search {
-    pid: u32,
-    hwnd: HWND,
-    area: i64,
-}
-unsafe extern "system" fn visit_largest(hwnd: HWND, param: LPARAM) -> i32 {
-    let search = &mut *(param as *mut Search);
-    let mut pid = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
-        let mut rect: RECT = mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) != 0 {
-            let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
-            if area > search.area {
-                search.area = area;
-                search.hwnd = hwnd;
-            }
-        }
-    }
-    1
-}
 pub fn main_window(pid: u32) -> Result<HWND, String> {
-    let mut search = Search { pid, hwnd: std::ptr::null_mut(), area: 0 };
-    unsafe {
-        EnumWindows(Some(visit_largest), &mut search as *mut _ as LPARAM);
-    }
-    if search.hwnd.is_null() {
-        Err("no visible application window".into())
-    } else {
-        Ok(search.hwnd)
-    }
+    use axiom::desktop::targets::place::WindowRole;
+    let mut snapshot = WindowSnapshot { pid, windows: Vec::new(), errors: Vec::new() };
+    unsafe { EnumWindows(Some(visit_watched_window), &mut snapshot as *mut _ as LPARAM); }
+    select_window(&snapshot.windows, pid, WindowRole::Main, |_| None).map(|hwnd| hwnd as HWND)
 }
 pub fn launch_watched(
     exe: &Path,

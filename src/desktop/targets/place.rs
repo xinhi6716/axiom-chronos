@@ -2,6 +2,8 @@ use gpui_kit::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place { Secondary, Offscreen }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRole { Main, Mini }
 impl Place {
  pub fn key(self) -> &'static str { match self { Self::Secondary => "secondary", Self::Offscreen => "offscreen" } }
  pub fn from_key(value: &str) -> Option<Self> { match value { "secondary" => Some(Self::Secondary), "offscreen" => Some(Self::Offscreen), _ => None } }

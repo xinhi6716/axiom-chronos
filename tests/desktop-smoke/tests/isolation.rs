@@ -7,6 +7,35 @@ mod isolation_support;
 mod release_support;
 
 #[test]
+fn mini_journey_selects_its_window_with_main_still_visible() {
+    use axiom::desktop::targets::place::WindowRole::{Main, Mini};
+    use isolation_support::{select_window, WinInfo};
+
+    let pid = 101;
+    let main = WinInfo { hwnd: 1, pid, rect: (-3000, -3000, -1720, -2200), visible: true };
+    let mini = WinInfo { hwnd: 2, pid, rect: (-3000, -3000, -2620, -2480), visible: true };
+    let role = |hwnd| match hwnd {
+        1 => Some(Main),
+        2 | 3 => Some(Mini),
+        _ => None,
+    };
+    let windows = [main.clone(), mini.clone()];
+    assert_eq!(select_window(&windows, pid, Mini, role), Ok(mini.hwnd),
+        "a Mini journey must select Mini with the larger main window still visible");
+    assert_eq!(select_window(&windows, pid, Main, role), Ok(main.hwnd),
+        "a main journey must select the main window when Mini is also visible");
+    let hidden_mini = WinInfo { visible: false, ..mini.clone() };
+    let foreign_mini = WinInfo { pid: 202, ..mini.clone() };
+    for ineligible in [hidden_mini, foreign_mini] {
+        assert!(select_window(&[main.clone(), ineligible], pid, Mini, role).is_err(),
+            "a missing visible Mini owned by the session must fail without falling back to main");
+    }
+    let second_mini = WinInfo { hwnd: 3, ..mini.clone() };
+    assert!(select_window(&[main, mini, second_mini], pid, Mini, role).is_err(),
+        "two visible windows marked Mini must fail as ambiguous");
+}
+
+#[test]
 fn late_window_on_primary_fails() {
     use isolation_support::*;
     let monitors = placement::layout();
