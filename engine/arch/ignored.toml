@@ -471,7 +471,7 @@ test = "live_graph_ab"
 reason = "starts real Claude sessions when AXIOM_AB_CLAUDE is set"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIOM_AB_CLAUDE to the JSON argv and AXIOM_AB_OUT to the evidence directory. Run cargo test --locked --offline --test graph_ab_live -- --ignored --exact live_graph_ab. Retain report.json and report.md from AXIOM_AB_OUT."
+runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIOM_AB_CLAUDE to the JSON argv and AXIOM_AB_OUT to the evidence directory. Run cargo test --locked --offline --test graph_ab_live -- --ignored --exact live_graph_ab. Retain report.json and report.md from AXIOM_AB_OUT, including when the command exits nonzero because the measurement is incomplete or unavailable."
 
 [[ignore]]
 file = "tests/graph_seed_words.rs"

@@ -41,10 +41,13 @@ fn session_usage(argv: &[String], prompt: &str, repo: &Path, home: &Path) -> Res
         .args(["--output-format", "json", prompt])
         .current_dir(repo)
         .output()?;
+    if !output.status.success() {
+        return Ok(RunUsage::default());
+    }
     let session = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .and_then(|v| v["session_id"].as_str().map(str::to_owned));
-    let mut locations = Locations::from_env().unwrap();
+    let mut locations = Locations::from_env()?;
     locations.home = home.to_path_buf();
     // Only accept a transcript in this fresh working directory.
     let project = locations
@@ -258,7 +261,7 @@ fn live_graph_ab() -> Result<()> {
     let out = std::env::var_os("AXIOM_AB_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo_root().join("target/graph-ab"));
-    run_ab(
+    let report = run_ab(
         std::env::var("AXIOM_AB_CLAUDE").ok(),
         &out,
         AbOptions {
@@ -268,6 +271,9 @@ fn live_graph_ab() -> Result<()> {
             marker: std::env::var_os("AXIOM_AB_MARKER").map(PathBuf::from),
         },
     )?;
+    if report.status != "measured" {
+        return Err(format!("Graph A/B status is {}. See report.json and report.md in {}", report.status, out.display()).into());
+    }
     Ok(())
 }
 
