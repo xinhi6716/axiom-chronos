@@ -498,31 +498,8 @@ fn transition(
         }
         batch.validate()?;
     }
-    let validated = if status == "done" {
-        let goal = required(home, session)?;
-        if goal.project.is_some() {
-            let store = crate::orch::store_for_goal(home, &goal)?;
-            if let Some(repo) = goal.cwd.as_deref() {
-                crate::orch::validation::done_gate(&store, Path::new(repo))?;
-            } else if goal.mode.as_deref() == Some("change") || store.join("units.tsv").is_file() {
-                return Err(Failure::new(
-                    "not_done",
-                    "repository missing for goal validation",
-                ));
-            }
-        }
-        Some(serde_json::to_value(goal).map_err(io_error)?)
-    } else {
-        None
-    };
     let _lock = lock(home)?;
     let mut goal = required(home, session)?;
-    if validated.is_some_and(|g| serde_json::to_value(&goal).ok().as_ref() != Some(&g)) {
-        return Err(Failure::new(
-            "conflict",
-            "goal changed during repository validation",
-        ));
-    }
     if goal.status == "done" && status != "done" {
         return Err(Failure::new(
             "invalid_argument",

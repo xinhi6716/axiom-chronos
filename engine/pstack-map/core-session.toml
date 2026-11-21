@@ -59,7 +59,7 @@ state = "planned"
 owner = "supervise"
 adds_change = true
 code = ["src/session/decision.rs::run_pending", "src/goal/mod.rs::set_status"]
-tests = [{ fn = "tests/core_packet.rs::kill_at_three_points_resumes_without_repeating_runs", first = "beta1-red" }, { fn = "tests/goal.rs::done_routes_to_repository_validation", first = "beta1-red" }]
+tests = [{ fn = "tests/core_packet.rs::kill_at_three_points_resumes_without_repeating_runs", first = "beta1-red" }, { fn = "tests/goal.rs::done_requires_verified_units_and_current_evidence", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-050"
@@ -69,7 +69,10 @@ state = "planned"
 owner = "registry"
 adds_change = true
 code = ["src/orch/packet.rs::build"]
-tests = [{ fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" }]
+tests = [
+  { fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" },
+  { fn = "tests/core_packet.rs::packet_uses_the_shipped_registry_budget", first = "4e235536" },
+]
 
 [[entry]]
 id = "PL-089"
@@ -87,7 +90,10 @@ today = "mechanism"
 state = "mechanism"
 adds_change = true
 code = ["src/orch/packet.rs::build"]
-tests = [{ fn = "tests/core_packet.rs::packet_names_pending_decision", first = "beta1-red" }]
+tests = [
+  { fn = "tests/core_packet.rs::packet_names_pending_decision", first = "beta1-red" },
+  { fn = "tests/core_packet.rs::packet_names_a_live_supervisor_ticket", first = "4e235536" },
+]
 
 [[entry]]
 id = "PL-114"

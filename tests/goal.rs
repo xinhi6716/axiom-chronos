@@ -43,15 +43,6 @@ fn close_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
-fn done_routes_to_repository_validation() {
-    let source = include_str!("../src/goal/mod.rs");
-    assert!(
-        source.contains("validation::done_gate("),
-        "project close calls repo-aware validation in addition to legacy evidence"
-    );
-}
-
-#[test]
 fn blocked_close_without_reserved_reason_refused() {
     let (home, store) = close_fixture();
     let close = |note| goal::set_status(home.path(), "s", "blocked", Some(note));
@@ -225,10 +216,9 @@ fn done_requires_verified_units_and_current_evidence() {
         format!("{header}unit\tt\tpending\t\t\t\t{}\n", brief.display()),
     )
     .unwrap();
-    assert_eq!(
-        goal::set_status(home, "s", "done", None).unwrap_err().kind,
-        "not_done"
-    );
+    let pending = goal::set_status(home, "s", "done", None).unwrap_err();
+    assert_eq!(pending.kind, "not_done", "unit status is checked before full integration evidence");
+    assert!(pending.message.contains("unit=pending"));
     let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "unit", "sol", &repo, false).unwrap() else {
         panic!("the pending unit must run");
     };

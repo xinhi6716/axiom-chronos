@@ -199,7 +199,8 @@ fn cli(home: &Path, cwd: &Path, fake: &str) -> Command {
     command
         .current_dir(cwd)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME")
+        .env("CLAUDE_PLUGIN_DATA", home)
         .env("AXIOM_FAKE_DISK", disk)
         .env(
             "AXIOM_CLAUDE_CMD",
@@ -232,7 +233,7 @@ fn fresh_wish_owns_worktree_before_first_prompt() {
         &tree,
         r#"
 import json, os, pathlib, sqlite3, sys
-home = pathlib.Path(os.environ['AXIOM_DATA_HOME'])
+home = pathlib.Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA'])
 sys.stdin.readline()
 with sqlite3.connect(home / 'storage' / 'ledger.sqlite3') as db:
     owner = db.execute("SELECT project, wish FROM ledger_entries WHERE class='worktree'").fetchone()
@@ -331,7 +332,7 @@ fn resumed_wish_refuses_foreign_worktree_before_spawn() {
     let out = cli(
         &home,
         &tree,
-        "import os, pathlib; (pathlib.Path(os.environ['AXIOM_DATA_HOME']) / 'started').touch()",
+        "import os, pathlib; (pathlib.Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA']) / 'started').touch()",
     )
     .args(["wish", "--resume", session])
     .output()
