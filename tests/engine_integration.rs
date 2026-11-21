@@ -567,6 +567,25 @@ fn claim_opens_attempt_and_dead_owner_reconciles_exactly_once() {
         terminal[0]["usage"]["output"].is_null(),
         "unknown output usage must remain unknown"
     );
+    let retry = orch::begin_unit(&f.store, "one", "sol", &f.repo, false);
+    let next = match retry {
+        Ok(orch::Begin::Run { attempt_id, .. }) => attempt_id,
+        Ok(orch::Begin::Reused) => panic!("a crashed attempt cannot stand in for completed work"),
+        Err(error) => panic!("the dead claim must permit one new attempt: {error}"),
+    };
+    assert_ne!(id, next, "retry must use a new fenced attempt identity");
+    assert_eq!(
+        rows(&journal)
+            .iter()
+            .filter(|row| row["kind"] == "open" && row["attempt_id"] == next)
+            .count(),
+        1,
+        "retry must durably open exactly one new receipt"
+    );
+    assert!(
+        orch::abort_unit(&f.store, "one", &next),
+        "retry must be able to release its own claim"
+    );
 }
 
 #[test]
@@ -1268,6 +1287,20 @@ fn selected_pstack_skill_reaches_the_production_review_pack() {
     let f = Fixture::new();
     f.map(&block("m", "src/", "none", "echo accepted"));
     f.unit("one", "m", "built", &brief("src/lib.rs", ""));
+    let baseline = orch::snapshot(&f.repo, &["src/lib.rs".into()]);
+    orch::append_evidence(
+        &f.store,
+        "one",
+        &orch::Evidence {
+            kind: "run".into(),
+            command: "gpt-6.2-sol".into(),
+            exit_code: 0,
+            commit: baseline,
+            ts: base::now_iso(),
+        },
+    )
+    .unwrap();
+    fs::write(f.repo.join("src/lib.rs"), "pub fn fixture() -> u32 { 8 }\n").unwrap();
     let verify = orch::record_verify(&f.store, "one", &f.repo);
     assert!(
         matches!(&verify, Ok(run) if run.exit_code == 0),
