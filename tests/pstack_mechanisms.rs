@@ -537,6 +537,46 @@ fn indirect_prompt_wording_assertions_are_refused() {
         #[test]
         fn direct_match_count() { assert_eq!(WISH.matches("pinned words").count(), 1); }
         #[test]
+        fn joined_read() {
+            let wish = fs::read_to_string(root.join("skills/wish/SKILL.md")).unwrap();
+            assert!(!wish.contains("obsolete words"));
+        }
+        #[test]
+        fn direct_read() {
+            let text = std::fs::read_to_string("engine/DISPATCH.md").unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        #[test]
+        fn path_alias() {
+            let asset = "agents\\dispatcher.md";
+            let path = root.join(asset);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        fn missing_phrase<'a>(text: &str, phrase: &'a str) -> Option<&'a str> {
+            (!text.contains(phrase)).then_some(phrase)
+        }
+        #[test]
+        fn tuple_table() {
+            let cases = [("skills/wish/BATCH.md", "batch words"), ("agents/dispatcher.md", "dispatch words")];
+            for (asset, phrase) in cases {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert_eq!(missing_phrase(&text, phrase), None);
+                assert_eq!(missing_phrase(&text.replace(phrase, ""), phrase), Some(phrase));
+            }
+        }
+        #[test]
+        fn non_prompt_table_field() {
+            for (label, asset) in [("agents/dispatcher.md", "artifacts/run.log")] {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert!(text.contains(label));
+            }
+        }
+        #[test]
+        fn prompt_path_label() {
+            assert!(invoke("agents/dispatcher.md").contains("error reason"));
+        }
+        #[test]
         fn ordinary_contract() { assert!(invoke().contains("error reason")); }
         #[test]
         fn size_budget() { assert!(WISH.replace("\r\n", "\n").len() < 8072); }
@@ -563,6 +603,10 @@ fn indirect_prompt_wording_assertions_are_refused() {
             "derived_line",
             "match_count",
             "direct_match_count",
+            "joined_read",
+            "direct_read",
+            "path_alias",
+            "tuple_table",
         ],
         "must detect indirect wording pins without flagging behavior or size checks"
     );

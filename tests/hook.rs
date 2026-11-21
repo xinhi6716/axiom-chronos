@@ -346,9 +346,62 @@ fn unreadable_handoff_refuses_dispatch_before_recording_it() {
         format!("Could not read pending handoffs: {}", axiom::orch::pending_handoffs(&store).unwrap_err()),
         "background dispatch must report the handoff read error"
     );
-    std::fs::remove_file(store.join("modules.md")).unwrap();
     std::fs::remove_file(note).unwrap();
+    let map = store.join("modules.md");
+    let malformed = "OUT OF SCOPE invalid";
+    std::fs::write(&map, malformed).unwrap();
+    let error = axiom::orch::parse_map(malformed).err().unwrap();
+    let malformed_reason = denial(call(h, &background));
+    std::fs::remove_file(&map).unwrap();
+    std::fs::create_dir(&map).unwrap();
+    let io = std::fs::read_to_string(&map).unwrap_err();
+    assert_eq!(
+        [malformed_reason, denial(call(h, &background))],
+        [
+            format!("Could not read the dispatcher module map: invalid_argument: {error}"),
+            format!("Could not read the dispatcher module map: io: {io}"),
+        ],
+        "background dispatch must report malformed and unreadable module maps"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+    std::fs::remove_dir(map).unwrap();
     assert_eq!(call_dispatch()["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+}
+
+#[test]
+fn background_dispatch_reports_unreadable_schedule_claims() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    let journal = store.join("events.jsonl");
+    std::fs::create_dir_all(&journal).unwrap();
+    std::fs::write(
+        store.join("modules.md"),
+        "## alpha\nPURPOSE test\nPATHS .\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+    ).unwrap();
+    std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let error = axiom::orch::lifecycle::scheduler::claimed_modules(&store).unwrap_err();
+    assert_eq!(error.kind, "io", "fixture must fail on the claim journal read");
+    let input = tool("Agent", json!({
+        "subagent_type":"chronos:dispatcher",
+        "prompt":"Run module alpha.",
+        "run_in_background":true
+    }));
+    assert_eq!(
+        denial(call(h, &input)),
+        format!("Could not read dispatcher schedule claims: {error}"),
+        "background dispatch must report the schedule claim read error"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+    std::fs::remove_dir(journal).unwrap();
+    use axiom::base::events;
+    events::append_event(&store, events::MODULE_CLAIMED, Some("alpha"), None, json!({})).unwrap();
+    let out = call(h, &input).unwrap_or_default();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
     assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
 }
 
