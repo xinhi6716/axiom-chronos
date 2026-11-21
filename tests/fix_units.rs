@@ -347,10 +347,10 @@ fn ladder_every_step() {
         (Tier::Sol, Some(Effort::Low), "sol", "high"),
         (Tier::Sol, Some(Effort::Medium), "sol", "high"),
         (Tier::Sol, Some(Effort::High), "sol", "xhigh"),
-        (Tier::Sol, Some(Effort::Xhigh), "sol", "max"),
+        (Tier::Sol, Some(Effort::Xhigh), "sol", "xhigh"),
         (Tier::Sol, Some(Effort::Max), "sol", "max"),
-        (Tier::Astra, Some(Effort::High), "sol", "max"),
-        (Tier::Astra, Some(Effort::Xhigh), "sol", "max"),
+        (Tier::Astra, Some(Effort::High), "sol", "xhigh"),
+        (Tier::Astra, Some(Effort::Xhigh), "sol", "xhigh"),
     ];
     for (tier, effort, expected_tier, expected_effort) in cases {
         let (dir, brief) = setup();
@@ -507,7 +507,7 @@ fn exception(p: &Path, brief: &str, route: &str, reason: &str) -> Output {
     )
 }
 #[test]
-fn escalates_sol_xhigh_to_astra() {
+fn sol_xhigh_without_failed_rounds_stays_on_sol() {
     let (d, b) = setup();
     let p = d.path();
     assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
@@ -515,11 +515,11 @@ fn escalates_sol_xhigh_to_astra() {
     let o = add(p, "fix", &b, Some("origin"), true);
     assert_eq!(o.exit_code, 0, "{}", o.stderr);
     let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-    assert_eq!(v["routing"]["tier"], "astra");
+    assert_eq!(v["routing"]["tier"], "sol");
     assert_eq!(v["routing"]["effort"], "xhigh");
     assert!(fs::read_to_string(b)
         .unwrap()
-        .starts_with("GOAL g\nTIER astra\nEFFORT xhigh\n"));
+        .starts_with("GOAL g\nTIER sol\nEFFORT xhigh\n"));
 }
 #[test]
 fn parent_from_map_when_no_snapshot() {
@@ -604,14 +604,14 @@ fn brief_line_mismatch() {
     let p = d.path();
     assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
     parent(p, Tier::Sol, Effort::Xhigh, Risk::Standard);
-    fs::write(&b, "GOAL g\nTIER sol\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
+    fs::write(&b, "GOAL g\nTIER astra\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
     let before = snapshot(p);
     let o = add(p, "fix", &b, Some("origin"), false);
     assert!(o.stderr.contains("routing_mismatch"), "{}", o.stderr);
     assert_eq!(snapshot(p), before);
     fs::write(
         &b,
-        "GOAL g\nTIER astra\nEFFORT xhigh\nSCOPE src/a\nVERIFY echo ok\n",
+        "GOAL g\nTIER sol\nEFFORT xhigh\nSCOPE src/a\nVERIFY echo ok\n",
     )
     .unwrap();
     let o = add(p, "fix", &b, Some("origin"), false);
@@ -719,7 +719,8 @@ fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
 
 fn dispatch_brief(store: &Path, unit: &str, verify: &str) -> String {
     let path = store.join(format!("{unit}.brief"));
-    fs::write(&path, format!("GOAL g\nRISK novel\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
+    let risk = if unit == "origin" { "RISK novel\n" } else { "" };
+    fs::write(&path, format!("GOAL g\n{risk}SCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
     path.to_string_lossy().into_owned()
 }
 
@@ -758,21 +759,21 @@ fn astra_escalation_requires_recorded_judgement_or_two_failed_sol_rounds() {
     let out = add(&store, "fix1", &fix, Some("origin"), false);
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     let record = routing::read_fix(&store, "fix1").unwrap().unwrap();
-    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Max),
+    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Xhigh),
         "one failed Sol round must stay on Sol");
     let second = dispatch(&bridge, &repo, "fix1");
     assert_eq!(second["state"], "failed", "first fix must fail VERIFY: {second}");
-    assert_dispatch(&log, "gpt-6.2-sol", "max");
+    assert_dispatch(&log, "gpt-6.2-sol", "xhigh");
 
     let fix = dispatch_brief(&store, "fix2", "echo ok");
     let out = add(&store, "fix2", &fix, Some("fix1"), false);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(out.exit_code, 0, "a generated fix must carry the parent risk: {}", out.stderr);
     let record = routing::read_fix(&store, "fix2").unwrap().unwrap();
-    assert_eq!((record.tier, record.effort, record.rule), (Tier::Astra, Effort::Max, Rule::FixEscalation),
+    assert_eq!((record.tier, record.effort, record.rule), (Tier::Astra, Effort::Xhigh, Rule::FixEscalation),
         "two failed Sol rounds on the fix chain permit Astra");
     let last = dispatch(&bridge, &repo, "fix2");
     assert_eq!(last["state"], "built", "{last}");
-    assert_dispatch(&log, "gpt-6.2-astra", "max");
+    assert_dispatch(&log, "gpt-6.2-astra", "xhigh");
 }
 
 #[test]
@@ -789,7 +790,7 @@ fn successful_round_does_not_count_as_a_sol_failure() {
     assert_eq!(record.tier, Tier::Sol, "a successful Sol round must stay on Sol");
     let result = dispatch(&bridge, &repo, "fix");
     assert_eq!(result["state"], "built", "{result}");
-    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "max");
+    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "xhigh");
 }
 
 fn two_failed_rounds() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge, String) {
