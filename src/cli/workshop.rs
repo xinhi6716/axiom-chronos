@@ -188,6 +188,8 @@ mod tests {
             assert_eq!(result.err().map(|err| err.kind).as_deref(), Some("sandbox_unavailable"),
                 "Workshop must surface a sandbox refusal at its real CLI backend");
             assert!(!home.join("fake-cli-ran").exists(), "Workshop must start no CLI after sandbox refusal");
+            assert!(home.join("data/codex-slots/0.json").is_file(),
+                "Workshop must coordinate the restricted role in the engine data home");
             return;
         }
         let home = tempfile::tempdir().unwrap();
@@ -202,6 +204,7 @@ mod tests {
             .env(CHILD, home.path())
             .env("AXIOM_HOME", home.path())
             .env_remove("AXIOM_DATA_HOME")
+            .env("CLAUDE_PLUGIN_DATA", home.path().join("data"))
             .env("AXIOM_CODEX_CMD", args.to_string())
             .output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
