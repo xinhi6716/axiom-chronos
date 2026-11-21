@@ -434,53 +434,51 @@ fn planb_contract_types() {
 }
 
 #[test]
-fn orch_supervise_start_reaches_stub() {
+fn orch_supervise_start_requires_repo() {
     let cli = Cli::new();
     let store = cli.init_store();
-    let repo = tempfile::tempdir().expect("temp repo");
-    let repo = repo.path().to_string_lossy().into_owned();
-    assert_stub(
-        "axiom orch --store <store> supervise start --repo <tmpdir>",
-        cli.run(&[
-            "orch",
-            "--store",
-            &store,
-            "supervise",
-            "start",
-            "--repo",
-            &repo,
-        ]),
-    );
+    let out = cli.run(&["orch", "--store", &store, "supervise", "start"]);
+    assert_refused(out, "missing --repo");
 }
 
 #[test]
-fn orch_supervise_status_reaches_stub() {
+fn orch_supervise_status_reports_an_idle_store() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> supervise status",
-        cli.run(&["orch", "--store", &store, "supervise", "status"]),
-    );
+    let status = supervise_status(&cli, &store);
+    assert_eq!(status["running"], false);
+    assert_eq!(status["pid"], serde_json::Value::Null);
+    assert_eq!(status["stopped"], false);
 }
 
 #[test]
-fn orch_supervise_stop_reaches_stub() {
+fn orch_supervise_stop_persists_the_stop_request() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> supervise stop",
-        cli.run(&["orch", "--store", &store, "supervise", "stop"]),
-    );
+    let out = cli.run(&["orch", "--store", &store, "supervise", "stop"]);
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(supervise_status(&cli, &store)["stopped"], true);
 }
 
+fn supervise_status(cli: &Cli, store: &str) -> serde_json::Value {
+    let out = cli.run(&["orch", "--store", store, "supervise", "status"]);
+    assert!(out.status.success(), "{}", combined(&out));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn assert_refused(out: Output, message: &str) {
+    assert!(!out.status.success(), "{}", combined(&out));
+    let output = combined(&out);
+    assert!(output.contains(message), "{output}");
+    assert!(!output.contains("panicked"), "{output}");
+}
 #[test]
-fn orch_packet_reaches_stub() {
+fn orch_packet_requires_a_wish_goal() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> packet",
-        cli.run(&["orch", "--store", &store, "packet"]),
-    );
+    let out = cli.run(&["orch", "--store", &store, "packet"]);
+    assert_eq!(out.status.code(), Some(2), "{}", combined(&out));
+    assert_refused(out, "no goal belongs to");
 }
 
 #[test]
@@ -585,15 +583,10 @@ fn assert_status_requires_store(flag: &str) {
 }
 
 #[test]
-fn axiom_supervise_reaches_stub() {
+fn axiom_supervise_requires_repo() {
     let cli = Cli::new();
     let store = cli.init_store();
-    let repo = tempfile::tempdir().expect("temp repo");
-    let repo = repo.path().to_string_lossy().into_owned();
-    assert_stub(
-        "axiom supervise --store <store> --repo <tmpdir>",
-        cli.run(&["supervise", "--store", &store, "--repo", &repo]),
-    );
+    assert_refused(cli.run(&["supervise", "--store", &store]), "--repo is required");
 }
 
 #[test]
@@ -622,23 +615,27 @@ fn axiom_forensics_capture_writes_store_snapshot() {
 }
 
 #[test]
-fn axiom_pause_reaches_stub() {
+fn axiom_pause_holds_supervisor_dispatch() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom pause --store <store>",
-        cli.run(&["pause", "--store", &store]),
-    );
+    set_dispatch_hold(&cli, &store, "pause", true, "resume");
 }
 
 #[test]
-fn axiom_resume_reaches_stub() {
+fn axiom_resume_releases_supervisor_dispatch() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom resume --store <store>",
-        cli.run(&["resume", "--store", &store]),
-    );
+    set_dispatch_hold(&cli, &store, "pause", true, "resume");
+    set_dispatch_hold(&cli, &store, "resume", false, "dispatch_ready");
+}
+
+fn set_dispatch_hold(cli: &Cli, store: &str, command: &str, held: bool, next: &str) {
+    let out = cli.run(&[command, "--store", store]);
+    assert!(out.status.success(), "{}", combined(&out));
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["held"], held);
+    assert_eq!(reply["next"], next);
+    assert_eq!(supervise_status(cli, store)["held"], held);
 }
 
 fn assert_cap_refused(flag: &str) {
@@ -1209,16 +1206,21 @@ fn stubs_behave() {
     let status: Value = serde_json::from_slice(&std::fs::read(status_path).unwrap()).unwrap();
     assert_eq!(status["version"], 1);
     assert!(status["summary"].is_string(), "{status}");
-    stub(orch::packet::packet(path));
-    stub(orch::supervise::start(path, path));
-    stub(orch::supervise::run(path, path));
-    stub(orch::supervise::run_with(
-        path,
-        path,
-        &orch::hooks::RealNeighbours,
-    ));
-    stub(orch::supervise::status(path));
-    stub(orch::supervise::stop(path));
+    let refusal = orch::packet::packet(path).unwrap_err();
+    assert_eq!(refusal.kind, "not_found");
+    assert!(refusal.message.contains("no goal belongs to"));
+    let missing_repo = path.join("missing-repo");
+    assert_eq!(orch::supervise::start(path, &missing_repo).unwrap_err().kind, "io");
+    let refusal = orch::supervise::run(path, &missing_repo).unwrap_err();
+    assert_eq!(refusal.kind, "invalid_argument");
+    assert!(refusal.message.contains("store and repo must be directories"));
+    assert_eq!(
+        orch::supervise::run_with(path, &missing_repo, &orch::hooks::RealNeighbours).unwrap_err(),
+        refusal
+    );
+    assert_eq!(orch::supervise::status(path).unwrap()["running"], false);
+    orch::supervise::stop(path).unwrap();
+    assert_eq!(orch::supervise::status(path).unwrap()["stopped"], true);
     assert_eq!(orch::decide::decide(path, &Value::Null).unwrap_err().kind, "invalid_argument");
     let premise = orch::premise::record(path, "u", "The fixture is reproducible.", "echo check").unwrap();
     assert_eq!(premise["engine_run"], false);
@@ -1228,8 +1230,8 @@ fn stubs_behave() {
         capture.starts_with(path.join("forensics")) && capture.join("capture.json").is_file(),
         "forensics must write a manifest in the store: {capture:?}"
     );
-    stub(orch::pause::pause(path));
-    stub(orch::pause::resume(path));
+    assert_eq!(orch::pause::pause(path).unwrap()["held"], true);
+    assert_eq!(orch::pause::resume(path).unwrap()["held"], false);
 }
 
 #[test]
@@ -1510,12 +1512,15 @@ fn input_too_large_failure_names_section() {
 }
 
 #[test]
-fn preflight_stub_is_ok() {
-    use axiom::{orch::supervise::preflight, seams::contracts::CODEX_INPUT_LIMIT};
+fn preflight_enforces_the_character_limit() {
+    use axiom::{orch::supervise::preflight, seams::contracts::{InputTooLarge, CODEX_INPUT_LIMIT}};
     assert!(preflight(&[]).is_ok());
     assert!(preflight(&[("brief", "small"), ("context", "")]).is_ok());
-    let text = "字".repeat(CODEX_INPUT_LIMIT + 1);
+    let text = "字".repeat(CODEX_INPUT_LIMIT);
     assert!(preflight(&[("brief", &text)]).is_ok());
+    let InputTooLarge { section, chars, limit } =
+        preflight(&[("brief", &text), ("context", "字")]).unwrap_err();
+    assert_eq!((section.as_str(), chars, limit), ("context", CODEX_INPUT_LIMIT + 1, CODEX_INPUT_LIMIT));
 }
 
 #[test]

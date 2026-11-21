@@ -91,7 +91,7 @@ pub(super) fn unit_reply(
 ) -> Res<Value> {
     let mut review_block = match &finished.pack_error {
         Some(ReviewPackError::Failure { kind, message }) if kind == "pre_review_lint" => {
-            Some(Failure::new(kind, message.clone()))
+            Some(Failure::new("pre_review_lint", message.clone()))
         }
         _ => None,
     };
