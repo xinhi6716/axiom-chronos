@@ -21,17 +21,18 @@ const STUCK: [&str; 3] = [
 const SUMMARY: &str = "Status fixture summary: awaiting independent review.";
 
 fn status_fixture() -> Value {
+    let generated = u64::try_from(crate::base::clock::wall_ms()).unwrap().saturating_sub(1_000);
     json!({
         "version": 1,
         "wish": WISH,
-        "generated_ms": 1_000_000,
+        "generated_ms": generated,
         "running": [{
             "unit": RUNNING[0], "module": RUNNING[1], "stage": RUNNING[2],
-            "since_ms": 980_000
+            "since_ms": generated.saturating_sub(20_000)
         }],
         "stuck": [{
             "what": STUCK[0], "why": STUCK[1], "action": STUCK[2],
-            "since_ms": 990_000
+            "since_ms": generated.saturating_sub(10_000)
         }],
         "remaining": {"units": 17, "modules": 3},
         "eta": {"low_min": 5, "high_min": 9},
@@ -227,6 +228,7 @@ fn new_alert_raises_notice_once() {
     let a = json!({"kind": "blocked", "at_ms": 990_000, "text": "Review the status report"});
     let b = json!({"kind": "blocked", "at_ms": 999_000, "text": "Review the status report"});
     let mut value = status_fixture();
+    let generated = value["generated_ms"].as_u64().unwrap();
     for (poll_index, (alerts, expected)) in [
         (json!([a.clone(), a.clone()]), 1),
         (json!([a.clone()]), 1),
@@ -237,7 +239,7 @@ fn new_alert_raises_notice_once() {
     .into_iter()
     .enumerate()
     {
-        value["generated_ms"] = json!(1_000_000 + poll_index);
+        value["generated_ms"] = json!(generated + poll_index as u64);
         value["alerts"] = alerts;
         f.write(&value);
         source = poll(source, &feed);
@@ -297,4 +299,46 @@ fn watch_status_accepts_running_without_unit_or_module() {
         }
         assert_eq!(text.running.len(), 3);
     }
+}
+
+#[test]
+fn stale_status_file_is_unavailable_until_watch_refreshes_it() {
+    let f = StatusFixture::new();
+    let feed = FeedCore::new(false, None);
+    f.write(&status_fixture());
+    let mut source = poll(f.source(), &feed);
+    assert!(
+        status::panel_text(&feed.snapshot(), Lang::En).unavailable.is_none(),
+        "a current status file must warm the real source"
+    );
+
+    let mut invalid = status_fixture();
+    invalid["running"] = json!([]);
+    invalid["stuck"] = json!([]);
+    invalid["alerts"] = json!([{
+        "kind": "blocked", "at_ms": 1, "text": "obsoleted Watch alert"
+    }]);
+    let mut seen = HashSet::new();
+    for (case, generated) in [("expired", 1), ("future", u64::MAX)] {
+        invalid["generated_ms"] = json!(generated);
+        f.write(&invalid);
+        source = poll(source, &feed);
+        let snapshot = feed.snapshot();
+        let text = status::panel_text(&snapshot, Lang::En);
+        assert_eq!(
+            text.unavailable.as_deref(), Some("status not available"),
+            "{case}: a readable but out-of-date status file must be unavailable"
+        );
+        assert!(text.running.is_empty() && text.stuck.is_empty());
+        assert!(text.remaining.is_empty() && text.eta.is_none() && text.summary.is_empty());
+        assert!(
+            status::new_alert_notices(&snapshot, &mut seen).is_empty(),
+            "{case}: invalid status must not emit a notification"
+        );
+    }
+
+    f.write(&status_fixture());
+    poll(source, &feed);
+    let text = status::panel_text(&feed.snapshot(), Lang::En);
+    assert_eq!(text.summary, SUMMARY, "the next valid write restores the status");
 }

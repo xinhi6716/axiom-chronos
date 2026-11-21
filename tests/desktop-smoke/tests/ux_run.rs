@@ -566,3 +566,74 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
         failures.join("\n")
     );
 }
+
+#[gpui_kit::test]
+fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut TestAppContext) {
+    use axiom::{
+        base::wish_store,
+        desktop::data::faults::{self, Fault, FaultPlan},
+    };
+    use serde_json::json;
+    use std::{env, ffi::OsString, fs, time::{SystemTime, UNIX_EPOCH}};
+
+    struct RestoreHome(Option<OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prior) => env::set_var("AXIOM_HOME", prior),
+                None => env::remove_var("AXIOM_HOME"),
+            }
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(env::var_os("AXIOM_HOME"));
+    env::set_var("AXIOM_HOME", home.path());
+    let wish = "w-1794742052141-5b5cb8";
+    let current = "The selected Watch status";
+    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis())
+        .unwrap();
+    let fixture = |wish, generated, summary| json!({
+        "version": 1, "wish": wish, "generated_ms": generated,
+        "running": [], "stuck": [], "remaining": {"units": 17, "modules": 3},
+        "eta": null, "alerts": [], "summary": summary
+    });
+    for (case, fault) in [
+        ("ready", None),
+        ("missing", None),
+        ("corrupt", None),
+        ("offline", Some(Fault::Offline)),
+        ("stale", None),
+    ] {
+        let project = format!("status-{case}");
+        let store = wish_store(home.path(), &project, Some(wish)).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let path = store.join("status.json");
+        match case {
+            "missing" => (),
+            "corrupt" => fs::write(path, "{broken").unwrap(),
+            _ => fs::write(path, fixture(wish, if case == "stale" { 1 } else { now }, current).to_string()).unwrap(),
+        }
+        fs::write(store.parent().unwrap().join("status.json"), fixture(wish, now, "The project-level decoy").to_string()).unwrap();
+        cx.update(|cx| {
+            let plan = fault.into_iter().map(|fault| ("run.status".to_owned(), fault)).collect();
+            faults::install(FaultPlan(plan), cx);
+        });
+
+        let mut s = seed();
+        s.reduce_motion = true;
+        let run = &mut s.runs[s.current.unwrap()];
+        run.project = project.into();
+        s.ux.wish_ids.insert(run.session.clone(), wish.into());
+        let (window, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+        let capture = ux_support::capture(cx, window);
+        let expected = if case == "ready" { "Remaining: 17 units, 3 modules" } else { "status not available" };
+        assert!(
+            ux_support::shows(&capture, "run-status-feed", expected),
+            "{case}: the Run status panel must show {expected:?}"
+        );
+        assert!(!ux_support::shows(&capture, "run-status-feed", "The project-level decoy"));
+        assert!(has(cx, window, "action:run.make-wish"), "{case}: Run actions must remain usable");
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    }
+}
