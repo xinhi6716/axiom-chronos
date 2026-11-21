@@ -96,22 +96,3 @@ pub(super) fn prepare(
         bytes,
     ))
 }
-
-pub(super) fn existing_candidate(
-    model_dir: &Path,
-    path: &Path,
-    version: &str,
-    temperature: f64,
-) -> Option<Candidate> {
-    let (calibration, calibration_sha256) = infer::read_calibration(path).ok()?;
-    let routing = calibration.types.get(ROUTING.as_str())?;
-    let (model, model_hash) = ort::manifest_with_hash(model_dir).ok()?;
-    (calibration.model_version == version
-        && model.model_version == version
-        && routing.temperature == temperature
-        && routing.labels == ROUTING.labels())
-    .then_some(Candidate {
-        model_hash,
-        calibration_sha256,
-    })
-}

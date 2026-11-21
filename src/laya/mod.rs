@@ -31,26 +31,6 @@ struct Candidate {
     calibration_sha256: String,
 }
 
-#[derive(Deserialize)]
-struct CalibrationEvidence {
-    candidate: Candidate,
-    model_version_sha256: String,
-    dataset_sha256: String,
-    dataset_path: String,
-    seed: u64,
-    assignment_sha256: String,
-    pairs_total: usize,
-    calibration_pairs: usize,
-    heldout_pairs: usize,
-    calibration_scored: usize,
-    heldout_scored: usize,
-    ece_bins: usize,
-    temperature: f64,
-    temperature_at_grid_edge: bool,
-    ece_before: f64,
-    ece_after: f64,
-}
-
 #[derive(Serialize, Deserialize, Default)]
 struct RoutingComparison {
     samples: usize,
@@ -80,6 +60,10 @@ impl Candidate {
     fn report_dir(home: &Path) -> PathBuf {
         laya_dir(home).join("eval/candidates")
     }
+
+    fn calibration_evidence_path(&self, out: &Path) -> PathBuf {
+        out.join(format!("{}-{}.calibration.json", self.model_hash, self.calibration_sha256))
+    }
 }
 
 fn digest(data: &[u8]) -> String {
@@ -96,30 +80,6 @@ fn model_dir(home: &Path, config: &router::RouterConfig) -> PathBuf {
 
 fn calibration_path(model_dir: &Path, config: &router::RouterConfig) -> PathBuf {
     config.calibration.clone().unwrap_or_else(|| model_dir.join("calibration.json"))
-}
-
-impl CalibrationEvidence {
-    fn improved(&self, out: &Path, candidate: &Candidate, version: &str, temperature: f64) -> bool {
-        self.candidate == *candidate
-            && self.model_version_sha256 == model_version_sha256(version)
-            && self.seed == distill::SEED
-            && is_digest(&self.assignment_sha256)
-            && self.calibration_pairs.checked_add(self.heldout_pairs) == Some(self.pairs_total)
-            && self.calibration_scored > 0
-            && self.calibration_scored <= self.calibration_pairs
-            && self.heldout_scored > 0
-            && self.heldout_scored <= self.heldout_pairs
-            && self.ece_bins == distill::BINS
-            && self.temperature == temperature
-            && self.temperature > f64::exp(-4.0)
-            && self.temperature < f64::exp(4.0)
-            && !self.temperature_at_grid_edge
-            && (0.0..=1.0).contains(&self.ece_before)
-            && (0.0..self.ece_before).contains(&self.ece_after)
-            && is_digest(&self.dataset_sha256)
-            && self.dataset_path == format!("datasets/{}.jsonl", self.dataset_sha256)
-            && ort::sha256_file(&out.join(&self.dataset_path)).is_ok_and(|hash| hash == self.dataset_sha256)
-    }
 }
 
 fn is_digest(value: &str) -> bool {
@@ -142,7 +102,7 @@ fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res
     })();
     let out = laya_dir(home).join("distill");
     let improved = installed.as_ref().is_some_and(|(candidate, version, temperature)| {
-        evidence::<CalibrationEvidence>(&out.join("calibration.json"))
+        evidence::<distill::InstalledEvidence>(&candidate.calibration_evidence_path(&out))
             .is_some_and(|row| row.improved(&out, candidate, version, *temperature))
     });
     let comparable = installed.as_ref().and_then(|(candidate, _, _)| {
@@ -159,7 +119,7 @@ fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res
     });
     let mut missing = Vec::new();
     if !improved {
-        missing.push("laya/distill/calibration.json showing improved test-set ECE for the configured model");
+        missing.push("the installed candidate's calibration.json evidence in laya/distill showing improved test-set ECE");
     }
     if comparable.is_none() {
         missing.push("a held-out routing comparison from laya eval --split acceptance showing Laya at least matches current routing on realized outcomes");

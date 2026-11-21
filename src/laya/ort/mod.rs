@@ -1,7 +1,7 @@
 //! ONNX runtime integration. Owned by module ort.
 
 mod api;
-mod artifacts;
+pub(super) mod artifacts;
 mod runtime;
 mod session;
 #[cfg(test)]

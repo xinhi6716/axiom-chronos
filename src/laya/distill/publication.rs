@@ -19,6 +19,7 @@ pub(super) fn candidate_path(home: &Path, candidate: &Candidate) -> Res<PathBuf>
 }
 
 pub(super) fn write_candidate(path: &Path, bytes: &[u8]) -> Res<()> {
+    regular_or_missing(path)?;
     match fs::read(path) {
         Ok(saved) if saved == bytes => Ok(()),
         Ok(_) => Err(invalid(
@@ -47,34 +48,26 @@ pub(super) fn publish(out: &Path, report: &CalibrationReport, dataset: &[u8]) ->
         rank.deadline(),
     )?;
     let report_path = out.join("calibration.json");
-    let export_path = out.join("dataset.jsonl");
     regular_or_missing(&report_path)?;
-    regular_or_missing(&export_path)?;
-    let previous = match fs::read(&report_path) {
-        Ok(bytes) => Some(bytes),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(io(e)),
-    };
-    let version = out.join(&report.dataset_path);
-    write_candidate(&version, dataset)?;
+    stage_dataset(out, report, dataset)?;
+    base::atomic_write(&report_path, &json_bytes(report)?).map_err(io)
+}
 
-    base::atomic_write(&report_path, &json_bytes(report)?).map_err(io)?;
-    if let Err(e) = base::atomic_write(&export_path, dataset) {
-        let restored = match previous {
-            Some(bytes) => base::atomic_write(&report_path, &bytes),
-            None => fs::remove_file(&report_path),
-        };
-        restored.map_err(|rollback| {
-            Failure::new(
-                "io",
-                format!(
-                    "dataset export failed: {e}; restoring the previous report failed: {rollback}"
-                ),
-            )
-        })?;
-        return Err(io(e));
-    }
-    Ok(())
+fn stage_dataset(out: &Path, report: &CalibrationReport, dataset: &[u8]) -> Res<()> {
+    let path = out.join(&report.dataset_path);
+    fs::create_dir_all(path.parent().expect("dataset path has a directory")).map_err(io)?;
+    write_candidate(&path, dataset)
+}
+
+pub(super) fn install_evidence(
+    home: &Path,
+    candidate: &Candidate,
+    report: &CalibrationReport,
+    dataset: &[u8],
+) -> Res<()> {
+    let out = base::laya_dir(home).join("distill");
+    stage_dataset(&out, report, dataset)?;
+    write_candidate(&candidate.calibration_evidence_path(&out), &json_bytes(report)?)
 }
 
 pub(super) fn handoff(home: &Path, report: &CalibrationReport) -> Res<()> {

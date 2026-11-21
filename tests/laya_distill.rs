@@ -101,6 +101,10 @@ fn report(out: &Path) -> Value {
     serde_json::from_str(&artifact(out, "calibration.json")).unwrap_or(Value::Null)
 }
 
+fn dataset_path(out: &Path) -> PathBuf {
+    out.join(report(out)["dataset_path"].as_str().unwrap())
+}
+
 fn dirs() -> (TempDir, PathBuf, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
@@ -135,7 +139,7 @@ fn known_pairs_exclude_unverified_and_export_only_safe_features() {
     axiom::storage::archive::compress(&old_runs).unwrap();
     assert!(!old_runs.exists() && axiom::storage::archive::archived_path(&old_runs).is_file());
     let result = run(&home, &out, &[&store, &old], false);
-    let dataset = artifact(&out, "dataset.jsonl");
+    let dataset = fs::read_to_string(dataset_path(&out)).unwrap();
     let rows: Vec<Value> = dataset
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -163,7 +167,7 @@ fn known_pairs_exclude_unverified_and_export_only_safe_features() {
     assert!(run(&home, &again, &[&old, &store, &store], false)
         .status
         .success());
-    assert_eq!(dataset, artifact(&again, "dataset.jsonl"));
+    assert_eq!(dataset, fs::read_to_string(dataset_path(&again)).unwrap());
     assert_eq!(
         artifact(&out, "calibration.json"),
         artifact(&again, "calibration.json")
@@ -196,7 +200,7 @@ fn engine_and_environment_failures_are_not_capability_labels() {
         "only the capability control becomes a pair"
     );
     assert!(result.status.success());
-    assert_eq!(artifact(&out, "dataset.jsonl").lines().count(), 1);
+    assert_eq!(fs::read_to_string(dataset_path(&out)).unwrap().lines().count(), 1);
 }
 
 #[test]
@@ -835,7 +839,12 @@ fn installed_candidate(home: &Path, store: &Path) -> (router::RouterConfig, Path
     let out = home.join("laya/distill");
     let result = run(home, &out, &[store], true);
     assert!(result.status.success(), "fixture must install a candidate: {}", stderr(&result));
-    (router::load_config(home).unwrap(), out.join("calibration.json"), report(&out))
+    let evidence = report(&out);
+    let candidate = &evidence["candidate"];
+    let model = candidate["model_hash"].as_str().unwrap();
+    let calibration = candidate["calibration_sha256"].as_str().unwrap();
+    let installed = out.join(format!("{model}-{calibration}.calibration.json"));
+    (router::load_config(home).unwrap(), installed, evidence)
 }
 
 fn candidate_acceptance_path(home: &Path, config: &router::RouterConfig, evidence: &Value) -> PathBuf {
@@ -928,8 +937,12 @@ fn routing_acceptance_wish_reserves_its_full_fix_component_before_fit() {
     let result = run(&home, &out, &[&store], false);
     assert!(result.status.success(), "distillation must read the split fixture: {}", stderr(&result));
     let evidence = report(&out);
-    assert_eq!((evidence["calibration_scored"].as_u64(), evidence["heldout_scored"].as_u64()),
-        (Some(1), Some(3)), "the routing acceptance wish and all linked fix attempts must be excluded from the fit");
+    assert_eq!(
+        (evidence["calibration_scored"].as_u64(), evidence["heldout_scored"].as_u64(),
+         evidence["routing_acceptance_pairs"].as_u64()),
+        (Some(1), Some(0), Some(3)),
+        "the routing acceptance wish and all linked fix attempts must be excluded from fit and ECE"
+    );
 }
 
 #[test]
@@ -1013,6 +1026,12 @@ fn pd3_checks_the_dataset_rows_and_assignment_in_the_installed_batch() {
     let mut bad = good.clone();
     bad["dataset_path"] = json!(target);
     bad["dataset_sha256"] = json!(empty);
+    let batch_digest = |row: &Value| {
+        use sha2::{Digest, Sha256};
+        let input = serde_json::to_vec(&(&row["dataset_sha256"], &row["assignment_sha256"])).unwrap();
+        json!(format!("{:x}", Sha256::digest(input)))
+    };
+    bad["batch_sha256"] = batch_digest(&bad);
     let empty_path = path.parent().unwrap().join(target);
     fs::create_dir_all(empty_path.parent().unwrap()).unwrap();
     fs::write(empty_path, []).unwrap();
@@ -1023,6 +1042,7 @@ fn pd3_checks_the_dataset_rows_and_assignment_in_the_installed_batch() {
     );
     let mut bad = good;
     bad["assignment_sha256"] = json!("0".repeat(64));
+    bad["batch_sha256"] = batch_digest(&bad);
     fs::write(path, bad.to_string()).unwrap();
     assert!(
         router::save_config(&home, &active).is_err_and(|e| e.kind == "laya_pd3_refused"),
@@ -1194,7 +1214,8 @@ fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
     let (temp, home, store, out) = dirs();
     improving(&store);
     assert!(run(&home, &out, &[&store], false).status.success());
-    let previous = fs::read(out.join("dataset.jsonl")).unwrap();
+    let previous_path = dataset_path(&out);
+    let previous = fs::read(&previous_path).unwrap();
     let other = temp.path().join("other");
     attempts(&other, &pair("short", "w1", "short", "astra", None));
     let report_file = out.join("calibration.json");
@@ -1202,7 +1223,7 @@ fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
     fs::rename(&report_file, &backup).unwrap();
     fs::create_dir(&report_file).unwrap();
     let blocked = run(&home, &out, &[&other], false);
-    assert!(!blocked.status.success() && fs::read(out.join("dataset.jsonl")).unwrap() == previous,
+    assert!(!blocked.status.success() && fs::read(&previous_path).unwrap() == previous,
         "a failed report publication must preserve the previous dataset");
     fs::remove_dir(&report_file).unwrap();
     fs::rename(&backup, &report_file).unwrap();
@@ -1214,9 +1235,9 @@ fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
         assert!(b.join().unwrap().status.success());
     });
     let row = report(&out);
-    let dataset = out.join("dataset.jsonl");
+    let dataset = dataset_path(&out);
     assert_eq!(row["dataset_sha256"], ort::sha256_file(&dataset).unwrap());
-    assert_eq!(fs::read(out.join(row["dataset_path"].as_str().unwrap())).unwrap(), fs::read(dataset).unwrap());
+    assert_eq!(fs::read_to_string(dataset).unwrap().lines().count() as u64, row["pairs_total"].as_u64().unwrap());
 }
 
 #[cfg(windows)]
@@ -1232,30 +1253,25 @@ fn interrupted_export_keeps_a_complete_committed_batch_and_retry_repairs_it() {
     improving(&store);
     assert!(run(&home, &out, &[&store], false).status.success());
     let previous = report(&out);
-    let export = if out.join("dataset.jsonl").is_file() {
-        out.join("dataset.jsonl")
-    } else {
-        out.join("calibration.json")
-    };
-    let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&export).unwrap();
+    let handle = fs::OpenOptions::new().read(true).share_mode(1).open(out.join("calibration.json")).unwrap();
     let other = temp.path().join("other");
     attempts(&other, &pair("one", "w1", "same", "sol", None));
     let mut worker = distill_command(&home, &out, &[&other], false)
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     let datasets = out.join("datasets");
-    let committed = loop {
-        let row = report(&out);
-        if fs::read_dir(&datasets).unwrap().count() == 2 || worker.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-            break row;
+    let staged = loop {
+        let ready = fs::read_dir(&datasets).unwrap().flatten()
+            .filter(|entry| entry.path().join("dataset.jsonl").is_file()).count();
+        if ready == 2 || worker.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break ready == 2;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    std::thread::sleep(Duration::from_millis(300));
-    let committed = if report(&out).is_object() { report(&out) } else { committed };
+    let committed = report(&out);
     let interrupted = worker.kill().is_ok() && !worker.wait().unwrap().success();
     drop(handle);
-    assert!(interrupted && fs::read_dir(datasets).unwrap().count() == 2,
+    assert!(interrupted && staged,
         "test must interrupt the producer after it has staged the next dataset");
     assert_eq!(committed, previous, "staging a new dataset must leave the complete previous public batch visible until commit");
     let canonical = out.join(committed["dataset_path"].as_str().unwrap());

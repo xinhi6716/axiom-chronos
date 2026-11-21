@@ -65,11 +65,11 @@ fn snapshot(home: &Path) -> Res<(Vec<Observation>, Outcomes)> {
     router::with_config_lock(home, || {
         let dir = base::laya_dir(home);
         let observed = read_receipts::<Observation>(&dir, "decisions.jsonl")?;
-        let mut ids = HashSet::new();
+        let mut kinds = HashMap::new();
         for row in &observed {
             if row.decision.schema != 1
                 || row.decision.id.is_empty()
-                || !ids.insert(&row.decision.id)
+                || kinds.insert(row.decision.id.as_str(), row.decision.kind).is_some()
             {
                 return Err(Failure::new(
                     "invalid_receipt",
@@ -88,10 +88,14 @@ fn snapshot(home: &Path) -> Res<(Vec<Observation>, Outcomes)> {
         }
         let mut latest = BTreeMap::<String, curate::Outcome>::new();
         for row in read_receipts::<curate::Outcome>(&dir, "outcomes.jsonl")? {
-            if row.record_id.is_empty() || !row.is_verified() {
+            if row.record_id.is_empty()
+                || !row.is_verified()
+                || kinds.get(row.record_id.as_str())
+                    .is_some_and(|kind| !kind.labels().contains(&row.label.as_str()))
+            {
                 return Err(Failure::new(
                     "invalid_receipt",
-                    "outcomes.jsonl: invalid verified outcome",
+                    "outcomes.jsonl: invalid verified outcome for the linked decision kind",
                 ));
             }
             if let Some(old) = latest.get(&row.record_id) {
@@ -166,7 +170,7 @@ pub(super) fn acceptance(
 )> {
     let config = router::read_config(home)?;
     let dir = super::model_dir(home, &config);
-    let (model, model_hash) = ort::manifest_with_hash(&dir)?;
+    let (model, model_hash) = ort::verify_dir_with_hash(&dir)?;
     let calibration = super::calibration_path(&dir, &config);
     let candidate = match std::fs::metadata(&calibration) {
         Ok(_) => {

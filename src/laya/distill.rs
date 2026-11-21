@@ -1,10 +1,11 @@
 use super::router;
+mod evidence;
 mod install;
 mod publication;
 mod store_receipts;
 pub(crate) use store_receipts::install_receipt_reader;
-use store_receipts::load_units;
 use crate::base::{self, Failure, Res};
+use evidence::{Assignment, CalibrationReport, Partition, WeightTraining};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,9 +14,11 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+use store_receipts::load_units;
 
 pub(super) const SEED: u64 = 42;
 pub(super) const BINS: usize = 10;
+pub(super) use evidence::CalibrationReport as InstalledEvidence;
 const ROUTING: router::DecisionKind = router::DecisionKind::Routing;
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
@@ -323,11 +326,17 @@ impl Components {
         }
     }
 
-    fn heldout(&mut self, id: usize) -> Res<bool> {
+    fn partition(&mut self, id: usize) -> Res<Partition> {
         let root = self.root(id);
         let row = &self.entries[root];
         let (kind, name) = &row.representative;
-        Ok(row.reserved || hash(&(SEED, kind, name))?[0] & 1 == 1)
+        Ok(if row.reserved {
+            Partition::RoutingAcceptance
+        } else if hash(&(SEED, kind, name))?[0] & 1 == 1 {
+            Partition::CalibrationTest
+        } else {
+            Partition::Fit
+        })
     }
 }
 
@@ -460,33 +469,6 @@ fn add_store(
     Ok(())
 }
 
-#[derive(Serialize)]
-struct WeightTraining {
-    status: &'static str,
-    reason: String,
-}
-
-#[derive(Serialize)]
-struct CalibrationReport {
-    seed: u64,
-    assignment_sha256: String,
-    model_version_sha256: Option<String>,
-    candidate: Option<super::Candidate>,
-    dataset_sha256: String,
-    dataset_path: String,
-    pairs_total: usize,
-    calibration_pairs: usize,
-    heldout_pairs: usize,
-    calibration_scored: usize,
-    heldout_scored: usize,
-    ece_bins: usize,
-    temperature: Option<f64>,
-    temperature_at_grid_edge: Option<bool>,
-    ece_before: Option<f64>,
-    ece_after: Option<f64>,
-    weight_training: WeightTraining,
-}
-
 #[derive(Clone, Copy)]
 struct Example {
     logits: [f64; 3],
@@ -494,13 +476,13 @@ struct Example {
 }
 
 impl Example {
-    fn from_pair(pair: &Pair) -> Option<Self> {
-        let raw = pair.prediction.as_ref()?.logits.map(f64::from);
+    fn from_pair(pair: &Pair, prediction: &Prediction) -> Self {
+        let raw = prediction.logits.map(f64::from);
         let max = raw.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        Some(Self {
+        Self {
             logits: raw.map(|v| v - max),
             label: pair.row.high_tier as usize,
-        })
+        }
     }
 
     fn scaled(self, temperature: f64) -> [f64; 3] {
@@ -602,33 +584,34 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     }
     let mut assigned = rows
         .iter()
-        .map(|pair| Ok((pair.key, groups.heldout(pair.group)?, pair)))
+        .map(|pair| Ok((pair.key, groups.partition(pair.group)?, pair)))
         .collect::<Res<Vec<_>>>()?;
-    assigned.sort_by_key(|(key, test, _)| (*key, *test));
-    let mut assignment = Sha256::new();
-    assignment.update(SEED.to_le_bytes());
+    assigned.sort_by_key(|(key, partition, _)| (*key, *partition));
+    let mut assignments = Vec::with_capacity(rows.len());
     let mut dataset = Vec::new();
     let [mut calibration, mut test] = [Vec::new(), Vec::new()];
-    let mut heldout_pairs = 0;
+    let mut counts = [0; 3];
     let [mut calibration_versions, mut test_versions] = [BTreeSet::new(), BTreeSet::new()];
     let mut model_hashes = BTreeSet::new();
-    for (key, heldout, pair) in assigned {
-        assignment.update(key);
-        assignment.update([u8::from(heldout)]);
+    for (key, partition, pair) in assigned {
         dataset.extend(json_bytes(&pair.row)?);
         dataset.push(b'\n');
-        heldout_pairs += usize::from(heldout);
-        if let Some(example) = Example::from_pair(pair) {
-            if let Some(prediction) = &pair.prediction {
-                if heldout {
-                    &mut test_versions
-                } else {
-                    &mut calibration_versions
-                }
-                .insert(prediction.model_version.as_str());
-                model_hashes.insert(prediction.model_hash.as_deref());
-            }
-            if heldout { &mut test } else { &mut calibration }.push(example);
+        let prediction = pair.prediction.as_ref().filter(|_| partition != Partition::RoutingAcceptance);
+        counts[partition as usize] += 1;
+        assignments.push(Assignment {
+            pair: format!("{:x}", sha2::digest::Output::<Sha256>::from(key)),
+            partition,
+            scored: prediction.is_some(),
+        });
+        if let Some(prediction) = prediction {
+            let (examples, versions) = if partition == Partition::Fit {
+                (&mut calibration, &mut calibration_versions)
+            } else {
+                (&mut test, &mut test_versions)
+            };
+            versions.insert(prediction.model_version.as_str());
+            model_hashes.insert(prediction.model_hash.as_deref());
+            examples.push(Example::from_pair(pair, prediction));
         }
     }
     let fit_version = (calibration_versions.len() == 1)
@@ -638,17 +621,23 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     let temperature = fitted.as_ref().map(|f| f.temperature);
     let comparable = fit_version.filter(|v| test_versions.len() == 1 && test_versions.contains(v));
     let pairs_total = rows.len();
+    let [calibration_pairs, heldout_pairs, routing_acceptance_pairs] = counts;
     let dataset_sha256 = super::digest(&dataset);
+    let assignment_sha256 = evidence::assignment_digest(&assignments)?;
+    let batch_sha256 = evidence::batch_digest(&dataset_sha256, &assignment_sha256)?;
     let mut report = CalibrationReport {
         seed: SEED,
-        assignment_sha256: format!("{:x}", assignment.finalize()),
+        assignment_sha256,
+        assignments,
+        batch_sha256,
         model_version_sha256: comparable.map(super::model_version_sha256),
         candidate: None,
-        dataset_path: format!("datasets/{dataset_sha256}.jsonl"),
+        dataset_path: evidence::dataset_path(&dataset_sha256),
         dataset_sha256,
         pairs_total,
-        calibration_pairs: pairs_total - heldout_pairs,
+        calibration_pairs,
         heldout_pairs,
+        routing_acceptance_pairs,
         calibration_scored: calibration.len(),
         heldout_scored: test.len(),
         ece_bins: BINS,
@@ -657,7 +646,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
         ece_before: comparable.and_then(|_| ece(&test, 1.0)),
         ece_after: comparable.zip(temperature).and_then(|(_, temp)| ece(&test, temp)),
         weight_training: WeightTraining {
-            status: "NOT_RUN",
+            status: "NOT_RUN".into(),
             reason: format!("pairs_total={pairs_total}, heldout_pairs={heldout_pairs}; ONNX weight training requires an owner decision and at least 100 held-out pairs (10 per bin, 10 bins)"),
         },
     };
@@ -677,7 +666,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
         let current = super::calibration_path(&model_dir, &config);
         fs::create_dir_all(out).map_err(io)?;
         let out = fs::canonicalize(out).map_err(io)?;
-        fs::create_dir_all(out.join("datasets")).map_err(io)?;
+        fs::create_dir_all(out.join(&report.dataset_path).parent().expect("dataset path has a directory")).map_err(io)?;
         for path in [out.join("dataset.jsonl"), out.join("calibration.json"), out.join(&report.dataset_path)] {
             if path_eq(&path, &current) || path_eq(&path, &model_dir.join("calibration.json")) {
                 return Err(invalid("output must not overwrite a router calibration file"));
@@ -703,20 +692,19 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
             let mut next = config.clone();
             let path = publication::candidate_path(home, candidate)?;
             next.calibration = Some(path.clone());
-            router::check_mode(home, &next)?;
             publication::write_candidate(&path, bytes)?;
             report.candidate = install::matches_all(&model_hashes, candidate).then(|| candidate.clone());
             Some(next)
         } else {
-            report.candidate = comparable.zip(temperature)
-                .and_then(|(version, temp)| install::existing_candidate(&model_dir, &current, version, temp))
-                .filter(|candidate| install::matches_all(&model_hashes, candidate));
             None
         };
         publication::publish(&out, &report, &dataset)?;
         publication::handoff(home, &report)?;
         prepared?;
         if let Some(next) = pending_config {
+            if let Some(candidate) = &report.candidate {
+                publication::install_evidence(home, candidate, &report, &dataset)?;
+            }
             router::write_config(home, &next)?;
         }
         Ok(())
