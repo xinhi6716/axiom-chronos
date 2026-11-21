@@ -1,11 +1,11 @@
 use super::{
     adjudicator::{self, Case, Outcome},
-    budgets::Role,
+    budgets::{self, Role},
     calls::{self, EngineCall},
     kinds, lanes, policy,
 };
 use crate::{
-    base::{self, proc::ReadScope, Failure, Family, Res},
+    base::{self, proc::{self, ReadScope}, Failure, Family, Res},
     codex::AppServer,
     orch::{self, events, Evidence, Finding, Severity},
     sandbox,
@@ -16,7 +16,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    io::{Read, Write},
     path::Path,
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -503,7 +506,7 @@ fn trail_digest(trail: &Value) -> String {
     format!("{:x}", Sha256::digest(trail.to_string().as_bytes()))
 }
 
-pub(crate) fn close_audit(store: &Path) -> Res<Value> {
+pub(crate) fn close_audit(home: &Path, store: &Path) -> Res<Value> {
     let path = store.join("attention.json");
     let history = events::read_events(store, 0)?;
     let cached = match fs::read_to_string(&path) {
@@ -520,8 +523,7 @@ pub(crate) fn close_audit(store: &Path) -> Res<Value> {
     let decisions = recover_decision_rows(store, &history)?;
     let trail = audit_trail(store, &decisions, &history)?;
     let digest = trail_digest(&trail);
-    let home = base::axiom_home()?;
-    let models = policy::effective_models(Some(&home), store)?.models;
+    let models = policy::effective_models(Some(home), store)?.models;
     let core = &models.core.planning;
     let matches_audit = |event: &&events::Event| {
         event.kind == AUDIT_COMPLETED && event.data["trail_digest"] == digest
@@ -533,7 +535,7 @@ pub(crate) fn close_audit(store: &Path) -> Res<Value> {
     let record = if let Some(event) = history.iter().rev().find(matches_audit) {
         event.data.clone()
     } else {
-        let mut record = run_close_audit(store, &home, &models, &trail)?;
+        let mut record = run_close_audit(store, home, &models, &trail)?;
         record["trail_digest"] = json!(digest);
         record
     };
@@ -597,12 +599,92 @@ fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Va
         Err(error) => {
             events::append_event(store, "review_lane", None, None, json!({
                 "lane":"trail_audit", "model":model, "reason":error.message,
-                "status":if matches!(error.kind.as_str(), "not_installed" | "sandbox_unavailable") { "not_run" } else { "failed" },
+                "status":lanes::seat_error_status(&error), "error_kind":error.kind,
             }))?;
             return Err(error);
         }
     };
     Ok(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]}))
+}
+
+pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
+    let argv = base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?;
+    let args = [
+        "-p", "--model", model, "--effort", effort, "--output-format", "json",
+        "--json-schema", &call.schema.to_string(), "--setting-sources", "",
+        "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+        "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
+        "--disallowedTools", "mcp__*", "--no-session-persistence",
+    ].map(str::to_owned);
+    let launch = sandbox::provider::launch(sandbox::provider::Provider::Claude, &argv, &args, scope, None)
+        .map_err(|error| {
+            if error.kind == "provider_command" { Failure::new("no_confined_launcher", error.message) } else { error }
+        })?;
+    let output = collect_claude(launch.app(), &call.pack, Duration::from_secs(call.timeout_s));
+    let report = output.as_ref().ok().and_then(|(_, stdout, _)| serde_json::from_slice::<Value>(stdout).ok());
+    let report = report.as_ref().unwrap_or(&Value::Null);
+    let usage = &report["usage"];
+    let uncached = usage["input_tokens"].as_u64();
+    let read = usage["cache_read_input_tokens"].as_u64();
+    let write = usage["cache_creation_input_tokens"].as_u64();
+    let output_tokens = usage["output_tokens"].as_u64();
+    let input = uncached.zip(read).zip(write)
+        .and_then(|((uncached, read), write)| uncached.checked_add(read)?.checked_add(write));
+    let usd = report["total_cost_usd"].as_f64().filter(|usd| usd.is_finite() && *usd >= 0.0);
+    budgets::record_receipt(store, call.role, &json!({
+        "model":model, "usd":usd, "input_tokens":input, "uncached_input_tokens":uncached,
+        "cached_input_tokens":read, "cache_write_tokens":write, "output_tokens":output_tokens,
+        "usage_unknown":input.is_none() || output_tokens.is_none(),
+        "unpriced_tokens":if usd.is_none() { input.zip(output_tokens).and_then(|(i,o)| i.checked_add(o)) } else { Some(0) },
+    }), call.case)?;
+    let (success, _, stderr) = output?;
+    if report["subtype"] == "error_max_structured_output_retries" {
+        return Err(Failure::new("invalid_response", "Claude could not produce the requested structured response"));
+    }
+    if !success {
+        return Err(Failure::new("lane_call_failed", format!("Claude exited unsuccessfully: {}", String::from_utf8_lossy(&stderr).trim())));
+    }
+    if report["type"] != "result" || report["subtype"] != "success" || report["is_error"] != false {
+        return Err(Failure::new("invalid_response", "Claude did not return a successful result"));
+    }
+    let answer = &report["structured_output"];
+    base::schema::validate(&call.schema, answer).map_err(|error| Failure::new("invalid_response", error))?;
+    Ok(answer.clone())
+}
+
+fn collect_claude(launch: proc::ManagedLaunch, prompt: &str, timeout: Duration) -> Res<(bool, Vec<u8>, Vec<u8>)> {
+    let proc::ManagedLaunch { mut child, mut stdin, stdout, stderr, .. } = launch;
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    let start = Instant::now();
+    thread::scope(|threads| {
+        let input = threads.spawn(move || stdin.write_all(prompt.as_bytes()));
+        let out = threads.spawn(move || drain(stdout));
+        let err = threads.spawn(move || drain(stderr));
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    child.stop();
+                    return Err(Failure::new("lane_timeout", "confined Claude reviewer exceeded its deadline"));
+                }
+                Err(error) => {
+                    child.stop();
+                    return Err(audit_io(error));
+                }
+            }
+        };
+        let input = input.join().map_err(|_| Failure::new("process", "Claude prompt writer failed"))?;
+        if status.success() {
+            input.map_err(audit_io)?;
+        }
+        let out = out.join().map_err(|_| Failure::new("process", "Claude stdout reader failed"))?.map_err(audit_io)?;
+        let err = err.join().map_err(|_| Failure::new("process", "Claude stderr reader failed"))?.map_err(audit_io)?;
+        Ok((status.success(), out, err))
+    })
 }
 
 fn audit_io(error: io::Error) -> Failure {

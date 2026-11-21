@@ -425,11 +425,6 @@ fn github_command(repo: &Path, argv: &[String], args: &[&str]) -> Res<Vec<u8>> {
 }
 
 fn github_available(repo: &Path) -> Res<Option<Vec<String>>> {
-    if std::env::var_os("AXIOM_TEST_FORBID_DEFAULT_HOME").is_some()
-        && std::env::var_os("AXIOM_GH_CMD").is_none()
-    {
-        return Ok(None);
-    }
     let command = match base::resolve_command("AXIOM_GH_CMD", "gh") {
         Ok(command) => command,
         Err(error) if error.kind == "not_installed" => return Ok(None),

@@ -87,11 +87,12 @@ pub struct ReviewInput<'a> {
 
 pub fn run(input: &ReviewInput<'_>, lanes: &[Lane]) -> Res<Vec<LaneFinding>> {
     let mut requested = lanes.to_vec();
-    if !requested.contains(&Lane::CommentSicko)
-        && !input.packet.verified_tree.is_empty()
-        && adds_comments(input.repo, &input.packet)?
-    {
-        requested.push(Lane::CommentSicko);
+    if !requested.contains(&Lane::CommentSicko) && !input.packet.verified_tree.is_empty() {
+        match adds_comments(input.repo, &input.packet) {
+            Ok(true) => requested.push(Lane::CommentSicko),
+            Ok(false) => {}
+            Err(error) => return unavailable_lanes(input.store, input.unit, &requested, error),
+        }
     }
     run_with_probe(input, &requested, sandbox::available)
 }
@@ -118,15 +119,22 @@ pub fn run_with_probe(
         return unavailable_lanes(store, unit, lanes, Failure::new("unknown_family", "review author family is unknown"));
     }
     let tree = packet.verified_tree;
-    let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
-    if !tree.starts_with("tree:") || !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree)
-        || orch::snapshot(repo, packet.scope) != tree
-    {
-        return Err(Failure::new("no_review_tree", "review lanes require the current verified worktree"));
-    }
-    models.validate()?;
-    let mut scope = proc::ReadScope::new(home, repo);
-    scope.tree = orch::report::verified_files(repo, tree)?;
+    let prepare = || {
+        let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
+        if !tree.starts_with("tree:") || !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree)
+            || orch::snapshot(repo, packet.scope) != tree
+        {
+            return Err(Failure::new("no_review_tree", "review lanes require the current verified worktree"));
+        }
+        models.validate()?;
+        let mut scope = proc::ReadScope::new(home, repo);
+        scope.tree = orch::report::verified_files(repo, tree)?;
+        Ok(scope)
+    };
+    let scope = match prepare() {
+        Ok(scope) => scope,
+        Err(error) => return unavailable_lanes(store, unit, lanes, error),
+    };
     let plan = json!({
         "intent": intent,
         "unit": unit,
@@ -138,13 +146,18 @@ pub fn run_with_probe(
     let mut findings = Vec::new();
     let mut signatures = BTreeMap::<String, usize>::new();
     let mut first_error = None;
-    for &lane in lanes {
+    for (index, &lane) in lanes.iter().enumerate() {
         let mut plan = plan.clone();
         let mut scope = scope.clone();
         let dependents = if lane == Lane::BlastRadius {
-            let before = resolve_tree(repo, packet.base_tree)?;
-            let after = resolve_tree(repo, tree)?;
-            let dependents = orch::validation::blast::out_of_scope_dependents(repo, &before, &after, packet.scope)?;
+            let dependents = resolve_tree(repo, packet.base_tree).and_then(|before| {
+                let after = resolve_tree(repo, tree)?;
+                orch::validation::blast::out_of_scope_dependents(repo, &before, &after, packet.scope)
+            });
+            let dependents = match dependents {
+                Ok(dependents) => dependents,
+                Err(error) => return unavailable_lanes(store, unit, &lanes[index..], error),
+            };
             scope.files.extend(dependents.iter().map(|(path, _)| repo.join(path)));
             plan["out_of_scope_dependents"] = json!(dependents);
             dependents
@@ -185,8 +198,7 @@ pub fn run_with_probe(
             let (reply, fingerprint) = match result {
                 Ok(reply) => reply,
                 Err(err) => {
-                    let status = if matches!(err.kind.as_str(), "sandbox_unavailable" | "not_installed") { "not_run" } else { "failed" };
-                    lane_event(store, unit, lane, status, json!({"model":model,"error_kind":err.kind,"reason":err.message}))?;
+                    lane_event(store, unit, lane, seat_error_status(&err), json!({"model":model,"error_kind":err.kind,"reason":err.message}))?;
                     if err.kind != "not_installed" {
                         first_error.get_or_insert(err);
                     }
@@ -236,7 +248,7 @@ pub fn run_with_probe(
                 lane_event(store, unit, lane, "failed", json!({
                     "model":model,"reason":reason,"pack":plan,"kept":kept,"dropped":dropped,
                 }))?;
-                return Err(Failure::new("blast_radius_unproven", reason));
+                return unavailable_lanes(store, unit, &lanes[index + 1..], Failure::new("blast_radius_unproven", reason));
             }
             lane_event(store, unit, lane, "completed", json!({
                 "model":model,"alias":alias.then_some(seat),"effort":effort,"pack":plan,"kept":kept,"dropped":dropped,
@@ -257,9 +269,16 @@ pub fn run_with_probe(
 
 fn unavailable_lanes<T>(store: &Path, unit: &str, lanes: &[Lane], err: Failure) -> Res<T> {
     for &lane in lanes {
-        lane_event(store, unit, lane, "not_run", json!({"reason":err.message}))?;
+        lane_event(store, unit, lane, "not_run", json!({"reason":err.message,"error_kind":err.kind}))?;
     }
     Err(err)
+}
+
+pub(super) fn seat_error_status(error: &Failure) -> &'static str {
+    match error.kind.as_str() {
+        "sandbox_unavailable" | "not_installed" | "no_confined_launcher" => "not_run",
+        _ => "failed",
+    }
 }
 
 fn lane_event(store: &Path, unit: &str, lane: Lane, status: &str, mut data: Value) -> Res<()> {
@@ -416,13 +435,17 @@ pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
 }
 
 pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
-    if base::family_of(model) != Family::OpenAi {
-        return Err(Failure::new("not_installed", "no confined launcher for this reviewer model"));
+    let family = base::family_of(model);
+    if !matches!(family, Family::OpenAi | Family::Anthropic) {
+        return Err(Failure::new("no_confined_launcher", format!("no confined launcher for {model}")));
     }
     let private = ProofHome::create()?;
-    let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
     let mut packet = scope.clone();
     packet.home = private.0.clone();
+    if family == Family::Anthropic {
+        return super::finding_verification::claude_seat(store, &packet, model, effort, call);
+    }
+    let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
     let server = AppServer::in_home(argv, scope.home.clone()).confined(Box::new(move |argv, args| {
         sandbox::provider::launch(sandbox::provider::Provider::Codex, argv, args, &packet, None)
             .map(sandbox::provider::Child::app)
@@ -739,8 +762,8 @@ impl Drop for ProofHome {
     }
 }
 
-pub fn close_audit(_home: &Path, store: &Path) -> Res<Value> {
-    super::finding_verification::close_audit(store)
+pub fn close_audit(home: &Path, store: &Path) -> Res<Value> {
+    super::finding_verification::close_audit(home, store)
 }
 
 pub(crate) fn validate_audit(record: &Value, decisions: &str, history: &[events::Event]) -> Res<()> {
