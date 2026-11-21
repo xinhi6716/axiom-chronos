@@ -83,7 +83,7 @@ module = "formal-verify"
 today = "prompt only"
 state = "planned"
 adds_change = true
-code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs"]
+code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs", "tests/formal/steer.rs", "src/orch/lifecycle/core/claims_leaf.rs"]
 tests = [
   { fn = "tests/formal_models.rs::fixture_unit_lease_holds_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/formal_models.rs::fixture_lock_order_follows_d1_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
@@ -114,19 +114,6 @@ tests = [
 ]
 deviation = { reason = "PB-8 runs the checked Rust graph and emits Mermaid text and counterexample reports.", evidence = ["tests/formal/charts/UnitLeaseNoFencing.report.md"], ruling = "R13" }
 
-# playbook-router owns invoking the skill validator from generated units.
-[[entry]]
-id = "SK-46"
-module = "formal-verify"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["tests/formal/skill_check.rs::check_skill", "tests/formal_verify.rs::generated_unit_skill_accept"]
-tests = [
-  { fn = "tests/formal_verify.rs::skill_without_frontmatter_refused", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/formal_verify.rs::skill_missing_broken_change_run_refused", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
 [[entry]]
 id = "SK-49"
 module = "formal-verify"
@@ -156,19 +143,6 @@ tests = [
   { fn = "tests/statechart.rs::pstack_map_records_each_port_with_its_upstream_hash", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 deviation = { reason = "PB-8 ports tool-independent chart, pipeline and corpus assertions. The TLC frontend and render suites apply to the upstream toolchain.", evidence = ["tests/statechart.rs", "tests/formal/golden/statechart/Counter.report.md"], ruling = "R13" }
-
-# engine-integration and playbook-router own the generated unit and its production gate.
-[[entry]]
-id = "GD-53"
-module = "formal-verify"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["tests/formal/gate.rs::gate", "tests/formal/gate.rs::needs_rerun"]
-tests = [
-  { fn = "tests/formal_verify.rs::property_check_must_fail_on_broken_variant_before_gating", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/formal_verify.rs::stale_coverage_forces_rerun", first = "beta1-red", platforms = ["windows", "linux"] },
-]
 
 # Proposed desktop run-view integration owner: desk-run.
 [[entry]]

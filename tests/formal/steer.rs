@@ -1,23 +1,30 @@
 //! SteerControl: serve-steer's attach, inject and release handover (potato-adoption
 //! formal-verify block, PB-11, PO-73). Two clients steer one wish through the daemon. A
-//! client attaches, injects interjections, releases, or dies; the daemon delivers queued
-//! interjections and reclaims a dead client's attachment.
+//! client attaches, injects interjections, releases, or disconnects. The daemon clears
+//! steering ownership when the wish ends, and a resumed wish can take a new owner.
 
 use crate::checker::{Model, Rule};
 use crate::statechart::{Vars, View};
 
-pub const COVERED: &[&str] = &["src/service/steer.rs", "src/service/protocol.rs"];
+pub const COVERED: &[&str] = &[
+    "src/service/steer.rs",
+    "src/service/protocol.rs",
+    "src/service/server.rs",
+    "src/engine/interjections.rs",
+    "src/goal/mod.rs",
+];
 
 pub const LEAVES_OUT: &[&str] = &[
     "More than one wish and more than two clients.",
     "The transport: a request either arrives whole or not at all.",
     "What an interjection says; only that it arrives.",
     "At most two interjections in a run.",
+    "Rejected requests and idempotent retries with no state change, and I/O failures.",
 ];
 
 pub const IDENTIFIERS: &[&str] = &[
     "attached", "believes1", "believes2", "alive1", "alive2", "queued", "injected", "delivered",
-    "Attach", "Inject", "Release", "Die", "Deliver", "Reclaim",
+    "Attach", "Inject", "Release", "Die", "Deliver", "Reclaim", "Restart",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +36,7 @@ pub enum Variant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
+    pub running: bool,
     pub attached: Option<usize>,
     pub believes: [bool; 2],
     pub alive: [bool; 2],
@@ -55,10 +63,15 @@ impl Model for SteerControl {
     }
 
     fn init(&self) -> Vec<State> {
-        vec![State { attached: None, believes: [false; 2], alive: [true; 2], queued: vec![], injected: 0, delivered: vec![] }]
+        vec![State { running: true, attached: None, believes: [false; 2], alive: [true; 2], queued: vec![], injected: 0, delivered: vec![] }]
     }
 
     fn next(&self, s: &State) -> Vec<(&'static str, State)> {
+        if !s.running {
+            let mut resumed = s.clone();
+            resumed.running = true;
+            return vec![("Restart", resumed)];
+        }
         let mut out = Vec::new();
         for c in 0..2 {
             if !s.alive[c] {
@@ -73,12 +86,6 @@ impl Model for SteerControl {
                     out.push(("Attach", t));
                 }
             } else {
-                if s.attached == Some(c) && s.injected < INTERJECTIONS {
-                    let mut t = s.clone();
-                    t.injected += 1;
-                    t.queued.push(t.injected);
-                    out.push(("Inject", t));
-                }
                 let mut t = s.clone();
                 t.believes[c] = false;
                 if s.attached == Some(c) {
@@ -90,19 +97,27 @@ impl Model for SteerControl {
             t.alive[c] = false;
             out.push(("Die", t));
         }
-        if !s.queued.is_empty() {
+        if s.alive.contains(&true) && s.injected < INTERJECTIONS {
             let mut t = s.clone();
-            let id = t.queued.remove(0);
-            t.delivered.push(if self.variant == Variant::DuplicateFirstOnDelivery { 1 } else { id });
+            t.injected += 1;
+            t.queued.push(t.injected);
+            out.push(("Inject", t));
+        }
+        if let Some(&pending) = s.queued.last() {
+            let mut t = s.clone();
+            t.queued.pop();
+            let mut delivered = pending;
+            if self.variant == Variant::DuplicateFirstOnDelivery {
+                delivered = t.delivered.first().copied().unwrap_or(pending);
+            }
+            t.delivered.push(delivered);
             out.push(("Deliver", t));
         }
-        if let Some(c) = s.attached {
-            if !s.alive[c] {
-                let mut t = s.clone();
-                t.attached = None;
-                out.push(("Reclaim", t));
-            }
-        }
+        let mut ended = s.clone();
+        ended.running = false;
+        ended.attached = None;
+        ended.believes = [false; 2];
+        out.push(("Reclaim", ended));
         out
     }
 
@@ -129,6 +144,7 @@ impl Model for SteerControl {
             ("attached".into(), s.attached.map(|c| (c + 1).to_string()).unwrap_or_else(|| "0".into())),
             ("believes1".into(), flag(s.believes[0])),
             ("believes2".into(), flag(s.believes[1])),
+            ("running".into(), flag(s.running)),
             ("preserved".into(), flag(preserved(s))),
             ("injected".into(), s.injected.to_string()),
             ("queued".into(), s.queued.len().to_string()),
@@ -137,7 +153,9 @@ impl Model for SteerControl {
 }
 
 fn preserved(s: &State) -> bool {
-    s.delivered.iter().chain(&s.queued).copied().eq(1..=s.injected)
+    let mut observed: Vec<_> = s.delivered.iter().chain(&s.queued).copied().collect();
+    observed.sort_unstable();
+    observed.into_iter().eq(1..=s.injected)
 }
 
 fn get<'v>(vars: &'v Vars, name: &str) -> &'v str {
@@ -150,9 +168,11 @@ fn label(vars: &Vars) -> String {
         .count();
     let waiting = get(vars, "queued") != "0";
     let lost = get(vars, "preserved") == "FALSE";
-    let who = match (get(vars, "attached"), steering) {
-        (_, 2) => "Two clients steer",
-        ("0", _) => "Nobody steers",
+    let who = match (get(vars, "running"), get(vars, "attached"), steering) {
+        ("FALSE", _, _) => "Wish ended",
+        (_, _, 2) => "Two clients steer",
+        (_, "0", _) => "Nobody steers",
+        (_, _, 0) => "Disconnected client holds control",
         _ => "One client steers",
     };
     let mut text = who.to_string();
@@ -169,13 +189,14 @@ fn step_label(action: &str, from: &Vars, to: &Vars) -> Option<String> {
     let text = match action {
         "Attach" if get(from, "attached") != "0" => "a second client takes over [while another steers]",
         "Attach" => "a client attaches [while a live client is free]",
-        "Inject" => "the steering client sends a message [while it lives and has one to send]",
+        "Inject" => "a client sends a message [while a client is connected and has a message to send]",
         "Release" if get(from, "attached") != get(to, "attached") => "the steering client lets go [while it lives]",
         "Release" => "a pushed-out client lets go",
-        "Die" => "a client dies",
+        "Die" => "a client disconnects [while a client is connected]",
         "Deliver" if get(to, "queued") == "0" => "the daemon delivers a message [the last one waiting]",
         "Deliver" => "the daemon delivers a message [more still waiting]",
-        "Reclaim" => "the daemon frees a dead client's wish [after the steering client died]",
+        "Reclaim" => "the wish ends and the daemon clears steering",
+        "Restart" => "the wish resumes",
         _ => action,
     };
     Some(text.to_string())

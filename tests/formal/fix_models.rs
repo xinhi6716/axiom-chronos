@@ -273,9 +273,10 @@ fn fix_attach_guard_does_not_mutate_messages() {
 fn steer_model_accepts_injection_without_steering_ownership() {
     let model = steer::SteerControl { variant: steer::Variant::Correct };
     let initial = model.init().pop().unwrap();
-    for state in std::iter::once(initial.clone()).chain(
-        model.next(&initial).into_iter().filter(|(action, _)| *action == "Attach").map(|(_, state)| state),
-    ) {
+    let attached = model.next(&initial).into_iter()
+        .filter(|(action, _)| *action == "Attach")
+        .map(|(_, state)| state);
+    for state in std::iter::once(initial).chain(attached) {
         assert!(
             model.next(&state).iter().any(|(action, after)| {
                 *action == "Inject" && after.attached == state.attached && after.queued == [1]
@@ -293,7 +294,11 @@ fn steer_model_delivers_the_latest_pending_message() {
         state = model.next(&state).into_iter().find(|(step, _)| *step == action).unwrap().1;
     }
     let after = model.next(&state).into_iter().find(|(step, _)| *step == "Deliver").unwrap().1;
-    assert_eq!((&after.delivered[..], &after.queued[..]), (&[2][..], &[1][..]), "the newest pending identity is delivered and the earlier one remains queued");
+    assert_eq!(
+        (after.delivered.as_slice(), after.queued.as_slice()),
+        (&[2][..], &[1][..]),
+        "the newest pending identity is delivered and the earlier one remains queued"
+    );
 }
 
 #[test]
@@ -304,7 +309,10 @@ fn steer_model_reclaims_at_end_and_retains_pending_messages() {
         state = model.next(&state).into_iter().find(|(step, _)| *step == action).unwrap().1;
     }
     let reclaimed = model.next(&state).into_iter().find(|(step, _)| *step == "Reclaim");
-    assert!(reclaimed.is_some(), "ending a wish clears ownership even if its steering client stays alive");
+    assert!(
+        reclaimed.is_some(),
+        "ending a wish clears ownership even if its steering client stays alive"
+    );
     let ended = reclaimed.unwrap().1;
     assert_eq!(ended.attached, None);
     assert_eq!(ended.queued, [1]);

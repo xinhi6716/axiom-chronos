@@ -110,7 +110,7 @@ fn steer_handover_broken_variant_counterexample() {
     let two = assert_breaks(&SteerControl { variant: Variant::NoAttachedElsewhereCheck }, "OneSteeringClient");
     assert_eq!(two, ["Attach", "Attach"], "without attached_elsewhere a second client takes over a steered wish");
     let lost = assert_breaks(&SteerControl { variant: Variant::DuplicateFirstOnDelivery }, "NoInterjectionLost");
-    assert_eq!(lost, ["Attach", "Inject", "Inject", "Deliver", "Deliver"], "the second delivery duplicates the first identity");
+    assert_eq!(lost, ["Inject", "Inject", "Deliver", "Deliver"], "the second delivery duplicates the first identity");
 }
 
 #[test]
