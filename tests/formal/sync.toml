@@ -8,7 +8,7 @@ covered = ["src/orch/supervise/mod.rs", "src/orch/lifecycle.rs", "src/orch/store
 sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
 outcomes = ["blocked"]
 commits_read = []
-note = "Drafted against modules.md ## supervise; supervise is a stub at the sync commit, so the first re-sync follows its landed code."
+note = "Blocked on the Windows 3.0 base: supervise is still a stub in r13/official 9e991c9c. Re-sync after the reviewed supervise implementation is integrated."
 
 [model.as_is]
 StaleFinishRefused = "holds"
@@ -26,13 +26,21 @@ InterruptedNeverRetried = "breaks"
 
 [[model]]
 name = "LockOrder"
-covered = ["src/orch/lifecycle.rs", "src/orch/store.rs", "src/base/events.rs", "src/orch/receipts.rs"]
-sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
-outcomes = ["blocked"]
-commits_read = []
-note = "D1 final and Addendum contract checked. AFTER orch-core: re-sync against its real lock unit and run the real-leaf loom check with release dependency pins."
+covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs"]
+sync_commit = "cbf484722e3b6c9bf0c759c82c7fdb284cabcd15"
+previous_sync = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["in_sync"]
+commits_read = ["cbf484722e3b6c9bf0c759c82c7fdb284cabcd15", "fe9b830f26bfb2e707a5bbd2f50ee89783fbfe44", "f64b31d706677b9911367321c04aa5fa6a2fb93a", "a7151fe40818c35bf37f41b8b8fd774560823b49", "cab6a01d20e517a101cdd5df5d445988912a372d", "00b742e1eb7c4d8ebfa55744f29ac3da0e3e8079", "612157e78adf65dbd428d0c44d4d31e183d64300", "0fe4b8de6f977155908549d925f75160307c4e69", "3c0a7a20ad72ef7abcd3220d05239164ac7200aa", "7cec32bd17d1dd5683a532884c03763473baaba6", "0ebe6736193d5cf5f390030f93654c79329987d2", "75b43f66682525ca504eb2b66f59cb6b06f69dec", "c8c8ffc56cdd07604b10e9e68915dc6544777231", "907e28406ae731235765fcd666658f9bc3c6ec4e", "3f25f13b80229af542333f2ac4d1f23d81a9814e", "59e5a4ab3cb915ed0336e3af958907266c3911ae", "0b7c7b1a20f7cafdf75ab6f85fade7a415db2582", "a5e4c9baf57da07c63be60cc4164d69a332f4178", "4527a8e4f4af3c97e5d05e15cb289cbbb3f39608", "e2ce3fed097be659569492f83dbd587031c38cc8", "d5a28091cd1034d660a0c6dc6958ec87a3bdeaa9", "1bca8cf52aa2369b30469dda09655078a3ef73fb", "41d911bcaf7514c09c7f0a6df89704f360eaefbc", "a35c59b210a8ffb977efb76064e92d7e1b1b06f6", "3646d04be07ab866b5fa9761e6af8a2835e3f41f", "0462d83792260faa16c7a84974d0023131a46b10", "030a3571a9c87d1a250cc0e7323adf564129450f", "4a48605dca2b22d10e77cd89084adf2aae331305", "73b48cf94a7574fb49bb8f24579ed18cd5ed504e", "0d058e95c3948cdfc0d4773a0c7cbda4040479ca", "278b207d1a726701f626ec73d60d5a7e329e4bb8", "cd368691d263a5327e329a3aeed3cfae899346df", "4b8e9781e71cfff2bfbd8d4445df8ffdf919e1a0", "5c579be752ca5ff0daf33c34b72a8c05cd5f90fe", "407724b14de878ad422bfdcf0a7448e5e3b7581e", "067f333e00b20cab09f9f40b91100ebad13dc102", "fd5b17f2fa21086ad14094d7f65085f49af4a60d", "368f2ecce611be77553a101a49e7f51b6e1148b8", "acafdfa034e3a06568c79ee9912f0fbaed78f6c0", "70a913ce4007d679709c6d7355419b45a1f9b8f9", "84f946a3cb9e62e032b9583518006fdd0026398d", "1367a42752e4e12a98eb7541b4232aa630a07557", "acf2f4dc9b2d292c0e8397df08105162d356990e", "220f44871c94e3eab8a2fe199fd28adb16f61156", "089c9613f259138470392fbd4ed2dee1902ca267", "38d1a58adbf4bee9a51ee0c9deeb088fb500a42d", "c764f4d6dc50b5fcfd0ab7593fec1bc760dc0a18", "6df866d8e332347476617c1b3b79fbc164787374", "009a8a50635c1d8223b97a3a5028d475f0a23fd0", "3ff9134270992b179c3eca1e85978f9b01026c52", "cb675f6ea980183cf77bc4c630f6cf664292c30d", "cb71561ff432c5e0e63f705236460811345973a4", "0ad757798188a6b6e949865fdc1f8a6cf926ce0b", "11931bdd24fa48e1fe9993b3f926e80f83124709", "18820fec4df1b418c5f52d0d3bc6ef1710e8dc58", "552c6bfe866ce5a2ff292ccb4d695f3da706c546", "ff1b11a2d41b0a54495b9f4ad94df8f0ecf3c4b8", "eb2107169365ea3e82232669a955397232d2afa6", "484f4e7ef0b4ee2339292d966ada7d381b22872b", "a3a584c163beb8805dd27715365c8324ba9a5e1e", "c5c42461a79bafb63302ddb7a23bbadd34b5adbf", "729074988378fe0f4cd56e614caa9a9724e807d1", "3fc79ddb1ac390ab3b4221c8ee5f270d4283bae2", "bc5187695a57a0a9c69948779e7f963c185912f5", "01c9966af05a244eb2c6c989f46bd6e3f6d75f02", "e30ddc15c03524e3868f331b6b50ac32de4a3eca", "c1aa943a8b54cfffa9f46f49c07c8209551d808a", "523336be2177dcb5084b5d46b120e3ddca1080d9", "e77f9ad648862379ff7dd5532b2ba4b7b006bde6", "c74edb9e43128293458a60465a05bc3bc8037fd1", "2bfda9c36bfa2fbfdafd18ad321715a875800d50", "06a851f2961e4ca32a581970f426947158cbdfbe", "ace82e8dcce056cd136c4d95470b9b9a7d5d7b5e", "f8f081f365b335d3d250bd70edee5cc5e43bdca4", "7f8271753ecde0418c424e901a6bf84a859da646", "b1895e8690512b6e3ba2a3ac0e91454c0b4b2cb2", "2a464c420e06fb757bb27c27efeec12f7a2b58a3", "9ba06e056a06ec6f878af58ca82c26d75d9c1d7b", "a8b99333d9bbe23ae796b315a04b6777de4a3a4b", "e87ecab4025b6975a75154333d2af075d2aeff1e", "22aecb405d3f0e579c272bc211fa74e2f49ee372", "84a4aa1e58ebac0cc38abb7b36a3c8e7237edac5", "4cd1708e3c566caeeafa39b7f112e39b20ef4573", "4dc175e4917b9920a1bf78c9bb2d08e6f59b087d", "633c2d96f0fc45eb008ead0776dae3c92eb016cc", "368f841422510986b6143259ebcd1b98cd9e6940", "fb0957b95c8b82eb9e1a33f01f40d272e7df1765", "e4572e34e6a4858cd5bae06acc77c52dce22c2f5", "46d3da60c7ce149f30303847fa6b52cfb7a8dbff", "e35555be2c11173ac9d0b1d6e006d74f16190585", "7c6dca24e3797c0c0bcfbe9d8949b0c2d256f5ee", "e33e68b31c9cf9130a76b3db4a8d5a8cb61d245e", "03bbefa9a65f308bcd1f0bba4161ea208d7c110e", "7b7c6d2e62c1ebf7d113ca510883623481f30da3", "7ea1735779967702882b876daa7f2b0259641625"]
+note = "D1 rank and timeout phases checked against the landed store, events, runs, routing and claims paths. The companion Loom leaf test models committed local claim rows; crash and replay remain outside this projection."
 
 [model.as_is]
+NoWaitCycle = "holds"
+IncreasingRank = "holds"
+BoundedWait = "holds"
+NoChildUnderLock = "holds"
+FenceUnchanged = "holds"
+
+[model.rerun]
 NoWaitCycle = "holds"
 IncreasingRank = "holds"
 BoundedWait = "holds"
@@ -48,13 +56,18 @@ FenceUnchanged = "breaks"
 
 [[model]]
 name = "SteerControl"
-covered = ["src/service/steer.rs", "src/service/protocol.rs"]
-sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
-outcomes = ["blocked"]
-commits_read = []
-note = "Drafted against serve-steer's CONTRACT; steer.rs is a stub at the sync commit, so the first re-sync follows its landed code."
+covered = ["src/service/steer.rs", "src/service/protocol.rs", "src/service/server.rs", "src/engine/interjections.rs", "src/goal/mod.rs"]
+sync_commit = "f64b31d706677b9911367321c04aa5fa6a2fb93a"
+previous_sync = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["updated"]
+commits_read = ["f64b31d706677b9911367321c04aa5fa6a2fb93a", "cab6a01d20e517a101cdd5df5d445988912a372d", "00b742e1eb7c4d8ebfa55744f29ac3da0e3e8079", "612157e78adf65dbd428d0c44d4d31e183d64300", "0fe4b8de6f977155908549d925f75160307c4e69", "3c0a7a20ad72ef7abcd3220d05239164ac7200aa", "7cec32bd17d1dd5683a532884c03763473baaba6", "0ebe6736193d5cf5f390030f93654c79329987d2", "75b43f66682525ca504eb2b66f59cb6b06f69dec", "c8c8ffc56cdd07604b10e9e68915dc6544777231", "907e28406ae731235765fcd666658f9bc3c6ec4e", "e408fef26be3b01b98b1b5553e3d56e800ab7d0a", "e2ce3fed097be659569492f83dbd587031c38cc8", "d5a28091cd1034d660a0c6dc6958ec87a3bdeaa9", "1bca8cf52aa2369b30469dda09655078a3ef73fb", "41d911bcaf7514c09c7f0a6df89704f360eaefbc", "a35c59b210a8ffb977efb76064e92d7e1b1b06f6", "407724b14de878ad422bfdcf0a7448e5e3b7581e", "4385f0b27a85dbb168846af01aaec630d1ca3a19", "f9861835c487ebf0ad2cf16923db105e8e227fa6", "cc717184970c071725591f7b04aad6affa05e247", "eafa2da8f0d640d985f03f75857e14e68fae1e44", "ba9e167cd5abbd07a3b1ddef7a947407ba153f1f", "06a851f2961e4ca32a581970f426947158cbdfbe", "ace82e8dcce056cd136c4d95470b9b9a7d5d7b5e", "f8f081f365b335d3d250bd70edee5cc5e43bdca4", "7f8271753ecde0418c424e901a6bf84a859da646", "8e49c0e7e07ec300dcacb903fe4f945825cf252b", "84a4aa1e58ebac0cc38abb7b36a3c8e7237edac5", "4cd1708e3c566caeeafa39b7f112e39b20ef4573", "72f4da911e0486fbe619ceaa0d78e4a793a42f55", "fb824e9c541f081ed799a1afcb5ebae46308c809", "4dc175e4917b9920a1bf78c9bb2d08e6f59b087d", "368f841422510986b6143259ebcd1b98cd9e6940", "fb0957b95c8b82eb9e1a33f01f40d272e7df1765", "e4572e34e6a4858cd5bae06acc77c52dce22c2f5", "46d3da60c7ce149f30303847fa6b52cfb7a8dbff", "e35555be2c11173ac9d0b1d6e006d74f16190585", "7c6dca24e3797c0c0bcfbe9d8949b0c2d256f5ee", "452dc5d9a04eae611eff9552bd7cbfc544f204bd", "60fbf3f743ab044dce23fefbe79bd6c1de3d0855"]
+note = "Matched landed owner-independent interjections, latest pending delivery, and daemon reset on stop or restart. Both rule mutations still produce shortest counterexamples."
 
 [model.as_is]
+OneSteeringClient = "holds"
+NoInterjectionLost = "holds"
+
+[model.rerun]
 OneSteeringClient = "holds"
 NoInterjectionLost = "holds"
 
