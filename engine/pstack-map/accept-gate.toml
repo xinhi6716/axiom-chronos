@@ -101,9 +101,17 @@ module = "accept-gate"
 today = "mechanism"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/evidence/full.rs::integration_gate"]
+code = [
+  "src/orch/evidence/full.rs::integration_gate",
+  "src/orch/evidence/carry.rs::append_accept_checks",
+  "src/orch/evidence/snapshots.rs::PublicationFence",
+]
 tests = [
   { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_accept_refuses_verify_during_its_command", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_accept_refuses_changed_clean_filter_outside_paths", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am110_ci_red_is_terminal_even_without_full_evidence", first = "5e36b949", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am110_ci_unknown_exit_keeps_merge_retryable", first = "5e36b949", platforms = ["windows"] },
 ]
 
 [[entry]]

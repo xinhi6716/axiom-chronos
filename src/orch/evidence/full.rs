@@ -556,19 +556,31 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
 fn check_ci_observations(store: &Path, candidate: &str) -> Res<()> {
     let rows = load_rows(&store.join("evidence/ci.jsonl"))?;
     for platform in RELEASE_PLATFORMS {
-        if let Some(failure) = rows.iter().rfind(|row| {
-            row["exit"] != 0
-                && row["platform"] == platform
+        let mut unknown_exit = false;
+        for row in rows.iter().rev().filter(|row| {
+            row["platform"] == platform
                 && row["tree"]
                     .as_str()
                     .is_some_and(|t| same_tree(candidate, t))
         }) {
+            match row["exit"].as_i64() {
+                Some(0) => {}
+                Some(_) => {
+                    return Err(Failure::new(
+                        "gate_red",
+                        format!(
+                            "CI failure for {candidate} on {platform} (run {}) blocks integration",
+                            row["run_id"].as_str().unwrap_or("unknown")
+                        ),
+                    ));
+                }
+                None => unknown_exit = true,
+            }
+        }
+        if unknown_exit {
             return Err(Failure::new(
                 "integration_gate",
-                format!(
-                    "CI failure for {candidate} on {platform} (run {}) blocks integration",
-                    failure["run_id"].as_str().unwrap_or("unknown")
-                ),
+                format!("invalid CI exit for {candidate} on {platform}"),
             ));
         }
     }
@@ -616,10 +628,10 @@ fn integration_passes<'a>(
     rows: &'a [FullTestRecord],
     candidate_review_required: bool,
 ) -> Res<Vec<&'a FullTestRecord>> {
+    check_ci_observations(store, candidate)?;
     let passes = require_passes(rows, repo, candidate)?;
     check_candidate_verdict(store, candidate, candidate_review_required)?;
     check_unit_verdicts(store, repo)?;
-    check_ci_observations(store, candidate)?;
     if let Some(failure) = super::super::evidence::full_evidence(store)?
         .into_iter()
         .filter(|r| {

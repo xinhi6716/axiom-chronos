@@ -2138,9 +2138,14 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
         if edit_filter {
             assert_ne!(orch::snapshot(&work, &["candidate.txt".into()]), initial_tree);
         }
+        let expected = if edit_filter {
+            "Git filter accept-fence"
+        } else {
+            "ACCEPT candidate changed before evidence publication"
+        };
         assert!(
             result.as_ref().is_err_and(|error| error.kind == "validation_key_stale"
-                && (!edit_filter || error.message.contains("Git filter accept-fence")))
+                && error.message.contains(expected))
                 && !store.join("reports/m.accept.txt").exists()
                 && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "accept"),
             "ACCEPT must refuse a changed candidate after the publication wait without writing evidence: {:?}",
