@@ -79,9 +79,9 @@ fn open(
 
 #[gpui_kit::test]
 fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContext) {
-    for (lang, summary) in [
-        (Lang::En, "7 rounds per phase · Every member is metered"),
-        (Lang::ZhTw, "每階段 7 輪 · 每位成員皆計量"),
+    for (lang, summary, review) in [
+        (Lang::En, "7 rounds per phase · Every member is metered", "Argon reviews in every round"),
+        (Lang::ZhTw, "每階段 7 輪 · 每位成員皆計量", "Argon 每輪都會審查"),
     ] {
         let (window, _) = open(cx, lang, demo::state());
         cx.update(|cx| {
@@ -95,9 +95,46 @@ fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContex
         click(cx, window, "composer-research-switch");
         let visible = ux_support::capture(cx, window);
         assert!(
+            visible.iter().any(|line| line.text.contains(review)),
+            "advanced research must say Argon reviews in every round in {lang:?}"
+        );
+        assert!(
             visible.iter().any(|line| line.text == summary),
             "advanced research must show only configured rounds and member metering: {visible:?}"
         );
+    }
+}
+
+#[gpui_kit::test]
+fn evolve_target_opens_a_planned_notice(cx: &mut TestAppContext) {
+    use axiom::desktop::{targets, Shell};
+
+    for (lang, notice, close) in [
+        (Lang::En, "Planned (3.1)", "Close"),
+        (Lang::ZhTw, "預計於 3.1 推出", "關閉"),
+    ] {
+        let (window, _) = ux_support::open(cx, lang, demo::state(), Screen::Run);
+        let target = targets::find("dialog.evolve").expect("registered evolve target");
+        let result = cx
+            .update_window(window, |root, window, cx| {
+                let shell = root.downcast::<gpui_kit::base::Root>().ok().unwrap()
+                    .read(cx).view().clone().downcast::<Shell>().ok().unwrap();
+                shell.update(cx, |shell, cx| {
+                    shell.open_target(&target, targets::CaptureState::Live, window, cx)
+                })
+            })
+            .unwrap();
+        assert!(result.is_ok(), "the registered evolve target must open: {result:?}");
+        let visible = ux_support::capture(cx, window);
+        assert!(visible.iter().any(|line| line.text == notice
+            && line.path.iter().any(|id| id == "dialog.evolve.prompt")),
+            "the evolve dialog must show the localized 3.1 notice");
+        assert!(visible.iter().any(|line| line.text == close
+            && line.path.iter().any(|id| id == "action:dialog.evolve.confirm")),
+            "the evolve dialog action must acknowledge the notice");
+        click(cx, window, "action:dialog.evolve.confirm");
+        assert!(ux_support::capture(cx, window).iter().all(|line| line.text != notice),
+            "acknowledging the evolve notice must close the dialog");
     }
 }
 
@@ -326,6 +363,39 @@ fn start_submits_current_box_after_each_workflow(cx: &mut TestAppContext) {
         assert_eq!(requests.borrow()[0].wish, box_text.trim(), "{workflow}");
         std::fs::remove_dir(&folder).unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn advanced_research_launch_omits_legacy_budgets(cx: &mut TestAppContext) {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = demo::state();
+    state.backend = Some(Box::new(RecordingBackend(requests.clone())));
+    state.runs[state.current.unwrap()].cwd = Some(folder.path().to_owned());
+    state.ux.composer_prefill = Some("Research this project".into());
+    let (window, _) = open(cx, Lang::En, state);
+    cx.update(|cx| {
+        axiom::desktop::Store::edit(cx, |settings| {
+            settings.council_budgets.rounds = "7".into();
+            settings.council_budgets.fable = "invalid legacy cap".into();
+        });
+    });
+    click(cx, window, "composer-research-switch");
+    for _ in 0..200 {
+        ux_support::capture(cx, window);
+        if cx.update_window(window, |_, w, _| w.find("composer-start").disabled())
+            .unwrap() == Some(false)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    click(cx, window, "composer-start");
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1, "advanced research Start must reach the backend");
+    assert!(requests[0].advanced_research, "the request must enable advanced research");
+    assert_eq!(requests[0].council_budgets, None,
+        "the live service must receive advanced research without a legacy budget payload");
 }
 
 #[gpui_kit::test]

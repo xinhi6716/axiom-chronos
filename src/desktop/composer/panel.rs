@@ -78,6 +78,8 @@ pub(super) struct OptimizerPanel {
     github_generation: u64,
     optimizer_timeout: Duration,
     github_timeout: Duration,
+    #[cfg(test)]
+    runner_probe: Option<Vec<std::any::TypeId>>,
 }
 impl OptimizerPanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Composer>) -> Self {
@@ -94,6 +96,8 @@ impl OptimizerPanel {
             github_generation: 0,
             optimizer_timeout: optimizer::OPTIMIZE_TIMEOUT,
             github_timeout: Duration::from_secs(20),
+            #[cfg(test)]
+            runner_probe: None,
         }
     }
     pub(super) fn wish_locked(&self) -> bool {
@@ -149,6 +153,10 @@ impl Composer {
         )
     }
     fn run_optimizer(&mut self, original: String, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.panel.runner_probe.is_some() {
+            return;
+        }
         let runner: Arc<dyn OptimizerRunner> = self
             .state
             .read(cx)
@@ -223,6 +231,10 @@ impl Composer {
                 return;
             }
         };
+        #[cfg(test)]
+        if self.panel.runner_probe.is_some() {
+            return;
+        }
         let runner: Arc<dyn GhRunner> = self
             .state
             .read(cx)
@@ -500,6 +512,40 @@ mod tests {
                 ambiguities: vec![],
             })
         }
+    }
+    #[gpui_kit::test]
+    fn composer_actions_select_the_live_default_runners(cx: &mut TestAppContext) {
+        use std::any::TypeId;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(crate::desktop::ThemeMode::Dark, None, cx);
+            crate::desktop::i18n::set(Lang::En, cx);
+            cx.set_global(Store::open(true).unwrap());
+        });
+        let (window, composer) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let mut state = crate::desktop::demo::state();
+                state.ux.seams.optimizer = None;
+                state.ux.seams.github = None;
+                let state = cx.new(|_| state);
+                cx.new(|cx| Composer::new(state, window, cx))
+            })
+        }).expect("open headless composer");
+        cx.update_window(window, |_, window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.panel.runner_probe = Some(Vec::new());
+                composer.run_optimizer("Improve the wish".into(), window, cx);
+                composer.panel.reference.update(cx, |field, cx| {
+                    field.set_value("sample/repo#42", window, cx);
+                });
+                composer.import_issue(window, cx);
+                assert_eq!(composer.panel.runner_probe.as_deref().unwrap(), &[
+                    TypeId::of::<optimizer::ClaudeOptimizer>(),
+                    TypeId::of::<github::RealGh>(),
+                ], "the composer actions must select ClaudeOptimizer and RealGh when no seams are installed");
+            });
+        }).unwrap();
     }
     struct BlockingGh(AtomicUsize);
     impl GhRunner for BlockingGh {
