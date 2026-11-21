@@ -11,6 +11,7 @@ use std::{
 };
 
 pub const SUFFIX: &str = ".gz";
+const PUBLICATION_TAG: &[u8] = b"AX\x31\x00\x01";
 
 pub fn archived_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -99,6 +100,43 @@ pub struct Compressed {
 
 pub fn compress(path: &Path) -> Res<Compressed> {
     compress_inner(path).map_err(|e| Failure::new("io", e.to_string()))
+}
+
+/// Admit a new publication or a retry of the same publication. Compression
+/// rechecks both identities and verifies the payload before unlinking.
+pub(super) fn can_compress(path: &Path) -> io::Result<bool> {
+    let archive = archived_path(path);
+    match fs::symlink_metadata(&archive) {
+        Ok(metadata) if !metadata.is_file() => return Ok(false),
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    }
+    let published = match open_archive(&archive) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let mut decoder = bufread::GzDecoder::new(BufReader::new(&published));
+    let Some(header) = decoder.header() else {
+        if let Err(e) = decoder.read(&mut []) {
+            match e.kind() {
+                io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
+                    if e.raw_os_error().is_none() => (),
+                _ => return Err(e),
+            }
+        }
+        return Ok(false);
+    };
+    let Some(extra) = header.extra().filter(|extra| extra.starts_with(PUBLICATION_TAG)) else {
+        return Ok(false);
+    };
+    let source = match open_source(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(extra == publication_header(&file_id(&source)?, &published)?.as_slice())
 }
 
 fn compress_inner(path: &Path) -> io::Result<Compressed> {
@@ -228,7 +266,7 @@ fn file_id(file: &File) -> io::Result<FileId> {
 /// process restart. Copying the gzip creates a different filesystem identity.
 fn publication_header(source_id: &FileId, archive: &File) -> io::Result<Vec<u8>> {
     let archive_id = file_id(archive)?;
-    Ok([b"AX\x31\x00\x01".as_slice(), source_id, &archive_id].concat())
+    Ok([PUBLICATION_TAG, source_id, &archive_id].concat())
 }
 
 fn verify(decoder: &mut bufread::GzDecoder<BufReader<&File>>, original: &[u8]) -> io::Result<()> {
