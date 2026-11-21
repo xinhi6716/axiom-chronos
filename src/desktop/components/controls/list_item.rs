@@ -1,12 +1,12 @@
 //! Selectable token-styled row.
-use super::button::{interaction_style, Interaction};
+use super::button::{hover_container, interaction_style, Interaction};
 use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
 use crate::desktop::motion::{self, Driver};
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, FocusableExt as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
 };
 use std::rc::Rc;
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -56,6 +56,8 @@ pub struct ListItem {
     disabled: bool,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    content: Option<(Pixels, AnyElement)>,
+    tooltip: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_click: Option<Handler>,
 }
@@ -69,6 +71,8 @@ impl ListItem {
             disabled: false,
             leading: None,
             trailing: None,
+            content: None,
+            tooltip: None,
             focus: None,
             on_click: None,
         }
@@ -79,6 +83,16 @@ impl ListItem {
     }
     pub fn trailing(mut self, v: impl IntoElement) -> Self {
         self.trailing = Some(v.into_any_element());
+        self
+    }
+    /// Replaces the visible label with caller-sized content. The label remains
+    /// the accessible name of the row.
+    pub fn content(mut self, height: Pixels, content: impl IntoElement) -> Self {
+        self.content = Some((height, content.into_any_element()));
+        self
+    }
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
     pub fn selected(mut self, v: bool) -> Self {
@@ -139,7 +153,8 @@ impl RenderOnce for ListItem {
         let down = state.clone();
         let up = state.clone();
         let out = state;
-        let mut button = KitButton::new(self.id)
+        let id = self.id;
+        let mut button = KitButton::new(id.clone())
             .accessibility_label(self.label.clone())
             .rounded(radius(Radius::Md))
             .custom(variant)
@@ -149,14 +164,6 @@ impl RenderOnce for ListItem {
             .bg(background)
             .text_color(foreground)
             .disabled(self.disabled)
-            .on_hover(move |on, _, cx| {
-                let now = motion::now(cx);
-                let reduce = cx.reduce_motion();
-                hover.update(cx, |s, cx| {
-                    s.hover(*on, now, reduce);
-                    cx.notify();
-                });
-            })
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let now = motion::now(cx);
                 let reduce = cx.reduce_motion();
@@ -184,14 +191,27 @@ impl RenderOnce for ListItem {
         if let Some(v) = self.leading {
             button = button.child(v);
         }
-        button = button.child(self.label);
+        button = match self.content {
+            Some((height, content)) => button.h(height).child(content),
+            None => button.child(self.label),
+        };
         if let Some(v) = self.trailing {
             button = button.child(v);
+        }
+        if let Some(tooltip) = self.tooltip {
+            button = button.tooltip(tooltip);
         }
         if let Some(cb) = enabled_handler(self.disabled, self.on_click) {
             button = button.on_click(move |e, w, c| cb(e, w, c));
         }
-        button
+        hover_container(id, button, move |on, _, cx| {
+            let now = motion::now(cx);
+            let reduce = cx.reduce_motion();
+            hover.update(cx, |s, cx| {
+                s.hover(*on, now, reduce);
+                cx.notify();
+            });
+        })
     }
 }
 #[cfg(test)]
