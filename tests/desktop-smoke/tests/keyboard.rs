@@ -160,6 +160,20 @@ fn research_budgets_link_keeps_the_wish_and_reopens_with_research_off(cx: &mut T
 #[gpui_kit::test]
 fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut TestAppContext) {
     let (window, _) = open_with(cx, |s| s.view = Screen::Doctor);
+    cx.update(|cx| {
+        Store::edit(cx, |settings| {
+            let budgets = &mut settings.council_budgets;
+            budgets.fable = "NaN".into();
+            budgets.astra = "NaN".into();
+            budgets.argon = "NaN".into();
+        });
+    });
+    frame(cx, window);
+    assert!(
+        !shown(cx, window, "council-budget-error"),
+        "invalid legacy cap drafts do not trigger council budget validation",
+    );
+
     let id = ElementId::from(("council-budget", 3_usize));
     cx.update_window(window, |_, window, cx| window.click((id, "input"), cx)).unwrap();
     frame(cx, window);
@@ -168,6 +182,14 @@ fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut 
     assert_eq!(value, "NaN", "the edited rounds value reaches the store");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
     assert!(text.contains("Invalid budget") && text.contains("AXIOM_COUNCIL_ROUNDS") && text.contains("NaN"),"{text}");
+    let reported_caps: Vec<_> = ["AXIOM_FABLE_CAP_USD", "AXIOM_ASTRA_TOKEN_CAP", "AXIOM_ARGON_TOKEN_CAP"]
+        .into_iter()
+        .filter(|cap| text.contains(*cap))
+        .collect();
+    assert!(
+        reported_caps.is_empty(),
+        "inline council validation mentions removed cap variables: {reported_caps:?}",
+    );
 }
 
 #[gpui_kit::test]
