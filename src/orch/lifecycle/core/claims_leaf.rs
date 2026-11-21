@@ -52,42 +52,86 @@ pub(super) struct ClaimsTable {
     pub(super) accept_in_flight: HashMap<(PathBuf, String), AcceptHolder>,
 }
 
-static TABLE: OnceLock<Mutex<ClaimsTable>> = OnceLock::new();
-static HOLDER: OnceLock<Mutex<Option<LeafHolder>>> = OnceLock::new();
+#[cfg(not(all(test, loom)))]
+mod sync {
+    use super::{ClaimsTable, Duration, Instant, LeafHolder, Mutex, OnceLock};
+    pub(super) use std::sync::MutexGuard;
+    use std::sync::TryLockResult;
 
-fn table() -> &'static Mutex<ClaimsTable> {
-    TABLE.get_or_init(|| Mutex::new(ClaimsTable::default()))
+    static TABLE: OnceLock<Mutex<ClaimsTable>> = OnceLock::new();
+    static HOLDER: OnceLock<Mutex<Option<LeafHolder>>> = OnceLock::new();
+
+    pub(super) fn acquire() -> TryLockResult<MutexGuard<'static, ClaimsTable>> {
+        TABLE
+            .get_or_init(|| Mutex::new(ClaimsTable::default()))
+            .try_lock()
+    }
+
+    pub(super) fn holder_meta() -> &'static Mutex<Option<LeafHolder>> {
+        HOLDER.get_or_init(|| Mutex::new(None))
+    }
+
+    pub(super) fn retry(deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+        true
+    }
 }
 
-fn holder_meta() -> &'static Mutex<Option<LeafHolder>> {
-    HOLDER.get_or_init(|| Mutex::new(None))
+#[cfg(all(test, loom))]
+mod sync {
+    use super::{ClaimsTable, Instant, LeafHolder};
+    pub(super) use loom::sync::{Mutex, MutexGuard};
+    use std::sync::{TryLockError, TryLockResult};
+
+    loom::lazy_static! {
+        static ref TABLE: Mutex<ClaimsTable> = Mutex::new(ClaimsTable::default());
+        static ref HOLDER: Mutex<Option<LeafHolder>> = Mutex::new(None);
+    }
+
+    pub(super) fn acquire() -> TryLockResult<MutexGuard<'static, ClaimsTable>> {
+        TABLE.lock().map_err(TryLockError::Poisoned)
+    }
+
+    pub(super) fn holder_meta() -> &'static Mutex<Option<LeafHolder>> {
+        &HOLDER
+    }
+
+    pub(super) fn retry(_deadline: Instant) -> bool {
+        unreachable!("Loom parks on the leaf mutex until an acquisition can complete")
+    }
 }
 
-pub(super) struct ClaimsGuard {
-    guard: std::sync::MutexGuard<'static, ClaimsTable>,
-    _held: base::locks::Held,
+use sync::{holder_meta, MutexGuard};
+
+pub(super) struct ClaimsGuard<H = base::locks::Held> {
+    guard: MutexGuard<'static, ClaimsTable>,
+    _held: H,
 }
 
-impl Drop for ClaimsGuard {
+impl<H> Drop for ClaimsGuard<H> {
     fn drop(&mut self) {
         *holder_meta().lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
-impl std::ops::Deref for ClaimsGuard {
+impl<H> std::ops::Deref for ClaimsGuard<H> {
     type Target = HashMap<String, Claim>;
     fn deref(&self) -> &Self::Target {
         &self.guard.running
     }
 }
 
-impl std::ops::DerefMut for ClaimsGuard {
+impl<H> std::ops::DerefMut for ClaimsGuard<H> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.guard.running
     }
 }
 
-impl ClaimsGuard {
+impl<H> ClaimsGuard<H> {
     pub(super) fn accept_map(&mut self) -> &mut HashMap<(PathBuf, String), AcceptHolder> {
         &mut self.guard.accept_in_flight
     }
@@ -102,8 +146,17 @@ pub(super) fn lock_claims_op(operation: &str) -> Res<ClaimsGuard> {
     let rank = base::locks::Rank::Claims;
     let deadline = rank.deadline();
     let held = base::locks::Held::enter(rank, deadline)?;
+    lock_leaf(operation, started, deadline, held)
+}
+
+fn lock_leaf<H>(
+    operation: &str,
+    started: Instant,
+    deadline: Instant,
+    held: H,
+) -> Res<ClaimsGuard<H>> {
     loop {
-        match table().try_lock() {
+        match sync::acquire() {
             Ok(guard) => {
                 *holder_meta().lock().unwrap_or_else(|e| e.into_inner()) = Some(LeafHolder {
                     pid: std::process::id(),
@@ -128,8 +181,7 @@ pub(super) fn lock_claims_op(operation: &str) -> Res<ClaimsGuard> {
                 });
             }
             Err(std::sync::TryLockError::WouldBlock) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                if !sync::retry(deadline) {
                     let info = holder_meta()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -152,7 +204,6 @@ pub(super) fn lock_claims_op(operation: &str) -> Res<ClaimsGuard> {
                         ),
                     ));
                 }
-                std::thread::sleep(left.min(Duration::from_millis(5)));
             }
         }
     }
@@ -164,19 +215,169 @@ pub(super) fn key(store: &Path, unit: &str) -> String {
 
 #[cfg(all(test, loom))]
 mod loom_claims {
-    const STORE_RELEASE: &str = "claims leaf disagrees with claims.tsv at store release";
+    use super::*;
+    use std::collections::BTreeMap;
 
-    fn check_t11(_skip_insert: bool) -> Result<(), &'static str> {
-        Err("not_implemented")
+    const STORE_RELEASE: &str = "claims leaf disagrees with claims.tsv at store release";
+    const FINISH: &str = "finish";
+    const BEGIN_A: &str = "begin-a";
+    const BEGIN_B: &str = "begin-b";
+
+    loom::lazy_static! {
+        static ref STORE: sync::Mutex<()> = sync::Mutex::new(());
+    }
+
+    fn row(unit: &str) -> super::super::DiskClaim {
+        super::super::DiskClaim {
+            unit: unit.into(),
+            attempt: format!("{unit}-attempt"),
+            scope: vec![format!("{unit}.txt")],
+            started: "2026-11-21T00:00:00Z".into(),
+            module: String::new(),
+            wish: String::new(),
+            pid: std::process::id().to_string(),
+            peers: Vec::new(),
+        }
+    }
+
+    fn insert(store: &Path, row: &super::super::DiskClaim) {
+        let claim = Claim {
+            dirty: BTreeSet::new(),
+            attempt_id: row.attempt.clone(),
+            base: "fixture-tree".into(),
+        };
+        assert!(lock_claims()
+            .unwrap()
+            .insert(key(store, &row.unit), claim)
+            .is_none());
+    }
+
+    fn with_store(store: &Path, apply: impl FnOnce()) {
+        let _store = STORE.lock().unwrap();
+        apply();
+        let disk = store::read_claims(store).unwrap();
+        let expected: BTreeMap<_, _> = disk
+            .iter()
+            .map(|r| (key(store, &r.unit), r.attempt.clone()))
+            .collect();
+        assert_eq!(
+            disk.len(),
+            expected.len(),
+            "claims.tsv has one row per unit"
+        );
+        let local: BTreeMap<_, _> = lock_claims()
+            .unwrap()
+            .iter()
+            .map(|(key, claim)| (key.clone(), claim.attempt_id.clone()))
+            .collect();
+        assert_eq!(local, expected, "{STORE_RELEASE}");
+    }
+
+    fn begin(store: &Path, unit: &str, skip_insert: bool) {
+        with_store(store, || {
+            let mut rows = store::read_claims(store).unwrap();
+            let claim = row(unit);
+            rows.push(claim.clone());
+            store::save_claims(store, &rows).unwrap();
+            if !skip_insert {
+                insert(store, &claim);
+            }
+        });
+    }
+
+    fn check_t11(skip_insert: bool) -> Result<(), &'static str> {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().to_owned();
+        let result = std::panic::catch_unwind(move || {
+            loom::model(move || {
+                with_store(&store, || {
+                    let finishing = row(FINISH);
+                    store::save_claims(&store, std::slice::from_ref(&finishing)).unwrap();
+                    insert(&store, &finishing);
+                });
+                let a = store.clone();
+                let b = store.clone();
+                let finished = store.clone();
+                let begin_a = loom::thread::spawn(move || begin(&a, BEGIN_A, skip_insert));
+                let begin_b = loom::thread::spawn(move || begin(&b, BEGIN_B, false));
+                let finish = loom::thread::spawn(move || {
+                    with_store(&finished, || {
+                        let mut rows = store::read_claims(&finished).unwrap();
+                        let before = rows.len();
+                        rows.retain(|claim| claim.unit != FINISH);
+                        assert_eq!(
+                            rows.len() + 1,
+                            before,
+                            "finish removes exactly its own claim"
+                        );
+                        store::save_claims(&finished, &rows).unwrap();
+                        super::super::discard_local(&finished, FINISH, &row(FINISH).attempt)
+                            .unwrap();
+                    })
+                });
+                let reader = loom::thread::spawn(|| {
+                    let now = Instant::now();
+                    let local = lock_leaf("reader", now, now, ()).unwrap();
+                    let observed: Vec<_> = local
+                        .values()
+                        .map(|claim| claim.attempt_id.clone())
+                        .collect();
+                    drop(local);
+                    let possible = [
+                        row(BEGIN_A).attempt,
+                        row(BEGIN_B).attempt,
+                        row(FINISH).attempt,
+                    ];
+                    assert!(
+                        observed.iter().all(|id| possible.contains(id)),
+                        "reader copies only complete claims"
+                    );
+                });
+                begin_a.join().unwrap();
+                begin_b.join().unwrap();
+                finish.join().unwrap();
+                reader.join().unwrap();
+                let mut units: Vec<_> = store::read_claims(&store)
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.unit)
+                    .collect();
+                units.sort();
+                assert_eq!(
+                    units,
+                    [BEGIN_A, BEGIN_B],
+                    "both begin claims survive the finish"
+                );
+            })
+        });
+        match result {
+            Ok(()) => Ok(()),
+            Err(panic)
+                if panic
+                    .downcast_ref::<String>()
+                    .is_some_and(|message| message.contains(STORE_RELEASE)) =>
+            {
+                Err(STORE_RELEASE)
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     #[test]
     fn loom_real_claims_leaf_t11() {
-        assert_eq!(check_t11(false), Ok(()), "T11 must preserve both begin inserts and agree at every store release");
+        assert_eq!(
+            check_t11(false),
+            Ok(()),
+            "T11 must preserve both begin inserts and agree at every store release"
+        );
     }
 
     #[test]
     fn loom_real_claims_leaf_t11_rejects_a_lost_insert() {
-        assert_eq!(check_t11(true), Err(STORE_RELEASE), "T11 must detect the omitted insert at the store release");
+        assert_eq!(
+            check_t11(true),
+            Err(STORE_RELEASE),
+            "T11 must detect the omitted insert at the store release"
+        );
     }
 }
