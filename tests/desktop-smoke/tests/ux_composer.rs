@@ -125,13 +125,21 @@ fn evolve_target_opens_a_planned_notice(cx: &mut TestAppContext) {
             })
             .unwrap();
         assert!(result.is_ok(), "the registered evolve target must open: {result:?}");
+        assert!(
+            targets::prepare(&target, targets::CaptureState::Live, &mut demo::state()).is_ok(),
+            "the registered evolve notice must prepare for a Live capture"
+        );
         let visible = ux_support::capture(cx, window);
         assert!(visible.iter().any(|line| line.text == notice
             && line.path.iter().any(|id| id == "dialog.evolve.prompt")),
             "the evolve dialog must show the localized 3.1 notice");
-        assert!(visible.iter().any(|line| line.text == close
-            && line.path.iter().any(|id| id == "action:dialog.evolve.confirm")),
-            "the evolve dialog action must acknowledge the notice");
+        assert_eq!(
+            cx.update_window(window, |_, w, _| {
+                w.find("action:dialog.evolve.confirm").label().map(str::to_owned)
+            }).unwrap().as_deref(),
+            Some(close),
+            "the evolve dialog action must acknowledge the notice"
+        );
         click(cx, window, "action:dialog.evolve.confirm");
         assert!(ux_support::capture(cx, window).iter().all(|line| line.text != notice),
             "acknowledging the evolve notice must close the dialog");
