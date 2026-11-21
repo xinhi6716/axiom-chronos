@@ -223,13 +223,7 @@ impl ExportsPanel {
                     let left = (widths[0] + delta.as_f32()).clamp(0., available);
                     let next = vec![left, (available - left).max(0.)];
                     this.sizes = Some(next.clone());
-                    if cx.try_global::<persist::LayoutState>().is_some()
-                        && this.wb.read(cx).layout_persistence_safe()
-                    {
-                        if let Err(error) = persist::remember("research.exports", next, cx) {
-                            eprintln!("axiom: {error}");
-                        }
-                    }
+                    this.wb.update(cx, |wb, cx| wb.remember_layout("research.exports", next, cx));
                     cx.notify();
                 });
             });

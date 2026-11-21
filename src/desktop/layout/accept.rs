@@ -283,7 +283,7 @@ fn state_remember_validates_and_flushes() {
     ] {
         assert!(!persist::remember_state(&mut state, &id, sizes));
     }
-    persist::flush_state(&state);
+    persist::flush_state(&state).unwrap();
     assert!(!dir.path().join("desktop/layout.json").exists());
     assert!(persist::remember_state(
         &mut state,
@@ -294,7 +294,7 @@ fn state_remember_validates_and_flushes() {
         persist::sizes_of(&state, "run.columns"),
         Some(vec![0., 330.])
     );
-    persist::flush_state(&state);
+    persist::flush_state(&state).unwrap();
     assert_eq!(
         persist::load(dir.path()).panels["run.columns"],
         vec![0., 330.]
@@ -369,7 +369,7 @@ fn state_remember_rewrites_corrupt_file() {
         "run.columns",
         vec![1., 2.]
     ));
-    persist::flush_state(&state);
+    persist::flush_state(&state).unwrap();
     assert_eq!(
         persist::load(dir.path()).panels["run.columns"],
         vec![1., 2.]
@@ -378,15 +378,15 @@ fn state_remember_rewrites_corrupt_file() {
 #[test]
 fn background_flush_writes_and_replaces_atomically() {
     let dir = tempfile::tempdir().unwrap();
-    let worker = persist::worker(dir.path().to_path_buf());
+    let mut state = persist::init_state(dir.path(), None);
     let mut data = persist::PanelSizes::default();
     data.panels.insert("run.columns".into(), vec![220., 330.]);
-    worker.send(persist::Message::Write(data.clone())).unwrap();
-    persist::flush_sender(&worker);
+    assert!(persist::remember_state(&mut state, "run.columns", data.panels["run.columns"].clone()));
+    persist::flush_state(&state).unwrap();
     assert_eq!(persist::load(dir.path()), data);
     data.panels.insert("run.columns".into(), vec![240., 350.]);
-    worker.send(persist::Message::Write(data.clone())).unwrap();
-    persist::flush_sender(&worker);
+    assert!(persist::remember_state(&mut state, "run.columns", data.panels["run.columns"].clone()));
+    persist::flush_state(&state).unwrap();
     assert_eq!(persist::load(dir.path()), data);
     assert_eq!(
         std::fs::read_dir(dir.path().join("desktop"))
@@ -399,12 +399,12 @@ fn background_flush_writes_and_replaces_atomically() {
 fn background_writes_are_debounced() {
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
-    let worker = persist::worker(dir.path().to_path_buf());
+    let mut state = persist::init_state(dir.path(), None);
     let mut data = persist::PanelSizes::default();
     data.panels.insert("run.columns".into(), vec![1., 2.]);
-    worker.send(persist::Message::Write(data.clone())).unwrap();
+    assert!(persist::remember_state(&mut state, "run.columns", data.panels["run.columns"].clone()));
     data.panels.insert("run.columns".into(), vec![3., 4.]);
-    worker.send(persist::Message::Write(data.clone())).unwrap();
+    assert!(persist::remember_state(&mut state, "run.columns", data.panels["run.columns"].clone()));
     let path = dir.path().join("desktop/layout.json");
     assert!(!path.exists());
     let deadline = Instant::now() + Duration::from_secs(3);

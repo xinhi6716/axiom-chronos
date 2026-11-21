@@ -56,7 +56,7 @@ impl OpenWrites {
         };
     }
 
-    pub(in crate::desktop::research) fn layout_safe(&self, home: &Path) -> bool {
+    pub(in crate::desktop::research) fn layout_safe(&self, path: &Path) -> bool {
         let source = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let OpenWritesState::Ready(source) = &*state else {
@@ -64,8 +64,8 @@ impl OpenWrites {
             };
             source.clone()
         };
-        engine::export::home_is_separate_from_sources(&source, home)
-            && engine::export::home_is_separate_from_sources(&source, &home.join("desktop"))
+        engine::export::home_is_separate_from_sources(&source, path)
+            && path.parent().is_some_and(|parent| engine::export::home_is_separate_from_sources(&source, parent))
     }
 
     fn enqueue(&self, source: &Arc<Located>, change: SessionUpdate) {

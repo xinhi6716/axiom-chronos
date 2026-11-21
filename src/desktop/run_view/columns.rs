@@ -52,17 +52,40 @@ fn split(available: f32, widths: settings::ColumnWidths) -> layout::split::Split
     ] }
 }
 impl RunView {
-    fn remember_widths(&mut self, widths: settings::ColumnWidths, cx: &mut App) {
+    fn remember_widths(&mut self, widths: settings::ColumnWidths, cx: &mut Context<Self>) {
         self.column_widths = Some(widths);
-        settings::remember_columns(widths, cx);
-        layout::persist::remember("run.columns", vec![widths.checklist, widths.details], cx);
+        let result = layout::persist::remember_guarded(
+            "run.columns", vec![widths.checklist, widths.details], |_| Ok(()), cx,
+        );
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.state.update(cx, |state, cx| {
+                    state.report(super::super::model::Action::ReadData, None, error.to_string());
+                    cx.notify();
+                });
+                return;
+            }
+        };
+        cx.spawn(async move |view, cx| {
+            if let Err(error) = layout::persist::write_result(reply, cx).await {
+                let _ = view.update(cx, |this, cx| {
+                    if this.column_widths == Some(widths) {
+                        this.state.update(cx, |state, cx| {
+                            state.report(super::super::model::Action::ReadData, None, error.to_string());
+                            cx.notify();
+                        });
+                    }
+                });
+            }
+        }).detach();
     }
     fn current_widths(&self, available: f32, cx: &App) -> settings::ColumnWidths {
-        let saved = layout::persist::sizes("run.columns", cx).filter(|s| s.len() == 2)
+        let saved = layout::persist::durable_sizes("run.columns", cx).filter(|s| s.len() == 2)
             .map(|s| settings::ColumnWidths { checklist: s[0], details: s[1] });
         restored_widths(self.column_widths.or(saved).or_else(|| settings::columns(cx)), available)
     }
-    fn resize_columns(&mut self, index: usize, delta: f32, available: f32, cx: &mut App) {
+    fn resize_columns(&mut self, index: usize, delta: f32, available: f32, cx: &mut Context<Self>) {
         let widths = self.current_widths(available, cx);
         let split = split(available, widths);
         let sizes = split.sizes(available, None);

@@ -323,9 +323,10 @@ fn assert_undo(state: &Entity<AppState>, cx: &TestAppContext, prior: Undoable, l
 
 fn current_columns(cx: &mut TestAppContext, window: AnyWindowHandle) -> ColumnWidths {
     frame(cx, window);
-    // RunView records ACTUAL ResizableState sizes after handling a splitter key.
-    // Unchanged defaults have no stored override; no unobserved Div bounds are invented.
-    prefs(cx).columns.unwrap_or(DEFAULT_COLUMNS)
+    cx.update_window(window, |_, window, _| ColumnWidths {
+        checklist: window.find("run.checklist").bounds().size.width.as_f32(),
+        details: window.find("run.details").bounds().size.width.as_f32(),
+    }).unwrap()
 }
 
 fn focus_columns(cx: &mut TestAppContext, window: AnyWindowHandle) {
@@ -350,10 +351,19 @@ fn flush(cx: &mut TestAppContext) {
 
 fn assert_full(cx: &mut TestAppContext, window: AnyWindowHandle) {
     assert_eq!(prefs(cx).mode, "Full");
-    for id in ["rail", "title-search", "mesh-graph", "todo-list", "run-columns"] {
+    for id in ["rail", "title-search", "mesh-graph", "todo-list", "run.checklist", "run.details"] {
         assert!(shown(cx, window, id), "Full renders {id}");
     }
-    assert!(!shown(cx, window, "exit-focus"));
+    for panel in [FocusPanel::Graph, FocusPanel::Checklist] {
+        assert!(!shown(cx, window, exit_focus_id(panel)));
+    }
+}
+
+fn exit_focus_id(panel: FocusPanel) -> &'static str {
+    match panel {
+        FocusPanel::Graph => "action:focus.graph.exit",
+        FocusPanel::Checklist => "action:focus.checklist.exit",
+    }
 }
 
 fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity<AppState>, panel: FocusPanel) {
@@ -365,7 +375,7 @@ fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
     );
     assert!(!shown(cx, window, "rail"), "focus hides the rail");
     assert!(!shown(cx, window, "title-search"), "focus hides title extras");
-    assert!(shown(cx, window, "exit-focus"), "focus has an Exit focus control");
+    assert!(shown(cx, window, exit_focus_id(panel)), "focus has an Exit focus control");
     assert_eq!(
         shown(cx, window, "mesh-graph"),
         panel == FocusPanel::Graph,
@@ -377,7 +387,7 @@ fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
         "only Checklist focus renders Checklist"
     );
     assert!(
-        !shown(cx, window, "run-columns"),
+        !shown(cx, window, "run.checklist") && !shown(cx, window, "run.details"),
         "focus does not render the full three-column layout"
     );
 }
@@ -539,7 +549,7 @@ fn ctrl_shift_f_enters_and_leaves_focus_for_graph_and_checklist(cx: &mut TestApp
         assert_full(cx, window);
         press(cx, window, FOCUS);
         assert_focus(cx, window, &state, panel);
-        click(cx, window, "exit-focus");
+        click(cx, window, exit_focus_id(panel));
         assert_full(cx, window);
         press(cx, window, FOCUS);
         assert_focus(cx, window, &state, panel);
@@ -548,7 +558,9 @@ fn ctrl_shift_f_enters_and_leaves_focus_for_graph_and_checklist(cx: &mut TestApp
     }
     command(cx, window, "Go to Wishes");
     assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Wishes);
-    assert!(!shown(cx, window, "exit-focus"));
+    for panel in [FocusPanel::Graph, FocusPanel::Checklist] {
+        assert!(!shown(cx, window, exit_focus_id(panel)));
+    }
     press(cx, window, FOCUS);
     assert_focus(cx, window, &state, FocusPanel::Checklist);
     press(cx, window, FOCUS);
@@ -667,7 +679,12 @@ fn alt_arrows_on_a_fresh_run_screen_resize_columns_without_a_click(cx: &mut Test
         observed, expected,
         "fresh Run splitter keys must work without a click, step by 16 px, ignore Alt+Up, and reset with Alt+0"
     );
-    assert_eq!(prefs(cx).columns, Some(DEFAULT_COLUMNS));
+    cx.update(|cx| axiom::desktop::layout::persist::flush(cx)).unwrap();
+    assert_eq!(
+        axiom::desktop::layout::persist::load(&_home.path).panels["run.columns"],
+        vec![DEFAULT_COLUMNS.checklist, DEFAULT_COLUMNS.details],
+        "Alt+0 durably records the default widths",
+    );
 }
 
 #[gpui_kit::test]
@@ -684,7 +701,6 @@ fn column_widths_survive_a_restart(cx: &mut TestAppContext) {
         details: 396.,
     };
     assert_eq!(current_columns(cx, window), expected, "real keys resize before saving");
-    assert_eq!(prefs(cx).columns, Some(expected));
     // Drive past the lower bounds as well; clamping must be real, not just
     // in-range example values which would pass if clamping were removed.
     for _ in 0..6 {
@@ -697,16 +713,18 @@ fn column_widths_survive_a_restart(cx: &mut TestAppContext) {
         checklist: 240.,
         details: 300.,
     };
-    assert_eq!(prefs(cx).columns, Some(expected), "both splitters clamp at their lower limits");
-    flush(cx);
-    assert_eq!(home.saved().columns, Some(expected), "debounce wrote the changed widths");
+    assert_eq!(current_columns(cx, window), expected, "both splitters clamp at their lower limits");
+    cx.update(|cx| axiom::desktop::layout::persist::flush(cx)).unwrap();
+    assert_eq!(
+        axiom::desktop::layout::persist::load(&home.path).panels["run.columns"],
+        vec![expected.checklist, expected.details],
+        "debounce durably wrote the changed widths"
+    );
     cx.quit();
 
     let mut restarted = cx.new_app();
     let store = home.reopen();
-    assert_eq!(snapshot!(store.settings).columns, Some(expected));
     let (window, _) = open_with(&mut restarted, store, |_| {});
-    assert_eq!(prefs(&mut restarted).columns, Some(expected));
     assert_eq!(
         current_columns(&mut restarted, window),
         expected,
@@ -715,17 +733,16 @@ fn column_widths_survive_a_restart(cx: &mut TestAppContext) {
     let widths = current_columns(&mut restarted, window);
     assert!((240.0..480.0).contains(&widths.checklist));
     assert!((300.0..560.0).contains(&widths.details));
-    // A key reads the NEW ResizableState, proving the Shell applied the file to
-    // its layout rather than merely retaining the values in the Store.
     focus_columns(&mut restarted, window);
     press(&mut restarted, window, "alt-right");
     assert_eq!(
-        prefs(&mut restarted).columns,
-        Some(ColumnWidths {
+        current_columns(&mut restarted, window),
+        ColumnWidths {
             checklist: 256.,
             details: 300.
-        })
+        }
     );
+    restarted.update(|cx| axiom::desktop::layout::persist::flush(cx)).unwrap();
     restarted.quit();
 }
 

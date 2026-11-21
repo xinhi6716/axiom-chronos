@@ -254,7 +254,7 @@ fn preferences_leave_overlapping_research_source_unchanged(cx: &mut TestAppConte
 }
 
 #[cfg(windows)]
-fn open_with_retargeted_source(
+fn open_with_named_source(
     cx: &mut TestAppContext,
     home: &Path,
 ) -> (gpui_kit::AnyWindowHandle, std::path::PathBuf) {
@@ -277,10 +277,15 @@ fn open_with_retargeted_source(
     assert!(shows(&capture(cx, window), "research-load", "Ready"));
     click(cx, window, "research-tab-dataset");
     wait_saved_tab(home, "dataset");
-    std::fs::remove_dir(&named).unwrap();
+    (window, named)
+}
+
+#[cfg(windows)]
+fn retarget_source(named: &Path, home: &Path) {
+    std::fs::remove_dir(named).unwrap();
     let result = axiom::base::proc::cmd("cmd")
         .args(["/c", "mklink", "/J"])
-        .arg(&named)
+        .arg(named)
         .arg(home)
         .output()
         .unwrap();
@@ -289,15 +294,15 @@ fn open_with_retargeted_source(
         "fixture must redirect the named source: {:?}",
         result
     );
-    assert_eq!(std::fs::canonicalize(&named).unwrap(), std::fs::canonicalize(home).unwrap());
-    (window, named)
+    assert_eq!(std::fs::canonicalize(named).unwrap(), std::fs::canonicalize(home).unwrap());
 }
 
 #[cfg(windows)]
 #[gpui_kit::test]
 fn preferences_recheck_a_retargeted_source(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
-    let (window, named) = open_with_retargeted_source(cx, home.path());
+    let (window, named) = open_with_named_source(cx, home.path());
+    retarget_source(&named, home.path());
     let settings = named.join("session.json");
     let before = std::fs::read(&settings).unwrap();
     click(cx, window, "research-tab-evidence");
@@ -328,8 +333,22 @@ fn layout_rechecks_a_retargeted_source(cx: &mut TestAppContext) {
     use axiom::desktop::layout::persist;
     use gpui_kit::{point, px};
     let home = tempfile::tempdir().unwrap();
-    let (window, named) = open_with_retargeted_source(cx, home.path());
-    let before = tree_hash(home.path());
+    cx.update(|cx| persist::init(home.path(), cx));
+    let (window, named) = open_with_named_source(cx, home.path());
+    cx.update(|cx| persist::remember("run.columns", vec![500., 500.], cx)).unwrap();
+    cx.update(|cx| persist::flush(cx)).unwrap();
+    let destination = home.path().join("desktop");
+    let before = tree_hash(&destination);
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        persist::remember_guarded("test.pause", vec![1.], move |_| {
+            entered.send(()).unwrap();
+            let _ = paused.recv_timeout(Duration::from_secs(10));
+            Err(axiom::base::Failure::new("test_pause", "release test barrier"))
+        }, cx)
+    }).unwrap();
+    waiting.recv_timeout(Duration::from_secs(3)).expect("layout worker reached the barrier");
     let moved = cx
         .update_window(window, |_, window, cx| {
             let bounds = window.find("research-dataset-split-frame").bounds();
@@ -340,16 +359,26 @@ fn layout_rechecks_a_retargeted_source(cx: &mut TestAppContext) {
         .unwrap();
     frame(cx, window);
     cx.update_window(window, |_, window, _| {
-        assert!(window.find("research-dataset-split-frame").bounds().origin.x > moved);
+        assert!(
+            window.find("research-dataset-split-frame").bounds().origin.x > moved,
+            "the resize must stay usable while persistence is pending"
+        );
     })
     .unwrap();
-    cx.update(|cx| persist::flush(cx));
+    retarget_source(&named, &destination);
+    resume.send(()).unwrap();
+    let _ = cx.update(|cx| persist::flush(cx));
     std::fs::remove_dir(named).unwrap();
     assert_eq!(
-        tree_hash(home.path()),
+        tree_hash(&destination),
         before,
-        "a retargeted source must not receive a layout write"
+        "a source retargeted after a real resize was queued must retain its bytes and entries"
     );
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !shows(&capture(cx, window), "research-notice", "Could not save research preferences") {
+        assert!(std::time::Instant::now() < deadline, "the rejected write must reach the workbench");
+        cx.executor().advance_clock(Duration::from_millis(10));
+    }
 }
 
 #[gpui_kit::test]

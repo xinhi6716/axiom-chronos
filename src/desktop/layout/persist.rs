@@ -1,10 +1,11 @@
+use crate::base::{Failure, Res};
 use crate::desktop::settings::{self, ColumnWidths};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Sender},
+    sync::{mpsc::{self, Sender}, Arc, Mutex},
     time::Duration,
 };
 
@@ -54,12 +55,26 @@ pub fn migrate_run_columns(store: &mut PanelSizes, widths: ColumnWidths) {
             .or_insert_with(|| vec![widths.checklist, widths.details]);
     }
 }
-pub(super) enum Message {
-    Write(PanelSizes),
-    Flush(Sender<()>),
+type LayoutResult = Result<(), Failure>;
+type Reply = mpsc::Receiver<LayoutResult>;
+type WriteGuard = Box<dyn FnOnce(&Path) -> LayoutResult + Send>;
+
+struct Change {
+    id: String,
+    sizes: Vec<f32>,
+    guard: Option<WriteGuard>,
+    reply: Option<Sender<LayoutResult>>,
 }
+
+enum Message {
+    Change(Change),
+    Flush(Sender<LayoutResult>),
+}
+
 pub(crate) struct LayoutState {
-    data: PanelSizes,
+    path: PathBuf,
+    durable: Arc<Mutex<PanelSizes>>,
+    previews: BTreeMap<String, Vec<f32>>,
     sender: Sender<Message>,
 }
 impl Global for LayoutState {}
@@ -69,65 +84,110 @@ pub(crate) fn init_state(home: &Path, legacy: Option<ColumnWidths>) -> LayoutSta
     if let Some(widths) = legacy {
         migrate_run_columns(&mut data, widths);
     }
-    LayoutState {
-        data,
-        sender: worker(home.to_path_buf()),
+    let path = home.join("desktop/layout.json");
+    let durable = Arc::new(Mutex::new(data));
+    let sender = worker(home.to_path_buf(), path.clone(), durable.clone());
+    LayoutState { path, durable, previews: BTreeMap::new(), sender }
+}
+
+fn queue(state: &LayoutState, change: Change) -> LayoutResult {
+    if !valid_id(&change.id) || !valid_sizes(&change.sizes) {
+        return Err(Failure::new("layout_input", "invalid layout id or panel widths"));
     }
+    state.sender.send(Message::Change(change))
+        .map_err(|_| Failure::new("layout_writer", "layout writer disconnected"))
 }
 
-pub(crate) fn remember_state(state: &mut LayoutState, id: &str, sizes: Vec<f32>) -> bool {
-    if !valid_id(id) || !valid_sizes(&sizes) {
-        return false;
-    }
-    state.data.panels.insert(id.into(), sizes);
-    let _ = state.sender.send(Message::Write(state.data.clone()));
-    true
-}
-
-pub(crate) fn sizes_of(state: &LayoutState, id: &str) -> Option<Vec<f32>> {
-    state.data.panels.get(id).cloned()
-}
-
-pub(crate) fn flush_state(state: &LayoutState) -> crate::base::Res<()> {
-    flush_sender(&state.sender);
+fn remember_preview(state: &mut LayoutState, id: &str, sizes: Vec<f32>) -> LayoutResult {
+    queue(state, Change { id: id.into(), sizes: sizes.clone(), guard: None, reply: None })?;
+    state.previews.insert(id.into(), sizes);
     Ok(())
 }
 
-pub(super) fn remember_guarded_state(
-    _: &mut LayoutState,
-    _: &str,
-    _: Vec<f32>,
-    _: impl FnOnce(&Path) -> crate::base::Res<()> + Send + 'static,
-) -> crate::base::Res<mpsc::Receiver<crate::base::Res<()>>> {
-    Err(crate::base::Failure::new("not_implemented", "guarded layout write"))
+pub(crate) fn remember_state(state: &mut LayoutState, id: &str, sizes: Vec<f32>) -> bool {
+    remember_preview(state, id, sizes).is_ok()
 }
 
-pub(super) fn worker(home: PathBuf) -> Sender<Message> {
+pub(super) fn remember_guarded_state(
+    state: &mut LayoutState,
+    id: &str,
+    sizes: Vec<f32>,
+    guard: impl FnOnce(&Path) -> LayoutResult + Send + 'static,
+) -> Res<Reply> {
+    let (reply, receive) = mpsc::channel();
+    queue(state, Change { id: id.into(), sizes, guard: Some(Box::new(guard)), reply: Some(reply) })?;
+    Ok(receive)
+}
+
+pub(crate) fn sizes_of(state: &LayoutState, id: &str) -> Option<Vec<f32>> {
+    state.previews.get(id).cloned().or_else(|| state.durable.lock().unwrap().panels.get(id).cloned())
+}
+
+pub(crate) fn flush_state(state: &LayoutState) -> LayoutResult {
+    let (reply, receive) = mpsc::channel();
+    state.sender.send(Message::Flush(reply))
+        .map_err(|_| Failure::new("layout_writer", "layout writer disconnected"))?;
+    receive.recv().map_err(|_| Failure::new("layout_writer", "layout writer disconnected"))?
+}
+
+fn write_changes(
+    home: &Path,
+    path: &Path,
+    durable: &Mutex<PanelSizes>,
+    changes: &mut Vec<Change>,
+) -> LayoutResult {
+    let mut data = durable.lock().unwrap().clone();
+    let mut replies = Vec::new();
+    let mut rejected = None;
+    for Change { id, sizes, guard, reply } in changes.drain(..) {
+        if let Some(Err(error)) = guard.map(|verify| verify(path)) {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(error.clone()));
+            }
+            rejected.get_or_insert(error);
+            continue;
+        }
+        data.panels.insert(id, sizes);
+        replies.push(reply);
+    }
+    if replies.is_empty() {
+        return rejected.map_or(Ok(()), Err);
+    }
+    let result = write(home, &data).map_err(|error| Failure::new("layout_write", format!("{}: {error}", path.display())));
+    if result.is_ok() {
+        *durable.lock().unwrap() = data;
+    }
+    for reply in replies.into_iter().flatten() {
+        let _ = reply.send(result.clone());
+    }
+    result.and_then(|_| rejected.map_or(Ok(()), Err))
+}
+
+fn worker(home: PathBuf, path: PathBuf, durable: Arc<Mutex<PanelSizes>>) -> Sender<Message> {
     let (sender, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut pending: Option<PanelSizes> = None;
+        let mut pending = Vec::new();
+        let mut last = Ok(());
         loop {
-            let msg = if pending.is_some() {
-                rx.recv_timeout(Duration::from_millis(WRITE_DEBOUNCE_MS))
-            } else {
+            let message = if pending.is_empty() {
                 rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(Duration::from_millis(WRITE_DEBOUNCE_MS))
             };
-            match msg {
-                Ok(Message::Write(data)) => pending = Some(data),
-                Ok(Message::Flush(ack)) => {
-                    if let Some(data) = pending.take() {
-                        let _ = write(&home, &data);
+            match message {
+                Ok(Message::Change(change)) => pending.push(change),
+                Ok(Message::Flush(reply)) => {
+                    if !pending.is_empty() {
+                        last = write_changes(&home, &path, &durable, &mut pending);
                     }
-                    let _ = ack.send(());
+                    let _ = reply.send(last.clone());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(data) = pending.take() {
-                        let _ = write(&home, &data);
-                    }
+                    last = write_changes(&home, &path, &durable, &mut pending);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if let Some(data) = pending.take() {
-                        let _ = write(&home, &data);
+                    if !pending.is_empty() {
+                        let _ = write_changes(&home, &path, &durable, &mut pending);
                     }
                     break;
                 }
@@ -136,6 +196,7 @@ pub(super) fn worker(home: PathBuf) -> Sender<Message> {
     });
     sender
 }
+
 fn write(home: &Path, data: &PanelSizes) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -170,26 +231,56 @@ pub fn init(home: &Path, cx: &mut App) {
     cx.set_global(init_state(home, legacy));
 }
 #[track_caller]
-pub fn remember(id: &'static str, sizes: Vec<f32>, cx: &mut App) -> crate::base::Res<()> {
+pub fn remember(id: &'static str, sizes: Vec<f32>, cx: &mut App) -> LayoutResult {
+    if !valid_id(id) || !valid_sizes(&sizes) {
+        return Ok(());
+    }
     if cx.try_global::<LayoutState>().is_none() {
         init(&crate::base::axiom_home()?, cx);
     }
-    remember_state(cx.global_mut::<LayoutState>(), id, sizes);
-    Ok(())
+    remember_preview(cx.global_mut::<LayoutState>(), id, sizes)
 }
+
+/// Queue a write authorized against the destination when the worker persists it.
+pub fn remember_guarded(
+    id: &str,
+    sizes: Vec<f32>,
+    guard: impl FnOnce(&Path) -> LayoutResult + Send + 'static,
+    cx: &mut App,
+) -> Res<Reply> {
+    if cx.try_global::<LayoutState>().is_none() {
+        init(&crate::base::axiom_home()?, cx);
+    }
+    remember_guarded_state(cx.global_mut::<LayoutState>(), id, sizes, guard)
+}
+
+pub(crate) fn output_path(cx: &App) -> Option<&Path> {
+    cx.try_global::<LayoutState>().map(|state| state.path.as_path())
+}
+
+pub(crate) async fn write_result(reply: Reply, cx: &gpui_kit::AsyncApp) -> LayoutResult {
+    loop {
+        match reply.try_recv() {
+            Ok(result) => return result,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(Failure::new("layout_writer", "layout writer disconnected"));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+        }
+    }
+}
+
 pub fn sizes(id: &str, cx: &App) -> Option<Vec<f32>> {
-    cx.try_global::<LayoutState>()
-        .and_then(|state| sizes_of(state, id))
+    cx.try_global::<LayoutState>().and_then(|state| sizes_of(state, id))
 }
+
+pub(crate) fn durable_sizes(id: &str, cx: &App) -> Option<Vec<f32>> {
+    cx.try_global::<LayoutState>().and_then(|state| state.durable.lock().unwrap().panels.get(id).cloned())
+}
+
 /// Wait for the background worker to finish its latest queued write.
-pub fn flush(cx: &App) {
-    if let Some(state) = cx.try_global::<LayoutState>() {
-        flush_state(state);
-    }
-}
-pub(super) fn flush_sender(sender: &Sender<Message>) {
-    let (tx, rx) = mpsc::channel();
-    if sender.send(Message::Flush(tx)).is_ok() {
-        let _ = rx.recv();
-    }
+pub fn flush(cx: &App) -> LayoutResult {
+    cx.try_global::<LayoutState>().map_or(Ok(()), flush_state)
 }

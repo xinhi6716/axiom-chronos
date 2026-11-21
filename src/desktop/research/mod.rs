@@ -424,13 +424,41 @@ impl Workbench {
         );
         self.set_tab(Tab::Evidence, cx);
     }
-    pub(crate) fn layout_persistence_safe(&self) -> bool {
-        matches!(self.load, LoadState::Ready)
-            && self
-                .open_writes
-                .as_ref()
-                .zip(self.seams.research_home.as_deref())
-                .is_some_and(|(writes, home)| writes.layout_safe(home))
+    pub(crate) fn remember_layout(&mut self, id: &str, sizes: Vec<f32>, cx: &mut Context<Self>) {
+        use crate::desktop::layout::persist;
+        if !matches!(self.load, LoadState::Ready) {
+            return;
+        }
+        let Some(writes) = self.open_writes.clone() else { return };
+        let Some(path) = persist::output_path(cx) else { return };
+        if !writes.layout_safe(path) {
+            self.notice(preference_save_notice(*cx.global::<Lang>(), "layout overlaps a research source"), cx);
+            return;
+        }
+        let guarded = writes.clone();
+        let result = persist::remember_guarded(id, sizes, move |path| {
+            if guarded.layout_safe(path) {
+                Ok(())
+            } else {
+                Err(crate::base::Failure::new("protected_source", "layout overlaps a research source"))
+            }
+        }, cx);
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.notice(preference_save_notice(*cx.global::<Lang>(), &error.to_string()), cx);
+                return;
+            }
+        };
+        cx.spawn(async move |workbench, cx| {
+            if let Err(error) = persist::write_result(reply, cx).await {
+                let _ = workbench.update(cx, |this, cx| {
+                    if this.open_writes.as_ref().is_some_and(|open| Arc::ptr_eq(open, &writes)) {
+                        this.notice(preference_save_notice(*cx.global::<Lang>(), &error.to_string()), cx);
+                    }
+                });
+            }
+        }).detach();
     }
     pub(crate) fn show_evidence_rows(&mut self, id: &str, cx: &mut Context<Self>) {
         self.show_rows(
