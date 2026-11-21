@@ -1,64 +1,273 @@
+use super::super::{store::DiskClaim, Module, Unit};
 use super::*;
+use std::collections::BTreeMap;
+
+pub(super) struct AcceptCheck {
+    pub(super) unit: Unit,
+    pub(super) brief: String,
+    pub(super) row: Evidence,
+}
+
+type Histories = BTreeMap<String, Vec<Evidence>>;
+
+#[derive(PartialEq)]
+struct CarrySnapshot {
+    histories: Histories,
+    units: Vec<(String, String, Option<Vec<u8>>)>,
+    claims: Vec<DiskClaim>,
+}
 
 pub(super) fn append_accept_checks(
     store: &Path,
     repo: &Path,
-    spec: &super::super::Module,
-    checks: &[(super::super::Unit, Evidence)],
+    spec: &Module,
+    checks: &[AcceptCheck],
+    output: &str,
 ) -> Res<()> {
-    let published = with_lock(store, false, || {
-        let module = spec.id.as_str();
-        let units = read_units(store)?;
-        let active = units.iter()
-            .filter(|unit| unit.track == module && unit.superseded_by().is_none());
-        let latest = active.collect::<Vec<_>>();
-        if latest.len() != checks.len()
-            || latest.iter().zip(checks).any(|(current, (expected, _))| {
-                current.id != expected.id || current.brief != expected.brief
-            })
+    let snapshot = with_lock(store, false, || {
+        let units = accept_fence(store, spec, checks)?;
+        let histories = accept_histories(store, &units)?;
+        if checks
+            .iter()
+            .any(|check| carryable_review(&histories[&check.unit.id], &check.row).is_some())
         {
+            return carry_snapshot(store, &units, histories).map(Some);
+        }
+        publish_accept(
+            store,
+            repo,
+            spec,
+            checks,
+            output,
+            &units,
+            histories,
+            &BTreeMap::new(),
+        )?;
+        Ok(None)
+    })?;
+    let Some(snapshot) = snapshot else {
+        return Ok(());
+    };
+    let mut planned_trees = BTreeMap::new();
+    let mut reviews = BTreeMap::new();
+    for check in checks {
+        let unit = check.unit.id.as_str();
+        let peers = snapshot.units.iter().filter_map(|(peer, _, _)| {
+            let rows = &snapshot.histories[peer];
+            (peer != unit).then(|| {
+                let latest = planned_trees
+                    .get(peer.as_str())
+                    .copied()
+                    .or_else(|| latest_tree(rows));
+                (peer.as_str(), rows.as_slice(), latest)
+            })
+        });
+        if let Some((_, review)) =
+            plan_carried_review(repo, &snapshot.histories[unit], &check.row, peers)
+        {
+            reviews.insert(unit, review);
+        }
+        planned_trees.insert(unit, check.row.commit.as_str());
+    }
+    with_lock(store, false, || {
+        let units = accept_fence(store, spec, checks)?;
+        let histories = accept_histories(store, &units)?;
+        let current = carry_snapshot(store, &units, histories)?;
+        if current != snapshot {
             return Err(Failure::new(
                 "conflict",
-                format!("module {module} units or briefs changed during ACCEPT"),
+                format!("module {} changed during ACCEPT review comparison", spec.id),
             ));
         }
-        if !map(store)?.modules.iter().any(|current| {
-            current.id == module && current.paths == spec.paths
-                && current.accept_command == spec.accept_command && current.contract == spec.contract
-        }) {
-            return Err(Failure::new("conflict", format!("module {module} changed during ACCEPT")));
+        publish_accept(
+            store,
+            repo,
+            spec,
+            checks,
+            output,
+            &units,
+            current.histories,
+            &reviews,
+        )
+    })
+}
+
+fn accept_fence(store: &Path, spec: &Module, checks: &[AcceptCheck]) -> Res<Vec<Unit>> {
+    let module = &spec.id;
+    if !map(store)?.modules.iter().any(|current| {
+        &current.id == module
+            && current.paths == spec.paths
+            && current.accept_command == spec.accept_command
+            && current.contract == spec.contract
+    }) {
+        return Err(Failure::new(
+            "conflict",
+            format!("module {module} changed during ACCEPT"),
+        ));
+    }
+    let units: Vec<_> = read_units(store)?
+        .into_iter()
+        .filter(|unit| &unit.track == module)
+        .collect();
+    let active: Vec<_> = units
+        .iter()
+        .filter(|unit| unit.superseded_by().is_none())
+        .collect();
+    let conflict = || {
+        Failure::new(
+            "conflict",
+            format!("module {module} units or briefs changed during ACCEPT"),
+        )
+    };
+    if active.len() != checks.len() {
+        return Err(conflict());
+    }
+    for (unit, check) in active.into_iter().zip(checks) {
+        if unit.id != check.unit.id
+            || unit.brief != check.unit.brief
+            || read_optional(Path::new(&unit.brief))?.as_deref() != Some(check.brief.as_bytes())
+        {
+            return Err(conflict());
         }
-        let mut pending = Vec::with_capacity(checks.len());
-        for (unit, (_, check)) in latest.into_iter().zip(checks) {
-            let rows = evidence(store, &unit.id)?;
-            if may_carry(&rows, check) {
-                return Ok(false);
-            }
-            pending.push((unit, rows, check));
+    }
+    Ok(units)
+}
+
+fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(io(err)),
+    }
+}
+
+fn accept_histories(store: &Path, units: &[Unit]) -> Res<Histories> {
+    units
+        .iter()
+        .filter(|unit| unit.superseded_by().is_none())
+        .map(|unit| Ok((unit.id.clone(), evidence(store, &unit.id)?)))
+        .collect()
+}
+
+fn carry_snapshot(store: &Path, units: &[Unit], mut histories: Histories) -> Res<CarrySnapshot> {
+    let mut states = Vec::with_capacity(units.len());
+    for unit in units {
+        let checkpoint = if unit.superseded_by().is_some() {
+            histories.insert(unit.id.clone(), evidence(store, &unit.id)?);
+            None
+        } else {
+            read_optional(&store.join("checkpoints").join(format!("{}.json", unit.id)))?
+        };
+        states.push((unit.id.clone(), unit.state.clone(), checkpoint));
+    }
+    let claims = read_claims(store)?
+        .into_iter()
+        .filter(|claim| histories.contains_key(&claim.unit))
+        .collect();
+    Ok(CarrySnapshot {
+        histories,
+        units: states,
+        claims,
+    })
+}
+
+fn publish_accept(
+    store: &Path,
+    repo: &Path,
+    spec: &Module,
+    checks: &[AcceptCheck],
+    output: &str,
+    units: &[Unit],
+    mut histories: Histories,
+    reviews: &BTreeMap<&str, Evidence>,
+) -> Res<()> {
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    let reports = store.join("reports");
+    crate::storage::ensure_dir(&home, &reports, crate::storage::Class::Evidence, &owner)?;
+    let output_path = super::runner::accept_output_path(store, &spec.id);
+    base::atomic_write(&output_path, output.as_bytes()).map_err(io)?;
+    let active = units.iter().filter(|unit| unit.superseded_by().is_none());
+    for (unit, check) in active.zip(checks) {
+        let path = reports.join(format!("{}.evidence.tsv", unit.id));
+        crate::storage::archive::restore(&path).map_err(io)?;
+        let rows = histories
+            .get_mut(&unit.id)
+            .ok_or_else(|| invalid("missing ACCEPT history"))?;
+        rows.push(stamp_row(store, &check.row)?);
+        let review = reviews.get(unit.id.as_str());
+        if let Some(review) = review {
+            rows.push(stamp_row(store, review)?);
         }
-        for (unit, mut rows, check) in pending {
-            let path = store.join("reports").join(format!("{}.evidence.tsv", unit.id));
-            crate::storage::archive::restore(&path).map_err(io)?;
-            rows.push(stamp_row(store, check)?);
-            write_evidence_rows(&path, &rows)?;
-            update_unit_state_from_rows(store, unit, &rows, true)?;
+        write_evidence_rows(&path, rows)?;
+        if let Some(review) = review {
+            review_event(store, &unit.id, review, repo, None)?;
         }
-        Ok(true)
-    })?;
-    if !published {
-        for (unit, check) in checks {
-            append_check(store, &unit.id, repo, check)?;
-        }
+        update_unit_state_from_rows(store, unit, rows, true)?;
     }
     Ok(())
 }
 
-fn may_carry(rows: &[Evidence], check: &Evidence) -> bool {
-    check.exit_code == 0
-        && std::env::var_os(CARRY_ENV).as_deref() != Some(std::ffi::OsStr::new("0"))
-        && rows.iter().rposition(|r| r.kind == "review").is_some_and(|index| {
-            rows[index].commit != check.commit && review_passes(rows, index)
-        })
+fn carryable_review<'a>(rows: &'a [Evidence], check: &Evidence) -> Option<&'a Evidence> {
+    if check.exit_code != 0
+        || std::env::var_os(CARRY_ENV).as_deref() == Some(std::ffi::OsStr::new("0"))
+    {
+        return None;
+    }
+    let index = rows.iter().rposition(|row| row.kind == "review")?;
+    let review = &rows[index];
+    (review.commit != check.commit && review_passes(rows, index)).then_some(review)
+}
+
+fn latest_tree(rows: &[Evidence]) -> Option<&str> {
+    rows.iter()
+        .rev()
+        .find(|row| row.commit.starts_with("tree:"))
+        .map(|row| row.commit.as_str())
+}
+
+fn plan_carried_review<'a>(
+    repo: &Path,
+    rows: &[Evidence],
+    check: &Evidence,
+    peers: impl Iterator<Item = (&'a str, &'a [Evidence], Option<&'a str>)>,
+) -> Option<(Vec<String>, Evidence)> {
+    let review = carryable_review(rows, check)?;
+    let mut remaining =
+        changed_paths(repo, &review.commit, &check.commit).filter(|paths| !paths.is_empty())?;
+    let mut ids = carried_by(review).unwrap_or_default();
+    for (other, other_rows, latest) in peers {
+        let Some(latest) = latest else {
+            continue;
+        };
+        let mut contributed = false;
+        for run in other_rows
+            .iter()
+            .filter(|row| row.kind == "run" && row.exit_code == 0 && row.ts > review.ts)
+        {
+            if let Some(paths) = changed_paths(repo, &run.commit, latest) {
+                for path in paths {
+                    contributed |= remaining.remove(&path);
+                }
+            }
+        }
+        if contributed && !ids.iter().any(|id| id == other) {
+            ids.push(other.to_owned());
+        }
+        if remaining.is_empty() {
+            let command = review
+                .command
+                .split_once(CARRIED_MARK)
+                .map_or(review.command.as_str(), |(command, _)| command);
+            let carried = row(
+                "review",
+                &format!("{command}{CARRIED_MARK}{}", ids.join(",")),
+                0,
+                check.commit.clone(),
+            );
+            return Some((ids, carried));
+        }
+    }
+    None
 }
 
 fn changed_paths(repo: &Path, from: &str, to: &str) -> Option<std::collections::BTreeSet<String>> {
@@ -115,7 +324,7 @@ pub(super) fn append_check_with_requirements(
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         let rs = evidence(store, unit)?;
         let mut peers = Vec::new();
-        if may_carry(&rs, check) {
+        if carryable_review(&rs, check).is_some() {
             for other in units
                 .iter()
                 .filter(|u| u.id != unit && u.track == target.track)
@@ -123,79 +332,26 @@ pub(super) fn append_check_with_requirements(
                 peers.push((other.id.clone(), evidence(store, &other.id)?));
             }
         }
-        let read = |path: &Path| match std::fs::read(path) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io(e)),
-        };
         let fence = (
             target.state.clone(),
             target.track.clone(),
             target.brief.clone(),
-            read(Path::new(&target.brief))?,
-            read(&store.join("checkpoints").join(format!("{unit}.json")))?,
+            read_optional(Path::new(&target.brief))?,
+            read_optional(&store.join("checkpoints").join(format!("{unit}.json")))?,
             read_claims(store)?.into_iter().find(|c| c.unit == unit),
         );
         Ok((fence, rs, peers))
     };
     let snapshot = with_lock(store, false, capture)?;
     let (_, rs, peers) = &snapshot;
-    let mut carried = None;
-    if check.exit_code == 0
-        && std::env::var_os(CARRY_ENV).as_deref() != Some(std::ffi::OsStr::new("0"))
-    {
-        if let Some(i) = rs.iter().rposition(|r| r.kind == "review") {
-            let review = &rs[i];
-            if review_passes(&rs, i) && review.commit != check.commit {
-                if let Some(mut remaining) =
-                    changed_paths(repo, &review.commit, &check.commit).filter(|d| !d.is_empty())
-                {
-                    let mut ids = carried_by(review).unwrap_or_default();
-                    for (other, other_rows) in peers {
-                        let Some(latest) = other_rows
-                            .iter()
-                            .rev()
-                            .find(|r| r.commit.starts_with("tree:"))
-                        else {
-                            continue;
-                        };
-                        let mut contributed = false;
-                        for run in other_rows
-                            .iter()
-                            .filter(|r| r.kind == "run" && r.exit_code == 0 && r.ts > review.ts)
-                        {
-                            if let Some(paths) = changed_paths(repo, &run.commit, &latest.commit) {
-                                for path in paths {
-                                    contributed |= remaining.remove(&path);
-                                }
-                            }
-                        }
-                        if contributed && !ids.contains(other) {
-                            ids.push(other.clone());
-                        }
-                        if remaining.is_empty() {
-                            break;
-                        }
-                    }
-                    if remaining.is_empty() {
-                        let command = review
-                            .command
-                            .split_once(CARRIED_MARK)
-                            .map_or(review.command.as_str(), |(command, _)| command);
-                        carried = Some((
-                            ids.clone(),
-                            row(
-                                "review",
-                                &format!("{command}{CARRIED_MARK}{}", ids.join(",")),
-                                0,
-                                check.commit.clone(),
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    let carried = plan_carried_review(
+        repo,
+        rs,
+        check,
+        peers
+            .iter()
+            .map(|(id, rows)| (id.as_str(), rows.as_slice(), latest_tree(rows))),
+    );
     with_lock(store, false, || {
         if capture()? != snapshot {
             return Err(Failure::new(
