@@ -11,6 +11,7 @@ use std::{
 
 /// How long the writer waits after the last size change before it writes the file once.
 const WRITE_DEBOUNCE_MS: u64 = 300;
+const REPLY_POLL_MS: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PanelSizes {
@@ -266,7 +267,7 @@ pub(crate) async fn write_result(reply: Reply, cx: &gpui_kit::AsyncApp) -> Layou
                 return Err(Failure::new("layout_writer", "layout writer disconnected"));
             }
             Err(mpsc::TryRecvError::Empty) => {
-                cx.background_executor().timer(Duration::from_millis(10)).await;
+                cx.background_executor().timer(Duration::from_millis(REPLY_POLL_MS)).await;
             }
         }
     }
