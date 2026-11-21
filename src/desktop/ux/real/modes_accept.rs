@@ -75,6 +75,7 @@ struct Rig {
     quick: Arc<FakeQuick>,
 }
 fn rig() -> Rig {
+    crate::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::default());
     let start = Arc::new(FakeStart::default());
@@ -591,6 +592,7 @@ impl Provider for ToolProvider {
 fn plaza_leaves_legacy_home_and_project_unchanged() {
     use crate::modes::{plaza, readonly::ReadOnly};
     let r = rig();
+    crate::memory::Memory::open(&r.engine.home).unwrap();
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("file.txt"), b"original project content").unwrap();
     let project_before = tree(project.path());

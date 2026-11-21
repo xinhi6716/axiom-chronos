@@ -5428,8 +5428,8 @@ mod tests {
         pub(super) inbox: Inbox,
         pub(super) _receiver: mpsc::Receiver<Command>,
     }
-
     pub(super) fn rig() -> Rig {
+        crate::compose_graph();
         let dir = tempfile::tempdir().unwrap();
         let (home, projects) = (dir.path().to_path_buf(), dir.path().join("projects"));
         let config_home = home.clone();

@@ -151,6 +151,7 @@ fn harmless() -> Action {
 
 impl Fixture {
     fn new() -> Self {
+        crate::compose_graph();
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let goal = crate::goal::open(

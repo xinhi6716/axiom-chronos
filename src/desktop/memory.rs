@@ -1024,9 +1024,9 @@ mod tests {
         let thirteen = vec!["line"; MAX_CORRECTION_LINES + 1].join("\n");
         assert_eq!(correction_problem(&thirteen, "old"), Some(Problem::TooLong));
     }
-
     #[test]
     fn the_line_limit_is_the_one_the_memory_store_enforces() {
+        crate::compose_graph();
         let dir = tempfile::tempdir().unwrap();
         let store = crate::memory::Memory::open(dir.path()).unwrap();
         let db = rusqlite::Connection::open(dir.path().join("memory/memory.db")).unwrap();
