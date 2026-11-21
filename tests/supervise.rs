@@ -362,34 +362,45 @@ struct PoolFixture {
 
 impl PoolFixture {
     fn new(count: usize, slots: u64, fault: &'static str) -> Self {
+        Self::with_git_writers(count, slots, fault, 0..count)
+    }
+
+    fn with_git_writers(
+        count: usize,
+        slots: u64,
+        fault: &'static str,
+        git_writers: std::ops::Range<usize>,
+    ) -> Self {
         axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("orchestrate/demo");
         fs::create_dir_all(store.join("inbox")).unwrap();
         let mut table = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n".to_string();
         let units: Vec<_> = (0..count).map(|i| format!("u{i}")).collect();
-        for unit in &units {
+        for (index, unit) in units.iter().enumerate() {
             let repo = temp.path().join(unit);
             fs::create_dir(&repo).unwrap();
-            for args in [
-                vec!["init", "-q"],
-                vec![
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.com",
-                    "commit",
-                    "--allow-empty",
-                    "-qm",
-                    "initial",
-                ],
-            ] {
-                assert!(Command::new("git")
-                    .current_dir(&repo)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success());
+            if git_writers.contains(&index) {
+                for args in [
+                    vec!["init", "-q"],
+                    vec![
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.com",
+                        "commit",
+                        "--allow-empty",
+                        "-qm",
+                        "initial",
+                    ],
+                ] {
+                    assert!(Command::new("git")
+                        .current_dir(&repo)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success());
+                }
             }
             let path = store.join(format!("{unit}.brief"));
             let scenario = if fault == "hold" {
@@ -835,7 +846,7 @@ fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, wri
 
 #[test]
 fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
-    let f = PoolFixture::new(1, 1, "real_ready");
+    let f = PoolFixture::with_git_writers(1, 1, "real_ready", 0..0);
     let path = f.store.join("u0.brief");
     let brief = fs::read_to_string(&path).unwrap();
     let padding = "a".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT);
@@ -864,20 +875,20 @@ fn an_out_of_scope_write_requires_adjudication_before_verify() {
 
 #[test]
 fn rejected_writer_requires_adjudication_before_any_rpc() {
-    let f = PoolFixture::new(1, 1, "reject_writer");
+    let f = PoolFixture::with_git_writers(1, 1, "reject_writer", 0..0);
     assert_deterministic_failure(&f, "writer_held", 0, 1);
 }
 
 #[test]
 fn rejected_brief_requires_adjudication_before_any_rpc() {
-    let f = PoolFixture::new(1, 1, "reject_brief");
+    let f = PoolFixture::with_git_writers(1, 1, "reject_brief", 0..0);
     assert_deterministic_failure(&f, "invalid_brief", 0, 1);
     assert_eq!(f.calls.lock().unwrap().releases, ["u0"]);
 }
 
 #[test]
 fn stopping_during_settlement_still_publishes_adjudication() {
-    let f = PoolFixture::new(1, 1, "stop_on_brief_rejection");
+    let f = PoolFixture::with_git_writers(1, 1, "stop_on_brief_rejection", 0..0);
     let (_, result) = f.run_until(|_| false);
     result.unwrap();
     let last = supervise::status(&f.store).unwrap();
@@ -892,7 +903,7 @@ fn stopping_during_settlement_still_publishes_adjudication() {
 
 #[test]
 fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
-    let f = PoolFixture::new(2, 1, "unreadable_brief");
+    let f = PoolFixture::with_git_writers(2, 1, "unreadable_brief", 1..2);
     let (last, result) = f.run_until(|s| {
         s["steps"]["u1"]["stage"] == "done" && !pending_adjudications(&f).is_empty()
     });
@@ -911,7 +922,7 @@ fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
 
 #[test]
 fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
-    let f = PoolFixture::new(1, 1, "real_ready");
+    let f = PoolFixture::with_git_writers(1, 1, "real_ready", 0..0);
     f.expired("failed");
     let (last, result) = f.run_until(|s| {
         s["steps"]["u0"]["lease"]["fence"] == 2 || !pending_adjudications(&f).is_empty()
