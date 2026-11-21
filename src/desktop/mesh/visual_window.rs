@@ -204,8 +204,8 @@ fn virtual_list_renders_variable_height_rows_from_its_entity() {
     }).unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let row0 = window.try_find(("entity-row", 0)).map(|row| row.bounds().size.height);
-        let row1 = window.try_find(("entity-row", 1)).map(|row| row.bounds().size.height);
+        let row0 = window.try_find(("entity-row", 0usize)).map(|row| row.bounds().size.height);
+        let row1 = window.try_find(("entity-row", 1usize)).map(|row| row.bounds().size.height);
         assert_eq!((row0, row1), (Some(px(20.)), Some(px(42.))),
             "the entity callback paints rows with their declared variable heights");
         assert!(rendered.borrow().iter().all(|&index| index < 12),
@@ -216,8 +216,8 @@ fn virtual_list_renders_variable_height_rows_from_its_entity() {
         window.refresh();
         window.render_frame(cx);
         assert!(
-            window.try_find(("entity-row", 997)).is_some_and(|row| row.visible())
-                && window.try_find(("entity-row", 999)).is_some_and(|row| row.visible()),
+            window.try_find(("entity-row", 997usize)).is_some_and(|row| row.visible())
+                && window.try_find(("entity-row", 999usize)).is_some_and(|row| row.visible()),
             "restoring a pixel offset at the end paints the rows that backfill the viewport"
         );
         assert!(rendered.borrow().iter().all(|&index| index >= 988),
