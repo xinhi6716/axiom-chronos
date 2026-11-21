@@ -233,6 +233,79 @@ fn existing_e2e_is_detected_without_generating_a_skill() {
 }
 
 #[test]
+fn generation_module_offered_without_project_declaration() {
+    let p = Project::new();
+    let offer = verify_harness::generation_module(&p.repo);
+    assert!(
+        matches!(&offer, Ok(Some(_))),
+        "a project without a declaration or harness must get a generation module: {offer:?}"
+    );
+    let map = axiom::orch::parse_map(&offer.unwrap().unwrap()).unwrap();
+    assert_eq!(map.modules.len(), 1);
+    let module = &map.modules[0];
+    assert_eq!(module.paths, [".axiom/verify/"]);
+    assert_eq!(module.accept_command, "axiom orch setup start --repo .");
+
+    let e2e = p.repo.join("playwright.config.ts");
+    fs::write(&e2e, "").unwrap();
+    assert!(
+        matches!(verify_harness::generation_module(&p.repo), Ok(None)),
+        "an existing e2e harness must suppress the generation offer"
+    );
+    fs::remove_file(e2e).unwrap();
+    let skill = p.repo.join(".axiom/verify/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(skill, "# Fixture verify skill").unwrap();
+    assert!(
+        matches!(verify_harness::generation_module(&p.repo), Ok(None)),
+        "an existing verification skill must suppress the generation offer"
+    );
+}
+
+#[test]
+fn generation_module_fails_closed_on_discovery_errors() {
+    let p = Project::new();
+    let absent = verify_harness::generation_module(&p.repo.join("absent"));
+    assert!(
+        matches!(&absent, Err(err) if err.kind == "io"),
+        "an unreadable project must report the discovery error: {absent:?}"
+    );
+    fs::create_dir(p.repo.join("playwright.config.ts")).unwrap();
+    let malformed = verify_harness::generation_module(&p.repo);
+    assert!(
+        matches!(&malformed, Err(err) if err.kind == "verify_driver"),
+        "a malformed harness must report the discovery error: {malformed:?}"
+    );
+}
+
+#[test]
+fn cli_setup_persists_missing_verification_without_project_declaration() {
+    let p = Project::new();
+    for _ in 0..2 {
+        let output = p.cli_setup();
+        let steps = serde_json::from_slice::<Value>(&output.stdout).unwrap_or(Value::Null);
+        assert!(
+            output.status.success()
+                && steps.as_array().is_some_and(|steps| steps
+                    .iter()
+                    .any(|s| s["id"] == "verify-harness" && s["state"] == "missing")),
+            "CLI setup must report the missing verify-harness builtin: {output:?}"
+        );
+        assert!(
+            setup::status(&p.store).unwrap().iter().any(|s| {
+                s.id == "verify-harness"
+                    && s.state == "missing"
+                    && s.pid.is_none()
+                    && s.ended_at.is_some()
+            }),
+            "setup status must retain the terminal missing state"
+        );
+    }
+    assert!(!p.repo.join(".axiom/verify").exists());
+    assert!(matches!(verify_harness::proof(&p.store), Ok(None)));
+}
+
+#[test]
 fn investigation_setup_never_generates_a_skill() {
     let p = Project::new();
     p.declare("pass", "investigation", true);

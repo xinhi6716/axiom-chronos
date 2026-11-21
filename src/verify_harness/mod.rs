@@ -38,6 +38,10 @@ pub fn detect(project: &Path) -> Option<Harness> {
     })
 }
 
+pub fn generation_module(_repo: &Path) -> Res<Option<String>> {
+    Err(error("not_implemented", "verification generation offer"))
+}
+
 pub fn proof(store: &Path) -> Res<Option<Value>> {
     let record = read_json(&store.join(PROOF))?;
     if let Some(record) = &record {
