@@ -35,7 +35,7 @@ pub fn sha256_file(path: &Path) -> Res<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-pub fn read_manifest(dir: &Path) -> Res<Manifest> {
+fn manifest_bytes(dir: &Path) -> Res<(Manifest, Vec<u8>)> {
     let path = dir.join(NAME);
     let bytes = fs::read(&path).map_err(|e| io_failure(&path, e))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)
@@ -46,10 +46,24 @@ pub fn read_manifest(dir: &Path) -> Res<Manifest> {
             format!("unsupported manifest format {}", manifest.format),
         ));
     }
-    Ok(manifest)
+    Ok((manifest, bytes))
 }
+
+pub fn read_manifest(dir: &Path) -> Res<Manifest> {
+    manifest_bytes(dir).map(|(manifest, _)| manifest)
+}
+
+pub(in crate::laya) fn manifest_with_hash(dir: &Path) -> Res<(Manifest, String)> {
+    let (manifest, bytes) = manifest_bytes(dir)?;
+    Ok((manifest, super::super::digest(&bytes)))
+}
+
 pub fn verify_dir(dir: &Path) -> Res<Manifest> {
-    let manifest = read_manifest(dir)?;
+    verify_dir_with_hash(dir).map(|(manifest, _)| manifest)
+}
+
+pub(in crate::laya) fn verify_dir_with_hash(dir: &Path) -> Res<(Manifest, String)> {
+    let (manifest, hash) = manifest_with_hash(dir)?;
     for (name, expected) in &manifest.files {
         let path = Path::new(name);
         if name.is_empty()
@@ -77,7 +91,7 @@ pub fn verify_dir(dir: &Path) -> Res<Manifest> {
             ));
         }
     }
-    Ok(manifest)
+    Ok((manifest, hash))
 }
 fn collect(dir: &Path, here: &Path, files: &mut BTreeMap<String, String>) -> Res<()> {
     for entry in fs::read_dir(here).map_err(|e| io_failure(here, e))? {

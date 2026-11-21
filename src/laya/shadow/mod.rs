@@ -4,7 +4,7 @@ use crate::laya::{
     curate::Outcome,
     infer::Abstain,
     router::{DecisionKind, DecisionRecord},
-    RoutingComparison,
+    Candidate, RoutingComparison,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -180,13 +180,14 @@ pub struct EvalReport {
     pub ts_ms: i64,
 }
 pub fn save_report(home: &Path, r: &EvalReport) -> Res<PathBuf> {
-    save_report_with_comparison(home, r, None)
+    save_report_with_comparison(home, r, None, None)
 }
 
 pub(super) fn save_report_with_comparison(
     home: &Path,
     r: &EvalReport,
     comparison: Option<RoutingComparison>,
+    candidate: Option<&Candidate>,
 ) -> Res<PathBuf> {
     if !matches!(r.split.as_str(), "dev" | "acceptance") {
         return Err(Failure::new("invalid_report", "evaluation split must be dev or acceptance"));
@@ -197,17 +198,28 @@ pub(super) fn save_report_with_comparison(
         eval: &'a EvalReport,
         #[serde(skip_serializing_if = "Option::is_none")]
         routing_comparison: Option<RoutingComparison>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        candidate: Option<&'a Candidate>,
     }
-    let filename = format!("{}-{}.json", r.model_hash, r.split);
+    let candidate = candidate.filter(|_| comparison.is_some() && r.split == "acceptance");
+    let filename = candidate.map_or_else(
+        || format!("{}-{}.json", r.model_hash, r.split),
+        Candidate::filename,
+    );
     if Path::new(&filename).file_name() != Some(filename.as_ref()) {
         return Err(Failure::new("invalid_report", "invalid evaluation report filename"));
     }
-    let dir = crate::laya::laya_dir(home).join("eval");
+    let dir = if candidate.is_some() {
+        Candidate::report_dir(home)
+    } else {
+        crate::laya::laya_dir(home).join("eval")
+    };
     fs::create_dir_all(&dir).map_err(io)?;
     let path = dir.join(filename);
     let data = serde_json::to_vec_pretty(&Report {
         eval: r,
         routing_comparison: comparison,
+        candidate,
     })
     .map_err(json)?;
     if r.split == "acceptance" {
@@ -319,14 +331,19 @@ pub fn promote(
         ));
     }
     let config = super::router::read_config(home)?;
-    if super::require_promotion_evidence(home, &config)? != acceptance.model_hash {
-        return Err(Failure::new("model_mismatch", "acceptance report model hash differs"));
+    let proven = super::require_promotion_evidence(home, &config)?;
+    if &proven.report != acceptance {
+        return Err(Failure::new("acceptance_mismatch", "promotion report differs from frozen candidate evidence"));
     }
     let repos = crate::seams::repo_ops()?;
     let mut info = repos.check(repo, date)?;
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
     let _lock = crate::orch::store::lock_store(&dir)?;
+    let latest = super::require_promotion_evidence(home, &super::router::read_config(home)?)?;
+    if latest.candidate != proven.candidate || latest.report != proven.report {
+        return Err(Failure::new("acceptance_mismatch", "configured candidate changed during promotion"));
+    }
     let mut state = load_state(home)?;
     info.branch = format!("laya/{}-{date}", kind.as_str());
     repos.create_branch(&info)?;

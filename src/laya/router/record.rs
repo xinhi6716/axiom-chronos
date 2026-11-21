@@ -106,16 +106,24 @@ pub(in crate::laya) fn read_config(home: &Path) -> Res<RouterConfig> {
         Err(e) => Err(io(e)),
     }
 }
-fn check_mode(home: &Path, config: &RouterConfig) -> Res<()> {
+pub(in crate::laya) fn check_mode(home: &Path, config: &RouterConfig) -> Res<()> {
     if config.mode == Mode::Active {
         super::super::require_promotion_evidence(home, config)?;
     }
     Ok(())
 }
 pub fn save_config(home: &Path, c: &RouterConfig) -> Res<()> {
-    check_mode(home, c)?;
+    with_config_lock(home, || write_config(home, c))
+}
+pub(in crate::laya) fn with_config_lock<T>(home: &Path, update: impl FnOnce() -> Res<T>) -> Res<T> {
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
+    let _lock = crate::orch::store::lock_store(&dir)?;
+    update()
+}
+pub(in crate::laya) fn write_config(home: &Path, c: &RouterConfig) -> Res<()> {
+    check_mode(home, c)?;
+    let dir = crate::laya::laya_dir(home);
     let data = serde_json::to_vec_pretty(c).map_err(|e| Failure::new("json", e.to_string()))?;
     crate::base::atomic_write(&dir.join("router.json"), &data).map_err(io)
 }
@@ -136,10 +144,25 @@ pub fn killed(home: &Path) -> bool {
         || crate::laya::laya_dir(home).join("KILL").exists()
 }
 pub fn append_record(home: &Path, r: &DecisionRecord) -> Res<()> {
+    append_observed(home, r, None)
+}
+pub(super) fn append_observed(
+    home: &Path,
+    record: &DecisionRecord,
+    candidate: Option<&super::super::Candidate>,
+) -> Res<()> {
+    #[derive(Serialize)]
+    struct Observed<'a> {
+        #[serde(flatten)]
+        record: &'a DecisionRecord,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        candidate: Option<&'a super::super::Candidate>,
+    }
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
     let _lock = crate::orch::store::lock_store(&dir)?;
-    let mut bytes = serde_json::to_vec(r).map_err(|e| Failure::new("json", e.to_string()))?;
+    let mut bytes = serde_json::to_vec(&Observed { record, candidate })
+        .map_err(|e| Failure::new("json", e.to_string()))?;
     bytes.push(b'\n');
     OpenOptions::new()
         .create(true)

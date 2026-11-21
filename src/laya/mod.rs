@@ -7,6 +7,7 @@ pub mod train;
 pub mod shadow;
 pub mod pipeline;
 mod distill;
+mod evaluation;
 
 use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
@@ -24,10 +25,27 @@ pub fn home_from_env() -> crate::base::Res<PathBuf> {
 pub use crate::base::laya_dir;
 pub(crate) use distill::install_receipt_reader;
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct Candidate {
+    model_hash: String,
+    calibration_sha256: String,
+}
+
 #[derive(Deserialize)]
 struct CalibrationEvidence {
+    candidate: Candidate,
     model_version_sha256: String,
+    dataset_sha256: String,
+    dataset_path: String,
+    seed: u64,
+    assignment_sha256: String,
+    pairs_total: usize,
+    calibration_pairs: usize,
+    heldout_pairs: usize,
+    calibration_scored: usize,
     heldout_scored: usize,
+    ece_bins: usize,
+    temperature: f64,
     temperature_at_grid_edge: bool,
     ece_before: f64,
     ece_after: f64,
@@ -42,8 +60,9 @@ struct RoutingComparison {
 
 #[derive(Deserialize)]
 struct RoutingEvidence {
-    model_hash: String,
-    split: String,
+    #[serde(flatten)]
+    report: shadow::EvalReport,
+    candidate: Candidate,
     routing_comparison: RoutingComparison,
 }
 
@@ -53,53 +72,100 @@ fn evidence<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
-fn acceptance_path(home: &Path, model_hash: &str) -> PathBuf {
-    laya_dir(home)
-        .join("eval")
-        .join(format!("{model_hash}-acceptance.json"))
+impl Candidate {
+    fn filename(&self) -> String {
+        format!("{}-{}-acceptance.json", self.model_hash, self.calibration_sha256)
+    }
+
+    fn report_dir(home: &Path) -> PathBuf {
+        laya_dir(home).join("eval/candidates")
+    }
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
 }
 
 fn model_version_sha256(version: &str) -> String {
-    format!("{:x}", Sha256::digest(version.as_bytes()))
+    digest(version.as_bytes())
 }
 
-fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res<String> {
-    let model_dir = config
-        .model_dir
-        .clone()
-        .unwrap_or_else(|| laya_dir(home).join("model"));
-    let version_digest = ort::read_manifest(&model_dir)
-        .ok()
-        .map(|manifest| model_version_sha256(&manifest.model_version));
-    let model_hash = ort::sha256_file(&model_dir.join("axiom-laya.json")).ok();
-    let calibration_path = laya_dir(home).join("distill").join("calibration.json");
-    let calibration = evidence::<CalibrationEvidence>(&calibration_path);
-    let improved = calibration.as_ref().is_some_and(|row| {
-        version_digest.as_ref() == Some(&row.model_version_sha256)
-            && row.heldout_scored > 0
-            && !row.temperature_at_grid_edge
-            && (0.0..=1.0).contains(&row.ece_before)
-            && (0.0..row.ece_before).contains(&row.ece_after)
+fn model_dir(home: &Path, config: &router::RouterConfig) -> PathBuf {
+    config.model_dir.clone().unwrap_or_else(|| laya_dir(home).join("model"))
+}
+
+fn calibration_path(model_dir: &Path, config: &router::RouterConfig) -> PathBuf {
+    config.calibration.clone().unwrap_or_else(|| model_dir.join("calibration.json"))
+}
+
+impl CalibrationEvidence {
+    fn improved(&self, out: &Path, candidate: &Candidate, version: &str, temperature: f64) -> bool {
+        self.candidate == *candidate
+            && self.model_version_sha256 == model_version_sha256(version)
+            && self.seed == distill::SEED
+            && is_digest(&self.assignment_sha256)
+            && self.calibration_pairs.checked_add(self.heldout_pairs) == Some(self.pairs_total)
+            && self.calibration_scored > 0
+            && self.calibration_scored <= self.calibration_pairs
+            && self.heldout_scored > 0
+            && self.heldout_scored <= self.heldout_pairs
+            && self.ece_bins == distill::BINS
+            && self.temperature == temperature
+            && self.temperature > f64::exp(-4.0)
+            && self.temperature < f64::exp(4.0)
+            && !self.temperature_at_grid_edge
+            && (0.0..=1.0).contains(&self.ece_before)
+            && (0.0..self.ece_before).contains(&self.ece_after)
+            && is_digest(&self.dataset_sha256)
+            && self.dataset_path == format!("datasets/{}.jsonl", self.dataset_sha256)
+            && ort::sha256_file(&out.join(&self.dataset_path)).is_ok_and(|hash| hash == self.dataset_sha256)
+    }
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res<RoutingEvidence> {
+    let dir = model_dir(home, config);
+    let installed = (|| {
+        let (model, model_hash) = ort::verify_dir_with_hash(&dir).ok()?;
+        let (calibration, calibration_sha256) = infer::read_calibration(&calibration_path(&dir, config)).ok()?;
+        if calibration.model_version != model.model_version {
+            return None;
+        }
+        let routing = calibration.types.get(router::DecisionKind::Routing.as_str())?;
+        if routing.labels != router::DecisionKind::Routing.labels() {
+            return None;
+        }
+        Some((Candidate { model_hash, calibration_sha256 }, model.model_version, routing.temperature))
+    })();
+    let out = laya_dir(home).join("distill");
+    let improved = installed.as_ref().is_some_and(|(candidate, version, temperature)| {
+        evidence::<CalibrationEvidence>(&out.join("calibration.json"))
+            .is_some_and(|row| row.improved(&out, candidate, version, *temperature))
     });
-    let comparable = model_hash.as_ref().is_some_and(|hash| {
-        evidence::<RoutingEvidence>(&acceptance_path(home, hash)).is_some_and(|row| {
-            let counts = row.routing_comparison;
-            row.model_hash == *hash
-                && row.split == "acceptance"
-                && counts.samples > 0
-                && counts.laya_matches <= counts.samples
-                && counts.current_matches <= counts.laya_matches
-        })
+    let comparable = installed.as_ref().and_then(|(candidate, _, _)| {
+        evidence::<RoutingEvidence>(&Candidate::report_dir(home).join(candidate.filename()))
+            .filter(|row| {
+                let counts = &row.routing_comparison;
+                row.candidate == *candidate
+                    && row.report.model_hash == candidate.model_hash
+                    && row.report.split == "acceptance"
+                    && counts.samples > 0
+                    && counts.laya_matches <= counts.samples
+                    && counts.current_matches <= counts.laya_matches
+            })
     });
     let mut missing = Vec::new();
     if !improved {
         missing.push("laya/distill/calibration.json showing improved test-set ECE for the configured model");
     }
-    if !comparable {
+    if comparable.is_none() {
         missing.push("a held-out routing comparison from laya eval --split acceptance showing Laya at least matches current routing on realized outcomes");
     }
-    match model_hash {
-        Some(hash) if missing.is_empty() => Ok(hash),
+    match comparable {
+        Some(row) if improved => Ok(row),
         _ => Err(Failure::new(
             "laya_pd3_refused",
             format!("provide valid evidence for {}", missing.join(" and ")),

@@ -76,7 +76,7 @@ fn laya_command(home: &Path) -> Command {
     cmd
 }
 
-fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
+fn distill_command(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Command {
     let mut cmd = laya_command(home);
     cmd.arg("distill");
     for store in stores {
@@ -86,7 +86,11 @@ fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
     if apply {
         cmd.arg("--apply");
     }
-    cmd.output().unwrap()
+    cmd
+}
+
+fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
+    distill_command(home, out, stores, apply).output().unwrap()
 }
 
 fn artifact(out: &Path, name: &str) -> String {
@@ -821,8 +825,13 @@ fn eval_acceptance(home: &Path) -> Output {
 }
 
 fn installed_candidate(home: &Path, store: &Path) -> (router::RouterConfig, PathBuf, Value) {
-    setup_model(home);
-    improving(store);
+    let config = setup_model(home);
+    let (model_hash, _) = acceptance_path(home, &config);
+    interior(store, ["sol", "astra"], |units| {
+        for unit in units {
+            unit[0]["prediction"]["model_hash"] = json!(model_hash);
+        }
+    });
     let out = home.join("laya/distill");
     let result = run(home, &out, &[store], true);
     assert!(result.status.success(), "fixture must install a candidate: {}", stderr(&result));
@@ -832,7 +841,7 @@ fn installed_candidate(home: &Path, store: &Path) -> (router::RouterConfig, Path
 fn candidate_acceptance_path(home: &Path, config: &router::RouterConfig, evidence: &Value) -> PathBuf {
     let (model_hash, legacy) = acceptance_path(home, config);
     match evidence["candidate"]["calibration_sha256"].as_str() {
-        Some(calibration) => legacy.with_file_name(format!("{model_hash}-{calibration}-acceptance.json")),
+        Some(calibration) => home.join("laya/eval/candidates").join(format!("{model_hash}-{calibration}-acceptance.json")),
         None => legacy,
     }
 }
@@ -840,6 +849,7 @@ fn candidate_acceptance_path(home: &Path, config: &router::RouterConfig, evidenc
 fn seed_candidate_comparison(home: &Path, config: &router::RouterConfig, evidence: &Value, matched: u64) {
     let (hash, _) = acceptance_path(home, config);
     let path = candidate_acceptance_path(home, config, evidence);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     save_comparison(&path, &hash, matched);
     if let Some(candidate) = evidence.get("candidate").filter(|value| value.is_object()) {
         let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -936,6 +946,8 @@ fn pd3_refuses_incomplete_and_inconsistent_fit_evidence() {
         ("temperature", Value::Null),
         ("temperature", json!(2.5)),
         ("assignment_sha256", json!("not an assignment digest")),
+        ("dataset_path", json!("../dataset.jsonl")),
+        ("dataset_sha256", json!("0".repeat(64))),
         ("ece_bins", json!(0)),
         ("seed", json!(7)),
     ] {
@@ -973,6 +985,7 @@ fn legacy_and_empty_evaluations_do_not_consume_candidate_acceptance() {
     let before = fs::read(&legacy).unwrap();
     let _ = eval_acceptance(&home);
     let candidate_path = candidate_acceptance_path(&home, &config, &evidence);
+    append_candidate_route(&home, &Value::Null, "wish-6");
     append_candidate_route(&home, &evidence["candidate"], "w-1795250000000-000022");
     let result = eval_acceptance(&home);
     assert!(result.status.success(), "a legacy or empty report cannot occupy the first paired evidence slot: {}", stderr(&result));
@@ -980,6 +993,9 @@ fn legacy_and_empty_evaluations_do_not_consume_candidate_acceptance() {
     let saved: Value = serde_json::from_slice(&frozen).unwrap();
     assert_eq!(saved["routing_comparison"]["samples"], 1);
     assert_eq!(saved["candidate"], evidence["candidate"]);
+    let mut active = config.clone();
+    active.mode = router::Mode::Active;
+    assert!(router::save_config(&home, &active).is_ok(), "production CLI evaluation supplies matching PD3 evidence");
     assert_eq!(fs::read(legacy).unwrap(), before);
     let retry = eval_acceptance(&home);
     assert!(stderr(&retry).contains("acceptance_already_scored"));
@@ -1016,6 +1032,24 @@ fn shadow_off_waits_for_the_router_update_lock() {
 }
 
 #[test]
+fn concurrent_apply_rechecks_the_calibration_installed_by_the_first_writer() {
+    let (temp, home, store, out) = dirs();
+    improving(&store);
+    setup_model(&home);
+    let other_out = temp.path().join("other-out");
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| run(&home, &out, &[&store], true));
+        let b = scope.spawn(|| run(&home, &other_out, &[&store], true));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.status.success()).count(), 1,
+        "only one equal calibration may apply");
+    assert!(results.iter().filter(|result| !result.status.success())
+        .all(|result| stderr(result).contains("did not improve over installed ECE")));
+    assert_eq!(router::load_config(&home).unwrap().mode, router::Mode::Shadow);
+}
+
+#[test]
 fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
     let (temp, home, store, out) = dirs();
     improving(&store);
@@ -1032,9 +1066,10 @@ fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
         "a failed report publication must preserve the previous dataset");
     fs::remove_dir(&report_file).unwrap();
     fs::rename(&backup, &report_file).unwrap();
+    let other_home = temp.path().join("other-home");
     std::thread::scope(|scope| {
         let a = scope.spawn(|| run(&home, &out, &[&store], false));
-        let b = scope.spawn(|| run(&home, &out, &[&other], false));
+        let b = scope.spawn(|| run(&other_home, &out, &[&other], false));
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
@@ -1042,6 +1077,46 @@ fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
     let dataset = out.join("dataset.jsonl");
     assert_eq!(row["dataset_sha256"], ort::sha256_file(&dataset).unwrap());
     assert_eq!(fs::read(out.join(row["dataset_path"].as_str().unwrap())).unwrap(), fs::read(dataset).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_export_keeps_a_complete_committed_batch_and_retry_repairs_it() {
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    let (temp, home, store, out) = dirs();
+    improving(&store);
+    assert!(run(&home, &out, &[&store], false).status.success());
+    let previous = report(&out);
+    let export = out.join("dataset.jsonl");
+    let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&export).unwrap();
+    let other = temp.path().join("other");
+    attempts(&other, &pair("one", "w1", "same", "sol", None));
+    let mut worker = distill_command(&home, &out, &[&other], false)
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let committed = loop {
+        let row = report(&out);
+        if row["pairs_total"] == 1 || worker.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break row;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let interrupted = worker.kill().is_ok() && !worker.wait().unwrap().success();
+    drop(handle);
+    assert!(interrupted && committed["pairs_total"] == 1, "test must interrupt the producer while the committed report is visible");
+    let canonical = out.join(committed["dataset_path"].as_str().unwrap());
+    assert_eq!(committed["dataset_sha256"], ort::sha256_file(&canonical).unwrap(),
+        "a process interruption must leave the report's committed dataset intact");
+    assert_eq!(previous["dataset_sha256"], ort::sha256_file(&export).unwrap());
+    let result = run(&home, &out, &[&other], false);
+    assert!(result.status.success(), "retry must restore the export: {}", stderr(&result));
+    assert_eq!(report(&out), committed);
+    assert_eq!(fs::read(&export).unwrap(), fs::read(&canonical).unwrap());
 }
 
 #[test]

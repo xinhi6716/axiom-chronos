@@ -35,6 +35,10 @@ pub struct Calibration {
     pub types: BTreeMap<String, TypeCalibration>,
 }
 pub fn load_calibration(path: &Path) -> Res<Calibration> {
+    read_calibration(path).map(|(calibration, _)| calibration)
+}
+
+pub(super) fn read_calibration(path: &Path) -> Res<(Calibration, String)> {
     let invalid = |e: String| {
         Failure::new(
             "laya_calibration_invalid",
@@ -57,7 +61,7 @@ pub fn load_calibration(path: &Path) -> Res<Calibration> {
             return Err(invalid(format!("invalid calibration for {name}")));
         }
     }
-    Ok(cal)
+    Ok((cal, super::digest(&data)))
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -119,10 +123,11 @@ pub struct Laya {
     config: Config,
     calibration: Option<Calibration>,
     model: Model,
+    candidate: Option<super::Candidate>,
 }
 impl Laya {
     pub fn load(spec: &LoadSpec) -> Res<Self> {
-        let manifest = ort::verify_dir(&spec.model_dir)?;
+        let (manifest, model_hash) = ort::verify_dir_with_hash(&spec.model_dir)?;
         let config_path = spec.model_dir.join("rl_agent_config.json");
         let invalid_config = |e: String| {
             Failure::new(
@@ -155,7 +160,13 @@ impl Laya {
             .calibration
             .as_deref()
             .or_else(|| default_cal.is_file().then_some(default_cal.as_path()));
-        let calibration = cal_path.map(load_calibration).transpose()?;
+        let (calibration, candidate) = match cal_path.map(read_calibration).transpose()? {
+            Some((calibration, calibration_sha256)) => (
+                Some(calibration),
+                Some(super::Candidate { model_hash, calibration_sha256 }),
+            ),
+            None => (None, None),
+        };
         if calibration
             .as_ref()
             .is_some_and(|c| c.model_version != manifest.model_version)
@@ -189,7 +200,12 @@ impl Laya {
             config,
             calibration,
             model,
+            candidate,
         })
+    }
+
+    pub(super) fn candidate(&self) -> Option<&super::Candidate> {
+        self.candidate.as_ref()
     }
 }
 

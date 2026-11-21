@@ -1,4 +1,6 @@
-use super::{infer, ort, router};
+use super::router;
+mod install;
+mod publication;
 mod store_receipts;
 pub(crate) use store_receipts::install_receipt_reader;
 use store_receipts::load_units;
@@ -12,8 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SEED: u64 = 42;
-const BINS: usize = 10;
+pub(super) const SEED: u64 = 42;
+pub(super) const BINS: usize = 10;
 const ROUTING: router::DecisionKind = router::DecisionKind::Routing;
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
@@ -119,6 +121,7 @@ impl From<RawFeatures> for Features {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Prediction {
     model_version: String,
+    model_hash: Option<String>,
     logits: [f32; 3],
 }
 
@@ -275,22 +278,31 @@ struct Unit {
 #[derive(Default)]
 struct Components {
     nodes: BTreeMap<Node, usize>,
-    entries: Vec<(usize, usize, Node)>,
+    entries: Vec<Component>,
+}
+
+struct Component {
+    parent: usize,
+    size: usize,
+    representative: Node,
+    reserved: bool,
 }
 
 impl Components {
     fn intern(&mut self, key: Node) -> usize {
         *self.nodes.entry(key.clone()).or_insert_with(|| {
             let id = self.entries.len();
-            self.entries.push((id, 1, key));
+            let reserved = key.0 == "~unknown_wish"
+                || (key.0 == "wish" && super::curate::acceptance_wish(&key.1));
+            self.entries.push(Component { parent: id, size: 1, representative: key, reserved });
             id
         })
     }
 
     fn root(&mut self, mut id: usize) -> usize {
-        while self.entries[id].0 != id {
-            self.entries[id].0 = self.entries[self.entries[id].0].0;
-            id = self.entries[id].0;
+        while self.entries[id].parent != id {
+            self.entries[id].parent = self.entries[self.entries[id].parent].parent;
+            id = self.entries[id].parent;
         }
         id
     }
@@ -300,19 +312,22 @@ impl Components {
         if a == b {
             return;
         }
-        if self.entries[a].1 < self.entries[b].1 {
+        if self.entries[a].size < self.entries[b].size {
             std::mem::swap(&mut a, &mut b);
         }
-        self.entries[b].0 = a;
-        self.entries[a].1 += self.entries[b].1;
-        if self.entries[b].2 < self.entries[a].2 {
-            self.entries[a].2 = self.entries[b].2.clone();
+        self.entries[b].parent = a;
+        self.entries[a].size += self.entries[b].size;
+        self.entries[a].reserved |= self.entries[b].reserved;
+        if self.entries[b].representative < self.entries[a].representative {
+            self.entries[a].representative = self.entries[b].representative.clone();
         }
     }
 
-    fn representative(&mut self, id: usize) -> &Node {
+    fn heldout(&mut self, id: usize) -> Res<bool> {
         let root = self.root(id);
-        &self.entries[root].2
+        let row = &self.entries[root];
+        let (kind, name) = &row.representative;
+        Ok(row.reserved || hash(&(SEED, kind, name))?[0] & 1 == 1)
     }
 }
 
@@ -456,6 +471,9 @@ struct CalibrationReport {
     seed: u64,
     assignment_sha256: String,
     model_version_sha256: Option<String>,
+    candidate: Option<super::Candidate>,
+    dataset_sha256: String,
+    dataset_path: String,
     pairs_total: usize,
     calibration_pairs: usize,
     heldout_pairs: usize,
@@ -584,11 +602,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     }
     let mut assigned = rows
         .iter()
-        .map(|pair| {
-            let node = groups.representative(pair.group);
-            let digest = hash(&(SEED, node.0, &node.1))?;
-            Ok((pair.key, digest[0] & 1 == 1, pair))
-        })
+        .map(|pair| Ok((pair.key, groups.heldout(pair.group)?, pair)))
         .collect::<Res<Vec<_>>>()?;
     assigned.sort_by_key(|(key, test, _)| (*key, *test));
     let mut assignment = Sha256::new();
@@ -597,6 +611,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     let [mut calibration, mut test] = [Vec::new(), Vec::new()];
     let mut heldout_pairs = 0;
     let [mut calibration_versions, mut test_versions] = [BTreeSet::new(), BTreeSet::new()];
+    let mut model_hashes = BTreeSet::new();
     for (key, heldout, pair) in assigned {
         assignment.update(key);
         assignment.update([u8::from(heldout)]);
@@ -611,6 +626,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
                     &mut calibration_versions
                 }
                 .insert(prediction.model_version.as_str());
+                model_hashes.insert(prediction.model_hash.as_deref());
             }
             if heldout { &mut test } else { &mut calibration }.push(example);
         }
@@ -622,10 +638,14 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     let temperature = fitted.as_ref().map(|f| f.temperature);
     let comparable = fit_version.filter(|v| test_versions.len() == 1 && test_versions.contains(v));
     let pairs_total = rows.len();
-    let report = CalibrationReport {
+    let dataset_sha256 = super::digest(&dataset);
+    let mut report = CalibrationReport {
         seed: SEED,
         assignment_sha256: format!("{:x}", assignment.finalize()),
         model_version_sha256: comparable.map(super::model_version_sha256),
+        candidate: None,
+        dataset_path: format!("datasets/{dataset_sha256}.jsonl"),
+        dataset_sha256,
         pairs_total,
         calibration_pairs: pairs_total - heldout_pairs,
         heldout_pairs,
@@ -641,27 +661,6 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
             reason: format!("pairs_total={pairs_total}, heldout_pairs={heldout_pairs}; ONNX weight training requires an owner decision and at least 100 held-out pairs (10 per bin, 10 bins)"),
         },
     };
-    let config = router::load_config(home)?;
-    let model_dir = config
-        .model_dir
-        .clone()
-        .unwrap_or_else(|| base::laya_dir(home).join("model"));
-    let current = config
-        .calibration
-        .clone()
-        .unwrap_or_else(|| model_dir.join("calibration.json"));
-    fs::create_dir_all(out).map_err(io)?;
-    let [dataset_path, report_path] = [out.join("dataset.jsonl"), out.join("calibration.json")];
-    if [&dataset_path, &report_path]
-        .into_iter()
-        .any(|path| path_eq(path, &current) || path_eq(path, &model_dir.join("calibration.json")))
-    {
-        return Err(invalid(
-            "output must not overwrite a router calibration file",
-        ));
-    }
-    base::atomic_write(&dataset_path, &dataset).map_err(io)?;
-    base::atomic_write(&report_path, &json_bytes(&report)?).map_err(io)?;
     let number =
         |value: Option<f64>| value.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.12}"));
     let summary = format!(
@@ -671,104 +670,62 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
         report.heldout_scored,
         report.heldout_pairs
     );
-    if apply {
-        let refuse =
-            |reason: &str| Failure::new("laya_distill_refused", format!("{reason}; {summary}"));
-        let Some((before, after, temperature, version)) = report
-            .ece_before
-            .zip(report.ece_after)
-            .zip(temperature.zip(comparable))
-            .map(|((b, a), (t, v))| (b, a, t, v))
-        else {
-            return Err(refuse(
-                "need separate scored calibration and test data from one model version",
-            ));
+    let refuse = |reason: &str| Failure::new("laya_distill_refused", format!("{reason}; {summary}"));
+    let mut publish = || {
+        let config = router::read_config(home)?;
+        let model_dir = super::model_dir(home, &config);
+        let current = super::calibration_path(&model_dir, &config);
+        fs::create_dir_all(out).map_err(io)?;
+        let out = fs::canonicalize(out).map_err(io)?;
+        fs::create_dir_all(out.join("datasets")).map_err(io)?;
+        for path in [out.join("dataset.jsonl"), out.join("calibration.json"), out.join(&report.dataset_path)] {
+            if path_eq(&path, &current) || path_eq(&path, &model_dir.join("calibration.json")) {
+                return Err(invalid("output must not overwrite a router calibration file"));
+            }
+        }
+        let prepared = (|| {
+            if !apply {
+                return Ok(None);
+            }
+            let Some((version, temperature)) = comparable.zip(temperature).filter(|_| report.ece_after.is_some()) else {
+                return Err(refuse("need separate scored calibration and test data from one model version"));
+            };
+            if report.temperature_at_grid_edge == Some(true) {
+                return Err(refuse("fitted temperature sits on the grid edge, so the optimum is unresolved"));
+            }
+            if report.ece_after >= report.ece_before {
+                return Err(refuse("test ECE did not improve"));
+            }
+            let source = install::SourceModel { version, hashes: &model_hashes };
+            install::prepare(&config, &model_dir, &current, &source, temperature, &test, &refuse).map(Some)
+        })();
+        let pending_config = if let Ok(Some((candidate, bytes))) = &prepared {
+            let mut next = config.clone();
+            let path = publication::candidate_path(home, candidate)?;
+            next.calibration = Some(path.clone());
+            router::check_mode(home, &next)?;
+            publication::write_candidate(&path, bytes)?;
+            report.candidate = install::matches_all(&model_hashes, candidate).then(|| candidate.clone());
+            Some(next)
+        } else {
+            report.candidate = comparable.zip(temperature)
+                .and_then(|(version, temp)| install::existing_candidate(&model_dir, &current, version, temp))
+                .filter(|candidate| install::matches_all(&model_hashes, candidate));
+            None
         };
-        if fitted.as_ref().is_some_and(|f| f.at_grid_edge) {
-            return Err(refuse(
-                "fitted temperature sits on the grid edge, so the optimum is unresolved",
-            ));
+        publication::publish(&out, &report, &dataset)?;
+        publication::handoff(home, &report)?;
+        prepared?;
+        if let Some(next) = pending_config {
+            router::write_config(home, &next)?;
         }
-        if after >= before {
-            return Err(refuse("test ECE did not improve"));
-        }
-        install(
-            home,
-            config,
-            &model_dir,
-            &current,
-            version,
-            temperature,
-            &test,
-            &refuse,
-        )?;
+        Ok(())
+    };
+    if apply || base::laya_dir(home).try_exists().map_err(io)? {
+        router::with_config_lock(home, publish)?;
+    } else {
+        publish()?;
     }
     println!("{summary}");
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn install(
-    home: &Path,
-    mut config: router::RouterConfig,
-    model_dir: &Path,
-    current: &Path,
-    version: &str,
-    temperature: f64,
-    test: &[Example],
-    refuse: &impl Fn(&str) -> Failure,
-) -> Res<()> {
-    let model = ort::verify_dir(model_dir)
-        .map_err(|_| refuse("cannot verify the local model artifacts"))?;
-    if model.model_version != version {
-        return Err(refuse(
-            "prediction model version differs from the local model",
-        ));
-    }
-    let mut calibration = if config.calibration.is_some() || current.exists() {
-        infer::load_calibration(current)
-            .map_err(|_| refuse("cannot load the current calibration"))?
-    } else {
-        infer::Calibration {
-            format: 1,
-            model_version: model.model_version.clone(),
-            types: BTreeMap::new(),
-        }
-    };
-    if calibration.model_version != version {
-        return Err(refuse(
-            "current calibration belongs to a different model version",
-        ));
-    }
-    let labels: Vec<String> = ROUTING.labels().iter().map(|s| (*s).to_owned()).collect();
-    let existing = calibration
-        .types
-        .get(ROUTING.as_str())
-        .filter(|row| row.labels == labels);
-    if let Some(installed) = existing.and_then(|row| ece(test, row.temperature)) {
-        if ece(test, temperature).is_none_or(|new| new >= installed) {
-            return Err(refuse(&format!(
-                "test ECE did not improve over installed ECE {installed:.12}"
-            )));
-        }
-    }
-    let abstain_below = existing.map_or(0.0, |row| row.abstain_below);
-    calibration.types.insert(
-        ROUTING.as_str().into(),
-        infer::TypeCalibration {
-            labels,
-            temperature,
-            abstain_below,
-            fitted_on: "dev".into(),
-        },
-    );
-    let bytes = json_bytes(&calibration)?;
-    let dir = base::laya_dir(home).join("distill");
-    fs::create_dir_all(&dir).map_err(io)?;
-    let file = fs::canonicalize(dir)
-        .map_err(io)?
-        .join(format!("{:x}.json", Sha256::digest(&bytes)));
-    base::atomic_write(&file, &bytes).map_err(io)?;
-    config.calibration = Some(file);
-    router::save_config(home, &config)
 }
