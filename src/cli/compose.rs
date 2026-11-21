@@ -21,13 +21,7 @@ pub fn compose() {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         crate::orch::ext::install_setup(super::orch_upper);
-        orch::dag::install_ports(orch::dag::SchedulePorts {
-            pause: crate::engine::interjections::paused,
-            checkpoint_required: |store, map| {
-                crate::playbook::checkpoint_state(store, "goal.json", (map, None))
-                    .map(|state| state == crate::playbook::Checkpoint::Required)
-            },
-        });
+        crate::install_cli_schedule_ports();
         crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
