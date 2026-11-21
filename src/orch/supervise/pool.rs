@@ -95,7 +95,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
         let mut renew = Instant::now();
         let mut prepared = BTreeMap::new();
         let mut event_cursor = 0;
-        let mut reported_cuts = HashSet::new();
+        let mut reported_adjudications = HashSet::new();
         let mut decisions = super::decisions::Queue::default();
         let mut deciding = 0usize;
         loop {
@@ -147,7 +147,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                         if state::release(store, unit, entry)? {
                             entry.stage = Stage::Released;
                         }
-                    } else if reported_cuts.insert(entry.lease.fence) {
+                    } else if reported_adjudications.insert(entry.lease.fence) {
                         super::decisions::request_adjudication(
                             store,
                             unit,
@@ -584,11 +584,12 @@ fn settle(
         n.release_writer(store, repo, unit)?;
     }
     if target == Stage::Failed {
-        state::record_failure(store, unit, lease, retryable, message)?;
-    } else {
-        if target == Stage::Interrupted {
-            super::decisions::request_adjudication(store, unit, lease, message.as_deref())?;
-        }
+        state::record_failure(store, unit, lease, retryable)?;
+    }
+    if target == Stage::Interrupted || (target == Stage::Failed && !retryable && security.is_none()) {
+        super::decisions::request_adjudication(store, unit, lease, message.as_deref())?;
+    }
+    if target != Stage::Failed {
         state::transition(store, unit, lease, Stage::Settling, target, message)?;
     }
     security.map_or(Ok(()), Err)
@@ -751,7 +752,16 @@ fn worker(
     if report["status"] != "completed" {
         return Err(cycle::reported_worker_failure(&report));
     }
-    if finished.verify_exit != Some(0) || !finished.outside_scope.is_empty() {
+    if !finished.outside_scope.is_empty() {
+        return Err(Failure::new(
+            "outside_scope",
+            format!("changes outside {unit}'s scope: {}", finished.outside_scope.join(", ")),
+        ));
+    }
+    let verify_exit = finished.verify_exit.ok_or_else(|| {
+        Failure::new("verify_not_run", format!("VERIFY produced no exit result for {unit}"))
+    })?;
+    if verify_exit != 0 {
         return Err(Failure::new(
             "verify_failed",
             format!("VERIFY did not pass for {unit}"),

@@ -302,12 +302,10 @@ pub(super) fn record_failure(
     unit: &str,
     lease: &Lease,
     retryable: bool,
-    message: Option<String>,
 ) -> Res<()> {
     checkpoint(store, unit, lease, Stage::Settling, |entry| {
         entry.stage = Stage::Failed;
         entry.retryable_failure = retryable;
-        entry.message = message;
     })
 }
 
