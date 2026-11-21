@@ -222,7 +222,7 @@ pub(super) fn commit_fix(
     let pending = store.join(PENDING_FIX);
     let undo = FixUndo {
         unit: row.id.clone(),
-        brief: PathBuf::from(&row.brief),
+        brief: std::path::absolute(&row.brief).map_err(io)?,
         brief_before,
         brief_after,
         evidence_before: read_optional(&fix_evidence_path(store, &row.id))?,
