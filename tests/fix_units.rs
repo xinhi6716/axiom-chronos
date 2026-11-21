@@ -171,6 +171,38 @@ fn interrupted_fix_restores_a_relative_brief_from_another_directory() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn fix_recovery_preserves_evidence_appended_after_interruption() {
+    for cut in ["fix_prepared", "fix_evidence"] {
+        let (dir, brief) = setup();
+        let store = dir.path();
+        assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
+        let evidence_row = |command: &str| Evidence {
+            kind: "verify".into(), command: command.into(), exit_code: 0,
+            commit: String::new(), ts: "2026-01-01T00:00:00Z".into(),
+        };
+        append_evidence(store, "fix", &evidence_row("before interruption")).unwrap();
+        crash_add_fix(store, &brief, cut, &[]);
+        append_evidence(store, "fix", &evidence_row("after interruption")).unwrap();
+        ok(store, &["unit", "add", "other", "--track", "core"], false);
+        let commands: Vec<_> = evidence(store, "fix").unwrap().into_iter().map(|r| r.command).collect();
+        assert_eq!(commands, ["before interruption", "after interruption"],
+            "{cut}: fix recovery must keep evidence written by another operation");
+    }
+}
+
+#[cfg(debug_assertions)]
+fn crash_add_fix(store: &Path, brief: &str, cut: &str, extra: &[&str]) {
+    let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+    common::set_home(&mut cmd, store);
+    let stopped = cmd.env("ORCH_STORE", store).env("AXIOM_TEST_CRASH_AT", cut)
+        .args(["orch", "unit", "add", "fix", "--track", "core", "--brief", brief,
+            "--fixes", "origin"])
+        .args(extra).output().unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "{cut}: {}", String::from_utf8_lossy(&stopped.stderr));
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn final_brief_write_failure_rolls_back_all_files() {
     for existing in [false, true] {
         let (dir, brief) = setup();
@@ -825,6 +857,23 @@ fn assert_dispatch(log: &Path, model: &str, effort: &str) {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn parent_dispatch_after_interruption_uses_original_shared_brief() {
+    let (dir, repo, store, bridge) = dispatch_fixture();
+    let brief = dispatch_brief(&store, "origin", "echo ok");
+    let before = fs::read(&brief).unwrap();
+    assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
+    parent(&store, Tier::Sol, Effort::Xhigh, Risk::Novel);
+    crash_add_fix(&store, &brief, "fix_brief", &["--routing", "astra/xhigh", "--reason", "recorded judgement"]);
+    assert_ne!(fs::read(&brief).unwrap(), before, "shared brief rewrite must be reached");
+    let result = dispatch(&bridge, &repo, "origin");
+    assert_eq!(result["model"], "gpt-6.2-sol", "parent dispatch must keep its original route: {result}");
+    assert_dispatch(&dir.path().join("codex.log"), "gpt-6.2-sol", "xhigh");
+    assert_eq!(fs::read(&brief).unwrap(), before);
+    assert!(evidence(&store, "fix").unwrap().is_empty());
+}
+
+#[test]
 fn astra_escalation_requires_recorded_judgement_or_two_failed_sol_rounds() {
     let (d, repo, store, bridge) = dispatch_fixture();
     let log = d.path().join("codex.log");
@@ -925,6 +974,47 @@ fn routing_receipt_io_failure_resumes_the_same_sol_round() {
             assert_eq!(record.tier, Tier::Astra, "the recovered Sol failure must count once for escalation");
         }
     }
+}
+
+#[test]
+#[cfg(windows)]
+fn routing_receipt_failure_with_blocked_claim_write_resumes_the_checkpoint() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    let (dir, repo, store, bridge) = dispatch_fixture();
+    let gate = dir.path().join("finish-turn");
+    let brief = dispatch_brief(&store, "origin", "exit 1");
+    let text = fs::read_to_string(&brief).unwrap();
+    fs::write(&brief, format!("{text}CONTEXT\nFAKE_GATE {}\n", gate.display())).unwrap();
+    assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
+    let blocked = store.join("receipts/routing.jsonl");
+    fs::create_dir(&blocked).unwrap();
+    let log = dir.path().join("codex.log");
+    let (stopped, claims) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| dispatch(&bridge, &repo, "origin"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !run.is_finished() && Instant::now() < deadline
+            && !fs::read_to_string(&log).is_ok_and(|raw| raw.contains("\"turn/start\""))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let claims = fs::OpenOptions::new().read(true).share_mode(3).open(store.join("claims.tsv"));
+        fs::write(&gate, "go").unwrap();
+        (run.join().unwrap(), claims.unwrap())
+    });
+    assert_eq!(stopped["error"]["kind"], "io", "both writes must fail before settlement: {stopped}");
+    let checkpoint: serde_json::Value = serde_json::from_slice(&fs::read(store.join("checkpoints/origin.json")).unwrap()).unwrap();
+    assert_eq!(checkpoint["pid"], 0, "suspension must reach its checkpoint write");
+    assert_eq!(checkpoint["stage"], "worker_done");
+    drop(claims);
+    fs::remove_dir(&blocked).unwrap();
+    let recovered = dispatch(&bridge, &repo, "origin");
+    assert_eq!(recovered["attempt_id"], checkpoint["attempt_id"],
+        "a failed claims.tsv write must allow the same checkpoint to resume: {recovered}");
+    assert_eq!(recovered["state"], "failed", "{recovered}");
+    assert_eq!(fs::read_to_string(log).unwrap().matches("\"turn/start\"").count(), 1);
+    assert_eq!(axiom::orch::receipts::read_routing(&store).unwrap().len(), 1);
 }
 
 #[test]
