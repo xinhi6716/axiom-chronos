@@ -98,6 +98,133 @@ fn section_heading_renders_tracked_text_in_both_languages() {
     }).unwrap();
 }
 
+fn components_window() -> gpui_kit::HeadlessAppContext {
+    let fonts = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::new(fonts);
+    cx.update(gpui_kit::init);
+    cx
+}
+
+#[test]
+fn button_label_is_observed_when_painted() {
+    use axiom::desktop::components::Button;
+    use gpui_kit::{Context, IntoElement, Render, Window};
+
+    struct Label;
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Button::new("observed-button", "Apply changes", &theme::night())
+        }
+    }
+
+    let mut cx = components_window();
+    let handle = cx.open_window(size(px(320.), px(120.)), |_, cx| cx.new(|_| Label)).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Apply changes").label(), Some("Apply changes"));
+        assert!(
+            gpui_kit::base::test_support::texts(window).iter().any(|text| text.text() == "Apply changes"),
+            "the painted Button label must be present in text queries"
+        );
+    }).unwrap();
+}
+
+#[test]
+fn rich_list_item_preserves_the_control() {
+    use axiom::desktop::components::ListItem;
+    use gpui_kit::{
+        base::{test_support::texts, TestTextExt as _}, div, Context, FocusHandle,
+        IntoElement, ParentElement as _, Render, Role, Window,
+    };
+
+    struct RichRow(FocusHandle);
+    impl Render for RichRow {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.focus(window, cx);
+            div().child(ListItem::new("rich-item", "Checklist entry", &theme::night())
+                .track_focus(&self.0)
+                .tooltip("Open details")
+                .content(px(64.), div().child("Ready for review".test_text("Ready for review"))))
+        }
+    }
+
+    let mut cx = components_window();
+    let handle = cx.open_window(size(px(320.), px(160.)), |_, cx| {
+        cx.new(|cx| RichRow(cx.focus_handle()))
+    }).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            texts(window).iter().any(|text| text.text() == "Ready for review"),
+            "the shared ListItem must paint the caller's rich slot"
+        );
+        let item = window.find_by_label("Checklist entry");
+        assert_eq!(item.bounds().size.height, px(64.), "the caller controls the rich row height");
+        assert_eq!(item.description(), Some("Open details"), "the tooltip stays on the control");
+        assert_eq!(item.role(), Some(Role::Button));
+        assert_eq!(item.focused(), Some(true), "the rich slot retains the control focus binding");
+    }).unwrap();
+}
+
+#[test]
+fn virtual_list_renders_variable_height_rows_from_its_entity() {
+    use axiom::desktop::components::{VirtualList, VirtualListHandle};
+    use gpui_kit::{
+        base::TestSupportExt as _, div, Context, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, Styled as _, Window,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Rows {
+        handle: VirtualListHandle,
+        rendered: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().h(px(128.)).child(VirtualList::for_entity(
+                "entity-list", self.handle.clone(), &theme::night(), cx.entity(),
+                |rows, index, _, _| {
+                    rows.rendered.borrow_mut().push(index);
+                    div().size_full().id(("entity-row", index)).test_support()
+                },
+            ))
+        }
+    }
+
+    let mut cx = components_window();
+    let rendered = Rc::new(RefCell::new(Vec::new()));
+    let scroll = VirtualListHandle::variable(
+        (0..1_000).map(|i| if i % 2 == 0 { 20. } else { 42. }).collect(),
+    );
+    let handle = cx.open_window(size(px(320.), px(160.)), |_, cx| {
+        cx.new(|_| Rows {
+            handle: scroll.clone(),
+            rendered: rendered.clone(),
+        })
+    }).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row0 = window.try_find(("entity-row", 0)).map(|row| row.bounds().size.height);
+        let row1 = window.try_find(("entity-row", 1)).map(|row| row.bounds().size.height);
+        assert_eq!((row0, row1), (Some(px(20.)), Some(px(42.))),
+            "the entity callback paints rows with their declared variable heights");
+        assert!(rendered.borrow().iter().all(|&index| index < 12),
+            "only rows near the viewport reach the entity renderer");
+
+        rendered.borrow_mut().clear();
+        scroll.set_offset(30_999.);
+        window.refresh();
+        window.render_frame(cx);
+        assert!(
+            window.try_find(("entity-row", 997)).is_some_and(|row| row.visible())
+                && window.try_find(("entity-row", 999)).is_some_and(|row| row.visible()),
+            "restoring a pixel offset at the end paints the rows that backfill the viewport"
+        );
+        assert!(rendered.borrow().iter().all(|&index| index >= 988),
+            "jumping to the end renders only rows near the new viewport");
+    }).unwrap();
+}
+
 #[gpui_kit::test]
 fn graph_draws_the_dual_core_it_measured(cx: &mut TestAppContext) {
     let reads = Arc::new(CountingCore::default());

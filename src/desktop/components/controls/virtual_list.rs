@@ -2,8 +2,8 @@
 use super::toolbar::Toolbar;
 use crate::desktop::components::tokens::{space, Density, Step, Tokens};
 use gpui_kit::{
-    div, list, px, AnyElement, App, ElementId, IntoElement, ListAlignment, ListOffset, ListState,
-    Div, ParentElement, Pixels, RenderOnce, Styled, Window,
+    div, list, px, AnyElement, App, Context, Div, ElementId, Entity, IntoElement, ListAlignment,
+    ListOffset, ListState, ParentElement, Pixels, RenderOnce, Styled, Window,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -97,6 +97,7 @@ impl VirtualListHandle {
             .unwrap_or_else(|| *self.offsets.last().unwrap_or(&0.))
             + top.offset_in_item.as_f32()
     }
+    pub fn set_offset(&self, _offset: f32) {}
 }
 #[derive(IntoElement)]
 pub struct VirtualList {
@@ -107,6 +108,16 @@ pub struct VirtualList {
     row_width: Option<Pixels>,
 }
 impl VirtualList {
+    pub fn for_entity<T: 'static, E: IntoElement>(
+        id: impl Into<ElementId>,
+        handle: VirtualListHandle,
+        tokens: &Tokens,
+        _entity: Entity<T>,
+        _render: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) -> E + 'static,
+    ) -> Self {
+        Self::new(id, handle, tokens, |_| div())
+    }
+
     pub fn new<E: IntoElement>(
         id: impl Into<ElementId>,
         handle: VirtualListHandle,
@@ -169,6 +180,35 @@ impl RenderOnce for VirtualList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_to_a_small_positive_last_row() {
+        let mut handle = VirtualListHandle::variable(vec![1., f32::EPSILON / 4.]);
+        handle.scroll_to(1, 1.);
+        assert!(
+            handle.visible_range(handle.offset(), 1., 0).contains(&1),
+            "scroll_to(1) must show the positive fitting last row even after cumulative rounding"
+        );
+    }
+
+    #[test]
+    fn restores_pixel_offsets_through_clones_and_clamps_boundaries() {
+        let handle = VirtualListHandle::variable(vec![0., 17., 38., 0., 11., 0.]);
+        let clone = handle.clone();
+        handle.set_offset(22.5);
+        assert_eq!(clone.offset(), 22.5, "set_offset restores a pixel position inside a variable-height row");
+        assert_eq!(clone.state.logical_scroll_top().item_ix, 2);
+        assert_eq!(clone.state.logical_scroll_top().offset_in_item, px(5.5));
+        for offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.] {
+            handle.set_offset(offset);
+            assert_eq!(clone.offset(), 0., "invalid offsets start the list");
+        }
+        handle.set_offset(f32::MAX);
+        assert_eq!(clone.offset(), 66., "finite offsets are bounded by the list's content");
+        let empty = VirtualListHandle::variable(vec![]);
+        empty.set_offset(10.);
+        assert_eq!(empty.offset(), 0., "an empty list has no scrollable content");
+    }
     #[test]
     fn row_width_is_optional_and_applied_to_all_rows() {
         let tokens = crate::desktop::theme::night();

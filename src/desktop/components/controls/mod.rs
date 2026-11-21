@@ -94,6 +94,9 @@ pub use list::*;
 pub mod superswitch;
 
 #[cfg(test)]
+pub(crate) mod headless;
+
+#[cfg(test)]
 mod interaction_tests {
     use super::*;
     use gpui_kit::App;

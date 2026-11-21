@@ -6,7 +6,7 @@ use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, Butt
 use gpui_kit::component::{Disableable as _, FocusableExt as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
 };
 use std::rc::Rc;
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -79,6 +79,12 @@ impl ListItem {
     }
     pub fn trailing(mut self, v: impl IntoElement) -> Self {
         self.trailing = Some(v.into_any_element());
+        self
+    }
+    pub fn content(self, _height: Pixels, _content: impl IntoElement) -> Self {
+        self
+    }
+    pub fn tooltip(self, _text: impl Into<SharedString>) -> Self {
         self
     }
     pub fn selected(mut self, v: bool) -> Self {
