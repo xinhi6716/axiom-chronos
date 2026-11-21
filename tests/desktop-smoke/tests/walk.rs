@@ -1540,6 +1540,7 @@ fn cancelling_close_in_mini_keeps_both_windows(cx: &mut TestAppContext) {
     let (main, _) = open_with(cx, Store::open(true).unwrap(), |s| {
         seed_pair(s);
         s.runs[1].hosted = true;
+        s.ux.seams.background = None;
     });
     press(cx, main, MINI);
     let mini = mini_window(cx, main);
@@ -1550,6 +1551,7 @@ fn cancelling_close_in_mini_keeps_both_windows(cx: &mut TestAppContext) {
         w.render_frame(cx);
     }).unwrap();
     assert!(shown(cx, main, "action:dialog.close.cancel"), "the active wish prompts before closing");
+    assert!(shown(cx, main, "stop-and-close"), "the prompt asks whether to stop the running wish");
     let cancel = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cx.update_window(main, |_, window, cx| window.click("action:dialog.close.cancel", cx))
     }));
