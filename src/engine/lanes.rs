@@ -21,6 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod comments;
+const PROOF_DEADLINE: Duration = Duration::from_secs(120);
+use comments::{comment_findings, comment_schema};
+pub use comments::validate_comment_finding;
+pub(crate) use comments::review_candidate_comments;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
@@ -104,6 +110,15 @@ pub fn run_with_probe(
     lanes: &[Lane],
     probe: impl FnOnce() -> Result<String, String>,
 ) -> Res<Vec<LaneFinding>> {
+    run_lanes(input, lanes, probe, None)
+}
+
+fn run_lanes(
+    input: &ReviewInput<'_>,
+    lanes: &[Lane],
+    probe: impl FnOnce() -> Result<String, String>,
+    comments: Option<&Value>,
+) -> Res<Vec<LaneFinding>> {
     if lanes.is_empty() {
         return Ok(vec![]);
     }
@@ -121,22 +136,31 @@ pub fn run_with_probe(
     }
     let tree = packet.verified_tree;
     let prepare = || {
-        let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
-        if !tree.starts_with("tree:") || !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree)
-            || orch::snapshot(repo, packet.scope) != tree
+        if comments.is_none() {
+            let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
+            if !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree) {
+                return Err(Failure::new("no_review_tree", "review lanes require the current verified worktree"));
+            }
+        }
+        if orch::snapshot(repo, packet.scope) != tree
         {
-            return Err(Failure::new("no_review_tree", "review lanes require the current verified worktree"));
+            return Err(Failure::new("no_review_tree", "review lanes require the current candidate tree"));
         }
         models.validate()?;
         let mut scope = proc::ReadScope::new(home, repo);
         scope.tree = orch::report::verified_files(repo, tree)?;
+        if let Some(comments) = comments {
+            scope.tree.retain(|path, _| comments["candidates"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| row["path"] == *path)
+            }));
+        }
         Ok(scope)
     };
     let scope = match prepare() {
         Ok(scope) => scope,
         Err(error) => return unavailable_lanes(store, unit, lanes, error),
     };
-    let plan = json!({
+    let mut plan = json!({
         "intent": intent,
         "unit": unit,
         "contract": packet.contract,
@@ -144,6 +168,9 @@ pub fn run_with_probe(
         "tree": tree,
         "paths": scope.tree.keys().collect::<Vec<_>>(),
     });
+    if let Some(comments) = comments {
+        plan["comment_review"] = comments.clone();
+    }
     let mut findings = Vec::new();
     let mut signatures = BTreeMap::<String, usize>::new();
     let mut first_error = None;
@@ -411,11 +438,17 @@ fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effo
     let safety = if lane == Lane::BlastRadius {
         "\nFor a cleared dependent or safety fact, use severity 'cleared' and supply a check that exits successfully with the expected output. Cite each dependent as a risk or clearance."
     } else { "" };
-    let pack = format!("{instructions}\n{plan}\n{fields}{safety}");
+    let why = if plan["comment_review"].is_object() {
+        format!("\n{}\nWhy record trail: {}\nReview every listed comment candidate. KEEP requires a trace citing the recorded history and live code.",
+            super::pstack::skill("why")?, plan["comment_review"]["trail"])
+    } else {
+        String::new()
+    };
+    let pack = format!("{instructions}\n{plan}\n{fields}{safety}{why}");
     let call = EngineCall { role: Role::Reviewer, case: lane.role(), pack, cwd: repo, schema, timeout_s: 900 };
     let (answer, fingerprint) = checked_tree(repo, || confined_seat(store, scope, model, effort, &call))?;
     if lane == Lane::CommentSicko {
-        return Ok((comment_findings(repo, paths, &answer["comments"])?, fingerprint));
+        return Ok((comment_findings(repo, paths, &answer["comments"], &plan["comment_review"])?, fingerprint));
     }
     let mut findings: Vec<LaneFinding> = serde_json::from_value(answer["findings"].clone()).map_err(invalid)?;
     for f in &mut findings {
@@ -443,6 +476,12 @@ pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
 }
 
 pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
+    confined_seat_with_receipt(store, scope, model, effort, call).map(|(answer, _)| answer)
+}
+
+pub(crate) fn confined_seat_with_receipt(
+    store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>,
+) -> Res<(Value, events::Event)> {
     let family = base::family_of(model);
     if !matches!(family, Family::OpenAi | Family::Anthropic) {
         return Err(Failure::new("no_confined_launcher", format!("no confined launcher for {model}")));
@@ -485,7 +524,7 @@ pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, 
     let uncached = input.zip(cached).and_then(|(input, cached)| input.checked_sub(cached));
     let usd = input.zip(cached).zip(output).filter(|_| uncached.is_some())
         .and_then(|((input, cached), output)| base::price::council_usd(model, input, cached, output));
-    budgets::record_receipt(store, call.role, &json!({
+    let receipt = budgets::record_receipt(store, call.role, &json!({
         "model":model, "usd":usd, "input_tokens":input, "cached_input_tokens":cached,
         "uncached_input_tokens":uncached, "output_tokens":output,
         "unpriced_tokens":if usd.is_none() { input.zip(output).and_then(|(i,o)| i.checked_add(o)) } else { Some(0) },
@@ -495,7 +534,7 @@ pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, 
         let kind = if kind == "invalid_structured_output" { "invalid_response" } else { kind };
         return Err(Failure::new(kind, report["error"].to_string()));
     }
-    Ok(report["structured_output"].clone())
+    Ok((report["structured_output"].clone(), receipt))
 }
 
 pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
@@ -506,134 +545,6 @@ pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
 pub fn rerun_proof_with_timeout(_store: &Path, repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<bool> {
     proof_with_timeout(repo, f, timeout).map(|signature| signature.is_some())
 }
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CommentRow {
-    file: String,
-    line: usize,
-    snippet: String,
-    verdict: CommentVerdict,
-    directive: String,
-    encoding: Option<Encoding>,
-}
-
-#[derive(Deserialize)]
-enum CommentVerdict {
-    #[serde(rename = "MUST KILL")]
-    Kill,
-    #[serde(rename = "KEEP (VERIFIED)")]
-    Keep,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Encoding {
-    kind: EncodingKind,
-    target: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum EncodingKind { Type, RuntimeCheck, Test, Lint }
-
-fn comment_schema() -> Value {
-    json!({"type":"object","required":["comments"],"additionalProperties":false,"properties":{
-        "comments":{"type":"array","items":{
-            "type":"object","additionalProperties":false,"required":["file","line","snippet","verdict","directive"],
-            "properties":{
-                "file":{"type":"string"},"line":{"type":"integer"},"snippet":{"type":"string"},
-                "verdict":{"enum":["MUST KILL","KEEP (VERIFIED)"]},"directive":{"type":"string"},
-                "encoding":{"type":["object","null"],"required":["kind","target"],"additionalProperties":false,
-                    "properties":{"kind":{"enum":["type","runtime_check","test","lint"]},"target":{"type":"string"}}}
-            }
-        }}
-    }})
-}
-
-fn comment_findings(repo: &Path, scope: &[String], rows: &Value) -> Res<Vec<LaneFinding>> {
-    let rows: Vec<CommentRow> = serde_json::from_value(rows.clone()).map_err(invalid)?;
-    let mut findings = Vec::new();
-    for row in rows {
-        let location = format!("{}:{}", row.file, row.line);
-        if row.directive.trim().is_empty() {
-            return Err(Failure::new("invalid_comment", "comment row requires a directive"));
-        }
-        let deletable = validate_comment_finding(repo, scope, &location, &row.snippet)?;
-        let constraint = constraint_comment(&row.snippet);
-        if constraint && !row.encoding.as_ref().is_some_and(|encoding| in_scope(Path::new(&encoding.target), scope)) {
-            return Err(Failure::new("invalid_comment", "constraint comment requires an in-scope encoding"));
-        }
-        if !constraint && (!deletable || matches!(row.verdict, CommentVerdict::Keep) && resolving_quote(&row.directive, repo)) {
-            continue;
-        }
-        findings.push(LaneFinding {
-            lane: Lane::CommentSicko,
-            severity: if constraint { "held_comment" } else { "minor" }.into(),
-            location: Some(location),
-            command: None,
-            output: Some(row.snippet),
-            expected: row.encoding.map(|encoding| json!(encoding).to_string()),
-            confidence: Confidence::Inferred,
-            text: row.directive,
-        });
-    }
-    Ok(findings)
-}
-
-fn in_scope(path: &Path, scope: &[String]) -> bool {
-    !path.as_os_str().is_empty()
-        && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
-        && scope.iter().any(|prefix| path.starts_with(Path::new(prefix)))
-}
-
-fn constraint_comment(snippet: &str) -> bool {
-    let lower = snippet.to_ascii_lowercase();
-    ["do not remove", "do not change wording", "too risky", "fine for now"]
-        .iter().any(|phrase| lower.contains(phrase))
-        || (lower.contains("talk to ") && lower.contains(" before changing"))
-}
-
-#[doc(hidden)]
-pub fn validate_comment_finding(repo: &Path, scope: &[String], location: &str, snippet: &str) -> Res<bool> {
-    let reject = |message| Failure::new("invalid_comment", message);
-    let (name, row) = location.rsplit_once(':').ok_or_else(|| reject("expected file and line"))?;
-    let path = Path::new(name);
-    if !in_scope(path, scope) {
-        return Err(reject("comment is outside the unit scope"));
-    }
-    let root = repo.canonicalize().map_err(io_failure)?;
-    let file = root.join(path).canonicalize().map_err(io_failure)?;
-    if !file.starts_with(root) || path.extension().is_none_or(|ext| ext != "rs") {
-        return Err(reject("comment must resolve to a Rust file within the worktree"));
-    }
-    let original = fs::read_to_string(file).map_err(io_failure)?;
-    let index = row.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| reject("invalid comment line"))?;
-    let mut lines: Vec<_> = original.split_inclusive('\n').collect();
-    let line = lines.get(index).map(|line| line.trim_end_matches(['\r', '\n']))
-        .filter(|line| *line == snippet).ok_or_else(|| reject("comment snippet does not match the reviewed line"))?;
-    let trimmed = line.trim_start();
-    if !trimmed.starts_with("//") {
-        return Err(reject("deletion must name a full comment line"));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let exception = trimmed.starts_with("///") || trimmed.starts_with("//!")
-        || ["copyright", "spdx-", "license", "rustfmt", "prettier-ignore", "http://", "https://", "rfc", "safety:"]
-            .iter().any(|text| lower.contains(text))
-        || constraint_comment(line);
-    if trimmed.starts_with("///") || trimmed.starts_with("//!") {
-        return Ok(false);
-    }
-    lines.remove(index);
-    let tokens = |source: &str| source.parse::<proc_macro2::TokenStream>()
-        .map(|tokens| tokens.to_string()).map_err(|_| reject("unable to validate proposed deletion"));
-    if tokens(&original)? != tokens(&lines.concat())? {
-        return Err(reject("proposed deletion changes code tokens"));
-    }
-    Ok(!exception)
-}
-
-const PROOF_DEADLINE: Duration = Duration::from_secs(120);
 
 fn proof(repo: &Path, f: &LaneFinding) -> Res<Option<String>> {
     proof_with_timeout(repo, f, PROOF_DEADLINE)

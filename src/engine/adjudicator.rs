@@ -503,8 +503,7 @@ fn thin_trail_sources(store: &Path, repo: &Path, unit: &str,
 
 fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
     base::require_slug("unit", unit)?;
-    let mut history = WhyTrail::default();
-    let Some(verdict) = orch::read_verdict(store, unit)? else { return Ok(history); };
+    let Some(verdict) = orch::read_verdict(store, unit)? else { return Ok(WhyTrail::default()); };
     let mut locations = BTreeSet::new();
     for finding in verdict.findings {
         let Some((file, row)) = finding.location.rsplit_once(':') else { continue; };
@@ -515,9 +514,23 @@ fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
         {
             continue;
         }
-        if !locations.insert((file.to_owned(), row)) {
-            continue;
-        }
+        locations.insert((file.to_owned(), row));
+    }
+    collect_why_trail(store, repo, unit, &locations)
+}
+
+pub(super) fn comment_why_trail(
+    store: &Path, repo: &Path, unit: &str, path: &str, line: usize,
+) -> Res<Value> {
+    let trail = collect_why_trail(store, repo, unit, &BTreeSet::from([(path.to_owned(), line)]))?;
+    Ok(json!({"commits":trail.commits,"pr_discussions":trail.discussions,"sources":trail.sources}))
+}
+
+fn collect_why_trail(
+    store: &Path, repo: &Path, unit: &str, locations: &BTreeSet<(String, usize)>,
+) -> Res<WhyTrail> {
+    let mut history = WhyTrail::default();
+    for (file, row) in locations {
         let mut command = base::proc::checked_cmd("git")?;
         let output = super::lanes::command_output(command.current_dir(repo)
             .args(["log","--no-patch","--format=%H%x00%B%x00","-L",&format!("{row},{row}:{file}")]), "git")
@@ -561,7 +574,7 @@ fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
             json!({"status":"skipped","reason":"no connector","pull_requests":numbers}))?;
     }
     if no_commit_body && history.discussions.values().all(|text| text.trim().is_empty()) {
-        history.sources = thin_trail_sources(store, repo, unit, &locations, github.as_deref())?;
+        history.sources = thin_trail_sources(store, repo, unit, locations, github.as_deref())?;
     }
     Ok(history)
 }

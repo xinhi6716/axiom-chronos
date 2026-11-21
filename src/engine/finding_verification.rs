@@ -59,7 +59,7 @@ fn review_family(reviewer: &str) -> Family {
     if reviewer.starts_with("engine-astra:") { Family::OpenAi } else { base::family_of(reviewer) }
 }
 
-fn independent(reviewer: &str, verifier: &str) -> bool {
+pub(crate) fn independent(reviewer: &str, verifier: &str) -> bool {
     let reviewer = review_family(reviewer);
     let verifier = base::family_of(verifier);
     reviewer != Family::Unknown && verifier != Family::Unknown && reviewer != verifier
@@ -607,7 +607,7 @@ fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Va
     Ok(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]}))
 }
 
-pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
+pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<(Value, base::events::Event)> {
     let argv = base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?;
     let args = [
         "-p", "--model", model, "--effort", effort, "--output-format", "json",
@@ -634,7 +634,7 @@ pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: 
     let input = uncached.zip(read).zip(write)
         .and_then(|((uncached, read), write)| uncached.checked_add(read)?.checked_add(write));
     let usd = report["total_cost_usd"].as_f64().filter(|usd| usd.is_finite() && *usd >= 0.0);
-    budgets::record_receipt(store, call.role, &json!({
+    let receipt = budgets::record_receipt(store, call.role, &json!({
         "model":model, "usd":usd, "input_tokens":input, "uncached_input_tokens":uncached,
         "cached_input_tokens":read, "cache_write_tokens":write, "output_tokens":output_tokens,
         "usage_unknown":input.is_none() || output_tokens.is_none(),
@@ -652,7 +652,7 @@ pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: 
     }
     let answer = &report["structured_output"];
     base::schema::validate(&call.schema, answer).map_err(|error| Failure::new("invalid_response", error))?;
-    Ok(answer.clone())
+    Ok((answer.clone(), receipt))
 }
 
 fn collect_claude(launch: proc::ManagedLaunch, prompt: &str, timeout: Duration) -> Res<(bool, Vec<u8>, Vec<u8>)> {

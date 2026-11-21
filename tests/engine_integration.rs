@@ -185,10 +185,6 @@ fn wait_until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> Opt
 }
 
 impl Fixture {
-    fn supervisor(&self, slots: u64) -> FixtureChild {
-        self.start_supervisor(slots, self.orch())
-    }
-
     fn start_supervisor(&self, slots: u64, mut cli: Command) -> FixtureChild {
         axiom::codex::slots::save_runtime(
             &self.home,

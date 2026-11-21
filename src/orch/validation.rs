@@ -19,6 +19,7 @@ mod full;
 #[path = "evidence/gates.rs"]
 pub(crate) mod gates;
 pub use blast::caller_verify_targets;
+pub(crate) use full::require_integration_suite;
 pub use full::{
     done_gate, fulltest, fulltest_with_linux_runner, integration_gate, FullTestRecord,
     CI_FULL_PROVENANCE, LINUX_RUNNER,

@@ -300,9 +300,11 @@ module = "accept-gate"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/evidence/full.rs::integration_gate"]
+code = ["src/orch/evidence/full.rs::integration_gate", "src/orch/worktrees/queue.rs::review_candidate", "src/review/candidate.rs::review"]
 tests = [
   { fn = "tests/accept_gate.rs::verdict_on_other_tree_does_not_authorize_merge", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/writer_worktrees.rs::real_merge_lands_a_building_candidate_and_rejects_a_broken_one", first = "ebdd4a02", platforms = ["windows"] },
+  { fn = "tests/writer_worktrees.rs::real_merge_refuses_a_busy_lane_and_stays_runnable", first = "ebdd4a02", platforms = ["windows"] },
 ]
 
 [[entry]]
