@@ -404,8 +404,10 @@ prompt = json.loads(sys.stdin.readline())['message']['content'][0]['text']
 if not started.exists():
     session = sys.argv[sys.argv.index('--session-id') + 1]
     goal = home / 'goals' / (session + '.json')
-    original = json.loads(goal.read_text())['wish_id']
-    started.write_text(json.dumps({'session': session, 'wish': original}))
+    original = json.loads(goal.read_text())
+    started.write_text(json.dumps({'session': session, 'project': original['project'], 'wish': original['wish_id']}))
+    axiom('hook', {'hook_event_name':'UserPromptSubmit', 'session_id':session,
+                   'cwd':os.getcwd(), 'prompt':prompt})
     emit({'type':'system','subtype':'init','session_id':session,'model':'sonnet'})
     emit({'type':'result','subtype':'success','result':'first turn settled',
           'total_cost_usd':0.25,'usage':{'input_tokens':12,'output_tokens':7}})
@@ -480,6 +482,30 @@ emit({'type':'result','subtype':'success','result':'finished','total_cost_usd':0
     );
     assert!(followup.unwrap()["prompt"].to_string().contains(prompt));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let old_store = axiom::orch::wish_store(
+        &home,
+        original["project"].as_str().unwrap(),
+        original["wish"].as_str(),
+    ).unwrap();
+    let new_store = axiom::orch::store_for_goal(&home, &switched).unwrap();
+    let core_receipts = |store: &Path| {
+        axiom::orch::events::read_events(store, 0).unwrap().into_iter()
+            .filter(|e| e.kind == "role_spend" && e.data["role"] == "core")
+            .map(|e| e.data)
+            .collect::<Vec<_>>()
+    };
+    let old = core_receipts(&old_store);
+    assert!(old.first().is_some_and(|row| {
+        row["usd"] == 0.25 && row["input_tokens"] == 12 && row["output_tokens"] == 7
+    }), "the previous wish retains its settled spend: {old:?}");
+    assert!(old.len() == 2 && old[1]["usage_unknown"] == true
+        && old[1]["usd"].is_null() && old[1]["input_tokens"].is_null()
+        && old[1]["output_tokens"].is_null(),
+        "the previous wish records unknown spend when the last turn has no result: {old:?}");
+    let new = core_receipts(&new_store);
+    assert!(new.len() == 1 && new[0]["usd"] == 0.5 && new[0]["usage_unknown"] == false,
+        "the replacement result belongs to the new wish: {new:?}");
 }
 
 #[test]
