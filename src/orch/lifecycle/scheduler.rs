@@ -563,7 +563,15 @@ fn claim_using(
 pub fn release(store: &Path, module: &str, reason: &str) -> Res<()> {
     orch::with_lock(store, false, || {
         let map = map(store)?;
-        if !claimed_modules_using(store, &map, &states(store)?)?.iter().any(|m| m == module) {
+        let history = events::read_events(store, 0)?;
+        let state = states_from(&history);
+        if !claimed_modules_using(store, &map, &state)?.iter().any(|m| m == module) {
+            let released = history.iter().rev().find(|e| e.module.as_deref() == Some(module)
+                && matches!(e.kind.as_str(), events::MODULE_CLAIMED | events::MODULE_RELEASED | events::MODULE_VERIFIED))
+                .is_some_and(|event| event.kind == events::MODULE_RELEASED);
+            if released && !events::close_open_activities(store, Some(module), "cancelled")?.is_empty() {
+                return Ok(());
+            }
             return Err(Failure::new(
                 "not_claimed",
                 format!("{module} is not claimed"),
