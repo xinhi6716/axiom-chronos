@@ -36,7 +36,7 @@ impl ModelBackend for LazyBackend {
         crate::workshop::services::cancelled(cancel)?;
         let command = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
         let scope = base::proc::ReadScope::new(&self.home, &call.cwd);
-        let server = codex::AppServer::in_home(command, self.home.clone())
+        let server = codex::AppServer::new(command)
             .confined(Box::new(move |argv, args| crate::seams::launch_codex(argv, args, &scope)));
         let backend = CodexBackend {
             server: Arc::new(server),
