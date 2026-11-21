@@ -1,5 +1,13 @@
 use super::*;
 
+fn fix_crash_point(step: &str) {
+    if cfg!(debug_assertions)
+        && std::env::var("AXIOM_TEST_CRASH_AT").as_deref() == Ok(step)
+    {
+        std::process::exit(86);
+    }
+}
+
 fn amend_map(store: &Path, repo: Option<&Path>, module: &str, amendment: &str) -> Res<()> {
     let text = read_file(store, "modules.md")?;
     let marker = format!("## {module}");
@@ -263,7 +271,9 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                             Err(e) => return Err(io(e)),
                         };
+                        fix_crash_point("fix_prepared");
                         save_units(store, &rows)?;
+                        fix_crash_point("fix_units");
                         let appended = crate::orch::append_evidence_locked(
                             store,
                             &row.id,
@@ -276,8 +286,12 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                             },
                         );
                         let result = appended
-                            .and_then(|_| routing::write_fix(store, &record))
                             .and_then(|_| {
+                                fix_crash_point("fix_evidence");
+                                routing::write_fix(store, &record)
+                            })
+                            .and_then(|_| {
+                                fix_crash_point("fix_routing");
                                 if updated != brief_text {
                                     // Test-only final-write failure, gated like crash_point.
                                     if cfg!(debug_assertions)
@@ -292,6 +306,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                                     base::atomic_write(Path::new(&row.brief), updated.as_bytes())
                                         .map_err(io)?;
                                 }
+                                fix_crash_point("fix_brief");
                                 Ok(())
                             });
                         if let Err(error) = result {

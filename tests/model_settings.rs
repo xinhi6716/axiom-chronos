@@ -104,6 +104,37 @@ fn old_policy_unchanged() {
     );
 }
 mod common;
+
+#[test]
+fn engine_role_spend_preserves_unknown_codex_tokens() {
+    use axiom::engine::{budgets::Role, calls};
+    use serde_json::{json, Value};
+
+    for (usage, input) in [("none", Value::Null), ("input-only", json!(0))] {
+        let d = tempfile::tempdir().unwrap();
+        let store = d.path();
+        let server = axiom::codex::AppServer::new(common::fake_codex(&[
+            &format!("--fake-usage={usage}"),
+        ]))
+        .with_slots_home(store.join("slots"));
+        let call = calls::EngineCall {
+            role: Role::Verifier,
+            case: "usage",
+            pack: "evidence".into(),
+            cwd: store,
+            schema: json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}),
+            timeout_s: 10,
+        };
+        assert_eq!(calls::codex_low(&server, store, &call).unwrap(), json!({"answer":"ok"}));
+        let events = axiom::orch::events::read_events(store, 0).unwrap();
+        let spent: Vec<_> = events.iter().filter(|e| e.kind == "role_spend").collect();
+        assert_eq!(spent.len(), 1);
+        for (field, expected) in [("input_tokens", input), ("output_tokens", Value::Null), ("usd", Value::Null)] {
+            assert_eq!(spent[0].data.get(field), Some(&expected),
+                "{usage}: engine Codex {field} must preserve the reported value or null");
+        }
+    }
+}
 #[test]
 fn default_worker_refuses_legacy_only_catalog() {
     use axiom::codex::routing::{for_attempt, snapshot_path};

@@ -97,6 +97,48 @@ fn snapshot(store: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 #[cfg(debug_assertions)]
+fn interrupted_fix_add_replays_each_persisted_step_once() {
+    let mut failures = Vec::new();
+    for cut in ["fix_prepared", "fix_units", "fix_evidence", "fix_routing", "fix_brief"] {
+        let (dir, brief) = setup();
+        let store = dir.path();
+        assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
+        let command = || {
+            let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+            common::set_home(&mut cmd, store);
+            cmd.env("ORCH_STORE", store).args([
+                "orch", "unit", "add", "fix", "--track", "core", "--brief", &brief,
+                "--fixes", "origin",
+            ]);
+            cmd
+        };
+        let stopped = command().env("AXIOM_TEST_CRASH_AT", cut).output().unwrap();
+        assert_eq!(stopped.status.code(), Some(86), "{cut}: interruption seam");
+        let restarted = command().output().unwrap();
+        if !restarted.status.success() {
+            failures.push(format!("{cut}: {}", String::from_utf8_lossy(&restarted.stderr)));
+            continue;
+        }
+        let rows = axiom::orch::store::read_units(store).unwrap();
+        assert_eq!(rows.iter().filter(|u| u.id == "fix").count(), 1, "{cut}");
+        assert_eq!(rows.iter().find(|u| u.id == "origin").unwrap().superseded_by(), Some("fix"), "{cut}");
+        let evidence = evidence(store, "fix").unwrap();
+        assert_eq!(evidence.iter().filter(|r| r.kind == FIXES_KIND && r.command == "origin").count(), 1, "{cut}");
+        let route = routing::read_fix(store, "fix").unwrap().unwrap();
+        assert_eq!((route.parent.as_str(), route.tier, route.effort), ("origin", Tier::Sol, Effort::High), "{cut}");
+        let parsed = axiom::orch::parse::parse_brief(&fs::read_to_string(&brief).unwrap()).unwrap();
+        assert_eq!((parsed.tier.as_deref(), parsed.effort.as_deref()), (Some("sol"), Some("high")), "{cut}");
+        let complete = snapshot(store);
+        if !command().output().unwrap().status.success() {
+            failures.push(format!("{cut}: repeated fix add failed"));
+        }
+        assert_eq!(snapshot(store), complete, "{cut}: repeated fix add changed committed files");
+    }
+    assert!(failures.is_empty(), "fix add must recover each interrupted write: {failures:?}");
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn final_brief_write_failure_rolls_back_all_files() {
     for existing in [false, true] {
         let (dir, brief) = setup();
@@ -666,6 +708,10 @@ fn third_round_unchanged() {
 
 mod common;
 fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
+    dispatch_fixture_with_fake_flags(&[])
+}
+
+fn dispatch_fixture_with_fake_flags(flags: &[&str]) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
     let d = tempfile::tempdir().unwrap();
     let repo = d.path().join("repo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -702,7 +748,7 @@ fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
     let wrapper = d.path().join("fake.py");
     fs::write(&wrapper,"import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let mut cfg = axiom::bridge::Config::from_home(Some(d.path().into()));
-    cfg.codex = Ok(vec![
+    let mut cmd = vec![
         common::python(),
         wrapper.to_string_lossy().into_owned(),
         log.to_string_lossy().into_owned(),
@@ -710,7 +756,9 @@ fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
             .join("tests/fakes/fake_codex.py")
             .to_string_lossy()
             .into_owned(),
-    ]);
+    ];
+    cmd.extend(flags.iter().map(|flag| flag.to_string()));
+    cfg.codex = Ok(cmd);
     cfg.wsl = None;
     cfg.on_windows = false;
     (d, repo, p, axiom::bridge::Bridge::new(cfg))
@@ -782,14 +830,73 @@ fn successful_round_does_not_count_as_a_sol_failure() {
     assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
     let result = dispatch(&bridge, &repo, "origin");
     assert_eq!(result["state"], "built", "{result}");
-    let fix = dispatch_brief(&store, "fix", "echo ok");
+    let fix = dispatch_brief(&store, "fix", "exit 1");
     let out = add(&store, "fix", &fix, Some("origin"), false);
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let record = routing::read_fix(&store, "fix").unwrap().unwrap();
-    assert_eq!(record.tier, Tier::Sol, "a successful Sol round must stay on Sol");
-    let result = dispatch(&bridge, &repo, "fix");
-    assert_eq!(result["state"], "built", "{result}");
+    let failed = dispatch(&bridge, &repo, "fix");
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let routes = axiom::orch::receipts::read_routing(&store).unwrap();
+    for (unit, report) in [("origin", result), ("fix", failed)] {
+        assert!(routes.iter().any(|route| route.unit == unit
+            && report["attempt_id"] == route.attempt && route.tier.as_deref() == Some("sol")),
+            "{unit} must have matching Sol routing evidence");
+    }
+    let next = dispatch_brief(&store, "next", "echo ok");
+    let out = add(&store, "next", &next, Some("fix"), false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let record = routing::read_fix(&store, "next").unwrap().unwrap();
+    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Xhigh),
+        "one success and one failure on an evidenced chain must stay on Sol");
+    let next = dispatch(&bridge, &repo, "next");
+    assert_eq!(next["state"], "built", "{next}");
     assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "xhigh");
+}
+
+#[test]
+fn routing_receipt_io_failure_resumes_the_same_sol_round() {
+    for name in ["routing.jsonl", "routing.lock"] {
+        let (d, repo, store, bridge) = dispatch_fixture();
+        let origin = dispatch_brief(&store, "origin", "exit 1");
+        assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+        let blocked = store.join("receipts").join(name);
+        fs::create_dir(&blocked).unwrap();
+        let stopped = dispatch(&bridge, &repo, "origin");
+        assert_eq!(stopped["error"]["kind"], "io",
+            "{name}: routing receipt IO must stop before settling: {stopped}");
+        let attempt = routing::read_snapshot(&store, "origin").unwrap().unwrap().attempt_id;
+        let receipts = fs::read_to_string(store.join("receipts/attempts.jsonl")).unwrap();
+        assert!(receipts.lines().all(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["attempt_id"] != attempt || row["kind"] != "settle"
+        }), "{name}: attempt was settled before the routing receipt");
+        fs::remove_dir(&blocked).unwrap();
+        let resumed = dispatch(&bridge, &repo, "origin");
+        assert_eq!(resumed["state"], "failed", "{name}: {resumed}");
+        assert_eq!(resumed["attempt_id"], attempt, "{name}: resume the same attempt");
+        let routes = axiom::orch::receipts::read_routing(&store).unwrap();
+        assert_eq!(routes.iter().filter(|r| r.unit == "origin" && r.attempt == attempt).count(), 1, "{name}");
+        let calls = fs::read_to_string(d.path().join("codex.log")).unwrap();
+        assert_eq!(calls.lines().filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["method"] == "turn/start"
+        }).count(), 1, "{name}: recovery must not run the worker again");
+    }
+}
+
+#[test]
+fn bridge_role_spend_preserves_unknown_codex_tokens() {
+    let (_d, repo, store, bridge) = dispatch_fixture_with_fake_flags(&["--fake-usage=none"]);
+    let origin = dispatch_brief(&store, "origin", "exit 1");
+    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+    let report = dispatch(&bridge, &repo, "origin");
+    assert_eq!(report["state"], "failed", "{report}");
+    let events = axiom::orch::events::read_events(&store, 0).unwrap();
+    let rows: Vec<_> = events.iter().filter(|e| e.kind == "role_spend"
+        && e.data["call"] == "codex_run" && e.data["attempt_id"] == report["attempt_id"]).collect();
+    assert_eq!(rows.len(), 1);
+    for field in ["input_tokens", "output_tokens", "usd"] {
+        assert_eq!(rows[0].data.get(field), Some(&serde_json::Value::Null),
+            "missing Bridge Codex {field} must be recorded as null");
+    }
 }
 
 fn two_failed_rounds() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge, String) {

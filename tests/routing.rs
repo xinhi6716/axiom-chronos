@@ -375,11 +375,38 @@ fn assert_unusable_module_map(store: &std::path::Path, kind: &str) {
     assert!(!snapshot_path(store, "u1").exists());
 }
 #[test]
-fn snapshot_reused_for_same_attempt() {
-    let d = attempt_store("default sol/high standard reason");
-    let models = d.path().join("models");
-    let wrapper = d.path().join("server.py");
-    std::fs::write(&models, "gpt-6.1-sol").unwrap();
+fn tier_only_map_and_brief_routes_require_current_default_model() {
+    for (tier, legacy, current, newer) in [
+        ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-sol"),
+        ("astra", "gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"),
+    ] {
+        for from_map in [true, false] {
+            let d = if from_map {
+                attempt_store(&format!("default {tier}/high standard reason"))
+            } else {
+                let d = attempt_store("default sol/high standard reason");
+                std::fs::write(d.path().join("modules.md"), module("m", "")).unwrap();
+                d
+            };
+            let (server, catalog) = route_catalog(d.path(), legacy);
+            let settings = if from_map { String::new() } else { format!("TIER {tier}\nEFFORT high") };
+            let b = parse_brief(&brief(&settings)).unwrap();
+            let route = for_attempt(&server, None, d.path(), "u1", "a", "sol", &b, None);
+            assert_eq!(route.as_ref().err().map(|err| err.kind.as_str()), Some("model_not_found"),
+                "{tier}, map={from_map}: a tier without an ID must refuse a legacy-only catalog: {route:?}");
+            assert!(!snapshot_path(d.path(), "u1").exists());
+            server.close();
+            std::fs::write(catalog, format!("{legacy},{current},{newer}")).unwrap();
+            let route = for_attempt(&server, None, d.path(), "u1", "a", "sol", &b, None).unwrap();
+            assert_eq!(route.model, current, "{tier}, map={from_map}: use the shared default");
+        }
+    }
+}
+
+fn route_catalog(store: &std::path::Path, catalog: &str) -> (axiom::codex::AppServer, std::path::PathBuf) {
+    let models = store.join("models");
+    let wrapper = store.join("server.py");
+    std::fs::write(&models, catalog).unwrap();
     std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']=open(sys.argv[1]).read()\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let server = axiom::codex::rpc::AppServer::new(vec![
         common::python(),
@@ -390,12 +417,20 @@ fn snapshot_reused_for_same_attempt() {
             .to_string_lossy()
             .into_owned(),
     ]);
-    let b = parse_brief(&brief("")).unwrap();
-    let s = for_attempt(&server, None, d.path(), "u1", "a", "terra", &b, None).unwrap();
-    assert_eq!(s.model, "gpt-6.1-sol");
+    (server, models)
+}
+
+#[test]
+fn snapshot_reused_for_same_attempt() {
+    let d = attempt_store("default sol/high standard reason");
+    std::fs::write(d.path().join("modules.md"), module("m", "")).unwrap();
+    let (server, _) = route_catalog(d.path(), "gpt-6.2-sol");
+    let explicit = parse_brief(&brief("EFFORT high")).unwrap();
+    let s = for_attempt(&server, None, d.path(), "u1", "a", "terra", &explicit, Some("gpt-6.1-sol")).unwrap();
+    assert_eq!(s.model, "gpt-6.1-sol", "preserve an explicitly selected legacy ID");
     let before = std::fs::read(snapshot_path(d.path(), "u1")).unwrap();
-    server.close();
-    std::fs::write(&models, "gpt-6.2-sol").unwrap();
+    std::fs::write(d.path().join("modules.md"), module("m", &routed("default sol/high standard reason"))).unwrap();
+    let b = parse_brief(&brief("")).unwrap();
     assert_eq!(
         for_attempt(&server, None, d.path(), "u1", "a", "terra", &b, None).unwrap(),
         s
