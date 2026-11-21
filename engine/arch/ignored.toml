@@ -1,0 +1,690 @@
+version = 1
+
+[[ignore]]
+file = "src/desktop/ux/real/modes_accept.rs"
+test = "plaza_astra_and_argon_calls_leave_home_unchanged"
+reason = "A2c: needs src/codex/slots.rs and council::claude_call owners (desk-gates follow-up) to keep slot and work-dir state outside home"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "src/desktop/ux/real/modes_accept.rs"
+test = "plaza_production_provider_leaves_home_unchanged_while_metering"
+reason = "A2a/A2b: needs src/modes/runners.rs and src/engine/budgets.rs owners (desk-gates follow-up) to route metering outside home"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "src/orch/lifecycle/core/command_read_tests.rs"
+test = "commands_read_events_and_map_at_most_once_on_150_units"
+reason = "engine-integration ACCEPT (AM-2026-11-21-05)"
+owner = "engine-integration"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/desk_drive.rs"
+test = "proving_run_keeps_evidence_after_cleanup"
+reason = "launches isolated real Chronos instance for usage proving run and verifies retained evidence"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test desk_drive -- --ignored --exact proving_run_keeps_evidence_after_cleanup); evidence: screenshot, perf.jsonl and stderr.log"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/desk_drive.rs"
+test = "six_groups_drive_isolated_instance"
+reason = "launches isolated real Chronos instance to drive all six desktop interaction groups"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test desk_drive -- --ignored --exact six_groups_drive_isolated_instance); evidence: captures-final desk-drive log"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/fault_matrix.rs"
+test = "mini::fault_matrix"
+reason = "mini view migration pending; desk-gates re-enables this fault matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/fault_matrix.rs"
+test = "modes::fault_matrix"
+reason = "modes view migration pending; desk-gates re-enables this fault matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/fault_matrix.rs"
+test = "overlays::fault_matrix"
+reason = "overlays view migration pending; desk-gates re-enables this fault matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/fault_matrix.rs"
+test = "wishes::fault_matrix"
+reason = "wishes view migration pending; desk-gates re-enables this fault matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/isolation.rs"
+test = "cleanup::normal_drop"
+reason = "launches release chronos.exe to verify clean process cleanup on normal guard drop"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/isolation.rs"
+test = "cleanup::unwind_drop"
+reason = "launches release chronos.exe to verify process cleanup during panic unwind"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/isolation.rs"
+test = "live::demo_is_isolated_and_interactive"
+reason = "launches release chronos.exe in demo mode to verify off-primary isolation and interactivity"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/isolation.rs"
+test = "live::real_seams_and_service_are_isolated"
+reason = "launches release chronos.exe against seeded real seams and service to verify isolation"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/keyboard.rs"
+test = "settings_budget_input_updates_the_store_and_shows_inline_validation"
+reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/keyboard.rs"
+test = "settings_codex_limit_validates_inline"
+reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "mini::focus_checklist"
+reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "mini::focus_graph"
+reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "mini::mini"
+reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "modes::chat"
+reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "modes::plaza"
+reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "modes::quick"
+reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "modes::routine"
+reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::composer"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::dialog_close"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::dialog_composer"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::dialog_control"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::dialog_evolve"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::dialog_interjection"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "overlays::palette"
+reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "shell::run"
+reason = "run page migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "shell::usage"
+reason = "usage page migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/layout_matrix.rs"
+test = "wishes::wishes"
+reason = "wishes view migration pending; desk-gates re-enables this layout matrix test"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/perf_gates.rs"
+test = "evidence::final_perf_passes_for_every_gate"
+reason = "final performance run (perf-final) has not run yet; perf-final re-enables this test"
+owner = "perf-final"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/perf_run.rs"
+test = "measure_before"
+reason = "launches release chronos.exe to capture baseline performance measurements"
+owner = "perf-final"
+resolution = "manual_runner"
+runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact); evidence: tests/desktop-smoke/perf/"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/perf_run.rs"
+test = "measure_final"
+reason = "launches release chronos.exe to capture final performance measurements"
+owner = "perf-final"
+resolution = "manual_runner"
+runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact); evidence: tests/desktop-smoke/perf/"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/perf_run.rs"
+test = "pilot::running_app_emits_interactive_and_event_records"
+reason = "launches release chronos.exe for performance pilot verification"
+owner = "perf-final"
+resolution = "manual_runner"
+runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact); evidence: tests/desktop-smoke/perf/"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/png_capture.rs"
+test = "capture_after"
+reason = "launches release chronos.exe off-primary to capture after-phase PNG matrix"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test png_capture -- --ignored --exact capture_after); evidence: tests/desktop-smoke/captures/png/manifest.json"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/png_capture.rs"
+test = "capture_before"
+reason = "launches release chronos.exe off-primary to capture before-phase PNGs"
+owner = "capture-harness"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test png_capture -- --ignored --exact capture_before); evidence: tests/desktop-smoke/captures/png/"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/png_gates.rs"
+test = "evidence::complete_current_matrix"
+reason = "final PNG captures (captures-final) have not run yet; captures-final re-enables this test"
+owner = "captures-final"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/release_evidence.rs"
+test = "evidence::all_views_all_gates_pass"
+reason = "final capture, performance and release gates have not run yet; release re-enables this test"
+owner = "release"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ux_before.rs"
+test = "a0_record_before"
+reason = "regenerates tracked tests/desktop-smoke/captures/before/ baselines on demand"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "Windows captures-final fixture preparation on an approved disposable checkout. Run cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ux_before -- --ignored --exact a0_record_before. Retain the reviewed diff of tests/desktop-smoke/captures/before/."
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ux_detail.rs"
+test = "approvals_are_idempotent_and_require_fresh_review"
+reason = "run page approval receipt clipping fix pending; desk-run re-enables this test"
+owner = "desk-run"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ux_lists.rs"
+test = "read_controls_and_new_attention"
+reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ux_shell.rs"
+test = "extreme_strip_settings_and_persistence"
+reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "ctrl_z_undoes_a_correction"
+reason = "shell migration to current memory editor ids pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "menu_target_is_resolved_by_id_after_a_reorder_unit"
+reason = "council graph Shift+F10 PopupMenu unit menu fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "saved_selection_missing_falls_back_wishes"
+reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "saved_selection_restores_without_a_panic_wishes"
+reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "shift_f10_menu_on_a_unit"
+reason = "council graph Shift+F10 PopupMenu unit menu fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/walk.rs"
+test = "shift_f10_menu_on_a_wish"
+reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
+owner = "desk-shell"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::mini"
+test = "deps::mini::violations"
+reason = "mini view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::modes"
+test = "deps::modes::violations"
+reason = "modes view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::overlays"
+test = "deps::overlays::violations"
+reason = "overlays view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::panels"
+test = "deps::panels::violations"
+reason = "panels view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::run"
+test = "deps::run::violations"
+reason = "run view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::wishes"
+test = "deps::wishes::violations"
+reason = "wishes view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::mini"
+test = "tokens::mini::violations"
+reason = "mini view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::modes"
+test = "tokens::modes::violations"
+reason = "modes view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::overlays"
+test = "tokens::overlays::violations"
+reason = "overlays view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::panels"
+test = "tokens::panels::violations"
+reason = "panels view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::run"
+test = "tokens::run::violations"
+reason = "run view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "tokens::wishes"
+test = "tokens::wishes::violations"
+reason = "wishes view migration pending; desk-gates re-enables this architecture gate"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/engine_integration.rs"
+test = "accept_p95_on_150_units"
+reason = "engine-integration ACCEPT after the accept-gate A11 fix (AM-2026-11-21-05)"
+owner = "engine-integration"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/graph_ab_live.rs"
+test = "live_graph_ab"
+reason = "starts real Claude sessions when AXIOM_AB_CLAUDE is set"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIOM_AB_CLAUDE to the JSON argv and AXIOM_AB_OUT to the evidence directory. Run cargo test --locked --offline --test graph_ab_live -- --ignored --exact live_graph_ab. Retain report.json and report.md from AXIOM_AB_OUT, including when the command exits nonzero because the measurement is incomplete or unavailable."
+
+[[ignore]]
+file = "tests/graph_seed_words.rs"
+test = "write_baseline"
+reason = "regenerates tracked tests/fixtures/graph_seed/baseline.json on demand"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "Windows release fixture preparation for an approved graph seed baseline update on a disposable checkout. Run cargo test --locked --offline --test graph_seed_words -- --ignored --exact write_baseline. Retain the reviewed diff of tests/fixtures/graph_seed/baseline.json."
+
+[[ignore]]
+file = "tests/p3_repro.rs"
+test = "p3_events_holder"
+reason = "foreign events.lock holder owned by the P3 watchdog"
+owner = "investigate"
+resolution = "manual_runner"
+runner = 'E3 investigate P3 watchdog selects this test for the events scenario. Build with cargo test --locked --offline --no-fail-fast --test p3_repro --no-run. Run python tools/investigate/p3.py --binary "$P3_TEST_BINARY" --source-store "$P3_SOURCE_STORE" --output "$P3_EVIDENCE_DIR" with the compiled test binary, a read-only staged store, and a new evidence directory. Retain results.json and events/holder.log there.'
+
+[[ignore]]
+file = "tests/p3_repro.rs"
+test = "p3_manual"
+reason = "manual fault injection; use tools/investigate/p3.py with a read-only source store"
+owner = "investigate"
+resolution = "manual_runner"
+runner = 'E3 investigate P3 watchdog selects this test in each scenario. Build with cargo test --locked --offline --no-fail-fast --test p3_repro --no-run. Run python tools/investigate/p3.py --binary "$P3_TEST_BINARY" --source-store "$P3_SOURCE_STORE" --output "$P3_EVIDENCE_DIR" with the compiled test binary, a read-only staged store, and a new evidence directory. Retain results.json and scenario workload.log files there.'
+
+[[ignore]]
+file = "tests/paper_render.rs"
+test = "real_vector_figure_and_manuscript"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_render -- --exact real_vector_figure_and_manuscript); evidence: paper_render test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_blocks_missing_file"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_blocks_missing_file); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_blocks_syntax_error"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_blocks_syntax_error); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_blocks_undefined_ref"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_blocks_undefined_ref); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_blocks_unresolved_citation"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_blocks_unresolved_citation); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_detects_diagnostics_in_final_log"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_detects_diagnostics_in_final_log); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "compile_verified_classes_offline"
+reason = "no TeX engine: set AXIOM_TECTONIC_CMD or put tectonic on PATH"
+owner = "release"
+resolution = "manual_runner"
+runner = "host with tectonic or AXIOM_TECTONIC_CMD configured (cargo test --locked --offline --test paper_templates -- --exact compile_verified_classes_offline); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/paper_templates.rs"
+test = "find_not_installed"
+reason = "engine on PATH: not_installed path untestable"
+owner = "release"
+resolution = "manual_runner"
+runner = "host without tectonic on PATH (cargo test --locked --offline --test paper_templates -- --exact find_not_installed); evidence: paper_templates test output"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "ci_upstream_version_is_current"
+reason = "checks vendored Pstack version against CI-fetched upstream plugin.json"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "release CI workflow (AXIOM_PSTACK_UPSTREAM_JSON=... cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored ci_upstream_version_is_current); evidence: CI run log"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_deviation_entries_have_reason_and_evidence"
+reason = "verifies deviation entries in engine/pstack-map carry reason and evidence during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_emit_unit_hashes"
+reason = "emits and verifies real third_party/pstack unit hashes during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence and optional AXIOM_PSTACK_EMIT file"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_enumeration_matches_fixture"
+reason = "verifies third_party/pstack enumeration matches Appendix A fixture during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_every_unit_has_entry"
+reason = "checks the real vendored third_party/pstack tree against engine/pstack-map during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_unit_hashes_current"
+reason = "verifies every mapped unit hash matches third_party/pstack during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_versions_and_hashes_match"
+reason = "verifies vendored Pstack versions and SOURCE.json hashes match during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "release_every_unit_has_mechanism_or_deviation"
+reason = "verifies no Pstack unit remains planned at release gate"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "release F6 (AXIOM_PSTACK_EVIDENCE=... cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_); evidence: docs/release-readiness-3.0.0.md and accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "release_fail_first_evidence_listed"
+reason = "verifies fail-first evidence section in release readiness at release gate"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "release F6 (AXIOM_PSTACK_EVIDENCE=... cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_); evidence: docs/release-readiness-3.0.0.md and accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "release_named_tests_ran_green_on_each_platform"
+reason = "verifies named Pstack tests passed on each required platform at release gate"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "release F6 (AXIOM_PSTACK_EVIDENCE=... cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_); evidence: docs/release-readiness-3.0.0.md and accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "release_pstack_adoption_lists_deviations"
+reason = "verifies Pstack adoption deviations are listed in release readiness at release gate"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "release F6 (AXIOM_PSTACK_EVIDENCE=... cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored release_); evidence: docs/release-readiness-3.0.0.md and accept-gate full evidence"
+
+[[ignore]]
+file = "tests/release.rs"
+test = "release_binaries_clean"
+reason = "scans built target/release/axiom.exe and target/release/chronos.exe for forbidden strings"
+owner = "release"
+resolution = "manual_runner"
+runner = "release step (cargo test --locked --offline --test release -- --ignored --exact release_binaries_clean after release build); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/research_workspace.rs"
+test = "real_store_read_only"
+reason = "verifies indexing leaves the research store and project unmodified"
+owner = "research-fixes"
+resolution = "manual_runner"
+runner = "Research-fixes owner check on a host with its research fixture available. Run cargo test --locked --offline --test research_workspace -- --ignored --exact real_store_read_only. Retain the command output including whether the fixture was present."
+
+[[ignore]]
+file = "tests/resume_201.rs"
+test = "heldout_rram_copy"
+reason = "requires an explicitly staged held-out RRAM home"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "Windows release heldout-rram-copy step. Set AXIOM_RESUME_HELDOUT_HOME to a read-only staged home containing the held-out goal and store. Run cargo test --locked --offline --test resume_201 -- --ignored --exact heldout_rram_copy. Retain accept-gate full evidence."
+
+[[ignore]]
+file = "tests/scheduler_wall_clock.rs"
+test = "scheduler_wall_clock_development"
+reason = "short 900ms/60ms local developer timing probe; scheduler_wall_clock_acceptance runs the always-on acceptance gate"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "Windows scheduler release preflight diagnostic on a quiet host. Run cargo test --locked --offline --test scheduler_wall_clock -- --ignored --exact scheduler_wall_clock_development --nocapture. Retain stdout T/N, concurrency and the printed dev-*.events.jsonl files."
+
+[[ignore]]
+file = "tests/self_check.rs"
+test = "quality_evidence_for_verify"
+reason = "subprocess for the self-check VERIFY fixture"
+owner = "proof-receipts"
+resolution = "manual_runner"
+runner = "invoked as a child subprocess by tests/self_check.rs via --ignored --exact quality_evidence_for_verify; evidence: tests/self_check.rs passing run"

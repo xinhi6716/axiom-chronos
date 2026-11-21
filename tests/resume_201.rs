@@ -489,11 +489,12 @@ fn comparison_negative_controls() {
 
 // The held-out source is never locked; all path rewrites and all resume work are on the copy.
 #[test]
-#[ignore]
+#[ignore = "requires an explicitly staged held-out RRAM home"]
 fn heldout_rram_copy() {
-    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .expect("user home is unavailable");
-    let source_home = PathBuf::from(user_home).join(".axiom");
+    let source_home = std::env::var_os("AXIOM_RESUME_HELDOUT_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .expect("set AXIOM_RESUME_HELDOUT_HOME to the staged held-out home");
     let source_store = source_home.join("orchestrate/ml_hfo2_v2");
     assert!(
         source_store.is_dir(),
@@ -630,6 +631,23 @@ fn heldout_rram_copy() {
 }
 
 #[test]
+fn heldout_runner_requires_an_explicit_source_home() {
+    let temp = common::temp();
+    let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "heldout_rram_copy"])
+        .env_remove("AXIOM_RESUME_HELDOUT_HOME")
+        .env("USERPROFILE", temp.path())
+        .env("HOME", temp.path())
+        .env("AXIOM_HOME", temp.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "held-out runner must reject an unset source home");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("set AXIOM_RESUME_HELDOUT_HOME to the staged held-out home"),
+        "held-out runner must request an explicit source before any store lookup: {stdout}");
+}
+
+#[test]
 fn legacy_verified_unit_is_not_reexecuted() {
     let (temp, store) = fixture("synthetic");
     // Before the fix this assertion fails: a verified legacy unit with old evidence
@@ -677,7 +695,7 @@ fn verified_unit_checkpoint_resumes_only_after_worker_done() {
     let mut checkpoint: Value = serde_json::from_slice(&fs::read(&checkpoint_path).unwrap()).unwrap();
     orch::release_claim(&store, "done", &attempt_id).unwrap();
     fs::write(&units, original).unwrap();
-    let mut child = std::process::Command::new(common::python())
+    let mut child = axiom::base::proc::cmd(common::python())
         .args(["-c", "pass"]).spawn().unwrap();
     let dead_pid = child.id();
     assert!(child.wait().unwrap().success());

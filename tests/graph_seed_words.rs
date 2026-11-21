@@ -39,7 +39,7 @@ fn evaluate() -> Vec<Value> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "regenerates tracked tests/fixtures/graph_seed/baseline.json on demand"]
 fn write_baseline() {
     let path = Path::new("tests/fixtures/graph_seed/baseline.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -101,9 +101,24 @@ fn scenarios_retain_baseline_and_seed_multiword_queries() {
 }
 
 #[test]
-#[ignore]
 fn print_after() {
     println!("{}", serde_json::to_string_pretty(&evaluate()).unwrap());
+}
+
+#[test]
+fn print_after_is_enabled_in_the_test_harness() {
+    let executable = std::env::current_exe().unwrap();
+    let listed = |extra: &[&str]| {
+        let output = axiom::base::proc::cmd(&executable)
+            .args(["--list", "--exact", "print_after"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "test listing failed: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().lines().any(|line| line == "print_after: test")
+    };
+    assert!(listed(&[]), "compiled graph_seed_words harness must contain print_after");
+    assert!(!listed(&["--ignored"]), "compiled graph_seed_words harness must run print_after by default");
 }
 
 #[test]
