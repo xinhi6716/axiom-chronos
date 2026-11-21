@@ -194,17 +194,21 @@ mod fix_rounds_bridge {
     use std::path::PathBuf;
 
     struct Fixture {
+        bridge: Bridge,
         _home: tempfile::TempDir,
         repo: tempfile::TempDir,
         store: PathBuf,
         brief: String,
         tree: String,
         log: PathBuf,
-        bridge: Bridge,
     }
 
     impl Fixture {
         fn new(choice: &str) -> Self {
+            Self::with_candidate_edit(choice, false)
+        }
+
+        fn with_candidate_edit(choice: &str, edit: bool) -> Self {
             axiom::cli::compose::compose();
             let home = tempfile::tempdir().unwrap();
             let store = store_for(home.path(), "demo").unwrap();
@@ -232,12 +236,21 @@ mod fix_rounds_bridge {
                 "reply":{"choice":choice,"reason":"fixture"}
             }]).to_string()).unwrap();
             let log = home.path().join("fake.jsonl");
+            let mut codex = common::fake_codex(&[
+                &format!("--fake-log={}", log.display()),
+                &format!("--fake-script={}", script.display()),
+            ]);
+            if edit {
+                let wrapper = home.path().join("edit_then_reply.py");
+                fs::write(&wrapper, "import pathlib, runpy, sys\npathlib.Path(sys.argv.pop(1)).write_text('changed during dispatch')\nsys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name='__main__')\n").unwrap();
+                codex.splice(2..2, [
+                    wrapper.to_str().unwrap().to_owned(),
+                    repo.path().join("src/a").to_str().unwrap().to_owned(),
+                ]);
+            }
             let bridge = Bridge::new(Config {
                 data_home: Some(home.path().into()),
-                codex: Ok(common::fake_codex(&[
-                    &format!("--fake-log={}", log.display()),
-                    &format!("--fake-script={}", script.display()),
-                ])),
+                codex: Ok(codex),
                 wsl: None,
                 on_windows: cfg!(windows),
             });
@@ -267,6 +280,13 @@ mod fix_rounds_bridge {
 
         fn waive_count(&self) -> usize {
             waivers(&evidence(&self.store, "fix2").unwrap()).len()
+        }
+
+        fn failed_review(&self) {
+            Self::evidence(&self.store, "review", &self.tree, 1);
+            fs::write(verdict_path(&self.store, "fix2"), json!({
+                "unit":"fix2","tree":self.tree,"verdict":"fail","findings":[{"severity":"major"}]
+            }).to_string()).unwrap();
         }
     }
 
@@ -301,10 +321,7 @@ mod fix_rounds_bridge {
     #[test]
     fn bridge_fix_rounds_waiver_requires_current_premise_before_dual_dispatch() {
         let f = Fixture::new("waive fix2 1 --reason fix_rounds");
-        Fixture::evidence(&f.store, "review", &f.tree, 1);
-        fs::write(verdict_path(&f.store, "fix2"), json!({
-            "unit":"fix2","tree":f.tree,"verdict":"fail","findings":[{"severity":"major"}]
-        }).to_string()).unwrap();
+        f.failed_review();
         let request = || f.call(&["waive", "fix2", "1", "--reason", "fix_rounds"]);
         let result = request();
         assert!(result["error"]["kind"] == "premise_check" && !f.log.exists() && f.waive_count() == 0,
@@ -319,6 +336,18 @@ mod fix_rounds_bridge {
         assert_eq!(result["dual_core"], "Agree", "{result}");
         assert_eq!(result["status"], "completed", "{result}");
         assert_eq!(f.waive_count(), 1);
+    }
+
+    #[test]
+    fn bridge_fix_rounds_waiver_rejects_candidate_changed_during_dispatch() {
+        let f = Fixture::with_candidate_edit("waive fix2 1 --reason fix_rounds", true);
+        f.failed_review();
+        f.record_premise();
+        let result = f.call(&["waive", "fix2", "1", "--reason", "fix_rounds"]);
+        let log = fs::read_to_string(&f.log).unwrap();
+        assert!(log.contains("turn/start") && log.contains("AXIOM-ENGINE co_core fix_rounds"));
+        assert!(result["error"]["kind"] == "premise_check" && f.waive_count() == 0,
+            "bridge FixRounds must recheck the premise before writing a waiver after dual judgment: {result}");
     }
 }
 
