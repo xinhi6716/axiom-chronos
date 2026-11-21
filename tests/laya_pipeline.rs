@@ -365,13 +365,25 @@ fn status_text_reports_state_runtime_and_usage() {
 }
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-struct Restore(Option<std::ffi::OsString>);
+struct Restore(&'static str, Option<std::ffi::OsString>);
+impl Restore {
+    fn set(home: &std::path::Path) -> Self {
+        let variable = if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() == Ok("1") {
+            "AXIOM_HOME"
+        } else {
+            "AXIOM_DATA_HOME"
+        };
+        let original = std::env::var_os(variable);
+        std::env::set_var(variable, home);
+        Self(variable, original)
+    }
+}
 impl Drop for Restore {
     fn drop(&mut self) {
-        if let Some(v) = &self.0 {
-            std::env::set_var("AXIOM_DATA_HOME", v);
+        if let Some(v) = &self.1 {
+            std::env::set_var(self.0, v);
         } else {
-            std::env::remove_var("AXIOM_DATA_HOME");
+            std::env::remove_var(self.0);
         }
     }
 }
@@ -383,8 +395,7 @@ fn call(args: &[&str]) -> i32 {
 fn cli_operations() {
     let _lock = ENV_LOCK.lock().unwrap();
     let tmp = common::temp();
-    let _restore = Restore(std::env::var_os("AXIOM_DATA_HOME"));
-    std::env::set_var("AXIOM_DATA_HOME", tmp.path());
+    let home = Restore::set(tmp.path());
     assert_eq!(call(&["status"]), 0);
     assert_eq!(
         call(&[
@@ -443,7 +454,7 @@ fn cli_operations() {
         0
     );
     assert!(bundle.join("manifest.json").is_file());
-    std::env::remove_var("AXIOM_DATA_HOME");
+    std::env::remove_var(home.0);
     assert_eq!(call(&["status"]), 2);
 }
 
@@ -451,8 +462,7 @@ fn cli_operations() {
 fn cli_eval_uses_curated_split_and_promote_uses_current_model() {
     let _lock = ENV_LOCK.lock().unwrap();
     let tmp = common::temp();
-    let _restore = Restore(std::env::var_os("AXIOM_DATA_HOME"));
-    std::env::set_var("AXIOM_DATA_HOME", tmp.path());
+    let _home = Restore::set(tmp.path());
     let model = tmp.path().join("model");
     fs::create_dir_all(&model).unwrap();
     fs::write(model.join("model.onnx"), "model").unwrap();

@@ -198,16 +198,18 @@ pub struct Inputs {
     pub since_days: u32,
 }
 impl Inputs {
-    pub fn from_env(since_days: u32) -> Inputs {
-        Inputs {
-            home: crate::base::axiom_home(),
-            projects: crate::usage::Locations::from_env().projects,
+    #[track_caller]
+    pub fn from_env(since_days: u32) -> Res<Self> {
+        let locations = crate::usage::Locations::from_env()?;
+        Ok(Self {
+            home: locations.home,
+            projects: locations.projects,
             now_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
                 .unwrap_or_default(),
             since_days,
-        }
+        })
     }
 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

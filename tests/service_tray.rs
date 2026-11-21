@@ -24,9 +24,7 @@ fn start_service(home: &Path, desktop_calls: Arc<Mutex<Vec<String>>>) -> Running
     Server::start(ServerOptions {
         home: home.to_path_buf(),
         config: Arc::new(move || {
-            let mut config = session::Config::from_env();
-            config.home = cfg_home.clone();
-            config
+            session::Config::with_home(cfg_home.clone())
         }),
         tray: Box::new(tray::Recording::default()),
         desktop: Box::new(tray::Recording::new(desktop_calls)),

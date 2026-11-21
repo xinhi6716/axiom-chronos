@@ -51,7 +51,7 @@ fn usage_json_preserves_ledger_output() {
     let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .args(["usage", "--json", "--session", "session"])
         .env("AXIOM_HOME", &home)
-        .env("AXIOM_DATA_HOME", &data)
+        .env("CLAUDE_PLUGIN_DATA", &data).env_remove("AXIOM_DATA_HOME")
         .env("CLAUDE_CONFIG_DIR", &config)
         .output()
         .unwrap();
@@ -103,7 +103,7 @@ impl PopulatedUsage {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
         command
             .env("AXIOM_HOME", &self.home)
-            .env("AXIOM_DATA_HOME", &self.data)
+            .env("CLAUDE_PLUGIN_DATA", &self.data).env_remove("AXIOM_DATA_HOME")
             .env("CLAUDE_CONFIG_DIR", &self.config);
         command
     }

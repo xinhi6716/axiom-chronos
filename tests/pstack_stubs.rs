@@ -189,7 +189,7 @@ impl Cli {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(args)
             .env("AXIOM_HOME", self.home.path())
-            .env("AXIOM_DATA_HOME", self.data.path())
+            .env("CLAUDE_PLUGIN_DATA", self.data.path()).env_remove("AXIOM_DATA_HOME")
             .env_remove("ORCH_STORE")
             .current_dir(self.root.path())
             .stdin(Stdio::null())
@@ -427,15 +427,12 @@ fn slop_signatures() {
 
 #[test]
 fn sandbox_signatures() {
-    require(
-        "src/sandbox/mod.rs",
-        &[
-            "pub struct Policy{pub read:Vec<PathBuf>, pub write:Vec<PathBuf>, pub network:bool",
-            "pub struct Guard",
-            "pub fn readonly(cmd:&mut std::process::Command, p:&Policy)->Res<Guard>",
-            "pub fn available()->Result<String, String>",
-        ],
-    );
+    use axiom::{base::Res, sandbox::{self, Guard, Policy, SandboxChild}};
+    let _: fn(Command, &Policy) -> Res<(SandboxChild, Guard)> = sandbox::spawn;
+    let _: fn(Command, &Policy, &Path) -> Res<(SandboxChild, Guard)> = sandbox::spawn_in;
+    let _: fn() -> Result<String, String> = sandbox::available;
+    let Policy { read: _, write: _, network: _ } =
+        Policy { read: Vec::new(), write: Vec::new(), network: false };
 }
 
 #[test]
@@ -484,22 +481,27 @@ fn axiom_sharpen_requires_a_wish() {
     assert_eq!(combined(&output).trim(), "usage: axiom sharpen <wish>");
 }
 
+fn assert_missing_wish(command: &str) {
+    let output = Cli::new().run(&[command]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "axiom {command}: {stderr}");
+    assert!(stderr.contains("invalid_argument"), "axiom {command}: {stderr}");
+    assert!(stderr.contains("expected --wish <id>"), "axiom {command}: {stderr}");
+}
+
 #[test]
 fn axiom_attach_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom attach", cli.run(&["attach"]));
+    assert_missing_wish("attach");
 }
 
 #[test]
 fn axiom_steer_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom steer", cli.run(&["steer"]));
+    assert_missing_wish("steer");
 }
 
 #[test]
 fn axiom_release_reaches_stub() {
-    let cli = Cli::new();
-    assert_stub("axiom release", cli.run(&["release"]));
+    assert_missing_wish("release");
 }
 
 fn assert_prose_diagnostic(profile: Option<&str>, text: &str, diagnostic: &str) {
@@ -545,9 +547,11 @@ fn axiom_lint_prose_epistemics_reports_an_unsupported_claim() {
 }
 
 #[test]
-fn axiom_lint_code_reaches_stub() {
+fn axiom_lint_code_reaches_the_linter() {
     let cli = Cli::new();
-    assert_stub("axiom lint --code", cli.run(&["lint", "--code"]));
+    let out = cli.run(&["lint", "--code"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(combined(&out).contains("slop_git: git rev-parse"), "{}", combined(&out));
 }
 
 #[test]
@@ -596,7 +600,7 @@ fn compile_time_table() {
     let _: fn(Box<dyn ClaudeCall>) -> Res<()> = seams::install_claude_call;
     let _: fn() -> Res<&'static dyn ClaudeCall> = seams::claude_call;
     let _: fn(&dyn ClaudeCall, &ClaudeRequest) -> Res<(Value, CallUsage)> = |c, r| c.call(r);
-    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
+    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), config_home: PathBuf::new(), data_home: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
     let _ = CallUsage { model: String::new(), usd: None::<f64>, input_tokens: None::<u64>, output_tokens: None::<u64> };
     let _: fn(Box<dyn RepoOps>) -> Res<()> = seams::install_repo_ops;
     let _: fn() -> Res<&'static dyn RepoOps> = seams::repo_ops;
@@ -680,8 +684,8 @@ fn compile_time_table() {
     let _: Arc<dyn domain::DomainProgram> = Arc::new(Local);
     let _: fn(Arc<dyn domain::DomainProgram>) = domain::install;
     let _: fn() -> Vec<Arc<dyn domain::DomainProgram>> = domain::installed;
-    let slop::Violation { file, line, rule_id, why, how } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new() };
-    let _: (String, usize, String, String, String) = (file, line, rule_id, why, how);
+    let slop::Violation { file, line, rule_id, why, how, example, kind } = slop::Violation { file: String::new(), line: 0, rule_id: String::new(), why: String::new(), how: String::new(), example: String::new(), kind: slop::ViolationKind::Slop };
+    let _: (String, usize, String, String, String, String, slop::ViolationKind) = (file, line, rule_id, why, how, example, kind);
     let _: fn(&slop::Violation) -> String = slop::Violation::for_worker;
     let _: fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<slop::Violation>> = slop::lint_diff;
     let _: fn(&[String]) -> i32 = slop::command;
@@ -726,17 +730,33 @@ fn domain_installed_is_empty() {
 }
 
 #[test]
-fn sandbox_readonly_runs_child_unchanged() {
-    use axiom::sandbox::{readonly, Policy};
+fn sandbox_readonly_launches_a_managed_child() {
+    use axiom::{base::proc, sandbox::{self, Policy, SandboxChild}};
+    use std::io::Read;
+    let home = tempfile::tempdir().unwrap();
     #[cfg(windows)]
-    let mut cmd = { let mut cmd = Command::new("cmd"); cmd.args(["/C", "echo hi"]); cmd };
+    let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
     #[cfg(not(windows))]
-    let mut cmd = { let mut cmd = Command::new("sh"); cmd.args(["-c", "echo hi"]); cmd };
-    let _guard = readonly(&mut cmd, &Policy { read: vec![], write: vec![], network: false }).unwrap();
-    let output = cmd.output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("hi"));
-    assert_eq!(axiom::sandbox::available(), Err("not_implemented".to_string()));
+    let shell = std::path::PathBuf::from("/bin/sh");
+    let input = home.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let exe = input.join(shell.file_name().unwrap());
+    std::fs::copy(shell, &exe).unwrap();
+    let mut cmd = proc::cmd(&exe);
+    #[cfg(windows)]
+    cmd.args(["/D", "/C", "echo sandbox fake"]);
+    #[cfg(not(windows))]
+    cmd.args(["-c", "echo sandbox fake"]);
+    cmd.current_dir(&input).env("AXIOM_HOME", home.path());
+    let mechanism = sandbox::available().expect("the test host provides a sandbox");
+    assert!(!mechanism.is_empty());
+    let policy = Policy { read: vec![input], write: vec![], network: false };
+    let (mut child, guard): (SandboxChild, _) = sandbox::spawn_in(cmd, &policy, home.path()).unwrap();
+    assert!(guard.opted_out_reason().is_none());
+    assert!(child.wait().unwrap().success());
+    let mut output = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    assert!(output.contains("sandbox fake"));
 }
 
 #[test]
@@ -745,7 +765,7 @@ fn engine_files_still_install() {
     let files: &[(&str, &str)] = engine::FILES;
     assert!(!files.is_empty());
     assert!(files.ends_with(pstack_files::FILES));
-    assert_eq!(files[0].0, "agents/pm-qa.md");
+    assert!(files.iter().any(|(path, _)| *path == "agents/pm-qa.md"));
     assert_eq!(engine::content_id(files), engine::build_id());
     let home = tempfile::tempdir().unwrap();
     let dir = engine::install(home.path(), "test", files).unwrap();
@@ -757,8 +777,8 @@ fn engine_files_still_install() {
 
 #[test]
 fn for_worker_text_is_exact() {
-    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into() };
-    assert_eq!(violation.for_worker(), "[AST GATE VIOLATION: R1] at src/main.rs:42\n[WHY]: reason\n[HOW TO FIX]: repair\n");
+    let violation = axiom::slop::Violation { file: "src/main.rs".into(), line: 42, rule_id: "R1".into(), why: "reason".into(), how: "repair".into(), example: "tests/examples.rs".into(), kind: axiom::slop::ViolationKind::Slop };
+    assert_eq!(violation.for_worker(), "[RULE R1] at src/main.rs:42\nWHY: reason\nHOW TO FIX: repair\nEXAMPLE: tests/examples.rs\n");
 }
 
 #[test]

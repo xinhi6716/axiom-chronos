@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 #[test]
 fn contributions_cover_the_shared_pstack_rows_and_potato() {
     let project = tempfile::tempdir().unwrap();
-    let fragment = include_str!("../../../engine/pstack-map/prose-lint.toml");
+    let fragment = include_str!("../../../engine/pstack-map/pstack-drift-guard.toml");
     fs::write(
         project.path().join("Cargo.toml"),
         format!("[workspace]\n[workspace.metadata]\n{fragment}"),

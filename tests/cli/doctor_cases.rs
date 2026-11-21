@@ -14,7 +14,7 @@ fn doctor(home: &std::path::Path) -> Command {
     command
         .arg("doctor")
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("AXIOM_CLAUDE_CMD", &fake)
         .env("AXIOM_CODEX_CMD", &codex)
         .env("AXIOM_WSL_CMD", &fake)

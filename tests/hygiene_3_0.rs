@@ -11,7 +11,7 @@ fn doctor_graph_index_line(home: &Path) -> String {
         .arg("doctor")
         .current_dir(home)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("PATH", "")
         .stdin(Stdio::null());
     for name in [
@@ -143,7 +143,7 @@ fn tectonic_resolution_order() {
     const EXPECTED: &str = "HYGIENE_TECTONIC_EXPECTED";
     if let Ok(raw) = std::env::var(EXPECTED) {
         let expected: Vec<String> = serde_json::from_str(&raw).unwrap();
-        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home());
+        let result = axiom::paper::tectonic::find(&axiom::base::axiom_home().unwrap());
         if expected.is_empty() {
             assert_eq!(result.unwrap_err().kind, "not_installed");
             assert!(axiom::paper::tectonic::find_for_tests().is_none());
@@ -204,7 +204,7 @@ fn tectonic_resolution_order() {
             .args(["--exact", "tectonic_resolution_order", "--nocapture"])
             .current_dir(home.path())
             .env("AXIOM_HOME", home.path())
-            .env("AXIOM_DATA_HOME", home.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("PATH", if stage == 3 { Path::new("") } else { &bin })
             .env("PATHEXT", ".exe")
             .env(EXPECTED, serde_json::to_string(&expected).unwrap())

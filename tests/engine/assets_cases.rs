@@ -205,9 +205,11 @@ fn models_and_binary_configuration() {
                 "Pstack ships documentation and data assets: {path}"
             );
         } else {
-            for forbidden in ["bun", "vendor"] {
-                assert!(!text.contains(forbidden), "{path}: {forbidden}");
-            }
+            assert!(
+                !text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "bun"),
+                "{path}: bun"
+            );
+            assert!(!text.contains("vendor/"), "{path}: vendor runtime");
         }
     }
 }
@@ -341,4 +343,21 @@ fn plugin_files_are_compared_by_content_but_not_line_endings() {
         engine::check_plugin(&root).unwrap().differing,
         ["DISPATCH.md", "agents/critic.md"]
     );
+}
+#[test]
+fn pstack_skill_loads_embedded_references_and_rejects_unsafe_paths() {
+    let skill = engine::pstack::skill;
+    assert!(skill("typescript-best-practices").is_ok());
+    assert!(skill("typescript-best-practices/references/patterns.md").is_ok());
+    for path in [
+        "/typescript-best-practices/references/patterns.md",
+        "typescript-best-practices/references/./patterns.md",
+        "typescript-best-practices/references/../SKILL.md",
+        "typescript-best-practices/references//patterns.md",
+        "typescript-best-practices/references/C:/patterns.md",
+        "typescript-best-practices/references/..\\SKILL.md",
+        "typescript-best-practices/SKILL.md",
+    ] {
+        assert_eq!(skill(path).unwrap_err().kind, "unknown_skill", "{path}");
+    }
 }

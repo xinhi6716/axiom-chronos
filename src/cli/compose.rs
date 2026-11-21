@@ -13,9 +13,18 @@ use std::{
 pub fn compose() {
     static COMPOSED: OnceLock<()> = OnceLock::new();
     COMPOSED.get_or_init(|| {
+        crate::council::sandbox_guard::install_codex_launcher();
+        crate::orch::ext::install_engine(crate::orch::ext::EngineCommands {
+            arena: crate::engine::arena::command,
+            help: crate::engine::pstack::help_command,
+            sharpen: crate::engine::pstack::sharpen_command,
+        });
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        crate::orch::ext::install_setup(super::orch_upper);
+        crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
+        crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
         for installed in [
             crate::council::MemberUsage::install_claude_call(),
@@ -240,6 +249,8 @@ mod tests {
             model: "claude-experimental-x".into(),
             prompt: "compose adapter test".into(),
             cwd: dir.path().to_owned(),
+            config_home: dir.path().to_owned(),
+            data_home: dir.path().to_owned(),
             schema: json!({"type":"object","required":["answer"]}),
             timeout: Duration::from_secs(15),
         };

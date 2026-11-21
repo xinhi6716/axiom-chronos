@@ -27,7 +27,7 @@ fn install(cx: &mut TestAppContext, lang: Lang) -> Arc<Fake> {
     let fake = Arc::new(Fake::default());
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
         i18n::set(lang, cx);
         plain_text::install(cx, true, Source::Fake(fake.clone()));
     });

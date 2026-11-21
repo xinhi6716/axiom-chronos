@@ -158,10 +158,12 @@ fn start_streams_structured_events() {
         std::fs::canonicalize(setup.project()).unwrap()
     );
     assert_eq!(record["env"]["AXIOM_HEADLESS"], "1");
-    assert_eq!(
-        record["env"]["AXIOM_DATA_HOME"],
-        setup.home.to_str().unwrap()
-    );
+    if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() == Ok("1") {
+        assert!(record["env"]["AXIOM_DATA_HOME"].is_null());
+        assert_eq!(record["env"]["CLAUDE_PLUGIN_DATA"], setup.home.to_str().unwrap());
+    } else {
+        assert_eq!(record["env"]["AXIOM_DATA_HOME"], setup.home.to_str().unwrap());
+    }
     assert!(!record["argv"]
         .as_array()
         .unwrap()
@@ -637,7 +639,7 @@ fn isolated_home(full_name: &str) -> bool {
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

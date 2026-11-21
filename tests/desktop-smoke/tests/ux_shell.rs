@@ -390,7 +390,7 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         let mut initial = demo::state();
         initial.reduce_motion = true;
         let (window, state) = ux_support::open(cx, lang, initial, Screen::Doctor);
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         assert!(!cx.update(|cx| Store::current(cx).ux.extreme));
         click(cx, window, "extreme-toggle");
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
@@ -404,7 +404,7 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         assert!(shown(cx, window, "extreme-current"));
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
     }
 }
@@ -512,7 +512,7 @@ fn navigation_methods_persist_mode(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             axiom::desktop::i18n::set(lang, cx);
-            cx.set_global(Store::open(true));
+            cx.set_global(Store::open(true).unwrap());
         });
         let state: Entity<AppState> = cx.new(|_| demo::state());
         assert_ne!(

@@ -395,11 +395,4 @@ pub const FILES: &[(&str, &str)] = &[
     ("pstack/sources.toml", include_str!("../../engine/pstack/sources.toml")),
     ("pstack-triggers.toml", include_str!("../../engine/pstack-triggers.toml")),
     ("playbooks.toml", include_str!("../../engine/playbooks.toml")),
-    (
-        "pstack-map/playbook-router.toml",
-        include_str!("../../engine/pstack-map/playbook-router.toml"),
-    ),
-    ("pstack-map/prose-lint.toml", include_str!("../../engine/pstack-map/prose-lint.toml")),
-    ("pstack-map/pstack-skills.toml", include_str!("../../engine/pstack-map/pstack-skills.toml")),
-    ("pstack-map/watch.toml", include_str!("../../engine/pstack-map/watch.toml")),
 ];

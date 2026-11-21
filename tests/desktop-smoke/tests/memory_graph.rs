@@ -21,7 +21,7 @@ fn phase_six_note_is_visible_in_both_languages(cx: &mut gpui_kit::TestAppContext
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut state = demo::state();
     state.view = Screen::Memory;

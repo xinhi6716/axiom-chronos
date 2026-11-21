@@ -1,0 +1,334 @@
+# Pstack 0.15.42: section 3.2 owner rows. Planned rows name their required test.
+
+[[entry]]
+id = "PM-17"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::integration_gate_refuses_windows_only_and_red_linux", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-002"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::done_gate"]
+tests = [
+  { fn = "tests/goal.rs::done_requires_verified_units_and_current_evidence", first = "pre-existing", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::done_gate_refuses_ignored_release_gate", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-024"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/validation.rs::run_once_checked", "src/orch/evidence/gates.rs::classify_failure"]
+tests = [
+  { fn = "tests/accept_gate.rs::infra_retry_once_then_reclassified", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::failure_outside_diff_is_stale_base", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-030"
+module = "accept-gate"
+today = "prompt only"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::fulltest_with_linux_runner", "src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::unavailable_linux_is_not_a_pass", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-065"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::integration_gate_refuses_pass_on_different_tree", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-081"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/verdict.rs::review_requires_the_verified_tree_to_remain_unchanged", first = "pre-existing", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::merge_refused_when_verdict_tree_differs_from_candidate", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-115"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/review_hook.rs::same_family_reviewer_is_not_recorded", first = "pre-existing", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::integration_gate_runs_per_candidate", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-117"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/validation.rs::run_once_checked"]
+tests = [
+  { fn = "tests/accept_gate.rs::only_identical_passing_key_is_reused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-20"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::integration_gate_refuses_windows_only_and_red_linux", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-26"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/mutation.rs::probe"]
+tests = [
+  { fn = "tests/accept_gate.rs::mutation_probe_fails_when_no_row_catches_reverted_implementation", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-011"
+module = "accept-gate"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/validation.rs::run_once_checked"]
+tests = [
+  { fn = "tests/accept_gate.rs::rebase_only_change_reuses_verdict_on_identical_key", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/finding_verification.rs::blocker_without_evidence_rejected", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-017"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/validation.rs::run_once_checked"]
+tests = [
+  { fn = "tests/accept_gate.rs::only_identical_passing_key_is_reused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "A scoped tree, command, toolchain, contract and platform replace patch-id for units that carry no commit.", evidence = ["src/orch/validation.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-063"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/validation.rs::run_once_checked"]
+tests = [
+  { fn = "tests/accept_gate.rs::rebase_only_change_reuses_verdict_on_identical_key", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-084"
+module = "accept-gate"
+today = "mechanism"
+state = "planned"
+adds_change = true
+code = ["src/orch/report.rs::review_pack"]
+tests = [
+  { fn = "tests/verdict.rs::review_requires_latest_verify_not_an_earlier_matching_tree", first = "pre-existing", platforms = ["windows", "linux"] },
+  { fn = "tests/brief_gate.rs::every_dispatcher_brief_linted_before_first_dispatch", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-15"
+module = "accept-gate"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::check_legacy_symbols", "src/orch/evidence/runner.rs::record_accept"]
+tests = [
+  { fn = "tests/accept_gate.rs::migration_module_not_verified_while_legacy_symbol_defined", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-19"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::break_is_tolerated", "src/orch/evidence/full.rs::done_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::declared_break_tolerated_until_owner_verified_then_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::integration_gate_refuses_windows_only", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-10"
+module = "accept-gate"
+today = "partial"
+state = "planned"
+adds_change = true
+code = ["src/orch/report.rs::review_pack", "src/orch/evidence/blast.rs::check_blast_radius_dependents"]
+tests = [
+  { fn = "tests/accept_gate.rs::review_pack_lists_out_of_scope_dependents", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::listed_dependent_neither_risk_nor_cleared_gets_major_finding", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/brief_gate.rs::cross_module_unit_without_run_proof_gets_major_finding", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-45"
+module = "accept-gate"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/blast.rs::validate_blast_radius", "src/orch/evidence/report_sections.rs::receipts"]
+tests = [
+  { fn = "tests/accept_gate.rs::blast_radius_risk_without_resolving_file_line_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::blast_radius_cleared_item_without_why_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::catching_test_and_cleared_items_listed_in_report", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-30"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::check_module_red", "src/orch/evidence/gates.rs::record_module_red"]
+tests = [
+  { fn = "tests/accept_gate.rs::module_without_red_accept_on_base_tree_not_claimable", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-31"
+module = "accept-gate"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::record_parity_baseline", "src/orch/evidence/gates.rs::check_parity"]
+tests = [
+  { fn = "tests/accept_gate.rs::migration_parity_diff_fails_on_changed_output", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-35"
+module = "accept-gate"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/evidence/runner.rs::record_verify"]
+tests = [
+  { fn = "tests/brief_gate.rs::unchanged_command_output_diff_fails_unit", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-36"
+module = "accept-gate"
+today = "absent"
+state = "planned"
+adds_change = true
+code = ["src/orch/evidence/runner.rs::record_verify"]
+tests = [
+  { fn = "tests/playbook_router.rs::refactoring_goal_without_baseline_capture_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-47"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::integration_gate_refuses_pass_on_different_tree", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-56"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::record_ci_observation", "src/orch/evidence/gates.rs::classify_babysit_blockers", "src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::ci_failure_for_candidate_tree_blocks_integration", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-66"
+module = "accept-gate"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::verdict_on_other_tree_does_not_authorize_merge", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-056"
+module = "accept-gate"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::run_regression_lane"]
+tests = [
+  { fn = "tests/accept_gate.rs::regression_lane_runs_base_and_head", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "Ten cloud VMs cannot be reproduced on one host with desktop isolation; the regression-lane obligation remains.", evidence = ["src/orch/evidence/gates.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-064"
+module = "accept-gate"
+today = "deviation"
+state = "deviation"
+adds_change = true
+code = ["src/orch/evidence/full.rs::done_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::base_failure_still_blocks_done", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "All gates must be green on both platforms; a failing base remains a release blocker.", evidence = ["src/orch/evidence/full.rs"], ruling = "R13" }
+
+[[entry]]
+id = "GD-48"
+module = "accept-gate"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/evidence/blast.rs::caller_verify_targets"]
+tests = [
+  { fn = "tests/accept_gate.rs::caller_tests_added_to_verify_for_shared_symbol_change", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-60"
+module = "accept-gate"
+today = "mechanism"
+state = "mechanism"
+adds_change = false
+code = ["src/orch/evidence.rs::done_gate"]
+tests = [
+  { fn = "tests/goal.rs::done_requires_verified_units_and_current_evidence", first = "pre-existing", platforms = ["windows", "linux"] },
+]
