@@ -125,12 +125,13 @@ fn feature_file_missing_gotchas_refused() {
 
 #[test]
 fn feature_index_does_not_count_links_in_fenced_examples() {
-    let (_temp, dir) = copy_map();
+    let (temp, _) = copy_map();
+    let dir = temp.path();
     let index = dir.join("README.md");
     let text = fs::read_to_string(&index).unwrap();
     let (sections, features) = text.split_once("## Features").unwrap();
     fs::write(index, format!("{sections}## Features\n\n~~~markdown\n{features}\n~~~\n")).unwrap();
-    let problems = lint(&dir, MapProfile::Verify);
+    let problems = lint(dir, MapProfile::Verify);
     assert!(
         problems.iter().any(|issue| issue.rule.contains("listed exactly once")),
         "links inside a fenced example must not satisfy the feature index: {problems:?}"
