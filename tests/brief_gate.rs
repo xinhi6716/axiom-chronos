@@ -318,6 +318,8 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     };
     let fresh = cycle();
     assert_blocked(&fresh, "fresh");
+    assert_eq!(fresh["changed"]["sample"], json!(["src/unlisted.md"]));
+    assert!(fresh["pack"].is_null());
     let rows = orch::evidence(&store, "u").unwrap();
     let verify = rows.iter().rfind(|r| r.kind == "verify").unwrap();
     assert_eq!(verify.exit_code, 0);
@@ -330,7 +332,10 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     }).unwrap();
     fs::write(&pack_path, format!("# Review pack for unit u\n\nTree reviewed: {}\n", verify.commit)).unwrap();
     let before = fs::read_to_string(&log).unwrap();
-    assert_blocked(&cycle(), "resumed");
+    let resumed = cycle();
+    assert_blocked(&resumed, "resumed");
+    assert_eq!(resumed["changed"]["sample"], fresh["changed"]["sample"]);
+    assert!(resumed["pack"].is_null());
     assert_eq!(fs::read_to_string(&log).unwrap(), before, "resumed lint must not open a model turn");
 }
 

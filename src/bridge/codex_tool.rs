@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
 mod reply;
-use reply::unit_reply;
+use reply::{resumed_review_pack, unit_reply};
 
 fn invalid(message: &str) -> Failure {
     Failure::new("invalid_argument", message)
@@ -359,29 +359,10 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_else(|| json!({}));
                 let verify_path = root.join("reports").join(format!("{u}.verify.txt"));
-                let pack_path = orch::pack_path(root, u);
-                let mut pack = pack_path.is_file().then_some(pack_path.clone());
-                let mut pack_error = None;
-                if pack.is_none()
-                    || verify.is_some_and(|row| orch::hooks::current_review_pack(root, u, &row.commit).is_err())
-                    || std::fs::metadata(&pack_path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        < std::fs::metadata(&verify_path)
-                            .and_then(|m| m.modified())
-                            .ok()
-                {
-                    match orch::hooks::reviewer_start(root, &orch::hooks::UnitId::new(u), Path::new(cwd)) {
-                        Ok(info) => pack = Some(info.path),
-                        Err(e) if e.kind == "pre_review_lint" => return Err(e),
-                        Err(e) => {
-                            pack = None;
-                            pack_error = Some(e.message);
-                        }
-                    }
-                } else if verify.is_some_and(|row| row.exit_code == 0) {
-                    orch::hooks::require_review_ready(root, u, Path::new(cwd))?;
-                }
+                let (pack, pack_failure) = match resumed_review_pack(root, u, Path::new(cwd), verify, &verify_path) {
+                    Ok(pack) => (pack, None),
+                    Err(error) => (None, Some(error)),
+                };
                 let scope: Value =
                     std::fs::read(root.join("reports").join(format!("{u}.scope.json")))
                         .ok()
@@ -420,7 +401,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                             paths
                         }),
                     pack,
-                    pack_error,
+                    pack_error: None,
                 };
                 let model = rows
                     .iter()
@@ -442,6 +423,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     finished,
                     cycle,
                     false,
+                    pack_failure,
                 );
             }
             Some(orch::Begin::Run {
@@ -759,6 +741,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             finished,
             cycle,
             false,
+            None,
         );
         if let Err(e) = &reply {
             if resumable_cut(&e.kind) {
