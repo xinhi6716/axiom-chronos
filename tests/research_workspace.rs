@@ -524,31 +524,25 @@ fn real_store_runner_requires_inputs_and_preserves_staged_sources() {
 #[test]
 #[ignore]
 fn real_store_read_only() {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let Some(home) = home else {
-        println!("SKIP real_store_read_only: home directory unavailable");
-        return;
-    };
-    let store = home.join(".axiom/orchestrate/ml_hfo2_v2");
-    let project = PathBuf::from(r"E:\codex\ML_HfO2_v2");
-    if !store.is_dir() || !project.is_dir() {
-        println!(
-            "SKIP real_store_read_only: {} or {} absent",
-            store.display(),
-            project.display()
-        );
-        return;
+    fn staged_root(name: &str) -> PathBuf {
+        let input = std::env::var_os(name)
+            .filter(|input| !input.is_empty())
+            .unwrap_or_else(|| panic!("{name} is required"));
+        let path = fs::canonicalize(&input)
+            .unwrap_or_else(|error| panic!("{name} must name a staged directory: {error}"));
+        assert!(path.is_dir(), "{name} must name a staged directory");
+        path
     }
+
+    let project = staged_root("AXIOM_RESEARCH_STAGED_PROJECT");
+    let store = staged_root("AXIOM_RESEARCH_STAGED_STORE");
     let before = (real_tree(&project), real_tree(&store));
     let ix = index(&project, Some(store.clone()));
     // Refuse to silently omit an external named root from the before snapshot.
     for root in ix.located().roots() {
         let root = fs::canonicalize(root).unwrap();
         assert!(
-            root.starts_with(fs::canonicalize(&project).unwrap())
-                || root.starts_with(fs::canonicalize(&store).unwrap()),
+            root.starts_with(&project) || root.starts_with(&store),
             "external root outside captured trees: {}",
             root.display()
         );
