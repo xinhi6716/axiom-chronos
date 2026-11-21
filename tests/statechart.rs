@@ -372,6 +372,7 @@ fn a_label_with_percent_percent_stays_text() {
 fn each_line_break_in_a_label_or_a_colors_key_is_a_space() {
     let shut = "Shut\r  s99: Ghost state";
     let view = View {
+        parent: None,
         state: Some(Box::new(|v: &Vars| if n(v) == "1" { "b\r\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\tc".into() } else { "a".into() })),
         step: Some(Box::new(|_: &str, _: &Vars, _: &Vars| Some("go\r  s9: Ghost".into()))),
         group: Some(Box::new(move |v: &Vars| Some(if n(v) == "1" { shut.to_string() } else { "Open".to_string() }))),
