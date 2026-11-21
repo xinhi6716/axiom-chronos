@@ -316,7 +316,9 @@ fn ask_claude(
             if let Some(local) = &local {
                 argv.extend(["--settings".into(), plain_path(local).to_string_lossy().into_owned()]);
             }
-            deny_claude_siblings(&mut argv, &ask, "fable");
+            if !required_review {
+                deny_claude_siblings(&mut argv, &ask, "fable");
+            }
         }
     }
     let child = match launch_member(Provider::Claude, &argv, configured, &ask, local.as_deref()) {
