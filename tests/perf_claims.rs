@@ -411,6 +411,21 @@ fn rust_bench_matches_python_on_fixtures() {
     let temp = common::temp();
     let root = temp.path();
     let repo = common::repo_root();
+    for removed in [
+        "tools/bench/bench.py",
+        "tools/bench/gate.py",
+        "tools/bench/compiler.py",
+        "tools/bench/test_bench.py",
+    ] {
+        assert!(
+            !repo.join(removed).exists(),
+            "{removed} must be deleted after the Rust port"
+        );
+    }
+
+    let py_ref: Value =
+        serde_json::from_str(include_str!("../tools/bench/fixtures/python_reference.json"))
+            .unwrap();
     let (fake_axiom, fake_score, fake_build, tariff) = write_fake_bench_scripts(root);
 
     let mut method = vetted()["method"].clone();
@@ -442,46 +457,18 @@ fn rust_bench_matches_python_on_fixtures() {
         &root.join("rust-home"),
     );
     assert_eq!(
-        rust_code, 1,
-        "fake axiom has 1 deliberate error so bench must exit 1: {rust_cli} stderr={rust_err}"
+        rust_code as i64,
+        py_ref["measure_exit_code"].as_i64().unwrap(),
+        "fake axiom exit code must match Python bench.py: {rust_cli} stderr={rust_err}"
     );
     assert_eq!(
-        rust_cli["errors"], 1,
-        "CLI summary must report 1 error from fake axiom"
+        rust_cli["errors"], py_ref["measure_error_count"],
+        "CLI summary must report the exact error count from Python bench.py"
     );
     let rust_results: Value = serde_json::from_str(
         &fs::read_to_string(rust_out.join("results.json")).unwrap_or_default(),
     )
     .unwrap_or(Value::Null);
-
-    let py_bench = repo.join("tools/bench/bench.py");
-    assert!(py_bench.is_file(), "Python bench.py must exist during parity check");
-    let py_out = root.join("py-out");
-    let py_run = Command::new(common::python())
-        .arg(&py_bench)
-        .args([
-            "--axiom",
-            fake_axiom.to_str().unwrap(),
-            "--out",
-            py_out.to_str().unwrap(),
-            "--repeats",
-            "1",
-            "--workers",
-            "2",
-            "--method",
-            method_path.to_str().unwrap(),
-            "--scorer",
-            fake_score.to_str().unwrap(),
-            "--tariff",
-            tariff.to_str().unwrap(),
-            "--build-command",
-            &build_cmd,
-        ])
-        .output()
-        .expect("run python bench.py");
-    assert_eq!(py_run.status.code(), Some(1), "python bench.py exit code");
-    let py_results: Value =
-        serde_json::from_str(&fs::read_to_string(py_out.join("results.json")).unwrap()).unwrap();
 
     let keys = |v: &Value| -> Vec<String> {
         let mut ks: Vec<String> = v
@@ -492,61 +479,48 @@ fn rust_bench_matches_python_on_fixtures() {
         ks
     };
     assert_eq!(
-        keys(&rust_results),
-        keys(&py_results),
+        json!(keys(&rust_results)),
+        py_ref["measure_top_level_keys"],
         "results.json top-level schema must match Python bench.py"
     );
-    assert_eq!(rust_results["version"], py_results["version"]);
+    assert_eq!(rust_results["version"], py_ref["measure_version"]);
     assert_eq!(
-        keys(&rust_results["metrics"]),
-        keys(&py_results["metrics"]),
+        json!(keys(&rust_results["metrics"])),
+        py_ref["measure_metric_keys"],
         "results.json metric keys must match Python bench.py"
     );
-    for exact_metric in [
-        "codex_busy_share",
-        "codex_mean_concurrency",
-        "ready_to_start_p95_s",
-        "ready_to_start_s",
-        "codex_tokens_per_verified_unit",
-        "claude_tokens_per_verified_unit",
-        "accept_throughput",
-    ] {
+    for (exact_metric, expected) in py_ref["measure_exact_metrics"].as_object().unwrap() {
         assert!(
-            json_numeric_eq(
-                &rust_results["metrics"][exact_metric],
-                &py_results["metrics"][exact_metric]
-            ),
-            "metric {exact_metric} must match Python bench.py: rust={} py={}",
-            rust_results["metrics"][exact_metric],
-            py_results["metrics"][exact_metric]
+            json_numeric_eq(&rust_results["metrics"][exact_metric], expected),
+            "metric {exact_metric} must match Python bench.py: rust={} py={expected}",
+            rust_results["metrics"][exact_metric]
         );
     }
     assert_eq!(
-        rust_results["method"]["unit_count"], py_results["method"]["unit_count"],
+        rust_results["method"]["unit_count"], py_ref["measure_unit_count"],
         "unit_count must match Python"
     );
     assert_eq!(
-        rust_results["method"]["work_count"], py_results["method"]["work_count"],
+        rust_results["method"]["work_count"], py_ref["measure_work_count"],
         "work_count must match Python"
     );
     assert_eq!(
-        rust_results["method"]["error_count"], py_results["method"]["error_count"],
+        rust_results["method"]["error_count"], py_ref["measure_error_count"],
         "error_count must match Python"
     );
     assert_eq!(
-        rust_results["declared"], py_results["declared"],
+        rust_results["declared"], py_ref["measure_declared"],
         "declared provenance keys must match Python"
     );
     assert_eq!(
-        rust_results["build_probe"]["max_rustc"], py_results["build_probe"]["max_rustc"],
+        rust_results["build_probe"]["max_rustc"], py_ref["build_probe"]["max_rustc"],
         "coupled build probe max_rustc must match Python"
     );
     assert_eq!(
-        rust_results["build_probe"]["passed"], py_results["build_probe"]["passed"],
+        rust_results["build_probe"]["passed"], py_ref["build_probe"]["passed"],
         "coupled build probe passed must match Python"
     );
 
-    let py_gate = repo.join("tools/bench/gate.py");
     for (label, mutate) in [
         ("equal", None as Option<fn(&mut Value)>),
         (
@@ -560,6 +534,12 @@ fn rust_bench_matches_python_on_fixtures() {
             Some((|d: &mut Value| {
                 d["method"]["speedup_kind"] = json!("component");
                 d["method"]["claimed_speedup"] = json!(1.2);
+            }) as fn(&mut Value)),
+        ),
+        (
+            "parallel_amdahl",
+            Some((|d: &mut Value| {
+                d["method"]["claimed_speedup"] = json!(10);
             }) as fn(&mut Value)),
         ),
         (
@@ -596,20 +576,10 @@ fn rust_bench_matches_python_on_fixtures() {
             ],
             &case_dir.join("home"),
         );
-        let py_out = Command::new(common::python())
-            .arg(&py_gate)
-            .args([
-                "--validate-unit",
-                unit_path.to_str().unwrap(),
-                "--base-tree",
-                repo.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run python gate.py");
-        let p_val: Value = serde_json::from_slice(&py_out.stdout).unwrap();
+        let p_val = &py_ref["gate_cases"][label];
         assert_eq!(
-            r_code,
-            py_out.status.code().unwrap(),
+            r_code as i64,
+            p_val["exit_code"].as_i64().unwrap(),
             "gate exit code parity for {label}: rust={r_val} stderr={r_err}"
         );
         assert_eq!(r_val["verdict"], p_val["verdict"], "verdict parity for {label}");
