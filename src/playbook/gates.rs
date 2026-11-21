@@ -648,21 +648,42 @@ struct Approval {
     map_sha256: String,
 }
 
-fn checkpoint(s: &Path) -> Res<()> {
+fn checkpoint_approved(s: &Path, map: Option<&str>) -> Res<bool> {
     let approval: Option<Approval> = record(s, "checkpoint.json")?;
-    let map = read(&s.join("modules.md"))?;
-    ensure(
-        approval.is_some_and(|a| {
+    Ok(approval.is_some_and(|a| {
             a.approved
                 && a.kind == "design_checkpoint"
                 && nonempty(&a.approved_by)
                 && map.is_some_and(|map| {
-                    nonempty(&map) && format!("{:x}", Sha256::digest(map.as_bytes())) == a.map_sha256
+                    nonempty(map) && format!("{:x}", Sha256::digest(map.as_bytes())) == a.map_sha256
                 })
-        }),
+        }))
+}
+
+fn checkpoint(s: &Path) -> Res<()> {
+    let map = read(&s.join("modules.md"))?;
+    ensure(
+        checkpoint_approved(s, map.as_deref())?,
         "checkpoint_required",
         "the requested design checkpoint needs sign-off on the current modules.md before implementation",
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Checkpoint {
+    Open,
+    Required,
+}
+
+/// `module` supplies the exact map text used for scheduling and the candidate's kind.
+pub fn checkpoint_state(store: &Path, goal: &str, module: (Option<&str>, Option<&str>)) -> Res<Checkpoint> {
+    let (map, kind) = module;
+    if kind == Some("scaffold") || !record::<Goal>(store, goal)?.is_some_and(|g| g.requests_checkpoint())
+        || checkpoint_approved(store, map)?
+    {
+        return Ok(Checkpoint::Open);
+    }
+    Ok(Checkpoint::Required)
 }
 
 #[derive(Deserialize)]

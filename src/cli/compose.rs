@@ -22,12 +22,16 @@ pub fn compose() {
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         crate::orch::ext::install_setup(super::orch_upper);
+        crate::install_cli_schedule_ports();
         crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
         crate::compose_graph();
         for installed in [
+            crate::seams::install_conflict_oracle(Box::new(
+                crate::graph::conflicts::ConfiguredGraphConflictOracle,
+            )),
             crate::council::MemberUsage::install_claude_call(),
             crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),
             review_stats::install_store_source(Box::new(OrchReviewStoreSource)),

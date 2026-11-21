@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::Cursor,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -100,6 +100,8 @@ sys.exit(child.wait())
 }
 
 fn run_case(control: &str) -> bool {
+    static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let temp = common::temp();
     let home = temp.path();
     let store = home.join("orchestrate/demo");
@@ -118,7 +120,10 @@ fn run_case(control: &str) -> bool {
     let disk = home.join("disk.json");
     fs::write(&disk, r#"{"free_bytes":1099511627776}"#).unwrap();
     let gate = home.join("gate");
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let worker_output = home.join("worker-output.txt");
+    let worker_error = home.join("worker-error.txt");
+    let mut worker = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+    worker
         .args(["--exact", "rolling_worker", "--nocapture"])
         .env("ROLLING_WORKER_HOME", home)
         .env("AXIOM_FAKE_DISK", &disk)
@@ -128,21 +133,17 @@ fn run_case(control: &str) -> bool {
         .env("FAKE_ROLLING_GATE", &gate)
         .env("FAKE_ROLLING_CONTROL", control)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(fs::File::create(&worker_output).unwrap())
+        .stderr(fs::File::create(&worker_error).unwrap());
+    let mut child = axiom::base::proc::spawn_group(&mut worker).unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut gated = false;
     let mut status = None;
     while Instant::now() < deadline {
         let events = fs::read_to_string(store.join("events.jsonl")).unwrap_or_default();
-        if !gated
-            && events
-                .lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .any(|e| e["kind"] == "module_claimed" && e["module"] == "later")
-        {
+        let claims: Vec<_> = events.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["kind"] == "module_claimed").collect();
+        if !gated && claims.iter().any(|event| event["module"] == "later") {
             fs::write(&gate, "release").unwrap();
             gated = true;
         }
@@ -154,8 +155,7 @@ fn run_case(control: &str) -> bool {
     }
     if status.is_none() {
         fs::write(&gate, "timeout").unwrap();
-        child.kill().ok();
-        child.wait().ok();
+        axiom::base::proc::kill_tree(&mut child);
     }
     let events = fs::read_to_string(store.join("events.jsonl")).unwrap_or_default();
     let parsed: Vec<Value> = events
@@ -168,18 +168,20 @@ fn run_case(control: &str) -> bool {
     let slow = parsed
         .iter()
         .position(|e| e["kind"] == "activity_finish" && e["module"] == "slow");
+    let diagnostics = || format!("events: {events}; worker stdout: {}; worker stderr: {}",
+        fs::read_to_string(&worker_output).unwrap(), fs::read_to_string(&worker_error).unwrap());
     if !control.is_empty() {
         assert!(
             parsed
                 .iter()
                 .any(|e| e["kind"] == "module_claimed" && e["module"] == "fast"),
-            "events: {events}"
+            "{}", diagnostics()
         );
         assert!(
             parsed
                 .iter()
                 .any(|e| e["kind"] == "module_claimed" && e["module"] == "slow"),
-            "events: {events}"
+            "{}", diagnostics()
         );
         if control == "foreground" {
             let record: Value =
@@ -194,14 +196,14 @@ fn run_case(control: &str) -> bool {
         } else {
             assert!(
                 status.is_some(),
-                "stdin-closure proxy did not finish; events: {events}"
+                "stdin-closure proxy did not finish; {}", diagnostics()
             );
         }
     }
     if control.is_empty() {
         assert!(
             status.is_some_and(|s| s.success()),
-            "worker failed; events: {events}; units: {}; evidence: {}; log: {}",
+            "worker failed; {}; units: {}; evidence: {}; log: {}", diagnostics(),
             fs::read_to_string(store.join("units.tsv")).unwrap_or_default(),
             fs::read_to_string(store.join("reports/fast-unit.evidence.tsv")).unwrap_or_default(),
             fs::read_dir(home.join("logs"))

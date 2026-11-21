@@ -58,3 +58,13 @@ fn install_cli_evidence_gates() {
     )
     .expect("install the CLI evidence gates");
 }
+
+fn install_cli_schedule_ports() {
+    orch::dag::install_ports(orch::dag::SchedulePorts {
+        pause: engine::interjections::paused,
+        checkpoint_required: |store, map| {
+            playbook::checkpoint_state(store, "goal.json", (map, None))
+                .map(|state| state == playbook::Checkpoint::Required)
+        },
+    });
+}

@@ -284,8 +284,21 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 ))
             }
             "ready" => {
-                let (text, value) = readiness(store)?;
-                Ok((0, text, value))
+                let held = lifecycle::scheduler::runtime_holds(store).hold()?;
+                let (map, selection) = super::dag::ready_for_command(store, held.as_deref())?;
+                let ids = selection.ready;
+                let mut waiting = selection.waiting;
+                let scan = match map {
+                    Some(map) => lifecycle::Scan::with_map(store, map)?,
+                    None => lifecycle::Scan::new(store)?,
+                };
+                let accounted: BTreeSet<_> = ids.iter().chain(waiting.iter().map(|w| &w.unit)).cloned().collect();
+                waiting.extend(scan.waiting_with_ready(ids.clone())?.iter().filter(|w| !accounted.contains(&w.unit)).cloned());
+                let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
+                for w in &waiting {
+                    text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
+                }
+                Ok((0, text, serde_json::json!({"ready": ids, "waiting": waiting})))
             }
             "verify" => {
                 let repo = Path::new(option("--repo")?);

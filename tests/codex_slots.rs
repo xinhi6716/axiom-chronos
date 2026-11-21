@@ -367,6 +367,40 @@ fn another_process_waits_then_reports_its_wait() {
 }
 
 #[test]
+fn unreadable_runtime_is_not_overwritten_as_version_one() {
+    let t = common::temp();
+    let settings = t.path().join("settings");
+    fs::create_dir(&settings).unwrap();
+    let path = settings.join("runtime.json");
+    let original = br#"{"codex_max_parallel":4,"version":8}"#;
+    fs::write(&path, original).unwrap();
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let prior = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        prior
+    };
+    #[cfg(windows)]
+    let reading_denied = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+        OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE | FILE_SHARE_WRITE).open(&path).unwrap()
+    };
+    assert!(fs::read(&path).is_err(), "fixture must deny reads of its original runtime");
+    let result = axiom::codex::slots::save_runtime(t.path(), &axiom::codex::slots::Runtime {
+        codex_max_parallel: 2,
+        codex_command: vec![],
+    });
+    #[cfg(unix)]
+    fs::set_permissions(&path, permissions).unwrap();
+    #[cfg(windows)]
+    drop(reading_denied);
+    assert!(result.is_err(), "an unreadable saved runtime must not be overwritten: {result:?}");
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn queued_calls_honour_cancel_and_close_without_starting_codex() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     for action in ["cancel", "close", "stop"] {

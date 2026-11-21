@@ -2,6 +2,8 @@ use crate::{
     base::{Failure, Res},
     graph::{code::index, GraphStore, Scope},
     orch,
+    orch::dag::owned_path_overlap as path_overlap,
+    seams::{ConflictOracle, ConflictVerdict},
 };
 use rusqlite::params;
 use serde::Serialize;
@@ -71,26 +73,47 @@ fn matches_path(repo: &Path, pattern: &str, path: &str) -> bool {
         || ((pattern.ends_with('/') || pattern.ends_with('\\') || repo.join(&p).is_dir())
             && path.starts_with(&(p + "/")))
 }
-fn path_overlap(a: &str, b: &str) -> bool {
-    let a = norm(a);
-    let b = norm(b);
-    let wildcard = a.contains(['*', '?']) || b.contains(['*', '?']);
-    let a = a
-        .split(['*', '?'])
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('/');
-    let b = b
-        .split(['*', '?'])
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('/');
-    a.is_empty()
-        || b.is_empty()
-        || (wildcard && (a.starts_with(b) || b.starts_with(a)))
-        || a == b
-        || a.starts_with(&(b.to_owned() + "/"))
-        || b.starts_with(&(a.to_owned() + "/"))
+pub struct GraphConflictOracle(pub PathBuf);
+
+pub(crate) struct ConfiguredGraphConflictOracle;
+
+impl ConflictOracle for ConfiguredGraphConflictOracle {
+    fn check(&self, repo: &Path, a: &[String], b: &[String]) -> ConflictVerdict {
+        match crate::base::axiom_home() {
+            Ok(home) => GraphConflictOracle(home).check(repo, a, b),
+            Err(error) => ConflictVerdict::Unknown { reason: error.message },
+        }
+    }
+}
+
+impl ConflictOracle for GraphConflictOracle {
+    fn check(&self, repo: &Path, a: &[String], b: &[String]) -> ConflictVerdict {
+        let unknown = |reason: &str| ConflictVerdict::Unknown {
+            reason: reason.into(),
+        };
+        let Ok(Some(store)) = GraphStore::open_existing(&self.0) else {
+            return unknown("graph missing");
+        };
+        match store.find_scope(repo, None) {
+            Ok(None) => return unknown("graph missing"),
+            Err(_) => return unknown("graph unavailable"),
+            Ok(Some(scope)) => match fresh_scope(&store, repo, scope) {
+                Ok(Some(_)) => (),
+                Ok(None) => return unknown("graph stale"),
+                Err(_) => return unknown("graph unavailable"),
+            },
+        }
+        let paths: Vec<_> = a
+            .iter()
+            .filter(|x| b.iter().any(|y| path_overlap(x, y)))
+            .cloned()
+            .collect();
+        if paths.is_empty() {
+            ConflictVerdict::Disjoint
+        } else {
+            ConflictVerdict::Overlap { paths }
+        }
+    }
 }
 fn hotspot(path: &str, repo: &Path) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
@@ -214,6 +237,9 @@ fn fresh(store: &GraphStore, repo: &Path) -> Res<Option<Scope>> {
     let Some(scope) = store.find_scope(repo, None)? else {
         return Ok(None);
     };
+    fresh_scope(store, repo, scope)
+}
+fn fresh_scope(store: &GraphStore, repo: &Path, scope: Scope) -> Res<Option<Scope>> {
     let (candidates, skipped) = index::discover(repo).map_err(err)?;
     if candidates.is_empty()
         || skipped

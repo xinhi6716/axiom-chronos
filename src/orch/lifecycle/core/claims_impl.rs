@@ -162,9 +162,9 @@ fn begin_inner(
                 ),
             ));
         }
-        let missing = dependencies(store, u, &units)?;
+        let missing = crate::orch::dag::missing_for_claim(store, u, &units, &disk)?;
         if !missing.is_empty() {
-            let ready = ready_units(store)?;
+            let ready = crate::orch::dag::ready_units(store, usize::MAX)?;
             return Err(Failure::new(
                 "not_ready",
                 format!(
