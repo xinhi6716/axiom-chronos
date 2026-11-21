@@ -141,6 +141,66 @@ class WaitP99Tests(unittest.TestCase):
         self.journal.write_bytes(raw + b'{"seq": 3')
         self.rejected("line 3: invalid JSON")
 
+    def test_duplicate_json_keys_are_refused(self):
+        rows = [event("wait_started", 100, site="core"), event("wait_finished", 130)]
+        for original, duplicate, key in [
+            (b'"ts_ms":130', b'"ts_ms":130,"ts_ms":101', "ts_ms"),
+            (b'"id":"w"', b'"id":"other","id":"w"', "id"),
+        ]:
+            with self.subTest(key=key):
+                raw = self.write(rows)
+                prefix, finish = raw.split(b"\n", 1)
+                self.journal.write_bytes(prefix + b"\n" + finish.replace(original, duplicate))
+                self.rejected(f"line 2: duplicate JSON key '{key}'")
+
+    def test_non_json_constants_are_refused(self):
+        rows = [event("wait_started", 100, site="core"), event("wait_finished", 130)]
+        for token in (b"NaN", b"Infinity", b"-Infinity"):
+            with self.subTest(token=token):
+                raw = self.write([*rows, event("heartbeat", 131, sample="bad")])
+                self.journal.write_bytes(raw.replace(b'"sample":"bad"', b'"sample":' + token))
+                self.rejected(f"line 3: invalid JSON constant {token.decode('ascii')}")
+
+    def test_wait_requires_an_explicit_unit(self):
+        start = event("wait_started", 100, unit=None, site="core")
+        finish = event("wait_finished", 130, unit=None)
+        exit_event = event("wait_exit", 130, unit=None)
+        for rows, missing in [([start, finish], 0), ([start, finish], 1), ([start, exit_event], 1)]:
+            with self.subTest(kind=rows[missing]["kind"]):
+                rows[missing] = rows[missing].copy()
+                del rows[missing]["unit"]
+                self.write(rows)
+                self.rejected(f"line {missing + 1}: wait event is missing unit")
+
+    def test_event_clock_is_nondecreasing_across_all_rows(self):
+        start = event("wait_started", 100, site="core")
+        finish = event("wait_finished", 130)
+        for rows in [
+            [start, event("heartbeat", 9000), finish],
+            [start, finish, event("heartbeat", 120)],
+            [start, event("heartbeat", 9000), event("heartbeat", 130), event("wait_finished", 9001)],
+        ]:
+            with self.subTest(previous=rows[1]["kind"], current=rows[2]["kind"]):
+                self.write(rows)
+                self.rejected("line 3: event timestamp moved backwards")
+
+        self.write([
+            event("heartbeat", 0),
+            event("wait_started", 0, unit=None, site="core"),
+            event("wait_finished", 0, unit=None),
+        ])
+        self.assertEqual(
+            self.summary()["sites"],
+            {"core": {"completed": 1, "exited": 0, "open": 0, "p99_ms": 0}},
+            "equal clock values must preserve a measured zero-millisecond wait",
+        )
+
+    def test_non_wait_event_requires_a_valid_timestamp(self):
+        heartbeat = event("heartbeat", 131)
+        del heartbeat["ts_ms"]
+        self.write([event("wait_started", 100, site="core"), event("wait_finished", 130), heartbeat])
+        self.rejected("line 3: ts_ms must be a nonnegative i64")
+
     def test_complete_json_without_commit_newline_is_refused(self):
         raw = self.write([
             event("wait_started", 100, site="core"),
