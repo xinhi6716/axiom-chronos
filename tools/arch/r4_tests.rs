@@ -36,6 +36,7 @@ fn r4_owner(from: &str, to: &str, file: &str) -> Result<String, String> {
                 .ok_or_else(|| format!("desktop importer is outside src/desktop/: {file}"))?,
         ),
         ("cli", _, "src/cli/doctor.rs") => "arch-core-cycles",
+        ("cli", _, "src/cli/compose.rs") => "arch-layers",
         ("cli", "research_program", _) | ("cli", _, "src/cli/research_budget.rs") => "council-followup",
         ("cli", _, _) => "arch-layers",
         ("paper" | "research_program", _, _) => "council-followup",

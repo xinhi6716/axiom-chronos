@@ -533,13 +533,9 @@ fn ruled_metadata_matches_recorded_evidence() {
             "R4 fan-out target for {module} may only lower R2-5 target"
         );
     }
-    assert_eq!(
-        data["presentation_bypass"], rules_r4["presentation_bypass"],
-        "R4 presentation_bypass must match ruled_r4.json"
-    );
-    assert_eq!(
-        data["research_bypass"], rules_r4["research_bypass"],
-        "R4 research_bypass must match ruled_r4.json"
+    assert!(
+        bypass::bypass_reference_ok(&data, &rules_r4, None),
+        "R4 bypass allowances may only shrink from the measured and ruled evidence"
     );
     let allowed = rules["upward"].as_array().expect("R2 upward list");
     for edge in data["upward"].as_array().expect("baseline upward list") {

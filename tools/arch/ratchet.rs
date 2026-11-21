@@ -116,20 +116,65 @@ pub fn measure_commit(repo: &Path, rev: &str) -> Result<Value, String> {
     Ok(measured)
 }
 
+fn source_revision(repo: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| {
+        let result = cmd("git")
+            .current_dir(repo)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .args(args)
+            .output()
+            .map_err(|e| format!("git {}: {e}", args[0]))?;
+        if !result.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args[0],
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&result.stdout).into_owned())
+    };
+    let revision = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let status = git(&[
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignored=traditional",
+        "--ignore-submodules=none",
+        "--",
+        ":(glob)src/**/*.rs",
+        ":(glob)tests/**/*.rs",
+    ])?;
+    if !status.is_empty() {
+        return Err(format!(
+            "dirty_source_tree: commit or remove Rust changes under src/ and tests/ before checking HEAD:\n{status}"
+        ));
+    }
+    Ok(revision.trim().to_owned())
+}
+
 pub fn measure_repo_cached(repo: &Path, cache_key: Option<&Path>) -> Result<Value, String> {
-    if let Some(root) = cache_key {
-        if repo == root {
-            static HEAD_CACHE: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
-            let slot = HEAD_CACHE.get_or_init(|| Mutex::new(None));
-            if let Some(hit) = slot.lock().unwrap().clone() {
-                return Ok(hit);
+    type CachedMeasurement = (PathBuf, String, Value);
+    static HEAD_CACHE: OnceLock<Mutex<Option<CachedMeasurement>>> = OnceLock::new();
+    let revision = source_revision(repo)?;
+    let slot = cache_key
+        .filter(|root| *root == repo)
+        .map(|_| HEAD_CACHE.get_or_init(|| Mutex::new(None)));
+    if let Some(slot) = slot {
+        if let Some((cached_repo, cached_revision, measured)) = slot.lock().unwrap().as_ref() {
+            if cached_repo == repo && cached_revision == &revision {
+                return Ok(measured.clone());
             }
-            let measured = axiom::slop::edges(repo).map_err(|e| format!("{e}"))?;
-            *slot.lock().unwrap() = Some(measured.clone());
-            return Ok(measured);
         }
     }
-    axiom::slop::edges(repo).map_err(|e| format!("{e}"))
+
+    let measured = axiom::slop::edges(repo).map_err(|e| format!("{e}"))?;
+    if source_revision(repo)? != revision || measured["commit"].as_str() != Some(revision.as_str()) {
+        return Err("source_revision_changed: HEAD changed while measuring architecture".into());
+    }
+    if let Some(slot) = slot {
+        *slot.lock().unwrap() = Some((repo.to_owned(), revision, measured.clone()));
+    }
+    Ok(measured)
 }
 
 pub fn extract_git_reference(repo: &Path, base: &str) -> Result<ReferencePath, String> {

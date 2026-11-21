@@ -17,8 +17,14 @@ pub struct Diagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasuredRow {
-    pub uses: usize,
+    pub uses: u64,
     pub test_only: bool,
+}
+
+impl MeasuredRow {
+    fn allows(&self, actual: &Self) -> bool {
+        actual.uses <= self.uses && (!self.test_only || actual.test_only)
+    }
 }
 
 pub type ClassMap = BTreeMap<(String, String), BTreeMap<String, MeasuredRow>>;
@@ -343,12 +349,9 @@ fn validate_single_class(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("{name}: {from} -> {to} row missing file"))?;
-            let uses = row
-                .get("uses")
-                .and_then(Value::as_u64)
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| format!("{name}: {from} -> {to} {file} uses must be >= 1"))?;
-            let _ = uses;
+            if !row.get("uses").and_then(Value::as_u64).is_some_and(|uses| uses > 0) {
+                return Err(format!("{name}: {from} -> {to} {file} uses must be >= 1"));
+            }
             if row.get("test_only").and_then(Value::as_bool).is_none() {
                 return Err(format!(
                     "{name}: {from} -> {to} {file} test_only must be boolean"
@@ -408,6 +411,23 @@ pub fn validate_bypass_classes(baseline: &Value) -> Result<(), String> {
     Ok(())
 }
 
+type AllowanceMap<'a> = BTreeMap<(&'a str, &'a str), BTreeMap<&'a str, (MeasuredRow, &'a str)>>;
+
+fn allowance_rows(list: &Value) -> Option<AllowanceMap<'_>> {
+    let mut allowed = AllowanceMap::new();
+    for edge in list.as_array()? {
+        let entry = allowed.entry((edge["from"].as_str()?, edge["to"].as_str()?)).or_default();
+        for row in edge["rows"].as_array()? {
+            let allowance = MeasuredRow {
+                uses: row["uses"].as_u64()?,
+                test_only: row["test_only"].as_bool()?,
+            };
+            entry.insert(row["file"].as_str()?, (allowance, row["owner"].as_str()?));
+        }
+    }
+    Some(allowed)
+}
+
 fn check_one_class(
     rule: &str,
     measured: &ClassMap,
@@ -415,38 +435,35 @@ fn check_one_class(
     final_check: bool,
     why_new: &str,
     fix: &str,
-) -> Vec<Diagnostic> {
-    let mut out = Vec::new();
+) -> Result<Vec<Diagnostic>, String> {
+    let allowed = baseline_arr
+        .map(|list| allowance_rows(list).ok_or_else(|| format!("cannot read {rule} rows")))
+        .transpose()?;
     if final_check {
+        let mut remaining: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
         for ((from, to), files) in measured {
-            out.push(Diagnostic {
+            remaining.insert((from, to), files.keys().map(String::as_str).collect());
+        }
+        for (edge, files) in allowed.into_iter().flatten() {
+            remaining.entry(edge).or_default().extend(files.into_keys());
+        }
+        return Ok(remaining
+            .into_iter()
+            .map(|((from, to), files)| Diagnostic {
                 rule: rule.into(),
-                modules: vec![from.clone(), to.clone()],
-                files: files.keys().cloned().collect(),
+                modules: vec![from.into(), to.into()],
+                files: files.into_iter().map(str::to_owned).collect(),
                 why: format!("--final requires {rule} to be empty (ruling-r4)"),
                 fix: fix.into(),
-            });
-        }
-        return out;
+            })
+            .collect());
     }
-    let Some(arr) = baseline_arr.and_then(Value::as_array) else {
-        return out;
+    let Some(allowed) = allowed else {
+        return Ok(Vec::new());
     };
-    let mut allowed: BTreeMap<(String, String), BTreeMap<String, bool>> = BTreeMap::new();
-    for edge in arr {
-        let from = edge["from"].as_str().unwrap_or_default().to_owned();
-        let to = edge["to"].as_str().unwrap_or_default().to_owned();
-        let entry = allowed.entry((from, to)).or_default();
-        if let Some(rows) = edge["rows"].as_array() {
-            for row in rows {
-                if let (Some(f), Some(to_flag)) = (row["file"].as_str(), row["test_only"].as_bool()) {
-                    entry.insert(f.to_owned(), to_flag);
-                }
-            }
-        }
-    }
+    let mut out = Vec::new();
     for ((from, to), files) in measured {
-        match allowed.get(&(from.clone(), to.clone())) {
+        match allowed.get(&(from.as_str(), to.as_str())) {
             None => {
                 out.push(Diagnostic {
                     rule: rule.into(),
@@ -459,9 +476,9 @@ fn check_one_class(
             Some(allowed_files) => {
                 let mut bad = Vec::new();
                 for (file, row) in files {
-                    match allowed_files.get(file) {
+                    match allowed_files.get(file.as_str()) {
                         None => bad.push(file.clone()),
-                        Some(&true) if !row.test_only => bad.push(file.clone()),
+                        Some((limit, _)) if !limit.allows(row) => bad.push(file.clone()),
                         Some(_) => {}
                     }
                 }
@@ -477,7 +494,7 @@ fn check_one_class(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn check_bypasses(
@@ -493,17 +510,17 @@ pub fn check_bypasses(
         &measured.presentation,
         baseline.get("presentation_bypass"),
         final_check,
-        "desktop and cli may depend only on base, seams, service/protocol.rs and service/client.rs (ruling-r4)",
+        "desktop and cli may depend only on base, seams, service/protocol.rs and service/client.rs; existing bypass rows cannot add uses or become production dependencies (ruling-r4)",
         "route this dependency through service/protocol.rs, service/client.rs, base or seams; never grow presentation_bypass",
-    );
+    )?;
     diagnostics.extend(check_one_class(
         "research_bypass",
         &measured.research,
         baseline.get("research_bypass"),
         final_check,
-        "research modules (paper, research_program, research_workspace) may cross their boundary only via base, seams or workshop protocol (ruling-r4)",
+        "research modules (paper, research_program, research_workspace) may cross their boundary only via base, seams or workshop protocol; existing bypass rows cannot add uses or become production dependencies (ruling-r4)",
         "route this dependency through seams::domain, base or workshop protocol; never grow research_bypass",
-    ));
+    )?);
     Ok((measured, diagnostics))
 }
 
@@ -518,76 +535,38 @@ fn class_reference_ok(
     match (ref_val, cand_val) {
         (None, None) => true,
         (None, Some(c)) => {
-            if validate_single_class(c, key).is_err() {
+            let (Some(candidate), Some(measured)) = (allowance_rows(c), measured) else {
                 return false;
-            }
-            if let Some(m) = measured {
-                check_one_class(key, m, Some(c), false, "", "").is_empty()
-            } else {
-                true
-            }
+            };
+            candidate.len() == measured.len() && measured.iter().all(|((from, to), files)| {
+                candidate.get(&(from.as_str(), to.as_str())).is_some_and(|allowed| {
+                    allowed.len() == files.len() && files.iter().all(|(file, actual)| {
+                        allowed.get(file.as_str()).is_some_and(|(row, _)| row == actual)
+                    })
+                })
+            })
         }
         (Some(_), None) => false,
         (Some(r), Some(c)) => {
-            let (Some(r_arr), Some(c_arr)) = (r.as_array(), c.as_array()) else {
+            let (Some(reference), Some(candidate)) = (allowance_rows(r), allowance_rows(c)) else {
                 return false;
             };
-            let mut r_edges: BTreeMap<(&str, &str), BTreeMap<&str, (bool, &str)>> = BTreeMap::new();
-            for edge in r_arr {
-                let (Some(from), Some(to), Some(rows)) = (
-                    edge["from"].as_str(),
-                    edge["to"].as_str(),
-                    edge["rows"].as_array(),
-                ) else {
+            for ((from, to), rows) in candidate {
+                let Some(ref_rows) = reference.get(&(from, to)) else {
                     return false;
                 };
-                let entry = r_edges.entry((from, to)).or_default();
-                for row in rows {
-                    let (Some(file), Some(test_only), Some(owner)) = (
-                        row["file"].as_str(),
-                        row["test_only"].as_bool(),
-                        row["owner"].as_str(),
-                    ) else {
+                for (file, (row, owner)) in &rows {
+                    let Some((limit, ref_owner)) = ref_rows.get(file) else {
                         return false;
                     };
-                    entry.insert(file, (test_only, owner));
-                }
-            }
-            for edge in c_arr {
-                let (Some(from), Some(to), Some(rows)) = (
-                    edge["from"].as_str(),
-                    edge["to"].as_str(),
-                    edge["rows"].as_array(),
-                ) else {
-                    return false;
-                };
-                let Some(ref_rows) = r_edges.get(&(from, to)) else {
-                    return false;
-                };
-                let mut c_files = BTreeSet::new();
-                for row in rows {
-                    let (Some(file), Some(test_only), Some(owner)) = (
-                        row["file"].as_str(),
-                        row["test_only"].as_bool(),
-                        row["owner"].as_str(),
-                    ) else {
-                        return false;
-                    };
-                    let Some(&(ref_test_only, ref_owner)) = ref_rows.get(file) else {
-                        return false;
-                    };
-                    if ref_test_only && !test_only {
+                    if !limit.allows(row) || owner != ref_owner {
                         return false;
                     }
-                    if owner != ref_owner {
-                        return false;
-                    }
-                    c_files.insert(file);
                 }
                 if let Some(m) = measured {
                     if let Some(active) = m.get(&(from.to_owned(), to.to_owned())) {
                         for active_file in active.keys() {
-                            if !c_files.contains(active_file.as_str()) {
+                            if !rows.contains_key(active_file.as_str()) {
                                 return false;
                             }
                         }
@@ -617,7 +596,7 @@ pub fn bypass_reference_ok(
     )
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_bypass_entries(
     measured: &ClassMap,
     owner_of: impl Fn(&str, &str, &str) -> Result<String, String>,
