@@ -436,7 +436,6 @@ fn scheduler_wall_clock_acceptance() {
     compare(24000, 200, true);
 }
 #[test]
-#[ignore]
 fn scheduler_wall_clock_development() {
     let _guard = setup();
     compare(900, 60, false);

@@ -38,7 +38,7 @@ fn evaluate() -> Vec<Value> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "regenerates tracked tests/fixtures/graph_seed/baseline.json on demand"]
 fn write_baseline() {
     let path = Path::new("tests/fixtures/graph_seed/baseline.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -100,7 +100,6 @@ fn scenarios_retain_baseline_and_seed_multiword_queries() {
 }
 
 #[test]
-#[ignore]
 fn print_after() {
     println!("{}", serde_json::to_string_pretty(&evaluate()).unwrap());
 }

@@ -489,7 +489,7 @@ fn comparison_negative_controls() {
 
 // The held-out source is never locked; all path rewrites and all resume work are on the copy.
 #[test]
-#[ignore]
+#[ignore = "requires private held-out store ~/.axiom/orchestrate/ml_hfo2_v2"]
 fn heldout_rram_copy() {
     let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .expect("user home is unavailable");
