@@ -7,6 +7,7 @@ use std::{
     io::{ErrorKind, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     process::Command,
+    time::Instant,
 };
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -135,13 +136,24 @@ pub(super) struct PublicationFence {
     roots: BTreeSet<PathBuf>,
     ignored: BTreeMap<PathBuf, bool>,
     files: FileStamps,
-    external_filter: Option<String>,
+    converted: Option<ConvertedScopes>,
+}
+
+struct ConvertedScopes {
+    repo: PathBuf,
+    scopes: Vec<Vec<String>>,
+    trees: Vec<String>,
 }
 
 impl PublicationFence {
-    pub(super) fn capture(repo: &Path, scopes: impl Iterator<Item = impl AsRef<str>>) -> Res<Self> {
+    pub(super) fn capture<'a>(
+        repo: &Path,
+        scopes: impl Iterator<Item = &'a Vec<String>>,
+    ) -> Res<(Self, Vec<String>)> {
         let repo = std::path::absolute(repo).map_err(io)?;
-        let mut roots: BTreeSet<_> = scopes.map(|scope| repo.join(scope.as_ref())).collect();
+        let scopes = scopes.collect::<Vec<_>>();
+        let mut roots: BTreeSet<_> = scopes.iter().flat_map(|scope| scope.iter())
+            .map(|path| repo.join(path)).collect();
         let mut controls = BTreeSet::from([repo.join(".gitignore"), repo.join(".gitattributes")]);
         for scope in &roots {
             if scope.strip_prefix(&repo).is_err()
@@ -158,7 +170,7 @@ impl PublicationFence {
             }
         }
         let scan_ignored = roots.iter().any(|path| path.is_dir());
-        let scopes = roots.clone();
+        let scope_roots = roots.clone();
         roots.extend(controls);
         if repo.join(".git").is_file() {
             roots.insert(repo.join(".git"));
@@ -205,33 +217,59 @@ impl PublicationFence {
             BTreeMap::new()
         };
         let files = file_stamps(&roots, &ignored)?;
-        let external_filter = external_filter(&repo, &scopes, &files)?;
-        Ok(Self {
+        let uses_filter = has_external_filter(&repo, &scope_roots, &files)?;
+        let trees = scoped_snapshots(&repo, scopes.iter().copied())?;
+        let converted = uses_filter.then(|| ConvertedScopes {
+            repo,
+            scopes: scopes.into_iter().cloned().collect(),
+            trees: trees.clone(),
+        });
+        Ok((Self {
             roots,
             ignored,
             files,
-            external_filter,
-        })
+            converted,
+        }, trees))
+    }
+
+    pub(super) fn with_lock<T>(&self, store: &Path, mut publish: impl FnMut() -> Res<T>) -> Res<T> {
+        use crate::orch::store::{with_lock, with_lock_until, LOCK_TIMEOUT};
+
+        let Some(converted) = &self.converted else {
+            return with_lock(store, false, publish);
+        };
+        let deadline = base::locks::Rank::Store.deadline();
+        loop {
+            base::locks::child_allowed()?;
+            if scoped_snapshots(&converted.repo, converted.scopes.iter())? != converted.trees {
+                return Err(candidate_changed());
+            }
+            match with_lock_until(store, Instant::now(), || Ok(publish())) {
+                Ok(outcome) => return outcome,
+                Err(error) if error.kind == LOCK_TIMEOUT && Instant::now() < deadline => {
+                    with_lock_until(store, deadline, || Ok(()))?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub(super) fn check(&self) -> Res<()> {
-        if let Some(driver) = &self.external_filter {
-            return Err(Failure::new(
-                "validation_key_stale",
-                format!("cannot prove the ACCEPT candidate is unchanged with Git filter {driver}"),
-            ));
-        }
         if file_stamps(&self.roots, &self.ignored)? != self.files {
-            return Err(Failure::new(
-                "validation_key_stale",
-                "ACCEPT candidate changed before evidence publication",
-            ));
+            return Err(candidate_changed());
         }
         Ok(())
     }
 }
 
-fn external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) -> Res<Option<String>> {
+fn candidate_changed() -> Failure {
+    Failure::new(
+        "validation_key_stale",
+        "ACCEPT candidate changed before evidence publication",
+    )
+}
+
+fn has_external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) -> Res<bool> {
     let config = git_output(repo, None, &["config", "--null", "--list"])?;
     let drivers: BTreeSet<_> = config
         .split_terminator('\0')
@@ -242,7 +280,7 @@ fn external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) 
         })
         .collect();
     if drivers.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     let paths = Index(std::env::temp_dir().join(format!(
         "orch-filter-paths-{}-{}",
@@ -280,10 +318,10 @@ fn external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) 
         let _name = fields.next();
         let driver = fields.next().ok_or_else(|| invalid("incomplete Git attributes"))?;
         if drivers.contains(driver) {
-            return Ok(Some(driver.to_owned()));
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 fn file_stamps(roots: &BTreeSet<PathBuf>, ignored: &BTreeMap<PathBuf, bool>) -> Res<FileStamps> {

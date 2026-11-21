@@ -110,6 +110,7 @@ tests = [
   { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "95cceeb5", platforms = ["windows"] },
   { fn = "tests/accept_gate.rs::am122_accept_refuses_verify_during_its_command", first = "95cceeb5", platforms = ["windows"] },
   { fn = "tests/accept_gate.rs::am122_accept_refuses_changed_clean_filter_outside_paths", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_accept_publishes_with_unchanged_clean_filter", first = "98c47d22", platforms = ["windows"] },
   { fn = "tests/accept_gate.rs::am110_ci_red_is_terminal_even_without_full_evidence", first = "5e36b949", platforms = ["windows"] },
   { fn = "tests/accept_gate.rs::am110_ci_unknown_exit_keeps_merge_retryable", first = "5e36b949", platforms = ["windows"] },
 ]
@@ -273,9 +274,12 @@ module = "accept-gate"
 today = "mechanism"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/evidence/full.rs::integration_gate"]
+code = ["src/orch/evidence/full.rs::integration_gate", "src/orch/evidence/full.rs::suite_plan"]
 tests = [
   { fn = "tests/accept_gate.rs::integration_gate_refuses_pass_on_different_tree", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/accept_gate.rs::am125_merge_fulltest_excludes_f8_even_if_declared", first = "98c47d22", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_f8_fulltest_runs_the_declared_release_suite", first = "98c47d22", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_release_stage_changes_registry_coverage_and_execution", first = "f5ec673c", platforms = ["windows"] },
 ]
 
 [[entry]]

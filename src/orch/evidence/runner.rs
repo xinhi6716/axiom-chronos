@@ -145,8 +145,7 @@ pub(in crate::orch) fn record_accept_with_lane(
     )?;
     let scopes_and_module = briefs_and_scopes.iter().map(|(_, scope)| scope)
         .chain(std::iter::once(&m.paths));
-    let fence = snapshots::PublicationFence::capture(repo, scopes_and_module.clone().flatten())?;
-    let mut trees = snapshots::scoped_snapshots(repo, scopes_and_module)?;
+    let (fence, mut trees) = snapshots::PublicationFence::capture(repo, scopes_and_module)?;
     if trees.pop().as_deref() != Some(candidate.as_str()) {
         return Err(Failure::new(
             "validation_key_stale",

@@ -30,7 +30,7 @@ pub(super) fn append_accept_checks(
     output: &str,
     candidate: &snapshots::PublicationFence,
 ) -> Res<()> {
-    let snapshot = with_lock(store, false, || {
+    let snapshot = candidate.with_lock(store, || {
         let units = accept_fence(store, spec, checks)?;
         let histories = accept_histories(store, &units)?;
         for check in checks {
@@ -84,7 +84,7 @@ pub(super) fn append_accept_checks(
         }
         planned_trees.insert(unit, check.row.commit.as_str());
     }
-    with_lock(store, false, || {
+    candidate.with_lock(store, || {
         let units = accept_fence(store, spec, checks)?;
         let histories = accept_histories(store, &units)?;
         let current = carry_snapshot(store, &units, histories)?;
