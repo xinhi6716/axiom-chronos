@@ -92,6 +92,16 @@ const RAIL_WIDTH: f32 = 80.0;
 const RAIL_DIVIDER_WIDTH: f32 = 60.0;
 const VISIBLE: f32 = 1.0;
 
+struct RailButton(Button);
+
+impl InteractiveElement for RailButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for RailButton {}
+
 /// How far a new screen drifts up into place as it crossfades in.
 const SCREEN_DRIFT: f32 = 10.0;
 
@@ -291,11 +301,10 @@ impl Shell {
                 cx.notify();
             }))
             .child(
-                Button::new(id)
+                RailButton(Button::new(id)
                     .track_focus(&focus.clone().tab_stop(true))
                     .custom(colors)
                     .selected(active)
-                    .aria_selected(active)
                     .w(px(RAIL_ITEM_WIDTH))
                     .h(px(RAIL_ITEM_HEIGHT))
                     .rounded(theme::RADIUS)
@@ -324,7 +333,9 @@ impl Shell {
                                     .when(count > 0, |this| this.child(count_badge(count, &t, d))),
                             )
                             .child(tr(cx, T, label)),
-                    ),
+                    ))
+                    .aria_selected(active)
+                    .0,
             )
             .when(shows_underline(lit), |this| {
                 this.child(
