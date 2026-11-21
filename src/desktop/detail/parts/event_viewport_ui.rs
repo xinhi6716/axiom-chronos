@@ -16,7 +16,6 @@ mod tests {
     };
 
     const ROWS: usize = 60_000;
-    const LAST_UNIT: &str = "last-module-unit-fixture";
 
     fn event_rows(window: &Window) -> Vec<(usize, TextSnapshot)> {
         texts(window)
@@ -90,8 +89,8 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
-    fn check_event_construction() -> usize {
-        let built = Shell::take_built_detail_event_rows();
+    fn check_event_construction(rows: &std::cell::Cell<usize>) -> usize {
+        let built = rows.replace(0);
         assert!(
             built <= 40,
             "a Detail frame must construct at most 40 event rows, built {built}"
@@ -114,11 +113,11 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 #[cfg(debug_assertions)]
-                Shell::take_built_detail_event_rows();
+                let measured_rows = AppState::observe_detail_event_rows(cx);
                 window.refresh();
                 window.render_frame(cx);
                 #[cfg(debug_assertions)]
-                let mut constructed = check_event_construction() > 0;
+                let mut constructed = check_event_construction(&measured_rows) > 0;
                 let before = event_rows(window);
                 assert!(
                     before.iter().any(|(index, _)| *index == ROWS - 1),
@@ -138,7 +137,7 @@ mod tests {
                 for _ in 0..12 {
                     scroll(window, cx, position, 195.);
                     #[cfg(debug_assertions)]
-                    { constructed |= check_event_construction() > 0; }
+                    { constructed |= check_event_construction(&measured_rows) > 0; }
                 }
                 let after = event_rows(window);
                 assert!(
@@ -148,7 +147,7 @@ mod tests {
                 for _ in 0..4 {
                     scroll(window, cx, position, 6_000_000.);
                     #[cfg(debug_assertions)]
-                    { constructed |= check_event_construction() > 0; }
+                    { constructed |= check_event_construction(&measured_rows) > 0; }
                 }
                 let end = event_rows(window);
                 assert!(
@@ -172,10 +171,11 @@ mod tests {
         let run = &mut state.runs[0];
         let template = run.units[0].clone();
         let start = run.units.len();
-        run.units.extend((0..80).map(|i| {
+        let additional_units = 80;
+        run.units.extend((0..additional_units).map(|i| {
             let mut unit = template.clone();
             unit.id = format!("extra-unit-{i}").into();
-            unit.title = if i == 79 { LAST_UNIT.into() } else { unit.id.clone() };
+            unit.title = unit.id.clone();
             unit
         }));
         run.modules[0].units.extend(start..run.units.len());
@@ -185,12 +185,28 @@ mod tests {
             .update(cx, |_, window, cx| {
                 window.refresh();
                 window.render_frame(cx);
+                let page = ElementId::from(("module-page", 0usize));
+                let last = ElementId::from(("unit-row", start + additional_units - 1));
                 let last_visible = |window: &Window| {
-                    texts(window).iter().any(|text| text.visible() && text.text() == LAST_UNIT)
+                    window.elements().iter().any(|element| {
+                        element.visible()
+                            && element.path().contains(&page)
+                            && element.path().contains(&last)
+                    })
                 };
                 assert!(!last_visible(window), "the last unit must start below the module viewport");
-                let panel = window.try_find("run.overview").expect("Run overview panel");
-                let position = panel.bounds().center();
+                let back = ElementId::from("detail-back");
+                let position = window
+                    .elements()
+                    .into_iter()
+                    .find(|element| {
+                        element.visible()
+                            && element.path().contains(&page)
+                            && element.path().contains(&back)
+                    })
+                    .expect("the module page must show its back button before scrolling")
+                    .bounds()
+                    .center();
                 scroll(window, cx, position, 12_000.);
                 assert!(
                     last_visible(window),

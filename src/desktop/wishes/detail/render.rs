@@ -1,15 +1,18 @@
 use super::*;
 
 #[cfg(debug_assertions)]
-thread_local! {
-    static BUILT_EVENT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+struct BuiltEventRows(std::rc::Rc<std::cell::Cell<usize>>);
 
 #[cfg(debug_assertions)]
-impl crate::desktop::Shell {
+impl Global for BuiltEventRows {}
+
+#[cfg(debug_assertions)]
+impl crate::desktop::model::AppState {
     #[doc(hidden)]
-    pub fn take_built_detail_event_rows() -> usize {
-        BUILT_EVENT_ROWS.replace(0)
+    pub fn observe_detail_event_rows(cx: &mut App) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let rows = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.set_global(BuiltEventRows(rows.clone()));
+        rows
     }
 }
 
@@ -219,7 +222,9 @@ impl Detail {
             return div().into_any_element();
         };
         #[cfg(debug_assertions)]
-        BUILT_EVENT_ROWS.with(|count| count.set(count.get() + 1));
+        if let Some(BuiltEventRows(count)) = cx.try_global::<BuiltEventRows>() {
+            count.set(count.get() + 1);
+        }
         let tokens = cx.tokens();
         let density = theme::density(cx);
         let spacing = theme::space(density, Step::Sm);
