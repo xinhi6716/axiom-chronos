@@ -1,14 +1,4 @@
 [[entry]]
-id = "PM-22"
-module = "prompts"
-today = "partial"
-# Registry owns release pre-approvals. The hook's refusal is verified here.
-state = "planned"
-adds_change = true
-code = ["src/hook/policy.rs::shell_reason", "src/engine/approvals.rs::execute"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "beta1-red" }]
-
-[[entry]]
 id = "PL-023"
 module = "prompts"
 today = "partial"
