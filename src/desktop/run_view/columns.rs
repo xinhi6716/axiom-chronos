@@ -161,9 +161,14 @@ impl Render for RunView {
         let widths = self.current_widths(available, cx);
         self.restored = true;
         let graph = self.graph_column(run, &mut driver, cx).into_any_element();
-        let details = self.details_column(run, &state.selection, &mut driver, cx).into_any_element();
+        let details = self.details_column(run, &state.selection, cx).into_any_element();
         let split = split(available, widths);
         let arrangement = layout::split::arrange(layout::Breakpoint::of(available), &split);
+        let (graph, details) = if arrangement == layout::split::Arrangement::Side {
+            (self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
+        } else {
+            (graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
+        };
         let checklist = panel("run.checklist", column(self.todo.clone()).bg(t.surface));
         let graph = panel("run.graph", graph);
         let details = panel("run.details", details);

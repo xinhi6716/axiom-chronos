@@ -624,7 +624,7 @@ pub struct RunView {
     hidden_summaries: HashSet<SharedString>,
     glows: motion::Glows<SharedString>,
     hovered: Option<SharedString>,
-    details_height: std::rc::Rc<std::cell::Cell<f32>>,
+    overview_height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl RunView {
@@ -668,7 +668,7 @@ impl RunView {
             report_open: false,
             glows: motion::Glows::new(Pace::Glow),
             hovered: None,
-            details_height: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            overview_height: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             state,
         };
         this.settle_first_day(cx);

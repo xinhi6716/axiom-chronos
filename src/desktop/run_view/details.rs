@@ -1,4 +1,4 @@
-//! The details column: the board, live activity, notices and the details panel, plus the header above the columns.
+//! The overview board, live activity, notices, details panel and Run header.
 use super::*;
 
 const ONE_LINE_CHARS: usize = 400;
@@ -7,22 +7,17 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::component::ElementExt as _;
 
 impl RunView {
-    /// The details panel, with its "say something about this" action when a message can reach the run.
-    pub(super) fn details_column(&self, run: &Run, selection: &Selection, driver: &mut motion::Driver, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn with_overview(&self, content: AnyElement, run: &Run, selection: &Selection, driver: &mut motion::Driver, cx: &Context<Self>) -> AnyElement {
         let t = cx.tokens();
-        let can_say = work::offer(run.status, run.hosted, run.cwd.is_some(), run.report.is_some()).entry
-            == work::Entry::Interjection;
-        let subject = work::subject_of(run, selection).filter(|_| can_say);
-        let state = self.state.clone();
         let app = self.state.read(cx);
         let runs = board_runs_with_prefs(app, &settings::Store::current(cx).ux);
         let d = theme::density(cx);
         let padding = f32::from(theme::space(d, Step::Sm));
-        let height = self.details_height.get();
+        let height = self.overview_height.get();
         let layout_height = layout_height(height, app.ux.seams.interjections.is_some(), padding);
         let layout = board_layout(layout_height, runs.len(), runs.iter().filter(|&&i| needs_you(&app.runs[i])).count(), padding)
-            .filter(|_| *selection == Selection::None && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty() && app.ux.approvals.errors.is_empty());
-        let measured_height = self.details_height.clone();
+            .filter(|_| *selection == Selection::None);
+        let measured_height = self.overview_height.clone();
         let board = layout.map(|layout| {
             let levels: std::collections::HashMap<SharedString, f32> = runs.iter()
                 .map(|&i| { let key = app.runs[i].session.clone(); let value = self.glows.value(&key, driver); (key, value) }).collect();
@@ -87,16 +82,28 @@ impl RunView {
                 live_cards.push(activity::who_running(rows, lang, &t, d, watch));
             }
         }
+        v_flex()
+            .size_full()
+            .on_prepaint(move |bounds, window, _| {
+                let height = f32::from(bounds.size.height);
+                if measured_height.replace(height) != height { window.request_animation_frame(); }
+            })
+            .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
+            .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
+                .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
+            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content))
+            .into_any_element()
+    }
+
+    /// The details panel, with its "say something about this" action when a message can reach the run.
+    pub(super) fn details_column(&self, run: &Run, selection: &Selection, cx: &Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let can_say = work::offer(run.status, run.hosted, run.cwd.is_some(), run.report.is_some()).entry
+            == work::Entry::Interjection;
+        let subject = work::subject_of(run, selection).filter(|_| can_say);
+        let state = self.state.clone();
         column(
-            v_flex()
-                .size_full()
-                .on_prepaint(move |bounds, window, _| {
-                    let height = f32::from(bounds.size.height);
-                    if measured_height.replace(height) != height { window.request_animation_frame(); }
-                })
-                .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
-                .when(!live_cards.is_empty() && app.ux.approvals.receipts.is_empty() && app.ux.approvals.in_flight.is_empty() && app.ux.approvals.errors.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
-                    .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
+            v_flex().size_full()
                 .child(div().flex_1().min_h_0().w_full().child(self.detail.clone()))
                 .when_some(subject, |this, subject| {
                     this.child(
