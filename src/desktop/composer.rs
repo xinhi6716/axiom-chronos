@@ -1,7 +1,10 @@
 //! The New wish dialog: choose a project, say what you want, start. Typing `@` in the wish offers
 //! the project's files and folders, so a wish can name exactly what it is about.
-use super::control::{ask, Ask};
 use super::i18n::{fill, tr, Table};
+use super::model::facade::{
+    settings::Store,
+    work::{ask, Ask},
+};
 use super::model::*;
 use super::motion::{self, Driver};
 use super::palette::{self, in_area, key_cap, marked, Area};
@@ -100,6 +103,9 @@ const TURNS_INPUT_W: f32 = 96.;
 const ICON_SMALL: f32 = 12.;
 const ICON_MEDIUM: f32 = 13.;
 const ICON_LARGE: f32 = 14.;
+const DEMO_MIN_WIDTH: f32 = 1100.;
+const DEMO_MIN_HEIGHT: f32 = 700.;
+const DEMO_RESEARCH_DELAY_MS: u64 = 1500;
 /// The list's header, footer and padding, which sit outside its scrolling rows.
 const MENTION_CHROME: f32 = 84.;
 /// Kept between the list and the window's bottom edge.
@@ -485,8 +491,8 @@ impl Composer {
     }
 
     fn verdict(&self, cx: &App) -> Result<Ready, Blocked> {
-        if super::settings::Store::current(cx).codex_limit().is_err() { return Err(Blocked::BadCodexLimit); }
-        if self.research.is_on() && super::settings::Store::current(cx).council_budgets.validate().is_err() { return Err(Blocked::BadBudgets); }
+        if Store::current(cx).codex_limit().is_err() { return Err(Blocked::BadCodexLimit); }
+        if self.research.is_on() && Store::current(cx).council_budgets.validate().is_err() { return Err(Blocked::BadBudgets); }
         validate(self.folder.is_some(), &self.check, &self.wish.read(cx).value(), &self.turns.read(cx).value())
     }
 
@@ -498,9 +504,9 @@ impl Composer {
             cx.notify();
             return;
         }
-        let budgets=super::settings::Store::current(cx).council_budgets.validate().unwrap_or_default();
+        let budgets=Store::current(cx).council_budgets.validate().unwrap_or_default();
         let mut request = request(cwd, ready, self.creative, &self.research, budgets);
-        request.codex_max_parallel = super::settings::Store::current(cx).codex_limit().ok();
+        request.codex_max_parallel = Store::current(cx).codex_limit().ok();
         self.state.update(cx, |s, cx| {
             s.set_view(Screen::Run, cx);
             s.start_wish(request, cx);
@@ -533,7 +539,7 @@ impl Composer {
         let Some(scene) = self.state.read(cx).scene.clone() else { return };
         let Some(scene) = scene.strip_prefix("compose") else { return };
         let scene = scene.strip_suffix("-min").map_or(scene, |base| {
-            window.resize(size(px(1100.), px(700.)));
+            window.resize(size(px(DEMO_MIN_WIDTH), px(DEMO_MIN_HEIGHT)));
             base
         });
         self.state.update(cx, |s, _| s.composing = true);
@@ -583,7 +589,7 @@ impl Composer {
                 // Shows the dialog off for a moment, then turns the switch on as a click would.
                 fill(self, window, cx);
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    cx.background_executor().timer(Duration::from_millis(DEMO_RESEARCH_DELAY_MS)).await;
                     let _ = this.update(cx, |this, cx| {
                         this.research.set(true, motion::now(cx));
                         cx.notify();
@@ -611,7 +617,7 @@ impl Composer {
             "-at" => {
                 // Points the dialog at this source tree and types the start of a file name.
                 let text = "讓指令面板先列出名稱完全相同的結果，參考 @desk";
-                self.set_folder(Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))), cx);
+                self.set_folder(Some(demo_mention_folder()), cx);
                 self.wish.update(cx, |s, cx| {
                     s.set_value(text, window, cx);
                     s.set_selected_range(text.len()..text.len(), cx);
@@ -629,6 +635,10 @@ impl Composer {
         }
         cx.notify();
     }
+}
+
+fn demo_mention_folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 impl Render for Composer {
