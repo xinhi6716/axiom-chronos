@@ -6,6 +6,8 @@
 //! (5-minute and 1-hour cache writes) and Haiku 5.5 (both prompt-length tiers).
 //!
 //! Codex source: https://developers.openai.com/api/docs/pricing, read 2026-11-10.
+//! GPT-6.2 standard rates (AM-32, 2026-11-20): docs.litellm.ai/blog/gpt-6-2-astra-sol,
+//! aipricing.guru, and aicatchup.com.
 
 pub const PRICES_AS_OF: &str = "2026-11-09";
 pub const PRICES_SOURCE: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
@@ -25,6 +27,8 @@ pub struct CodexUsage {
 // USD per million tokens: model, input, cached input, output.
 #[rustfmt::skip]
 const CODEX_RATES: &[(&str, f64, f64, f64)] = &[
+    ("gpt-6.2-sol",    2.0,  0.10,  10.0),
+    ("gpt-6.2-astra",  8.0,  0.40,  40.0),
     ("gpt-6-astra",   10.0,  1.0,   50.0), // gpt-6-astra
     ("gpt-6.1-sol",    2.0,  0.1,   10.0), // gpt-6.1-sol
     ("gpt-6.1-terra",  1.0,  0.05,   5.0), // gpt-6.1-terra
@@ -68,6 +72,8 @@ pub fn council_usd(model: &str, input: u64, cached_input: u64, output: u64) -> O
 
 /// Standard Gemini USD/million prices from https://aistudio.google.com/docs/pricing,
 /// read 2026-11-16. Argon doubles on 2026-12-01; effort does not affect prices.
+/// Neon standard rates, including thinking at the output rate:
+/// https://aistudio.google.com/docs/pricing#gemini-4-neon (2026-11-21, Plan B source record).
 /// The date is the call date in YYYY-MM-DD format.
 pub fn council_usd_on(model: &str, date: &str, input: u64, cached_input: u64, output: u64) -> Option<f64> {
     let cached = cached_input.min(input);
@@ -97,6 +103,7 @@ pub fn council_usd_on(model: &str, date: &str, input: u64, cached_input: u64, ou
         .filter(|(_, effort)| matches!(*effort, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
         .map_or(model, |(base, _)| base);
     let (i, c, o) = match model {
+        "gemini-4-neon" => (3.0, 0.15, 15.0),
         "gemini-4-argon" if date >= "2026-12-01" => (4.0, 0.2, 20.0),
         "gemini-4-argon" => (2.0, 0.1, 10.0),
         "gemini-4-hydrogen" => (1.5, 0.075, 7.5),
@@ -325,10 +332,20 @@ mod codex_tests {
                     .into_iter()
                     .zip(rates)
             {
-                let usage = CodexUsage { input, cached_input, output };
-                assert_eq!(codex_usd(model, &usage), Some(rate),
-                    "AM-32: Codex runtime must price {model} at the approved list rate for {usage:?}");
-                assert_eq!(council_usd_on(model, "2026-11-21", input, cached_input, output), Some(rate));
+                let usage = CodexUsage {
+                    input,
+                    cached_input,
+                    output,
+                };
+                assert_eq!(
+                    codex_usd(model, &usage),
+                    Some(rate),
+                    "AM-32: Codex runtime must price {model} at the approved list rate for {usage:?}"
+                );
+                assert_eq!(
+                    council_usd_on(model, "2026-11-21", input, cached_input, output),
+                    Some(rate)
+                );
             }
         }
     }
