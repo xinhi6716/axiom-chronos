@@ -202,12 +202,17 @@ pub(super) fn save_report_with_comparison(
     let dir = crate::laya::laya_dir(home).join("eval");
     fs::create_dir_all(&dir).map_err(io)?;
     let path = dir.join(filename);
-    let data = serde_json::to_vec_pretty(&Report { eval: r, routing_comparison: comparison })
-        .map_err(json)?;
+    let data = serde_json::to_vec_pretty(&Report {
+        eval: r,
+        routing_comparison: comparison,
+    })
+    .map_err(json)?;
     if r.split == "acceptance" {
         let _lock = crate::orch::store::lock_store(&dir)?;
         match fs::symlink_metadata(&path) {
-            Ok(_) => return Err(Failure::new("acceptance_already_scored", "acceptance already scored")),
+            Ok(_) => {
+                return Err(Failure::new("acceptance_already_scored", "acceptance already scored"));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(io(e)),
         }

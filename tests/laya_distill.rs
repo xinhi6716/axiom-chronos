@@ -693,20 +693,24 @@ fn active_mode_refused_without_evidence() {
     let error = router::save_config(&home, &config).unwrap_err();
     assert_eq!(error.kind, "laya_pd3_refused", "saving active mode rechecks current evidence");
     assert_eq!(fs::read_to_string(&config_path).unwrap(), active.to_string());
+    let recovery = laya_command(&home).args(["shadow", "off"]).output().unwrap();
+    assert!(recovery.status.success(), "a stale active setting can always be switched off: {}", stderr(&recovery));
+    assert_eq!(router::load_config(&home).unwrap().mode, router::Mode::Off);
 }
 
 #[test]
 fn promote_requires_pd3_at_both_entry_points_and_reports_shadow_status() {
-    let (temp, home, _, _) = dirs();
+    let (temp, home, store, _) = dirs();
     let config = setup_model(&home);
     let (hash, path) = acceptance_path(&home, &config);
     let acceptance = acceptance_report(&hash);
-    fs::write(path, serde_json::to_vec(&acceptance).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&acceptance).unwrap()).unwrap();
     let repo = temp.path().join("unused-repo");
-    let result = laya_command(&home)
+    let promote = || laya_command(&home)
         .args(["promote", "routing", "--confirm", "routing", "--repo"])
         .arg(&repo)
         .output().unwrap();
+    let result = promote();
     let msg = stderr(&result);
     assert!(!result.status.success() && msg.contains("laya_pd3_refused")
         && msg.contains("calibration.json") && msg.contains("held-out routing comparison"),
@@ -717,6 +721,15 @@ fn promote_requires_pd3_at_both_entry_points_and_reports_shadow_status() {
         &shadow::load_thresholds(None).unwrap().0, Some(&confirmation), "2026-11-21")
         .unwrap_err();
     assert_eq!(error.kind, "laya_pd3_refused", "library promotion cannot bypass PD3");
+    assert!(!home.join("laya/promotion.json").exists());
+
+    improving(&store);
+    let result = run(&home, &home.join("laya/distill"), &[&store], false);
+    assert!(result.status.success(), "calibration fixture must produce evidence: {}", stderr(&result));
+    save_comparison(&path, &hash, 2);
+    let result = promote();
+    assert!(!result.status.success() && stderr(&result).contains("not_git_repo"),
+        "both valid artifacts allow promotion to reach ordinary repo validation: {}", stderr(&result));
     assert!(!home.join("laya/promotion.json").exists());
 
     fs::write(home.join("laya/promotion.json"), json!({"types": {"routing": {

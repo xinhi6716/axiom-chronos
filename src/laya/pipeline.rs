@@ -295,19 +295,28 @@ fn routing_comparison(
     model_version: &str,
 ) -> Option<RoutingComparison> {
     let routing = DecisionKind::Routing;
-    let mut labels: HashMap<_, _> = rows.iter().filter(|row| row.meta.kind == routing)
+    let mut labels: HashMap<_, _> = rows
+        .iter()
+        .filter(|row| row.meta.kind == routing)
         .filter_map(|row| Some((row.meta.record.as_str(), row.expected[routing.as_str()].as_str()?)))
         .collect();
     let mut comparison = RoutingComparison::default();
     let mut answered = false;
-    for record in records.iter().filter(|r| r.kind == routing && r.mode == "shadow" && r.executed == "claude") {
-        let Some(actual) = labels.remove(record.id.as_str()) else { continue };
+    for record in records
+        .iter()
+        .filter(|r| r.kind == routing && r.mode == "shadow" && r.executed == "claude")
+    {
+        let Some(actual) = labels.remove(record.id.as_str()) else {
+            continue;
+        };
         if !routing.labels().contains(&record.claude.as_str()) {
             continue;
         }
         comparison.samples += 1;
         comparison.current_matches += usize::from(record.claude == actual);
-        let predicted = record.laya.as_ref()
+        let predicted = record
+            .laya
+            .as_ref()
             .filter(|side| side.model_version == model_version)
             .map(|side| &side.prediction)
             .filter(|p| p.abstain == super::infer::Abstain::Answer)
@@ -437,7 +446,11 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
             let ids: HashSet<_> = rows.iter().map(|r| r.meta.record.as_str()).collect();
             let records: Vec<_> = records.into_iter().filter(|r| ids.contains(r.id.as_str())).collect();
             let outcomes = source.outcomes()?;
-            let comparison = (split == Split::Acceptance).then(|| routing_comparison(&records, rows, &model_version)).flatten();
+            let comparison = if split == Split::Acceptance {
+                routing_comparison(&records, rows, &model_version)
+            } else {
+                None
+            };
             let report = EvalReport { model_hash: hash, split: split_name.into(), thresholds_sha256: digest, metrics: shadow::metrics(&records, &outcomes, thresholds.ece_bins), ts_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64 };
             shadow::save_report_with_comparison(home, &report, comparison)?;
             println!("type\tsamples\tagreement");

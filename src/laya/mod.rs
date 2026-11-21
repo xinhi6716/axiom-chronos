@@ -10,7 +10,10 @@ mod distill;
 
 use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[track_caller]
 pub fn home_from_env() -> crate::base::Res<PathBuf> {
@@ -50,12 +53,19 @@ fn evidence<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn acceptance_path(home: &Path, model_hash: &str) -> PathBuf {
-    laya_dir(home).join("eval").join(format!("{model_hash}-acceptance.json"))
+    laya_dir(home)
+        .join("eval")
+        .join(format!("{model_hash}-acceptance.json"))
 }
 
 fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res<String> {
-    let model_dir = config.model_dir.clone().unwrap_or_else(|| laya_dir(home).join("model"));
-    let version = ort::read_manifest(&model_dir).ok().map(|manifest| manifest.model_version);
+    let model_dir = config
+        .model_dir
+        .clone()
+        .unwrap_or_else(|| laya_dir(home).join("model"));
+    let version = ort::read_manifest(&model_dir)
+        .ok()
+        .map(|manifest| manifest.model_version);
     let model_hash = ort::sha256_file(&model_dir.join("axiom-laya.json")).ok();
     let calibration_path = laya_dir(home).join("distill").join("calibration.json");
     let calibration = evidence::<CalibrationEvidence>(&calibration_path);
@@ -85,6 +95,9 @@ fn require_promotion_evidence(home: &Path, config: &router::RouterConfig) -> Res
     }
     match model_hash {
         Some(hash) if missing.is_empty() => Ok(hash),
-        _ => Err(Failure::new("laya_pd3_refused", format!("missing valid evidence: {}", missing.join("; ")))),
+        _ => Err(Failure::new(
+            "laya_pd3_refused",
+            format!("missing valid evidence: {}", missing.join("; ")),
+        )),
     }
 }
