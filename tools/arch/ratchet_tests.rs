@@ -30,11 +30,21 @@ fn upward_fixture() -> (tempfile::TempDir, serde_json::Value) {
 fn gate_rejects_uncommitted_and_untracked_source() {
     let (dir, _) = upward_fixture();
     let repo = dir.path();
+    fs::write(
+        repo.join(".git/info/exclude"),
+        "/src/lower/ignored.rs\n/tests/__pycache__/\n",
+    )
+    .unwrap();
+    fs::create_dir_all(repo.join("tests/__pycache__")).unwrap();
+    fs::write(repo.join("tests/__pycache__/generated.pyc"), []).unwrap();
     let baseline = repo.join("baseline.json");
     let opts = ratchet::CheckOptions::default();
     let check = || ratchet::check_repo_inner(repo, &baseline, &opts, Some(repo));
     let clean = check();
-    assert_eq!(clean.code, 0, "clean source must pass: {clean:?}");
+    assert_eq!(
+        clean.code, 0,
+        "clean Rust source must pass with ignored Python bytecode present: {clean:?}"
+    );
     let assert_dirty = |path: &str, state: &str| {
         let outcome = check();
         assert_eq!(
@@ -50,6 +60,9 @@ fn gate_rejects_uncommitted_and_untracked_source() {
     fs::write(repo.join("src/lower/new.rs"), "use crate::upper::Item;").unwrap();
     assert_dirty("src/lower/new.rs", "untracked");
     fs::remove_file(repo.join("src/lower/new.rs")).unwrap();
+    fs::write(repo.join("src/lower/ignored.rs"), "use crate::upper::Item;").unwrap();
+    assert_dirty("src/lower/ignored.rs", "ignored");
+    fs::remove_file(repo.join("src/lower/ignored.rs")).unwrap();
     let tracked = "src/lower/mod.rs";
     fs::write(repo.join(tracked), "use crate::upper::Item;").unwrap();
     assert_dirty(tracked, "unstaged");
@@ -378,11 +391,21 @@ fn potato_bypass_reference_only_shrinks_and_final_requires_empty() {
     assert!(raised.stdout.contains("rule: baseline_growth"));
 
     fs::write(repo.join("src/desktop/mod.rs"), "").unwrap();
+    fs::write(&bp, base_row.to_string()).unwrap();
+    git_init_and_commit(repo, "remove the source import while keeping its allowance");
+    let stale = ratchet::check_repo(
+        repo, &bp, &ratchet::CheckOptions { final_check: true, ..Default::default() },
+    );
+    assert_eq!(
+        stale.code, 1,
+        "R4 final: a stale bypass allowance must be removed even with no measured import: {stale:?}"
+    );
+    assert!(stale.stdout.contains("rule: presentation_bypass"));
+
     let mut shrunk = base_row.clone();
     shrunk["presentation_bypass"] = json!([]);
     shrunk["fan_out"] = json!({});
     fs::write(&bp, serde_json::to_string_pretty(&shrunk).unwrap()).unwrap();
-    git_init_and_commit(repo, "remove bypass");
     let clean = ratchet::check_repo(
         repo,
         &bp,
