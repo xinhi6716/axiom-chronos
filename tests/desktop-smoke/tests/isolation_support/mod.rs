@@ -204,29 +204,37 @@ pub struct Launched {
     exe: PathBuf,
     home: PathBuf,
     since: u64,
+    detached: bool,
     recorded_service: Mutex<Option<(u32, u64)>>,
 }
 pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched {
-    try_launch(exe, home, args, stderr).unwrap_or_else(|error| panic!("{error}"))
+    let path = registry();
+    let launch = (|| {
+        let chosen = launch_place(&try_monitors()?)?;
+        FIRST.call_once(|| sweep_stale(&path));
+        spawn_isolated(exe, home, args, stderr, &path, chosen).map(|(launched, _)| launched)
+    })();
+    launch.unwrap_or_else(|error: String| panic!("{error}"))
 }
-fn try_launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Result<Launched, String> {
-    let chosen = launch_place(&try_monitors()?)?;
-    FIRST.call_once(|| {
-        let observed = std::cell::Cell::new(None);
-        sweep(
-            &registry(),
-            &|pid| {
-                let start = creation_time(pid);
-                observed.set(start.map(|s| (pid, s)));
-                start
-            },
-            &|pid| {
-                if let Some((_, start)) = observed.get().filter(|(seen, _)| *seen == pid) {
-                    stop_if_same(pid, start);
-                }
-            },
-        );
-    });
+pub fn sweep_stale(path: &Path) {
+    let observed = std::cell::Cell::new(None);
+    sweep(
+        path,
+        &|pid| {
+            let start = creation_time(pid);
+            observed.set(start.map(|s| (pid, s)));
+            start
+        },
+        &|pid| {
+            if let Some((_, start)) = observed.get().filter(|(seen, _)| *seen == pid) {
+                stop_if_same(pid, start);
+            }
+        },
+    );
+}
+fn spawn_isolated(
+    exe: &Path, home: &Path, args: &[&str], stderr: Stdio, path: &Path, chosen: Place,
+) -> Result<(Launched, u64), String> {
     let since = filetime(SystemTime::now());
     let child = axiom::base::proc::cmd(exe)
         .args(args)
@@ -244,6 +252,7 @@ fn try_launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Result<L
         exe: exe.to_owned(),
         home: home.to_owned(),
         since,
+        detached: false,
         recorded_service: Mutex::new(None),
     };
     homes()
@@ -251,12 +260,9 @@ fn try_launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Result<L
         .unwrap_or_else(|e| e.into_inner())
         .insert(home.to_owned(), since);
     let pid = launched.child.id();
-    record(
-        &registry(),
-        pid,
-        creation_time(pid).expect("read launched process creation time"),
-    );
-    Ok(launched)
+    let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
+    record(path, pid, start);
+    Ok((launched, start))
 }
 struct Search {
     pid: u32,
@@ -295,13 +301,15 @@ pub fn launch_detached(
     home: &Path,
     args: &[&str],
     stderr: Stdio,
-) -> Result<(u32, u64, Place), String> {
-    let launched = try_launch(exe, home, args, stderr)?;
+    path: &Path,
+    save: impl FnOnce(u32, u64, Place) -> Result<(), String>,
+) -> Result<(u32, Place), String> {
+    let chosen = launch_place(&try_monitors()?)?;
+    let (mut launched, start) = spawn_isolated(exe, home, args, stderr, path, chosen)?;
     let pid = launched.child.id();
-    let place = launched.place;
-    let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
-    std::mem::forget(launched);
-    Ok((pid, start, place))
+    save(pid, start, chosen)?;
+    launched.detached = true;
+    Ok((pid, chosen))
 }
 pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
     stop_if_same(pid, start);
@@ -349,6 +357,9 @@ impl Launched {
 }
 impl Drop for Launched {
     fn drop(&mut self) {
+        if self.detached {
+            return;
+        }
         let pid = self.child.id();
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -513,13 +524,11 @@ impl WindowWatch {
 
 #[cfg(test)]
 mod watch_tests {
-    use super::*;
-
     #[test]
     fn window_watch_native_wiring_and_poll_interval() {
         let source: String = include_str!("mod.rs").chars().filter(|c| !c.is_whitespace()).collect();
         let start = source.split_once("pubfnstart(").unwrap().1
-            .split("pubfncheck(").next().unwrap();
+            .split("#[cfg(test)]").next().unwrap();
         for required in ["Self::polling(move||", "EnumWindows(", "Some(visit_watched_window)",
             "GetForegroundWindow()", "window_violations("] {
             assert!(start.contains(required), "native start must use the tested worker: {required}");

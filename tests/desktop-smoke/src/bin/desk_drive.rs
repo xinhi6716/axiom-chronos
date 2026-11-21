@@ -129,10 +129,16 @@ mod driver {
             }).to_string() + "\n");
         }
         let dir = session_dir(invocation.session.as_deref());
+        if matches!(invocation.command, Command::InspectTargets) {
+            return Ok(targets());
+        }
+        if matches!(invocation.command, Command::HealthRelaunch { .. } | Command::NavigateOpen { .. }) {
+            fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        let _lease = drive::session_lease(&dir)?;
         let explicit = invocation.exe;
         let built = || built_exe(explicit.as_deref());
         match invocation.command {
-            Command::InspectTargets => Ok(targets()),
             Command::HealthRelaunch { args } => {
                 let app_args: Vec<&str> = args.iter().map(String::as_str).collect();
                 relaunch(&dir, &built()?, &app_args)
@@ -154,7 +160,9 @@ mod driver {
             Command::ActWheel(delta) => act(&dir, &built()?, |hwnd| isolation::input::post_wheel(hwnd, delta), "wheel"),
             Command::ActKey(code) => act(&dir, &built()?, |hwnd| isolation::input::post_key(hwnd, code), "key"),
             Command::ActType(text) => act(&dir, &built()?, |hwnd| isolation::input::post_text(hwnd, &text), "type"),
-            Command::Groups | Command::Help | Command::InspectPrototype { .. } => unreachable!("answered before driving the app"),
+            Command::Groups | Command::Help | Command::InspectTargets | Command::InspectPrototype { .. } => {
+                unreachable!("answered before driving the app")
+            }
         }
     }
 
@@ -215,9 +223,11 @@ mod driver {
             drive::cleanup_session(dir, &|_, _| Ok(()))?;
         }
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        for name in ["home", "perf.jsonl", "stderr.log"] {
+        for name in ["home", "perf.jsonl", "stderr.log", ".desk-drive-pids.jsonl"] {
             drive::verify_run_path(dir, name)?;
         }
+        let pids = dir.join(".desk-drive-pids.jsonl");
+        isolation::sweep_stale(&pids);
         let home = dir.join("home");
         let perf_log = dir.join("perf.jsonl");
         let stderr_log = dir.join("stderr.log");
@@ -228,12 +238,10 @@ mod driver {
         let perf_arg = perf_log.to_str().ok_or("perf log path is not UTF-8")?;
         let mut args = vec!["--demo", "--perf-log", perf_arg];
         args.extend_from_slice(app_args);
-        let (pid, start, place) = isolation::launch_detached(built, &home, &args, Stdio::from(stderr))?;
-        let place = match place {
-            isolation::Place::Secondary => "secondary",
-            isolation::Place::Offscreen => "offscreen",
-        };
-        Session { pid, start, exe: built.to_owned(), home, perf_log, stderr_log, place: place.into() }.save(dir)?;
+        let (pid, place) = isolation::launch_detached(built, &home, &args, Stdio::from(stderr), &pids, |pid, start, place| {
+            Session { pid, start, exe: built.to_owned(), home: home.clone(), perf_log: perf_log.clone(), stderr_log: stderr_log.clone(), place: place.name().into() }.save(dir)
+        })?;
+        let place = place.name();
         Ok(format!("launched pid {pid} placed {place}\nsession: {}\n", dir.display()))
     }
 

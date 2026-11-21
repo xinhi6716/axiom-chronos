@@ -198,6 +198,26 @@ fn no_session(dir: &Path) -> String {
     format!("no desk-drive session in {}; run `desk-drive health relaunch` first", dir.display())
 }
 
+#[cfg(windows)]
+pub fn session_lease(dir: &Path) -> Result<fs::File, String> {
+    const NAME: &str = ".desk-drive.lock";
+    verify_run_path(dir, NAME)?;
+    let path = dir.join(NAME);
+    let file = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                no_session(dir)
+            } else {
+                format!("open {}: {error}", path.display())
+            }
+        })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("session_busy: {}", dir.display())),
+        Err(std::fs::TryLockError::Error(error)) => Err(format!("lock {}: {error}", path.display())),
+    }
+}
+
 impl Session {
     pub fn load_optional(dir: &Path) -> Result<Option<Session>, String> {
         let file = session_file(dir);

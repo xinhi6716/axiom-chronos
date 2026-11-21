@@ -89,6 +89,9 @@ pub fn launch_variant(scratch: &Path, scope: &str, label: &str, artifact: &Path,
             let output = scope.spawn(move || io::copy(&mut &stdout, &mut io::sink()));
             let errors = scope.spawn(move || io::copy(&mut &stderr, &mut io::sink()));
             let status = child.wait();
+            if status.is_err() {
+                drop(child);
+            }
             output.join().map_err(|_| invalid("reading switcher stdout failed"))?.map_err(io_failure)?;
             errors.join().map_err(|_| invalid("reading switcher stderr failed"))?.map_err(io_failure)?;
             status.map_err(io_failure)

@@ -26,13 +26,15 @@ pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
     Ok(place(monitors))
 }
 pub fn place_args(p: Place) -> [&'static str; 2] {
-    [
-        "--place",
-        match p {
-            Place::Secondary => "secondary",
-            Place::Offscreen => "offscreen",
-        },
-    ]
+    ["--place", p.name()]
+}
+impl Place {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Secondary => "secondary",
+            Self::Offscreen => "offscreen",
+        }
+    }
 }
 pub fn monitor_of(monitors: &[Monitor], rect: (i32, i32, i32, i32)) -> Option<&Monitor> {
     monitors
