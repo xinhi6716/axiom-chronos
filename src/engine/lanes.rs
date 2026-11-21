@@ -739,7 +739,7 @@ impl Drop for ProofHome {
     }
 }
 
-pub fn close_audit(store: &Path) -> Res<Value> {
+pub fn close_audit(_home: &Path, store: &Path) -> Res<Value> {
     super::finding_verification::close_audit(store)
 }
 

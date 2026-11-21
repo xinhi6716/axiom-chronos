@@ -259,15 +259,43 @@ elif argv[:2]==['pr','list']: print('[]')
 elif argv[:2]!=['auth','status']: sys.exit(2)
 "#;
     let github = json!([common::python(), "-I", "-c", python, invocations]);
-    let output = common::set_home(
-        &mut axiom::base::proc::cmd(std::env::current_exe().unwrap()), home.path())
-        .args(["--exact", test, "--nocapture"])
+    let mut command = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+    common::set_home(&mut command, home.path()).args(["--exact", test, "--nocapture"])
         .env("AXIOM_TEST_WHY", &invocations)
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-        .env("AXIOM_GH_CMD", github.to_string())
-        .output().unwrap();
+        .env("AXIOM_GH_CMD", github.to_string());
+    if test == "home_guard_does_not_disable_path_github_probe" {
+        #[cfg(windows)]
+        fs::write(home.path().join("gh.cmd"), "@echo fixture 403 forbidden 1>&2\r\n@exit /b 1\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fixture = home.path().join("gh");
+            fs::write(&fixture, "#!/bin/sh\n echo 'fixture 403 forbidden' >&2\n exit 1\n").unwrap();
+            fs::set_permissions(fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = std::env::var_os("PATH").unwrap();
+        command.env("PATH", std::env::join_paths(
+            std::iter::once(home.path().to_owned()).chain(std::env::split_paths(&path))).unwrap())
+            .env_remove("AXIOM_GH_CMD");
+    }
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{test}: {}\n{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn home_guard_does_not_disable_path_github_probe() {
+    why_fixture("home_guard_does_not_disable_path_github_probe",
+        json!({"decision":"block","reason":"evidence","evidence":["E1"]}),
+        "Introduce the fixture (#17)", |f, _| {
+            let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+            assert!(matches!(outcome, Outcome::Person { .. }) && f.events().iter().any(|event| {
+                event.kind == "adjudication_failed" && event.data["error"].as_str()
+                    .is_some_and(|error| error.contains("fixture 403 forbidden"))
+            }), "the home guard must let normal PATH discovery surface a fake GitHub 403: {outcome:?}");
+            assert!(f.log().is_empty(), "a 403 must stop before any provider call");
+        });
 }
 
 #[test]

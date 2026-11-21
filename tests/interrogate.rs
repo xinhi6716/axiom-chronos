@@ -93,7 +93,7 @@ fn close_audit_refuses_same_family_record() {
         r#"{"reviewed_by":"gpt-6.2-astra","core_model":"gpt-6.2-sol","flags":[]}"#,
     ).unwrap();
     assert!(
-        lanes::close_audit(store.path()).is_err(),
+        matches!(lanes::close_audit(store.path(), store.path()), Err(e) if e.kind == "invalid_audit_record"),
         "a same-family audit cannot satisfy the close gate"
     );
 }
@@ -105,7 +105,7 @@ fn close_audit_refuses_handwritten_cross_family_record() {
         store.path().join("attention.json"),
         r#"{"reviewed_by":"opus","core_model":"gpt-6.2-sol","flags":[]}"#,
     ).unwrap();
-    assert!(lanes::close_audit(store.path()).is_err(),
+    assert!(matches!(lanes::close_audit(store.path(), store.path()), Err(e) if e.kind == "invalid_audit_record"),
         "a cross-family label alone must not satisfy the close audit");
 }
 
@@ -141,13 +141,45 @@ for line in sys.stdin:
     }
     codex.extend([format!("--fake-script={}", script.display()),
         format!("--fake-log={}", root.join("codex.jsonl").display())]);
+    let fake_claude = root.join("fake_review.py");
+    fs::write(&fake_claude, r#"import json, os, pathlib, sys
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1]
+assert os.environ.get('AXIOM_FAKE_CONFINED') == '1'
+assert json.loads(arg('--json-schema'))['type'] == 'object'
+assert sys.stdin.buffer.read().strip()
+if '--assert-verified-packet' in sys.argv:
+    assert arg('--model') == 'opus' and arg('--effort') == 'high'
+    assert pathlib.Path('lib.rs').read_text() == '// actual comment\nfn a() {}\n'
+    assert not pathlib.Path('undeclared.txt').exists()
+    try:
+        pathlib.Path('lib.rs').write_text('must not write')
+    except OSError:
+        pass
+    else:
+        raise AssertionError('verified blob was writable')
+script = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--fake-script='))
+answer = json.loads(pathlib.Path(script).read_text(encoding='utf-8'))[0]['reply']
+print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
+                  'structured_output': answer, 'total_cost_usd': 0.012,
+                  'usage': {'input_tokens': 12, 'cache_creation_input_tokens': 3,
+                            'cache_read_input_tokens': 7, 'output_tokens': 5}}))
+"#).unwrap();
+    let mut claude = vec![common::python(), "-I".into(), fake_claude.to_string_lossy().into_owned(),
+        format!("--fake-script={}", script.display())];
+    if name == "anthropic_seat_with_confined_launcher_uses_verified_packet" {
+        claude.push("--assert-verified-packet".into());
+    }
+    if name == "missing_anthropic_executable_stays_distinct_from_no_confined_launcher" {
+        claude[0] = root.join("absent-provider.exe").to_string_lossy().into_owned();
+    }
     let output = common::set_home(&mut proc::cmd(std::env::current_exe().unwrap()), &home)
         .args(["--exact", name, "--nocapture"])
         .env(FIXTURE, root)
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("AXIOM_CODEX_CMD", json!(codex).to_string())
         .env("FAKE_CODEX_MODELS", "gpt-6.2-astra,gpt-6.2-sol")
-        .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_claude")).to_string())
+        .env("AXIOM_CLAUDE_CMD", json!(claude).to_string())
         .output().unwrap();
     assert!(output.status.success(), "{name}: {}\n{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -181,7 +213,7 @@ fn committed_review(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     (store, repo)
 }
 
-fn configured_lanes(root: &Path, store: &Path, repo: &Path, lane: Lane) -> base::Res<Vec<LaneFinding>> {
+fn configured_lanes(root: &Path, store: &Path, repo: &Path, lanes: &[Lane]) -> base::Res<Vec<LaneFinding>> {
     let home = root.join("home");
     let models = policy::effective_models(Some(&home), store).unwrap().models;
     let rows = orch::evidence(store, "unit").unwrap();
@@ -193,21 +225,64 @@ fn configured_lanes(root: &Path, store: &Path, repo: &Path, lane: Lane) -> base:
             intent: "verify boundaries", contract: &brief.contract, scope: &brief.scope,
             base_tree: "HEAD", verified_tree: &rows.last().unwrap().commit,
         },
-    }, &[lane])
+    }, lanes)
 }
 
 #[test]
-fn anthropic_seat_without_confined_launcher_is_not_run() {
-    with_fake_seats("anthropic_seat_without_confined_launcher_is_not_run",
-        json!({"adversaries":["opus"]}), json!({"findings":[]}), |root| {
+fn anthropic_seat_with_confined_launcher_uses_verified_packet() {
+    with_fake_seats("anthropic_seat_with_confined_launcher_uses_verified_packet",
+        json!({"core":{"planning":"gpt-6.2-sol"}, "reviewer":{"model":"opus","effort":"high"}}),
+        json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
-            assert!(result.is_err());
+            fs::write(repo.join("undeclared.txt"), "outside the verified packet").unwrap();
+            let result = configured_lanes(root, &store, &repo, &[Lane::Judge]);
+            assert!(matches!(result, Ok(ref findings) if findings.is_empty()),
+                "a Codex author must reach the independent confined Claude seat: {result:?}");
+            assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap().replace("\r\n", "\n"),
+                "// actual comment\nfn a() {}\n", "the original verified blob must remain unchanged");
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|e| e.kind == "review_lane" && e.data["status"] == "completed"
+                && e.data["model"] == "opus" && e.data["tree_before"] == e.data["tree_after"]));
+            assert!(rows.iter().any(|e| e.data["model"] == "opus" && e.data["call"] == "judge"
+                && e.data["input_tokens"] == 22 && e.data["uncached_input_tokens"] == 12
+                && e.data["cached_input_tokens"] == 7 && e.data["cache_write_tokens"] == 3
+                && e.data["output_tokens"] == 5 && e.data["usd"] == 0.012),
+                "the Claude seat must persist its observed usage and cost: {rows:?}");
+            assert!(!root.join("codex.jsonl").exists());
+        });
+}
+
+#[test]
+fn seat_without_confined_launcher_is_not_run() {
+    with_fake_seats("seat_without_confined_launcher_is_not_run",
+        json!({"adversaries":["gemini-4-neon-high", "gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            assert!(root.join("home/settings/models.json").is_file());
+            let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
+            assert!(matches!(result, Err(ref e) if e.kind == "no_confined_launcher"),
+                "an unsupported launcher must fail the lane even if another seat completes: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|event| event.kind == "review_lane"
+                && event.data["model"] == "gemini-4-neon-high" && event.data["status"] == "not_run"
+                && event.data["error_kind"] == "no_confined_launcher"),
+                "an unsupported launcher must record its own not-run reason: {rows:?}");
+            assert!(rows.iter().any(|e| e.data["model"] == "gpt-6.2-astra" && e.data["status"] == "completed"));
+        });
+}
+
+#[test]
+fn missing_anthropic_executable_stays_distinct_from_no_confined_launcher() {
+    with_fake_seats("missing_anthropic_executable_stays_distinct_from_no_confined_launcher",
+        json!({"adversaries":["opus", "gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
+            assert!(result.is_ok(), "an absent Claude executable must not prevent a different available seat from completing: {result:?}");
             let rows = events::read_events(&store, 0).unwrap();
             assert!(rows.iter().any(|event| event.kind == "review_lane"
                 && event.data["model"] == "opus" && event.data["status"] == "not_run"
-                && event.data["reason"].as_str().is_some_and(|reason| reason.contains("confined launcher"))),
-                "a seat without a confined launcher must be recorded as not run: {rows:?}");
+                && event.data["error_kind"] == "not_installed"
+                && event.data["reason"] == "provider executable is not installed"),
+                "a missing Claude executable must record the managed launcher's missing-CLI reason: {rows:?}");
         });
 }
 
@@ -217,7 +292,7 @@ fn panel_alias_entry_counts_toward_fan_out() {
         json!({"core":{"planning":"gpt-6.2-sol","effort":"xhigh"},"reviewer":{"model":"sonnet","effort":"low"},
             "adversaries":["auto","gpt-6.2-sol"]}), json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
+            let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
             assert!(result.is_ok(), "the explicit and inherited seats must run: {result:?}");
             let completed: Vec<_> = events::read_events(&store, 0).unwrap().into_iter()
                 .filter(|event| event.kind == "review_lane" && event.data["status"] == "completed")
@@ -244,7 +319,7 @@ fn findings_merged_by_failure_signature() {
         json!({"adversaries":["gpt-6.2-astra"]}), json!({"findings":[first, second]}), |root| {
             let (store, repo) = committed_review(root);
             fs::write(repo.join("proof-case.txt"), "read-only fixture").unwrap();
-            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
+            let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
             assert!(matches!(result, Ok(ref findings) if findings.len() == 1),
                 "confirmed reports of one failure must share one merged entry: {result:?}");
             let rows = events::read_events(&store, 0).unwrap();
@@ -260,7 +335,7 @@ fn comment_lane_runs_read_only_and_flags_become_findings() {
     with_fake_seats("comment_lane_runs_read_only_and_flags_become_findings",
         json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"comments":[row]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = configured_lanes(root, &store, &repo, Lane::CommentSicko);
+            let result = configured_lanes(root, &store, &repo, &[Lane::CommentSicko]);
             assert!(matches!(result, Ok(ref findings) if findings.len() == 1
                 && findings[0].location.as_deref() == Some("lib.rs:1")),
                 "a verified comment flag must become a finding: {result:?}");
@@ -282,7 +357,7 @@ fn constraint_comment_finding_without_in_scope_encoding_refused() {
                 kind:"verify".into(), command:"fixture check".into(), exit_code:0,
                 commit:tree, ts:axiom::base::now_iso(),
             }).unwrap();
-            let result = configured_lanes(root, &store, &repo, Lane::CommentSicko);
+            let result = configured_lanes(root, &store, &repo, &[Lane::CommentSicko]);
             assert!(matches!(result, Err(ref error) if error.kind == "invalid_comment"
                 && error.message.contains("encoding")),
                 "a constraint comment requires an in-scope encoding: {result:?}");
@@ -333,9 +408,15 @@ fn lane_refuses_tree_without_current_verified_receipt() {
                 packet: ReviewPacket {
                     intent: "verify intent", scope: &scope, contract:&[], base_tree:"HEAD", verified_tree:&tree,
                 },
-            }, &[Lane::Adversary]);
+            }, &[Lane::Adversary, Lane::Judge]);
             assert!(matches!(result, Err(ref error) if error.kind == "no_review_tree") && !root.join("codex.jsonl").exists(),
                 "a matching snapshot without successful verify evidence must refuse before launching: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            for lane in ["adversary", "judge"] {
+                assert!(rows.iter().any(|e| e.kind == "review_lane" && e.data["lane"] == lane
+                    && e.data["status"] == "not_run" && e.data["error_kind"] == "no_review_tree"),
+                    "missing verified evidence must record why {lane} did not run: {rows:?}");
+            }
         });
 }
 
@@ -376,7 +457,7 @@ fn read_only_lane_that_changes_tree_fails() {
                     }
                     fs::write(repo.join("lib.rs"), "fn concurrently_changed() {}\n").unwrap();
                 });
-                let result = configured_lanes(root, &store, &repo, Lane::Adversary);
+                let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
                 writer.join().unwrap();
                 result
             });
@@ -394,9 +475,13 @@ fn blast_radius_requires_rerun_backed_safety_fact() {
     with_fake_seats("blast_radius_requires_rerun_backed_safety_fact",
         json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = configured_lanes(root, &store, &repo, Lane::BlastRadius);
+            let result = configured_lanes(root, &store, &repo, &[Lane::BlastRadius, Lane::Judge]);
             assert!(matches!(result, Err(ref error) if error.kind == "blast_radius_unproven"),
                 "an empty report must not establish blast-radius safety: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|e| e.kind == "review_lane" && e.data["lane"] == "judge"
+                && e.data["status"] == "not_run" && e.data["error_kind"] == "blast_radius_unproven"),
+                "a failed blast-radius review must record why the pending judge did not run: {rows:?}");
         });
 }
 
@@ -419,7 +504,7 @@ fn blast_radius_records_rerun_for_out_of_scope_dependent() {
                 kind:"verify".into(), command:"fixture check".into(), exit_code:0,
                 commit:tree, ts:base::now_iso(),
             }).unwrap();
-            let result = configured_lanes(root, &store, &repo, Lane::BlastRadius);
+            let result = configured_lanes(root, &store, &repo, &[Lane::BlastRadius]);
             assert!(matches!(result, Ok(ref findings) if findings.is_empty()),
                 "a successful sandboxed dependent check must clear the known dependent: {result:?}");
             let events = events::read_events(&store, 0).unwrap();
@@ -444,20 +529,25 @@ fn close_audit_adds_rows_for_unlogged_waivers() {
             let store = root.join("store");
             fs::create_dir(&store).unwrap();
             let waiver = events::append_event(&store, "waive", None, Some("unit"), json!({"finding":1})).unwrap();
-            let first = lanes::close_audit(&store);
+            let home = root.join("caller-home");
+            let settings = home.join("settings");
+            fs::create_dir_all(&settings).unwrap();
+            fs::rename(root.join("home/settings/models.json"), settings.join("models.json")).unwrap();
+            fs::write(root.join("home/settings/models.json"), "malformed ambient configuration").unwrap();
+            let first = lanes::close_audit(&home, &store);
             assert!(first.is_ok(), "an audit must recover the unlogged waiver before resolving row 2: {first:?}");
             let first = first.unwrap();
             let path = store.join("decisions.tsv");
             assert_eq!(fs::read_to_string(&path).unwrap().matches(&format!("event:{}", waiver.seq)).count(), 1);
             fs::remove_file(store.join("attention.json")).unwrap();
-            assert_eq!(lanes::close_audit(&store).unwrap(), first,
+            assert_eq!(lanes::close_audit(&home, &store).unwrap(), first,
                 "restart after the completed event must recover the same audit");
             events::append_event(&store, "waive", None, Some("unit"), json!({"finding":2})).unwrap();
-            let second = lanes::close_audit(&store).unwrap();
+            let second = lanes::close_audit(&home, &store).unwrap();
             assert_ne!(second["trail_digest"], first["trail_digest"], "a new decision must invalidate close attention");
             fs::create_dir(store.join("receipts")).unwrap();
             fs::write(store.join("receipts/runs.jsonl"), "{}\n").unwrap();
-            let third = lanes::close_audit(&store).unwrap();
+            let third = lanes::close_audit(&home, &store).unwrap();
             assert_ne!(third["trail_digest"], second["trail_digest"], "a changed receipt must invalidate close attention");
             let rows = fs::read_to_string(path).unwrap();
             assert_eq!(rows.lines().count(), 3, "audit retries must recover each waiver once");
