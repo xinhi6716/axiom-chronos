@@ -282,3 +282,92 @@ fn history_averages_large_observed_counts_before_narrowing() {
         estimate.line().contains("18446744073709551615 tokens unpriced"))),
         "the average of two maximum observed counts must remain representable");
 }
+
+#[test]
+fn gemini_council_uses_the_composed_api_and_keeps_usage_optional() {
+    use axiom::council::{self, CrossReply, Request, Status};
+    use std::sync::atomic::AtomicBool;
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let temp = common::temp();
+    let script = temp.path().join("fake-curl.py");
+    let trace = temp.path().join("curl.jsonl");
+    fs::write(&script, r#"
+import json
+import os
+import pathlib
+import sys
+
+fake_key = "fixture-only-gemini-key"
+config = sys.stdin.read()
+assert fake_key not in ' '.join(sys.argv)
+assert "GEMINI_API_KEY" not in os.environ
+assert f'header = "x-goog-api-key: {fake_key}"' in config
+assert sys.argv[-1] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent"
+line = next(x for x in config.splitlines() if x.startswith("data-binary = "))
+request = json.loads(json.loads(line.removeprefix("data-binary = ")))
+assert request["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
+assert "maxOutputTokens" not in request["generationConfig"]
+assert "tools" not in request
+prompt = request["contents"][0]["parts"][0]["text"]
+assert "verify through curl" in prompt
+with pathlib.Path(os.environ["AXIOM_FIXTURE_CURL_TRACE"]).open("a", encoding="utf-8") as out:
+    print(json.dumps({"model":sys.argv[-1], "api":True}), file=out)
+reply = {"candidates": [{"content": {"parts": [{"thought": True, "text": "internal"}, {"text": '{"stances":[]}'}]}, "finishReason": "STOP"}]}
+if "scenario measured" in prompt:
+    reply["usageMetadata"] = {"promptTokenCount": 17, "cachedContentTokenCount": 2,
+                              "candidatesTokenCount": 5, "thoughtsTokenCount": 3}
+if "scenario overflow" in prompt:
+    reply["usageMetadata"] = {"promptTokenCount": 17, "candidatesTokenCount": 2**64-1,
+                              "thoughtsTokenCount": 1}
+print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
+"#).unwrap();
+    std::env::set_var(council::ENV, "1");
+    std::env::set_var("GEMINI_API_KEY", "fixture-only-gemini-key");
+    std::env::set_var("AXIOM_FIXTURE_CURL_TRACE", &trace);
+    std::env::set_var("AXIOM_CURL_CMD", json!([common::python(), "-I", script]).to_string());
+    std::env::remove_var("AXIOM_COUNCIL_GEMINI_TRANSPORT");
+    std::env::remove_var("AXIOM_COUNCIL_ARGON_MODEL");
+    axiom::cli::compose::compose();
+    let mut setup = council::Setup::from_env().unwrap().unwrap();
+    setup.rounds = 1;
+    setup.fable = Err(axiom::base::Failure::new("fixture_offline", "Fable unavailable"));
+    setup.round1_timeout = Duration::from_secs(10);
+    setup.round2_timeout = Duration::from_secs(10);
+    let schema = temp.path().join("schema.json");
+    fs::write(&schema, r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
+    for scenario in ["measured", "missing", "overflow"] {
+        let cwd = temp.path().join(scenario);
+        fs::create_dir(&cwd).unwrap();
+        let plan = cwd.join("plan.json");
+        fs::write(&plan, r#"{"changes":[]}"#).unwrap();
+        let request = Request {
+            brief: format!("verify through curl, scenario {scenario}"),
+            cwd: cwd.clone(), plan_path: plan, schema_path: schema.clone(),
+        };
+        let result = council::run(&setup, &request, &|_| CrossReply {
+            status: Status::Ok, output: Some(json!({"stances":[]})), raw: None, tokens: 0,
+            model: None, detail: None,
+        }, &AtomicBool::new(false));
+        assert!(result.is_ok() && trace.is_file(),
+            "the composed default council must invoke the fake API curl: {result:?}");
+        let saved = fs::read_to_string(cwd.join("council.json")).unwrap();
+        assert!(!saved.contains("fixture-only-gemini-key"));
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let argon = saved["rounds"].as_array().unwrap().iter()
+            .flat_map(|round| round["turns"].as_array().unwrap())
+            .find(|turn| turn["member"] == "argon").unwrap();
+        assert_eq!(argon["status"], "ok", "{scenario}: {argon}");
+        if scenario == "measured" {
+            assert_eq!(argon["input_tokens"], 17);
+            assert_eq!(argon["cached_input_tokens"], 2);
+            assert_eq!(argon["output_tokens"], 8, "API thinking is counted exactly once");
+        } else {
+            assert_eq!(argon.get("input_tokens"), Some(&serde_json::Value::Null), "{scenario}");
+            assert_eq!(argon.get("usd"), Some(&serde_json::Value::Null), "{scenario}");
+        }
+    }
+}
+
+
