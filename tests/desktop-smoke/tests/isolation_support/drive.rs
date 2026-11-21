@@ -42,6 +42,17 @@ pub struct Session {
     pub place: String,
 }
 
+pub fn fresh_launch_dir(_dir: &Path) -> Result<tempfile::TempDir, String> {
+    Err("not_implemented".into())
+}
+
+pub fn record_journey(
+    _out: &Path,
+    _observe: impl FnOnce() -> Result<(u32, u32, Vec<u8>), String>,
+) -> Result<String, String> {
+    Err("not_implemented".into())
+}
+
 pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("inspect", &[
         ("info", "pid, image path, binary ids and placement of the managed instance"),

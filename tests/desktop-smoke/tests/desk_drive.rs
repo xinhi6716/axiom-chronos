@@ -2,6 +2,8 @@
 mod drive;
 #[path = "isolation_support/keys.rs"]
 mod keys;
+#[path = "isolation_support/session_watch.rs"]
+mod session_watch;
 
 #[cfg(windows)]
 #[path = "release_support/mod.rs"]
@@ -20,6 +22,70 @@ fn parsed(list: &[&str]) -> Result<Command, String> {
 }
 fn tool() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_desk-drive"))
+}
+
+#[test]
+fn shipped_driver_matches_desktop_surface() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    assert_eq!(spec["surface"], "desktop", "the desktop unit must select the shipped driver");
+}
+
+#[test]
+fn chronos_journey_contract_has_observed_end_state_and_effects() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    let run = tempfile::tempdir().unwrap();
+    let artifact = run.path().join(spec["artifact"].as_str().unwrap());
+    let result = drive::record_journey(&artifact, || Ok((100, 75, b"fake PNG".to_vec())));
+    assert!(result.is_ok(), "successful fake observation must emit journey JSON: {result:?}");
+    let evidence: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+    let end = evidence["end_state"].as_str().unwrap();
+    assert!(end.contains("100") && end.contains("75"), "end state must describe the observed frame");
+    assert_eq!(evidence["writes"].as_bool(), Some(false), "the Tab journey is read-only");
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"fake PNG");
+    assert_eq!(spec["commands"]["evidence"][2], "inspect");
+    assert_eq!(spec["commands"]["evidence"][3], "journey");
+    let absent = run.path().join("failed.png");
+    assert!(drive::record_journey(&absent, || Err("isolated observation failed".into())).is_err());
+    assert!(!absent.exists(), "failed observation cannot leave an artifact");
+}
+
+#[test]
+fn relaunch_never_uses_a_locked_stale_perf_log() {
+    let run = tempfile::tempdir().unwrap();
+    let old = run.path().join("perf.jsonl");
+    let records = b"{\"t\":\"first_frame\"}\n{\"t\":\"content_ready\"}\n";
+    std::fs::write(&old, records).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let _locked = options.open(&old).unwrap();
+    let first = drive::fresh_launch_dir(run.path());
+    assert!(first.is_ok(), "locked stale data must allow a fresh launch path: {first:?}");
+    let first = first.unwrap();
+    let second = drive::fresh_launch_dir(run.path()).unwrap();
+    assert_ne!(first.path(), second.path(), "two launches must have distinct log paths");
+    assert!(!first.path().join("perf.jsonl").exists());
+    assert_eq!(std::fs::read(&old).unwrap(), records);
+}
+
+#[test]
+fn session_watch_retains_a_violation_between_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("isolation-error");
+    let mut samples = [Ok(()), Err("transient foreground violation".to_owned()), Ok(())].into_iter();
+    let mut exited = [false, false, true].into_iter();
+    let result = session_watch::observe_until_exit(&record, || samples.next().unwrap(), || Ok(exited.next().unwrap()));
+    assert_eq!(
+        std::fs::read_to_string(record).ok().as_deref(), Some("transient foreground violation"),
+        "later evidence must be able to read a vanished violation from disk"
+    );
+    assert_eq!(result.unwrap_err(), "transient foreground violation");
 }
 
 #[test]

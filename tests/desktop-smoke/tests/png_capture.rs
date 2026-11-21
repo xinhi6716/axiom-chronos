@@ -79,6 +79,47 @@ fn prototype_launch_scopes_switcher_and_requires_fresh_observation() {
         "a successful process without a fresh artifact must fail");
 }
 
+#[test]
+fn switcher_inputs_are_readonly() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = scratch.join("switcher.exe");
+    std::fs::write(&exe, b"fake executable").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let receipt = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, policy| {
+        assert_eq!(policy.read, vec![root.clone()], "the in-frame switcher and assets must be read-only sandbox inputs");
+        std::fs::write(command.get_args().last().unwrap(), b"observation").unwrap();
+        Ok(())
+    });
+    assert_eq!(receipt.unwrap().sha256, png_support::hash(b"observation"));
+}
+
+#[test]
+fn failed_switcher_observation_can_retry() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = temp.path().join("switcher.exe");
+    std::fs::write(&exe, b"fake executable").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let launch = |run| launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, run);
+    let failure = launch(|command: std::process::Command, _| {
+        let output = std::path::Path::new(command.get_args().last().unwrap());
+        std::fs::write(output, b"failed observation").unwrap();
+        Err(axiom::base::Failure::new("prototype_isolation", "transient foreground"))
+    }).unwrap_err();
+    assert_eq!(failure.kind, "prototype_isolation");
+    assert!(!root.join("first.png").exists(), "a failed observation must leave the final path free");
+    let receipt = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, _| {
+        std::fs::write(command.get_args().last().unwrap(), b"retry observation").unwrap();
+        Ok(())
+    });
+    assert_eq!(receipt.unwrap().sha256, png_support::hash(b"retry observation"));
+}
+
 fn paint(png: &mut png_support::Png, rect: (u32, u32, u32, u32), rgb: [u8; 3]) {
     for y in rect.1..rect.3 {
         for x in rect.0..rect.2 {
