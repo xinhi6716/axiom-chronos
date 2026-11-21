@@ -180,10 +180,12 @@ fn run(cx: &mut TestAppContext, lang: Lang, theme: ThemeMode, dims: (f32, f32)) 
     }
     click(cx, window, "research-dataset-layer-raw");
     wait_for(cx, window, "research-dataset-error", "not_capable");
+    let persisted = wait_prefs(cx, window, &home, |prefs| {
+        prefs.views.get("rram_fixture").and_then(|view| view.tabs.get("dataset"))
+            .is_some_and(|tab| tab.node.as_deref() == Some("raw"))
+    });
     assert_eq!(
-        session::load(&home).views["rram_fixture"].tabs["dataset"]
-            .node
-            .as_deref(),
+        persisted.views["rram_fixture"].tabs["dataset"].node.as_deref(),
         Some("raw")
     );
     let (again, _) = open_shell(cx, lang, theme, dims, seams, true);
