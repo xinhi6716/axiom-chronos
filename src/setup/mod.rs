@@ -248,6 +248,10 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
     start_with_clock(store, repo, Arc::new(Instant::now))
 }
 
+pub fn prove(_store: &Path, _repo: &Path) -> Res<StepStatus> {
+    Err(Failure::new("not_implemented", "required verification setup"))
+}
+
 #[doc(hidden)]
 pub fn start_with_clock(
     store: &Path,

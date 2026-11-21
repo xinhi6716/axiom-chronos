@@ -96,6 +96,20 @@ elif stage == 'cleanup':
             .unwrap()
     }
 
+    fn rerun_harness(&self) -> axiom::base::Res<Option<Value>> {
+        verify_harness::setup(
+            &self.store,
+            &self.repo,
+            None,
+            &verify_harness::Execution {
+                timeout: std::time::Duration::from_secs(30),
+                clock: &std::time::Instant::now,
+                lease: &|_| Ok(()),
+                control: &(),
+            },
+        )
+    }
+
     fn prove(&self) -> axiom::base::Res<Option<Value>> {
         let _steps = setup::start(&self.store, &self.repo)?;
         verify_harness::proof(&self.store)
@@ -250,7 +264,10 @@ fn generation_module_offered_without_project_declaration() {
     assert_eq!(map.modules.len(), 1);
     let module = &map.modules[0];
     assert_eq!(module.paths, [".axiom/verify/"]);
-    assert_eq!(module.accept_command, "axiom orch setup start --repo .");
+    assert_eq!(
+        module.accept_command, "axiom orch setup prove --repo .",
+        "the generation ACCEPT must call the required proof entry"
+    );
 
     let e2e = p.repo.join("playwright.config.ts");
     fs::write(&e2e, "").unwrap();
@@ -265,6 +282,84 @@ fn generation_module_offered_without_project_declaration() {
     assert!(
         matches!(verify_harness::generation_module(&p.repo), Ok(None)),
         "an existing verification skill must suppress the generation offer"
+    );
+}
+
+#[test]
+fn required_setup_proof_accepts_only_retained_pass() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let result = setup::prove(&p.store, &p.repo);
+    assert!(
+        matches!(&result, Ok(step) if step.state == "succeeded"),
+        "the required-proof entry must accept a retained PASS: {result:?}"
+    );
+    assert_eq!(
+        verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"],
+        "PASS"
+    );
+    fs::write(p.repo.join("fixture.py"), "raise SystemExit(1)\n").unwrap();
+    let failed = setup::prove(&p.store, &p.repo);
+    assert!(
+        matches!(&failed, Err(e) if e.kind == "missing_check" && e.message.contains("failed")),
+        "a failing driver must fail the required-proof entry despite a previous PASS: {failed:?}"
+    );
+    assert_eq!(
+        verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"],
+        "FAIL"
+    );
+
+    let skipped_project = Project::new();
+    skipped_project.declare("pass", "change", false);
+    let skipped = setup::prove(&skipped_project.store, &skipped_project.repo);
+    assert!(
+        matches!(&skipped, Err(e) if e.kind == "missing_check" && e.message.contains("skipped")),
+        "NOT_RUN must fail the required-proof entry: {skipped:?}"
+    );
+    assert_eq!(
+        verify_harness::proof(&skipped_project.store).unwrap().unwrap()["e04_proof"]["status"],
+        "NOT_RUN"
+    );
+    let missing_project = Project::new();
+    let missing = setup::prove(&missing_project.store, &missing_project.repo);
+    assert!(
+        matches!(&missing, Err(e) if e.kind == "missing_check" && e.message.contains("missing")),
+        "a missing harness must fail the required-proof entry: {missing:?}"
+    );
+}
+
+#[test]
+fn cli_setup_replays_after_retained_evidence_is_damaged() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    assert!(p.cli_setup().status.success());
+    let mut proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    for remove in [false, true] {
+        let artifact = p.store.join(proof["e04_proof"]["artifact"].as_str().unwrap());
+        if remove {
+            fs::remove_file(artifact).unwrap();
+        } else {
+            fs::write(artifact, "tampered").unwrap();
+        }
+        assert!(verify_harness::proof(&p.store).is_err());
+        let result = p.cli_setup();
+        let fresh = verify_harness::proof(&p.store);
+        assert!(
+            result.status.success() && matches!(&fresh, Ok(Some(row))
+                if row["e04_proof"]["status"] == "PASS"
+                && row["e04_proof"]["artifact"] != proof["e04_proof"]["artifact"]),
+            "running CLI setup must replace invalid proof with a fresh PASS: {result:?}, {fresh:?}"
+        );
+        proof = fresh.unwrap().unwrap();
+    }
+    fs::write(p.store.join("verify/proof.json"), "{invalid").unwrap();
+    assert!(
+        setup::prove(&p.store, &p.repo).is_ok(),
+        "required setup must replace an invalid receipt with fresh retained proof"
+    );
+    assert_ne!(
+        verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["artifact"],
+        proof["e04_proof"]["artifact"]
     );
 }
 
@@ -398,7 +493,39 @@ fn generated_harness_feature_map_linted() {
         .unwrap()
         .replace("## Gotchas", "## Wrong");
     fs::write(entry, broken).unwrap();
-    assert!(matches!(p.prove(), Err(e) if e.kind == "verify_map"));
+    assert!(matches!(p.rerun_harness(), Err(e) if e.kind == "verify_map"));
+}
+
+#[test]
+fn cli_setup_reports_verification_failure_and_starts_later_step() {
+    for malformed_declaration in [false, true] {
+        let p = Project::new();
+        p.declare("pass", "change", true);
+        assert!(p.cli_setup().status.success());
+        let entry = p.repo.join(".axiom/verify/features/open.md");
+        let broken = fs::read_to_string(&entry).unwrap().replace("## Gotchas", "## Wrong");
+        fs::write(entry, broken).unwrap();
+        if malformed_declaration {
+            fs::write(p.repo.join(".axiom/verify-project.json"), "{broken").unwrap();
+        }
+        fs::write(
+            p.repo.join(setup::MANIFEST),
+            json!({"version":1,"steps":[
+                {"id":"index","argv":["unused"]},
+                {"id":"later","plan_independent":true,"argv":[common::python(),"-c","pass"]}
+            ]}).to_string(),
+        ).unwrap();
+        let output = p.cli_setup();
+        let steps = serde_json::from_slice::<Vec<setup::StepStatus>>(&output.stdout);
+        let expected = if malformed_declaration { "verify_driver" } else { "verify_map" };
+        assert!(
+            output.status.success() && matches!(&steps, Ok(steps)
+                if steps.iter().any(|s| s.id == "verify-harness" && s.state == "failed"
+                    && s.reason.as_deref().is_some_and(|reason| reason.contains(expected)))
+                && steps.iter().any(|s| s.id == "later" && matches!(s.state.as_str(), "running" | "succeeded"))),
+            "CLI setup must report the failed verification and continue to the next manifest step: {output:?}, {steps:?}"
+        );
+    }
 }
 
 #[test]
@@ -446,11 +573,49 @@ fn generated_skill_missing_doctor_is_refused() {
     let skill = p.repo.join(".axiom/verify/SKILL.md");
     let text = fs::read_to_string(&skill).unwrap();
     fs::write(&skill, text.replace("## Doctor", "## Removed")).unwrap();
-    let result = p.prove();
+    let result = p.rerun_harness();
     assert!(
         matches!(&result, Err(e) if e.kind == "verify_driver" && e.message.contains("Doctor")),
         "a generated skill without Doctor must fail verification: {result:?}"
     );
+}
+
+#[test]
+fn concurrent_cli_setup_returns_running_state_without_replaying() {
+    use std::{thread, time::{Duration, Instant}};
+
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let script = p.repo.join("fixture.py");
+    let body = fs::read_to_string(&script).unwrap().replace(
+        "import os, pathlib, sys",
+        "import os, pathlib, sys, time",
+    ).replace(
+        "if stage == 'launch':",
+        "if stage == 'launch':\n    pathlib.Path('../driver-started').touch()\n    deadline = time.monotonic() + 5\n    while not pathlib.Path('../release-driver').exists() and time.monotonic() < deadline:\n        time.sleep(0.02)",
+    );
+    fs::write(script, body).unwrap();
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(|| p.cli_setup());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let started = p.temp.path().join("driver-started");
+        while !started.is_file() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(started.is_file(), "the first CLI must reach the driver");
+        let second = p.cli_setup();
+        fs::write(p.temp.path().join("release-driver"), "").unwrap();
+        (first.join().unwrap(), second)
+    });
+    let steps = serde_json::from_slice::<Vec<setup::StepStatus>>(&second.stdout);
+    assert!(
+        second.status.success() && matches!(&steps, Ok(steps) if steps.iter()
+            .any(|s| s.id == "verify-harness" && s.state == "running" && s.pid.is_some())),
+        "a second CLI must return the active verification driver state: {second:?}, {steps:?}"
+    );
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"], "PASS");
+    assert_eq!(fs::read_dir(p.store.join("verify/runs")).unwrap().count(), 1);
 }
 
 #[test]

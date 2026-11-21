@@ -176,6 +176,102 @@ fn tree(r: &Repo) -> String {
     format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]))
 }
 
+fn declare_journey(r: &Repo, observation: &Value, doctor: bool) {
+    let command = |stage| {
+        json!([common::python(), "-c",
+            "import os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')\n print(sys.argv[2])",
+            stage, observation.to_string()
+        ])
+    };
+    let mut commands = json!({
+        "launch":command("launch"), "drive":command("drive"),
+        "evidence":command("evidence"), "cleanup":command("cleanup")
+    });
+    if doctor {
+        commands["doctor"] = command("doctor");
+    }
+    r.write(".axiom/verify-project.json", &json!({
+        "mode":"change","surface":"desktop","artifact":"proof",
+        "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
+        "commands":commands
+    }).to_string());
+}
+
+fn bound_journey(r: &Repo) -> Value {
+    harness::run(
+        &r.store,
+        &r.root,
+        Some(harness::UnitProof {
+            unit: "unit",
+            binding: &|| Ok(harness::ProofBinding { tree: tree(r), attempt: "attempt-1".into() }),
+        }),
+        Some("open"),
+        &execution(Duration::from_secs(30)),
+    ).unwrap()
+}
+
+fn ui_gate(r: &Repo, mut row: Value) -> axiom::base::Res<()> {
+    use axiom::orch::proof;
+
+    let brief = r.store.join("unit.brief");
+    fs::write(&brief, "GOAL test\nSCOPE src/desktop/\nVERIFY fixture\n").unwrap();
+    fs::write(
+        r.store.join("units.tsv"),
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tm\tbuilt\t\t\t\t{}\n", brief.display()),
+    ).unwrap();
+    row["e01_revision"] = json!({"status":"PASS","commit":git(&r.root, &["rev-parse", "HEAD"])});
+    row["e02_repro"] = json!({"status":"NOT_RUN"});
+    row["e03_run"] = json!([{"status":"PASS","command":"fixture","exit":0}]);
+    proof::record(&r.store, "unit", &row)?;
+    proof::gate(&r.store, "unit")
+}
+
+#[test]
+fn harness_journey_passes_real_ui_receipt_gate() {
+    let r = Repo::new();
+    declare_journey(&r, &json!({
+        "end_state":"fixture note opened", "writes":true,
+        "side_effects":{"checked":true,"file_diff":"one fixture note added"}
+    }), true);
+    let row = bound_journey(&r);
+    let result = ui_gate(&r, row.clone());
+    assert!(
+        result.is_ok(),
+        "the UI gate must accept an executed journey with checked writes: {result:?}, {row:?}"
+    );
+    assert_eq!(row["e04_proof"]["end_state"], "fixture note opened");
+    assert_eq!(row["e04_proof"]["writes"], true);
+    assert_eq!(row["e04_proof"]["side_effects"]["file_diff"], "one fixture note added");
+}
+
+#[test]
+fn harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate() {
+    let r = Repo::new();
+    declare_journey(&r, &json!({"end_state":"opened", "writes":false}), false);
+    let row = bound_journey(&r);
+    let result = ui_gate(&r, row.clone());
+    assert!(matches!(&result, Err(e) if e.kind == "blocked_missing_check"), "{result:?}");
+    let events = axiom::base::events::read_events(&r.store, 0).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "tool_gap" && e.data["check"] == "journey"
+            && e.data["missing_tool"] == "doctor"),
+        "the UI gate must name the missing Doctor tool: {events:?}, {row:?}"
+    );
+    assert_eq!(row["e05_limits"]["not_run"][0]["stage"], "doctor");
+}
+
+#[test]
+fn harness_journey_rejects_unchecked_writes() {
+    let r = Repo::new();
+    declare_journey(&r, &json!({"end_state":"opened", "writes":true}), true);
+    let row = bound_journey(&r);
+    assert!(
+        row["e04_proof"]["status"] != "PASS"
+            && matches!(ui_gate(&r, row.clone()), Err(e) if e.kind == "blocked_missing_check"),
+        "unverified side effects must not qualify a writing journey: {row:?}"
+    );
+}
+
 #[test]
 fn smoke_finding_blocks_done_without_harness_run() {
     let r = Repo::new();
@@ -200,17 +296,7 @@ fn smoke_finding_blocks_done_without_harness_run() {
 fn smoke_proof_matches_current_tree_and_attempt() {
     let r = Repo::new();
     let unit = "unit";
-    let command = |stage| {
-        json!([common::python(), "-c",
-        "import os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')",
-        stage])
-    };
-    r.write(".axiom/verify-project.json", &json!({
-        "mode":"change","surface":"cli","artifact":"proof",
-        "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
-        "commands":{"launch":command("launch"),"doctor":command("doctor"),"drive":command("drive"),
-            "evidence":command("evidence"),"cleanup":command("cleanup")}
-    }).to_string());
+    declare_journey(&r, &json!({"end_state":"opened", "writes":false}), true);
     let initial = tree(&r);
     let binding = || {
         Ok(harness::ProofBinding {
@@ -566,6 +652,50 @@ fn maintenance_without_an_edit_blocks_reported_doc_drift() {
         "reported doc drift without an edit must block maintenance: {result:?}"
     );
 }
+
+fn assert_maintenance_outcome(edited: bool, expected: &str) {
+    let r = Repo::new();
+    chronos(&r);
+    let base = r.commit();
+    let head = if edited {
+        r.write(&format!("{CHRONOS}/SKILL.md"), &format!("{SKILL}\nKeep fixture data isolated.\n"));
+        r.commit()
+    } else {
+        base.clone()
+    };
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/source"), "source observation").unwrap();
+    fs::write(r.store.join("reports/live"), "live observation").unwrap();
+    let mut audit = json!({
+        "directory":CHRONOS, "base":base, "head":head,
+        "features":{
+            "create-note":{"source_read":"reports/source","live_driven":"reports/live"},
+            "search":{"source_read":"reports/source","live_driven":"reports/live"}
+        }
+    });
+    if edited {
+        audit["features"]["create-note"]["triage"] = json!("doc_drift");
+    }
+    let outcome = harness::maintenance(&r.store, &r.root, &audit).unwrap();
+    let reports = fs::read_dir(r.store.join("verify/maintenance")).unwrap()
+        .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        outcome["outcome"] == expected && reports == [outcome.clone()],
+        "maintenance must persist exactly one {expected} outcome: {outcome:?}, {reports:?}"
+    );
+}
+
+#[test]
+fn maintenance_persists_clean_without_changes_or_gaps() {
+    assert_maintenance_outcome(false, "clean");
+}
+
+#[test]
+fn maintenance_persists_changed_for_in_scope_doc_drift_fix() {
+    assert_maintenance_outcome(true, "changed");
+}
+
 #[test]
 fn maintain_verify_branch_touching_product_code_refused() {
     let r = Repo::new();
