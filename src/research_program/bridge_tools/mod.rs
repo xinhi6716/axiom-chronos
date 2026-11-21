@@ -20,6 +20,7 @@ struct ProgramMember<'a> {
     setup: &'a council::Setup,
     cwd: &'a Path,
     store: &'a Path,
+    home: &'a Path,
     /// `council::evidence_dirs` for this program; Fable and Argon may read these, read-only.
     evidence: &'a [PathBuf],
 }
@@ -125,9 +126,22 @@ impl ResearchMember for ProgramMember<'_> {
                 }
             }
         }
-        let receipt = budget::UsageReceipt::from_raw(
-            reply.raw.as_deref(), reply.model.as_deref().unwrap_or(self.name), reply.tokens);
-        if let Err(e) = budget::record_turn(self.store, self.name, &receipt, "program") {
+        let model = reply.model.as_deref().unwrap_or(self.name);
+        let raw = reply.raw.as_deref();
+        let receipt = if self.name == "argon" {
+            council::member::gemini::turn_usage(raw, model)
+        } else {
+            budget::UsageReceipt::from_raw(raw, model, reply.tokens)
+        };
+        let metered = (|| {
+            if self.name == "argon" && !self.setup.gemini_api && raw.is_some() {
+                crate::usage::pools::charge(
+                    self.home, model, council::member::gemini::quota_tokens(raw), receipt.usd, "program",
+                )?;
+            }
+            budget::record_turn(self.store, self.name, &receipt, "program")
+        })();
+        if let Err(e) = metered {
             reply.status = Status::Failed;
             reply.detail = Some(e.message);
         }
@@ -171,6 +185,7 @@ pub(crate) fn run_program(
         setup,
         cwd: &cfg.cwd,
         store: &cfg.store,
+        home: &cfg.home,
         evidence: &evidence,
     };
     let (astra, fable, argon) = (member("astra"), member("fable"), member("argon"));

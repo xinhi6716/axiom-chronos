@@ -13,7 +13,7 @@ use std::{path::Path, time::Duration};
 /// Windows' CreateProcess limit, less a margin for the executable path and quoting.
 const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
 
-fn token_count(value: &Value) -> Option<u64> {
+pub(super) fn token_count(value: &Value) -> Option<u64> {
     let find = |names: &[&str]| {
         names
             .iter()
@@ -24,8 +24,12 @@ fn token_count(value: &Value) -> Option<u64> {
     }
     let input = find(&["promptTokenCount", "input_tokens", "inputTokens"]);
     let output = find(&["candidatesTokenCount", "output_tokens", "outputTokens"]);
-    if input.is_some() || output.is_some() {
-        return input.unwrap_or(0).checked_add(output.unwrap_or(0));
+    if let (Some(input), Some(output)) = (input, output) {
+        let thinking = match value.get("thoughtsTokenCount") {
+            Some(count) => count.as_u64()?,
+            None => 0,
+        };
+        return input.checked_add(output)?.checked_add(thinking);
     }
     match value {
         Value::Object(map) => map.values().find_map(token_count),

@@ -22,6 +22,39 @@ pub fn install(transport: Transport) {
     API.get_or_init(|| transport);
 }
 
+pub(crate) fn quota_tokens(raw: Option<&str>) -> Option<u64> {
+    raw?.lines().rev().filter_map(|line| serde_json::from_str(line).ok())
+        .find_map(|row| super::agy::token_count(&row))
+}
+
+pub(crate) fn turn_usage(raw: Option<&str>, model: &str) -> crate::usage::receipt::UsageReceipt {
+    use crate::usage::receipt::UsageReceipt;
+    let counts = raw.into_iter().flat_map(|raw| raw.lines().rev())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            let envelope = row.get("result").filter(|result| result.is_object()).unwrap_or(&row);
+            let usage = envelope.get("usage").or_else(|| envelope.get("usageMetadata"))?;
+            let count = |names: &[&str]| names.iter().find_map(|name| usage[*name].as_u64());
+            let input = count(&["input_tokens", "inputTokens", "promptTokenCount"])?;
+            let output = count(&["output_tokens", "outputTokens", "candidatesTokenCount"])?;
+            let cached = [
+                "cached_input_tokens", "cachedInputTokens", "cachedContentTokenCount",
+                "cache_read_input_tokens", "cache_read_tokens",
+            ].into_iter().find_map(|name| usage.get(name)).map_or(Some(0), Value::as_u64)?;
+            let output = output.checked_add(optional_count(usage, "thoughtsTokenCount")?)?;
+            let total = input.checked_add(output)?;
+            (cached <= input && count(&["total_tokens", "totalTokens", "totalTokenCount"])
+                .is_none_or(|reported| reported == total)).then_some((input, cached, output))
+        });
+    if let Some((input, cached, output)) = counts {
+        return UsageReceipt::new(model, input, cached, output);
+    }
+    let mut missing = UsageReceipt::new(model, 0, 0, 0);
+    missing.usage_unknown = true;
+    missing.usd = None;
+    missing
+}
+
 pub(in crate::council) fn model_from_env() -> Res<String> {
     match std::env::var(MODEL_ENV) {
         Ok(model) if model_parts(&model).is_some() => Ok(model),

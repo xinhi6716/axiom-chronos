@@ -427,6 +427,9 @@ pub(super) fn receipt_value(usage: crate::usage::receipt::UsageReceipt) -> Value
 }
 
 pub(super) fn turn_usage(answer: &Answer, model: &str) -> crate::usage::receipt::UsageReceipt {
+    if model.starts_with("gemini-") {
+        return gemini::turn_usage(answer.raw.as_deref(), model);
+    }
     let mut receipt = crate::usage::receipt::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
     if receipt.input_tokens.checked_add(receipt.output_tokens).is_none() {
         receipt.usage_unknown = true;

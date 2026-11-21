@@ -120,25 +120,33 @@ pub fn run_with_events(
     let call_argon = |ask: Ask| -> Answer {
         let mut answer = member::gemini::ask(setup, ask, &schema2_path, &leaves.content);
         let receipt = member::turn_usage(&answer, argon_model);
+        let quota = member::gemini::quota_tokens(answer.raw.as_deref());
         argon_meter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .charge_answer(&mut answer, argon_model);
         let charged = (|| -> Res<()> {
-            if !setup.gemini_api {
+            if !setup.gemini_api && answer.raw.is_some() {
                 crate::usage::pools::charge(
                     &home,
                     argon_model,
-                    (!receipt.usage_unknown).then_some(answer.tokens),
+                    quota,
                     receipt.usd,
                     "council",
                 )?;
             }
             if real_store.is_some() {
+                let mut persisted = member::receipt_value(receipt);
+                if let Some(total) = quota {
+                    persisted["total_tokens"] = json!(total);
+                    if persisted["usd"].is_null() {
+                        persisted["unpriced_tokens"] = json!(total);
+                    }
+                }
                 crate::engine::budgets::record_receipt(
                     store,
                     crate::engine::budgets::Role::CouncilMember,
-                    &member::receipt_value(receipt),
+                    &persisted,
                     "council",
                 )?;
             }
