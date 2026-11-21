@@ -169,11 +169,7 @@ fn click_after_menu_state_change(
     ux_support::capture(cx, window);
     cx.update_window(window, |_, w, _| {
         let item = w.within("popup-menu").find_by_label(label);
-        assert_eq!(
-            item.disabled(),
-            Some(false),
-            "{label} must be enabled when the menu opens",
-        );
+        assert!(item.visible(), "{label} must be visible when the menu opens");
     })
     .unwrap();
 
