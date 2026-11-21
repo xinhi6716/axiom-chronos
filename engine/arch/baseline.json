@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "d43912b80e019b04b5c318aeec13dee8714f626b",
+  "commit": "9e991c9c59b54fdd7c78a7b4d175f131a7a16815",
   "cycles": [
     [
       "bridge",
@@ -962,31 +962,8 @@
     ],
     "cli": [
       "base",
-      "bridge",
-      "codegraph",
-      "codex",
-      "council",
-      "desktop",
-      "engine",
-      "evolve",
-      "graph",
-      "hook",
-      "laya",
-      "memory",
-      "modes",
-      "orch",
-      "prose",
-      "provenance",
-      "research_program",
-      "review",
       "seams",
-      "service",
-      "session",
-      "setup",
-      "slop",
-      "storage",
-      "usage",
-      "workshop"
+      "service"
     ],
     "codegraph": [
       "base"
@@ -1011,27 +988,9 @@
       "usage"
     ],
     "desktop": [
-      "app",
       "base",
-      "board",
-      "bridge",
-      "codex",
-      "council",
-      "engine",
-      "evolve",
-      "goal",
-      "graph",
-      "host",
-      "memory",
-      "modes",
-      "orch",
-      "paper",
-      "research_workspace",
       "seams",
-      "service",
-      "session",
-      "storage",
-      "usage"
+      "service"
     ],
     "engine": [
       "base",
@@ -1120,11 +1079,8 @@
     ],
     "paper": [
       "base",
-      "council",
-      "engine",
       "research_program",
-      "seams",
-      "usage"
+      "seams"
     ],
     "playbook": [
       "base"
@@ -1136,11 +1092,7 @@
     ],
     "research_program": [
       "base",
-      "council",
-      "engine",
-      "orch",
-      "seams",
-      "usage"
+      "seams"
     ],
     "research_workspace": [
       "base",
@@ -1220,5 +1172,2687 @@
       "seams",
       "usage"
     ]
-  }
+  },
+  "presentation_bypass": [
+    {
+      "from": "cli",
+      "to": "bridge",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "bridge",
+          "file": "src/cli/mod.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "codegraph",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "owner_files": {
+        "arch-core-cycles": [
+          "src/cli/doctor.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "codegraph",
+          "file": "src/cli/doctor.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-core-cycles"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "codex",
+      "owners": [
+        "arch-core-cycles",
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-core-cycles": [
+          "src/cli/doctor.rs"
+        ],
+        "arch-layers": [
+          "src/cli/extreme.rs",
+          "src/cli/workshop.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "codex",
+          "file": "src/cli/doctor.rs",
+          "uses": 8,
+          "test_only": false,
+          "owner": "arch-core-cycles"
+        },
+        {
+          "from": "cli",
+          "to": "codex",
+          "file": "src/cli/extreme.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "codex",
+          "file": "src/cli/workshop.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "council",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "council",
+          "file": "src/cli/compose.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "council",
+          "file": "src/cli/mod.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "desktop",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "desktop",
+          "file": "src/cli/mod.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "engine",
+      "owners": [
+        "arch-core-cycles",
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-core-cycles": [
+          "src/cli/doctor.rs"
+        ],
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "engine",
+          "file": "src/cli/compose.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "engine",
+          "file": "src/cli/doctor.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-core-cycles"
+        },
+        {
+          "from": "cli",
+          "to": "engine",
+          "file": "src/cli/mod.rs",
+          "uses": 7,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "evolve",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "evolve",
+          "file": "src/cli/compose.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "evolve",
+          "file": "src/cli/mod.rs",
+          "uses": 9,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "graph",
+      "owners": [
+        "arch-core-cycles",
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-core-cycles": [
+          "src/cli/doctor.rs"
+        ],
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "graph",
+          "file": "src/cli/doctor.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-core-cycles"
+        },
+        {
+          "from": "cli",
+          "to": "graph",
+          "file": "src/cli/mod.rs",
+          "uses": 17,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "hook",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "hook",
+          "file": "src/cli/mod.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "laya",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "laya",
+          "file": "src/cli/compose.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "laya",
+          "file": "src/cli/mod.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "memory",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "memory",
+          "file": "src/cli/mod.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "modes",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/modes.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "modes",
+          "file": "src/cli/modes.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "orch",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs",
+          "src/cli/status.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "orch",
+          "file": "src/cli/compose.rs",
+          "uses": 11,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "orch",
+          "file": "src/cli/mod.rs",
+          "uses": 16,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "orch",
+          "file": "src/cli/status.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "prose",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "prose",
+          "file": "src/cli/compose.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "provenance",
+      "owners": [
+        "arch-core-cycles"
+      ],
+      "owner_files": {
+        "arch-core-cycles": [
+          "src/cli/doctor.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "provenance",
+          "file": "src/cli/doctor.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-core-cycles"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "research_program",
+      "owners": [
+        "arch-layers",
+        "council-followup"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs"
+        ],
+        "council-followup": [
+          "src/cli/mod.rs",
+          "src/cli/research_budget.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "research_program",
+          "file": "src/cli/compose.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "research_program",
+          "file": "src/cli/mod.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "cli",
+          "to": "research_program",
+          "file": "src/cli/research_budget.rs",
+          "uses": 10,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "review",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "review",
+          "file": "src/cli/mod.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "service",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "service",
+          "file": "src/cli/compose.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "service",
+          "file": "src/cli/mod.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "session",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/launch.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "session",
+          "file": "src/cli/launch.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "session",
+          "file": "src/cli/mod.rs",
+          "uses": 10,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "setup",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "setup",
+          "file": "src/cli/mod.rs",
+          "uses": 5,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "slop",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "slop",
+          "file": "src/cli/compose.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "storage",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/launch.rs",
+          "src/cli/mod.rs",
+          "src/cli/storage.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "storage",
+          "file": "src/cli/compose.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "storage",
+          "file": "src/cli/launch.rs",
+          "uses": 9,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "storage",
+          "file": "src/cli/mod.rs",
+          "uses": 7,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "storage",
+          "file": "src/cli/storage.rs",
+          "uses": 27,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "usage",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/compose.rs",
+          "src/cli/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "usage",
+          "file": "src/cli/compose.rs",
+          "uses": 7,
+          "test_only": false,
+          "owner": "arch-layers"
+        },
+        {
+          "from": "cli",
+          "to": "usage",
+          "file": "src/cli/mod.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "workshop",
+      "owners": [
+        "arch-layers"
+      ],
+      "owner_files": {
+        "arch-layers": [
+          "src/cli/workshop.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "workshop",
+          "file": "src/cli/workshop.rs",
+          "uses": 18,
+          "test_only": false,
+          "owner": "arch-layers"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "app",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "app",
+          "file": "src/desktop/live.rs",
+          "uses": 35,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "board",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/live/board.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "board",
+          "file": "src/desktop/live.rs",
+          "uses": 101,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "board",
+          "file": "src/desktop/live/board.rs",
+          "uses": 9,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "bridge",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/paper.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "bridge",
+          "file": "src/desktop/ux/real/paper.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "cli",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "cli",
+          "file": "src/desktop/live.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "codex",
+      "owners": [
+        "arch-live",
+        "desk-gates",
+        "desk-panels"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/live/quota.rs",
+          "src/desktop/ux/real/extreme.rs",
+          "src/desktop/ux/real/extreme_accept.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/mod.rs",
+          "src/desktop/model/facade/settings.rs"
+        ],
+        "desk-panels": [
+          "src/desktop/doctor/extreme/accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/doctor/extreme/accept.rs",
+          "uses": 9,
+          "test_only": true,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/live.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/live/quota.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/mod.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/model/facade/settings.rs",
+          "uses": 10,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/ux/real/extreme.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/ux/real/extreme_accept.rs",
+          "uses": 11,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "codex",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "council",
+      "owners": [
+        "arch-live",
+        "desk-gates",
+        "desk-overlays"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/live/council.rs",
+          "src/desktop/ux/real/paper.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/model.rs",
+          "src/desktop/model/facade/settings.rs",
+          "src/desktop/model/facade/usage.rs"
+        ],
+        "desk-overlays": [
+          "src/desktop/composer/inputs.rs",
+          "src/desktop/composer/render.rs",
+          "src/desktop/composer/tests.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/composer/inputs.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-overlays"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/composer/render.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-overlays"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/composer/tests.rs",
+          "uses": 4,
+          "test_only": true,
+          "owner": "desk-overlays"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/live.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/live/council.rs",
+          "uses": 11,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/model.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/model/facade/settings.rs",
+          "uses": 5,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/model/facade/usage.rs",
+          "uses": 9,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "council",
+          "file": "src/desktop/ux/real/paper.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "engine",
+      "owners": [
+        "arch-live",
+        "desk-gates"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/approvals.rs",
+          "src/desktop/ux/real/approvals_accept.rs",
+          "src/desktop/ux/real/dual_core.rs",
+          "src/desktop/ux/real/dual_core_accept.rs",
+          "src/desktop/ux/real/interjections_accept.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/model/facade/settings.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/model/facade/settings.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/approvals.rs",
+          "uses": 11,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/approvals_accept.rs",
+          "uses": 21,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/dual_core.rs",
+          "uses": 5,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/dual_core_accept.rs",
+          "uses": 6,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/interjections_accept.rs",
+          "uses": 18,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "engine",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 13,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "evolve",
+      "owners": [
+        "arch-live",
+        "desk-gates"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/model.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "evolve",
+          "file": "src/desktop/live.rs",
+          "uses": 19,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "evolve",
+          "file": "src/desktop/model.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-gates"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "goal",
+      "owners": [
+        "arch-live",
+        "research-fixes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/approvals.rs",
+          "src/desktop/ux/real/approvals_accept.rs",
+          "src/desktop/ux/real/dual_core_accept.rs",
+          "src/desktop/ux/real/foundation_accept.rs",
+          "src/desktop/ux/real/interjections.rs",
+          "src/desktop/ux/real/interjections_accept.rs",
+          "src/desktop/ux/real/mod.rs",
+          "src/desktop/ux/real/paper.rs",
+          "src/desktop/ux/real/unit_actions_accept.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ],
+        "research-fixes": [
+          "src/desktop/research/adapter/actions.rs",
+          "src/desktop/ux/real/paper_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/research/adapter/actions.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/approvals.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/approvals_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/dual_core_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/foundation_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/interjections.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/interjections_accept.rs",
+          "uses": 5,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/mod.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/paper.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/paper_accept.rs",
+          "uses": 2,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/unit_actions_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "goal",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "graph",
+      "owners": [
+        "arch-live",
+        "desk-gates"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/model.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "graph",
+          "file": "src/desktop/live.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "graph",
+          "file": "src/desktop/model.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "desk-gates"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "host",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "host",
+          "file": "src/desktop/live.rs",
+          "uses": 23,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "memory",
+      "owners": [
+        "arch-live",
+        "desk-modes",
+        "desk-panels"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs"
+        ],
+        "desk-modes": [
+          "src/desktop/ux/real/modes_accept.rs"
+        ],
+        "desk-panels": [
+          "src/desktop/memory.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "memory",
+          "file": "src/desktop/live.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "memory",
+          "file": "src/desktop/memory.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "memory",
+          "file": "src/desktop/ux/real/modes_accept.rs",
+          "uses": 2,
+          "test_only": true,
+          "owner": "desk-modes"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "modes",
+      "owners": [
+        "arch-live",
+        "desk-modes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/wiring.rs"
+        ],
+        "desk-modes": [
+          "src/desktop/shell/modes/adapter/accept.rs",
+          "src/desktop/ux/real/modes.rs",
+          "src/desktop/ux/real/modes_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "modes",
+          "file": "src/desktop/shell/modes/adapter/accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "modes",
+          "file": "src/desktop/ux/real/modes.rs",
+          "uses": 87,
+          "test_only": false,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "modes",
+          "file": "src/desktop/ux/real/modes_accept.rs",
+          "uses": 34,
+          "test_only": true,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "modes",
+          "file": "src/desktop/ux/real/wiring.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "orch",
+      "owners": [
+        "arch-live",
+        "research-fixes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live/activity.rs",
+          "src/desktop/live/board.rs",
+          "src/desktop/live/events.rs",
+          "src/desktop/live/feed.rs",
+          "src/desktop/ux/real/approvals.rs",
+          "src/desktop/ux/real/approvals_accept.rs",
+          "src/desktop/ux/real/dual_core.rs",
+          "src/desktop/ux/real/dual_core_accept.rs",
+          "src/desktop/ux/real/foundation_accept.rs",
+          "src/desktop/ux/real/interjections.rs",
+          "src/desktop/ux/real/mod.rs",
+          "src/desktop/ux/real/unit_actions.rs",
+          "src/desktop/ux/real/unit_actions_accept.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ],
+        "research-fixes": [
+          "src/desktop/ux/real/paper_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/live/activity.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/live/board.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/live/events.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/live/feed.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/approvals.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/approvals_accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/dual_core.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/dual_core_accept.rs",
+          "uses": 4,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/foundation_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/interjections.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/mod.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/paper_accept.rs",
+          "uses": 2,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/unit_actions.rs",
+          "uses": 21,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/unit_actions_accept.rs",
+          "uses": 22,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "orch",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 6,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "paper",
+      "owners": [
+        "arch-live",
+        "research-fixes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/paper.rs"
+        ],
+        "research-fixes": [
+          "src/desktop/ux/real/paper_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "paper",
+          "file": "src/desktop/ux/real/paper.rs",
+          "uses": 67,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "paper",
+          "file": "src/desktop/ux/real/paper_accept.rs",
+          "uses": 23,
+          "test_only": true,
+          "owner": "research-fixes"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "research_workspace",
+      "owners": [
+        "research-fixes"
+      ],
+      "owner_files": {
+        "research-fixes": [
+          "src/desktop/research/accept.rs",
+          "src/desktop/research/actions_accept.rs",
+          "src/desktop/research/adapter.rs",
+          "src/desktop/research/adapter/actions.rs",
+          "src/desktop/research/adapter/dataset.rs",
+          "src/desktop/research/adapter/exports.rs",
+          "src/desktop/research/adapter/map_format.rs",
+          "src/desktop/research/dataset_accept.rs",
+          "src/desktop/research/evidence_accept.rs",
+          "src/desktop/research/exports_accept.rs",
+          "src/desktop/research/map_accept.rs",
+          "src/desktop/research/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/actions_accept.rs",
+          "uses": 12,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter.rs",
+          "uses": 113,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/actions.rs",
+          "uses": 11,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/dataset.rs",
+          "uses": 23,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/exports.rs",
+          "uses": 28,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/map_format.rs",
+          "uses": 47,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/dataset_accept.rs",
+          "uses": 28,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/evidence_accept.rs",
+          "uses": 6,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/exports_accept.rs",
+          "uses": 31,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/map_accept.rs",
+          "uses": 48,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/mod.rs",
+          "uses": 4,
+          "test_only": true,
+          "owner": "research-fixes"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "service",
+      "owners": [
+        "arch-live",
+        "desk-modes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/live/accept.rs",
+          "src/desktop/ux/real/background_accept.rs",
+          "src/desktop/ux/real/interjections_accept.rs",
+          "src/desktop/ux/real/sessions_accept.rs",
+          "src/desktop/ux/real/wiring.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ],
+        "desk-modes": [
+          "src/desktop/ux/real/modes.rs",
+          "src/desktop/ux/real/modes_accept.rs",
+          "src/desktop/ux/real/routines.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/live.rs",
+          "uses": 9,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/live/accept.rs",
+          "uses": 16,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/background_accept.rs",
+          "uses": 9,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/interjections_accept.rs",
+          "uses": 9,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/modes.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/modes_accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/routines.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "desk-modes"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/sessions_accept.rs",
+          "uses": 8,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/wiring.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "service",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "session",
+      "owners": [
+        "arch-live",
+        "desk-gates",
+        "desk-panels"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/ux/real/background_accept.rs",
+          "src/desktop/ux/real/interjections_accept.rs",
+          "src/desktop/ux/real/sessions_accept.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/model/facade/usage.rs",
+          "src/desktop/model/facade/usage_accept.rs",
+          "src/desktop/model/facade/work.rs",
+          "src/desktop/model/facade/work_accept.rs"
+        ],
+        "desk-panels": [
+          "src/desktop/doctor/adapter_quota.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/doctor/adapter_quota.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/live.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/model/facade/usage.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/model/facade/usage_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/model/facade/work.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/model/facade/work_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/ux/real/background_accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/ux/real/interjections_accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "session",
+          "file": "src/desktop/ux/real/sessions_accept.rs",
+          "uses": 3,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "storage",
+      "owners": [
+        "arch-live"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/interjections_accept.rs",
+          "src/desktop/ux/real/sessions_accept.rs",
+          "src/desktop/ux/real/storage.rs",
+          "src/desktop/ux/real/storage_accept.rs",
+          "src/desktop/ux/real/wiring_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "storage",
+          "file": "src/desktop/ux/real/interjections_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "storage",
+          "file": "src/desktop/ux/real/sessions_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "storage",
+          "file": "src/desktop/ux/real/storage.rs",
+          "uses": 28,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "storage",
+          "file": "src/desktop/ux/real/storage_accept.rs",
+          "uses": 11,
+          "test_only": true,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "storage",
+          "file": "src/desktop/ux/real/wiring_accept.rs",
+          "uses": 5,
+          "test_only": true,
+          "owner": "arch-live"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "usage",
+      "owners": [
+        "arch-live",
+        "desk-gates",
+        "desk-panels",
+        "research-fixes",
+        "visual-shared"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/live.rs",
+          "src/desktop/live/quota.rs",
+          "src/desktop/ux/real/unit_actions.rs"
+        ],
+        "desk-gates": [
+          "src/desktop/mod.rs",
+          "src/desktop/model.rs",
+          "src/desktop/model/accept.rs",
+          "src/desktop/model/facade/usage.rs",
+          "src/desktop/model/facade/usage_accept.rs"
+        ],
+        "desk-panels": [
+          "src/desktop/doctor/adapter_quota.rs",
+          "src/desktop/quota.rs",
+          "src/desktop/usage.rs"
+        ],
+        "research-fixes": [
+          "src/desktop/ux/real/paper_accept.rs"
+        ],
+        "visual-shared": [
+          "src/desktop/demo.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/demo.rs",
+          "uses": 36,
+          "test_only": false,
+          "owner": "visual-shared"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/doctor/adapter_quota.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/live.rs",
+          "uses": 76,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/live/quota.rs",
+          "uses": 12,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/mod.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/model.rs",
+          "uses": 8,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/model/accept.rs",
+          "uses": 7,
+          "test_only": true,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/model/facade/usage.rs",
+          "uses": 38,
+          "test_only": false,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/model/facade/usage_accept.rs",
+          "uses": 10,
+          "test_only": true,
+          "owner": "desk-gates"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/quota.rs",
+          "uses": 5,
+          "test_only": true,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/usage.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "desk-panels"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/ux/real/paper_accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "usage",
+          "file": "src/desktop/ux/real/unit_actions.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "arch-live"
+        }
+      ]
+    }
+  ],
+  "research_bypass": [
+    {
+      "from": "bridge",
+      "to": "paper",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/bridge/paper_tool.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "bridge",
+          "to": "paper",
+          "file": "src/bridge/paper_tool.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "bridge",
+      "to": "research_program",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/bridge/council_tool.rs",
+          "src/bridge/paper_tool.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "bridge",
+          "to": "research_program",
+          "file": "src/bridge/council_tool.rs",
+          "uses": 13,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "bridge",
+          "to": "research_program",
+          "file": "src/bridge/paper_tool.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "cli",
+      "to": "research_program",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/cli/mod.rs",
+          "src/cli/research_budget.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "cli",
+          "to": "research_program",
+          "file": "src/cli/mod.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "cli",
+          "to": "research_program",
+          "file": "src/cli/research_budget.rs",
+          "uses": 10,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "council",
+      "to": "paper",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/council/paper_member.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "council",
+          "to": "paper",
+          "file": "src/council/paper_member.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "council",
+      "to": "research_program",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/council/paper_member.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "council",
+          "to": "research_program",
+          "file": "src/council/paper_member.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "paper",
+      "owners": [
+        "arch-live",
+        "research-fixes"
+      ],
+      "owner_files": {
+        "arch-live": [
+          "src/desktop/ux/real/paper.rs"
+        ],
+        "research-fixes": [
+          "src/desktop/ux/real/paper_accept.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "paper",
+          "file": "src/desktop/ux/real/paper.rs",
+          "uses": 67,
+          "test_only": false,
+          "owner": "arch-live"
+        },
+        {
+          "from": "desktop",
+          "to": "paper",
+          "file": "src/desktop/ux/real/paper_accept.rs",
+          "uses": 23,
+          "test_only": true,
+          "owner": "research-fixes"
+        }
+      ]
+    },
+    {
+      "from": "desktop",
+      "to": "research_workspace",
+      "owners": [
+        "research-fixes"
+      ],
+      "owner_files": {
+        "research-fixes": [
+          "src/desktop/research/accept.rs",
+          "src/desktop/research/actions_accept.rs",
+          "src/desktop/research/adapter.rs",
+          "src/desktop/research/adapter/actions.rs",
+          "src/desktop/research/adapter/dataset.rs",
+          "src/desktop/research/adapter/exports.rs",
+          "src/desktop/research/adapter/map_format.rs",
+          "src/desktop/research/dataset_accept.rs",
+          "src/desktop/research/evidence_accept.rs",
+          "src/desktop/research/exports_accept.rs",
+          "src/desktop/research/map_accept.rs",
+          "src/desktop/research/mod.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/accept.rs",
+          "uses": 1,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/actions_accept.rs",
+          "uses": 12,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter.rs",
+          "uses": 113,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/actions.rs",
+          "uses": 11,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/dataset.rs",
+          "uses": 23,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/exports.rs",
+          "uses": 28,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/adapter/map_format.rs",
+          "uses": 47,
+          "test_only": false,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/dataset_accept.rs",
+          "uses": 28,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/evidence_accept.rs",
+          "uses": 6,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/exports_accept.rs",
+          "uses": 31,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/map_accept.rs",
+          "uses": 48,
+          "test_only": true,
+          "owner": "research-fixes"
+        },
+        {
+          "from": "desktop",
+          "to": "research_workspace",
+          "file": "src/desktop/research/mod.rs",
+          "uses": 4,
+          "test_only": true,
+          "owner": "research-fixes"
+        }
+      ]
+    },
+    {
+      "from": "modes",
+      "to": "paper",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/modes/runners.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "modes",
+          "to": "paper",
+          "file": "src/modes/runners.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "paper",
+      "to": "council",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/paper/disclosure.rs",
+          "src/paper/model.rs",
+          "src/paper/models.rs",
+          "src/paper/review.rs",
+          "src/paper/runner.rs",
+          "src/paper/service.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/disclosure.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/model.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/models.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/review.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/runner.rs",
+          "uses": 4,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "council",
+          "file": "src/paper/service.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "paper",
+      "to": "engine",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/paper/budget.rs",
+          "src/paper/disclosure.rs",
+          "src/paper/figures/presets.rs",
+          "src/paper/review.rs",
+          "src/paper/runner.rs",
+          "src/paper/style.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/budget.rs",
+          "uses": 6,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/disclosure.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/figures/presets.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/review.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/runner.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "paper",
+          "to": "engine",
+          "file": "src/paper/style.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "paper",
+      "to": "usage",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/paper/models.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "paper",
+          "to": "usage",
+          "file": "src/paper/models.rs",
+          "uses": 1,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "research_program",
+      "to": "council",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/research_program/adjudication.rs",
+          "src/research_program/budget.rs",
+          "src/research_program/investigation.rs",
+          "src/research_program/runner.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "research_program",
+          "to": "council",
+          "file": "src/research_program/adjudication.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "research_program",
+          "to": "council",
+          "file": "src/research_program/budget.rs",
+          "uses": 7,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "research_program",
+          "to": "council",
+          "file": "src/research_program/investigation.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "research_program",
+          "to": "council",
+          "file": "src/research_program/runner.rs",
+          "uses": 16,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "research_program",
+      "to": "engine",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/research_program/budget.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "research_program",
+          "to": "engine",
+          "file": "src/research_program/budget.rs",
+          "uses": 5,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "research_program",
+      "to": "orch",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/research_program/budget.rs",
+          "src/research_program/runner.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "research_program",
+          "to": "orch",
+          "file": "src/research_program/budget.rs",
+          "uses": 3,
+          "test_only": false,
+          "owner": "council-followup"
+        },
+        {
+          "from": "research_program",
+          "to": "orch",
+          "file": "src/research_program/runner.rs",
+          "uses": 2,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    },
+    {
+      "from": "research_program",
+      "to": "usage",
+      "owners": [
+        "council-followup"
+      ],
+      "owner_files": {
+        "council-followup": [
+          "src/research_program/budget.rs"
+        ]
+      },
+      "rows": [
+        {
+          "from": "research_program",
+          "to": "usage",
+          "file": "src/research_program/budget.rs",
+          "uses": 5,
+          "test_only": false,
+          "owner": "council-followup"
+        }
+      ]
+    }
+  ]
 }

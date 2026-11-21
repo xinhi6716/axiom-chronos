@@ -4,13 +4,11 @@
 
 基準為 8ac27f4b（beta.1）加 b36b0dbb（council-read）。本文件的整合版測量對象為 deddcbde6f8935f15b71820280b9488f14b70e75。beta.1 的完整 SHA 由 metrics-8ac27f4b.json 的 commit 欄位記錄。
 
-測量方式：對 `git archive <commit>` 匯出的唯讀樹執行 `tools/arch/measure.py`，以 `--commit` 明確指定來源。記錄流程見 refs/planb/round2/README.md 的「How it was made」。例如：
+現行量測由 Rust `axiom::slop::edges` 讀取指定 Git commit。歷史資料的產製流程見 refs/planb/round2/README.md 的「How it was made」。`cargo test --locked --offline --test arch_gates` 會重量測並核對 Q4 及 R4 證據。
 
-```text
-python tools/arch/measure.py --repo <git archive deddcbde> --json --commit deddcbde6f8935f15b71820280b9488f14b70e75 --out docs/architecture/data/metrics-deddcbde.json
-```
+refs/planb/ruling.md「Corrections the investigate module applies before round 3」第 4 項指出，早期 m-deddcbde.json 的 commit 是 "unknown"。目前兩份記錄的 commit 欄位皆已標記來源。
 
-engine/arch/baseline.json 只由同一次測量的 `measure.py --ratchet` 寫入，不手動重建或改數字。refs/planb/ruling.md「Corrections the investigate module applies before round 3」第 4 項指出：早期 m-deddcbde.json 的 commit 是 "unknown"。目前兩份記錄的 commit 欄位已明確標記來源；不得將早期檔案當成已標記版本的證據。
+PO-108（Potato 採用表 C27–C29）。`deddcbde` 的 `src/**/*.rs` 共 533 個 Git blob、177,706 行。重算法為用 `git ls-tree -rz deddcbde -- src` 列出 `.rs` 檔案的物件 ID，以 `git cat-file --batch` 讀取 blob，逐檔加總 LF 位元組數。C28 的 34 個公開頂層模組見下方 `pub_mods`。C29 的 token 總量、每日 token 及耗時均未驗證。
 
 以下計數由本次未存入 repo 的 Python 標準函式庫 one-off 直接讀取兩份 JSON 重算。陣列項目數用 len；test-only edges 用 sum(e['test_only'] for e in edges)；fan-out 用 len(fan_out[module])。檔案行數直接取 big_files[].lines；line_comments 是量測器已產生的整數，不另掃原始碼。
 
@@ -317,7 +315,7 @@ refs/planb/ruling.md 修正第 3 項確認 `axiom::` 路徑確實存在。以上
 
 Evidence: refs/planb/investigation.md:294 採納 layered DAG；refs/planb/ruling.md D2 指定 layer order 是 council round 2 的裁定。refs/planb/round2/README.md 與 layer-proposal.json 提供本模組的輸入提案，並非該裁定。D4 與「Cargo workspace split」將實體 workspace split 延至 3.1.0。
 Verdict: partial
-Pstack: principle-encode-lessons-in-structure, adapt, 採納 DAG 與 lexical ratchet；workspace split 依 D4 延後，不能宣稱已由 Cargo 編譯器隔離。
+Pstack: principle-encode-lessons-in-structure, adapt, 採納 DAG 與 Rust AST 棘輪。Workspace split 依 D4 延後，Cargo 層級的隔離仍待拆分。
 Fix: council-gate, shared-types, arch-layers, arch-close。
 Owner rule: Workspace 延後是 owner 須 acknowledge 的 recorded deviation；D4 明定不阻擋其他工作，本文件不捏造已簽認的紀錄。
 
@@ -393,23 +391,49 @@ Owner rule: 依授權與契約提供唯讀邊界；不把 prompt 限制當成 OS
 
 `docs/architecture/data/layer-proposal-r2.json` 與 `.md` 使用正式 `ruled_anchor.json`，其 SHA256 記在 JSON 的 inputs.anchors_sha256。結果為 24 條向上邊、88 筆向上 uses、12 條同層邊、0 個同層 SCC。每條邊都有完整 uses；每條向上邊另附 symbols 與 ruling（裁定方法、拆邊方向、importer owners）。原 heuristic proposal 欄位只保留作診斷；ruling 欄位才是 R2-3 的責任與方法。這份 E2 輸出取代 X1 所述的歷史 council 輸入，並非新的分層提案。
 
-`engine/arch/baseline.json` 由 `measure.py --ratchet --rules tools/arch/ruled_r2.json` 產生，含正式 layers、24 條 upward 及 owners、所有 34 個模組的 fan_out_targets。後續 `--ratchet` 只刪除已解除的債務，不能重新加入向上邊、提高 targets，owners 與 owner_files 只能經 `--rules` 延伸。`--reference <integrator-baseline>` 檢查候選 baseline 相對整合器副本只縮小。`--merging <owner>` 要求該 owner 的向上 import 已消失，共同責任邊以 owner_files 分別檢查 importer 檔案。`--final` 要求完整 DAG 及最終 fan-out。
+`engine/arch/baseline.json` 記錄正式 layers、原始 24 條向上邊及 owners，以及 34 個模組的 fan_out_targets。債務解除後手動移除向上邊或 bypass 列，或調低已減少的 uses。Rust 棘輪以參考基準驗證這些變更只縮減債務。owners 與 owner_files 的延伸依裁定更新。`AXIOM_ARCH_MERGING_MODULES` 指定合併的 owner，多 owner 的邊依 owner_files 逐檔確認向上 import 已移除。`AXIOM_ARCH_FINAL=1` 要求完整 DAG 及最終 fan-out。
 
 整合器與 Linux 佇列必須匯出 `AXIOM_ARCH_BASELINE`，讓 `tests/arch_gates.rs` 讀取目前整合基準的獨立副本。`AXIOM_ARCH_MERGING_MODULES` 以逗號分隔本次合併的 owner，`AXIOM_ARCH_FINAL=1` 啟用最終檢查。指定至少一個 owner 或啟用最終檢查時，缺少副本就會失敗。
 
-本地單獨執行且未提供副本時，測試讀取 HEAD 與 `AXIOM_ARCH_BASE_REF`（預設 `r13/official`）的 Git 共同祖先所保存的 `engine/arch/baseline.json`。共同祖先可能保留整合分支在分岔後已清除的債務，因此本地檢查較弱。無法取得共同祖先的基準時，測試會報錯。只有本地檢查可用 `AXIOM_ARCH_NO_REFERENCE=1` 明確跳過比較，並輸出跳過原因。
+本地單獨執行且未提供副本時，測試讀取 HEAD 與 `AXIOM_ARCH_BASE_REF`（預設 `r13/official`）的 Git 共同祖先所保存的 `engine/arch/baseline.json`。共同祖先可能保留整合分支在分岔後已清除的債務，因此本地檢查較弱。無法取得基準時檢查會報錯。量測取自 HEAD，若 `src/` 或 `tests/` 的 Rust 檔案有暫存、未暫存或未追蹤的變更，會回報 `dirty_source_tree` 與涉及的路徑。
 
 Fan-out 投影先移除 24 條裁定向上邊，再加入裁定需要的 sink、trait implementation 與搬移程式碼之目標，最後對目標集合去重，包含 base 與 seams。除了呼叫 seam 的 orch、engine、memory、laya，也計入實作 seam 的 graph、council、evolve；cli 加入 setup，service 加入 doctor 的依賴。依據為 R2-3 第 15、16、18、19、20、23、24 項及 `metrics-r2-deddcbde.json` 中 src/cli/doctor.rs 的 uses：base、codegraph、codex、engine、graph、provenance。只刪舊邊會漏算搬移端與實作端，因此不能作為最終目標。
 
 目標集合及每個數字保存在 E2 proposal 的 ruling.fan_out_targets／fan_out；desktop 21、cli 24、orch 4、bridge 16，service 13、graph 9、evolve 9、council 7。尚未拆完時，檢查允許「最終目標數 + 尚存向上邊數」，完成後即收斂至最終數；E1 的四個 guarded fan-out 集合只額外允許這些明列的目標。這些是結構目標，並非已完成拆邊的宣稱。
 
-完整符號檢查另找到 `goal::accept_hold`（src/orch/lifecycle/scheduler.rs:75）與 `engine::interjections::paused`（同檔 :54）。兩者都是行為，不能當 base sink。前者的 importer 已由 R2-3 第 14 項交給 scheduler，結果可按 from-side pass-as-data 處理。第 13 項原只列 orch-core／accept-gate，ruling-r3「Edge 13 owners」已補上：scheduler 擁有 src/orch/lifecycle/scheduler.rs:54（`engine::interjections::paused`，由較高層呼叫者以資料傳入暫停狀態），briefs 擁有 src/orch/restore.rs:9（`engine::FILES` 只有在其閉包僅含 base 時才下移到 base，否則以資料傳入）。`goal::accept_hold`（:75）仍屬 scheduler 的第 14 項，結果以資料傳入；錯誤與 hold 的優先順序不變。PB-46 另將 scaffold 新增的 `src/orch/ext.rs`（`engine::arena` 與 `engine::pstack` 命令分支）歸入第 13 項 `orch-core` 的 `owner_files`，由 `orch-core` 依 `src/cli/compose.rs` 掛鉤方式拆邊，不放寬棘輪。以上皆已寫入 baseline.json 與 ruled_r2.json 的 owners 及 owner_files，`unassigned_files` 已清空，因此 `--merging scheduler`、`--merging briefs` 與 `--merging orch-core` 在各自仍 import engine 時皆會失敗。套用方式為 `measure.py --ratchet --rules`：既有列只能延伸 owners／owner_files，method、break_side、layers、fan-out 目標不可改，也不可把已解除的向上邊加回來。向上邊仍保留並阻擋 final。
+完整符號檢查另找到 `goal::accept_hold`（src/orch/lifecycle/scheduler.rs:75）與 `engine::interjections::paused`（同檔 :54）。兩者都是行為，不能當 base sink。前者的 importer 已由 R2-3 第 14 項交給 scheduler，結果可按 from-side pass-as-data 處理。第 13 項原只列 orch-core／accept-gate，ruling-r3「Edge 13 owners」已補上：scheduler 擁有 src/orch/lifecycle/scheduler.rs:54（`engine::interjections::paused`，由較高層呼叫者以資料傳入暫停狀態），briefs 擁有 src/orch/restore.rs:9（`engine::FILES` 只有在其閉包僅含 base 時才下移到 base，否則以資料傳入）。`goal::accept_hold`（:75）仍屬 scheduler 的第 14 項，結果以資料傳入；錯誤與 hold 的優先順序不變。PB-46 另將 scaffold 新增的 `src/orch/ext.rs`（`engine::arena` 與 `engine::pstack` 命令分支）歸入第 13 項 `orch-core` 的 `owner_files`，由 `orch-core` 依 `src/cli/compose.rs` 掛鉤方式拆邊，不放寬棘輪。以上皆已寫入 baseline.json 與 ruled_r2.json 的 owners 及 owner_files，`unassigned_files` 已清空，Rust 棘輪逐檔檢查合併中的 owner，拒絕未分配的 importer、重加已解除的向上入口或擴大既有負擔。向上邊仍保留並阻擋 final。
 
-驗證命令為 `cargo test --locked --offline --no-fail-fast --test arch_gates` 與 `python -m unittest discover -s tools/arch -p "test_*.py"`。完整命令輸出、RED commit 與失敗斷言另存交接 report；本模組不執行其他 K／S5 的產品測試或效能量測。
+驗證命令為 `cargo test --locked --offline --no-fail-fast --test arch_gates`。完整命令輸出、RED commit 與失敗斷言另存交接 report；本模組不執行其他 K／S5 的產品測試或效能量測。
+
+## Q4：Rust 量測遷移與 Round 4 Potato 邊界分類
+
+依 `supreme-review.md` §arch-metrics（Q4、Departure 10）、`ruling-r4.md` Part (b) 與 `AM-2026-11-21-83`，`tests/arch_gates.rs` 改由 Rust `axiom::slop::edges`（基於 `syn` AST）與 `tools/arch/{ratchet,validate,bypass}.rs` 執行量測與棘輪檢查，並刪除 `tools/arch/*.py`。
+
+Parity 驗證（`rust_tool_matches_measure_py_on_deddcbde`、`rust_tool_matches_ruled_baseline`）：於 `deddcbde6f8935f15b71820280b9488f14b70e75` 上，`slop::edges` 與 `docs/architecture/data/metrics-r2-deddcbde.json` 在 `version`、`commit`、`top_modules`（34）、`edges`（218，含 `files` 與 `test_only`）、`cycles`（21）、`fan_out`、`domain_edges`（3）、`pub_mods`（34）、`group_skips`（12）、`line_comments`（1,195）、`sccs`（20、2）、`bin_uses`（4）、`reexports`（8）、`big_files`（>1,000 行的 25 個檔案；`slop::edges` 另依 PD8 列出 801–1,000 行的 11 個檔案）及全部 5,664 筆 `(from, to, file, line, symbol)` 用法完全一致。僅 6 筆 `test_only` 旗標（`src/desktop/live/quota.rs:43,46,48,49` 與 `src/desktop/ux/real/sessions.rs:45,49`）因舊版詞法掃描器將 `#[cfg(test)]` 結構欄位外洩至後續生產 `impl` 區塊而與 AST 不同。依 `tools/arch/ruled_r2.json` 計算得 24 條向上邊、88 筆向上 uses（Fable B1 別名解析後；原 `ruling-r2.md` 別名修正前為 56）、12 條同層邊、0 個同層 SCC。
+
+基準讀取（`gate_reads_base_tree_baseline_without_env`）：未設定任何 `AXIOM_ARCH_*` 環境變數時，棘輪透過 `git merge-base` 與 `git show <base>:engine/arch/baseline.json` 讀取基底樹基準並比對候選基準，不得靜默略過；無法解析基底參照時一律 fail closed。
+
+Round 4 Potato 邊界分類（`tools/arch/ruled_r4.json`，基準 `9e991c9c59b54fdd7c78a7b4d175f131a7a16815`）：
+- `presentation_bypass`：44 條邊（24 cli、20 desktop）、161 個 `(from, to, file)` 列；排除 `base`、`seams` 與定義或轉匯自 `service/protocol.rs`、`service/client.rs` 之符號。每個檔案具唯一 owner，`unassigned_files` 為空。
+- `research_bypass`：15 條邊（7 條出邊、8 條入邊）、43 個 `(from, to, file)` 列；排除研究三模組互指、`base`、`seams`、`workshop` 協定檔案與 `src/cli/compose.rs` 根組裝呼叫。與 `presentation_bypass` 重疊列具相同單一 owner。
+- `fan_out_targets` 依 `ruling-r4.md` 同步調降：`desktop` 與 `cli` 為 `["base", "seams", "service"]`，`paper` 為 `["base", "research_program", "seams"]`，`research_program` 為 `["base", "seams"]`。兩項分類與 targets 僅能單調縮減，`--final` 要求兩者皆為空。
+
+R4 依引用的定義檔逐筆套用 layer 0，並保留 service／workshop host 的原層級。研究模組只引用 workshop 協定時，該協定可列入最終 fan-out。混用 host 後則按實際 workshop 層級及 bypass 規則檢查。正式入口要求候選基準明列兩種 bypass，即使整合參考早於 R4。
+
+協定解析會追蹤 crate 內可見的轉匯，包含 glob 匯入拉入的 host 符號。`--final` 至多允許協定檔引用 `base` 與同一套協定，對量測到的其他外部引用回報 `protocol_dependency`。同一頂層模組內指向 host 的引用需由共享量測器提供，已列入 R4 整合待辦。
+
+Q4 歷史覆核也比對 `private_service_background` 的七筆共同 file:line，以及 `ignored` 的 31 筆共同列（含理由）。舊記錄另有一筆 `src/desktop/live/accept.rs:547`，是 Rust 量測尚未走訪的 `assert_eq!` 參數。Rust AST 另辨識八筆 TeX 條件式 `cfg_attr(..., ignore)`，而 Python 記錄中三筆來自未展開的巨集樣板。巨集產生的測試跳過仍由 `group_skips` 記錄。
+
+R4 裁定所用的 `acafdfa0` 與此基準之間移除了兩條邊。
+
+- `desktop -> routines` 在 `f367e0e5` 消失，`src/desktop/ux/real/routines.rs` 改由 `service::scheduler::controls::RoutineControls` 操作。
+- `orch -> research_program` 在 `f03cb61d` 消失，`src/orch/evidence.rs` 改透過 `seams::domain` 調用。
+
+`r4_evidence_rebuilds_from_measured_commit_and_owner_rules` 從量測重新建立兩份設定並核對每列的 owner、uses、test_only 與檔案。`ruled_metadata_matches_recorded_evidence` 檢查手動維護的 `engine/arch/baseline.json` 仍在 R4 原始例外範圍內。棘輪同時檢查現有程式的 uses 和候選基準的 uses，各自以對應的參考上限為準。
 
 ## Limits
 
-這是 lexical gate，不是 Rust compiler。Macro bodies 與 cfg-gated code 依文字計入；test_only 依量測器的屬性與區域規則判定。覆蓋 crate::、可跨頂層的 super::、binary 的 axiom:: 與 re-exports，不代表已完成語意或型別解析。Unresolved paths 應報錯，不能默默略過。依據 arch-metrics CONTRACT 與 refs/planb/round2/README.md「Known limits」。
+量測器使用 `syn` AST 辨認 `crate::`、跨頂層的 `super::`、binary 的 `axiom::` 與轉匯路徑，並依屬性標記 test_only。巨集以可辨認的 token 計入，量測不展開巨集或執行編譯器的型別解析。無法解析的相依路徑會回報錯誤。
 
 Binary-crate 的 crate:: 與 super:: 路徑解析於該 binary，沒有建模為 library edges。bin_uses 只記錄 binary 指向 library 的入口。pub(crate) 不阻擋同一 crate 內的耦合。
 
