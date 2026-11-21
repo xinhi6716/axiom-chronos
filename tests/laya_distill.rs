@@ -821,3 +821,239 @@ fn calibration_evidence_does_not_echo_receipt_model_version() {
         "calibration evidence must score the fixtures without echoing a receipt's private model-version string"
     );
 }
+
+fn eval_acceptance(home: &Path) -> Output {
+    laya_command(home).args(["eval", "--split", "acceptance"]).output().unwrap()
+}
+
+fn installed_candidate(home: &Path, store: &Path) -> (router::RouterConfig, PathBuf, Value) {
+    setup_model(home);
+    improving(store);
+    let out = home.join("laya/distill");
+    let result = run(home, &out, &[store], true);
+    assert!(result.status.success(), "fixture must install a candidate: {}", stderr(&result));
+    (router::load_config(home).unwrap(), out.join("calibration.json"), report(&out))
+}
+
+fn candidate_acceptance_path(home: &Path, config: &router::RouterConfig, evidence: &Value) -> PathBuf {
+    let (model_hash, legacy) = acceptance_path(home, config);
+    match evidence["candidate"]["calibration_sha256"].as_str() {
+        Some(calibration) => legacy.with_file_name(format!("{model_hash}-{calibration}-acceptance.json")),
+        None => legacy,
+    }
+}
+
+fn seed_candidate_comparison(home: &Path, config: &router::RouterConfig, evidence: &Value, matched: u64) {
+    let (hash, _) = acceptance_path(home, config);
+    let path = candidate_acceptance_path(home, config, evidence);
+    save_comparison(&path, &hash, matched);
+    if let Some(candidate) = evidence.get("candidate").filter(|value| value.is_object()) {
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        row["candidate"] = candidate.clone();
+        fs::write(path, row.to_string()).unwrap();
+    }
+}
+
+fn append_candidate_route(home: &Path, candidate: &Value, wish: &str) {
+    let id = format!("candidate-{wish}");
+    let record = router::DecisionRecord {
+        schema: 1, id: id.clone(), ts_ms: 1, kind: router::DecisionKind::Routing,
+        wish_id: Some(wish.into()), subject: id.clone(), context: format!("candidate route {wish}"),
+        claude: "terra".into(), policy_version: "test".into(),
+        mode: "shadow".into(), executed: "claude".into(), laya_error: None,
+        laya: Some(router::LayaSide {
+            model_version: "distill-v1".into(),
+            prediction: infer::Prediction {
+                labels: vec!["terra".into(), "sol".into(), "astra".into()],
+                probs: vec![0.1, 0.8, 0.1], top: 1, confidence: 0.8, tokens: 1,
+                abstain: infer::Abstain::Answer,
+            },
+        }),
+    };
+    let mut row = serde_json::to_value(&record).unwrap();
+    if candidate.is_object() {
+        row["candidate"] = candidate.clone();
+    }
+    let dir = home.join("laya");
+    use std::io::Write;
+    writeln!(fs::OpenOptions::new().create(true).append(true).open(dir.join("decisions.jsonl")).unwrap(), "{row}").unwrap();
+    curate::record_outcome(home, &curate::Outcome {
+        record_id: id, label: "sol".into(), verified_by: "adjudicated".into(), ts_ms: 1,
+    }).unwrap();
+}
+
+#[test]
+fn changing_calibration_invalidates_active_and_promotion_evidence() {
+    let (temp, home, store, _) = dirs();
+    let (config, _, evidence) = installed_candidate(&home, &store);
+    seed_candidate_comparison(&home, &config, &evidence, 2);
+    let mut active = config.clone();
+    active.mode = router::Mode::Active;
+    assert!(router::save_config(&home, &active).is_ok(), "matching candidate evidence authorizes active");
+
+    router::save_config(&home, &config).unwrap();
+    write_calibration(&home, "distill-v1", 2.5, 0.1);
+    let mut changed = router::load_config(&home).unwrap();
+    changed.mode = router::Mode::Active;
+    let active_result = router::save_config(&home, &changed);
+    let (hash, _) = acceptance_path(&home, &config);
+    let kind = router::DecisionKind::Routing;
+    let repo = temp.path().join("unused-repo");
+    let library = shadow::promote(&home, &repo, &[kind], &acceptance_report(&hash),
+        &shadow::load_thresholds(None).unwrap().0,
+        Some(&shadow::Confirmation { kind, model_hash: hash.clone() }), "2026-11-21");
+    let cli = laya_command(&home).args(["promote", "routing", "--confirm", "routing", "--repo"])
+        .arg(repo).output().unwrap();
+    assert!(
+        active_result.is_err_and(|e| e.kind == "laya_pd3_refused")
+            && library.is_err_and(|e| e.kind == "laya_pd3_refused")
+            && stderr(&cli).contains("laya_pd3_refused"),
+        "a changed calibration must invalidate both gates even on the same model manifest"
+    );
+}
+
+#[test]
+fn routing_acceptance_wish_reserves_its_full_fix_component_before_fit() {
+    let (_temp, home, store, out) = dirs();
+    let reserved = "w-1795250000000-000022";
+    let mut rows = pair("root", reserved, "root-chain", "sol", None);
+    rows.extend(pair("bridge", reserved, "bridge-chain", "sol", None));
+    rows.extend(pair("transitive", "w2", "bridge-chain", "astra", None));
+    rows.extend(pair("independent", "w4", "independent-chain", "sol", None));
+    attempts(&store, &rows);
+    let result = run(&home, &out, &[&store], false);
+    assert!(result.status.success(), "distillation must read the split fixture: {}", stderr(&result));
+    let evidence = report(&out);
+    assert_eq!((evidence["calibration_scored"].as_u64(), evidence["heldout_scored"].as_u64()),
+        (Some(1), Some(3)), "the routing acceptance wish and all linked fix attempts must be excluded from the fit");
+}
+
+#[test]
+fn pd3_refuses_incomplete_and_inconsistent_fit_evidence() {
+    let (_temp, home, store, _) = dirs();
+    let (mut config, path, good) = installed_candidate(&home, &store);
+    seed_candidate_comparison(&home, &config, &good, 2);
+    config.mode = router::Mode::Active;
+    for (field, value) in [
+        ("calibration_scored", json!(0)),
+        ("calibration_scored", json!(u64::MAX)),
+        ("heldout_scored", json!(u64::MAX)),
+        ("pairs_total", json!(u64::MAX)),
+        ("temperature", Value::Null),
+        ("temperature", json!(2.5)),
+        ("assignment_sha256", json!("not an assignment digest")),
+        ("ece_bins", json!(0)),
+        ("seed", json!(7)),
+    ] {
+        let mut bad = good.clone();
+        bad[field] = value;
+        fs::write(&path, bad.to_string()).unwrap();
+        let result = router::save_config(&home, &config);
+        assert!(result.is_err_and(|e| e.kind == "laya_pd3_refused" && e.message.contains("calibration.json")),
+            "PD3 must reject incomplete or inconsistent calibration field {field}");
+    }
+}
+
+#[test]
+fn legacy_and_empty_evaluations_do_not_consume_candidate_acceptance() {
+    let (_temp, home, store, _) = dirs();
+    let (config, _, evidence) = installed_candidate(&home, &store);
+    let (hash, legacy) = acceptance_path(&home, &config);
+    shadow::save_report(&home, &acceptance_report(&hash)).unwrap();
+    let before = fs::read(&legacy).unwrap();
+    let _ = eval_acceptance(&home);
+    let candidate_path = candidate_acceptance_path(&home, &config, &evidence);
+    append_candidate_route(&home, &evidence["candidate"], "w-1795250000000-000022");
+    let result = eval_acceptance(&home);
+    assert!(result.status.success(), "a legacy or empty report cannot occupy the first paired evidence slot: {}", stderr(&result));
+    let frozen = fs::read(&candidate_path).unwrap();
+    let saved: Value = serde_json::from_slice(&frozen).unwrap();
+    assert_eq!(saved["routing_comparison"]["samples"], 1);
+    assert_eq!(saved["candidate"], evidence["candidate"]);
+    assert_eq!(fs::read(legacy).unwrap(), before);
+    let retry = eval_acceptance(&home);
+    assert!(stderr(&retry).contains("acceptance_already_scored"));
+    assert_eq!(fs::read(candidate_path).unwrap(), frozen);
+}
+
+#[test]
+fn acceptance_rejects_corrupt_complete_receipts() {
+    for bad_file in ["decisions.jsonl", "outcomes.jsonl"] {
+        let (_temp, home, store, _) = dirs();
+        let (config, _, evidence) = installed_candidate(&home, &store);
+        let path = home.join("laya").join(bad_file);
+        fs::write(path, b"{broken receipt}\r\n").unwrap();
+        append_candidate_route(&home, &evidence["candidate"], "w-1795250000000-000022");
+        let result = eval_acceptance(&home);
+        assert!(!result.status.success() && stderr(&result).contains(bad_file)
+            && !candidate_acceptance_path(&home, &config, &evidence).exists(),
+            "a corrupt complete {bad_file} must fail the acceptance snapshot closed: {}", stderr(&result));
+    }
+}
+
+#[test]
+fn shadow_off_waits_for_the_router_update_lock() {
+    let (_temp, home, _, _) = dirs();
+    setup_model(&home);
+    let lock = axiom::orch::store::lock_store(&home.join("laya")).unwrap();
+    let mut child = laya_command(&home).args(["shadow", "off"]).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let early = child.try_wait().unwrap();
+    drop(lock);
+    let finished = child.wait().unwrap();
+    assert!(early.is_none() && finished.success(), "shadow off must wait for the same lock as calibration installation");
+    assert_eq!(router::load_config(&home).unwrap().mode, router::Mode::Off);
+}
+
+#[test]
+fn failed_and_concurrent_publication_preserve_a_coherent_batch() {
+    let (temp, home, store, out) = dirs();
+    improving(&store);
+    assert!(run(&home, &out, &[&store], false).status.success());
+    let previous = fs::read(out.join("dataset.jsonl")).unwrap();
+    let other = temp.path().join("other");
+    attempts(&other, &pair("short", "w1", "short", "astra", None));
+    let report_file = out.join("calibration.json");
+    let backup = out.join("previous-report.json");
+    fs::rename(&report_file, &backup).unwrap();
+    fs::create_dir(&report_file).unwrap();
+    let blocked = run(&home, &out, &[&other], false);
+    assert!(!blocked.status.success() && fs::read(out.join("dataset.jsonl")).unwrap() == previous,
+        "a failed report publication must preserve the previous dataset");
+    fs::remove_dir(&report_file).unwrap();
+    fs::rename(&backup, &report_file).unwrap();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| run(&home, &out, &[&store], false));
+        let b = scope.spawn(|| run(&home, &out, &[&other], false));
+        assert!(a.join().unwrap().status.success());
+        assert!(b.join().unwrap().status.success());
+    });
+    let row = report(&out);
+    let dataset = out.join("dataset.jsonl");
+    assert_eq!(row["dataset_sha256"], ort::sha256_file(&dataset).unwrap());
+    assert_eq!(fs::read(out.join(row["dataset_path"].as_str().unwrap())).unwrap(), fs::read(dataset).unwrap());
+}
+
+#[test]
+fn weight_training_handoff_opens_once_at_one_hundred_heldout_pairs() {
+    let (_temp, home, store, out) = dirs();
+    let seed = |n| attempts(&store, &(0..n).flat_map(|i| pair(
+        &format!("unit-{i}"), "w1", "chain", "sol", None
+    )).collect::<Vec<_>>());
+    let events = || axiom::base::events::read_events(&home.join("laya"), 0).unwrap();
+    seed(99);
+    assert!(run(&home, &out, &[&store], false).status.success());
+    assert_eq!(report(&out)["heldout_pairs"], 99);
+    assert!(!events().iter().any(|e| e.kind == "tool_gap"));
+    seed(100);
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| run(&home, &out, &[&store], false));
+        let b = scope.spawn(|| run(&home, &out, &[&store], false));
+        assert!(a.join().unwrap().status.success());
+        assert!(b.join().unwrap().status.success());
+    });
+    assert_eq!(report(&out)["weight_training"]["status"], "NOT_RUN");
+    let gaps: Vec<_> = events().into_iter().filter(|event| event.kind == "tool_gap").collect();
+    assert_eq!(gaps.len(), 1, "exactly one owner handoff must be recorded at 100 held-out pairs");
+    assert_eq!(gaps[0].data["heldout_pairs"], 100);
+}
