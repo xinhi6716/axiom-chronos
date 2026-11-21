@@ -176,6 +176,39 @@ fn root_cause_ruling_without_an_artifact_is_refused() {
         "a root-cause waiver requires a cited artifact from the reviewed repo or store"
     );
 }
+
+#[test]
+fn direct_claim_without_resolving_quote_refused() {
+    let f = Fixture::new(json!({
+        "decision":"pass","reason":"authors said so","evidence":["E1"],
+        "confidence":"direct","quote":"> \"never written\" - capture.log"
+    }));
+    fs::write(f.repo.join("capture.log"), "observed behavior").unwrap();
+    assert!(matches!(f.run(&needs(), item(), false), Outcome::Person { .. }),
+        "a direct claim needs a quote that resolves in the reviewed record");
+}
+
+#[test]
+fn unknown_claim_without_searched_refused() {
+    let f = Fixture::new(json!({
+        "decision":"pass","reason":"unknown","evidence":["E1"],"confidence":"unknown"
+    }));
+    assert!(matches!(f.run(&needs(), item(), false), Outcome::Person { .. }),
+        "an unknown claim must identify the sources searched");
+}
+
+#[test]
+fn why_ruling_without_record_trail_refused() {
+    let f = Fixture::new(json!({
+        "decision":"waive","reason":"changed for performance","evidence":["E1"]
+    }));
+    let artifact = f.repo.join("capture.log");
+    fs::write(&artifact, "evidence of current behavior").unwrap();
+    let mut evidence = item();
+    evidence[0].path = Some(artifact);
+    assert!(matches!(f.run(&Case::FixRounds { unit: "u".into() }, evidence, false), Outcome::Person { .. }),
+        "a fix-rounds waiver needs the recorded why trail even when its artifact exists");
+}
 #[test]
 fn missing_or_unknown_evidence_falls_back() {
     let f = Fixture::new(json!({"decision":"pass","reason":"x","evidence":["E99"]}));

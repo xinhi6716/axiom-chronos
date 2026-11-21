@@ -167,6 +167,18 @@ fn security_finding_is_never_auto_rejected() {
 }
 
 #[test]
+fn finding_on_planned_deletion_downgraded() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("inconclusive"));
+    fs::create_dir(f.store.join("astra")).unwrap();
+    fs::write(f.store.join("astra/plan.json"), r#"{"planned_deletions":["src/a"]}"#).unwrap();
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let checks = f.check();
+    assert_eq!(checks[0].reason, "deprecated_target",
+        "a finding scoped entirely to a planned deletion must be downgraded");
+}
+
+#[test]
 fn reuses_same_review_and_rechecks_new_tree() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("rejected"));
