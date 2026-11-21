@@ -523,6 +523,29 @@ fn sandbox_proof_stops_timed_out_child() {
 }
 
 #[test]
+fn failure_signature_normalizes_addresses_numbers_and_temporary_paths() {
+    let root = common::temp();
+    let (store, repo) = committed_review(root.path());
+    fs::write(repo.join("volatile-proof-case.txt"), "enable fixture").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let finding = LaneFinding {
+        lane: Lane::Adversary, severity: "major".into(), location: Some("lib.rs:1".into()),
+        command: Some(json!([exe, "--exact", "fake_volatile_proof_child", "--nocapture"]).to_string()),
+        output: Some("lib.rs:1 assertion failed for request 99 address 0xABCD commit 1234abcd5678ef90 at /tmp/other-proof/file.log".into()),
+        expected: Some("passed".into()), confidence: Confidence::Inferred, text: "volatile failure details".into(),
+    };
+    let proof = lanes::rerun_proof(&store, &repo, &finding);
+    assert!(matches!(proof, Ok(true)), "volatile request, address, commit and temp path must not hide a reproduced assertion: {proof:?}");
+}
+
+#[test]
+fn fake_volatile_proof_child() {
+    if !Path::new("volatile-proof-case.txt").is_file() { return; }
+    eprintln!(r"lib.rs:1 assertion failed for request 7 address 0xFE4D commit abcd1234ef906789 at C:\Users\fixture\AppData\Local\Temp\x\file.log");
+    std::process::exit(38);
+}
+
+#[test]
 fn fake_slow_proof_child() {
     if !Path::new("slow-proof-case.txt").is_file() { return; }
     std::thread::sleep(std::time::Duration::from_secs(2));
