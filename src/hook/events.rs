@@ -19,9 +19,13 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
             let prompt = event.get("prompt").and_then(Value::as_str).unwrap_or("");
             if let Some(wish) = wish_text(prompt) {
                 let cwd = event.get("cwd").and_then(Value::as_str);
-                let g = match goal::load(home, session).ok()? {
-                    Some(g) if matches!(g.status.as_str(), "active" | "waiting") => g,
-                    _ => goal::open(home, session, wish.trim(), cwd).ok()?,
+                let g = match goal::load(home, session).and_then(|recorded| match recorded {
+                    Some(g) if matches!(g.status.as_str(), "active" | "waiting") => Ok(g),
+                    _ => goal::open(home, session, wish.trim(), cwd),
+                }) {
+                    Ok(g) => g,
+                    Err(e) => return Some(json!({"decision":"block","reason":
+                        format!("Chronos could not open the wish: {e}")})),
                 };
                 let mut text = format!("Chronos goal {session} is open for this wish. Program slug: {}. Reply in the language of the wish.", g.project.as_deref().unwrap_or("project"));
                 if headless {
@@ -81,7 +85,12 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
         }
         "Stop" => {
             let home = home?;
-            let g = goal::load(home, session).ok()??;
+            let g = match goal::load(home, session) {
+                Ok(g) => g?,
+                Err(e) if e.kind == "invalid_argument" => return None,
+                Err(e) => return Some(json!({"decision":"block","reason":
+                    format!("Chronos could not read the goal for Stop: {e}")})),
+            };
             if g.status != "active" || (g.interjection.is_none() && agent_running(event)) {
                 return None;
             }
@@ -90,10 +99,8 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                     Some(json!({"decision":"block", "reason":stop_reason_in(home, session, &g)}))
                 }
                 Ok(false) => None,
-                Err(e) => {
-                    eprintln!("Chronos Stop progress guard: {e}");
-                    None
-                }
+                Err(e) => Some(json!({"decision":"block","reason":
+                    format!("Chronos could not check progress for Stop: {e}")})),
             }
         }
         "PreToolUse" => pre_tool::handle(event, home, headless, session),

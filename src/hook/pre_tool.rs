@@ -64,9 +64,11 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
                     if !store.join("modules.md").is_file() {
                         return false;
                     }
-                    let pending = crate::orch::pending_handoffs(&store).unwrap_or_default();
+                    let Ok(pending) = crate::orch::pending_handoffs(&store) else {
+                        return false;
+                    };
                     match target(&store, input, &pending) {
-                        Target::Module(m) => {
+                        Ok(Target::Module(m)) => {
                             crate::orch::lifecycle::scheduler::claimed_modules(&store)
                                 .is_ok_and(|claims| claims.contains(&m))
                         }
@@ -320,14 +322,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
     if contract.is_some() && !input.get("prompt").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
         return deny("An agent needs a prompt to receive its contract.");
     }
-    if dispatcher
-        && !agent
-        && mode == Some("change")
-        && goal::mark_dispatched(home, session).is_err()
-    {
-        return deny("Could not record dispatch.");
-    }
-    if let Some(block) = contract {
+    let updated = if let Some(block) = contract {
         let updated = if dispatcher && !agent {
             match start_dispatcher(home, session, &g, input) {
                 Some(Err(reason)) => return deny(&reason),
@@ -337,7 +332,18 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         } else {
             input.clone()
         };
-        let updated = contract::prepend(updated, block)?;
+        Some(contract::prepend(updated, block)?)
+    } else {
+        None
+    };
+    if dispatcher
+        && !agent
+        && mode == Some("change")
+        && goal::mark_dispatched(home, session).is_err()
+    {
+        return deny("Could not record dispatch.");
+    }
+    if let Some(updated) = updated {
         return Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":updated}}));
     }
     if agent && g.status == "active" && context::in_dispatcher(event) {
