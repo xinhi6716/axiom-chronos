@@ -745,7 +745,7 @@ fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
     result.unwrap();
     let pending = pending_adjudications(&f);
     assert_eq!(pending.len(), 1, "a worker-reported context failure must reach adjudication before another lease: {last}");
-    assert_eq!(pending[0].data["fence"], 1);
+    assert_eq!(pending[0].data["fence"], 1, "the reported worker error must adjudicate the first lease");
     assert_eq!(last["steps"]["u0"]["lease"]["attempt_id"], pending[0].data["attempt"]);
     assert!(pending[0].data["reason"].as_str().is_some_and(|reason| reason.contains("contextWindowExceeded")));
     let calls = f.calls.lock().unwrap();
@@ -866,7 +866,7 @@ fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
     result.unwrap();
     let pending = pending_adjudications(&f);
     assert_eq!(pending.len(), 1, "an unclassified failure from a previous run must fail closed: {last}");
-    assert_eq!(pending[0].data["attempt"], "original");
+    assert_eq!(pending[0].data["attempt"], "original", "restart must report the persisted failure before redispatch");
     assert_eq!(pending[0].data["fence"], 1);
     assert_eq!(last["steps"]["u0"]["lease"]["attempt_id"], "original");
     assert!(f.calls.lock().unwrap().starts.is_empty());
