@@ -176,6 +176,10 @@ fn finding_on_planned_deletion_downgraded() {
     let checks = f.check();
     assert_eq!(checks[0].reason, "deprecated_target",
         "a finding scoped entirely to a planned deletion must be downgraded");
+    assert_eq!((checks[0].severity.as_str(), checks[0].status), ("minor", Status::Inconclusive),
+        "a deprecated target must be minor and preserve the verification status");
+    assert_eq!(fv::rejection_rate(&f.store).unwrap(), (0, 0),
+        "a deprecated target must be excluded from rejection statistics");
 }
 
 #[test]

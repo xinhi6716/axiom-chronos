@@ -88,6 +88,17 @@ fn close_audit_refuses_same_family_record() {
 }
 
 #[test]
+fn close_audit_refuses_handwritten_cross_family_record() {
+    let store = common::temp();
+    fs::write(
+        store.path().join("attention.json"),
+        r#"{"reviewed_by":"opus","core_model":"gpt-6.2-sol","flags":[]}"#,
+    ).unwrap();
+    assert!(lanes::close_audit(store.path()).is_err(),
+        "a cross-family label alone must not satisfy the close audit");
+}
+
+#[test]
 fn sandbox_rerun_requires_matching_failure_and_preserves_the_tree() {
     let repo = common::temp();
     let store = common::temp();

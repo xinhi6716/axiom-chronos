@@ -46,7 +46,8 @@ fn role_defaults_have_model_effort_and_fast_off() {
         "engineer", "docs_writer", "reviewer", "reflect_tooling", "reflect_judgment",
     ] {
         let selection = &serialized[role];
-        assert!(selection["model"].as_str().is_some(), "{role} lacks a model");
+        let model_key = if role == "core" { "planning" } else { "model" };
+        assert!(selection[model_key].as_str().is_some(), "{role} lacks a model");
         assert!(selection["effort"].as_str().is_some(), "{role} lacks effort");
         assert_eq!(selection["fast"], false, "fast must be off by default for {role}");
     }
@@ -67,7 +68,7 @@ fn selectable_model_without_price_refused() {
 fn reviewer_same_family_refused() {
     let home = common::temp();
     write_models(home.path(), json!({
-        "core": {"model": "gpt-6.2-sol", "effort": "high", "fast": false},
+        "core": {"planning": "gpt-6.2-sol", "effort": "high", "fast": false},
         "reviewer": {"model": "gpt-6.2-astra", "effort": "high", "fast": false}
     }));
     let result = effective_models(Some(home.path()), &home.path().join("store"));
@@ -79,14 +80,28 @@ fn reviewer_same_family_refused() {
 fn core_selection_has_one_authoritative_picker() {
     let home = common::temp();
     let store = home.path().join("store");
-    write_models(home.path(), json!({"core": {"model":"sonnet", "planning":"opus"}}));
+    write_models(home.path(), json!({"core": {"model":"sonnet"}}));
     let result = effective_models(Some(home.path()), &store);
     assert!(
-        matches!(result, Err(e) if e.message.contains("core") && e.message.contains("conflict")),
-        "the same core role cannot persist conflicting selections"
+        matches!(result, Err(e) if e.message.contains("unknown field") && e.message.contains("model")),
+        "the settings reader must refuse core.model"
     );
-    write_models(home.path(), json!({"core": {"model":"sonnet"}}));
-    assert_eq!(effective_models(Some(home.path()), &store).unwrap().models.core.planning, "sonnet");
+    write_models(home.path(), json!({"core": {"planning":"sonnet"}}));
+    let models = effective_models(Some(home.path()), &store).unwrap().models;
+    assert_eq!(models.core.planning, "sonnet");
+}
+
+#[test]
+fn model_writer_uses_only_the_canonical_picker() {
+    let home = common::temp();
+    let models = effective_models(None, home.path()).unwrap().models;
+    save_global_models(home.path(), &models).unwrap();
+    let saved: Value = serde_json::from_slice(
+        &fs::read(home.path().join("settings/models.json")).unwrap(),
+    ).unwrap();
+    let core = &saved["models"]["core"];
+    assert!(core.get("model").is_none(), "the settings writer must omit core.model");
+    assert_eq!(core["planning"], models.core.planning);
 }
 
 #[test]

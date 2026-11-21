@@ -215,6 +215,21 @@ fn why_ruling_without_record_trail_refused() {
     assert!(matches!(f.run(&Case::FixRounds { unit: "u".into() }, evidence, false), Outcome::Person { .. }),
         "a fix-rounds waiver needs the recorded why trail even when its artifact exists");
 }
+
+#[test]
+fn failed_why_history_is_reported_before_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"evidence","evidence":["E1"]}));
+    verdict(&f.store, json!([{
+        "severity":"major", "location":"deleted.rs:1", "check":"contract", "evidence":"failed", "fix":"fix"
+    }]));
+    let result = adjudicator::adjudicate(&f.server, &f.store, &f.repo,
+        &Case::FixRounds { unit: "u".into() }, item(), false);
+    assert!(matches!(result, Ok(Outcome::Person { .. })),
+        "a failed git history lookup must report the decision for human review");
+    assert!(f.events().iter().any(|e| e.kind == "adjudication_failed" && e.data["error"].as_str()
+        .is_some_and(|message| message.contains("deleted.rs:1"))));
+    assert!(f.log().is_empty());
+}
 #[test]
 fn missing_or_unknown_evidence_falls_back() {
     let f = Fixture::new(json!({"decision":"pass","reason":"x","evidence":["E99"]}));

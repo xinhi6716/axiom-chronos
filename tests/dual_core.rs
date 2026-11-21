@@ -46,24 +46,35 @@ fn rows(store: &Path, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-#[test]
-fn module_map_uses_co_core_by_default() {
+fn countersigned_by_default(kind: Kind) -> Verdict {
     let home = common::temp();
     let store = home.path();
     let script = store.join("script.json");
     let log = store.join("codex.jsonl");
     fs::write(store.join("evidence.txt"), "input").unwrap();
     fs::write(&script, json!([{
-        "match":"AXIOM-ENGINE co_core module_map",
+        "match":format!("AXIOM-ENGINE co_core {}", kind.name()),
         "reply":{"choice":"Accept", "reason":"evidence"}
     }]).to_string()).unwrap();
     let server = AppServer::new(fake("fake_codex", &script, &log)).with_slots_home(store.join("slots"));
     let mut d = decision();
-    d.kind = Kind::ModuleMap;
-    assert_eq!(judge(&server, store, store, &d).unwrap(), Verdict::Agree,
-        "module maps must reach co-core by default");
+    d.kind = kind;
+    let result = judge(&server, store, store, &d).unwrap();
     policy::set(store, "dual_core", "off").unwrap();
     assert_eq!(judge(&server, store, store, &d).unwrap(), Verdict::Off);
+    result
+}
+
+#[test]
+fn module_map_uses_co_core_by_default() {
+    assert_eq!(countersigned_by_default(Kind::ModuleMap), Verdict::Agree,
+        "module maps must reach co-core by default");
+}
+
+#[test]
+fn waive_requires_countersign_by_default() {
+    assert_eq!(countersigned_by_default(Kind::FixRounds), Verdict::Agree,
+        "a fix-rounds waiver must reach co-core by default");
 }
 fn write_script(path: &Path, choice: &str, uphold: &str) {
     fs::write(path, json!([
