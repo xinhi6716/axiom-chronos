@@ -86,7 +86,7 @@ fn council_models_are_priced_and_unlisted_unknown() {
 fn parallel_charges_lose_no_update() {
     if crate::isolated_home(concat!(module_path!(), "::", "parallel_charges_lose_no_update")) { return; }
     use axiom::{
-        council::paper_member::PaperFable,
+        paper::paper_member::PaperFable,
         research_program::investigation::{MemberCall, ResearchMember},
     };
     use std::sync::Barrier;
@@ -976,7 +976,7 @@ fn council_unknown_price_preserves_tokens() {
 #[test]
 fn claude_full_usage_prices_one_hour_cache_writes() {
     if crate::isolated_home(concat!(module_path!(), "::claude_full_usage_prices_one_hour_cache_writes")) { return; }
-    use axiom::{council::paper_member::PaperFable, research_program::investigation::{MemberCall, ResearchMember}};
+    use axiom::{paper::paper_member::PaperFable, research_program::investigation::{MemberCall, ResearchMember}};
     let temp = common::temp();
     let script = temp.path().join("claude.py");
     fs::write(&script, r#"import json, sys

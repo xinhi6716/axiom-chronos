@@ -126,151 +126,8 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
     }
 }
 
-// BEGIN research-program bridge
-struct ProgramMember<'a> {
-    name: &'static str,
-    bridge: &'a Bridge,
-    setup: &'a council::Setup,
-    scope: &'a base::proc::ReadScope,
-    data_home: &'a std::path::Path,
-    store: &'a std::path::Path,
-}
-
-impl crate::research_program::investigation::ResearchMember for ProgramMember<'_> {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn meters_usage(&self) -> bool { true }
-
-    fn call(
-        &self,
-        call: &crate::research_program::investigation::MemberCall,
-        stop: &AtomicBool,
-    ) -> crate::research_program::investigation::MemberReply {
-        use crate::research_program::investigation::MemberReply;
-        if let Err(e) = budgets::check(self.store, Role::CouncilMember, "program") {
-            return MemberReply {
-                status: Status::Failed,
-                output: None,
-                raw: None,
-                model: None,
-                provider: self.name.into(),
-                usd: None,
-                tokens: 0,
-                detail: Some(e.to_json().to_string()),
-            };
-        }
-        let schema_path = call.out_dir.join("schema.json");
-        let mut reply = if let Err(e) = std::fs::write(&schema_path, call.schema.to_string()) {
-            CrossReply {
-                status: Status::Failed,
-                output: None,
-                raw: None,
-                tokens: 0,
-                model: None,
-                detail: Some(e.to_string()),
-            }
-        } else {
-            let reply = match self.name {
-                "astra" => cross(
-                    self.bridge,
-                    &self.scope.cwd.to_string_lossy(),
-                    self.store,
-                    &CrossRequest {
-                        prompt: format!(
-                            "{}\nReturn only JSON matching this schema:\n{}",
-                            call.prompt, call.schema
-                        ),
-                        schema: call.schema.clone(),
-                        timeout_s: call.timeout_s,
-                        token_cap: u64::MAX,
-                    },
-                    &call.readable,
-                ),
-                "fable" => council::ask_fable_scoped(
-                    self.setup,
-                    &call.prompt,
-                    self.scope,
-                    &call.readable,
-                    &call.schema,
-                    std::time::Duration::from_secs(call.timeout_s),
-                    stop,
-                    self.data_home,
-                ),
-                _ => {
-                    let mut scope = self.scope.clone();
-                    scope.files.extend(call.readable.iter().filter(|path| path.is_file()).cloned());
-                    council::ask_agy_scoped(
-                        &self.setup.argon,
-                        &call.prompt,
-                        &scope,
-                        &call.schema,
-                        &schema_path,
-                        std::time::Duration::from_secs(call.timeout_s),
-                        stop,
-                        self.data_home,
-                    )
-                }
-            };
-            reply
-        };
-        if reply.status == Status::Failed && reply.detail.as_deref().is_some_and(|d| d.contains("refused")) {
-            if let Some(raw) = &reply.raw {
-                for line in raw.lines() {
-                    if let Ok(value) = serde_json::from_str::<Value>(line) {
-                        let envelope = value.get("result").filter(|v| v.is_object()).unwrap_or(&value);
-                        let text = envelope["response"].as_str().or_else(|| envelope["result"].as_str());
-                        if let Some(output) = text.and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-                            if output == json!({"items":[]}) && base::schema::validate(&call.schema, &output).is_ok() {
-                                reply.status = Status::Ok;
-                                reply.output = Some(output);
-                                if let Some(detail) = &mut reply.detail {
-                                    if let Some((denial, _)) = detail.split_once("; it replied:") { *detail = denial.to_owned(); }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
-            reply.raw.as_deref(), reply.model.as_deref().unwrap_or(self.name), reply.tokens);
-        if let Err(e) = crate::research_program::budget::record_turn(self.store, self.name, &receipt, "program") {
-            reply.status = Status::Failed;
-            reply.detail = Some(e.message);
-        }
-        if reply.status == Status::Ok && reply.output.is_none() {
-            match reply.raw.as_deref().map(serde_json::from_str::<Value>) {
-                Some(Ok(value)) => reply.output = Some(value),
-                Some(Err(e)) => {
-                    reply.status = Status::Malformed;
-                    reply.detail = Some(e.to_string());
-                }
-                None => {
-                    reply.status = Status::Malformed;
-                    reply.detail = Some("missing output".into());
-                }
-            }
-        }
-        MemberReply {
-            status: reply.status,
-            output: reply.output,
-            raw: reply.raw,
-            model: Some(receipt.model),
-            provider: self.name.into(),
-            usd: receipt.usd,
-            tokens: reply.tokens,
-            detail: reply.detail,
-        }
-    }
-}
-
 fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res<Value> {
-    use crate::research_program::{
-        adjudication::MemberAdjudicator,
-        runner::{self, CouncilRunner, Members, ProgramConfig},
-    };
+    use crate::research_program::{bridge_tools, runner::ProgramConfig};
     let brief = text(a, "brief")?;
     let cwd = text(a, "cwd")?;
     base::require_directory(cwd)?;
@@ -286,6 +143,12 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
             .collect::<Res<Vec<_>>>()?,
         Some(_) => return Err(invalid("sources must be an array of strings")),
     };
+    let (running, stop) = b.council_flags();
+    if running.swap(true, Ordering::SeqCst) {
+        return Err(Failure::new("busy", "a council is already running"));
+    }
+    let _running = Running(running);
+    stop.store(false, Ordering::SeqCst);
     if let Err(e) = budgets::check(&store, Role::CouncilMember, "program") {
         if e.kind == "budget_exceeded" || e.kind == "pool_exhausted" {
             return Ok(json!({"status":"refused","error":e.to_json()}));
@@ -300,37 +163,6 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         home: b.home()?.into(),
         initial_cap_usd: 0.0,
     };
-    // The program writes into its store anyway; create it now so the store is in the list.
-    std::fs::create_dir_all(cfg.store.join("reports")).map_err(|e| Failure::new("io", e.to_string()))?;
-    let scope = base::proc::ReadScope::new(&base::axiom_home()?, &cfg.cwd);
-    let member = |name: &'static str| ProgramMember {
-        name,
-        bridge: b,
-        setup,
-        scope: &scope,
-        data_home: &cfg.home,
-        store: &cfg.store,
-    };
-    let (astra, fable, argon) = (member("astra"), member("fable"), member("argon"));
-    let members = Members {
-        investigators: vec![&astra, &fable, &argon],
-        red_team: &argon,
-        pre_mortem: &fable,
-        synthesizer: &astra,
-    };
-    let astra_cross = |request: &CrossRequest| cross(b, cwd, &cfg.store, request, &[]);
-    let council = CouncilRunner {
-        setup,
-        astra: &astra_cross,
-        cwd: &cfg.cwd,
-    };
-    let adjudicator = MemberAdjudicator(&astra);
-    let (running, stop) = b.council_flags();
-    if running.swap(true, Ordering::SeqCst) {
-        return Err(Failure::new("busy", "a council is already running"));
-    }
-    let _running = Running(running);
-    stop.store(false, Ordering::SeqCst);
     let progress = base::progress::current();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -346,12 +178,12 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
                 }
             }
         });
-        let result = runner::run(&cfg, &members, &council, &adjudicator, stop);
+        let astra = |request: &CrossRequest, evidence: &[PathBuf]| cross(b, cwd, &cfg.store, request, evidence);
+        let result = bridge_tools::run_program(setup, &cfg, &astra, stop);
         done.store(true, Ordering::SeqCst);
         result
     })
 }
-// END research-program bridge
 
 pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
     let Some(setup) = b.council_setup() else {
@@ -380,7 +212,7 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                     b.home()?,
                     Role::CouncilMember,
                     "council",
-                    council::ARGON_MODEL,
+                    setup.gemini_model(),
                 )
             } else {
                 budgets::check(&store, Role::CouncilMember, "council")

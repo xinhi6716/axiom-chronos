@@ -2,9 +2,9 @@ use super::{council_tool::cross, Bridge};
 use crate::{
     council::{
         self,
-        paper_member::{PaperFable, PaperGemini},
         CrossRequest, Status,
     },
+    paper::paper_member::{PaperFable, PaperGemini},
     engine::budgets::{self, Role},
     paper::{
         members::{PaperMember, PaperMembers},

@@ -3,7 +3,7 @@ use crate::base::{
     wish_of_store, Failure, Res,
 };
 use crate::engine::kinds::*;
-use crate::memory::{Memory, Record};
+use crate::base::graph_write::Record;
 use crate::orch::{store_for, unit_brief};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -206,7 +206,7 @@ pub fn reply(
                     files,
                     wish: wish.into(),
                 };
-                match Memory::open(home)?.record(&record) {
+                match crate::seams::record_memory_correction(home, &record) {
                     Ok(_) => (),
                     Err(e) if e.kind == "not_verified" => (),
                     Err(e) => return Err(e),

@@ -152,21 +152,12 @@ pub(in crate::council) fn ask_argon(command: &Res<Vec<String>>, ask: Ask, schema
 }
 
 /// `--sandbox --mode plan` keeps agy read-only; `--add-dir` widens only what it may read.
-pub(in crate::council) fn ask_agy(
+pub(crate) fn ask_agy(
     command: &Res<Vec<String>>,
     ask: Ask,
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    ask_with_leaves(command, ask, schema_path, model, "")
-}
-
-pub(in crate::council) fn ask_argon_with_leaves(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, leaves: &str) -> Answer {
-    ask_with_leaves(command, ask, schema_path, ARGON_MODEL, leaves)
-}
-
-fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path, model: &str, leaves: &str) -> Answer {
-    ask.prompt.push_str(leaves);
     ask_agy_direct(command, ask, schema_path, model)
 }
 fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
@@ -254,7 +245,7 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
 /// output NDJSON events ending in `{"event":"result","result":{status,response,usage,...}}`,
 /// where `result` is the same envelope `--output-format json` prints. Same read-only sandbox
 /// and readable directories as the command-line transport.
-pub(in crate::council) fn ask_agy_stdin(
+pub(crate) fn ask_agy_stdin(
     command: &Res<Vec<String>>,
     ask: Ask,
     schema_path: &Path,

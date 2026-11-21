@@ -312,9 +312,9 @@ fn lanes_signatures() {
         "pub enum Lane{Adversary, CommentSicko, Why, Judge, TrailAudit, BlastRadius",
         "pub enum Confidence{Direct, Inferred, Unknown",
         "pub struct LaneFinding{pub lane:Lane, pub severity:String, pub location:Option<String>, pub command:Option<String>, pub output:Option<String>, pub expected:Option<String>, pub confidence:Confidence, pub text:String",
-        "pub fn run(store:&Path, repo:&Path, unit:&str, lanes:&[Lane])->Res<Vec<LaneFinding>>",
+        "pub fn run(input:&ReviewInput<'_>, lanes:&[Lane])->Res<Vec<LaneFinding>>",
         "pub fn rerun_proof(store:&Path, repo:&Path, f:&LaneFinding)->Res<bool>",
-        "pub fn close_audit(store:&Path)->Res<Value>",
+        "pub fn close_audit(home:&Path, store:&Path)->Res<Value>",
     ]);
 }
 
@@ -640,9 +640,9 @@ fn compile_time_table() {
     let _: (String, Vec<String>, String) = (skill, lanes, text);
     let _: &[(&str, &str)] = pstack_files::FILES;
     let _: &[(&str, &str)] = axiom::engine::FILES;
-    let _: fn(&Path, &Path, &str, &[lanes::Lane]) -> Res<Vec<lanes::LaneFinding>> = lanes::run;
+    let _: for<'a, 'b, 'c> fn(&'a lanes::ReviewInput<'b>, &'c [lanes::Lane]) -> Res<Vec<lanes::LaneFinding>> = lanes::run;
     let _: fn(&Path, &Path, &lanes::LaneFinding) -> Res<bool> = lanes::rerun_proof;
-    let _: fn(&Path) -> Res<Value> = lanes::close_audit;
+    let _: fn(&Path, &Path) -> Res<Value> = lanes::close_audit;
     let _ = [lanes::Lane::Adversary, lanes::Lane::CommentSicko, lanes::Lane::Why, lanes::Lane::Judge, lanes::Lane::TrailAudit, lanes::Lane::BlastRadius];
     let lanes::LaneFinding { lane, severity, location, command, output, expected, confidence, text } = lanes::LaneFinding {
         lane: lanes::Lane::Why, severity: String::new(), location: None, command: None, output: None, expected: None, confidence: lanes::Confidence::Unknown, text: String::new(),

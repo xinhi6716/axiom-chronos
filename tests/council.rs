@@ -969,7 +969,7 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             if role == "fable" {
                 "claude-fable-5-2"
             } else {
-                "gemini-4-argon-high"
+                "gemini-4-neon-xhigh"
             }
         );
         if role == "fable" {

@@ -4,9 +4,9 @@ use axiom::{
     base::Failure,
     council::{
         self,
-        paper_member::{PaperFable, PaperGemini},
         Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
     },
+    paper::paper_member::{PaperFable, PaperGemini},
     research_program::investigation::{MemberCall, ResearchMember},
     usage::pools::HYDROGEN_XHIGH,
 };

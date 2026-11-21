@@ -11,9 +11,11 @@ pub mod goal;
 pub mod graph_write;
 pub mod ipc;
 pub mod locks;
+pub mod models;
 pub mod price;
 pub(crate) mod metering;
 pub mod proc;
+pub mod quote;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Failure {

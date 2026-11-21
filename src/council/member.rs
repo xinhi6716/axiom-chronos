@@ -8,8 +8,11 @@ mod claude_call_tests;
 #[cfg(test)]
 mod reading_tests;
 
-pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
-pub(super) use claude::{ask_fable, ask_fable_model};
+pub(crate) use agy::{ask_agy, ask_agy_stdin};
+pub(super) use agy::ask_argon;
+pub(crate) mod gemini;
+pub(super) use claude::ask_fable;
+pub(crate) use claude::ask_fable_model;
 pub use claude::{claude_call, MemberUsage};
 pub(crate) use claude::claude_call_scoped;
 
@@ -33,7 +36,7 @@ use std::{
 const STDERR_KEEP: usize = 64 * 1024;
 pub(super) const ARGV_LIMIT_UTF16: usize = 30_000;
 
-pub(super) struct Answer {
+pub(crate) struct Answer {
     pub status: Status,
     pub output: Option<Value>,
     pub raw: Option<String>,
@@ -53,7 +56,7 @@ impl Answer {
 }
 
 /// Lock-safe usage ledger across dialogue turns; legacy caps are display-only.
-pub(super) struct Meter {
+pub(crate) struct Meter {
     cap_usd: f64,
     ledger: Option<PathBuf>,
     key: String,
@@ -257,6 +260,10 @@ impl Meter {
                 }
                 let mut totals_known = revise_field(&mut record, "unpriced_calls", old_unknown, new_unknown);
                 totals_known &= revise_field(&mut record, "unpriced_tokens", old.unpriced, new.unpriced);
+                if new.usage_unknown {
+                    record["unpriced_tokens"] = Value::Null;
+                    totals_known = false;
+                }
                 record["priced_usd"] = json!(usd);
                 for (field, before, after) in [
                     ("tokens", old.tokens, new.tokens),
@@ -286,7 +293,7 @@ impl Meter {
                     "cached_input_tokens":new.usage.cache_read,
                     "uncached_input_tokens":new.usage.input + new.usage.cache_write,
                     "output_tokens":new.usage.output, "usd":new.priced.then_some(new.usd),
-                    "unpriced_tokens":new.unpriced,
+                    "unpriced_tokens":(!new.usage_unknown).then_some(new.unpriced),
                 });
                 if new.usage_unknown {
                     for field in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens"] {
@@ -321,15 +328,9 @@ impl Meter {
     pub fn tokens(&self) -> u64 {
         self.tokens
     }
-    pub(super) fn charge_answer(&mut self, answer: &mut Answer, model: &str) {
+    pub(crate) fn charge_answer(&mut self, answer: &mut Answer, model: &str) {
         self.model = model.to_owned();
         let r = answer_receipt(answer, model);
-        if answer.tokens == 0
-            && r.get("input_tokens").and_then(Value::as_u64) == Some(0)
-            && r.get("output_tokens").and_then(Value::as_u64) == Some(0)
-        {
-            return;
-        }
         self.runs += 1;
         let input = r["input_tokens"].as_u64().unwrap_or(0);
         let cached = r["cached_input_tokens"].as_u64().unwrap_or(0).min(input);
@@ -349,16 +350,15 @@ impl Meter {
             answer.detail = Some("council ledger broken: usage could not be persisted".into());
         }
     }
-    pub(super) fn run_receipt(&self) -> std::collections::BTreeMap<String, Value> {
+    pub(crate) fn run_receipt(&self) -> std::collections::BTreeMap<String, Value> {
         self.receipt_since(self.runs)
     }
     pub(super) fn next_run(&self) -> u64 {
         self.runs + 1
     }
     pub(super) fn receipt_since(&self, run: u64) -> std::collections::BTreeMap<String, Value> {
-        let mut u = price::CallUsage::default();
+        let mut totals = Some((0_u64, 0_u64, 0_u64, 0_u64));
         let mut cost = 0.0;
-        let mut unknown = 0;
         let mut observed = false;
         let mut priced = true;
         let mut usage_unknown = false;
@@ -370,24 +370,22 @@ impl Meter {
             observed = true;
             priced &= c.priced;
             usage_unknown |= c.usage_unknown;
-            u.input += c.usage.input;
-            u.cache_read += c.usage.cache_read;
-            u.cache_write += c.usage.cache_write;
-            u.output += c.usage.output;
+            totals = totals.and_then(|(input, cached, output, unpriced)| Some((
+                input.checked_add(c.usage.checked_context()?)?,
+                cached.checked_add(c.usage.cache_read)?,
+                output.checked_add(c.usage.output)?,
+                unpriced.checked_add(c.unpriced)?,
+            )));
             cost += c.usd;
-            unknown += c.unpriced;
         }
-        let mut r = receipt(
-            &self.model,
-            u.context(),
-            u.cache_read,
-            u.output,
-            (observed && priced).then_some(cost),
-            unknown,
-        );
-        if usage_unknown || !observed {
+        usage_unknown |= totals.is_none() || !observed;
+        let (input, cached, output, unpriced) = totals.unwrap_or_default();
+        let mut r = receipt(&self.model, input, cached, output,
+            (!usage_unknown && priced && cost.is_finite()).then_some(cost),
+            unpriced);
+        if usage_unknown {
             r.insert("usage_unknown".into(), json!(true));
-            for key in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "usd"] {
+            for key in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "usd", "unpriced_tokens"] {
                 r.insert(key.into(), Value::Null);
             }
         }
@@ -414,10 +412,18 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let r = turn_usage(answer, model);
-    let mut r = serde_json::to_value(r).unwrap();
+    let mut r = receipt_value(turn_usage(answer, model));
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
+}
+
+pub(super) fn receipt_value(usage: crate::usage::receipt::UsageReceipt) -> Value {
+    let unknown = usage.usage_unknown;
+    let mut value: Value = usage.into();
+    if unknown {
+        value["unpriced_tokens"] = Value::Null;
+    }
+    value
 }
 
 pub(super) fn turn_usage(answer: &Answer, model: &str) -> crate::usage::receipt::UsageReceipt {
@@ -614,7 +620,7 @@ fn spawn_failure(error: std::io::Error) -> Answer {
     Answer::bad(status, 0, error.to_string())
 }
 
-pub(super) struct Ask<'a> {
+pub(crate) struct Ask<'a> {
     pub prompt: String,
     pub cwd: &'a Path,
     /// Individual packet inputs declared by the caller.
@@ -629,7 +635,7 @@ pub(super) struct Ask<'a> {
 
 /// What a Claude member may use. There is no variant that writes or runs commands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Tools {
+pub(crate) enum Tools {
     None,
     /// Read, Glob and Grep within the confined packet workspace.
     ReadOnly,

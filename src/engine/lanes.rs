@@ -33,7 +33,7 @@ pub enum Lane {
 }
 
 impl Lane {
-    fn role(self) -> &'static str {
+    pub(crate) fn role(self) -> &'static str {
         match self {
             Self::Adversary => "adversary",
             Self::CommentSicko => "comment-sicko",
@@ -439,7 +439,7 @@ pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
     static QUOTE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let quote = QUOTE.get_or_init(|| regex::Regex::new(r#"^\s*>\s*"(.+)"\s+-\s+(.+?)\s*$"#).expect("constant quote pattern"));
     text.lines().any(|line| quote.is_match(line))
-        && crate::memory::lint::check_quotes(text, repo, "finding").is_empty()
+        && base::quote::check_quotes(text, repo, "finding").is_empty()
 }
 
 pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
@@ -672,17 +672,17 @@ fn normalize_failure(text: &str) -> String {
     let pattern = VOLATILE.get_or_init(|| regex::Regex::new(
         r#"(?i)(?:[a-z]:)?(?:[/\\][^ \t\r\n"'/:\\]+)*[/\\](?:tmp|temp)[/\\][^\s"']+|\b0x[0-9a-f]+\b|\b[0-9a-f]{12,64}\b|\b[0-9]+\b"#,
     ).expect("volatile failure evidence pattern"));
-    crate::memory::lint::normalize(&pattern.replace_all(text, "<value>"))
+    base::quote::normalize(&pattern.replace_all(text, "<value>"))
 }
 
 fn safety_proof(repo: &Path, finding: &LaneFinding) -> Res<bool> {
     let (Some(command), Some(expected)) = (&finding.command, &finding.expected) else { return Ok(false); };
-    let expected = crate::memory::lint::normalize(expected);
+    let expected = base::quote::normalize(expected);
     if expected.is_empty() {
         return Ok(false);
     }
     Ok(execute_proof(repo, command, PROOF_DEADLINE)?.is_some_and(|(code, output)| {
-        code == 0 && crate::memory::lint::normalize(&output).contains(&expected)
+        code == 0 && base::quote::normalize(&output).contains(&expected)
     }))
 }
 

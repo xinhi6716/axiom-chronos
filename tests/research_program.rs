@@ -77,7 +77,16 @@ impl ResearchMember for Fake {
                 json!({"failures":[{"scenario":"fails", "item":"C1", "likelihood":"medium", "mitigation":"test"}]})
             }
             "synthesis" => {
-                json!({"summary":"s", "conclusions":[{"id":"E1", "claim":"claim", "confidence":"high", "evidence":["E1"]}], "open_questions":[], "priority_checks":[], "plan":{"summary":"s", "coverage":{"read":["src/a"],"not_read":[]}, "changes":[{"id":"C1", "area":"tests", "location":"src/a", "evidence":"proof", "problem":"risk", "change":"add test", "verify":"run test", "tier":"sol", "effort":"high", "risk":"standard", "reason":"Bounded test change"}], "out_of_scope":[]}})
+                json!({"summary":"s", "conclusions":[{"id":"E1", "claim":"claim", "confidence":"high", "evidence":["E1"]}],
+                    "open_questions":[], "priority_checks":[], "plan":{
+                        "schema_version":2, "summary":"s", "restated_goal":"cover src/a", "problem":"risk",
+                        "restated_problem":"a regression could escape", "done_predicate":"run the regression test",
+                        "rigor":{"level":"high","reason":"regression"}, "coverage":{"read":["src/a"],"not_read":[]},
+                        "changes":[{"id":"C1", "area":"tests", "location":"src/a", "evidence":"no record",
+                            "problem":"risk", "change":"add test", "verify":"run test", "tier":"sol", "effort":"high",
+                            "risk":"standard", "reason":"Bounded test change", "user":"caller", "justification":"catch regressions",
+                            "baseline":"run legacy suite", "raw_material":[], "outside_check":"existing integration suite"}],
+                        "out_of_scope":[]}})
             }
             _ => panic!("unknown stage"),
         };
@@ -122,7 +131,11 @@ impl Adjudicator for Judge {
                 .take(if self.missing { 1 } else { findings.len() })
                 .map(|f| Ruling {
                     finding: f.id.clone(),
-                    decision: RulingDecision::Upheld,
+                    decision: if f.check.as_deref() == Some("complexity") {
+                        RulingDecision::Overruled
+                    } else {
+                        RulingDecision::Upheld
+                    },
                     reason: "yes".into(),
                 })
                 .collect(),

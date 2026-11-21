@@ -25,20 +25,31 @@ pub fn compose() {
         orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {
             Ok(crate::slop::lint_diff(repo, base, head, layers)?
                 .into_iter()
-                .map(|v| serde_json::json!({
-                    "kind": "slop",
-                    "path": v.file,
-                    "line": v.line,
-                    "rule": v.rule_id,
-                    "why": v.why,
-                    "how": v.how,
-                    "message": v.for_worker(),
-                }))
+                .map(|v| {
+                    let worker_text = v.for_worker();
+                    let mut row = serde_json::json!({
+                        "kind": "slop",
+                        "path": v.file,
+                        "line": v.line,
+                        "rule": v.rule_id,
+                        "rule_id": v.rule_id,
+                        "location": format!("{}:{}", v.file, v.line),
+                        "why": v.why,
+                        "how": v.how,
+                        "message": worker_text,
+                        "for_worker": worker_text,
+                    });
+                    if v.kind == crate::slop::ViolationKind::Comment {
+                        row["lane"] = serde_json::json!(crate::engine::lanes::Lane::CommentSicko.role());
+                    }
+                    row
+                })
                 .collect())
         });
-        crate::orch::ext::install_setup(super::orch_upper);
+        crate::orch::ext::install_setup(orch_upper);
         crate::install_cli_schedule_ports();
         crate::research_program::install_domain();
+        crate::install_council_transport();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
@@ -203,6 +214,10 @@ impl StoreSource for OrchReviewStoreSource {
         }
         Ok(ReviewInput { events, fixes })
     }
+}
+
+pub(crate) fn orch_upper(store: &Path, args: &[String]) -> Option<Res<serde_json::Value>> {
+    super::orch_upper(store, args)
 }
 
 fn lint(args: &[String]) -> Option<i32> {

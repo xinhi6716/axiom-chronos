@@ -398,7 +398,22 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     json!({"status":"failed","error":{"kind":"dual_core","message":"decision not upheld"},"dual_core":dual_result}),
                 );
             }
-            let r = orch::run(&path, &args, json_flag, force);
+            let r = if args.first().map(String::as_str) == Some("policy") {
+                match orch::ext::setup(&path, &args) {
+                    Ok(value) => orch::Output {
+                        exit_code: 0,
+                        stdout: if json_flag { format!("{value}\n") } else { format!("{value:#}\n") },
+                        stderr: String::new(),
+                    },
+                    Err(error) => orch::Output {
+                        exit_code: if error.kind == "not_found" { 2 } else { 1 },
+                        stdout: String::new(),
+                        stderr: format!("error: {}\n", error.message),
+                    },
+                }
+            } else {
+                orch::run(&path, &args, json_flag, force)
+            };
             let schedule_kind = (args.first().map(String::as_str) == Some("schedule"))
                 .then(|| {
                     r.stderr
