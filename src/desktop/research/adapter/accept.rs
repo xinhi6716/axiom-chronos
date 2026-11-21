@@ -459,6 +459,74 @@ fn copy_fixture(from: &Path, to: &Path) {
     }
 }
 
+fn project_with_named_source(temp: &Path) -> (PathBuf, PathBuf) {
+    let project = temp.join("project");
+    let source = temp.join("external");
+    copy_fixture(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rawonly"),
+        &project,
+    );
+    std::fs::create_dir(&source).unwrap();
+    let file = project.join(engine::manifest::MANIFEST_FILE);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    manifest["roots"] = serde_json::json!({"external": source});
+    std::fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    (project, source)
+}
+
+#[test]
+fn missing_named_source_is_not_recreated_by_preferences() {
+    use dto::ResearchPort as _;
+    let temp = tempfile::tempdir().unwrap();
+    let (project, source) = project_with_named_source(temp.path());
+    let home = source.join("preferences");
+    let adapter = ResearchAdapter::new(
+        ResearchSeams {
+            research_home: Some(home.clone()),
+            ..Default::default()
+        },
+        None,
+    );
+    adapter.open(project, None);
+    adapter.flush();
+    assert!(matches!(adapter.load_state(), dto::LoadState::Ready));
+    assert!(!home.exists());
+    std::fs::rename(&source, temp.path().join("external-offline")).unwrap();
+
+    adapter.set_view(dto::Tab::Dataset, dto::TabView::default());
+    adapter.flush();
+    assert!(
+        !source.exists(),
+        "saving preferences must not recreate a missing named source"
+    );
+}
+
+#[test]
+fn missing_named_source_is_not_recreated_by_exports() {
+    use dto::ResearchPort as _;
+    let temp = tempfile::tempdir().unwrap();
+    let (project, source) = project_with_named_source(temp.path());
+    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+    adapter.open(project, None);
+    adapter.flush();
+    assert!(matches!(adapter.load_state(), dto::LoadState::Ready));
+    std::fs::rename(&source, temp.path().join("external-offline")).unwrap();
+
+    adapter.export_csv(source.join("out"));
+    adapter.flush();
+    assert!(
+        adapter
+            .exports()
+            .unwrap()
+            .notices
+            .iter()
+            .any(|notice| notice.kind == "dest_in_source"),
+        "export must reject a destination inside a missing named source"
+    );
+    assert!(!source.exists());
+}
+
 #[test]
 fn invalid_manifest_does_not_remove_exports_unavailability_notice() {
     use crate::desktop::ux::seams::research::ResearchPort;
