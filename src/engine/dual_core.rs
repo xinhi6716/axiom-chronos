@@ -88,7 +88,7 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         })
         .collect::<Res<Vec<_>>>()?;
     let pack = json!({"question": d.question, "inputs": inputs, "core_choice": d.core_choice});
-    let co_call = EngineCall {
+    let mut co_call = EngineCall {
         role: Role::CoCore,
         case: d.kind.name(),
         pack: pack.to_string(),
@@ -96,11 +96,16 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         schema: json!({"type":"object","properties":{"choice":{"type":"string"},"reason":{"type":"string"}},"required":["choice","reason"],"additionalProperties":false}),
         timeout_s: 600,
     };
+    super::adjudicator::confidence_fields(&mut co_call.schema["properties"]);
     let before = budgets::spent(store, Role::CoCore)?;
     let result = calls::astra_max(codex, store, &co_call)?;
     let after = budgets::spent(store, Role::CoCore)?;
     let choice = field(&result, "choice")?;
     let reason = field(&result, "reason")?;
+    let confidence = super::adjudicator::response_confidence(&result, cwd, store)?;
+    if confidence == super::lanes::Confidence::Unknown {
+        return Err(Failure::new("inconclusive_countersign", "the co-core could not establish its judgment"));
+    }
     let agree = choice.trim().to_lowercase() == d.core_choice.trim().to_lowercase();
     let core = budgets::spent(store, Role::Core)?;
     events::append_event(
@@ -109,7 +114,8 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         None,
         None,
         json!({
-            "id":d.id,"kind":d.kind.name(),"step":"co_core","choice":choice,"agree":agree,
+            "id":d.id,"kind":d.kind.name(),"step":"co_core","choice":choice,"agree":agree,"confidence":confidence,
+            "quote":result["quote"],"searched":result["searched"],
             "usd":delta(before, after),"core_usd":if core.unknown { None } else { Some(core.usd) }
         }),
     )?;
@@ -117,7 +123,7 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         return Ok(Verdict::Agree);
     }
     let arbiter_pack = json!({"question":d.question,"inputs":inputs,"core_choice":d.core_choice,"co_core_choice":choice,"co_core_reason":reason});
-    let arbiter_call = EngineCall {
+    let mut arbiter_call = EngineCall {
         role: Role::Arbiter,
         case: d.kind.name(),
         pack: arbiter_pack.to_string(),
@@ -125,6 +131,7 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         schema: json!({"type":"object","properties":{"uphold":{"type":"string","enum":["core","co_core"]},"reason":{"type":"string"}},"required":["uphold","reason"],"additionalProperties":false}),
         timeout_s: 600,
     };
+    super::adjudicator::confidence_fields(&mut arbiter_call.schema["properties"]);
     let before = budgets::spent(store, Role::Arbiter)?;
     let result = calls::claude_quick(store, &arbiter_call, FABLE_MODEL)?;
     let after = budgets::spent(store, Role::Arbiter)?;
@@ -133,13 +140,18 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         return Err(Failure::new("invalid_response", "invalid uphold"));
     }
     let reason = field(&result, "reason")?.to_owned();
+    let confidence = super::adjudicator::response_confidence(&result, cwd, store)?;
+    if confidence == super::lanes::Confidence::Unknown {
+        return Err(Failure::new("inconclusive_countersign", "the arbiter could not establish its judgment"));
+    }
     events::append_event(
         store,
         kinds::DUAL_CORE,
         None,
         None,
         json!({
-            "id":d.id,"kind":d.kind.name(),"step":"arbiter","choice":upheld,"agree":upheld == "core","usd":delta(before, after)
+            "id":d.id,"kind":d.kind.name(),"step":"arbiter","choice":upheld,"agree":upheld == "core","usd":delta(before, after),
+            "confidence":confidence,"quote":result["quote"],"searched":result["searched"]
         }),
     )?;
     if upheld == "core" {

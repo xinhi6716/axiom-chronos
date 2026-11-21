@@ -401,6 +401,42 @@ fn blast_radius_requires_rerun_backed_safety_fact() {
 }
 
 #[test]
+fn blast_radius_records_rerun_for_out_of_scope_dependent() {
+    let exe = std::env::current_exe().unwrap();
+    let safety = json!({"lane":"blast_radius","severity":"cleared","location":"src/client.rs:1",
+        "command":json!([exe,"--exact","fake_safety_child","--nocapture"]).to_string(),
+        "output":"dependent fixture passes","expected":"dependent fixture passes",
+        "confidence":"inferred","text":"the caller ran successfully"});
+    with_fake_seats("blast_radius_records_rerun_for_out_of_scope_dependent",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"findings":[safety]}), |root| {
+            let (store, repo) = committed_review(root);
+            fs::create_dir(repo.join("src")).unwrap();
+            fs::write(repo.join("src/client.rs"), "fn call() { super::a(); }\n").unwrap();
+            fs::write(repo.join("lib.rs"), "// actual comment\npub fn a() {}\n").unwrap();
+            fs::write(repo.join("safety-fact.txt"), "dependent can call the changed API").unwrap();
+            let tree = orch::snapshot(&repo, &["lib.rs".into()]);
+            orch::append_evidence(&store, "unit", &orch::Evidence {
+                kind:"verify".into(), command:"fixture check".into(), exit_code:0,
+                commit:tree, ts:base::now_iso(),
+            }).unwrap();
+            let result = configured_lanes(root, &store, &repo, Lane::BlastRadius);
+            assert!(matches!(result, Ok(ref findings) if findings.is_empty()),
+                "a successful sandboxed dependent check must clear the known dependent: {result:?}");
+            let events = events::read_events(&store, 0).unwrap();
+            let completed = events.iter().find(|event| event.data["status"] == "completed").unwrap();
+            assert_eq!(completed.data["pack"]["out_of_scope_dependents"], json!([["src/client.rs",["a"]]]));
+            assert_eq!(completed.data["kept"][0]["safety_fact"]["location"], "src/client.rs:1");
+        });
+}
+
+#[test]
+fn fake_safety_child() {
+    let Ok(fact) = fs::read_to_string("safety-fact.txt") else { return; };
+    assert_eq!(fact, "dependent can call the changed API");
+    eprintln!("dependent fixture passes");
+}
+
+#[test]
 fn close_audit_adds_rows_for_unlogged_waivers() {
     with_fake_seats("close_audit_adds_rows_for_unlogged_waivers",
         json!({"cross_judge_pool":["gpt-6.2-astra"]}),

@@ -40,6 +40,10 @@ pub struct Check {
     pub failed: bool,
     pub reviewer: String,
     pub verifier_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<lanes::Confidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_evidence: Option<Value>,
     #[serde(default)]
     proof_checked: bool,
 }
@@ -156,11 +160,12 @@ fn severity(f: &Finding) -> &'static str {
         Severity::Minor => "minor",
     }
 }
-fn answer_for(value: &Value, number: usize) -> Option<(Status, String)> {
+fn answer_for(value: &Value, number: usize) -> Option<(Status, String, &Value)> {
+    let number = u64::try_from(number).ok()?;
     let items = value.get("findings")?.as_array()?;
     let mut matched = items
         .iter()
-        .filter(|v| v.get("finding").and_then(Value::as_u64) == Some(number as u64));
+        .filter(|v| v.get("finding").and_then(Value::as_u64) == Some(number));
     let item = matched.next()?;
     if matched.next().is_some() {
         return None;
@@ -175,7 +180,7 @@ fn answer_for(value: &Value, number: usize) -> Option<(Status, String)> {
     if reason.is_empty() {
         return None;
     }
-    Some((status, reason.to_owned()))
+    Some((status, reason.to_owned(), item))
 }
 
 fn protected(value: Option<&str>) -> bool {
@@ -265,7 +270,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     f.number, f.location, f.check, f.evidence, f.fix
                 ));
             }
-            let call = EngineCall {
+            let mut call = EngineCall {
                 role: Role::Verifier,
                 case: "finding",
                 pack,
@@ -273,6 +278,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                 timeout_s: 120,
                 schema: json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["finding","status","reason"],"properties":{"finding":{"type":"integer"},"status":{"type":"string","enum":["confirmed","rejected","inconclusive"]},"reason":{"type":"string"}}}}}}),
             };
+            adjudicator::confidence_fields(&mut call.schema["properties"]["findings"]["items"]["properties"]);
             let (reply, model) = match family {
                 Family::Anthropic => {
                     let before = events::read_events(store, 0)?.last().map_or(0, |e| e.seq);
@@ -304,20 +310,18 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
             });
             let risk = unit_risk(store, unit)?;
             for f in missing {
-                let (mut status, mut reason, mut failed) = match &reply {
-                    Ok(value) => match answer_for(value, f.number) {
-                        Some((status, reason)) => (status, reason, false),
-                        None => (
-                            Status::Inconclusive,
-                            "missing or invalid verifier result".into(),
-                            true,
-                        ),
-                    },
-                    Err(e) => (
-                        Status::Inconclusive,
-                        format!("{}: {}", e.kind, e.message),
-                        true,
-                    ),
+                let judgment = reply.as_ref().map_err(Clone::clone).and_then(|value| {
+                    let (status, reason, item) = answer_for(value, f.number)
+                        .ok_or_else(|| Failure::new("invalid_response", "missing or invalid verifier result"))?;
+                    let confidence = adjudicator::response_confidence(item, repo, store)?;
+                    let evidence = (confidence != lanes::Confidence::Inferred)
+                        .then(|| json!({"quote":item["quote"],"searched":item["searched"]}));
+                    let status = if confidence == lanes::Confidence::Unknown { Status::Inconclusive } else { status };
+                    Ok((status, reason, confidence, evidence))
+                });
+                let (mut status, mut reason, mut failed, confidence, claim_evidence) = match judgment {
+                    Ok((status, reason, confidence, evidence)) => (status, reason, false, Some(confidence), evidence),
+                    Err(error) => (Status::Inconclusive, format!("{}: {}", error.kind, error.message), true, None, None),
                 };
                 let metadata = f.number.checked_sub(1).and_then(|index| review.metadata.get(index)).unwrap_or(&Value::Null);
                 let requires_adjudication = protected(risk.as_deref())
@@ -377,6 +381,8 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     failed,
                     reviewer: reviewer.into(),
                     verifier_model: model.clone(),
+                    confidence,
+                    claim_evidence,
                     proof_checked: true,
                 };
                 let check = orch::with_lock(store, false, || {
@@ -556,10 +562,11 @@ pub(crate) fn close_audit(store: &Path) -> Res<Value> {
 }
 
 fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Value) -> Res<Value> {
-    if sandbox::opt_out_enabled(home)? {
-        return Err(Failure::new("sandbox_unavailable", "close audit requires sandbox confinement"));
+    if let Err(reason) = sandbox::available() {
+        events::append_event(store, "review_lane", None, None,
+            json!({"lane":"trail_audit","status":"not_run","reason":reason}))?;
+        return Err(Failure::new("sandbox_unavailable", reason));
     }
-    sandbox::available().map_err(|reason| Failure::new("sandbox_unavailable", reason))?;
     let core = &models.core.planning;
     let core_family = base::family_of(core);
     if core_family == Family::Unknown {

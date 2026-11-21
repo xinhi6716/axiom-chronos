@@ -363,7 +363,7 @@ fn validate_why_answer(value: &Value, trail: &BTreeMap<String, String>) -> Res<(
     Ok(())
 }
 
-fn response_confidence(value: &Value, repo: &Path, store: &Path) -> Res<super::lanes::Confidence> {
+pub(crate) fn response_confidence(value: &Value, repo: &Path, store: &Path) -> Res<super::lanes::Confidence> {
     use super::lanes::Confidence;
     let invalid = |message| Failure::new("invalid_response", message);
     match value.get("confidence") {
@@ -389,6 +389,12 @@ fn response_confidence(value: &Value, repo: &Path, store: &Path) -> Res<super::l
         }
         _ => Err(invalid("invalid confidence tier")),
     }
+}
+
+pub(crate) fn confidence_fields(properties: &mut Value) {
+    properties["confidence"] = json!({"enum":["direct","inferred","unknown"]});
+    properties["quote"] = json!({"type":"string"});
+    properties["searched"] = json!({"type":"array","items":{"type":"string"}});
 }
 
 fn failed_why(store: &Path, case: &Case, error: Failure, trail: &BTreeMap<String, String>) -> Res<Outcome> {

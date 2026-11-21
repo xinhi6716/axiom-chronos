@@ -186,7 +186,7 @@ pub fn run_with_probe(
                 Ok(reply) => reply,
                 Err(err) => {
                     let status = if matches!(err.kind.as_str(), "sandbox_unavailable" | "not_installed") { "not_run" } else { "failed" };
-                    lane_event(store, unit, lane, status, json!({"model":model,"reason":err.message}))?;
+                    lane_event(store, unit, lane, status, json!({"model":model,"error_kind":err.kind,"reason":err.message}))?;
                     if err.kind != "not_installed" {
                         first_error.get_or_insert(err);
                     }

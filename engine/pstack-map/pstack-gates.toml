@@ -60,7 +60,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "registry + pstack-gates"
-remaining = "Connect terminal automatic paths to the goal predicate."
+remaining = "Fix-round waivers use co-core by default. Connect terminal automatic paths to the goal predicate."
 
 [[entry]]
 id = "PL-011"
@@ -116,7 +116,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates"
-remaining = "Git line history is recorded. Collect the associated PR discussions and validate end-to-end why evidence."
+remaining = "Fix-round adjudication records Git line history and authenticated PR discussions. Feed prior-failure and rearchitecture entries through the same trail."
 
 [[entry]]
 id = "SK-13"
@@ -124,7 +124,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + prose-lint"
-remaining = "Apply and verify confidence evidence across verifier, co-core, investigation and reporting."
+remaining = "Adjudicator, verifier and co-core validate direct citations. Preserve the tiers and evidence in investigation and reporting."
 
 [[entry]]
 id = "SK-18"
@@ -140,7 +140,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + accept-gate"
-remaining = "Invoke the audit at goal close and prove complete fork/receipt recovery."
+remaining = "The audit binds to decisions, events and receipts and recovers missing waivers. Invoke it at the durable goal-close entry."
 
 [[entry]]
 id = "SK-26"
@@ -164,7 +164,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + pstack-skills"
-remaining = "Run one investigator per available configured source on thin trails and retain null/skipped evidence."
+remaining = "Thin trails record Git and authenticated GitHub investigations, with null and skipped results. Wire the configured project MCP source adapter."
 
 [[entry]]
 id = "SK-57"
@@ -180,7 +180,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates"
-remaining = "Strict schema and retry are implemented. Prove commit and PR citations and unanswered output end to end."
+remaining = "Fix-round adjudication verifies cited PR text and records an unanswered response after a rejected retry. Connect the other why entry points."
 
 [[entry]]
 id = "AG-01"
@@ -188,7 +188,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + pstack-skills"
-remaining = "Rust snippet/deletion validation and retry exist. Connect trace-backed keeps, constraint encoding and fix handoff."
+remaining = "The Rust lane checks structured rows and in-scope encoding proposals. Connect the verified deletion diff, counters and fix handoff."
 
 [[entry]]
 id = "GD-27"
@@ -204,7 +204,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + pstack-skills"
-remaining = "Route added comment lines to a fresh reviewer and record the required encoding."
+remaining = "The typed lane request routes added comments to a fresh reviewer and requires an in-scope encoding. Wire the composed review entry."
 
 [[entry]]
 id = "GD-63"
@@ -220,7 +220,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + design-arms"
-remaining = "Store aliases and reject them for judging. Verify inherited core and panel seats in the launchers."
+remaining = "Interrogate resolves and counts inherited seats, and judges skip aliases. Wire core-stage alias omission and the other panel consumers."
 
 [[entry]]
 id = "PK-02"
