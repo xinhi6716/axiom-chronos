@@ -1,4 +1,6 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{engine::policy, orch};
 use serde_json::{json, Value};
@@ -28,7 +30,8 @@ impl Fixture {
             assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
         }
         let brief = store.join("one.brief");
-        fs::write(&brief, "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+        let verify = proof_fixture::verify_with_quality(&store, "one", "echo ok");
+        fs::write(&brief, format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
         fs::write(store.join("units.tsv"), format!(
             "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\tm\tpending\t\t\t\t{}\n", brief.display()
         )).unwrap();
