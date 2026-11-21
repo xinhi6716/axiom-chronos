@@ -11,7 +11,7 @@ SCRIPT = Path(__file__).with_name("wait_p99.py")
 
 
 def event(kind, at, wait="w", attempt="a", unit="u", **data):
-    return {"kind": kind, "ts_ms": at, "wish": "fixture", "unit": unit,
+    return {"kind": kind, "ts": "1970-01-01T00:00:00Z", "ts_ms": at, "wish": "fixture", "unit": unit,
             "data": {"id": wait, "attempt": attempt, **data}}
 
 
@@ -46,6 +46,15 @@ class WaitP99Tests(unittest.TestCase):
         self.assertIn(reason, result.stderr, "replay must explain why the input cannot support a p99")
         self.assertNotEqual(result.returncode, 0, "unusable evidence must fail the CLI")
         self.assertEqual(result.stdout, "", "unusable evidence must not publish a partial summary")
+
+    def write_sample(self, token):
+        raw = self.write([
+            event("wait_started", 100, site="core"),
+            event("wait_finished", 130),
+            event("heartbeat", 131, sample="placeholder"),
+            event("heartbeat", 132),
+        ])
+        self.journal.write_bytes(raw.replace(b'"placeholder"', token))
 
     def test_replays_producer_event_envelope(self):
         rows = [
@@ -160,6 +169,80 @@ class WaitP99Tests(unittest.TestCase):
                 raw = self.write([*rows, event("heartbeat", 131, sample="bad")])
                 self.journal.write_bytes(raw.replace(b'"sample":"bad"', b'"sample":' + token))
                 self.rejected(f"line 3: invalid JSON constant {token.decode('ascii')}")
+
+    def test_rust_event_envelope_is_checked_on_every_row(self):
+        controls = [event("wait_started", 100, site="core"), event("wait_finished", 130),
+                    event("heartbeat", 131), event("heartbeat", 132)]
+        for row, field, value in [
+            (1, "wish", None), (2, "wish", 7),
+            (2, "ts", None), (1, "ts", 130),
+            (2, "module", []), (2, "unit", False),
+        ]:
+            with self.subTest(kind=controls[row]["kind"], field=field, value=value):
+                changed = controls[row].copy()
+                if value is None:
+                    del changed[field]
+                else:
+                    changed[field] = value
+                self.write([*controls[:row], changed, *controls[row + 1:]])
+                expected_type = "a string or null" if field in ("module", "unit") else "a string"
+                self.rejected(f"line {row + 1}: event {field} must be {expected_type}")
+
+    def test_rust_event_integer_rejects_negative_zero(self):
+        raw = self.write([event("wait_started", 0, site="core"), event("wait_finished", 1)])
+        self.journal.write_bytes(raw.replace(b'"ts_ms":0', b'"ts_ms":-0'))
+        self.rejected("line 1: ts_ms must be a nonnegative i64")
+
+    def test_unpaired_surrogates_are_refused(self):
+        for token in (br'"\uD800"', br'{"\uDC00":null}'):
+            with self.subTest(token=token):
+                self.write_sample(token)
+                self.rejected("line 3: invalid JSON string")
+
+        raw = self.write([event("wait_started", 100, site="core"), event("wait_finished", 130)])
+        for before, after in [
+            (b'"wish":"fixture"', br'"wish":"\uD800"'),
+            (b'"unit":"u"', br'"unit":"\uDC00"'),
+            (b'"data":', br'"\uD800":null,"data":'),
+        ]:
+            with self.subTest(field=before):
+                self.journal.write_bytes(raw.replace(before, after, 1))
+                self.rejected("line 1: invalid JSON string")
+
+        self.write_sample(br'"\uD83D\uDE00"')
+        self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
+
+    def test_rust_json_number_range_is_checked(self):
+        for token in (b"1e400", b"-1e400", b"9" * 310):
+            with self.subTest(token=token[:16]):
+                self.write_sample(token)
+                self.rejected("line 3: JSON number out of range")
+
+        self.write_sample(b"[1.7976931348623157e308,1e-400,18446744073709551616,0e400]")
+        self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
+
+    def test_rust_json_container_depth_is_checked(self):
+        for prefix, suffix in [(b"[", b"]"), (b'{"nested":', b"}")]:
+            with self.subTest(container=prefix):
+                self.write_sample(prefix * 125 + b"null" + suffix * 125)
+                self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
+                self.write_sample(prefix * 126 + b"null" + suffix * 126)
+                self.rejected("line 3: JSON nesting exceeds the event decoder limit")
+
+        self.write_sample(b"[" * 1200 + b"null" + b"]" * 1200)
+        self.rejected("line 3: JSON nesting exceeds the event decoder limit")
+
+    def test_optional_event_fields_and_ignored_values_remain_accepted(self):
+        raw = self.write([
+            event("wait_started", 100, site="core"),
+            event("wait_finished", 130),
+            {"ts": "", "ts_ms": 131, "kind": "heartbeat", "wish": ""},
+            {"ts": "", "ts_ms": 132, "kind": "heartbeat", "wish": "",
+             "unit": None, "module": None, "data": [False, {}, None], "extra": "placeholder"},
+        ])
+        ignored = b"[" * 130 + br'["\uDC00",1e400]' + b"]" * 130
+        self.journal.write_bytes(raw.replace(b'"placeholder"', ignored))
+        self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
 
     def test_wait_requires_an_explicit_unit(self):
         start = event("wait_started", 100, unit=None, site="core")
