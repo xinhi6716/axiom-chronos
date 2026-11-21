@@ -1550,6 +1550,7 @@ fn successful_accept_schedules_review_for_returned_units() {
 #[cfg(windows)]
 #[test]
 fn supervised_selfcheck_and_review_use_confined_app_server() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let (f, _, outside) = protected_review_fixture("review");
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
     let stale = "review/stale/u0";
@@ -1571,6 +1572,8 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
         .filter(|row| matches!(row.kind.as_str(), "step_not_run" | "supervisor_decision"))
         .map(|row| row.data).collect();
     let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
+    assert!(evidence.iter().any(|row| row.kind == "red" && row.exit_code == 1),
+        "supervisor must record the tests-first failing result before implementation: {evidence:?}");
     assert!(evidence.iter().any(|row| row.kind == "matrix" && row.exit_code == 0),
         "the fixture must reach the protected stage after a passing matrix: {status}");
     assert!(evidence.iter().any(|row| row.kind == "selfcheck" && row.exit_code == 0),
@@ -1613,24 +1616,28 @@ fn protected_review_fixture(fault: &'static str) -> (PoolFixture, PathBuf, PathB
 #[cfg(windows)]
 #[test]
 fn supervised_review_dispatches_claude_only() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_supervised_reviewer_policy("supervised_review_dispatches_claude_only", "claude", false);
 }
 
 #[cfg(windows)]
 #[test]
 fn supervised_review_dispatches_both() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_supervised_reviewer_policy("supervised_review_dispatches_both", "both", true);
 }
 
 #[cfg(windows)]
 #[test]
 fn supervised_review_refuses_explicit_wrong_tree() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_tree", "tree");
 }
 
 #[cfg(windows)]
 #[test]
 fn supervised_review_refuses_explicit_wrong_attempt() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_attempt", "attempt");
 }
 
@@ -1773,6 +1780,7 @@ fn assert_supervised_reviewer_policy(test: &str, policy: &str, astra: bool) {
 #[cfg(windows)]
 #[test]
 fn review_refuses_a_candidate_reverified_during_the_call() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_review_refuses_replacement(false,
         "a verdict for the dispatched tree must be refused after a new tree passes VERIFY");
 }
@@ -1780,6 +1788,7 @@ fn review_refuses_a_candidate_reverified_during_the_call() {
 #[cfg(windows)]
 #[test]
 fn review_refuses_a_replacement_attempt_even_on_the_same_tree() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     assert_review_refuses_replacement(true,
         "a verdict must be refused when a new attempt verifies the same tree");
 }

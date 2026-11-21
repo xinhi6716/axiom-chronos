@@ -1097,6 +1097,14 @@ fn stubs_behave() {
     std::fs::create_dir(home.join("goals")).unwrap();
     proof_fixture::init_completion_repo(&repo);
     candidate_review::registry(&repo);
+    let registry = repo.join("engine/registry/gates.json");
+    let mut gates: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    gates["entries"] = json!([{
+        "id":"fixture-release","kind":"gate","scope":["lib.rs"],"asserts":"fixture release proof",
+        "value":{"release":true,"platform":"windows"},"why":"exercise release coverage",
+        "source":{"file":"lib.rs","line":1}
+    }]);
+    std::fs::write(registry, gates.to_string()).unwrap();
     std::fs::write(repo.join("Cargo.toml"),
         "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n").unwrap();
     std::fs::write(repo.join("Cargo.lock"),
@@ -1131,6 +1139,19 @@ fn stubs_behave() {
     assert!(integration_gate(path, &repo, &key.tree).is_err());
     assert!(done_gate(path, &repo).is_err());
     proof_fixture::write_full(path, &repo, base::now_iso);
+    let record_release_coverage = || {
+        let journal = path.join("evidence/full.jsonl");
+        let rows: String = std::fs::read_to_string(&journal).unwrap().lines().map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["platform"] == "windows" {
+                row["release_gates"] = json!(["fixture-release"]);
+            }
+            format!("{row}\n")
+        }).collect();
+        std::fs::write(journal, rows).unwrap();
+    };
+    assert!(done_gate(path, &repo).is_err_and(|error| error.message.contains("fixture-release")));
+    record_release_coverage();
     assert!(integration_gate(path, &repo, &key.tree)
         .is_err_and(|error| error.message.contains("missing candidate verdict")));
     assert!(done_gate(path, &repo).is_ok());
@@ -1144,6 +1165,7 @@ fn stubs_behave() {
     let tip = proof_fixture::baseline(&repo);
     std::fs::write(path.join("modules.md"), "## m\nPURPOSE test\nPATHS note.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
     candidate_review::full_passes(path, &repo, "fixture-writer", &tip);
+    record_release_coverage();
     let tree = orch::snapshot(&repo, &[".".into()]);
     assert!(done_gate(path, &repo).is_ok());
     assert!(integration_gate(path, &repo, &tree)

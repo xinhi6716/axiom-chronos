@@ -34,7 +34,7 @@ deviation = "The bridge derives the unit handoff from the evidence and review pa
 [[mechanism]]
 rows = ["XC-01", "SK-15"]
 implementation = "src/orch/supervise/cycle.rs"
-tests = "tests/unit_dispatch.rs::tests_first_records_actual_turns_and_selfcheck_is_confined"
+tests = "tests/unit_dispatch.rs::tests_first_records_actual_turns_and_selfcheck_is_confined, tests/supervise.rs::supervised_selfcheck_and_review_use_confined_app_server"
 deviation = "The TDD instructions accompany the tests-first turn. The worker meter includes both separately metered threads."
 
 [[mechanism]]

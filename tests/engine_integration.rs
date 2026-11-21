@@ -316,7 +316,9 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,
         observed
             .as_ref()
             .is_some_and(|turns| turns.iter().skip(1).any(|row| {
-                row["params"]["threadId"] == turns[0]["params"]["threadId"]
+                turns[0]["params"]["threadId"].as_str().is_some_and(|thread| {
+                    row["params"]["threadId"] == thread
+                })
                     && row["params"]["input"][0]["text"]
                     .as_str()
                     .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs")
