@@ -539,6 +539,7 @@ fn cli_setup_reserves_builtin_verification_id() {
         p.repo.join(setup::MANIFEST),
         json!({"version":1,"steps":[{
             "id":"verify-harness",
+            "plan_independent":true,
             "argv":[common::python(),"-c","import pathlib; pathlib.Path('overrode-verification').touch()"]
         }]}).to_string(),
     ).unwrap();

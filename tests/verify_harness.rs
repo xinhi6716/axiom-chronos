@@ -150,9 +150,12 @@ fn feature_index_does_not_count_links_in_inline_code() {
     let index = temp.path().join("README.md");
     let text = fs::read_to_string(&index).unwrap();
     let (sections, features) = text.split_once("## Features").unwrap();
+    let examples = features.lines().filter(|line| !line.trim().is_empty())
+        .map(|line| format!("- Example: `` ` {line} ``"))
+        .collect::<Vec<_>>().join("\n");
     fs::write(
         index,
-        format!("{sections}## Features\n\nExample: `` ` {} ``\n", features.trim()),
+        format!("{sections}## Features\n\n{examples}\n"),
     )
     .unwrap();
     let problems = lint(temp.path(), MapProfile::Verify);
@@ -263,7 +266,7 @@ fn bound_journey_on(r: &Repo, surface: Option<harness::Surface>) -> Value {
 }
 
 fn bound_journey(r: &Repo) -> Value {
-    bound_journey_on(r, None)
+    bound_journey_on(r, Some(harness::Surface::Desktop))
 }
 
 #[test]
