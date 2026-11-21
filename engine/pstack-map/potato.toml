@@ -764,8 +764,8 @@ tests = ["tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline"]
 id = "PO-120"
 disposition = "adopt"
 owner = "bench"
-mechanism = "The benchmark gate checks claims against measured fractions and the plan gate requires a restated premise"
-tests = ["tests/perf_claims.rs::amdahl_claim_above_measured_bound_refused", "tests/plan_schema.rs::plan_without_restated_problem_refused"]
+mechanism = "The benchmark gate checks claimed speedup against the bound from measured fractions"
+tests = ["tests/perf_claims.rs::amdahl_claim_above_measured_bound_refused"]
 
 [[entry]]
 id = "PO-121"

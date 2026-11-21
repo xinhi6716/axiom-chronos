@@ -756,7 +756,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         },
         "hook" if rest.is_empty() => hook::main_stdin(),
         "status" => status::command(rest),
-        "supervise" | "forensics" | "pause" | "resume" => scaffold::command(cmd, rest),
+        "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
         "bench" => bench::command(rest),
         "memory" => memory_command(rest),
@@ -775,5 +775,23 @@ pub fn main(args: Vec<OsString>) -> i32 {
         },
         "approval" | "adjudication" => person_command(cmd, rest),
         _ => crate::orch::ext::axiom(cmd, rest).unwrap_or_else(|| usage(format!("unknown command or arguments: {cmd}"))),
+    }
+}
+
+fn scaffold_command(cmd: &str, args: &[String]) -> i32 {
+    let result = scaffold::parse(cmd, args).and_then(|(store, repo)| match cmd {
+        "supervise" => {
+            let repo = repo.ok_or_else(|| Failure::new("invalid_argument", "--repo is required"))?;
+            orch::supervise::run(&store, &repo)?;
+            Ok(serde_json::Value::Null)
+        }
+        "forensics" => Ok(serde_json::json!(orch::forensics::capture(&store)?)),
+        "pause" => orch::pause::pause(&store),
+        "resume" => orch::pause::resume(&store),
+        _ => Err(Failure::new("invalid_argument", "unknown scaffold command")),
+    });
+    match result {
+        Ok(value) => { println!("{value}"); 0 }
+        Err(e) => { eprintln!("axiom: {}", e.message); 1 }
     }
 }

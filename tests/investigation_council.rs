@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const RECORD: &str = "docs/investigation/council/record.json";
 const REPORT: &str = "docs/investigation/3.0.0.md";
-const A20: &str = "docs/architecture/a20-evidence.md";
+const A20: &str = "docs/investigation/council/a20-evidence-approved.md";
 const REVIEW: &str = "docs/investigation/council-review.md";
 const MAP: &str = "engine/pstack-map/council-gate.toml";
 const RULES: &str = "tools/arch/ruled_r2.json";
@@ -79,6 +79,12 @@ fn approved_evidence_matches_the_checked_in_documents() {
     assert!(evidence_matches(temp.path(), &record)
         .unwrap_err()
         .starts_with(REPORT));
+    fs::write(temp.path().join(REPORT), read(&repo(), REPORT).unwrap()).unwrap();
+    fs::write(temp.path().join(A20), "changed A20 evidence\n").unwrap();
+    assert_eq!(
+        evidence_matches(temp.path(), &record).unwrap_err(),
+        format!("a20_evidence_sha256 must match {A20}")
+    );
     let bad = temp.path().join("record.json");
     fs::write(bad, "{broken").unwrap();
     assert!(load(temp.path(), "record.json")
