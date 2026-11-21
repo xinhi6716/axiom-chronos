@@ -1,5 +1,7 @@
 use super::*;
 use crate::usage::pools::{self, Pool, PoolStrip};
+#[cfg(windows)]
+use gpui_kit::AppContext;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(in crate::desktop) fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
@@ -189,30 +191,56 @@ fn engine_publishes_changed_pools_with_other_updates() {
         .any(|u| matches!(u, Update::Pools(_))));
 }
 
+#[cfg(windows)]
 #[test]
 fn foreground_functions_do_not_read_pool_status() {
-    fn clean(body: &str) -> bool {
-        let code: String = source_check::code(body)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        !code.contains("pools::status") && !code.contains("pool_snapshot(")
-    }
-    let source = source_check::code(concat!(
-        include_str!("../live.rs"),
-        "\n",
-        include_str!("ui_updates.rs")
-    ));
-    for name in ["connect_service", "apply_batch"] {
-        assert!(clean(source_check::body(&source, name)), "{name}");
-    }
-    assert!(!clean("pools::status(home, now);"));
-    assert!(!clean("pool_snapshot(home, now);"));
-    assert!(!clean("pool_snapshot/* comment */(home, now);"));
-    assert!(!clean("pools /* comment */ :: status(home, now);"));
-    assert!(clean(
-        "// pools::status(home, now)\n/* pool_snapshot(home, now) */"
-    ));
+    tests::isolated_probe(
+        concat!(
+            module_path!(),
+            "::foreground_functions_do_not_read_pool_status"
+        ),
+        |home| {
+            pools::charge(home, pools::HYDROGEN_XHIGH, Some(77), None, "test").unwrap();
+            let snapshot = quota::pool_snapshot(home, 0);
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(home.join("usage/pools.jsonl"))
+                .unwrap();
+            file.lock().unwrap();
+            let (foreground_done, observe) = mpsc::channel();
+            let lock = std::thread::spawn(move || {
+                let done = observe.recv_timeout(Duration::from_secs(10)).is_ok();
+                file.unlock().unwrap();
+                done
+            });
+            let home = home.to_owned();
+            with_app(move |cx| {
+                cx.set_global(crate::desktop::settings::Store::at(None));
+                let mut state = tests::state_with(vec![]);
+                state.ux.seams.background = Some(Arc::new(
+                    crate::desktop::ux::seams::FakeBackground::new(true),
+                ));
+                let state = cx.new(|_| state);
+                connect_service(state.clone(), home, None, cx);
+                state.update(cx, |state, cx| {
+                    apply_batch(state, vec![Update::Pools(snapshot)], cx);
+                });
+                let _ = foreground_done.send(());
+                let completed_while_locked = lock.join().unwrap();
+                state
+                    .read(cx)
+                    .backend
+                    .as_ref()
+                    .unwrap()
+                    .shutdown(Duration::from_secs(10));
+                assert!(completed_while_locked,
+                    "connect_service and apply_batch must return before the pool ledger can be read");
+                assert_eq!(used_tokens(cx, Pool::HydrogenFlash), Some(77));
+            });
+        },
+        |_| {},
+    );
 }
 
 // Audited connect, connect_service, apply_batch, apply, follow_current, replace_runs,

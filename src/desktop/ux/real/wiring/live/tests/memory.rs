@@ -217,8 +217,17 @@ impl Drop for DropFlag {
 
 #[test]
 fn shutdown_reaches_the_worker_and_waits_until_it_has_dropped_what_it_owned() {
-    let dir = tempfile::tempdir().unwrap();
-    let (home, projects) = (dir.path().to_path_buf(), dir.path().join("projects"));
+    diagnostic_probe(
+        concat!(
+            module_path!(),
+            "::shutdown_reaches_the_worker_and_waits_until_it_has_dropped_what_it_owned"
+        ),
+        shutdown_probe,
+    );
+}
+
+fn shutdown_probe(home: &Path) {
+    let (home, projects) = (home.to_path_buf(), home.join("projects"));
     let (dropped, seen) = mpsc::channel();
     let flag = DropFlag(dropped);
     let config_home = home.clone();
@@ -236,6 +245,14 @@ fn shutdown_reaches_the_worker_and_waits_until_it_has_dropped_what_it_owned() {
     let engine = Engine::new(home, projects, config, commands.clone(), inbox.clone());
     let background = Arc::new(crate::desktop::ux::seams::FakeBackground::new(true));
     let backend = launch(engine, commands, receiver, background);
+    assert!(
+        wait_until(|| inbox
+            .lock()
+            .updates
+            .iter()
+            .any(|update| matches!(update, Update::Checks(_)))),
+        "the launched worker publishes its diagnostic result"
+    );
     backend.shutdown(Duration::from_secs(30));
     assert_eq!(
         seen.try_recv(),

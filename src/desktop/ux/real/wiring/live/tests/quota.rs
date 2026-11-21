@@ -375,6 +375,16 @@ fn tick_with_active_run_starts_one_quota_read() {
 
 #[test]
 fn reload_commands_invalidate_or_trigger_expected_work() {
+    diagnostic_probe(
+        concat!(
+            module_path!(),
+            "::reload_commands_invalidate_or_trigger_expected_work"
+        ),
+        |_| reload_commands_probe(),
+    );
+}
+
+fn reload_commands_probe() {
     let mut rig = rig();
     rig.engine.ledgers.insert(
         "a".into(),
@@ -387,9 +397,10 @@ fn reload_commands_invalidate_or_trigger_expected_work() {
     assert!(!rig.engine.handle(Command::Reload(FeedKind::Usage)));
     assert!(rig.engine.ledgers.is_empty());
     assert!(!rig.engine.handle(Command::Reload(FeedKind::Checks)));
-    // External environment checks have machine-dependent runtimes; wait for completion.
     assert!(matches!(
-        rig._receiver.recv().expect("checks completion"),
+        rig._receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("checks completion"),
         Command::Checks(_)
     ));
     assert!(rig.engine.handle(Command::Reload(FeedKind::Runs)));

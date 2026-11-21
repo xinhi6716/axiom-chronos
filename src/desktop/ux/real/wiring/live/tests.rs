@@ -10,6 +10,73 @@ mod projection;
 mod quota;
 mod usage;
 
+pub(in crate::desktop) fn isolated_probe(
+    name: &str,
+    run: impl FnOnce(&Path),
+    verify: impl FnOnce(&Path),
+) {
+    const PROBE_HOME: &str = "AXIOM_LIVE_TEST_PROBE_HOME";
+    if let Some(home) = std::env::var_os(PROBE_HOME) {
+        run(Path::new(&home));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
+    let fake_cli = |name: &str| serde_json::json!([python, "-I", fakes.join(name)]).to_string();
+    let test = name.split_once("::").unwrap().1;
+    let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(PROBE_HOME, home.path())
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+        .env("AXIOM_CLAUDE_CMD", fake_cli("fake_claude.py"))
+        .env("AXIOM_CODEX_CMD", fake_cli("fake_codex.py"))
+        .env("AXIOM_AGY_CMD", fake_cli("fake_member.py"))
+        .env(
+            "AXIOM_PWSH_CMD",
+            serde_json::json!([python, "-I", "--version"]).to_string(),
+        )
+        .env("AXIOM_WSL_CMD", fake_cli("fake_wsl.py"))
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated test {test} must pass: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    verify(home.path());
+}
+
+pub(in crate::desktop) fn diagnostic_probe(name: &str, run: impl FnOnce(&Path)) {
+    isolated_probe(name, run, |home| {
+        assert!(
+            ["claude-version", "claude-plugins", "codex-version"]
+                .iter()
+                .all(|name| home.join(name).is_file()),
+            "the diagnostic worker must invoke the per-test fake CLIs"
+        );
+    });
+}
+
+pub(super) fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub(super) fn allow_test_wish_storage(home: &Path) {
     fs::create_dir_all(home.join("storage")).unwrap();
     fs::write(
