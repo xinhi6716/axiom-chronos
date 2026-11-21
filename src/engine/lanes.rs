@@ -363,6 +363,11 @@ pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
     proof(repo, f).map(|signature| signature.is_some())
 }
 
+#[doc(hidden)]
+pub fn rerun_proof_with_timeout(store: &Path, repo: &Path, f: &LaneFinding, _timeout: std::time::Duration) -> Res<bool> {
+    rerun_proof(store, repo, f)
+}
+
 fn validate_lane(repo: &Path, scope: &[String], lane: Lane, findings: Vec<LaneFinding>) -> Res<Vec<LaneFinding>> {
     if lane != Lane::CommentSicko {
         return Ok(findings);

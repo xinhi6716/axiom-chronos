@@ -1,7 +1,8 @@
 mod common;
 
-use axiom::{base::events, engine::lanes::{self, Confidence, Lane, LaneFinding}};
-use std::fs;
+use axiom::{base::{events, proc}, engine::lanes::{self, Confidence, Lane, LaneFinding}, orch};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
 
 #[test]
 fn review_without_restated_intent_records_the_skipped_lane() {
@@ -98,6 +99,154 @@ fn close_audit_refuses_handwritten_cross_family_record() {
         "a cross-family label alone must not satisfy the close audit");
 }
 
+fn with_fake_seats(name: &str, models: Value, reply: Value, run: impl FnOnce(&Path)) {
+    const FIXTURE: &str = "AXIOM_GATE_TEST_ROOT";
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        run(Path::new(&root));
+        return;
+    }
+    let root = common::temp();
+    let root = root.path();
+    let home = root.join("home");
+    fs::create_dir_all(home.join("settings")).unwrap();
+    fs::write(home.join("settings/models.json"), json!({"version":1,"models":models}).to_string()).unwrap();
+    let script = root.join("reply.json");
+    fs::write(&script, json!([{"match":"", "reply":reply}]).to_string()).unwrap();
+    let mut codex = common::fake("fake_codex");
+    codex.extend([format!("--fake-script={}", script.display()),
+        format!("--fake-log={}", root.join("codex.jsonl").display())]);
+    let output = common::set_home(&mut proc::cmd(std::env::current_exe().unwrap()), &home)
+        .args(["--exact", name, "--nocapture"])
+        .env(FIXTURE, root)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("AXIOM_CODEX_CMD", json!(codex).to_string())
+        .env("FAKE_CODEX_MODELS", "gpt-6.2-astra,gpt-6.2-sol")
+        .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_claude")).to_string())
+        .output().unwrap();
+    assert!(output.status.success(), "{name}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let output = proc::cmd("git").current_dir(repo).args(args).output().unwrap();
+    assert!(output.status.success(), "git fixture: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn committed_review(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let store = root.join("store");
+    let repo = root.join("repo");
+    fs::create_dir_all(store.join("astra")).unwrap();
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("lib.rs"), "// actual comment\nfn a() {}\n").unwrap();
+    git(&repo, &["add", "lib.rs"]);
+    git(&repo, &["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+    fs::write(store.join("astra/plan.json"), r#"{"restated_goal":"verify boundaries"}"#).unwrap();
+    let brief = store.join("unit.brief");
+    fs::write(&brief, "GOAL build\nSCOPE lib.rs\nVERIFY echo ok\n").unwrap();
+    fs::write(store.join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nunit\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    let tree = orch::snapshot(&repo, &["lib.rs".into()]);
+    orch::append_evidence(&store, "unit", &orch::Evidence {
+        kind:"verify".into(), command:"fake checks".into(), exit_code:0,
+        commit:tree, ts:axiom::base::now_iso(),
+    }).unwrap();
+    (store, repo)
+}
+
+#[test]
+fn anthropic_seat_without_confined_launcher_is_not_run() {
+    with_fake_seats("anthropic_seat_without_confined_launcher_is_not_run",
+        json!({"adversaries":["opus"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            assert!(result.is_err());
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|event| event.kind == "review_lane"
+                && event.data["model"] == "opus" && event.data["status"] == "not_run"
+                && event.data["reason"].as_str().is_some_and(|reason| reason.contains("confined launcher"))),
+                "a seat without a confined launcher must be recorded as not run: {rows:?}");
+        });
+}
+
+#[test]
+fn panel_alias_entry_counts_toward_fan_out() {
+    with_fake_seats("panel_alias_entry_counts_toward_fan_out",
+        json!({"core":{"planning":"gpt-6.2-sol"},"reviewer":{"model":"sonnet"},
+            "adversaries":["auto","gpt-6.2-sol"]}), json!({"findings":[]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            assert!(result.is_ok(), "the explicit and inherited seats must run: {result:?}");
+            let completed: Vec<_> = events::read_events(&store, 0).unwrap().into_iter()
+                .filter(|event| event.kind == "review_lane" && event.data["status"] == "completed")
+                .collect();
+            assert_eq!(completed.len(), 2, "an inherited seat must count as a separate completed run");
+            assert!(completed.iter().any(|event| event.data["alias"] == "auto"
+                && event.data["model"] == "gpt-6.2-sol"));
+        });
+}
+
+#[test]
+fn findings_merged_by_failure_signature() {
+    let exe = std::env::current_exe().unwrap();
+    let first = json!({"lane":"adversary","location":"lib.rs:1","severity":"major",
+        "command":json!([exe,"--exact","fake_proof_child","--nocapture"]).to_string(),
+        "output":"fixture assertion failed","expected":"success","confidence":"inferred","text":"same fault"});
+    let mut second = first.clone();
+    second["location"] = json!("lib.rs:2");
+    with_fake_seats("findings_merged_by_failure_signature",
+        json!({"adversaries":["gpt-6.2-astra"]}), json!({"findings":[first, second]}), |root| {
+            let (store, repo) = committed_review(root);
+            fs::write(repo.join("proof-case.txt"), "read-only fixture").unwrap();
+            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            assert!(matches!(result, Ok(ref findings) if findings.len() == 1),
+                "confirmed reports of one failure must share one merged entry: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            let kept = rows.iter().find(|event| event.data["status"] == "completed").unwrap();
+            assert_eq!(kept.data["kept"].as_array().unwrap().len(), 2, "both reports must retain provenance");
+        });
+}
+
+#[test]
+fn comment_lane_runs_read_only_and_flags_become_findings() {
+    let row = json!({"file":"lib.rs","line":1,"snippet":"// actual comment",
+        "verdict":"MUST KILL","directive":"Remove the redundant restatement"});
+    with_fake_seats("comment_lane_runs_read_only_and_flags_become_findings",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"comments":[row]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = lanes::run(&store, &repo, "unit", &[Lane::CommentSicko]);
+            assert!(matches!(result, Ok(ref findings) if findings.len() == 1
+                && findings[0].location.as_deref() == Some("lib.rs:1")),
+                "a verified comment flag must become a finding: {result:?}");
+            assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap(), "// actual comment\nfn a() {}\n");
+        });
+}
+
+#[test]
+fn constraint_comment_finding_without_in_scope_encoding_refused() {
+    let finding = json!({"lane":"comment_sicko","location":"lib.rs:1","severity":"minor",
+        "command":null,"output":"// do not remove this constraint","expected":null,
+        "confidence":"inferred","text":"remove the constraint"});
+    let row = json!({"file":"lib.rs","line":1,"snippet":"// do not remove this constraint",
+        "verdict":"MUST KILL","directive":"remove the constraint"});
+    with_fake_seats("constraint_comment_finding_without_in_scope_encoding_refused",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}),
+        json!({"findings":[finding],"comments":[row]}), |root| {
+            let (store, repo) = committed_review(root);
+            fs::write(repo.join("lib.rs"), "// do not remove this constraint\nfn a() {}\n").unwrap();
+            let tree = orch::snapshot(&repo, &["lib.rs".into()]);
+            orch::append_evidence(&store, "unit", &orch::Evidence {
+                kind:"verify".into(), command:"fixture check".into(), exit_code:0,
+                commit:tree, ts:axiom::base::now_iso(),
+            }).unwrap();
+            let result = lanes::run(&store, &repo, "unit", &[Lane::CommentSicko]);
+            assert!(matches!(result, Err(ref error) if error.kind == "invalid_comment"
+                && error.message.contains("encoding")),
+                "a constraint comment requires an in-scope encoding: {result:?}");
+        });
+}
+
 #[test]
 fn sandbox_rerun_requires_matching_failure_and_preserves_the_tree() {
     let repo = common::temp();
@@ -136,5 +285,30 @@ fn fake_proof_child() {
     assert_eq!(text, "read-only fixture");
     assert!(fs::write("proof-case.txt", "unexpected write").is_err());
     eprintln!("fixture assertion failed");
+    std::process::exit(38);
+}
+
+#[test]
+fn sandbox_proof_stops_timed_out_child() {
+    let root = common::temp();
+    let (store, repo) = committed_review(root.path());
+    fs::write(repo.join("slow-proof-case.txt"), "enable finite fixture").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let proof = LaneFinding {
+        lane: Lane::Adversary, severity: "major".into(), location: Some("lib.rs:1".into()),
+        command: Some(json!([exe, "--exact", "fake_slow_proof_child", "--nocapture"]).to_string()),
+        output: Some("fixture failed".into()), expected: Some("passed".into()),
+        confidence: Confidence::Inferred, text: "finite slow child".into(),
+    };
+    let result = lanes::rerun_proof_with_timeout(&store, &repo, &proof, std::time::Duration::from_millis(200));
+    assert!(matches!(result, Err(ref error) if error.kind == "proof_timeout"),
+        "a reproducer exceeding its deadline must fail with proof_timeout: {result:?}");
+}
+
+#[test]
+fn fake_slow_proof_child() {
+    if !Path::new("slow-proof-case.txt").is_file() { return; }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    eprintln!("fixture failed");
     std::process::exit(38);
 }
