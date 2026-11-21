@@ -1037,6 +1037,49 @@ fn ci_failure_for_candidate_tree_blocks_integration() {
 }
 
 #[test]
+fn am110_ci_red_is_terminal_even_without_full_evidence() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    let gate = || validation::integration_gate(store.path(), work.path(), &tree);
+    validation::record_ci_observation(
+        store.path(), "tree:old", "windows", "old-red", 1, "cargo test", "fixture", true,
+    )
+    .unwrap();
+    assert!(
+        gate().is_err_and(|e| e.kind == "integration_gate" && e.message.contains("passing windows")),
+        "an older CI red must leave missing candidate evidence retryable"
+    );
+    validation::record_ci_observation(
+        store.path(), &tree, "windows", "candidate-red", 1, "cargo test", "fixture", true,
+    )
+    .unwrap();
+    let result = gate();
+    assert!(
+        result.as_ref().is_err_and(|e| e.kind == "gate_red" && e.message.contains("candidate-red")),
+        "confirmed current CI red must be terminal before FULL TEST or a review is present: {result:?}"
+    );
+}
+
+#[test]
+fn am110_ci_unknown_exit_keeps_merge_retryable() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
+    record_full_rows(store.path(), &[full_row(&tree, "windows", 0)]);
+    for exit in [Value::Null, json!("1"), json!(1.5)] {
+        let row = json!({"tree":tree, "platform":"windows", "exit":exit, "run_id":"unknown"});
+        fs::write(store.path().join("evidence/ci.jsonl"), format!("{row}\n")).unwrap();
+        let result = validation::integration_gate(store.path(), work.path(), &tree);
+        assert!(
+            result.as_ref().is_err_and(|e| e.kind == "integration_gate" && e.message.contains("invalid CI exit")),
+            "invalid CI exit must refuse merge without marking the candidate terminally red: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn regression_lane_runs_base_and_head() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
