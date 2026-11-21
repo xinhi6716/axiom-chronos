@@ -101,6 +101,21 @@ class WaitP99Tests(unittest.TestCase):
         self.journal.write_bytes(raw + b'{"seq": 3')
         self.rejected("line 3: invalid JSON")
 
+    def test_complete_json_without_commit_newline_is_refused(self):
+        raw = self.write([
+            event("wait_started", 100, site="core"),
+            event("wait_finished", 130),
+        ])
+        self.journal.write_bytes(raw.rstrip(b"\r\n"))
+        self.rejected("line 2: missing event newline")
+
+    def test_missing_event_sequence_is_refused(self):
+        self.write([
+            event("wait_started", 100, site="core"),
+            {**event("wait_finished", 130), "seq": 3},
+        ])
+        self.rejected("line 2: event sequence must be contiguous")
+
     def test_invalid_wait_order_or_identity_is_refused(self):
         start = event("wait_started", 100, site="core")
         for rows, reason in [
