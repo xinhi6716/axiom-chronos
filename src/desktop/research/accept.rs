@@ -28,7 +28,22 @@ fn switching_projects_keeps_indexing_preferences() {
     cx.run_until_parked();
     let (reached, started) = mpsc::channel();
     let (release, resume) = mpsc::channel();
+    let (switched, observed) = mpsc::channel();
+    let mut switch = Some((second, release));
     wb.update(&mut cx, |wb, cx| {
+        cx.observe_self(move |wb, cx| {
+            if matches!(wb.load, LoadState::Indexing { .. }) {
+                if let Some((second, release)) = switch.take() {
+                    wb.set_tab(Tab::Evidence, cx);
+                    wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
+                    wb.set_tab(Tab::Dataset, cx);
+                    wb.open_paths(second, None, cx);
+                    release.send(()).unwrap();
+                    switched.send(()).unwrap();
+                }
+            }
+        })
+        .detach();
         wb.map_adapter.before_index(move || {
             reached.send(()).unwrap();
             resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
@@ -36,18 +51,8 @@ fn switching_projects_keeps_indexing_preferences() {
         wb.open_paths(first, None, cx);
     });
     started.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !wb.read_with(&cx, |wb, _| matches!(wb.load, LoadState::Indexing { .. })) {
-        assert!(std::time::Instant::now() < deadline, "first project must reach Indexing");
-        cx.background_executor.tick();
-    }
-    wb.update(&mut cx, |wb, cx| {
-        wb.set_tab(Tab::Evidence, cx);
-        wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
-        wb.set_tab(Tab::Dataset, cx);
-        wb.open_paths(second, None, cx);
-    });
-    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(observed.try_recv().is_ok(), "switch must happen while indexing is paused");
     wb.read_with(&cx, |wb, _| wb.map_adapter.clone()).flush();
     cx.run_until_parked();
     wb.read_with(&cx, |wb, _| {
