@@ -339,15 +339,42 @@ fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -
     })
 }
 pub(super) fn locked<T>(store: &Path, force: bool, note: &mut String, f: impl FnOnce() -> Res<T>) -> Res<T> {
-    let _lock = acquire(store, force, note, LOCK_WAIT)?;
-    f()
+    run_with_store_guard(store, acquire(store, force, note, LOCK_WAIT)?, f)
 }
 pub fn with_lock<T>(store: &Path, force: bool, f: impl FnOnce() -> Res<T>) -> Res<T> {
     locked(store, force, &mut String::new(), f)
 }
 pub(crate) fn with_lock_until<T>(store: &Path, deadline: Instant, f: impl FnOnce() -> Res<T>) -> Res<T> {
-    let _lock = acquire_until(store, false, &mut String::new(), deadline)?;
-    f()
+    run_with_store_guard(store, acquire_until(store, false, &mut String::new(), deadline)?, f)
+}
+
+pub(crate) fn run_with_store_guard<T, G>(_store: &Path, _guard: G, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    let result = f();
+    #[cfg(all(test, loom))]
+    RELEASE_OBSERVER.with(|observer| {
+        if let Some(observe) = observer.get() {
+            observe(_store);
+        }
+    });
+    result
+}
+
+#[cfg(all(test, loom))]
+std::thread_local! {
+    static RELEASE_OBSERVER: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, loom))]
+pub(crate) fn observe_store_releases(observe: fn(&Path), run: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RELEASE_OBSERVER.with(|observer| observer.set(None));
+        }
+    }
+    assert!(RELEASE_OBSERVER.with(|observer| observer.replace(Some(observe))).is_none());
+    let _reset = Reset;
+    run();
 }
 pub fn lock_store(store: &Path) -> Res<StoreLock> {
     acquire(store, false, &mut String::new(), LOCK_WAIT)

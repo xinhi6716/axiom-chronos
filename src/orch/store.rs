@@ -418,6 +418,10 @@ pub(crate) fn read_claims(store: &Path) -> Res<Vec<DiskClaim>> {
         .collect()
 }
 pub(crate) fn save_claims(store: &Path, rows: &[DiskClaim]) -> Res<()> {
+    write(store, "claims.tsv", &encode_claims(rows))
+}
+
+pub(crate) fn encode_claims(rows: &[DiskClaim]) -> String {
     let mut text = String::from("unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\n");
     for c in rows {
         text.push_str(&format!(
@@ -432,7 +436,7 @@ pub(crate) fn save_claims(store: &Path, rows: &[DiskClaim]) -> Res<()> {
             c.peers.join(" ").replace(['\t', '\r', '\n'], " ")
         ));
     }
-    write(store, "claims.tsv", &text)
+    text
 }
 pub fn set_unit_state(store: &Path, unit: &str, state: &str) -> Res<()> {
     with_lock(store, false, || save_unit_state(store, unit, state))
