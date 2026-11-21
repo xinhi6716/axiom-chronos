@@ -132,7 +132,7 @@ enum FileStamp {
 
 type FileStamps = BTreeMap<PathBuf, FileStamp>;
 
-pub(super) struct PublicationFence {
+pub(in crate::orch) struct PublicationFence {
     roots: BTreeSet<PathBuf>,
     ignored: BTreeMap<PathBuf, bool>,
     files: FileStamps,
@@ -146,7 +146,7 @@ struct ConvertedScopes {
 }
 
 impl PublicationFence {
-    pub(super) fn capture<'a>(
+    pub(in crate::orch) fn capture<'a>(
         repo: &Path,
         scopes: impl Iterator<Item = &'a Vec<String>>,
     ) -> Res<(Self, Vec<String>)> {
@@ -232,7 +232,7 @@ impl PublicationFence {
         }, trees))
     }
 
-    pub(super) fn with_lock<T>(&self, store: &Path, mut publish: impl FnMut() -> Res<T>) -> Res<T> {
+    pub(in crate::orch) fn with_lock<T>(&self, store: &Path, mut publish: impl FnMut() -> Res<T>) -> Res<T> {
         use crate::orch::store::{try_with_lock, with_lock, with_lock_until, LOCK_TIMEOUT};
 
         let Some(converted) = &self.converted else {
@@ -254,7 +254,7 @@ impl PublicationFence {
         }
     }
 
-    pub(super) fn check(&self) -> Res<()> {
+    pub(in crate::orch) fn check(&self) -> Res<()> {
         if file_stamps(&self.roots, &self.ignored)? != self.files {
             return Err(candidate_changed());
         }

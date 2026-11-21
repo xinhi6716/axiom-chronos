@@ -106,12 +106,9 @@ pub(crate) fn require_standing_receipt(
     repo: Option<&Path>,
 ) -> Res<StandingPremise> {
     let receipt = standing_receipt(store, unit)?;
-    let candidate: Candidate =
-        serde_json::from_slice(&fs::read(path(store, &receipt.unit, "candidate")).map_err(io)?)
-            .map_err(io)?;
+    let candidate = standing_candidate(store, &receipt)?;
     let scope = super::unit_brief(store, &receipt.unit)?.scope;
-    if candidate.tree != receipt.tree
-        || repo.map(Path::canonicalize).transpose().map_err(io)?.is_some_and(|path| path != candidate.repo)
+    if repo.map(Path::canonicalize).transpose().map_err(io)?.is_some_and(|path| path != candidate.repo)
         || super::snapshot(&candidate.repo, &scope) != receipt.tree
     {
         return Err(Failure::new(
@@ -120,6 +117,32 @@ pub(crate) fn require_standing_receipt(
         ));
     }
     Ok(receipt)
+}
+
+fn standing_candidate(store: &Path, receipt: &StandingPremise) -> Res<Candidate> {
+    let candidate: Candidate =
+        serde_json::from_slice(&fs::read(path(store, &receipt.unit, "candidate")).map_err(io)?)
+            .map_err(io)?;
+    if candidate.tree != receipt.tree {
+        return Err(Failure::new("premise_check", "the candidate differs from the standing premise"));
+    }
+    Ok(candidate)
+}
+
+pub(super) fn waiver_fence(
+    store: &Path,
+    unit: &str,
+) -> Res<(StandingPremise, super::evidence::snapshots::PublicationFence)> {
+    let receipt = standing_receipt(store, unit)?;
+    let candidate = standing_candidate(store, &receipt)?;
+    let scope = super::unit_brief(store, &receipt.unit)?.scope;
+    let (fence, trees) = super::evidence::snapshots::PublicationFence::capture(
+        &candidate.repo, std::iter::once(&scope),
+    )?;
+    if trees.first() != Some(&receipt.tree) {
+        return Err(Failure::new("premise_check", "the waiver requires the checked standing tree"));
+    }
+    Ok((receipt, fence))
 }
 
 pub(super) fn capture_candidate(

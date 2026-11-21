@@ -428,7 +428,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 let repo = Path::new(option("--repo")?);
                 let reviewer = option("--reviewer")?;
                 if !matches!(reviewer, "chronos:reviewer" | "chronos:pm-qa" | "engine-astra:") {
-                    return Err(invalid("unknown review authority"));
+                    return Err(invalid("reviewer must be chronos:reviewer, chronos:pm-qa or engine-astra:"));
                 }
                 if reviewer != "chronos:reviewer" && has("--verdict-file") {
                     return Err(invalid("this review authority uses its own verdict file"));
@@ -552,13 +552,14 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 let pending = || -> Res<bool> {
                     Ok(super::store::adjudication_entries(store)?.contains(&marker))
                 };
-                let receipt = pending()?.then(|| super::premise::require_standing_receipt(store, unit, None)).transpose()?;
-                with_lock(store, false, || {
-                    if pending()? != receipt.is_some() {
+                let checked = pending()?.then(|| super::premise::waiver_fence(store, unit)).transpose()?;
+                let write = || {
+                    if pending()? != checked.is_some() {
                         return Err(Failure::new("premise_check", "FixRounds changed during waiver validation"));
                     }
+                    let receipt = checked.as_ref().map(|(receipt, _)| receipt);
                     if let Some(before) = &receipt {
-                        if super::premise::standing_receipt(store, unit)? != *before || before.unit != *unit {
+                        if &super::premise::standing_receipt(store, unit)? != *before || before.unit != *unit {
                             return Err(Failure::new("premise_check", "the waiver must bind the current standing premise"));
                         }
                     }
@@ -609,7 +610,14 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                         format!("{unit}\twaived #{number}\t{state}\tremaining={remaining}"),
                         serde_json::json!({"unit":unit,"number":number,"state":state,"remaining":remaining}),
                     ))
-                })
+                };
+                match checked.as_ref() {
+                    Some((_, fence)) => fence.with_lock(store, || {
+                        fence.check()?;
+                        write()
+                    }),
+                    None => with_lock(store, false, write),
+                }
             }
             _ => {
                 let unit = args.get(1).ok_or_else(|| invalid("missing unit"))?;

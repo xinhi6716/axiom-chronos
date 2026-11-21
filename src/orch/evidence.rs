@@ -293,7 +293,7 @@ fn write_evidence_rows(path: &Path, rows: &[Evidence]) -> Res<()> {
     }
     base::atomic_write(path, text.as_bytes()).map_err(io)
 }
-mod snapshots;
+pub(super) mod snapshots;
 use snapshots::required_snapshot;
 
 /// The tree of the paths in `scope` as they are now. Missing paths are left out.

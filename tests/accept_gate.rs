@@ -946,12 +946,11 @@ fn required_review_calls_record_only_the_selected_role_and_tree() {
         wsl: None, on_windows: cfg!(windows),
     });
     axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
+    bridge.note_project_cwd("review-fixture", repo.to_str().unwrap());
     let reqs = validation::requirements(&store, &UnitId::new("u")).unwrap();
     let call = |role: &str| {
         let req = reqs.iter().find(|req| req.call.args.last().unwrap() == role).unwrap();
-        let mut args = req.call.args.clone();
-        args.extend(["--repo".into(), repo.to_string_lossy().into_owned()]);
-        bridge::call(&bridge, &req.call.tool, &json!({"project":"review-fixture", "args":args}))["structuredContent"].clone()
+        bridge::call(&bridge, &req.call.tool, &json!({"project":"review-fixture", "args":req.call.args}))["structuredContent"].clone()
     };
     let reviews = || orch::evidence(&store, "u").unwrap().into_iter()
         .filter(|row| row.kind == "review").collect::<Vec<_>>();

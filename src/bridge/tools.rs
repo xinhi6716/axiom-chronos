@@ -348,8 +348,9 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     .ok_or_else(|| Failure::new("invalid_argument", "review requires a unit"))?;
                 let repo = explicit_cwd.or(cwd)
                     .ok_or_else(|| Failure::new("invalid_argument", "review requires a repository"))?;
-                if args.iter().any(|arg| arg == "--verdict-file") {
-                    return Err(Failure::new("invalid_argument", "the Astra reviewer produces its own verdict"));
+                if !matches!(args.len(), 4 | 6) || args[2..].chunks_exact(2)
+                    .any(|pair| !matches!(pair[0].as_str(), "--repo" | "--reviewer")) {
+                    return Err(Failure::new("invalid_argument", "the Astra route takes one unit and its repository"));
                 }
                 let verdict = engine_review(b, &path, unit, repo)?;
                 return Ok(json!({"status":"completed","exit_code":0,"store":path,"verdict":verdict}));
@@ -417,6 +418,12 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     json!({"status":"failed","error":{"kind":"dual_core","message":"decision not upheld"},"dual_core":dual_result}),
                 );
             }
+            let review_args = (explicit_cwd.is_none() && args.first().is_some_and(|arg| arg == "review"))
+                .then_some(cwd).flatten().map(|repo| {
+                    let mut resolved = args.clone();
+                    resolved.extend(["--repo".into(), repo.to_string_lossy().into_owned()]);
+                    resolved
+                });
             let r = if args.first().map(String::as_str) == Some("policy") {
                 match orch::ext::setup(&path, &args) {
                     Ok(value) => orch::Output {
@@ -431,7 +438,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     },
                 }
             } else {
-                orch::run(&path, &args, json_flag, force)
+                orch::run(&path, review_args.as_deref().unwrap_or(&args), json_flag, force)
             };
             let schedule_kind = (args.first().map(String::as_str) == Some("schedule"))
                 .then(|| {
