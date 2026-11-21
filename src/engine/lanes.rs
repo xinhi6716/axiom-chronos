@@ -134,7 +134,19 @@ pub fn run_with_probe(
             {
                 continue;
             }
-            let result = run_seat(store, repo, &scope, lane, model, &plan);
+            let mut result = run_seat(store, repo, &scope, lane, model, &plan)
+                .and_then(|findings| validate_lane(repo, &brief.scope, lane, findings));
+            if lane == Lane::CommentSicko {
+                if let Err(error) = &result {
+                    if matches!(error.kind.as_str(), "invalid_comment" | "invalid_response") {
+                        let mut retry = plan.clone();
+                        retry["rejected_report"] = json!(error.message);
+                        lane_event(store, unit, lane, "retry", json!({"model":model,"reason":error.message}))?;
+                        result = run_seat(store, repo, &scope, lane, model, &retry)
+                            .and_then(|findings| validate_lane(repo, &brief.scope, lane, findings));
+                    }
+                }
+            }
             let reply = match result {
                 Ok(reply) => reply,
                 Err(err) => {
@@ -263,7 +275,14 @@ fn checked_tree<T>(repo: &Path, call: impl FnOnce() -> Res<T>) -> Res<T> {
 }
 
 fn run_seat(store: &Path, repo: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, plan: &Value) -> Res<Vec<LaneFinding>> {
-    let schema = json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object"}}},"additionalProperties":false});
+    let schema = json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{
+        "type":"object","required":["lane","severity","location","command","output","expected","confidence","text"],
+        "properties":{
+            "lane":{"type":"string"},"severity":{"type":"string"},"location":{"type":["string","null"]},
+            "command":{"type":["string","null"]},"output":{"type":["string","null"]},"expected":{"type":["string","null"]},
+            "confidence":{"enum":["direct","inferred","unknown"]},"text":{"type":"string"}
+        },"additionalProperties":false
+    }}},"additionalProperties":false});
     let instructions = super::pstack::role(lane.role())
         .or_else(|_| super::pstack::skill(lane.role()))?;
     let pack = format!("{instructions}\n{plan}\nReturn findings with lane, severity, location, command (JSON argv), output, expected, confidence and text.");
@@ -293,7 +312,7 @@ fn run_seat(store: &Path, repo: &Path, scope: &proc::ReadScope, lane: Lane, mode
     Ok(findings)
 }
 
-fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, call: &EngineCall<'_>) -> Res<Value> {
+pub(crate) fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, call: &EngineCall<'_>) -> Res<Value> {
     let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
     let packet = scope.clone();
     let server = AppServer::in_home(argv, scope.home.clone()).confined(Box::new(move |argv, args| {
@@ -340,9 +359,63 @@ pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
     proof(repo, f).map(|signature| signature.is_some())
 }
 
+fn validate_lane(repo: &Path, scope: &[String], lane: Lane, findings: Vec<LaneFinding>) -> Res<Vec<LaneFinding>> {
+    if lane != Lane::CommentSicko {
+        return Ok(findings);
+    }
+    let mut deletions = Vec::new();
+    for mut finding in findings {
+        let (Some(location), Some(snippet)) = (&finding.location, &finding.output) else {
+            return Err(Failure::new("invalid_comment", "comment finding requires location and snippet"));
+        };
+        if !validate_comment_finding(repo, scope, location, snippet)? {
+            finding.severity = "held_comment".into();
+        }
+        deletions.push(finding);
+    }
+    Ok(deletions)
+}
+
 #[doc(hidden)]
-pub fn validate_comment_finding(_repo: &Path, _scope: &[String], _location: &str, _snippet: &str) -> Res<bool> {
-    Err(Failure::new("not_implemented", "comment validation is not implemented"))
+pub fn validate_comment_finding(repo: &Path, scope: &[String], location: &str, snippet: &str) -> Res<bool> {
+    let reject = |message| Failure::new("invalid_comment", message);
+    let (name, row) = location.rsplit_once(':').ok_or_else(|| reject("expected file and line"))?;
+    let path = Path::new(name);
+    if path.as_os_str().is_empty()
+        || !path.components().all(|component| matches!(component, std::path::Component::Normal(_)))
+        || !scope.iter().any(|prefix| path.starts_with(Path::new(prefix)))
+    {
+        return Err(reject("comment is outside the unit scope"));
+    }
+    let root = repo.canonicalize().map_err(io_failure)?;
+    let file = root.join(path).canonicalize().map_err(io_failure)?;
+    if !file.starts_with(root) || path.extension().is_none_or(|ext| ext != "rs") {
+        return Err(reject("comment must resolve to a Rust file within the worktree"));
+    }
+    let original = fs::read_to_string(file).map_err(io_failure)?;
+    let index = row.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| reject("invalid comment line"))?;
+    let mut lines: Vec<_> = original.split_inclusive('\n').collect();
+    let line = lines.get(index).map(|line| line.trim_end_matches(['\r', '\n']))
+        .filter(|line| *line == snippet).ok_or_else(|| reject("comment snippet does not match the reviewed line"))?;
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("//") {
+        return Err(reject("deletion must name a full comment line"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with("///") || trimmed.starts_with("//!")
+        || ["copyright", "spdx-", "license", "prettier-ignore", "http://", "https://", "rfc", "important", "do not remove", "do not change wording", "too risky", "fine for now"]
+            .iter().any(|text| lower.contains(text))
+        || (lower.contains("talk to ") && lower.contains(" before changing"))
+    {
+        return Ok(false);
+    }
+    lines.remove(index);
+    let tokens = |source: &str| source.parse::<proc_macro2::TokenStream>()
+        .map(|tokens| tokens.to_string()).map_err(|_| reject("unable to validate proposed deletion"));
+    if tokens(&original)? != tokens(&lines.concat())? {
+        return Err(reject("proposed deletion changes code tokens"));
+    }
+    Ok(true)
 }
 
 fn proof(repo: &Path, f: &LaneFinding) -> Res<Option<String>> {
@@ -396,7 +469,10 @@ fn capture_proof(repo: &Path, executable: &Path, args: &[String]) -> Res<(bool, 
         };
         let out = scope.spawn(move || drain(stdout));
         let err = scope.spawn(move || drain(stderr));
-        let status = child.wait().map_err(io_failure)?;
+        let status = child.wait().map_err(|err| {
+            let _ = child.kill();
+            io_failure(err)
+        })?;
         let out = out.join().map_err(|_| invalid("stdout capture failed"))??;
         let err = err.join().map_err(|_| invalid("stderr capture failed"))??;
         Ok((status.code().is_some_and(|code| code != 0),
@@ -411,10 +487,8 @@ impl ProofHome {
         let path = std::env::temp_dir().join(format!("axiom-proof-{}", base::unique()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(false);
         builder.create(&path).map_err(io_failure)?;
         Ok(Self(path))
     }
@@ -427,7 +501,37 @@ impl Drop for ProofHome {
 }
 
 pub fn close_audit(store: &Path) -> Res<Value> {
-    let text = read_optional(&store.join("attention.json"))?
-        .ok_or_else(|| Failure::new("audit_inconclusive", "close audit unavailable"))?;
-    serde_json::from_str(&text).map_err(invalid)
+    let path = store.join("attention.json");
+    if let Some(text) = read_optional(&path)? {
+        let record: Value = serde_json::from_str(&text).map_err(invalid)?;
+        let decisions = read_optional(&store.join("decisions.tsv"))?.unwrap_or_default();
+        let history = events::read_events(store, 0)?;
+        validate_audit(&record, &decisions, &history)?;
+        return Ok(record);
+    }
+    super::finding_verification::run_close_audit(store)
+}
+
+pub(crate) fn validate_audit(record: &Value, decisions: &str, history: &[events::Event]) -> Res<()> {
+    let family = |key: &str| record[key].as_str().map(base::family_of).unwrap_or(Family::Unknown);
+    if family("reviewed_by") == Family::Unknown || family("core_model") == Family::Unknown
+        || family("reviewed_by") == family("core_model")
+    {
+        return Err(invalid("close audit requires an independent model family"));
+    }
+    let rows = u64::try_from(decisions.lines().count()).map_err(invalid)?;
+    let flags = record["flags"].as_array().ok_or_else(|| invalid("close audit requires flags"))?;
+    for flag in flags {
+        let row = flag["row"].as_u64();
+        let event = flag["event"].as_u64();
+        let known = match (row, event) {
+            (Some(row), None) => row > 1 && row <= rows,
+            (None, Some(event)) => history.iter().any(|candidate| candidate.seq == event),
+            _ => false,
+        };
+        if !known || flag["why"].as_str().is_none_or(|why| why.trim().is_empty()) {
+            return Err(invalid("close audit flag requires a valid decision row or event and a reason"));
+        }
+    }
+    Ok(())
 }

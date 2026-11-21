@@ -2,17 +2,19 @@ use super::{
     adjudicator::{self, Case, Outcome},
     budgets::Role,
     calls::{self, EngineCall},
-    kinds, lanes,
+    kinds, lanes, policy,
 };
 use crate::{
-    base::{self, Failure, Family, Res},
+    base::{self, proc::ReadScope, Failure, Family, Res},
     codex::AppServer,
     orch::{self, events, Evidence, Finding, Severity},
+    sandbox,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs, io,
     path::Path,
 };
 
@@ -432,4 +434,98 @@ pub fn fix_gate(codex: &AppServer, store: &Path, old_unit: &str, repo: &Path) ->
         return Err(Failure::new("findings_rejected", reasons));
     }
     Ok(())
+}
+
+pub(crate) fn run_close_audit(store: &Path) -> Res<Value> {
+    let home = base::axiom_home()?;
+    if sandbox::opt_out_enabled(&home)? {
+        return Err(Failure::new("sandbox_unavailable", "close audit requires sandbox confinement"));
+    }
+    sandbox::available().map_err(|reason| Failure::new("sandbox_unavailable", reason))?;
+    let models = policy::effective_models(Some(&home), store)?.models;
+    let core = &models.core.model;
+    let core_family = base::family_of(core);
+    if core_family == Family::Unknown {
+        return Err(Failure::new("audit_inconclusive", "close audit requires a resolved core family"));
+    }
+    let model = models.cross_judge_pool.iter()
+        .filter_map(|model| policy::model_switch(model))
+        .find(|model| {
+            let family = base::family_of(model);
+            family != core_family && matches!(family, Family::Anthropic | Family::OpenAi)
+        })
+        .ok_or_else(|| Failure::new("audit_inconclusive", "no independent reviewer configured"))?;
+    let history = events::read_events(store, 0)?;
+    let decisions = recover_decision_rows(store, &history)?;
+    let receipts = optional_text(&store.join("evidence/proof.jsonl"))?;
+    let runs = optional_text(&store.join("receipts/runs.jsonl"))?;
+    let pack = json!({"decisions_tsv":decisions,"events":history,"proof_receipts":receipts,"run_receipts":runs});
+    let instructions = super::pstack::skill("show-me-your-work")?;
+    let call = EngineCall {
+        role: Role::Reviewer,
+        case: "close_audit",
+        pack: format!("{instructions}\nReview this decision trail. Every attention item must cite its TSV line number or event sequence.\n{pack}"),
+        cwd: store,
+        timeout_s: 900,
+        schema: json!({"type":"object","required":["flags"],"properties":{"flags":{"type":"array","items":{
+            "type":"object","required":["why","row","event"],"properties":{
+                "why":{"type":"string"},"row":{"type":["integer","null"]},"event":{"type":["integer","null"]}
+            },"additionalProperties":false
+        }}},"additionalProperties":false}),
+    };
+    let answer = if base::family_of(model) == Family::OpenAi {
+        lanes::codex_seat(store, &ReadScope::new(&home, store), model, &call)?
+    } else {
+        calls::claude_quick(store, &call, model)?
+    };
+    let record = json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]});
+    lanes::validate_audit(&record, &decisions, &history)?;
+    let text = serde_json::to_vec_pretty(&record).map_err(|err| Failure::new("invalid_response", err.to_string()))?;
+    base::atomic_write(&store.join("attention.json"), &text).map_err(audit_io)?;
+    Ok(record)
+}
+
+fn audit_io(error: io::Error) -> Failure {
+    Failure::new("io", error.to_string())
+}
+
+fn optional_text(path: &Path) -> Res<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(audit_io(err)),
+    }
+}
+
+fn recover_decision_rows(store: &Path, history: &[events::Event]) -> Res<String> {
+    const HEADER: &str = "ts\tphase\tdecision\twhy\tevidence\tresult\n";
+    let path = store.join("decisions.tsv");
+    orch::with_lock(store, false, || {
+        let current = optional_text(&path)?;
+        let mut decisions = if current.is_empty() { HEADER.to_owned() } else { current.clone() };
+        if !decisions.starts_with(HEADER) || !decisions.ends_with('\n')
+            || decisions.lines().any(|line| line.split('\t').count() != 6)
+        {
+            return Err(Failure::new("invalid_decision_trail", "decisions.tsv has an invalid row"));
+        }
+        let mut references: BTreeSet<_> = decisions.lines()
+            .filter_map(|line| line.split('\t').nth(4))
+            .map(str::to_owned)
+            .collect();
+        for event in history.iter().filter(|event| {
+            matches!(event.kind.as_str(), kinds::ADJUDICATION | kinds::ADJUDICATION_OVERTURNED | "rearchitect" | "waive")
+                || (event.kind == kinds::DUAL_CORE && event.data["step"] == "arbiter" && event.data["agree"] == false)
+        }) {
+            let reference = format!("event:{}", event.seq);
+            if references.insert(reference.clone()) {
+                let kind = event.kind.replace(['\n', '\r', '\t'], " ");
+                let at = event.ts.replace(['\n', '\r', '\t'], " ");
+                decisions.push_str(&format!("{at}\tclose_audit\t{kind}\trecovered from the event trail\t{reference}\trecorded\n"));
+            }
+        }
+        if decisions != current {
+            base::atomic_write(&path, decisions.as_bytes()).map_err(audit_io)?;
+        }
+        Ok(decisions)
+    })
 }
