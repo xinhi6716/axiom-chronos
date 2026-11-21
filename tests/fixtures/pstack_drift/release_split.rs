@@ -88,6 +88,33 @@ fn fixture_release_accepts_only_authorized_pstack_deferrals() {
         finding(&fixture.release(), &["PL-034", "readiness"]);
     }
 
+    let extra_records = [
+        ("NOT-A-ROW", "| NOT-A-ROW | ab-run | 3.1 | PB-51 |"),
+        ("GD-53", "| GD-53 | formal-template | 3.1 | PB-51 |"),
+        ("XC-02", "XC-02 | demo | 3.1 | PB-51"),
+        ("PO-56", "| PO-56 | demo | 3.1 | PB-51 |"),
+        (
+            "PM-42",
+            "\n## Planned (3.1)\n\n| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n| PM-42 | watch | 3.1 | PB-51 |",
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (id, extra) in extra_records {
+        fixture.save_deferrals(&format!("| PL-034 | ab-run | 3.1 | PB-51 |\n{extra}"));
+        fixture.evidence(&["windows"]);
+        if !fixture
+            .release()
+            .iter()
+            .any(|message| message.contains(id) && message.contains("no approved planned entry"))
+        {
+            accepted.push(id);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "F6 must reject readiness rows without an approved planned entry: {accepted:?}"
+    );
+
     fixture.save_deferrals(
         "| PL-034 | ab-run | 3.1 | PB-51 |\n| PM-22 | ab-run | 3.1 | PB-51 |",
     );
@@ -98,6 +125,27 @@ fn fixture_release_accepts_only_authorized_pstack_deferrals() {
     );
     fixture.evidence(&["windows", "linux"]);
     finding(&fixture.release(), &["PM-22", "planned at release"]);
+}
+
+#[test]
+fn fixture_release_accepts_gd53_under_formal_template() {
+    let fixture = Fixture::new();
+    let planned = planned_pstack_row("GD-53", "formal-template");
+    put(&fixture.maps, "formal-template.toml", &planned);
+    fixture.save_deferrals("| GD-53 | formal-template | 3.1 | PB-51 |");
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "GD-53 can be planned under formal-template");
+
+    fs::remove_file(fixture.maps.join("formal-template.toml")).unwrap();
+    put(
+        &fixture.maps,
+        "formal-verify.toml",
+        &planned.replace("formal-template", "formal-verify"),
+    );
+    fixture.save_deferrals("| GD-53 | formal-verify | 3.1 | PB-51 |");
+    fixture.evidence(&["windows"]);
+    finding(&fixture.release(), &["GD-53", "planned at release"]);
 }
 
 #[test]
@@ -174,7 +222,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("race-dispatch", &["SK-09", "GD-26"]),
         ("why-sources", &["SK-56"]),
         ("ab-run", &["PL-034"]),
-        ("formal-template", &["SK-46"]),
+        ("formal-template", &["SK-46", "GD-53"]),
     ];
     let maps = repo().join("engine/pstack-map");
     let fixture = Fixture::new();
