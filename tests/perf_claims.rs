@@ -1690,3 +1690,312 @@ fn checked_arithmetic_refuses_overflowing_counts() {
         "overflowing work_count must fail closed instead of wrapping: {combined:?}"
     );
 }
+
+fn measure_fake_variant(
+    axiom_script: &str,
+    scorer_script: &str,
+    deadline: Option<f64>,
+) -> (tempfile::TempDir, Value) {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake_axiom, scorer, _, tariff) = write_fake_bench_scripts(root);
+    for (path, extra) in [(&fake_axiom, axiom_script), (&scorer, scorer_script)] {
+        let original = fs::read_to_string(path).unwrap();
+        fs::write(path, format!("{original}\n{extra}")).unwrap();
+    }
+    let value = bench::measure(&MeasureOptions {
+        axiom: vec![common::python(), fake_axiom.to_string_lossy().into_owned()],
+        out: root.join("out"),
+        repeats: 1,
+        workers: 4,
+        method: json!({"run_timeout_s": deadline}),
+        scorer_path: Some(scorer),
+        tariff_path: Some(tariff),
+        claim: None,
+        repo_root: Some(common::repo_root()),
+    }).unwrap_or_else(|e| json!({"error": e}));
+    (temp, value)
+}
+
+#[test]
+fn round3_outside_checkout_requires_fake_before_spawn() {
+    let temp = common::temp();
+    let root = temp.path();
+    let fake = root.join("instrumented.py");
+    fs::write(&fake, r#"import os
+from pathlib import Path
+Path.cwd().joinpath("launched").touch()
+assert all(os.environ.get(key) for key in ("AXIOM_CODEX_CMD", "AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD"))
+"#).unwrap();
+    let mut command = axiom::base::proc::cmd(axiom_bin());
+    common::set_home(&mut command, &root.join("home"));
+    let out = root.join("out");
+    let output = command.current_dir(root).args(["bench", "--axiom"]).arg(&fake)
+        .arg("--out").arg(&out).args(["--repeats", "1", "--workers", "1"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.code() == Some(2) && stderr.contains("fake model CLI")
+            && !out.join("run-000/repo/launched").exists(),
+        "outside checkout without a fake must refuse before launch: {stderr}"
+    );
+}
+
+#[test]
+fn round3_requires_150_distinct_verified_units_per_repeat() {
+    let (temp, mut data) = measure_fake_variant("", "", None);
+    assert_eq!(data["method"]["work_count"], 150);
+    let _ = temp;
+    let mut aggregate_only = vetted();
+    aggregate_only["method"]["work_count"] = json!(150);
+    assert!(
+        bench::validate(&aggregate_only).iter().any(|s| s.contains("150 distinct verified units")),
+        "150 aggregate units cannot stand in for 150 distinct verified units in every repeat"
+    );
+    let file = data["runs"][0]["verified_units"].as_array_mut().unwrap();
+    file[1] = file[0].clone();
+    assert!(bench::validate(&data).iter().any(|s| s.contains("150 distinct verified units")));
+}
+
+#[test]
+fn round3_requires_workload_metrics_and_samples() {
+    let mut data = vetted();
+    data["metrics"].as_object_mut().unwrap().remove("codex_busy_share");
+    assert!(
+        bench::validate(&data).iter().any(|s| s.contains("codex_busy_share") && s.contains("required")),
+        "the 150-unit scenario must require each workload metric and its raw samples"
+    );
+}
+
+#[test]
+fn round3_duplicate_units_in_store_are_refused() {
+    let (_, data) = measure_fake_variant(
+        r#"if args[-1] != "init" and "accept" in args:
+    tsv = store / "units.tsv"
+    text = tsv.read_text(encoding="utf-8").replace("u001\t", "u000\t")
+    tsv.write_text(text, encoding="utf-8")"#, "", None,
+    );
+    assert!(
+        data["errors"].as_array().is_some_and(|rows| rows.iter().any(|r|
+            r["error"].as_str().is_some_and(|s| s.contains("duplicate verified unit u000")))),
+        "scoring must refuse duplicate verified IDs in the actual store: {data}"
+    );
+}
+
+#[test]
+fn round3_claude_unknown_is_never_reported_as_zero() {
+    let (_, data) = measure_fake_variant("", r#"
+fixture_load = load_run
+fixture_score = score
+def load_run(*args):
+    run = fixture_load(*args)
+    run.messages = {"invalid": {"model": "claude-test", "usage": {"input_tokens": "missing"}}}
+    return run
+def score(run, tariff):
+    result = fixture_score(run, tariff)
+    del result["claude_tokens"]
+    return result
+"#, None);
+    assert!(
+        data["metrics"].get("claude_tokens_per_verified_unit").is_none()
+            && data["unknown_usage"].as_array().is_some_and(|rows| rows.iter().any(|r|
+                r["source"] == "claude_tokens_per_verified_unit")),
+        "unknown Claude usage must stay unknown: {}", data["unknown_usage"]
+    );
+}
+
+#[test]
+fn round3_scripted_zero_requires_marker_content() {
+    let (_, data) = measure_fake_variant(
+        r#"if "accept" in args:
+    (store / "scripted-review.json").write_text("{}", encoding="utf-8")"#,
+        r#"
+fixture_load = load_run
+fixture_score = score
+def load_run(*args):
+    run = fixture_load(*args)
+    run.messages = {}
+    return run
+def score(run, tariff):
+    result = fixture_score(run, tariff)
+    del result["claude_tokens"]
+    return result
+"#, None);
+    assert!(
+        data["metrics"].get("claude_tokens_per_verified_unit").is_none(),
+        "an empty marker cannot attest to 150 scripted reviews and zero model calls"
+    );
+}
+
+#[test]
+fn round3_live_gate_refuses_limits_resolving_to_change_tree() {
+    let temp = common::temp();
+    let root = temp.path();
+    let base = root.join("base");
+    let change = root.join("change");
+    write_limits(&change, &limits());
+    fs::create_dir_all(base.join("tools")).unwrap();
+    let link = base.join("tools/bench");
+    let target = change.join("tools/bench");
+    #[cfg(windows)]
+    {
+        let output = axiom::base::proc::cmd("cmd.exe").args(["/d", "/c", "mklink", "/J"])
+            .arg(&link).arg(&target).output().unwrap();
+        assert!(output.status.success(), "junction fixture: {:?}", output);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    let result = bench::run_gate_with(
+        &["base".into()], &["change".into()], &base, &root.join("out"), 5, &json!({}),
+        |_, _, _, _, _| Err("measurement launched".into()),
+    );
+    assert!(
+        result.as_ref().is_err_and(|s| s.contains("limits must be inside the base tree")),
+        "limits linked into the change tree must be rejected before measuring: {result:?}"
+    );
+}
+
+#[test]
+fn round3_registration_freezes_scorer_and_tariff_before_sampling() {
+    let (temp, data) = measure_fake_variant(
+        r#"if args[-1] == "init":
+    inputs = Path(__file__).parent
+    (inputs / "fake_score.py").write_text("raise RuntimeError('changed scorer')", encoding="utf-8")
+    (inputs / "tariff.json").write_text("{}", encoding="utf-8")"#, "", None,
+    );
+    let read = |name| -> Value {
+        serde_json::from_slice(&fs::read(temp.path().join(name)).unwrap()).unwrap()
+    };
+    let registered = read("out/registration.json");
+    for name in ["scorer", "tariff"] {
+        assert_eq!(
+            registered["script"]["scoring_inputs"][name]["sha256"],
+            json!(sha256_hex(&fs::read(temp.path().join(format!("out/scoring-inputs/{name}.{}", if name == "scorer" { "py" } else { "json" }))).unwrap_or_default())),
+            "{name} bytes must be frozen in registration before any repeat"
+        );
+    }
+    assert!(data["errors"].as_array().unwrap().iter().any(|r|
+        r["error"].as_str().is_some_and(|s| s.contains("scoring inputs changed"))),
+        "changed inputs must invalidate the run");
+}
+
+#[test]
+fn round3_unit_gate_refuses_same_measurement_for_both_sides() {
+    let temp = common::temp();
+    let root = temp.path();
+    fs::write(root.join("same.json"), vetted().to_string()).unwrap();
+    fs::write(root.join("profile.txt"), "some text").unwrap();
+    let unit = json!({"baseline":"same.json","after":"same.json","profile":"profile.txt"});
+    let result = bench::performance_unit(&unit, root, Some(&common::repo_root()));
+    assert!(
+        result["reasons"].as_array().is_some_and(|rows| rows.iter().any(|r|
+            r.as_str().is_some_and(|s| s.contains("distinct measurements")))),
+        "a measurement cannot serve as its own baseline and after: {result}"
+    );
+}
+
+#[test]
+fn round3_unit_gate_refuses_unbound_profile() {
+    let (_, result) = check_unit(vetted(), vetted(), true);
+    assert!(
+        result["reasons"].as_array().is_some_and(|rows| rows.iter().any(|r|
+            r.as_str().is_some_and(|s| s.contains("profile provenance")))),
+        "a path match and arbitrary profile text do not bind the limiter: {result}"
+    );
+}
+
+#[test]
+fn round3_gate_refuses_self_declared_alternation_at_any_load() {
+    let temp = common::temp();
+    let root = temp.path();
+    for load in [0, 8] {
+        let mut base = vetted();
+        let mut after = vetted();
+        for (side, data, start) in [("base", &mut base, 101), ("after", &mut after, 111)] {
+            for (idx, run) in data["runs"].as_array_mut().unwrap().iter_mut().enumerate() {
+                run["started_at"] = json!(start + idx * 2);
+                run["finished_at"] = json!(start + idx * 2 + 1);
+                run["host"]["load_1m"] = json!(load);
+            }
+            fs::write(root.join(format!("{side}.json")), data.to_string()).unwrap();
+        }
+        fs::write(root.join("profile.txt"), "some text").unwrap();
+        let unit = json!({"baseline":"base.json","after":"after.json","profile":"profile.txt"});
+        let result = bench::performance_unit(&unit, root, Some(&common::repo_root()));
+        assert!(
+            result["reasons"].as_array().is_some_and(|rows| rows.iter().any(|r|
+                r.as_str().is_some_and(|s| s.contains("alternating")))),
+            "recalling an interleaved flag cannot prove ordered pairs at load {load}: {result}"
+        );
+    }
+}
+
+#[test]
+fn round3_deadline_covers_descendant_held_pipes() {
+    let (_, result) = measure_fake_variant(
+        r#"if args[-1] == "init":
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-I", "-c", "import time;time.sleep(9)"], close_fds=False)
+    print(f"holder:{child.pid}", flush=True)"#, "", Some(3.0),
+    );
+    let call = result["errors"].as_array().and_then(|rows| rows.iter().find(|r|
+        r["command"] == "init" && r["status"] == "timeout"));
+    assert!(call.is_some(), "the repeat deadline must include pipe draining after root exit");
+    let pid = call.unwrap()["stdout"].as_str().unwrap().split_whitespace()
+        .find_map(|word| word.strip_prefix("holder:")?.parse::<u32>().ok()).unwrap();
+    assert!(!axiom::base::proc::pid_alive(pid), "the inherited-pipe holder must be gone");
+}
+
+#[test]
+fn round3_probe_requires_paired_events_for_distinct_targets() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (_, _, build, _) = write_fake_bench_scripts(root);
+    let fake = fs::read_to_string(&build).unwrap().replace(
+        "wrapper = json.loads", "os.environ['CARGO_TARGET_DIR'] = str(root / 'shared-target')\n    wrapper = json.loads");
+    fs::write(&build, fake).unwrap();
+    let result = bench::parallel_builds(
+        &[common::python(), build.to_string_lossy().into_owned()],
+        &root.join("probe"), 2, axiom_bin(), Some(&common::repo_root()),
+    ).unwrap();
+    assert_eq!(result["passed"], false,
+        "overlapping compilers for a single target cannot prove isolated builds");
+}
+
+#[test]
+fn round3_workload_reports_required_artifact_write_failures() {
+    let (_, result) = measure_fake_variant(
+        r#"if args[-1] == "init":
+    (store / "reports" / "u001.scripted-verdict.json").mkdir()
+    (Path.cwd().parent / "score.json").mkdir()"#, "", None,
+    );
+    assert!(
+        result["errors"].as_array().unwrap().iter().any(|r|
+            r["error"].as_str().is_some_and(|s| s.contains("u001.scripted-verdict.json"))),
+        "a scripted verdict write failure must name the path: {}", result["errors"]
+    );
+}
+
+#[test]
+fn round3_overflowing_cli_parameters_return_structured_errors() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake, _, _, _) = write_fake_bench_scripts(root);
+    write_limits(root, &limits());
+    let max = usize::MAX.to_string();
+    let (code, _, stderr) = run_axiom_bench(&[
+        "gate", "--base", fake.to_str().unwrap(), "--change", fake.to_str().unwrap(),
+        "--out", root.join("gate").to_str().unwrap(), "--repeats", &max,
+    ], &root.join("home"));
+    assert!(
+        code == 2 && stderr.contains("repeat") && !stderr.contains("panicked"),
+        "unrepresentable repeats must be a CLI error: code={code}, {stderr}"
+    );
+    let (code, _, stderr) = run_axiom_bench(&[
+        "--axiom", fake.to_str().unwrap(), "--out", root.join("measure").to_str().unwrap(),
+        "--repeats", "1", "--workers", &max,
+    ], &root.join("home"));
+    assert!(
+        code == 2 && stderr.contains("workers") && !stderr.contains("panicked"),
+        "unrepresentable workers must be a CLI error: code={code}, {stderr}"
+    );
+}
