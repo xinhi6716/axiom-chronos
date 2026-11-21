@@ -1,4 +1,4 @@
-use super::super::{model::{Run, WishRequest}, palette::fuzzy, superswitch::Activation};
+use super::super::{model::Run, palette::fuzzy};
 use gpui_kit::SharedString;
 use std::{collections::BTreeSet, ops::Range, path::{Path, PathBuf}, process::{Command, Output, Stdio}, sync::{mpsc, Arc}, time::Duration};
 
@@ -39,7 +39,6 @@ pub(in crate::desktop) enum Blocked {
     Checking,
     NoWish,
     BadTurns,
-    BadBudgets,
     BadCodexLimit,
 }
 
@@ -50,7 +49,6 @@ impl Blocked {
             Self::FolderMissing => "Pick a folder that exists to start.",
             Self::Checking => "Checking the folder first…",
             Self::NoWish => "Write your wish to start.",
-            Self::BadBudgets => "Fix advanced research budgets in Settings.",
             Self::BadCodexLimit => "Fix the Codex parallel limit in Settings.",
             Self::BadTurns => "Maximum turns must be a whole number above 0.",
         }
@@ -96,11 +94,6 @@ pub(in crate::desktop) fn parse_turns(text: &str) -> Option<Option<u32>> {
 /// Text in the wish box is the only thing Cancel can lose.
 pub(in crate::desktop) fn asks_before_discarding(wish: &str) -> bool {
     !wish.trim().is_empty()
-}
-
-/// The request Start sends. The council is on only when the switch was turned on in this dialog.
-pub(in crate::desktop) fn request(cwd: PathBuf, ready: Ready, creative: bool, research: &Activation, budgets: crate::council::Budgets) -> WishRequest {
-    WishRequest { cwd, wish: ready.wish, creative, max_turns: ready.max_turns, advanced_research: research.is_on(), council_budgets:research.is_on().then_some(budgets), codex_max_parallel:None }
 }
 
 /// Reads `git status --porcelain=v2 --branch`.

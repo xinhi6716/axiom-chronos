@@ -75,22 +75,6 @@ fn legacy_budget_request_hooks_are_absent() {
 }
 
 #[test]
-fn the_request_carries_the_research_switch_only_when_it_was_turned_on() {
-    let ready = || Ready { wish: "wish".into(), max_turns: Some(9) };
-    let off = request(PathBuf::from("C:\\p"), ready(), true, &Activation::default(), crate::council::Budgets::default());
-    assert!(!off.advanced_research);
-    assert_eq!(off.council_budgets,None);
-    assert_eq!((off.wish.as_str(), off.creative, off.max_turns), ("wish", true, Some(9)));
-    let mut switch = Activation::default();
-    switch.set(true, Instant::now());
-    assert!(request(PathBuf::from("C:\\p"), ready(), false, &switch, crate::council::Budgets::default()).advanced_research);
-    let budgets=crate::council::Budgets {fable_cap_usd:20.0,astra_token_cap:600000,argon_token_cap:400000,rounds:5};
-    assert_eq!(request(PathBuf::from("C:\\p"),ready(),false,&switch,budgets).council_budgets,Some(budgets));
-    switch.set(false, Instant::now());
-    assert!(!request(PathBuf::from("C:\\p"), ready(), false, &switch, crate::council::Budgets::default()).advanced_research);
-}
-
-#[test]
 fn cancelling_asks_only_when_there_is_text_to_lose() {
     assert!(!asks_before_discarding(""));
     assert!(!asks_before_discarding(" \n\t"));
@@ -308,7 +292,7 @@ fn every_translation_key_used_here_exists() {
         assert!(known, "missing translation: {}", &capture[1]);
     }
     assert!(found > 20);
-    for key in ["Fix the Codex parallel limit in Settings.","Change budgets in Settings","Fix advanced research budgets in Settings.","Fable ${} · Astra {} · Argon {} tokens · {} rounds/phase"] {
+    for key in ["Fix the Codex parallel limit in Settings.", "Rounds must be positive whole numbers.", "{} rounds per phase · Every member is metered"] {
         assert_ne!(super::super::i18n::translate(super::super::i18n::Lang::ZhTw,T,key),key);
         assert_eq!(super::super::i18n::translate(super::super::i18n::Lang::En,T,key),key);
     }

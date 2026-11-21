@@ -17,7 +17,6 @@ fn split_keeps_the_previous_overlay_exports() {
         composer::parse_turns,
         composer::rank_paths,
         composer::recent_projects,
-        composer::request,
         composer::validate,
         composer::walk,
     );

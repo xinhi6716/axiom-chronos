@@ -471,15 +471,34 @@ mod tests {
     };
     use std::{
         prelude::v1::test,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{atomic::{AtomicUsize, Ordering}, Mutex},
     };
 
-    struct BlockingOptimizer(AtomicUsize);
+    struct FirstCall {
+        calls: AtomicUsize,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl FirstCall {
+        fn blocked() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered, started) = mpsc::channel();
+            let (stop, release) = mpsc::channel();
+            (Self { calls: AtomicUsize::new(0), entered, release: Mutex::new(release) }, started, stop)
+        }
+
+        fn wait(&self) {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+        }
+    }
+
+    struct BlockingOptimizer(FirstCall);
     impl OptimizerRunner for BlockingOptimizer {
         fn propose(&self, _: &str, _: crate::desktop::ux::seams::ProposalLang) -> Res<Proposal> {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(150));
-            }
+            self.0.wait();
             Ok(Proposal {
                 goal: "goal".into(),
                 scope: "scope".into(),
@@ -489,12 +508,10 @@ mod tests {
             })
         }
     }
-    struct BlockingGh(AtomicUsize);
+    struct BlockingGh(FirstCall);
     impl GhRunner for BlockingGh {
         fn run(&self, _: &[String], _: Duration) -> GhOutcome {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(150));
-            }
+            self.0.wait();
             GhOutcome::Exit {
                 code: 0,
                 stdout: r#"{"number":1,"title":"title","body":"body","url":"url","labels":[]}"#
@@ -506,22 +523,29 @@ mod tests {
     #[test]
     fn blocking_runners_time_out_and_retry() {
         let short = Duration::from_millis(25);
-        let optimizer = Arc::new(BlockingOptimizer(AtomicUsize::new(0)));
+        let retry = Duration::from_secs(5);
+        let (blocked, entered, release) = FirstCall::blocked();
+        let optimizer = Arc::new(BlockingOptimizer(blocked));
         let result = optimize_with_timeout(optimizer.clone(), "original".into(), Lang::En, short);
         assert!(
             matches!(result, Err(OptimizerState::Failed { original, timeout: true, .. }) if original == "original")
         );
-        assert!(optimize_with_timeout(optimizer, "original".into(), Lang::En, short).is_ok());
-        let gh = Arc::new(BlockingGh(AtomicUsize::new(0)));
+        entered.recv_timeout(retry).expect("the first optimizer attempt entered its runner");
+        assert!(optimize_with_timeout(optimizer, "original".into(), Lang::En, retry).is_ok());
+        release.send(()).unwrap();
+        let (blocked, entered, release) = FirstCall::blocked();
+        let gh = Arc::new(BlockingGh(blocked));
         let issue = github::parse_reference("o/r#1").unwrap();
         assert_eq!(
             import_with_timeout(gh.clone(), issue.clone(), short),
             Err(ImportError::TimedOut)
         );
+        entered.recv_timeout(retry).expect("the first GitHub attempt entered its runner");
         assert_eq!(
-            import_with_timeout(gh, issue, short).unwrap().title,
+            import_with_timeout(gh, issue, retry).unwrap().title,
             "title"
         );
+        release.send(()).unwrap();
     }
     #[test]
     fn optimizer_non_timeout_error_is_preserved() {

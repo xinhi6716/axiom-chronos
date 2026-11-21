@@ -137,25 +137,36 @@ fn an_at_sign_in_a_wish_offers_the_project_files(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn research_budgets_link_keeps_the_wish_and_reopens_with_research_off(cx: &mut TestAppContext) {
-    let repo=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let (window,state)=open_with(cx,|s|s.runs[0].cwd=Some(repo));
-    press(cx,window,NEW_WISH);
-    type_text(cx,window,"keep the typed wish");
-    cx.update_window(window,|_,window,cx|window.click("composer-research-switch",cx)).unwrap();frame(cx,window);
-    assert!(shown(cx,window,"composer-budget-settings"));
-    let height=cx.update_window(window,|_,window,_|window.find("composer-budget-summary").bounds().size.height).unwrap();
-    assert!(height<=px(24.),"the budget summary stays on one quiet line: {height:?}");
-    let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
-    assert!(text.contains("Fable $5.00") && text.contains("Astra 200k") && text.contains("Argon 400k tokens") && text.contains("3 rounds/phase"),"{text}");
-    cx.update_window(window,|_,window,cx|window.click("composer-budget-settings",cx)).unwrap();frame(cx,window);
-    assert_eq!(state.read_with(cx,|s,_|s.view),Screen::Doctor);
-    assert!(!state.read_with(cx,|s,_|s.composing));
-    press(cx,window,NEW_WISH);
-    assert!(!shown(cx,window,"composer-budget-settings"),"research starts off again");
-    press(cx,window,"ctrl-a");press(cx,window,"ctrl-c");
-    let draft=cx.update(|cx|cx.read_from_clipboard().and_then(|item|item.text()));
-    assert_eq!(draft.as_deref(),Some("keep the typed wish"));
+fn research_card_reopens_with_the_switch_off(cx: &mut TestAppContext) {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo));
+    press(cx, window, NEW_WISH);
+    assert!(shown(cx, window, "composer-research-switch"));
+    assert!(!shown(cx, window, "composer-research-summary"), "research starts off");
+    type_text(cx, window, "keep the typed wish");
+    cx.update_window(window, |_, window, cx| window.click("composer-research-switch", cx)).unwrap();
+    frame(cx, window);
+    let summary = cx.update_window(window, |_, window, _| {
+        gpui_kit::base::test_support::texts(window).iter()
+            .filter(|text| text.path().contains(&"composer-research-summary".into()))
+            .map(|text| text.text().to_owned()).collect::<Vec<_>>().join(" ")
+    }).unwrap();
+    assert!(summary.contains("3 rounds per phase") && summary.contains("Every member is metered"),
+        "the new research card displays the rounds and metering: {summary}");
+    assert!(!shown(cx, window, "composer-budget-settings"), "the retired budgets link cannot appear");
+
+    cx.update_window(window, |_, window, cx| window.click("composer-wish", cx)).unwrap();
+    frame(cx, window);
+    press(cx, window, "ctrl-a");
+    press(cx, window, "ctrl-c");
+    let draft = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(draft.as_deref(), Some("keep the typed wish"));
+    press(cx, window, "backspace");
+    press(cx, window, "escape");
+    assert!(!state.read_with(cx, |s, _| s.composing), "an empty draft closes from the keyboard");
+    press(cx, window, NEW_WISH);
+    assert!(shown(cx, window, "composer-research-switch"));
+    assert!(!shown(cx, window, "composer-research-summary"), "research starts off again on reopen");
 }
 #[gpui_kit::test]
 fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut TestAppContext) {
@@ -181,7 +192,7 @@ fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut 
     let value = cx.update(|cx| Store::current(cx).council_budgets.rounds.clone());
     assert_eq!(value, "NaN", "the edited rounds value reaches the store");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
-    assert!(text.contains("Invalid budget") && text.contains("AXIOM_COUNCIL_ROUNDS") && text.contains("NaN"),"{text}");
+    assert!(text.contains("Invalid budget") && text.contains("Maximum council rounds") && text.contains("NaN"),"{text}");
     let reported_caps: Vec<_> = ["AXIOM_FABLE_CAP_USD", "AXIOM_ASTRA_TOKEN_CAP", "AXIOM_ARGON_TOKEN_CAP"]
         .into_iter()
         .filter(|cap| text.contains(*cap))

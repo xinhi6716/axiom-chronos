@@ -34,7 +34,7 @@ use inputs::*;
 #[allow(unused_imports)]
 pub(super) use inputs::{
     asks_before_discarding, glob, listing_from_files, mention_at, mention_insert,
-    mention_span_for, parse_status, parse_turns, rank_paths, recent_projects, request,
+    mention_span_for, parse_status, parse_turns, rank_paths, recent_projects,
     validate, walk, Blocked, FolderCheck, Head, IgnoreRules, Listing, PathHit, Ready,
 };
 
@@ -42,12 +42,6 @@ const T: Table = &[
     ("Fix the Codex parallel limit in Settings.", "請到設定修正 Codex 並行上限。"),
     ("{} rounds per phase · Every member is metered", "每階段 {} 輪 · 每位成員皆計量"),
     ("Rounds must be positive whole numbers.", "輪數必須是大於 0 的整數。"),
-    #[cfg(test)]
-    ("Fable ${} · Astra {} · Argon {} tokens · {} rounds/phase", "Fable ${} · Astra {} · Argon {} tokens · 每階段 {} 輪"),
-    #[cfg(test)]
-    ("Change budgets in Settings", "到設定調整預算"),
-    #[cfg(test)]
-    ("Fix advanced research budgets in Settings.", "請到設定修正進階研究預算。"),
     ("Choose folder…", "選擇資料夾…"),
     ("Choose the project folder", "選擇專案資料夾"),
     ("Open recent project: {}", "開啟最近使用的專案：{}"),
