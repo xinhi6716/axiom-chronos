@@ -32,6 +32,9 @@ reply = replies.get(model, replies.get(cwd.name))
 if model == 'claude-unavailable':
     print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'model_not_found'}), flush=True)
     sys.exit()
+if reply == 'forbidden':
+    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'403 Forbidden'}), flush=True)
+    sys.exit()
 if reply is None:
     sys.exit(6)
 print(json.dumps({'type':'system','subtype':'init','session_id':'fake'}), flush=True)
@@ -568,4 +571,115 @@ fn incumbent_design_enters_as_candidate_and_synthesis_says_kept_or_replaced() {
         case.record().unwrap()["candidates"][0]["artifact"],
         "Current design"
     );
+}
+
+#[test]
+fn invalid_reference_entry_refused_before_any_runner_launch() {
+    let case = Case::new(
+        json!({"brief":"Open design","open_space":true}),
+        two(),
+        "opus",
+        json!([]),
+    );
+    let args = [
+        "--runners",
+        "opus,claude-fable-5-2",
+        "--references",
+        "references.txt",
+    ];
+    fs::write(case.path().join("references.txt"), "No source or theme").unwrap();
+    let out = case.start("prototype", &args);
+    assert!(
+        detail(&out).contains("references entries require"),
+        "requires source and theme before spawn: {}",
+        detail(&out)
+    );
+    assert!(
+        !case.run_dir().exists(),
+        "no run is opened with malformed references"
+    );
+    fs::write(
+        case.path().join("references.txt"),
+        "https://example.test/pattern\tLabel placement",
+    )
+    .unwrap();
+    let out = case.start("prototype", &args);
+    assert!(
+        out.status.success(),
+        "a source and theme allow launch: {}",
+        detail(&out)
+    );
+    let frame = fs::read_to_string(case.run_dir().join("frame.json")).unwrap();
+    assert!(
+        frame.contains("Label placement"),
+        "reference snapshot is persisted"
+    );
+}
+
+#[test]
+fn security_denial_stops_cross_judge_pool() {
+    let mut replies = two();
+    replies["judge"] = json!("forbidden");
+    let case = Case::new(
+        json!({"brief":"Explore"}),
+        replies,
+        "gpt-6-astra",
+        json!(["claude-fable-5-2", "gemini-4-argon-high"]),
+    );
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(
+        !out.status.success() && detail(&out).contains("403"),
+        "security denial stops the arena: {}",
+        detail(&out)
+    );
+    assert!(
+        !case.run_dir().join("judge/attempt-1.json").exists(),
+        "security denial cannot fall through to another vendor"
+    );
+}
+
+#[test]
+fn race_brief_rejects_rubric_graft_close() {
+    let case = Case::new(json!({ "brief":"Explore" }), two(), "opus", json!([]));
+    fs::write(
+        case.path().join("task.json"),
+        "KIND: RACE\nExplore two race arms.",
+    )
+    .unwrap();
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(
+        out.status.success(),
+        "race frame can be inspected: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        detail(&out).contains("RACE brief"),
+        "RACE brief cannot publish an arena graft: {}",
+        detail(&out)
+    );
+    assert!(case.record().is_none());
+}
+
+#[test]
+fn identical_novel_arms_do_not_qualify() {
+    let case = Case::new(
+        json!({"brief":"New design","novel":true}),
+        json!({"candidate-0":answer("Same design"), "candidate-1":answer("Same design")}),
+        "opus",
+        json!([]),
+    );
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(
+        out.status.success(),
+        "duplicate candidates stay available: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        detail(&out).contains("distinct"),
+        "identical output cannot satisfy novel exploration: {}",
+        detail(&out)
+    );
+    assert!(case.record().is_none());
 }
