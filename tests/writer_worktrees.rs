@@ -753,6 +753,8 @@ fn merge_build_is_refused_when_disk_drops_after_checkout() {
 fn cargo_fixture() -> Fixture {
     let mut f = Fixture::new();
     proof_fixture::init_completion_repo(&f.repo);
+    fs::write(f.repo.join("engine/registry/gates.json"),
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
     fs::write(f.store.join("modules.md"),
         "## m\nPURPOSE fixture\nPATHS note.txt src/lib.rs\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n").unwrap();
     fs::create_dir_all(f.repo.join("src")).unwrap();
@@ -927,13 +929,34 @@ fn committed_registry_change_is_checked_against_the_trusted_queue_base() {
     let (_lane, _) = real_lane();
     let f = cargo_fixture();
     let registry = "engine/registry/gates.json";
-    let candidate = f.queue("registry", registry, r#"{"version":1,"entries":[],"ci_suites":[]}"#);
+    let candidate = f.queue("registry", registry,
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":[]}"#);
     assert_ne!(git(&f.repo, &["rev-parse", INTEGRATION]), candidate);
     let result = wt::merge_next(&f.store, &f.repo);
     assert!(matches!(&result, Err(error) if error.kind == "registry_conflict"
         && error.message.contains("ci_suites")),
         "the committed candidate cannot delete CI gates from its trusted queue base: {result:?}");
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+}
+
+#[test]
+fn map_amend_fences_the_registry_to_the_registered_writer_base() {
+    let f = cargo_fixture();
+    let writer = f.writer("a");
+    Fixture::commit(&writer.path, "engine/registry/gates.json",
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":[]}"#);
+    let amendment = f.store.join("amendment");
+    fs::write(&amendment, "Clarify the candidate check.").unwrap();
+    let map = f.store.join("modules.md");
+    let before = fs::read(&map).unwrap();
+    let output = axiom::orch::run(&f.store, &[
+        "map".into(), "amend".into(), "m".into(), "--repo".into(), writer.path.to_string_lossy().into_owned(),
+        "--text".into(), amendment.to_string_lossy().into_owned(),
+    ], true, false);
+    assert!(output.exit_code != 0 && output.stderr.contains("ci_suites"),
+        "map amend must refuse a committed registry deletion on its writer: {output:?}");
+    assert_eq!(fs::read(&map).unwrap(), before);
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
 }
 
 #[test]
