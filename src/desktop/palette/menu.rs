@@ -17,8 +17,3 @@ pub(super) fn entries_for(state: &AppState, target: &MenuTarget) -> Vec<(MenuAct
         .map(|item| (item.action, item.enabled))
         .collect()
 }
-
-#[cfg(test)]
-pub(super) fn click_runs(state: &AppState, target: &MenuTarget, action: MenuAction) -> bool {
-    state.menu_allowed(target, action)
-}
