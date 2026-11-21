@@ -58,6 +58,79 @@ fn codex_events(session: &str, model: &str, input: u64, cached: u64, output: u64
 }
 
 #[test]
+fn valid_codex_log_cannot_mask_a_contradictory_log_for_the_same_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let projects = dir.path().join("projects");
+    let session = "11111111-2222-3333-4444-555555555555";
+    let model = "gpt-6.1-terra";
+    goal_file(&home, session, json!({"wish":"w","status":"active","cwd":"E:/project"}));
+    let mut valid = codex_events(session, model, 100, 10, 21);
+    valid[1]["message"]["id"] = json!("next");
+    valid[1]["message"]["content"][0]["id"] = json!("next-tool");
+    valid[2]["message"]["content"][0]["tool_use_id"] = json!("next-tool");
+    let contradictory = codex_events(session, model, 5, 7, 11);
+    log_with(&home, session, "20261109-100000-wish.jsonl", &contradictory);
+    log_with(&home, session, "20261109-110000-wish.jsonl", &valid);
+    let contents: String = contradictory.iter().chain(&valid).map(|e| format!("{e}\n")).collect();
+    write(&projects.join("E--project").join(format!("{session}.jsonl")), &contents);
+    let ledger = crate::usage::ledger(&crate::usage::Locations { home: home.clone(), projects }, Some(session)).unwrap();
+    let mut wish = Poller::new(&home).poll().wishes.remove(0);
+    assert_eq!(wish.runs.len(), 2);
+    assert!(wish.runs.iter().all(|run| run.scan.as_ref().is_some_and(|scan| scan.complete)));
+    for fallback in [false, true] {
+        if fallback {
+            wish.runs[0].scan.as_mut().unwrap().complete = false;
+        }
+        let usage = usage_of(&wish, Some(&ledger));
+        let row = usage.models.iter().find(|row| row.model.as_ref() == model).unwrap();
+        assert_eq!(
+            (row.input, row.cached, row.output, row.usd, usage.total_usd),
+            (None, Some(17), Some(32), None, None),
+            "a second log cannot repair contradictory Codex counts (ledger fallback: {fallback})"
+        );
+        assert!(usage.roles.iter().all(|row| !row.role.starts_with("codex ")),
+            "the contradictory Codex counts cannot produce a complete role row");
+    }
+}
+
+#[test]
+fn ledger_fallback_does_not_display_an_overflowed_context_peak() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let projects = dir.path().join("projects");
+    let session = "11111111-2222-3333-4444-555555555555";
+    goal_file(&home, session, json!({"wish":"w","status":"active","cwd":"E:/project"}));
+    let log = json!({"type":"assistant","message":{"id":"a","model":"claude-sonnet-5-5","usage":{"input_tokens":u64::MAX,"cache_read_input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":0},"content":[]}});
+    write(&projects.join("E--project").join(format!("{session}.jsonl")), &format!("{log}\n"));
+    let ledger = crate::usage::ledger(&crate::usage::Locations { home: home.clone(), projects }, Some(session)).unwrap();
+    assert!(ledger.instances.iter().any(|instance| instance.tally.overflowed.contains("peak_context")));
+    let wish = Poller::new(&home).poll().wishes.remove(0);
+    assert!(usage_of(&wish, Some(&ledger)).contexts.is_empty(),
+        "an overflowed ledger peak cannot appear as a measured high-water mark");
+}
+
+#[test]
+fn unnamed_codex_run_without_usage_keeps_the_run_price_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let projects = dir.path().join("projects");
+    let session = "11111111-2222-3333-4444-555555555555";
+    goal_file(&home, session, json!({"wish":"w","status":"active","cwd":"E:/project"}));
+    let mut events = codex_events(session, "unused", 0, 0, 0);
+    events[2]["message"]["content"][0]["content"] = json!({"status":"completed"}).to_string().into();
+    let contents: String = events.iter().map(|e| format!("{e}\n")).collect();
+    write(&projects.join("E--project").join(format!("{session}.jsonl")), &contents);
+    let ledger = crate::usage::ledger(&crate::usage::Locations { home: home.clone(), projects }, Some(session)).unwrap();
+    assert_eq!(ledger.codex_runs_without_usage, 1);
+    assert!(ledger.codex.is_empty() && ledger.codex_missing_models.is_empty());
+    assert!(ledger.totals.usd.is_some_and(|usd| usd > 0.0));
+    let wish = Poller::new(&home).poll().wishes.remove(0);
+    assert_eq!(usage_of(&wish, Some(&ledger)).total_usd, None,
+        "the Claude subtotal cannot stand in for a run with unattributed Codex usage");
+}
+
+#[test]
 fn actual_ledger_splits_claude_and_prices_codex_once() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -247,6 +320,8 @@ fn ledger_distinguishes_missing_claude_fields_from_zero() {
         ),
         (Some(0), Some(3), None, Some(4), None)
     );
+    assert!(usage_of(&wish, Some(&ledger)).roles.is_empty(),
+        "a Claude role with a missing cache count cannot be presented as complete");
 }
 
 #[test]
@@ -353,14 +428,8 @@ fn codex_missing_fields_and_zero_survive_scan_and_ledger() {
         .incomplete()
         .iter()
         .any(|m| m.as_ref() == "gpt-6.1-terra"));
-    assert_eq!(
-        roles_of(&ledger)
-            .iter()
-            .find(|r| r.role.as_ref() == "codex gpt-6.1-terra")
-            .unwrap()
-            .usd,
-        None
-    );
+    assert!(usage.roles.iter().all(|r| r.role.as_ref() != "codex gpt-6.1-terra"),
+        "missing Codex counts cannot be presented as reported role counts");
     // Force the ledger path rather than the complete scan path.
     let mut incomplete = wish.clone();
     incomplete.runs[0].scan.as_mut().unwrap().complete = false;
