@@ -921,7 +921,10 @@
       "panels": [
         "routine.page"
       ],
-      "actions": [],
+      "actions": [
+        "action:routine.save",
+        "action:routine.new"
+      ],
       "states": [
         "live"
       ],

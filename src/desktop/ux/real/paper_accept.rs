@@ -491,7 +491,7 @@ fn open_pdf_uses_configured_opener() {
     #[cfg(unix)]
     let argv = {
         let script = r.home.path().join("recorder.sh");
-        fs::write(&script, "printf '%s\\n' \"$2\" > \"$1\"\n").unwrap();
+        fs::write(&script, "printf '%s\\n' \"$2\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n").unwrap();
         vec![
             "/bin/sh".to_owned(),
             script.to_string_lossy().into_owned(),
@@ -507,7 +507,7 @@ fn open_pdf_uses_configured_opener() {
         let script = r.home.path().join("recorder.ps1");
         fs::write(
             &script,
-            "param($record, $pdf)\nSet-Content -LiteralPath $record -Value $pdf\n",
+            "param($record, $pdf)\n$tmp = \"$record.tmp\"\nSet-Content -LiteralPath $tmp -Value $pdf -ErrorAction Stop\n[IO.File]::Move($tmp, $record)\n",
         )
         .unwrap();
         vec![

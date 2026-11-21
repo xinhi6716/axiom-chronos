@@ -67,7 +67,7 @@ impl Fixture {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .current_dir(&self.project)
             .env("AXIOM_HOME", &self.home)
-            .env("AXIOM_DATA_HOME", &self.home)
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_CODEX_CMD", &self.fake)
             .env("LAUNCH_MARKER", &self.marker)
             .env("FAKE_CODEX_LOG", self._temp.path().join("codex.log"))

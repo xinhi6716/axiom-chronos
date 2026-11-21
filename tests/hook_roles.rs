@@ -305,7 +305,7 @@ fn powershell_cannot_replace_read_only_bash() {
     assert!(denied(h, &sub(shell.clone())), "undeclared mode");
     goal::set_mode(h, "s", "change").unwrap();
     assert!(denied(h, &shell));
-    assert!(!denied(h, &sub(shell)));
+    assert!(denied(h, &sub(shell)));
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn goals_units_claims_and_evidence_cannot_be_written_with_file_tools() {
             json!({"notebook_path": h.join("goals/s.json")})
         )
     ));
-    for allowed in [
+    for protected in [
         "orchestrate/p/decisions.md",
         "orchestrate/p/modules.md",
         "orchestrate/p/briefs/u.md",
@@ -347,9 +347,11 @@ fn goals_units_claims_and_evidence_cannot_be_written_with_file_tools() {
         "orchestrate/p/verdict.json",
         "orchestrate/p/reports/u.md",
     ] {
-        assert!(!denied(h, &write(&h.join(allowed))), "core: {allowed}");
-        assert!(!denied(h, &sub(write(&h.join(allowed)))), "agent: {allowed}");
+        assert!(denied(h, &write(&h.join(protected))), "core: {protected}");
+        assert!(denied(h, &sub(write(&h.join(protected)))), "agent: {protected}");
     }
+    assert!(!denied(h, &write(&h.join("notes.md"))));
+    assert!(!denied(h, &sub(write(&h.join("notes.md")))));
 }
 
 #[cfg(windows)]
@@ -409,8 +411,9 @@ fn a_link_cannot_disguise_where_a_write_lands() {
     let through = h.join("out/file.txt");
     assert!(denied(h, &write(&through)), "the core reached the project through the data home");
     assert!(!denied(h, &sub(write(&through))), "a change-mode agent may write the project");
-    assert!(!denied(h, &write(&outside.join("orchestrate/p/decisions.md"))));
-    assert!(!denied(h, &write(&h.join("orchestrate/p/decisions.md"))));
+    assert!(denied(h, &write(&outside.join("orchestrate/p/decisions.md"))));
+    assert!(denied(h, &write(&h.join("orchestrate/p/decisions.md"))));
+    assert!(!denied(h, &write(&outside.join("notes.md"))));
 }
 
 #[test]
@@ -457,7 +460,8 @@ fn an_undeclared_mode_gives_agents_no_write_access() {
         h,
         &sub(tool("Bash", json!({"command":"rm -rf src"})))
     ));
-    assert!(!denied(h, &sub(write(&h.join("orchestrate/p/plan.json")))));
+    assert!(denied(h, &sub(write(&h.join("orchestrate/p/plan.json")))));
+    assert!(!denied(h, &sub(write(&h.join("notes.md")))));
     assert!(!denied(h, &sub(tool("Bash", json!({"command":"git status"})))));
 }
 

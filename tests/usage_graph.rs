@@ -16,7 +16,7 @@ fn complete_records_keep_their_original_json() {
         peak_context: 9,
         ..Tally::default()
     };
-    assert_eq!(serde_json::to_string(&tally).unwrap(), "{\"calls\":1,\"input\":2,\"cache_write\":3,\"cache_write_5m\":3,\"cache_write_1h\":0,\"cache_read\":4,\"output\":5,\"web_searches\":0,\"usd\":0.5,\"priced_usd\":0.5,\"unpriced_calls\":0,\"peak_context\":9,\"gap_rewrites\":0,\"gap_rewrite_tokens\":0,\"gap_rewrite_usd\":0.0}");
+    assert_eq!(serde_json::to_string(&tally).unwrap(), "{\"calls\":1,\"input\":2,\"cache_write\":3,\"cache_write_5m\":3,\"cache_write_1h\":0,\"cache_read\":4,\"output\":5,\"reasoning\":null,\"web_searches\":0,\"usd\":0.5,\"priced_usd\":0.5,\"unpriced_calls\":0,\"peak_context\":9,\"gap_rewrites\":0,\"gap_rewrite_tokens\":0,\"gap_rewrite_usd\":0.0}");
     let tokens = CodexTokens {
         input: 2,
         cached_input: 3,

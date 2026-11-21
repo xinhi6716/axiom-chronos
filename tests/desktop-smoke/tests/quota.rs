@@ -16,7 +16,7 @@ fn open_at(cx: &mut TestAppContext, width: f32) -> (AnyWindowHandle, Entity<axio
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
     let sample = |kind, used| Some(Window { kind, used, resets_at: if used == 1.0 { Some(now + 1200) } else { None }, observed_at: now, status: None });

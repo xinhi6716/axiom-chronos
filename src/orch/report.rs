@@ -5,6 +5,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
+mod files;
+pub(crate) use files::{manifest_files, manifest_path, verified_files};
 
 const PACK_BYTES: usize = 80_000;
 const PACK_CONTEXT: &str = "-U8";
@@ -13,6 +15,11 @@ const MAX_FINDINGS: usize = 30;
 const FINDING_CHARS: usize = 240;
 const MAX_DECISIONS: usize = 16_000;
 const MAX_COVERAGE: usize = 6_000;
+
+#[path = "evidence/report_sections.rs"]
+mod sections;
+pub use super::validation::blast::{check_blast_radius_dependents, validate_blast_radius};
+pub use sections::{PLAYBOOK_REPLY_FIELDS, PROSE_CHECK, REVIEW_MATERIAL};
 
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
@@ -50,9 +57,6 @@ fn report_evidence(store: &Path, unit: &str) -> Res<Vec<Evidence>> {
 fn evidence(store: &Path, unit: &str) -> Res<Vec<Evidence>> {
     base::require_slug("unit", unit)?;
     report_evidence(store, unit)
-}
-fn full_evidence(store: &Path) -> Res<Vec<Evidence>> {
-    report_evidence(store, "_full")
 }
 fn cut(text: &str, max: usize) -> (String, bool) {
     let mut chars = text.chars();
@@ -303,13 +307,22 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
         head.push_str(&format!("\n## Module contract\n\n{}\n", module.contract));
     }
     head.push_str(&format!("\n## Brief\n\n{}\n", brief.text.trim_end()));
+    let base = earlier.map(|r| r.commit.as_str()).or_else(|| {
+        rows.iter()
+            .find(|r| r.kind == "run" && r.commit.starts_with("tree:"))
+            .map(|r| r.commit.as_str())
+    });
+    sections::review_material(store, repo, &row, &brief, base, &tree, &mut head)?;
     if !brief.contract.is_empty() {
         head.push_str(&format!("\n## CONTRACT\n\n{}\n", brief.contract.join("\n")));
     }
     if !brief.test_matrix.is_empty() {
         head.push_str("\n## TEST_MATRIX\n\n");
         for row in &brief.test_matrix {
-            head.push_str(&format!("{} | {} | {}::{} | {} | {}\n", row.id, row.kind, row.file, row.case, row.assertion, row.command));
+            head.push_str(&format!(
+                "{} | {} | {}::{} | {} | {}\n",
+                row.id, row.kind, row.file, row.case, row.assertion, row.command
+            ));
         }
     }
     {
@@ -337,11 +350,6 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
     let mut diffs = String::new();
     let mut omitted = Vec::new();
     let mut file_count = 0;
-    let base = earlier.map(|r| r.commit.as_str()).or_else(|| {
-        rows.iter()
-            .find(|r| r.kind == "run" && r.commit.starts_with("tree:"))
-            .map(|r| r.commit.as_str())
-    });
     let deleted_dir = store.join("reports").join(format!("{unit}.deleted"));
     match std::fs::remove_dir_all(&deleted_dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
@@ -405,6 +413,9 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
         "{head}{listing}\n## Diffs\n\nEvery changed file follows with 8 lines of surrounding code; a new file appears in full.\n\n{diffs}"
     );
     let path = pack_path(store, unit);
+    let bounded_scope = !brief.scope.iter().any(|p| matches!(p.as_str(), "." | "./" | ".\\"));
+    let filter = (base.is_some() || !bounded_scope).then_some(&changed);
+    files::write_manifest(store, unit, repo, &tree, &text, filter)?;
     base::atomic_write(&path, text.as_bytes()).map_err(io)?;
     Ok(PackInfo {
         path,
@@ -469,7 +480,10 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             format!("module {} has no units", module.unwrap_or("")),
         ));
     }
-    let mut out = String::new();
+    let mut out = sections::attention(store)?;
+    if let Some(goal) = sections::restated_goal(store)? {
+        out.push_str(&format!("Goal: {goal}\n"));
+    }
     let mut counts = BTreeMap::<&str, usize>::new();
     for u in &units {
         *counts.entry(label(&u.state)).or_default() += 1;
@@ -533,7 +547,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
         }
     }
     if module.is_none() {
-        let full = full_evidence(store)?
+        let full = super::evidence::full_evidence(store)?
             .into_iter()
             .filter(|r| r.kind == "full")
             .last();
@@ -710,11 +724,13 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
                 }
             }
         }
-        if let Some(note) = crate::council::stage_note_at(&store.join("astra")) {
+        if let Some(note) = sections::stage_note(store)? {
             out.push_str(&format!("council: {note}\n"));
         }
     }
-    let cap = crate::codex::slots::from_env().unwrap_or(48);
+    let cap = super::store::storage_context(store)
+        .and_then(|(home, _)| crate::codex::slots::cap(&home))
+        .unwrap_or(crate::codex::slots::DEFAULT);
     if let Ok(path) = super::receipts::write_receipts(store, cap) {
         if let Ok(data) = std::fs::read(&path) {
             if let Ok(r) = serde_json::from_slice::<super::receipts::Receipts>(&data) {
@@ -733,6 +749,10 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
                 ));
             }
         }
+    }
+    sections::receipts(store, &units, module, &mut out)?;
+    if module.is_none() {
+        sections::reply(store, &mut out)?;
     }
     Ok(out)
 }

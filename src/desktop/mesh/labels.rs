@@ -1,5 +1,31 @@
 use super::*;
 
+pub(super) fn draw_labels(
+    mut elements: [Option<AnyElement>; 4],
+    place: impl FnOnce([(f32, f32); 4], &App) -> ([Rect; 4], Option<AnyElement>) + 'static,
+) -> impl IntoElement {
+    container_query(move |_, window, cx| {
+        let sizes = elements.each_mut().map(|slot| {
+            let Some(element) = slot else { return (0.0, 0.0) };
+            let size = element.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+            (f32::from(size.width), f32::from(size.height))
+        });
+        let (boxes, tooltip) = place(sizes, cx);
+        div().size_full()
+            .children(elements.into_iter().zip(boxes).filter_map(|(slot, rect)| {
+                let mut element = slot?;
+                Some(canvas(
+                    move |bounds, window, cx| {
+                        element.prepaint_at(bounds.origin, window, cx);
+                        element
+                    },
+                    |_, mut element, window, cx| element.paint(window, cx),
+                ).absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h)))
+            }))
+            .children(tooltip)
+    }).absolute()
+}
+
 /// The tooltip envelope after clamping to the panel, measured at its tallest.
 /// Panel edges are valid placements: a mandatory inset can force a tooltip
 /// into the module column even when there is enough room along the edge.

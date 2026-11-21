@@ -18,7 +18,10 @@ if sys.argv[1:4] == ['plugin', 'list', '--json']:
     sys.exit(0)
 scenario = os.environ.get('FAKE_CLAUDE_SCENARIO', 'ok')
 session = os.environ.get('FAKE_CLAUDE_SESSION', '12345678-1234-1234-1234-123456789abc')
-record = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': {k: os.environ.get(k) for k in ('AXIOM_CODEX_MAX_PARALLEL', 'AXIOM_DATA_HOME', 'AXIOM_PYTHON', 'AXIOM_HEADLESS', 'AXIOM_BIN', 'AXIOM_ADVANCED_RESEARCH', 'AXIOM_FABLE_CAP_USD', 'AXIOM_ASTRA_TOKEN_CAP', 'AXIOM_ARGON_TOKEN_CAP', 'AXIOM_COUNCIL_ROUNDS', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', 'FAKE_ROLLING_STORE', 'FAKE_ROLLING_GATE', 'FAKE_ROLLING_CONTROL')}, 'messages': []}
+record = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': {k: os.environ.get(k) for k in ('AXIOM_CODEX_MAX_PARALLEL', 'AXIOM_DATA_HOME', 'CLAUDE_PLUGIN_DATA', 'AXIOM_PYTHON', 'AXIOM_HEADLESS', 'AXIOM_BIN', 'AXIOM_ADVANCED_RESEARCH', 'AXIOM_FABLE_CAP_USD', 'AXIOM_ASTRA_TOKEN_CAP', 'AXIOM_ARGON_TOKEN_CAP', 'AXIOM_COUNCIL_ROUNDS', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', 'FAKE_ROLLING_STORE', 'FAKE_ROLLING_GATE', 'FAKE_ROLLING_CONTROL')}, 'messages': []}
+
+def data_home():
+    return Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA'])
 
 def save():
     with open(os.environ['FAKE_CLAUDE_RECORD'], 'w', encoding='utf-8') as f:
@@ -103,7 +106,7 @@ if scenario == 'background-budget':
     emit({'type': 'result', 'is_error': False, 'result': 'background done', 'total_cost_usd': .3})
     if incoming.get(timeout=10) is None:
         sys.exit(5)
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
     path.write_text(json.dumps(goal), encoding='utf-8')
@@ -198,7 +201,7 @@ if scenario == 'tick':
         emit_text(f'heard: {text}')
 if scenario == 'alive':
     time.sleep(int(os.environ.get('FAKE_CLAUDE_ALIVE_MS', '800')) / 1000)
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
     path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -214,14 +217,14 @@ if scenario == 'limit-reset' and '--resume' not in sys.argv:
     emit({'type': 'result', 'is_error': True, 'result': "You've hit your session limit · resets 4:40am (Asia/Taipei)"})
     sys.exit(0)
 if scenario in ('resume', 'limit-reset'):
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
     path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
     emit({'type': 'result', 'is_error': False, 'result': 'done'})
     sys.exit(0)
 if scenario == 'batch':
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     batches = json.loads(os.environ['FAKE_CLAUDE_BATCHES'])
     run = goal.get('fake_runs', 0)
@@ -267,7 +270,7 @@ if scenario == 'continue':
     emit({'type': 'result', 'is_error': False, 'result': 'continuing', 'duration_ms': 1000, 'total_cost_usd': 0.30})
     if incoming.get() is None:
         sys.exit(5)
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
     path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -276,10 +279,10 @@ if scenario == 'continue':
         pass
     sys.exit(0)
 if scenario in ('idle', 'idle-progress', 'idle-refusal'):
-    path = Path(os.environ['AXIOM_DATA_HOME']) / 'goals' / (session + '.json')
+    path = data_home() / 'goals' / (session + '.json')
     for turn in range(13):
         if scenario == 'idle-progress' and turn == 2:
-            store = Path(os.environ['AXIOM_DATA_HOME']) / 'orchestrate' / 'demo'
+            store = data_home() / 'orchestrate' / 'demo'
             (store / 'units.tsv').write_text('id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tverified\t\t\t\t\n', encoding='utf-8')
         if scenario == 'idle-refusal':
             emit({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'is_error': True, 'content': '拒絕' + '願' * 400}]}})

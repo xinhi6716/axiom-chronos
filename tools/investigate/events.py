@@ -11,7 +11,9 @@ from logs import records, content_text
 
 LINT_GATE = re.compile(r"(?P<gate>(?:deps|tokens)::[\w:]+)[^\n]{0,60}(?:FAILED|violation)")
 DOMINANT_RELEASE_CLASSES = {"red_gate", "shared_tree", "self_check"}
+AMBIGUOUS_RELEASE_CLASS = "ambiguous(red_gate|shared_tree)"
 REVIEW_FILE = Path(__file__).with_name("release_review.json")
+RELEASE_CLASSES_FILE = Path(__file__).with_name("release_classes.json")
 
 
 def load_records(path):
@@ -170,34 +172,56 @@ def load_review(path=None):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def release_table(store, review=None):
+def release_table(store, review=None, classes=None):
     review = load_review() if review is None else review
+    if classes is None:
+        classes = json.loads(RELEASE_CLASSES_FILE.read_bytes())["rows"]
     reader_rows = review.get("rows", {})
+    event_path = Path(store) / "events.jsonl"
+    if not event_path.is_file():
+        raise FileNotFoundError("release events.jsonl is required")
+    seen = set()
     result = []
-    for line, event in records(Path(store) / "events.jsonl"):
+    for line, event in records(event_path):
         if event.get("kind") != "module_released":
             continue
         reason = (event.get("data") or {}).get("reason", "")
         digest = hashlib.sha256(reason.encode()).hexdigest()
         seq = event["seq"]
-        reader = reader_rows.get(str(seq))
+        key = str(seq)
+        if key in seen:
+            raise ValueError(f"duplicate release seq {seq}")
+        seen.add(key)
+        reader = reader_rows.get(key)
         if reader is None:
             raise ValueError(f"no reader row for release seq {seq}")
         if reader["reason_sha256"] != digest:
             raise ValueError(f"reader row for seq {seq} does not match the reason hash")
+        frozen = classes.get(key)
+        if frozen is None:
+            raise ValueError(f"no frozen class row for release seq {seq}")
         scripted = classify_release(reason)
         result.append(dict(seq=seq, module=event.get("module"),
             source=f"events.jsonl:{line}", proof=f"events.jsonl#seq={seq}", reason_sha256=digest,
-            historical_class=scripted, scripted_class=scripted, classification=scripted,
+            historical_class=frozen["historical_class"], scripted_class=scripted, classification=scripted,
+            adjudicated_class=frozen["adjudicated_class"],
             immediate_refusal=reader["immediate_refusal"], contributing_cause=reader["contributing_cause"],
             reviewer_class=reader["reviewer_class"], reviewer_disposition=reader["reviewer_disposition"],
             reviewer_note=reader["reviewer_note"], symbols_absent=True, status="hypothesis"))
+    missing = classes.keys() - seen
+    if missing:
+        raise ValueError(f"frozen class rows without releases: {', '.join(sorted(missing))}")
     dominant = [row for row in result if row["scripted_class"] in DOMINANT_RELEASE_CLASSES]
     reader_dominant = [row for row in result if row["reviewer_class"] in DOMINANT_RELEASE_CLASSES]
+    adjudicated_counts = Counter(row["adjudicated_class"] for row in result)
+    single_class_dominant = sum(adjudicated_counts[cls] for cls in DOMINANT_RELEASE_CLASSES)
     summary = dict(total=len(result), scripted_dominant=len(dominant), reader_dominant=len(reader_dominant),
         both_agree_dominant=sum(row["scripted_class"] == row["reviewer_class"] for row in dominant),
         disposition=dict(Counter(row["reviewer_disposition"] for row in result)),
         reader_counts=dict(Counter(row["reviewer_class"] for row in result)),
+        adjudicated_counts=dict(adjudicated_counts),
+        adjudicated_dominant=single_class_dominant + adjudicated_counts[AMBIGUOUS_RELEASE_CLASS],
+        single_class_dominant=single_class_dominant,
         dominant_classes=sorted(DOMINANT_RELEASE_CLASSES))
     return {"rows": result, "counts": dict(Counter(x["scripted_class"] for x in result)),
             "reader": review.get("reader", {}), "review_summary": summary,

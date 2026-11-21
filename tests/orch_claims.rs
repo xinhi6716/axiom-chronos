@@ -11,6 +11,53 @@ struct Fixture {
     store: PathBuf,
     repo: PathBuf,
 }
+
+#[test]
+fn pid_equality_is_not_accept_membership() {
+    let f = Fixture::new();
+    fs::write(f.store.join("modules.md"), "## m\nPURPOSE test\nPATHS a.txt\nDEPENDS none\nCONTRACT test\nACCEPT test `echo ok`\n").unwrap();
+    fs::write(f.store.join("claims.tsv"), format!("unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\na\tother-attempt\ta.txt\tthen\tm\tdemo\t{}\t\n",std::process::id())).unwrap();
+    let result = orch::accept_if_ready(&f.store, "a", &f.repo).unwrap();
+    assert!(matches!(result, orch::AutoAccept::Skipped { ref reason,.. } if reason == "claimed"), "a same-PID claim without matching local attempt must block ACCEPT: {result:?}");
+}
+
+#[test]
+fn stale_local_finish_fences_disk_successor() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let claims = f.store.join("claims.tsv");
+    let replacement = fs::read_to_string(&claims).unwrap().replace(&id, "successor");
+    fs::write(&claims, &replacement).unwrap();
+    let err = orch::finish_unit(&f.store, "a", &id, &f.repo, "worker", "fake", &json!({"status":"failed"})).err().unwrap();
+    assert_eq!(err.kind, "conflict", "stale finish must return retryable conflict");
+    assert_eq!(fs::read_to_string(claims).unwrap(),replacement);
+    fs::write(f.store.join("claims.tsv"), replacement.replace("successor", &id)).unwrap();
+    assert_eq!(orch::waiting_units(&f.store).unwrap()[0].next,format!("unknown {id}"), "stale local entry must have been discarded");
+}
+
+#[test]
+fn resumed_attempt_cannot_adopt_missing_dirty_baseline() {
+    let f = Fixture::new();
+    let id = f.begin();
+    assert!(f.cli(&["release", "a", "--attempt", &id]).status.success());
+    let child = Command::new(std::env::current_exe().unwrap()).args(["--exact", "dead_baseline_owner"]).env("BASELINE_STORE", &f.store).env("BASELINE_REPO", &f.repo).status().unwrap();
+    assert!(child.success());
+    let before = fs::read(f.store.join("claims.tsv")).unwrap();
+    let cp = fs::read(f.store.join("checkpoints/a.json")).unwrap();
+    fs::write(f.repo.join(".git/index"), b"corrupt index").unwrap();
+    let result = orch::begin_unit(&f.store, "a", "worker", &f.repo, false);
+    assert!(result.is_err(), "resume must not interpret failed git status as an empty dirty baseline");
+    assert_eq!(result.err().unwrap().kind, "dirty_baseline");
+    assert_eq!(fs::read(f.store.join("checkpoints/a.json")).unwrap(), cp);
+    assert_eq!(fs::read(f.store.join("claims.tsv")).unwrap(), before);
+}
+
+#[test]
+fn dead_baseline_owner() {
+    if let (Some(store), Some(repo)) = (std::env::var_os("BASELINE_STORE"),std::env::var_os("BASELINE_REPO")) {
+        assert!(matches!(orch::begin_unit(Path::new(&store),"a","worker",Path::new(&repo),false),Ok(Begin::Run {..})));
+    }
+}
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
@@ -23,6 +70,12 @@ impl Fixture {
         fs::create_dir_all(store.join("reports")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
         let brief = store.join("a.brief");
         fs::write(
             &brief,
@@ -54,14 +107,20 @@ impl Fixture {
         .unwrap();
     }
     fn begin(&self) -> String {
-        match orch::begin_unit(&self.store, "a", "worker", &self.repo, false).unwrap() {
+        let begun = orch::begin_unit(&self.store, "a", "worker", &self.repo, false);
+        assert!(
+            begun.is_ok(),
+            "claims fixture requires a readable Git baseline: {:?}",
+            begun.as_ref().err()
+        );
+        match begun.unwrap() {
             Begin::Run { attempt_id, .. } => attempt_id,
             Begin::Reused => panic!("unexpected reuse"),
         }
     }
     fn cli(&self, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .env("AXIOM_DATA_HOME", &self.root)
+            .env("AXIOM_HOME", &self.root).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env_remove("ORCH_STORE")
             .arg("orch")
             .arg("--store")
@@ -148,34 +207,65 @@ fn persisted_claim_is_unknown_in_another_process_and_release_checks_id() {
 #[test]
 fn vanished_claim_blocks_overlap_and_stale_attempt_cannot_release_newer() {
     let f = Fixture::new();
-    fs::write(
-        f.store.join("claims.tsv"),
-        "unit\tattempt\tscope\tstarted\r\na\t1-vanished\ta.txt\t2026-01-01T00:00:00Z\r\n",
-    )
-    .unwrap();
+    f.add_overlapping_unit();
+    let attempt = "1-vanished";
+    let claims = f.store.join("claims.tsv");
+    let original =
+        format!("unit\tattempt\tscope\tstarted\r\na\t{attempt}\ta.txt\t2026-01-01T00:00:00Z\r\n");
+    fs::write(&claims, &original).unwrap();
     let err = orch::begin_unit(&f.store, "a", "worker", &f.repo, false)
         .err()
         .unwrap();
     assert_eq!(err.kind, "outcome_unknown");
-    assert!(err.message.contains("1-vanished"));
+    assert!(err.message.contains(attempt));
+    let overlap = orch::begin_unit(&f.store, "b", "worker", &f.repo, false)
+        .err()
+        .expect("the vanished claim must block a unit with overlapping scope");
+    assert_eq!(overlap.kind, "busy");
     assert!(orch::ready_units(&f.store).unwrap().is_empty());
-    assert!(f
-        .cli(&["release", "a", "--attempt", "1-vanished"])
-        .status
-        .success());
+
+    let err = orch::release_claim(&f.store, "a", attempt)
+        .expect_err("release must reject a claim without an open receipt");
+    assert_eq!(err.kind, "attempt_not_open");
+    assert_eq!(
+        fs::read(&claims).unwrap(),
+        original.as_bytes(),
+        "release without a receipt must preserve every byte of the claim"
+    );
+
+    let receipt = orch::attempts::AttemptOpen {
+        unit: Some("a".into()),
+        attempt_id: attempt.into(),
+        stage: "claimed".into(),
+        role: "worker".into(),
+        model: "unknown".into(),
+        effort: "unknown".into(),
+        reason: "unknown".into(),
+        claimed_ms: 1_767_225_600_000,
+    };
+    orch::attempts::open(&f.store, &receipt).unwrap();
+    let release = f.cli(&["release", "a", "--attempt", attempt]);
+    assert!(
+        release.status.success(),
+        "release must succeed on retry with the matching receipt: {}",
+        String::from_utf8_lossy(&release.stderr)
+    );
     let newer = f.begin();
-    assert!(!orch::abort_unit(&f.store, "a", "1-vanished"));
+    assert!(!orch::abort_unit(&f.store, "a", attempt));
     assert!(orch::finish_unit(
         &f.store,
         "a",
-        "1-vanished",
+        attempt,
         &f.repo,
         "worker",
         "model",
         &json!({"status":"completed"})
     )
     .is_err());
-    assert_eq!(orch::waiting_units(&f.store).unwrap()[0].next, "running");
+    assert!(orch::waiting_units(&f.store)
+        .unwrap()
+        .iter()
+        .any(|w| w.unit == "a" && w.next == "running"));
     assert!(orch::abort_unit(&f.store, "a", &newer));
 }
 
@@ -380,4 +470,80 @@ fn legacy_stores_and_handoff_fields() {
     assert_eq!(fields, ["RESULT", "PATHS", "COMMANDS", "OPEN", "EVIDENCE"]);
     let dispatcher = include_str!("../engine/agents/dispatcher.md");
     assert!(dispatcher.contains("A downstream brief's CONTEXT carries only the HANDOFF blocks of the units its module DEPENDS on for upstream unit results."));
+}
+
+#[test]
+fn pb41_committed_claim_closes_reservation_and_resume_allocates_fresh_accounting_id() {
+    let f = Fixture::new();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&f.repo).status().unwrap().success());
+    let cp_path = f.store.join("checkpoints/a.json");
+    let crash = || {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dead_baseline_owner"])
+            .env("BASELINE_STORE", &f.store)
+            .env("BASELINE_REPO", &f.repo)
+            .status().unwrap();
+        assert!(status.success(), "child must acquire or resume the claim");
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&cp_path).unwrap()).unwrap()
+    };
+    let original = crash();
+    let logical = original["attempt_id"].as_str().unwrap();
+    assert!(!logical.contains("-reserve-"), "committed attempt_id must replace the pre-dispatch reservation marker: {logical}");
+    let first = crash();
+    let second = crash();
+    assert_eq!(first["attempt_id"], logical, "first resume must retain the logical attempt");
+    assert_eq!(second["attempt_id"], logical, "second resume must retain the logical attempt");
+    let account = first["receipt_id"].as_str();
+    let next = second["receipt_id"].as_str();
+    assert!(account.is_some_and(|id| id != logical), "crash resume must open a distinct accounting receipt");
+    assert!(next.is_some_and(|id| id != logical && Some(id) != account), "every ownership period needs its own accounting receipt");
+    assert!(f.cli(&["release", "a", "--attempt", logical]).status.success());
+}
+
+#[test]
+fn d1_unverified_release_waits_for_events_before_mutating() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let claims = f.store.join("claims.tsv");
+    let cp = f.store.join("checkpoints/a.json");
+    let before = (fs::read(&claims).unwrap(), fs::read(&cp).unwrap());
+    let holder = fs::File::create(f.store.join("events.lock")).unwrap();
+    holder.lock().unwrap();
+    let result = axiom::base::locks::with_test_tick(std::time::Duration::from_millis(10), || {
+        orch::release_claim(&f.store, "a", &id)
+    });
+    assert!(result.is_err_and(|e| e.kind == "lock_timeout"), "unverified release must obtain events.lock before removing a claim");
+    assert_eq!((fs::read(&claims).unwrap(), fs::read(&cp).unwrap()), before);
+    drop(holder);
+    orch::release_claim(&f.store, "a", &id).unwrap();
+}
+
+#[test]
+fn failed_peer_finish_does_not_wait_for_an_unrelated_event() {
+    let f = Fixture::new();
+    let units = f.store.join("units.tsv");
+    fs::write(&units, fs::read_to_string(&units).unwrap().replace("\tpending\t", "\tfailed\t")).unwrap();
+    let id = f.begin();
+    let holder = fs::File::create(f.store.join("events.lock")).unwrap();
+    holder.lock().unwrap();
+    let result = axiom::base::locks::with_test_tick(std::time::Duration::from_millis(10), || {
+        orch::finish_unit(&f.store, "a", &id, &f.repo, "sol", "fake", &json!({"status":"failed"}))
+    });
+    assert!(result.is_ok_and(|f| f.state == "failed"), "an already-failed peer must finish while another unit waits to publish its event");
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&id));
+}
+
+#[test]
+fn d1_reconcile_completes_intent_even_if_claim_still_exists() {
+    let f = Fixture::new();
+    let id = f.begin();
+    let cp_path = f.store.join("checkpoints/a.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&fs::read(&cp_path).unwrap()).unwrap();
+    cp["stage"] = json!("releasing");
+    cp["release_end"] = json!("interrupted");
+    fs::write(&cp_path, serde_json::to_vec(&cp).unwrap()).unwrap();
+    assert_eq!(orch::reconcile_releases(&f.store).unwrap(), 1, "release intent must replay on either side of the claims.tsv write");
+    assert!(!cp_path.exists());
+    assert!(!fs::read_to_string(f.store.join("claims.tsv")).unwrap().contains(&id));
+    assert_eq!(orch::reconcile_releases(&f.store).unwrap(), 0);
 }

@@ -19,10 +19,6 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-pub(super) fn private_member_dirs(store: &Path) -> [PathBuf; 2] {
-    ["fable", "argon"].map(|member| council::plain_path(&paper_dir(store).join(member)))
-}
-
 struct CrossMember<'a> {
     name: &'static str,
     role: Role,
@@ -56,9 +52,10 @@ impl PaperMember for CrossMember<'_> {
                 detail: Some(e.to_json().to_string()),
             };
         }
+        let cwd = if call.readable.is_empty() { &self.cwd } else { &call.out_dir };
         let mut reply = cross(
             self.bridge,
-            &self.cwd.to_string_lossy(),
+            &cwd.to_string_lossy(),
             &self.store,
             &CrossRequest {
                 prompt: format!(
@@ -69,7 +66,7 @@ impl PaperMember for CrossMember<'_> {
                 timeout_s: call.timeout_s,
                 token_cap: u64::MAX,
             },
-            &[],
+            &call.readable,
         );
         let receipt = crate::research_program::budget::UsageReceipt::from_raw(
             reply.raw.as_deref(), reply.model.as_deref().unwrap_or(model), reply.tokens);

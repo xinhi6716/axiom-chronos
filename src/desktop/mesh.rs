@@ -452,6 +452,7 @@ struct TipPlace {
 }
 
 mod labels;
+mod menu;
 use labels::{tip_rect, place_tip, label_boxes, label_obstacles};
 
 /// The view that brings `rect` (in graph units) on screen, leaving the view alone when it already is.
@@ -1439,7 +1440,7 @@ enum SceneView {
 pub struct Mesh {
     state: Entity<AppState>,
     focus: FocusHandle,
-    menu: Option<(MenuTarget, Point<Pixels>)>,
+    menu: menu::MenuModel,
     menu_focus: FocusHandle,
     /// The current run's view; each opening starts fitted again.
     view: View,
@@ -1564,7 +1565,7 @@ impl Mesh {
         let mut this = Self {
             state,
             focus: cx.focus_handle(),
-            menu: None,
+            menu: menu::MenuModel::default(),
             menu_focus: cx.focus_handle(),
             view: View::default(),
             drag: None,
@@ -1729,23 +1730,24 @@ impl Mesh {
         self.drag = empty.then_some(Drag { start: event.position, pan: self.view.pan, moved: false });
     }
 
+    fn focus_owner(&self, owner: menu::FocusOwner, window: &mut Window, cx: &mut Context<Self>) {
+        match owner {
+            menu::FocusOwner::Menu => window.focus(&self.menu_focus, cx),
+            menu::FocusOwner::Graph => window.focus(&self.focus, cx),
+        }
+    }
+
     fn open_menu(&mut self, node: Node, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = self.state.read(cx).run().and_then(|run| menu_target(run, node)).map(|target| (target, position));
-        if self.menu.is_some() { window.focus(&self.menu_focus, cx); }
+        let owner = self.menu.open(self.state.read(cx).run(), node, position);
+        self.focus_owner(owner, window, cx);
         cx.notify();
     }
 
     fn run_menu_action(&mut self, action: MenuAction, target: MenuTarget, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        window.focus(&self.focus, cx);
+        let owner = self.menu.activate();
+        self.focus_owner(owner, window, cx);
         if !self.state.read(cx).menu_allowed(&target, action) { cx.notify(); return; }
-        let resolved = self.state.read(cx).run().and_then(|run| match &target {
-            MenuTarget::Unit { session, unit } if &run.session == session => run.units.iter().position(|u| &u.id == unit)
-                .map(|i| (Node::Unit(i), Selection::Unit(i), format!("{} — {}", run.units[i].id, run.units[i].title))),
-            MenuTarget::Module { session, module } if &run.session == session => run.modules.iter().position(|m| &m.id == module)
-                .map(|i| (Node::Module(i), Selection::Module(i), format!("{} — {}", run.modules[i].id, run.modules[i].purpose))),
-            _ => None,
-        });
+        let resolved = self.state.read(cx).run().and_then(|run| menu::resolve_menu_target(run, &target));
         if let Some((node, selection, text)) = resolved {
             match action {
                 MenuAction::CopyText => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -1764,8 +1766,8 @@ impl Mesh {
         if let Some(node @ (Node::Unit(_) | Node::Module(_))) = node {
             self.cursor = Some(node);
             self.open_menu(node, event.position, window, cx);
-        } else if self.menu.take().is_some() {
-            window.focus(&self.focus, cx);
+        } else if let Some(owner) = self.menu.dismiss() {
+            self.focus_owner(owner, window, cx);
             cx.notify();
         }
     }
@@ -1882,7 +1884,7 @@ impl Mesh {
         if std::mem::take(&mut self.dragged) {
             return;
         }
-        if self.menu.take().is_some() { cx.notify(); return; }
+        if self.menu.dismiss().is_some() { cx.notify(); return; }
         let node = self.hit(self.panel_point(position));
         self.auto_fit = None;
         self.cursor = node.filter(|&n| n != Node::Core);
@@ -2314,7 +2316,7 @@ impl Mesh {
         };
 
         let lang = *cx.global::<Lang>();
-        let mut make_labels = || -> [Option<AnyElement>; 4] {
+        let label_elements = {
             let research = state.ux.council.get(&run.session).map(|v| v.research_emblem(lang, &t, d));
             let paper = if state.ux.seams.paper.is_some() && research.is_some() {
                 let state = self.state.clone();
@@ -2323,23 +2325,23 @@ impl Mesh {
                     .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Paper(session.clone()), cx)))
                     .into_any_element())
             } else { None };
-            [Some(v_flex().items_center()
-                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child("C H R O N O S"))
-                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone()))
+            let caption = "C H R O N O S";
+            [Some(v_flex().id("mesh-caption").items_center()
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child(caption.test_text(caption)))
+                .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone().test_text(sub)))
                 .into_any_element()), research,
                 state.ux.seams.dual_core.as_ref().and_then(|source| source.state(&run.session).element(&mut frames, lang, &t, d)), paper]
         };
-        let measured = make_labels();
-        let label_elements = make_labels();
-        let menu_entries = self.menu.as_ref().map(|(target, _)| state.menu_entries(target)).unwrap_or_default();
-        let sizes = measured.map(|element| element.map_or((0.0, 0.0), |mut element| {
-            let size = element.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
-            (f32::from(size.width), f32::from(size.height))
-        }));
-        let labels = label_boxes(&graph, view, core, (width, view_h), sizes);
-        let tooltip = self.menu.is_none().then(|| {
-            self.state.read(cx).run().and_then(|run| tip_node.and_then(|node| self.tooltip_view(node, run, &t, &labels, cx)))
-        }).flatten();
+        let menu_scope = self.menu.id();
+        let menu_entries = self.menu.current().map(|(target, _)| state.menu_entries(target)).unwrap_or_default();
+        let mesh = this.clone();
+        let tip_node = tip_node.filter(|_| self.menu.current().is_none());
+        let layer = labels::draw_labels(label_elements, move |sizes, cx| {
+            let labels = label_boxes(&graph, view, core, (width, view_h), sizes);
+            let mesh = mesh.read(cx);
+            let tooltip = tip_node.and_then(|node| mesh.tooltip_view(node, mesh.state.read(cx).run()?, &t, &labels, cx));
+            (labels, tooltip)
+        });
         frames.finish(window);
         let dragging = self.drag.is_some_and(|d| d.moved);
         div()
@@ -2353,7 +2355,7 @@ impl Mesh {
             .when(dragging, |this| this.cursor_grabbing())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
-                if this.menu.is_some() { return; }
+                if this.menu.current().is_some() { return; }
                 if context_menu_shortcut(m, &event.keystroke.key) {
                     this.open_cursor_menu(window, cx);
                 } else { this.key(event, cx); }
@@ -2393,17 +2395,15 @@ impl Mesh {
                     .when(above, |this| this.child(edge_fade(t, true)))
                     .when(below, |this| this.child(edge_fade(t, false))),
             )
-            .children(label_elements.into_iter().zip(labels).filter_map(|(element, rect)| element.map(|element|
-                div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h)).child(element))))
+            .child(layer)
             .child(self.view_controls(zoom_label, &t, cx))
-            .when_some(tooltip, |this, tip| this.child(tip))
-            .when_some(self.menu.as_ref(), |this, (target, position)| {
+            .when_some(self.menu.current(), |this, (target, position)| {
                 let close = cx.entity().downgrade();
                 let mut menu = PopupMenu::new("popup-menu", &t)
                     .track_focus(&self.menu_focus)
                     .on_dismiss(move |window, cx| {
                         let _ = close.update(cx, |this, cx| {
-                            this.menu = None;
+                            this.menu.dismiss();
                             window.focus(&this.focus, cx);
                             cx.notify();
                         });
@@ -2416,9 +2416,9 @@ impl Mesh {
                         let _ = mesh.update(cx, |this, cx| this.run_menu_action(action, target.clone(), window, cx));
                     });
                 }
-                let menu = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                let menu = div().id(menu_scope).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        if this.menu.take().is_some() { window.focus(&this.focus, cx); cx.notify(); }
+                        if this.menu.dismiss().is_some() { window.focus(&this.focus, cx); cx.notify(); }
                     })).child(menu);
                 this.child(deferred(anchored().position(*position).snap_to_window_with_margin(theme::space(d, SpaceStep::Sm)).child(menu)).with_priority(2))
             })

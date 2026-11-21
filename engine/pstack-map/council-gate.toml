@@ -1,0 +1,12 @@
+[[entry]]
+id = "PL-054"
+module = "council-gate"
+today = "deviation"
+state = "deviation"
+adds_change = true
+code = ["docs/investigation/council/record.json"]
+tests = [
+  { fn = "tests/investigation_council.rs::four_rounds_require_three_non_degraded_seats_and_explicit_usage", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/investigation_council.rs::approval_requires_all_confirmations_and_decisions", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { ruling = "R13", reason = "The owner runs Plan B as one goal. The non-degraded council verdict supplies the authorization point for engine-integration, arch-close and F8.", evidence = ["docs/investigation/council-review.md", "tests/investigation_council.rs::approval_requires_all_confirmations_and_decisions"] }

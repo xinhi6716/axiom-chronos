@@ -1,12 +1,13 @@
 //! Token-styled menu and context-menu trigger.
-use super::button::{ring, Button};
+use super::button::ring;
 use super::keys::{self, Cancel, Confirm, MoveDown, MoveUp};
 use crate::desktop::components::tokens::{
-    radius, space, ButtonVariant, Density, Radius, Step, Tokens,
+    button_colors, radius, space, ButtonColors, ButtonVariant, Density, Radius, Step, Tokens,
 };
 use gpui_kit::{
     div, AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt as _, Window,
 };
 use std::rc::Rc;
 
@@ -79,6 +80,10 @@ impl PopupMenu {
     fn tab_stop(&self) -> bool {
         true
     }
+    fn item_colors(&self, selected: bool) -> ButtonColors {
+        let variant = if selected { ButtonVariant::Primary } else { ButtonVariant::Ghost };
+        button_colors(variant, &self.tokens)
+    }
     fn focus_ring(&self, focused: bool) -> Vec<gpui_kit::BoxShadow> {
         ring(focused, &self.tokens)
     }
@@ -138,8 +143,12 @@ impl RenderOnce for PopupMenu {
         let confirm_entries = self.entries.clone();
         let confirm_dismiss = self.dismiss.clone();
         let cancel_dismiss = self.dismiss.clone();
+        let normal = self.item_colors(false);
+        let highlighted = self.item_colors(true);
         let mut panel = div()
             .id(self.id.clone())
+            .test_support()
+            .role(Role::Menu)
             .key_context("AxiomPopupMenu")
             .track_focus(&focus)
             .flex()
@@ -198,31 +207,29 @@ impl RenderOnce for PopupMenu {
                     label,
                     enabled,
                     handler,
-                } if enabled => {
-                    let dismiss = self.dismiss.clone();
-                    panel = panel.child(
-                        Button::new(id, label, &self.tokens)
-                            .variant(if selection == Some(index) {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
+                } => {
+                    let selected = selection == Some(index);
+                    let colors = if selected { highlighted } else { normal };
+                    let mut item = div().id(id).test_support()
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .aria_selected(selected)
+                        .px(space(Density::default(), Step::Sm))
+                        .py(space(Density::default(), Step::Xs))
+                        .rounded(radius(Radius::Sm))
+                        .bg(colors.background)
+                        .text_color(if enabled { colors.foreground } else { self.tokens.muted })
+                        .child(label);
+                    if enabled {
+                        let dismiss = self.dismiss.clone();
+                        item = item.cursor_pointer().hover(move |style| style.bg(colors.pressed))
                             .on_click(move |_, window, cx| {
                                 handler(window, cx);
-                                if let Some(dismiss) = &dismiss {
-                                    dismiss(window, cx);
-                                }
-                            }),
-                    );
-                }
-                Entry::Item { id, label, .. } => {
-                    panel = panel.child(
-                        div()
-                            .id(id)
-                            .px(space(Density::default(), Step::Sm))
-                            .text_color(self.tokens.muted)
-                            .child(label),
-                    )
+                                if let Some(dismiss) = &dismiss { dismiss(window, cx); }
+                                cx.stop_propagation();
+                            });
+                    }
+                    panel = panel.child(item);
                 }
             }
         }
@@ -316,6 +323,14 @@ impl RenderOnce for ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_selection_is_visible_on_the_menu_surface() {
+        for tokens in crate::desktop::theme::both() {
+            let menu = PopupMenu::new("menu", &tokens);
+            assert_ne!(menu.item_colors(true).background, tokens.raised,
+                "the keyboard-selected row needs a visible fill on the menu surface");
+        }
+    }
     #[test]
     fn fresh_menu_selects_first_enabled_item() {
         let menu = PopupMenu::new("initial", &crate::desktop::theme::night())

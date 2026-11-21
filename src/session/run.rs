@@ -635,7 +635,7 @@ fn spawn_internal(
     if let (Some(id), Some(need)) = (resume, start_need) { goal::record_need(&config.home, id, need)?; }
     let codex_max_parallel = match launch.codex_max_parallel {
         Some(n) => crate::codex::slots::parse(Some(n.to_string())).map_err(Failure::from)?,
-        None => crate::codex::slots::from_env()?,
+        None => crate::codex::slots::cap(&config.home)?,
     };
     let advanced_research = launch.advanced_research
         || resume.is_some_and(|id| council::switch_remembered(&config.home, id));
@@ -716,9 +716,13 @@ fn spawn_internal(
     log.write_all(provenance.log_line().as_bytes())
         .map_err(failure)?;
     let mut child = base::proc::command(&argv);
+    if base::test_home_guard() {
+        child.env_remove("AXIOM_DATA_HOME").env("CLAUDE_PLUGIN_DATA", &config.home);
+    } else {
+        child.env("AXIOM_DATA_HOME", &config.home);
+    }
     child
         .current_dir(project)
-        .env("AXIOM_DATA_HOME", &config.home)
         .env(crate::codex::slots::ENV, codex_max_parallel.to_string())
         .env("AXIOM_HEADLESS", "1")
         .env("AXIOM_BIN", &config.bin)

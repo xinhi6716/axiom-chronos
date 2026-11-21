@@ -93,6 +93,8 @@ fn claude_quick_with(
         model: model.into(),
         prompt: prompt_head(c.role.name(), c.case) + &c.pack,
         cwd: c.cwd.to_owned(),
+        config_home: base::axiom_home()?,
+        data_home: crate::orch::store::storage_context(store)?.0,
         schema: c.schema.clone(),
         timeout: Duration::from_secs(c.timeout_s),
     };

@@ -20,7 +20,7 @@ pub(super) struct SettingsSnapshot {
     pub fast_cost: Option<crate::desktop::ux::seams::FastCost>,
     pub spend: crate::base::Res<Vec<super::spend::SpendRow>>,
 }
-pub(super) struct SettingsSource(pub std::path::PathBuf, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
+pub(super) struct SettingsSource(pub crate::base::Res<std::path::PathBuf>, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
 impl Source<SettingsSnapshot> for SettingsSource {
     fn poll(&mut self, cursor: Cursor) -> crate::base::Res<(Delta<SettingsSnapshot>, Cursor)> {
         let spend = match std::fs::read_to_string(self.0.join("research/program/budget.json")) {
@@ -29,7 +29,7 @@ impl Source<SettingsSnapshot> for SettingsSource {
             Err(error) => Err(crate::base::Failure::new("io", error.to_string())),
         };
         Ok((Delta::Replace(SettingsSnapshot {
-            argon: crate::desktop::model::facade::usage::argon_every_round(&self.0),
+            argon: crate::desktop::model::facade::usage::argon_every_round(self.0.as_ref().map_err(Clone::clone)?),
             fast_cost: self.1.as_ref().and_then(|policy| policy.fast_cost()),
             spend,
         }), cursor))
