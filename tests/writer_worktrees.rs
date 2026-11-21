@@ -1571,3 +1571,22 @@ fn am110_validation_checkout_is_leased_through_gate_and_then_released() {
         "cleanup must release the validation lease and remove the checkout"
     );
 }
+
+#[test]
+fn am110_writer_release_and_reopen_preserve_a_recreated_checkout() {
+    let f = Fixture::new();
+    let writer = f.writer("a");
+    let path = writer.path.to_str().unwrap();
+    git(&f.repo, &["worktree", "remove", "--", path]);
+    git(&f.repo, &["worktree", "add", "--", path, &writer.branch]);
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
+    assert!(
+        writer.path.exists(),
+        "writer release must preserve a clean replacement at the managed path"
+    );
+    let result = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
+    assert!(
+        matches!(result, Err(e) if e.kind == "ownership_conflict"),
+        "writer allocation must refuse a replacement with the old path and branch"
+    );
+}
