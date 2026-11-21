@@ -23,6 +23,8 @@ tests = [
   { fn = "tests/verify_skill.rs::concurrent_cli_setup_returns_running_state_without_replaying", first = "6f5f8d44" },
   { fn = "tests/verify_skill.rs::cli_setup_cancel_runs_cleanup_after_launch", first = "040ab167" },
   { fn = "tests/verify_skill.rs::required_setup_proof_accepts_registered_writer_checkout_only", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::cli_setup_reserves_builtin_verification_id", first = "128b1866" },
+  { fn = "tests/verify_skill.rs::cli_setup_recovers_driver_after_supervisor_is_killed", first = "128b1866" },
 ]
 remaining = "Wire setup prove in the real CLI, pass the resolved wish store from the ACCEPT runner and use the offer in briefs' surface change-map lint."
 
@@ -41,7 +43,7 @@ tests = [
   { fn = "tests/verify_skill.rs::required_setup_proof_replays_legacy_evidence_as_a_journey", first = "040ab167" },
   { fn = "tests/verify_skill.rs::required_setup_proof_rejects_missing_invalid_or_overwritten_journey", first = "040ab167" },
 ]
-remaining = "Dispatch a unit's feature drive from the real VERIFY path and attach its attempt-bound proof."
+remaining = "Pass the brief's required surface and feature from the real VERIFY path and attach its attempt-bound proof."
 
 [[entry]]
 id = "SK-33"
@@ -70,6 +72,7 @@ tests = [
   { fn = "tests/verify_harness.rs::vendored_feature_map_example_passes_lint", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::feature_file_missing_gotchas_refused", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::feature_index_does_not_count_links_in_fenced_examples", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::feature_index_does_not_count_links_in_inline_code", first = "128b1866" },
   { fn = "tests/verify_skill.rs::generated_harness_feature_map_linted", first = "29ec684b" },
 ]
 
@@ -117,12 +120,13 @@ tests = [
   { fn = "tests/verify_harness.rs::verify_mode_terminates_hung_driver_and_removes_checkout", first = "8688300b" },
   { fn = "tests/verify_harness.rs::verify_mode_refuses_driver_only_patch", first = "040ab167" },
   { fn = "tests/verify_harness.rs::verify_mode_refuses_fixture_only_patch", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_implicit_fixture_change", first = "128b1866" },
   { fn = "tests/verify_harness.rs::verify_mode_reuses_published_result_after_interruption", first = "040ab167" },
   { fn = "tests/verify_skill.rs::repro_enablement_rejects_failing_declared_adapter", first = "040ab167" },
   { fn = "tests/verify_skill.rs::repro_enablement_uses_retained_adapter_proof_of_selected_feature", first = "040ab167" },
   { fn = "tests/verify_harness.rs::vendored_benny_feature_map_example_passes_lint", first = "29ec684b" },
 ]
-remaining = "Wire the routine enablement and existing-fix input, including platform-neutral environment-block evidence."
+remaining = "Wire the routine with the frozen product file scope and platform-neutral environment-block evidence."
 
 [[entry]]
 id = "SK-34"
@@ -201,5 +205,6 @@ tests = [
   { fn = "tests/verify_harness.rs::harness_journey_passes_real_ui_receipt_gate", first = "6f5f8d44" },
   { fn = "tests/verify_harness.rs::harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate", first = "6f5f8d44" },
   { fn = "tests/verify_harness.rs::harness_journey_rejects_unchecked_writes", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::desktop_verify_refuses_cli_driver", first = "128b1866" },
 ]
 remaining = "Propagate the harness check statuses through the authoritative E04/E05 receipt writer."

@@ -544,6 +544,7 @@ fn recover_result(
     if result["mode"] != "verify"
         || result["base_revision"] != binding["base"]
         || result["patched_revision"] != binding["patched"]
+        || result["product_paths"] != binding["product_paths"]
         || result["outcome"] != comparison_outcome(&before, &after)
         || before
             .iter()
@@ -558,13 +559,14 @@ fn recover_result(
     Ok(Some(result))
 }
 
-/// Repository-relative driver and fixture files used by the recipe must be passed as arguments.
+/// `product_paths` must come from the trusted fix scope, frozen before comparing revisions.
+/// All other tracked paths, including the comparison driver and its fixtures, stay pinned.
 pub fn verify_existing_fix(
     store: &Path,
     project: &Path,
     base: &str,
     patched: &str,
-    _product_paths: &[&str],
+    product_paths: &[&str],
     argv: &[String],
     execution: &Execution<'_, impl Sized>,
 ) -> Res<Value> {
@@ -578,11 +580,32 @@ pub fn verify_existing_fix(
             "existing fix needs distinct base and patched revisions",
         ));
     }
+    let product_paths = product_paths
+        .iter()
+        .map(|path| relative(path).map(|_| *path))
+        .collect::<Res<BTreeSet<_>>>()?;
+    let inputs = RecipeInputs::read(&repo, &store, &base, &patched, argv)?;
+    let changed = git(
+        &repo,
+        &[
+            "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+            "--ignore-submodules=none", &base, &patched, "--",
+        ],
+    )?;
+    for path in changed.split(|&byte| byte == 0).filter(|part| !part.is_empty()) {
+        let path = std::str::from_utf8(path).map_err(io)?;
+        if !product_paths.contains(path) {
+            return Err(error(
+                "verify_driver",
+                format!("comparison input differs outside the fixed product scope: {path}"),
+            ));
+        }
+    }
     let _lock = store_lock(&store, "repro.lock")?;
     let checkout = store.join("verify/repro-checkout");
     let recovery = store.join("verify/repro-active.json");
     let mut binding = json!({"project":hash(repo.as_os_str().as_encoded_bytes()),
-        "base":base, "patched":patched, "argv":argv});
+        "base":base, "patched":patched, "argv":argv, "product_paths":product_paths});
     let mut pending_evidence = None;
     if let Some(active) = read_json(&recovery)? {
         if active["project"] != binding["project"] {
@@ -592,7 +615,7 @@ pub fn verify_existing_fix(
             ));
         }
         remove_checkout(&repo, &checkout)?;
-        if ["base", "patched", "argv"]
+        if ["base", "patched", "argv", "product_paths"]
             .iter()
             .all(|&field| active[field] == binding[field])
         {
@@ -619,7 +642,6 @@ pub fn verify_existing_fix(
             "repro checkout already exists without a recovery record",
         ));
     }
-    let inputs = RecipeInputs::read(&repo, &store, &base, &patched, argv)?;
     let (evidence, _lease) = match pending_evidence {
         Some(pending) => pending,
         None => {
@@ -646,7 +668,7 @@ pub fn verify_existing_fix(
         let after = comparison.side(&patched, "patched", execution)?;
         let outcome = comparison_outcome(&before, &after);
         let result = json!({"mode":"verify","outcome":outcome,"base_revision":base,
-            "patched_revision":patched, "base":before,"patched":after});
+            "patched_revision":patched, "product_paths":product_paths,"base":before,"patched":after});
         write_json(&comparison.evidence.join("result.json"), &result)?;
         Ok(result)
     })();

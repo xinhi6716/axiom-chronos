@@ -48,6 +48,15 @@ pub enum Surface {
     Cli,
 }
 
+impl Surface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Cli => "cli",
+        }
+    }
+}
+
 fn validate_binding(binding: &ProofBinding) -> Res<()> {
     if super::tree_id(&binding.tree) && !binding.attempt.trim().is_empty() {
         Ok(())
@@ -329,6 +338,38 @@ fn run_stage(
     Ok(check)
 }
 
+pub(crate) fn cleanup_interrupted(
+    store: &Path,
+    repo: &Path,
+    dir: &Path,
+    feature: &str,
+    argv: &[String],
+    execution: &Execution<'_, impl Sized>,
+) -> Res<()> {
+    let _lock = store_lock(store, "harness.lock")?;
+    let verify = store.join("verify");
+    let parent = dir.parent();
+    if (parent != Some(verify.join("runs").as_path())
+        && parent != Some(verify.join("adapter").as_path()))
+        || fs::canonicalize(dir).map_err(io)? != dir
+    {
+        return Err(error(
+            "verify_scope",
+            "interrupted verification directory is invalid",
+        ));
+    }
+    super::argv_ok(argv)?;
+    let _lease = (execution.lease)(dir)?;
+    let check = run_stage(repo, dir, feature, "cleanup", argv, execution)?;
+    if check["status"] != "PASS" {
+        return Err(error(
+            "verify_driver",
+            format!("interrupted verification Cleanup: {check}"),
+        ));
+    }
+    Ok(())
+}
+
 fn collect_evidence(store: &Path, dir: &Path, spec: &project::Spec, journey: bool) -> Res<Value> {
     let relative = |path: &Path| portable(path.strip_prefix(store).map_err(io)?);
     let mut evidence = if journey {
@@ -366,6 +407,7 @@ fn replay(
     };
     let dir = run_dir(store, family)?;
     let _lease = (execution.lease)(&dir)?;
+    execution.control.begin_replay(repo, &dir, feature, &commands["cleanup"])?;
     let mut checks = Vec::new();
     let mut blocked = false;
     let mut before_cleanup = None;
@@ -508,10 +550,14 @@ fn record(
         row["strict_journey"] = json!(true);
     }
     let mut proof = json!({});
-    let checks = match (harness.as_ref(), spec.as_ref()) {
-        (_, None) => vec![not_run("journey", "surface driver", "missing check")],
-        (harness, Some(spec)) => {
-            if let Some(harness) = harness {
+    let surface = unit.as_ref().and_then(|target| target.surface);
+    if let Some(surface) = surface {
+        row["required_surface"] = json!(surface.as_str());
+        row["driver_surface"] = json!(spec.as_ref().map(|spec| &spec.surface));
+    }
+    let checks = match spec.as_ref() {
+        Some(spec) if surface.is_none_or(|surface| spec.surface == surface.as_str()) => {
+            if let Some(harness) = harness.as_ref() {
                 if harness.dir != repo && !spec.features.is_empty() {
                     checked_map(repo, harness, spec)?;
                 }
@@ -562,6 +608,13 @@ fn record(
                 )]
             }
         }
+        _ => {
+            let tool = surface.map_or_else(
+                || "surface driver".into(),
+                |surface| format!("{} surface driver", surface.as_str()),
+            );
+            vec![not_run("journey", &tool, "missing check")]
+        }
     };
     let limits: Vec<_> = checks
         .iter()
@@ -589,6 +642,10 @@ fn record(
     proof["kind"] = json!("journey");
     proof["status"] = json!(status);
     proof["feature"] = json!(feature);
+    if let Some(surface) = surface {
+        proof["required_surface"] = json!(surface.as_str());
+        proof["driver_surface"] = row["driver_surface"].clone();
+    }
     proof["checks"] = json!(checks);
     row["e04_proof"] = proof;
     row["e05_limits"] = json!({"status":"PASS","not_run":limits});

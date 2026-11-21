@@ -21,6 +21,16 @@ pub enum DriverExit {
 }
 
 pub trait DriverControl {
+    fn begin_replay(
+        &self,
+        _repo: &Path,
+        _dir: &Path,
+        _feature: &str,
+        _cleanup: &[String],
+    ) -> Res<()> {
+        Ok(())
+    }
+
     fn spawn(&self, command: &mut Command) -> Res<std::io::Result<Child>> {
         Ok(proc::spawn_group(command))
     }

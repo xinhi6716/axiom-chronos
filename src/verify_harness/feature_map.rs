@@ -100,6 +100,53 @@ pub(super) fn headings(text: &str) -> impl Iterator<Item = (usize, usize, &str)>
     })
 }
 
+fn after_code_span(text: &str) -> &str {
+    let width = text.bytes().take_while(|&byte| byte == 0x60).count();
+    let literal = &text[width..];
+    let mut rest = literal;
+    while let Some(start) = rest.find('`') {
+        let run = &rest[start..];
+        let len = run.bytes().take_while(|&byte| byte == 0x60).count();
+        rest = &run[len..];
+        if len == width {
+            return rest;
+        }
+    }
+    literal
+}
+
+fn inline_links(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || loop {
+        text = &text[text.find(['`', '[', '!', '\\', '<'])?..];
+        match text.as_bytes()[0] {
+            0x60 => text = after_code_span(text),
+            b'\\' if text.as_bytes().get(1).is_some_and(u8::is_ascii_punctuation) => {
+                text = &text[2..];
+            }
+            b'!' if text.starts_with("![") => text = &text[2..],
+            b'<' if text.starts_with("<!--") => {
+                text = text.split_once("-->").map_or("", |(_, rest)| rest);
+            }
+            b'[' => {
+                text = &text[1..];
+                let Some((label, link)) = text.split_once("](") else {
+                    continue;
+                };
+                if label.trim().is_empty() || label.contains(['[', ']']) {
+                    continue;
+                }
+                let Some((target, rest)) = link.split_once(')') else {
+                    continue;
+                };
+                text = rest;
+                let target = target.trim();
+                return Some(target.strip_prefix("./").unwrap_or(target));
+            }
+            _ => text = &text[1..],
+        }
+    })
+}
+
 fn verify(dir: &Path, issues: &mut Vec<MapIssue>) {
     let index_path = dir.join("README.md");
     let mut links = BTreeMap::<String, bool>::new();
@@ -119,30 +166,29 @@ fn verify(dir: &Path, issues: &mut Vec<MapIssue>) {
                 .iter()
                 .find(|(line, _, _)| line > start)
                 .map(|(line, _, _)| *line);
+            let mut markdown = String::new();
+            let mut previous = *start;
             for (line, content) in markdown_lines(&text).filter(|(line, _)| line > start) {
                 if stop.is_some_and(|stop| line >= stop) {
                     break;
                 }
-                for link in content.split('[').skip(1) {
-                    let Some((label, link)) = link.split_once("](") else {
-                        continue;
-                    };
-                    if label.trim().is_empty() {
-                        continue;
-                    }
-                    let Some((target, _)) = link.split_once(')') else {
-                        continue;
-                    };
-                    let name = target.trim().strip_prefix("./").unwrap_or(target.trim());
-                    if name.ends_with(".md") && !name.contains(['/', '\\']) {
-                        if links.insert(name.into(), false).is_some() {
-                            flag(
-                                issues,
-                                "README.md",
-                                format!("duplicate feature link: {name}"),
-                            );
-                        }
-                    }
+                if line - previous > 1 {
+                    markdown.push('\n');
+                }
+                markdown.push_str(content.trim_end());
+                markdown.push('\n');
+                previous = line;
+            }
+            for name in markdown.split("\n\n").flat_map(inline_links) {
+                if name.ends_with(".md")
+                    && !name.contains(['/', '\\', '\n'])
+                    && links.insert(name.into(), false).is_some()
+                {
+                    flag(
+                        issues,
+                        "README.md",
+                        format!("duplicate feature link: {name}"),
+                    );
                 }
             }
         }

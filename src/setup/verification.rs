@@ -1,6 +1,6 @@
 use super::{
-    base, failure, lock, lock_file, proc, read_state, storage_context, write_state, Failure, Res,
-    StepStatus,
+    base, failure, lock, lock_file, proc, read_state, remove_file, storage_context, write_state,
+    Failure, Res, StepStatus,
 };
 use crate::{
     storage::{self, Class, Ledger},
@@ -14,12 +14,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod recovery;
+use recovery::Interrupted;
+
 pub(super) const ID: &str = "verify-harness";
 const TEMPLATE: &[u8] =
     include_bytes!("../../engine/pstack/skills/create-verification-skill/SKILL.md");
 
 struct Verification<'a> {
     store: &'a Path,
+    cleanup: Option<&'a Verification<'a>>,
 }
 
 impl Verification<'_> {
@@ -32,6 +36,7 @@ impl Verification<'_> {
         let state = self.state()?;
         match state.state.as_str() {
             "running" => Ok(state),
+            "cancelled" if self.cleanup.is_none() => Ok(state),
             "cancelled" => Err(Failure::new(
                 "setup_cancelled",
                 "verification setup was cancelled",
@@ -59,19 +64,30 @@ impl Verification<'_> {
 }
 
 impl DriverControl for Verification<'_> {
+    fn begin_replay(&self, repo: &Path, dir: &Path, feature: &str, cleanup: &[String]) -> Res<()> {
+        let _lock = lock(self.store, ID)?;
+        self.active()?;
+        Interrupted::begin(self.store, repo, dir, feature, cleanup)
+    }
+
     fn cleanup_control(&self) -> Option<&dyn DriverControl> {
-        Some(&())
+        self.cleanup.map(|control| control as &dyn DriverControl)
     }
 
     fn spawn(&self, command: &mut Command) -> Res<std::io::Result<Child>> {
         let _lock = lock(self.store, ID)?;
         let mut state = self.active()?;
+        let mut interrupted = Interrupted::read(self.store)?
+            .ok_or_else(|| Failure::new("setup_state", "verification recovery record is missing"))?;
         let mut child = match proc::spawn_group(command) {
             Ok(child) => child,
             Err(err) => return Ok(Err(err)),
         };
         state.pid = Some(child.id());
-        if let Err(err) = write_state(self.store, &state) {
+        let recorded = interrupted
+            .record_driver(self.store, &child)
+            .and_then(|()| write_state(self.store, &state));
+        if let Err(err) = recorded {
             if proc::terminate_tree(&mut child).is_ok() || child.kill().is_ok() {
                 child.wait().map_err(failure)?;
             }
@@ -91,6 +107,11 @@ impl DriverControl for Verification<'_> {
         }
         let exit = verify_harness::poll_child(child, expired)?;
         if exit.is_some() {
+            if self.cleanup.is_none()
+                && matches!(&exit, Some(DriverExit::Exited(status)) if status.success())
+            {
+                Interrupted::clear(self.store)?;
+            }
             state.pid = None;
             write_state(self.store, &state)?;
         }
@@ -123,18 +144,32 @@ pub(super) fn start(
     require_pass: bool,
 ) -> Res<StepStatus> {
     let run_lock = lock_file(store, "verify-harness-run")?;
-    let control = Verification { store };
-    {
+    let cleanup = Verification {
+        store,
+        cleanup: None,
+    };
+    let control = Verification {
+        store,
+        cleanup: Some(&cleanup),
+    };
+    let interrupted = {
         let _lock = lock(store, ID)?;
         match run_lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return active_run(control.state()?, require_pass),
             Err(TryLockError::Error(err)) => return Err(failure(err)),
         }
-        if let Some(state) = read_state(store, ID)? {
-            if state.state == "running" && state.pid.is_some_and(proc::pid_alive) {
-                return active_run(state, require_pass);
-            }
+        let interrupted = Interrupted::read(store)?;
+        if interrupted.as_ref().is_some_and(|run| run.repo != repo) {
+            return Err(Failure::new(
+                "setup_state",
+                "interrupted verification belongs to another project",
+            ));
+        }
+        let state = read_state(store, ID)?;
+        recovery::check_unrecorded_pid(state.as_ref(), interrupted.as_ref())?;
+        if let Some(run) = &interrupted {
+            run.stop()?;
         }
         write_state(
             store,
@@ -149,7 +184,8 @@ pub(super) fn start(
                 reason: None,
             },
         )?;
-    }
+        interrupted.filter(Interrupted::started)
+    };
     let result = (|| {
         let lease = |path: &Path| {
             let (home, owner) = storage_context(store)?;
@@ -162,6 +198,19 @@ pub(super) fn start(
             lease: &lease,
             control: &control,
         };
+        if let Some(run) = interrupted {
+            verify_harness::cleanup_interrupted(
+                store,
+                repo,
+                &run.dir,
+                &run.feature,
+                &run.cleanup,
+                &Execution {
+                    control: &cleanup,
+                    ..execution
+                },
+            )?;
+        }
         verify_harness::setup_with_policy(store, repo, Some(TEMPLATE), require_pass, &execution)
     })();
     let _lock = lock(store, ID)?;
@@ -194,6 +243,15 @@ pub(super) fn start(
         ));
     }
     Ok(state)
+}
+
+pub(super) fn stop_driver(store: &Path, state: &StepStatus) -> Res<()> {
+    let interrupted = Interrupted::read(store)?;
+    recovery::check_unrecorded_pid(Some(state), interrupted.as_ref())?;
+    if let Some(run) = interrupted {
+        run.stop()?;
+    }
+    Ok(())
 }
 
 fn active_run(state: StepStatus, require_pass: bool) -> Res<StepStatus> {

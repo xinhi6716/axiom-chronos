@@ -158,6 +158,8 @@ fn load_steps_for(repo: &Path, include_verification: bool) -> Res<(Vec<Step>, Ve
         };
         let problem = if base::require_slug("id", &raw.id).is_err() {
             Some("invalid id")
+        } else if raw.id == verification::ID {
+            Some("reserved builtin id")
         } else if !seen.insert(raw.id.clone()) {
             Some("duplicate id")
         } else if raw.argv.is_empty() || raw.argv[0].is_empty() {
@@ -559,20 +561,25 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
         if state.state != "running" {
             continue;
         }
+        let verification = state.id == verification::ID
+            && state.scratch == resolved_path(store)?.join("verify");
         // Publish cancellation before the process is killed so its supervisor cannot record success.
         state.state = "cancelled".into();
         state.reason = Some(reason.into());
         state.ended_at = Some(base::now_iso());
         write_state(store, &state)?;
-        let live_pid = state.pid.filter(|&pid| proc::pid_alive(pid));
-        if let Some(pid) = live_pid {
-            if let Err(error) = proc::kill_pid_tree(pid) {
-                state.state = "running".into();
-                state.reason = None;
-                state.ended_at = None;
-                write_state(store, &state)?;
-                return Err(error);
-            }
+        let live_pid = state.pid.filter(|&pid| !verification && proc::pid_alive(pid));
+        let stopped = if verification {
+            verification::stop_driver(store, &state)
+        } else {
+            live_pid.map_or(Ok(()), proc::kill_pid_tree)
+        };
+        if let Err(error) = stopped {
+            state.state = "running".into();
+            state.reason = None;
+            state.ended_at = None;
+            write_state(store, &state)?;
+            return Err(error);
         }
         drop(_guard);
         if let Some(pid) = live_pid {
@@ -584,7 +591,7 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
             }
         }
         remove_file(&marker(store, &state.id))?;
-        if state.id == verification::ID && state.scratch == resolved_path(store)?.join("verify") {
+        if verification {
             continue;
         }
         let (home, owner) = storage_context(store)?;
