@@ -449,16 +449,24 @@ fn read_only_lane_that_changes_tree_fails() {
             let (store, repo) = committed_review(root);
             let log = root.join("codex.jsonl");
             let result = std::thread::scope(|scope| {
-                let writer = scope.spawn(|| {
-                    let start = std::time::Instant::now();
-                    while !fs::read_to_string(&log).is_ok_and(|text| text.contains("model/list")) {
-                        assert!(start.elapsed() < std::time::Duration::from_secs(20), "the fixture never started");
-                        std::thread::sleep(std::time::Duration::from_millis(10));
+                let (running, finished) = std::sync::mpsc::channel::<()>();
+                let reviewed_repo = &repo;
+                let writer = scope.spawn(move || {
+                    loop {
+                        if fs::read_to_string(&log).is_ok_and(|text| text.contains("model/list")) {
+                            fs::write(reviewed_repo.join("lib.rs"), "fn concurrently_changed() {}\n").unwrap();
+                            return true;
+                        }
+                        if !matches!(finished.recv_timeout(std::time::Duration::from_millis(10)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+                        {
+                            return false;
+                        }
                     }
-                    fs::write(repo.join("lib.rs"), "fn concurrently_changed() {}\n").unwrap();
                 });
                 let result = configured_lanes(root, &store, &repo, &[Lane::Adversary]);
-                writer.join().unwrap();
+                drop(running);
+                assert!(writer.join().unwrap(), "the fixture never reached model/list: {result:?}");
                 result
             });
             assert!(matches!(result, Err(ref error) if error.kind == "review_tree_changed"),
@@ -511,6 +519,26 @@ fn blast_radius_records_rerun_for_out_of_scope_dependent() {
             let completed = events.iter().find(|event| event.data["status"] == "completed").unwrap();
             assert_eq!(completed.data["pack"]["out_of_scope_dependents"], json!([["src/client.rs",["a"]]]));
             assert_eq!(completed.data["kept"][0]["safety_fact"]["location"], "src/client.rs:1");
+        });
+}
+
+#[test]
+fn blast_radius_proof_error_records_pending_judge() {
+    let safety = json!({"lane":"blast_radius","severity":"cleared","location":null,
+        "command":r#"["./absent-reproducer"]"#,"output":null,"expected":"safety confirmed",
+        "confidence":"inferred","text":"proposed safety check"});
+    with_fake_seats("blast_radius_proof_error_records_pending_judge",
+        json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"findings":[safety]}), |root| {
+            let (store, repo) = committed_review(root);
+            let result = configured_lanes(root, &store, &repo, &[Lane::BlastRadius, Lane::Judge]);
+            assert!(matches!(result, Err(ref error) if error.kind == "io"),
+                "failure to resolve a safety reproducer must fail closed: {result:?}");
+            let rows = events::read_events(&store, 0).unwrap();
+            assert!(rows.iter().any(|e| e.kind == "review_lane" && e.data["lane"] == "blast_radius"
+                && e.data["status"] == "failed" && e.data["error_kind"] == "io")
+                && rows.iter().any(|e| e.kind == "review_lane" && e.data["lane"] == "judge"
+                    && e.data["status"] == "not_run" && e.data["error_kind"] == "io"),
+                "a safety proof IO failure must record the failed lane and pending judge: {rows:?}");
         });
 }
 
