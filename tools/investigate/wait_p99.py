@@ -71,7 +71,7 @@ def replay(journal):
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"line {line_number}: invalid JSON") from error
             try:
-                if not raw.endswith(b"\r\n"):
+                if not raw.endswith(b"\n"):
                     raise ValueError("missing event newline")
                 if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
                     raise ValueError("expected an event object with a kind")
