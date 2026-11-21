@@ -295,23 +295,21 @@ impl Shell {
             }
         }
         if plan.open_mini || plan.reopen_mini {
-            match mini::open_mini(self.state.clone(), prefs.mini_on_top, cx) {
+            let (shell, main) = (cx.weak_entity(), window.window_handle());
+            let on_failure = move |handle, error, cx: &mut App| {
+                let _ = main.update(cx, |_, window, cx| {
+                    let _ = shell.update(cx, |this, cx| {
+                        if this.mini == Some(handle) {
+                            this.mini = None;
+                            this.restore_after_mini_failure(error, window, cx);
+                        }
+                    });
+                });
+            };
+            match mini::open_mini(self.state.clone(), prefs.mini_on_top, on_failure, cx) {
                 Ok(handle) => self.mini = Some(handle),
                 Err(error) => {
-                    self.applied_mode = WindowMode::Full;
-                    settings::set_mode(WindowMode::Full, cx);
-                    // gpui's Windows activate() restores minimized windows with SW_RESTORE.
-                    if self.can_control_main_window(cx) {
-                        window.activate_window();
-                    }
-                    self.state.update(cx, |state, cx| {
-                        state.report(
-                            crate::desktop::model::Action::ReadData,
-                            None,
-                            format!("mini window: {error}"),
-                        );
-                        cx.notify();
-                    });
+                    self.restore_after_mini_failure(error, window, cx);
                     return;
                 }
             }
@@ -330,6 +328,20 @@ impl Shell {
         self.applied_mode = prefs.mode;
         self.applied_on_top = prefs.mini_on_top;
         cx.notify();
+    }
+
+    fn restore_after_mini_failure(
+        &mut self, error: crate::base::Failure, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.applied_mode = WindowMode::Full;
+        settings::set_mode(WindowMode::Full, cx);
+        if self.can_control_main_window(cx) {
+            window.activate_window();
+        }
+        self.state.update(cx, |state, cx| {
+            state.report(crate::desktop::model::Action::ReadData, None, format!("mini window: {error}"));
+            cx.notify();
+        });
     }
 
     pub(super) fn can_control_main_window(&self, cx: &App) -> bool {

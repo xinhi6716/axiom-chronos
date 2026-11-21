@@ -10,7 +10,7 @@ use super::model::facade::work::{glyph_state, is_unread};
 use super::model::{self, AppState, FeedKind, FeedStatus, RunStatus};
 use super::ornament::{self, Emblem};
 use super::theme::{self, Step, Tokened as _, TypeSize};
-use crate::base::Res;
+use crate::base::{Failure, Res};
 use crate::desktop::targets::place;
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::{h_flex, v_flex};
@@ -95,7 +95,7 @@ pub(crate) fn window_plan(placed: Option<&place::Chosen>, offscreen: bool, windo
 #[doc(hidden)]
 pub type PlacementCompletion = Box<dyn FnOnce(Res<()>, &mut App)>;
 
-pub(super) struct PlacementProbe(pub(super) Option<Box<dyn FnOnce(PlacementCompletion)>>);
+pub(super) struct PlacementProbe(pub(super) Box<dyn FnOnce(PlacementCompletion)>);
 
 impl gpui_kit::Global for PlacementProbe {}
 
@@ -105,17 +105,28 @@ pub fn observe_next_placement_for_test(
     observer: impl FnOnce(PlacementCompletion) + 'static,
 ) {
     assert!(cx.is_test(), "Mini placement injection requires a test App");
-    cx.set_global(PlacementProbe(Some(Box::new(observer))));
+    cx.set_global(PlacementProbe(Box::new(observer)));
 }
 
 /// Opens Mini from the Shell's window switch; the perf root records its frames.
-pub fn open_mini(state: Entity<AppState>, on_top: bool, cx: &mut App) -> Res<AnyWindowHandle> {
-    super::targets::mini::open_from_shell(state, on_top, cx)
+pub fn open_mini(
+    state: Entity<AppState>,
+    on_top: bool,
+    on_failure: impl FnOnce(AnyWindowHandle, Failure, &mut App) + 'static,
+    cx: &mut App,
+) -> Res<AnyWindowHandle> {
+    super::targets::mini::open_from_shell(state, on_top, on_failure, cx)
 }
 
 /// Opens Mini at startup; desktop::run instruments the returned window itself.
-pub fn open_mini_at(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
-    super::targets::mini::open_window(state, on_top, offscreen, cx)
+pub fn open_mini_at(
+    state: Entity<AppState>,
+    on_top: bool,
+    offscreen: bool,
+    on_failure: impl FnOnce(AnyWindowHandle, Failure, &mut App) + 'static,
+    cx: &mut App,
+) -> Res<AnyWindowHandle> {
+    super::targets::mini::open_window(state, on_top, offscreen, on_failure, cx)
 }
 
 pub(crate) fn back_transition() -> (WindowMode, SettingPrior) { (WindowMode::Full, SettingPrior::Mode(WindowMode::Full)) }

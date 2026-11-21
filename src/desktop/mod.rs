@@ -318,19 +318,23 @@ pub fn run(options: Options) -> i32 {
             launch::Launch::none()
         };
         if shell::start_mini_only(ephemeral, prefs.mode, options.confirm_quit) {
-                #[cfg(windows)]
-                if options.place.is_some() {
-                    eprintln!("placement {placement_name} failed: mini startup cannot create a hidden window for monitor verification");
-                    run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                let placement_failed = run_failed.clone();
+                let on_failure = move |_, error, cx: &mut gpui_kit::App| {
+                    eprintln!("{error}");
+                    placement_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     cx.quit();
-                    return;
-                }
-                match mini::open_mini_at(state.clone(), prefs.mini_on_top, options.offscreen, cx) {
+                };
+                match mini::open_mini_at(state.clone(), prefs.mini_on_top, options.offscreen, on_failure, cx) {
                     Ok(handle) => if let Err(error) = instrument_mini(handle, cx) {
                         eprintln!("{error}");
+                        run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                         cx.quit();
                     },
-                    Err(error) => { eprintln!("{error}"); cx.quit(); }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cx.quit();
+                    }
                 }
         } else {
                 #[cfg(windows)]

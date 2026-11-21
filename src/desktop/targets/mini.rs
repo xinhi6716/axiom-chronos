@@ -51,8 +51,12 @@ pub(crate) fn kind_for(on_top: bool) -> WindowKind {
 
 /// The Shell path also goes through open_mini_at, then adds one perf root.
 /// Startup already instruments the handle in desktop::run.
-pub(crate) fn open_from_shell(state: Entity<AppState>, on_top: bool, cx: &mut App) -> Res<AnyWindowHandle> {
- let handle = mini::open_mini_at(state, on_top, false, cx)?;
+pub(crate) fn open_from_shell(
+ state: Entity<AppState>, on_top: bool,
+ on_failure: impl FnOnce(AnyWindowHandle, Failure, &mut App) + 'static,
+ cx: &mut App,
+) -> Res<AnyWindowHandle> {
+ let handle = mini::open_mini_at(state, on_top, false, on_failure, cx)?;
  handle.update(cx, |_, window, cx| {
   let view = gpui_kit::base::Root::read(window, cx).view().clone();
   let instrumented = cx.new(|_| perf::Root::new(view));
@@ -85,7 +89,11 @@ fn window_options(
 }
 
 /// Opens hidden when a placement is installed; the native verifier alone may show it.
-pub(crate) fn open_window(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
+pub(crate) fn open_window(
+ state: Entity<AppState>, on_top: bool, offscreen: bool,
+ on_failure: impl FnOnce(AnyWindowHandle, Failure, &mut App) + 'static,
+ cx: &mut App,
+) -> Res<AnyWindowHandle> {
  let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
  let placement = place::installed(cx);
  let options = window_options(
@@ -104,19 +112,34 @@ pub(crate) fn open_window(state: Entity<AppState>, on_top: bool, offscreen: bool
  let handle = gpui_kit::open_window(options, cx, move |window, cx| {
   cx.new(|cx| MiniView::new(state, focus, window, cx))
  }).map(|(handle, _)| handle).map_err(|error| Failure::new("window_open", error.to_string()))?;
+ if cx.has_global::<mini::PlacementProbe>() {
+  let mini::PlacementProbe(observe) = cx.remove_global::<mini::PlacementProbe>();
+  observe(Box::new(move |result, cx| finish_placement(handle, result, on_failure, cx)));
+  return Ok(handle);
+ }
  #[cfg(windows)]
  if let Some(chosen) = placement.filter(|_| !cx.is_test()) {
   let scale = handle.update(cx, |_, window, _| window.scale_factor()).unwrap_or(1.);
   let displays = place::display_infos(cx);
   cx.spawn(async move |cx| {
-   let result = place::verify_and_show(&chosen, display_id, window_size, &displays, scale, &previous_windows);
-   if let Err(error) = result {
-    eprintln!("placement {chosen:?} failed: {error}");
-    let _ = cx.update(|cx| { let _ = handle.update(cx, |_, window, _| window.remove_window()); });
-   }
+   let result = place::verify_and_show(&chosen, display_id, window_size, &displays, scale, &previous_windows)
+    .map_err(|error| Failure::new("window_open", format!("placement {chosen:?} failed: {error}")));
+   let _ = cx.update(|cx| finish_placement(handle, result, on_failure, cx));
   }).detach();
  }
  Ok(handle)
+}
+
+fn finish_placement(
+ handle: AnyWindowHandle,
+ result: Res<()>,
+ on_failure: impl FnOnce(AnyWindowHandle, Failure, &mut App),
+ cx: &mut App,
+) {
+ if let Err(error) = result {
+  let _ = handle.update(cx, |_, window, _| window.remove_window());
+  on_failure(handle, error, cx);
+ }
 }
 
 /// Back to the full window, recorded for undo like every other window-mode change.
