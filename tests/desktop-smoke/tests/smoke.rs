@@ -23,7 +23,7 @@ fn first_frame_input_reaches_the_shell_and_is_reported(cx: &mut TestAppContext) 
         cx.set_global(Store::open(true).expect("open temporary settings"));
     });
     for (target, shortcut, expected) in [
-        ("ctrl-k", true, Some("palette-results")),
+        ("ctrl-k", true, Some("palette-scrim")),
         ("x", true, None),
         ("nav-research", false, Some("research.page")),
     ] {
