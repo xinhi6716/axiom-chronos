@@ -100,6 +100,8 @@ sys.exit(child.wait())
 }
 
 fn run_case(control: &str) -> bool {
+    static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let temp = common::temp();
     let home = temp.path();
     let store = home.join("orchestrate/demo");
@@ -134,17 +136,13 @@ fn run_case(control: &str) -> bool {
         .stdout(fs::File::create(&worker_output).unwrap())
         .stderr(fs::File::create(&worker_error).unwrap());
     let mut child = axiom::base::proc::spawn_group(&mut worker).unwrap();
-    let startup_deadline = Instant::now() + Duration::from_secs(30);
-    let mut rolling_deadline = None;
+    let deadline = Instant::now() + Duration::from_secs(8);
     let mut gated = false;
     let mut status = None;
-    while Instant::now() < rolling_deadline.unwrap_or(startup_deadline) {
+    while Instant::now() < deadline {
         let events = fs::read_to_string(store.join("events.jsonl")).unwrap_or_default();
         let claims: Vec<_> = events.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|event| event["kind"] == "module_claimed").collect();
-        if !claims.is_empty() {
-            rolling_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(8));
-        }
         if !gated && claims.iter().any(|event| event["module"] == "later") {
             fs::write(&gate, "release").unwrap();
             gated = true;
