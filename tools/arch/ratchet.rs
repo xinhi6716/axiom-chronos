@@ -378,6 +378,7 @@ type Importers<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<String>>;
 struct LayeredUses<'a> {
     upward: Importers<'a>,
     same_layer: BTreeMap<u64, Importers<'a>>,
+    protocol_dependencies: Importers<'a>,
     workshop_protocol_only: BTreeMap<(&'a str, &'a str), bool>,
 }
 
@@ -400,9 +401,13 @@ fn layered_uses<'a>(
                 ranks.get(module).copied().ok_or_else(|| format!("missing layer for {module}"))
             }
         };
-        let from_rank = rank(from, protocol_file(file))?;
+        let origin = protocol_file(file);
+        let from_rank = rank(from, origin)?;
         let to_rank = rank(to, destination)?;
         let pair = (from, to);
+        if origin.is_some() && to != "base" && destination != origin {
+            layers.protocol_dependencies.entry(pair).or_default().insert(file.to_owned());
+        }
         if from_rank < to_rank {
             layers.upward.entry(pair).or_default().insert(file.to_owned());
         } else if from_rank == to_rank {
@@ -517,6 +522,15 @@ fn ruled_failures(
     }
 
     if final_check {
+        for (&(from, to), files) in &layers.protocol_dependencies {
+            out.push(Diagnostic {
+                rule: "protocol_dependency".into(),
+                modules: vec![from.to_owned(), to.to_owned()],
+                files: files.iter().cloned().collect(),
+                why: "R4 allows protocol files to depend only on base and their own protocol".into(),
+                fix: "move shared definitions to base or pass data from the host".into(),
+            });
+        }
         for group in metrics["sccs"].as_array().into_iter().flatten() {
             let mods: Vec<String> = group.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let gset: BTreeSet<&str> = mods.iter().map(String::as_str).collect();

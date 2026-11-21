@@ -420,6 +420,8 @@ Round 4 Potato 邊界分類（`tools/arch/ruled_r4.json`，基準 `9e991c9c59b54
 
 R4 依引用的定義檔逐筆套用 layer 0，並保留 service／workshop host 的原層級。研究模組只引用 workshop 協定時，該協定可列入最終 fan-out。混用 host 後則按實際 workshop 層級及 bypass 規則檢查。正式入口要求候選基準明列兩種 bypass，即使整合參考早於 R4。
 
+協定解析會追蹤 crate 內可見的轉匯，包含 glob 匯入拉入的 host 符號。`--final` 至多允許協定檔引用 `base` 與同一套協定，對量測到的其他外部引用回報 `protocol_dependency`。同一頂層模組內指向 host 的引用需由共享量測器提供，已列入 R4 整合待辦。
+
 Q4 歷史覆核也比對 `private_service_background` 的七筆共同 file:line，以及 `ignored` 的 31 筆共同列（含理由）。舊記錄另有一筆 `src/desktop/live/accept.rs:547`，是 Rust 量測尚未走訪的 `assert_eq!` 參數。Rust AST 另辨識八筆 TeX 條件式 `cfg_attr(..., ignore)`，而 Python 記錄中三筆來自未展開的巨集樣板。巨集產生的測試跳過仍由 `group_skips` 記錄。
 
 R4 裁定所用的 `acafdfa0` 與此基準之間移除了兩條邊。

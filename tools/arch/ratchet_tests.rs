@@ -285,6 +285,23 @@ fn presentation_bypass_ratchet_refuses_growth_and_allows_protocol() {
             );
         }
     }
+
+    fs::write(
+        repo.join("src/service/mod.rs"),
+        "pub mod client; pub mod protocol; pub mod server; pub(super) use server::Server as RootHost;",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("src/service/protocol.rs"),
+        "pub struct Snapshot; pub(crate) use super::RootHost;",
+    )
+    .unwrap();
+    git_init_and_commit(repo, "re-export a crate-visible alias from the service root");
+    let outcome = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert!(
+        outcome.code == 1 && outcome.stdout.contains("rule: presentation_bypass\n"),
+        "R4: a root pub(super) alias is also visible throughout the crate: {outcome:?}"
+    );
 }
 
 #[test]
@@ -396,7 +413,7 @@ fn r4_final_fan_out_treats_workshop_protocol_as_layer_zero() {
         ("seams.rs", "pub struct Port;"),
         ("paper.rs", "use crate::{base::Id, seams::Port, workshop::Manifest};"),
         ("workshop/mod.rs", "pub mod manifest; pub mod host; pub use manifest::Manifest;"),
-        ("workshop/manifest.rs", "pub struct Manifest; pub use super::host::*;"),
+        ("workshop/manifest.rs", "pub struct Manifest;"),
         ("workshop/host.rs", "pub struct Host;"),
     ] {
         fs::write(repo.join("src").join(path), source).unwrap();
@@ -420,6 +437,7 @@ fn r4_final_fan_out_treats_workshop_protocol_as_layer_zero() {
     let clean = ratchet::check_repo(repo, &bp, &options);
     assert_eq!(clean.code, 0, "R4 final: protocol must fit the lowered fan-out target: {clean:?}");
 
+    fs::write(repo.join("src/workshop/manifest.rs"), "pub struct Manifest; pub use super::host::*;").unwrap();
     fs::write(repo.join("src/paper.rs"), "use crate::{base::Id, seams::Port, workshop::Manifest, workshop::manifest::Host};").unwrap();
     git_init_and_commit(repo, "mix a protocol type with a host type re-exported through the protocol");
     let bad = ratchet::check_repo(repo, &bp, &options);

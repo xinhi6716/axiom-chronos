@@ -141,8 +141,18 @@ impl<'a> ProtocolDefinitions<'a> {
         let mut imports = Vec::new();
         for item in items {
             let name = match item {
-                Item::Use(node) if matches!(node.vis, Visibility::Public(_)) => {
-                    import_paths(&node.tree, &mut Vec::new(), &mut imports);
+                Item::Use(node) => {
+                    let crate_visible = match &node.vis {
+                        Visibility::Public(_) => true,
+                        Visibility::Restricted(scope) => {
+                            scope.path.is_ident("crate")
+                                || (path.len() == 1 && scope.path.is_ident("super"))
+                        }
+                        Visibility::Inherited => false,
+                    };
+                    if crate_visible {
+                        import_paths(&node.tree, &mut Vec::new(), &mut imports);
+                    }
                     continue;
                 }
                 Item::Mod(node) => {
