@@ -223,19 +223,20 @@ impl Wait {
                 self.pid = detail["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
                 self.pid_start = detail["pid_start"].as_u64();
             }
-            if kind == ProgressKind::VerifyEnd {
-                let check_id = &detail["check_id"];
-                if check_id.is_null() || self.verify_ids.insert(check_id.to_string()) {
-                    let slop = &detail["slop"];
-                    self.slop = text(slop, "rule_id").zip(text(slop, "location")).map(|(rule, loc)| {
-                        let (count, since) = self
-                            .slop
-                            .as_ref()
-                            .filter(|(r, l, _, _)| r == rule && l == loc)
-                            .map_or((1, at), |(_, _, count, since)| (count + 1, *since));
-                        (rule.into(), loc.into(), count, since)
-                    });
-                }
+        }
+        if event.kind == ProgressKind::VerifyEnd.as_str() || event.kind == "candidate_slop" {
+            let detail = &data["detail"];
+            let check_id = &detail["check_id"];
+            if check_id.is_null() || self.verify_ids.insert(check_id.to_string()) {
+                let slop = &detail["slop"];
+                self.slop = text(slop, "rule_id").zip(text(slop, "location")).map(|(rule, loc)| {
+                    let (count, since) = self
+                        .slop
+                        .as_ref()
+                        .filter(|(r, l, _, _)| r == rule && l == loc)
+                        .map_or((1, at), |(_, _, count, since)| (count.saturating_add(1), *since));
+                    (rule.into(), loc.into(), count, since)
+                });
             }
         }
     }

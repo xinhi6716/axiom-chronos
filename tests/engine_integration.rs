@@ -293,6 +293,10 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
             .any(|row| row.kind == "verify"),
         "unfixed slop must not reach VERIFY"
     );
+    assert!(base::events::read_events(&f.store, 0).unwrap().iter().any(|event| {
+        event.kind == "candidate_slop" && event.unit.as_deref() == Some("one")
+            && event.data["detail"]["slop"] == json!({"rule_id": "S01", "location": "src/lib.rs:1"})
+    }), "Watch must receive the S01 rule and location");
     assert!(
         exit.is_some_and(|status| status.success()),
         "the supervisor must stop after the lint check: {}",
