@@ -358,6 +358,247 @@ fn retention_spares_project_data() {
     assert!(child.exists());
 }
 
+#[cfg(windows)]
+fn write_aged_log(path: &Path, bytes: &[u8], now_ms: i64) {
+    fs::write(path, bytes).unwrap();
+    let modified =
+        UNIX_EPOCH + Duration::from_millis(now_ms as u64) - Duration::from_secs(31 * 86400);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+#[cfg(windows)]
+fn block_source_unlink(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn routine_cleanup_resumes_interrupted_archive_once() {
+    use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+    use std::io::{Read, Write};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let n = now();
+    let logs = register(home, "logs", Class::Logs, json!({}));
+    let source = logs.join("interrupted.log");
+    let independent = logs.join("independent.log");
+    let original = b"recoverable log\n\0";
+    write_aged_log(&source, original, n);
+    write_aged_log(&independent, original, n);
+    let gz = archive::archived_path(&source);
+    let independent_gz = archive::archived_path(&independent);
+    let mut encoder = GzEncoder::new(
+        fs::File::create(&independent_gz).unwrap(),
+        Compression::default(),
+    );
+    encoder.write_all(original).unwrap();
+    encoder.finish().unwrap();
+    let independent_bytes = fs::read(&independent_gz).unwrap();
+    let plan = || retention::plan(home, &Policy::default(), Mode::Routine, n).unwrap();
+    let execute = |plan: &retention::Plan| {
+        retention::execute(home, plan, n, &AtomicBool::new(false)).unwrap()
+    };
+
+    let blocker = block_source_unlink(&source);
+    let first = execute(&plan());
+    assert_eq!(
+        first.records.len(),
+        1,
+        "only the new publication may be attempted"
+    );
+    assert!(
+        first.records[0].outcome.starts_with("failed:"),
+        "{:?}",
+        first.records
+    );
+    assert_eq!(fs::read(&source).unwrap(), original);
+    let published = fs::read(&gz).expect("gzip publication must precede the sharing failure");
+    let mut decoded = Vec::new();
+    GzDecoder::new(published.as_slice())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, original);
+    drop(blocker);
+    let timestamp = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&gz)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+
+    let retry = plan();
+    assert_eq!(
+        retry
+            .items
+            .iter()
+            .map(|item| item.path.as_path())
+            .collect::<Vec<_>>(),
+        [ledger::normalize(&source).as_path()],
+        "routine planning must select the owned interrupted publication only"
+    );
+    let ledger = Ledger::open(home).unwrap();
+    let lease = ledger.lease(&logs).unwrap();
+    assert_eq!(execute(&retry).records[0].outcome, "skipped: in use");
+    assert_eq!(fs::read(&source).unwrap(), original);
+    drop(lease);
+
+    let completed = execute(&plan());
+    assert_eq!(completed.records.len(), 1);
+    assert_eq!(
+        completed.records[0].outcome, "done",
+        "routine execution must finish the interrupted publication"
+    );
+    assert!(!source.exists());
+    assert_eq!(fs::read(&gz).unwrap(), published);
+    assert_eq!(fs::metadata(&gz).unwrap().modified().unwrap(), timestamp);
+    assert_eq!(archive::read(&source).unwrap(), original);
+    assert!(execute(&plan()).records.is_empty());
+    assert_eq!(fs::read(&independent).unwrap(), original);
+    assert_eq!(fs::read(&independent_gz).unwrap(), independent_bytes);
+    let audit = records(home);
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|record| record.outcome == "done")
+            .count(),
+        1
+    );
+    assert_eq!(
+        audit.last().unwrap().path,
+        ledger::normalize(&source).to_string_lossy()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn archive_sharing_error_surfaces_during_planning_and_execution() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let n = now();
+    let logs = register(home, "logs", Class::Logs, json!({}));
+    let source = logs.join("old.log");
+    write_aged_log(&source, b"keep", n);
+    let plan = || retention::plan(home, &Policy::default(), Mode::Routine, n);
+    let pending = plan().unwrap();
+    let gz = archive::archived_path(&source);
+    fs::write(&gz, b"independent invalid gzip").unwrap();
+    let blocked = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&gz)
+        .unwrap();
+
+    assert!(
+        plan().is_err(),
+        "archive sharing errors must surface during routine planning"
+    );
+    let failed = retention::execute(home, &pending, n, &AtomicBool::new(false)).unwrap();
+    assert!(
+        failed.records[0].outcome.starts_with("failed:"),
+        "{:?}",
+        failed.records
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"keep");
+    drop(blocked);
+
+    assert!(plan().unwrap().items.is_empty());
+    let skipped = retention::execute(home, &pending, n, &AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        skipped.records[0].outcome,
+        "skipped: protected file or archive exists"
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"keep");
+    assert_eq!(fs::read(&gz).unwrap(), b"independent invalid gzip");
+}
+
+#[cfg(windows)]
+#[test]
+fn routine_retry_revalidates_payload_and_archive_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let n = now();
+    let logs = register(home, "logs", Class::Logs, json!({}));
+    let source = logs.join("old.log");
+    let gz = archive::archived_path(&source);
+    write_aged_log(&source, b"before", n);
+    let blocker = block_source_unlink(&source);
+    assert!(archive::compress(&source).is_err());
+    let published = fs::read(&gz).unwrap();
+    drop(blocker);
+
+    let plan = retention::plan(home, &Policy::default(), Mode::Routine, n).unwrap();
+    assert_eq!(
+        plan.items.len(),
+        1,
+        "routine retry must plan the owned publication for revalidation"
+    );
+    let execute = || retention::execute(home, &plan, n, &AtomicBool::new(false)).unwrap();
+    write_aged_log(&source, b"edited", n);
+    let failed = execute();
+    assert!(
+        failed.records[0]
+            .outcome
+            .contains("gzip payload differs from the source"),
+        "{:?}",
+        failed.records
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"edited");
+    assert_eq!(fs::read(&gz).unwrap(), published);
+
+    write_aged_log(&source, b"before", n);
+    let moved = temp.path().join("published.gz");
+    fs::rename(&gz, &moved).unwrap();
+    fs::copy(&moved, &gz).unwrap();
+    assert_eq!(
+        execute().records[0].outcome,
+        "skipped: protected file or archive exists"
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"before");
+    assert_eq!(fs::read(&gz).unwrap(), published);
+
+    fs::remove_file(&gz).unwrap();
+    fs::rename(&moved, &gz).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let retry = || {
+        start.wait();
+        execute()
+    };
+    let (first, second) = std::thread::scope(|threads| {
+        let first = threads.spawn(retry);
+        let second = retry();
+        (first.join().unwrap(), second)
+    });
+    let completed = first
+        .records
+        .iter()
+        .chain(&second.records)
+        .filter(|record| record.outcome == "done")
+        .count();
+    assert_eq!(
+        completed, 1,
+        "competing retries may complete the publication only once"
+    );
+    assert!(!source.exists());
+    assert_eq!(fs::read(&gz).unwrap(), published);
+    assert_eq!(archive::read(&source).unwrap(), b"before");
+}
+
 #[test]
 fn scratch_outside_home_requires_scratch_ancestor_and_class() {
     // The inherited system temp directory may itself be inside a scratch directory.
