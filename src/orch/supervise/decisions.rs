@@ -1,7 +1,7 @@
 use super::{cycle, state};
 use crate::{
     base::{self, Failure, Res},
-    codex::slots,
+    codex::{slots, AppServer},
     orch::{
         self,
         events::{self, Event},
@@ -213,13 +213,47 @@ pub(super) fn dispatch(
         let Some(unit) = t.unit.as_deref() else {
             return record("NOT_RUN", "missing_unit", Value::Null);
         };
-        let result = cycle::review_pack(store, unit, repo).and_then(|_| {
+        let result = (|| {
             let attempt = orch::current_attempt(store, unit)?.ok_or_else(|| {
                 Failure::new("missing_attempt", format!("no review attempt for {unit}"))
             })?;
-            cycle::protected_unavailable(store, unit, &attempt, "review", cycle::NO_CONFINED_LAUNCHER)
-        });
-        return blocked(result.unwrap_or_else(|error| error));
+            let journal = state::load(store)?;
+            let brief = orch::unit_brief(store, unit)?;
+            let rows = orch::evidence(store, unit)?;
+            let verify = rows.iter().rfind(|row| row.kind == "verify");
+            let candidate = if verify.is_some_and(|row| row.commit == orch::snapshot(repo, &brief.scope)) {
+                repo
+            } else {
+                journal.entries.get(unit).and_then(|entry| entry.writer.as_ref())
+                    .map_or(repo, |writer| writer.path.as_path())
+            };
+            let pack = cycle::review_pack(store, unit, candidate)?;
+            if rows.iter().rev().take_while(|row| row.kind != "run").any(|row|
+                row.kind == "review" && row.commit == pack.tree && row.command.starts_with("engine-astra:")
+            ) {
+                return record("DONE", "already_recorded", Value::Null);
+            }
+            let server = AppServer::in_home(cycle::worker_command(home)?, home.to_owned());
+            match (cycle::services()?.run_review)(&server, Some(home), store, unit, candidate) {
+                Ok(Some(verdict)) => record("DONE", "review_recorded", verdict),
+                Ok(None) => record("NOT_APPLICABLE", "reviewer_policy", Value::Null),
+                Err(error) if error.kind == "sandbox_unavailable" => {
+                    Err(cycle::protected_unavailable(store, unit, &attempt, "review", &error.message)?)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        return match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind == "security_403" || (error.kind == "codex_rpc"
+                && (error.message.split(": ").nth(1) == Some("403") || error.message.contains("403 Forbidden"))) => {
+                let error = Failure::new("security_403", error.message);
+                state::set_stopped(store, true)?;
+                events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
+                t.record(store, "INTERRUPTED", &error.kind, json!(error.message))
+            }
+            Err(error) => blocked(error),
+        };
     }
     let packet = match orch::packet::packet(store) {
         Ok(p) if !p.trim().is_empty() => p,
