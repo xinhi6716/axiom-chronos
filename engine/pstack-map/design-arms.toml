@@ -2,12 +2,13 @@
 id = "PM-05"
 module = "design-arms"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 owner = "briefs + design-arms"
-remaining = "Connect the scoped arena record to map lint and the recorded single-change exemption."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/orch/store/map_command.rs::map", "src/orch/decide.rs::decide_once"]
 tests = [
+  { fn = "tests/module_map.rs::final_map_without_two_candidates_refused", first = "beta1-red", red_commit = "276277ee", platforms = ["windows"] },
+  { fn = "tests/module_map.rs::single_file_wish_exemption_recorded", first = "beta1-red", red_commit = "276277ee", platforms = ["windows"] },
   { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::identical_candidates_do_not_count_as_two", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
@@ -45,12 +46,13 @@ tests = [
 id = "PL-156"
 module = "design-arms"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 owner = "playbook-router + briefs + design-arms"
-remaining = "Require the scoped map record in the multi-module feature route."
-code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs", "src/orch/store/map_command.rs::map", "src/orch/decide.rs::decide_once", "src/playbook/arena.rs::map_arena"]
 tests = [
+  { fn = "tests/module_map.rs::final_map_without_two_candidates_refused", first = "beta1-red", red_commit = "276277ee", platforms = ["windows"] },
+  { fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows"] },
   { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::active_arena_is_bound_to_subject_and_input_revision", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::reframe_moves_active_pointer_without_fallback", first = "beta1-red", platforms = ["windows", "linux"] },

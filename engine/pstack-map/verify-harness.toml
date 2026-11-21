@@ -2,11 +2,12 @@
 id = "GD-03"
 module = "verify-harness"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 owner = "verify-harness + briefs + orch-core + accept-gate"
-code = ["src/setup/mod.rs::start", "src/setup/mod.rs::prove", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
+code = ["src/setup/mod.rs::start", "src/setup/mod.rs::prove", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module", "src/cli/mod.rs::orch_upper", "src/orch/evidence/runner.rs::run_scratch"]
 tests = [
+  { fn = "tests/cli.rs::offered_generation_accept_requires_retained_pass", first = "beta1-red", platforms = ["windows"] },
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "beta1-red", red_commit = "4f650a31" },
   { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "beta1-red", red_commit = "29ec684b" },
   { fn = "tests/verify_skill.rs::investigation_setup_never_generates_a_skill", first = "beta1-red", red_commit = "29ec684b" },
@@ -27,7 +28,6 @@ tests = [
   { fn = "tests/verify_skill.rs::cli_setup_recovers_driver_after_supervisor_is_killed", first = "beta1-red", red_commit = "128b1866" },
   { fn = "tests/verify_skill.rs::cli_setup_recovers_with_corrected_cleanup_after_failure", first = "beta1-red", red_commit = "42dd4429" },
 ]
-remaining = "Wire setup prove in the real CLI, pass the resolved wish store from the ACCEPT runner and use the offer in briefs' surface change-map lint."
 
 [[entry]]
 id = "GD-50"
