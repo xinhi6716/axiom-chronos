@@ -296,6 +296,7 @@ impl Render for MiniView {
             .retry(cx.listener(|this, _, _, cx| {
                 this.latch.retry();
                 this.slow = None;
+                this.state.update(cx, |state, cx| state.retry(FeedKind::Runs, cx));
                 cx.notify();
             }))
             .content(move |_, _| content.into_any_element());
