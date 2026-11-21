@@ -1,0 +1,213 @@
+[[entry]]
+id = "GD-03"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + briefs + orch-core + accept-gate"
+code = ["src/setup/mod.rs::start", "src/setup/mod.rs::prove", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
+tests = [
+  { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
+  { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::investigation_setup_never_generates_a_skill", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::setup_replays_after_an_untracked_driver_changes", first = "6b4d533a" },
+  { fn = "tests/verify_skill.rs::setup_recovers_after_legacy_verification_lock_is_left_behind", first = "6b4d533a" },
+  { fn = "tests/verify_skill.rs::setup_rejects_malformed_declaration_even_when_e2e_exists", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::setup_driver_deadline_terminates_hung_stage", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::cli_setup_cancel_stops_the_active_driver", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::generation_module_offered_without_project_declaration", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::generation_module_fails_closed_on_discovery_errors", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::cli_setup_persists_missing_verification_without_project_declaration", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_accepts_only_retained_pass", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::cli_setup_reports_verification_failure_and_starts_later_step", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::concurrent_cli_setup_returns_running_state_without_replaying", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::cli_setup_cancel_runs_cleanup_after_launch", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_accepts_registered_writer_checkout_only", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::cli_setup_reserves_builtin_verification_id", first = "128b1866" },
+  { fn = "tests/verify_skill.rs::cli_setup_recovers_driver_after_supervisor_is_killed", first = "128b1866" },
+  { fn = "tests/verify_skill.rs::cli_setup_recovers_with_corrected_cleanup_after_failure", first = "42dd4429" },
+]
+remaining = "Wire setup prove in the real CLI, pass the resolved wish store from the ACCEPT runner and use the offer in briefs' surface change-map lint."
+
+[[entry]]
+id = "GD-50"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + orch-core"
+code = ["src/verify_harness/run.rs::setup", "src/verify_harness/run.rs::run"]
+tests = [
+  { fn = "tests/verify_skill.rs::generated_skill_proof_run_recorded", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::evidence_survives_cleanup", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::cli_setup_replays_after_retained_evidence_is_damaged", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_replays_legacy_evidence_as_a_journey", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_rejects_missing_invalid_or_overwritten_journey", first = "040ab167" },
+]
+remaining = "Pass the brief's required surface and feature from the real VERIFY path and attach its attempt-bound proof."
+
+[[entry]]
+id = "SK-33"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + briefs + scheduler"
+code = ["src/setup/mod.rs::start", "src/verify_harness/mod.rs::generation_module", "src/verify_harness/run.rs::smoke_ok_for"]
+tests = [
+  { fn = "tests/verify_skill.rs::generated_harness_must_have_launch_doctor_drive_evidence_cleanup", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::smoke_finding_blocks_done_without_harness_run", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::smoke_proof_matches_current_tree_and_attempt", first = "518e6e9b" },
+  { fn = "tests/verify_skill.rs::generation_module_offered_without_project_declaration", first = "e15a2ba0" },
+]
+remaining = "Enforce generation in briefs' surface change-map lint and call the smoke gate before module_verified in the real scheduler."
+
+[[entry]]
+id = "SK-47"
+module = "verify-harness"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/verify_harness/feature_map.rs::lint", "src/verify_harness/run.rs::setup"]
+tests = [
+  { fn = "tests/verify_harness.rs::vendored_feature_map_example_passes_lint", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::feature_file_missing_gotchas_refused", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::feature_index_does_not_count_links_in_fenced_examples", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::feature_index_does_not_count_links_in_inline_code", first = "128b1866" },
+  { fn = "tests/verify_skill.rs::generated_harness_feature_map_linted", first = "29ec684b" },
+]
+
+[[entry]]
+id = "AU-03"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + scheduler"
+code = ["src/verify_harness/repro.rs::repro_gate", "src/verify_harness/repro.rs::verify_existing_fix"]
+tests = [
+  { fn = "tests/verify_harness.rs::fix_unit_refused_without_two_matching_repros", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::existing_fix_switches_to_verify_mode", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::repro_observations_require_retained_artifacts", first = "8688300b" },
+  { fn = "tests/verify_harness.rs::repro_finish_requires_two_matching_successes_and_bounded_patch", first = "518e6e9b" },
+]
+remaining = "Freeze tracker/issue and attempt evidence and call the repro gates before real dispatch and completion."
+
+[[entry]]
+id = "AU-05"
+module = "verify-harness"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "verify-harness + modes-followup"
+code = ["src/verify_harness/repro.rs::repro_gate"]
+tests = [
+  { fn = "tests/verify_harness.rs::fix_unit_refused_without_qualification_record", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::repro_dispatch_requires_captured_media_and_independent_outputs", first = "518e6e9b" },
+]
+remaining = "Supply authenticated triage, claimant and captured-media qualification, draft-only PR action and follow-up from the routine."
+
+[[entry]]
+id = "AU-06"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + modes-followup"
+code = ["src/verify_harness/repro.rs::repro_enabled", "src/verify_harness/repro.rs::verify_existing_fix", "src/verify_harness/feature_map.rs::lint"]
+tests = [
+  { fn = "tests/verify_harness.rs::repro_enable_refused_without_all_adapter_capabilities", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::verify_mode_outcome_enum_two_runs_per_side", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::verify_mode_requires_a_baseline_symptom_after_launch", first = "42dd4429" },
+  { fn = "tests/verify_harness.rs::verify_mode_requires_a_patched_symptom_observation", first = "42dd4429" },
+  { fn = "tests/verify_harness.rs::verify_mode_terminates_hung_driver_and_removes_checkout", first = "8688300b" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_driver_only_patch", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_fixture_only_patch", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_implicit_fixture_change", first = "128b1866" },
+  { fn = "tests/verify_harness.rs::verify_mode_reuses_published_result_after_interruption", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::repro_enablement_rejects_failing_declared_adapter", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::repro_enablement_uses_retained_adapter_proof_of_selected_feature", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::vendored_benny_feature_map_example_passes_lint", first = "29ec684b" },
+]
+remaining = "Wire the routine with the frozen product file scope, a driver that reports the observed symptom on each run, and platform-neutral environment-block evidence."
+
+[[entry]]
+id = "SK-34"
+module = "verify-harness"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "modes-live + modes-followup"
+code = ["src/verify_harness/maintain.rs::maintenance_policy"]
+tests = [{ fn = "tests/verify_harness.rs::maintain_verify_template_daily_covers_verify_chronos", first = "29ec684b" }]
+remaining = "Register and execute the daily maintain-verify routine through the production routine store."
+
+[[entry]]
+id = "SK-50"
+module = "verify-harness"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/verify_harness/maintain.rs::maintenance"]
+tests = [
+  { fn = "tests/verify_harness.rs::maintain_verify_branch_touching_product_code_refused", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::maintain_verify_records_source_and_live_per_feature", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::maintenance_branch_cannot_create_its_own_edit_scope", first = "6b4d533a" },
+  { fn = "tests/verify_harness.rs::maintenance_without_an_edit_blocks_reported_doc_drift", first = "518e6e9b" },
+  { fn = "tests/verify_harness.rs::maintenance_persists_clean_without_changes_or_gaps", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::maintenance_persists_changed_for_in_scope_doc_drift_fix", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::maintenance_refuses_dirty_product_checkout", first = "040ab167" },
+]
+
+[[entry]]
+id = "GD-52"
+module = "verify-harness"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "verify-harness + modes-followup"
+code = ["src/verify_harness/maintain.rs::maintenance", "src/verify_harness/maintain.rs::maintenance_policy"]
+tests = [{ fn = "tests/verify_skill.rs::maintain_routine_never_writes_outside_verify_dir", first = "29ec684b" }]
+remaining = "Schedule the daily routine and have it pass parallel source reads and actual live observations to the validator."
+
+[[entry]]
+id = "PO-42"
+module = "verify-harness"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "verify-harness + briefs"
+code = ["src/verify_harness/run.rs::run"]
+tests = [{ fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "29ec684b" }]
+remaining = "Require real module-map surface ACCEPT and bind proof to production verification."
+
+[[entry]]
+id = "PO-72"
+module = "verify-harness"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "verify-harness + capture-harness + modes-followup"
+code = ["src/verify_harness/maintain.rs::maintenance_policy", "src/verify_harness/maintain.rs::maintenance"]
+tests = [
+  { fn = "tests/verify_harness.rs::maintain_verify_template_daily_covers_verify_chronos", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::chronos_repo_maintain_enabled_after_proving_run", first = "29ec684b" },
+]
+remaining = "Replace the AM-20 fixture with the landed desk-drive receipt and enable the real Chronos routine after proof."
+
+[[entry]]
+id = "PO-138"
+module = "verify-harness"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "verify-harness + orch-core"
+code = ["src/verify_harness/run.rs::run"]
+tests = [
+  { fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::harness_journey_passes_real_ui_receipt_gate", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::harness_journey_rejects_unchecked_writes", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::desktop_verify_refuses_cli_driver", first = "128b1866" },
+]
+remaining = "Propagate the harness check statuses through the authoritative E04/E05 receipt writer."
