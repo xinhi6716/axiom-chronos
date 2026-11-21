@@ -122,14 +122,17 @@ fn check_run(route: &str, settings: &str, model: &str, effort: Option<&str>, rul
     let f = RunFixture::new(route, settings);
     let result = f.run("terra");
     assert_eq!(result["status"], "completed", "{result}");
-    assert_eq!(f.params("thread/start")["model"], model);
+    assert_eq!(f.params("thread/start")["model"], model, "worker launch model");
     assert_eq!(
         f.params("turn/start")
             .get("effort")
             .and_then(|v| v.as_str()),
-        effort
+        effort,
+        "worker launch effort"
     );
-    assert_eq!(read_snapshot(&f.store, "u1").unwrap().unwrap().rule, rule);
+    let snapshot = read_snapshot(&f.store, "u1").unwrap().unwrap();
+    assert_eq!(snapshot.rule, rule);
+    assert_eq!(snapshot.model, model, "recorded worker model");
 }
 #[test]
 fn map_unit_line_applied() {
@@ -162,13 +165,33 @@ fn brief_tier_effort_applied() {
     );
 }
 #[test]
-fn brief_risk_routes_by_rubric() {
+fn worker_route_comes_from_engineer_role_for_trivial_risk() {
     check_run(
         "",
         "RISK trivial",
+        "gpt-6.1-sol",
+        Some("high"),
+        Rule::RiskRubric,
+    );
+}
+#[test]
+fn worker_route_comes_from_engineer_role_for_novel_risk() {
+    check_run(
+        "",
+        "RISK novel",
+        "gpt-6.1-sol",
+        Some("xhigh"),
+        Rule::RiskRubric,
+    );
+}
+#[test]
+fn explicit_terra_route_is_honoured() {
+    check_run(
+        "",
+        "TIER terra\nEFFORT medium\nRISK trivial",
         "gpt-6-terra",
         Some("medium"),
-        Rule::RiskRubric,
+        Rule::Brief,
     );
 }
 #[test]
@@ -325,6 +348,31 @@ fn no_model_no_fallback() {
         "model_not_found"
     );
     assert!(!snapshot_path(d.path(), "u1").exists());
+}
+#[test]
+fn unreadable_module_map_refuses_routing() {
+    let d = attempt_store("default sol/high standard reason");
+    let path = d.path().join("modules.md");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_unusable_module_map(d.path(), "io");
+}
+#[test]
+fn malformed_module_map_refuses_routing() {
+    let d = attempt_store("default sol/high standard reason");
+    std::fs::write(d.path().join("modules.md"), "## m\nPURPOSE broken\n").unwrap();
+    assert_unusable_module_map(d.path(), "invalid_argument");
+}
+fn assert_unusable_module_map(store: &std::path::Path, kind: &str) {
+    let server = axiom::codex::rpc::AppServer::new(vec![]);
+    let b = parse_brief(&brief("RISK trivial")).unwrap();
+    let result = for_attempt(&server, None, store, "u1", "a", "sol", &b, Some("owner-model"));
+    assert_eq!(
+        result.as_ref().err().map(|error| error.kind.as_str()),
+        Some(kind),
+        "unusable module map must refuse worker routing: {result:?}"
+    );
+    assert!(!snapshot_path(store, "u1").exists());
 }
 #[test]
 fn snapshot_reused_for_same_attempt() {
@@ -882,7 +930,7 @@ fn brief_luna_is_below_worker_floor() {
 #[test]
 fn rubric_table_and_floor() {
     for (risk, tier, effort, name) in [
-        (Risk::Trivial, Tier::Terra, Effort::Medium, "trivial"),
+        (Risk::Trivial, Tier::Sol, Effort::High, "trivial"),
         (Risk::Standard, Tier::Sol, Effort::High, "standard"),
         (
             Risk::StateMachine,
@@ -902,12 +950,13 @@ fn rubric_table_and_floor() {
             Effort::Xhigh,
             "prior_failure",
         ),
-        (Risk::Novel, Tier::Astra, Effort::Xhigh, "novel"),
+        (Risk::Novel, Tier::Sol, Effort::Xhigh, "novel"),
     ] {
         let r = rubric(risk);
         assert_eq!(
             (r.tier, r.effort, r.risk, r.reason.as_str()),
-            (tier, effort, Some(risk), format!("rubric {name}").as_str())
+            (tier, effort, Some(risk), format!("rubric {name}").as_str()),
+            "default route for {name}"
         );
         check_rubric(&r).unwrap();
     }
@@ -1012,14 +1061,14 @@ fn brief_and_risk_take_precedence_over_explicit_model() {
         (
             "b",
             "RISK trivial",
-            Tier::Terra,
-            Effort::Medium,
+            Tier::Sol,
+            Effort::High,
             Rule::RiskRubric,
         ),
         (
             "c",
             "RISK novel\nTIER sol",
-            Tier::Astra,
+            Tier::Sol,
             Effort::Xhigh,
             Rule::RiskRubric,
         ),
