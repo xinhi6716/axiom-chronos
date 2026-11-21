@@ -89,6 +89,7 @@ impl Case {
             codex_timeout: Duration::from_secs(60),
             agy_timeout: Duration::from_secs(60),
             schema_dir: self.temp.path().join("schemas"),
+            data_home: self.temp.path().to_path_buf(),
         }
     }
     /// Prompts agy was started with.
@@ -334,13 +335,11 @@ fn a_bad_range_is_refused() {
 
 fn axiom(case: &Case, temp: &tempfile::TempDir, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    command
+    common::set_home(&mut command, case.temp.path())
         .arg("review")
         .args(args)
         .arg("--project")
-        .arg(repo_dir(temp))
-        .env("AXIOM_HOME", case.temp.path())
-        .env("AXIOM_DATA_HOME", case.temp.path());
+        .arg(repo_dir(temp));
     command
 }
 
@@ -427,10 +426,8 @@ fn doctor_lists_agy_as_optional() {
         serde_json::to_string(&common::fake_codex(&[&common::tested_codex_flag()])).unwrap();
     let doctor = |agy: Option<Vec<String>>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        command
+        common::set_home(&mut command, case.temp.path())
             .arg("doctor")
-            .env("AXIOM_HOME", case.temp.path())
-            .env("AXIOM_DATA_HOME", case.temp.path())
             .env("AXIOM_CLAUDE_CMD", &fake)
             .env("AXIOM_CODEX_CMD", &codex)
             .env("AXIOM_WSL_CMD", &fake)
@@ -453,10 +450,9 @@ fn doctor_lists_agy_as_optional() {
         "{text}"
     );
     // A broken agy setting only warns: agy is never required.
-    let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    let output = common::set_home(&mut command, case.temp.path())
         .arg("doctor")
-        .env("AXIOM_HOME", case.temp.path())
-        .env("AXIOM_DATA_HOME", case.temp.path())
         .env("AXIOM_CLAUDE_CMD", &fake)
         .env("AXIOM_CODEX_CMD", &codex)
         .env("AXIOM_WSL_CMD", &fake)

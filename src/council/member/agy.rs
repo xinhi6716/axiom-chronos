@@ -210,9 +210,8 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
         child,
         None,
         limit,
-        ask.stop,
         "argon",
-        ask.raw_path,
+        &ask,
         &mut |_| true,
     ) {
         Ok(f) => f,
@@ -294,9 +293,8 @@ pub(in crate::council) fn ask_agy_stdin(
         child,
         Some(input),
         limit,
-        ask.stop,
         "argon",
-        ask.raw_path,
+        &ask,
         &mut |_| true,
     ) {
         Ok(f) => f,

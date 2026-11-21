@@ -66,7 +66,7 @@ fn hook_processes_record_every_prompt() {
         .map(|i| {
             let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
                 .arg("hook")
-                .env("AXIOM_DATA_HOME", t.path())
+                .env("AXIOM_HOME", t.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())

@@ -159,14 +159,15 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
         &self,
         request: &crate::seams::ClaudeRequest,
     ) -> Res<(serde_json::Value, crate::seams::CallUsage)> {
+        let scope = ReadScope::new(&request.config_home, &request.cwd);
         let (value, usage, fields) = metered_claude_call(
             &Ok(request.command.clone()),
             &request.model,
             request.prompt.clone(),
-            &request.cwd,
+            &scope,
             &request.schema,
             request.timeout,
-            None,
+            &request.data_home,
         )?;
         Ok((
             value,
@@ -189,8 +190,8 @@ pub fn claude_call(
     schema: &Value,
     timeout: Duration,
 ) -> Res<(Value, MemberUsage)> {
-    let (answer, usage, _) = metered_claude_call(command, model, prompt, cwd, schema, timeout, None)?;
-    Ok((answer, usage))
+    let (scope, data_home) = crate::council::member_paths(cwd)?;
+    claude_call_scoped(command, model, prompt, &scope, schema, timeout, &data_home)
 }
 
 pub(crate) fn claude_call_scoped(
@@ -200,9 +201,10 @@ pub(crate) fn claude_call_scoped(
     scope: &ReadScope,
     schema: &Value,
     timeout: Duration,
+    data_home: &Path,
 ) -> Res<(Value, MemberUsage)> {
     let (answer, usage, _) =
-        metered_claude_call(command, model, prompt, &scope.cwd, schema, timeout, Some(scope))?;
+        metered_claude_call(command, model, prompt, scope, schema, timeout, data_home)?;
     Ok((answer, usage))
 }
 
@@ -210,10 +212,10 @@ fn metered_claude_call(
     command: &Res<Vec<String>>,
     model: &str,
     prompt: String,
-    cwd: &Path,
+    scope: &ReadScope,
     schema: &Value,
     timeout: Duration,
-    scope: Option<&ReadScope>,
+    data_home: &Path,
 ) -> Res<(Value, MemberUsage, ReportedTokens)> {
     if let Err(error) = command {
         return Err(error.clone());
@@ -230,13 +232,14 @@ fn metered_claude_call(
         command,
         Ask {
             prompt,
-            cwd,
+            cwd: &scope.cwd,
             readable: &[],
             schema,
             timeout,
             stop: &stop,
             raw_path: None,
             scope,
+            data_home,
         },
         Tools::None,
         &mut meter,
@@ -264,7 +267,7 @@ fn metered_claude_call(
 
 fn ask_claude(
     command: &Res<Vec<String>>,
-    ask: Ask,
+    mut ask: Ask,
     tools: Tools,
     meter: &mut Meter,
     model: &str,
@@ -322,11 +325,10 @@ fn ask_claude(
     let mut usage_in_this_run = false;
     let finished = run_process(
         child,
-        Some(ask.prompt),
+        Some(std::mem::take(&mut ask.prompt)),
         ask.timeout,
-        ask.stop,
         "fable",
-        ask.raw_path,
+        &ask,
         &mut |line| {
             let Ok(event) = serde_json::from_slice::<Value>(line) else {
                 return true;

@@ -509,13 +509,13 @@ fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
     )
     .unwrap();
     let store = axiom::orch::store_for_goal(&home.path, &goal).unwrap();
-    let prior = std::env::var_os("AXIOM_DATA_HOME");
-    std::env::set_var("AXIOM_DATA_HOME", &home.path);
+    let prior = std::env::var_os("CLAUDE_PLUGIN_DATA");
+    std::env::set_var("CLAUDE_PLUGIN_DATA", &home.path);
     let paper = SessionPaper::new(&home.path);
     if let Some(prior) = prior {
-        std::env::set_var("AXIOM_DATA_HOME", prior);
+        std::env::set_var("CLAUDE_PLUGIN_DATA", prior);
     } else {
-        std::env::remove_var("AXIOM_DATA_HOME");
+        std::env::remove_var("CLAUDE_PLUGIN_DATA");
     }
 
     let write = |path: &Path, bytes: &[u8]| {

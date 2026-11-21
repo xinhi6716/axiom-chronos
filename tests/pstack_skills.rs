@@ -685,7 +685,7 @@ fn command(subcommand: &str, input: &str) -> (String, std::process::Output) {
         .args([subcommand, input])
         .current_dir(temp.path())
         .env("AXIOM_HOME", &home)
-        .env("AXIOM_DATA_HOME", &data)
+        .env("CLAUDE_PLUGIN_DATA", &data).env_remove("AXIOM_DATA_HOME")
         .env_remove("ORCH_STORE")
         .env("AXIOM_CLAUDE_CMD", "[\"must-not-launch\"]")
         .env("AXIOM_CODEX_CMD", "[\"must-not-launch\"]")

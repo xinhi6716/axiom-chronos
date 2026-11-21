@@ -395,7 +395,7 @@ fn interrupted_attempt_resume(mode: &str) {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "claim_child", "--nocapture"])
             .env("RESUME_STORE", &f.store).env("RESUME_REPO", &f.repo)
-            .env("AXIOM_HOME", f.temp.path()).env("AXIOM_DATA_HOME", f.temp.path())
+            .env("AXIOM_HOME", f.temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
             .env("RESUME_BRIDGE_HOME", f.temp.path()).env("RESUME_USAGE_MODE", mode);
         if mode == "codex" { child.env("FAKE_USAGE_LIMIT", "1"); }

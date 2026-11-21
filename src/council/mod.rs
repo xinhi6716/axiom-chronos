@@ -333,20 +333,12 @@ pub fn ask_agy_reading(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> CrossReply {
-    argon_reply(
-        command,
-        Ask {
-            prompt: prompt.to_owned(),
-            cwd,
-            readable,
-            schema,
-            timeout,
-            stop,
-            raw_path: None,
-            scope: None,
-        },
-        schema_path,
-    )
+    let (mut scope, data_home) = match member_paths(cwd) {
+        Ok(paths) => paths,
+        Err(error) => return member_setup_error(ARGON_MODEL, error),
+    };
+    scope.files.extend(readable.iter().filter(|path| path.is_file()).cloned());
+    ask_agy_scoped(command, prompt, &scope, schema, schema_path, timeout, stop, &data_home)
 }
 
 pub(crate) fn ask_agy_scoped(
@@ -357,6 +349,7 @@ pub(crate) fn ask_agy_scoped(
     schema_path: &Path,
     timeout: Duration,
     stop: &AtomicBool,
+    data_home: &Path,
 ) -> CrossReply {
     argon_reply(command, Ask {
         prompt: prompt.to_owned(),
@@ -366,7 +359,8 @@ pub(crate) fn ask_agy_scoped(
         timeout,
         stop,
         raw_path: None,
-        scope: Some(scope),
+        scope,
+        data_home,
     }, schema_path)
 }
 
@@ -392,18 +386,36 @@ pub fn ask_fable_once(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> CrossReply {
+    let (scope, data_home) = match member_paths(cwd) {
+        Ok(paths) => paths,
+        Err(error) => return member_setup_error(FABLE_MODEL, error),
+    };
+    ask_fable_scoped(setup, prompt, &scope, readable, schema, timeout, stop, &data_home)
+}
+
+pub(crate) fn ask_fable_scoped(
+    setup: &Setup,
+    prompt: &str,
+    scope: &base::proc::ReadScope,
+    readable: &[PathBuf],
+    schema: &Value,
+    timeout: Duration,
+    stop: &AtomicBool,
+    data_home: &Path,
+) -> CrossReply {
     let mut meter = Meter::single_call();
     let answer = ask_fable(
         &setup.fable,
         Ask {
             prompt: prompt.to_owned(),
-            cwd,
+            cwd: &scope.cwd,
             readable,
             schema,
             timeout,
             stop,
             raw_path: None,
-            scope: None,
+            scope,
+            data_home,
         },
         Tools::ReadOnly,
         &mut meter,
@@ -416,6 +428,24 @@ pub fn ask_fable_once(
         model: Some(FABLE_MODEL.into()),
         detail: answer.detail,
     }
+}
+
+fn member_setup_error(model: &str, error: Failure) -> CrossReply {
+    CrossReply {
+        status: Status::Failed,
+        output: None,
+        raw: None,
+        tokens: 0,
+        model: Some(model.into()),
+        detail: Some(error.to_string()),
+    }
+}
+
+#[track_caller]
+fn member_paths(cwd: &Path) -> Res<(base::proc::ReadScope, PathBuf)> {
+    let config_home = base::axiom_home()?;
+    let data_home = base::configured_data_home()?.unwrap_or_else(|| config_home.clone());
+    Ok((base::proc::ReadScope::new(&config_home, cwd), data_home))
 }
 // END research-program single Fable call
 /// The longest prompt `ask_agy` accepts, in UTF-16 units; it travels on the command line.

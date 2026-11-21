@@ -92,7 +92,8 @@ impl AppServer {
                 "invalid sandbox, empty brief, or empty model",
             ));
         }
-        let limit = slots::from_env()?;
+        let slots_home = self.slot_home()?;
+        let limit = slots::cap(slots_home)?;
         let cancellation = self.cancellation.load(Ordering::Acquire);
         let cancelled = || {
             self.cancellation.load(Ordering::Acquire) != cancellation
@@ -115,7 +116,6 @@ impl AppServer {
                 Ok(())
             }
         };
-        let slots_home = self.slots_home.as_ref().map_err(Clone::clone)?;
         let slot = slots::acquire(slots_home, limit, &mut wait, || stopped());
         let _slot = match slot {
             Ok(slot) => slot,

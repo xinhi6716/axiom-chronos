@@ -17,7 +17,7 @@ pub(super) fn isolated_home(full_name: &str) -> bool {
     crate::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let mut command = base::proc::cmd(std::env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"])
-        .env("AXIOM_LIB_HOME_CHILD", name).env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());
+        .env("AXIOM_LIB_HOME_CHILD", name).env("AXIOM_HOME", home.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
     let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
     for (variable, fake) in [("AXIOM_CLAUDE_CMD", "fake_claude"), ("AXIOM_AGY_CMD", "fake_member"), ("AXIOM_CODEX_CMD", "fake_codex")] {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes").join(format!("{fake}.py"));
@@ -58,7 +58,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut command = base::proc::cmd(std::env::current_exe().unwrap());
         command.args(["--exact", "council::commands::tests::unset_member_overrides_refuse_real_binaries", "--nocapture"])
-            .env("AXIOM_COMMAND_REFUSAL_CHILD", "1").env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path());
+            .env("AXIOM_COMMAND_REFUSAL_CHILD", "1").env("AXIOM_HOME", home.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
         for (variable, _) in variables { command.env_remove(variable); }
         let output = command.output().unwrap();
         assert!(output.status.success(), "unset_member_overrides_refuse_real_binaries: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

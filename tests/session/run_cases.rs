@@ -131,7 +131,12 @@ fn execute(
         std::fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap(),
         std::fs::canonicalize(temp.path()).unwrap()
     );
-    assert_eq!(record["env"]["AXIOM_DATA_HOME"], home.to_str().unwrap());
+    if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() == Ok("1") {
+        assert!(record["env"]["AXIOM_DATA_HOME"].is_null());
+        assert_eq!(record["env"]["CLAUDE_PLUGIN_DATA"], home.to_str().unwrap());
+    } else {
+        assert_eq!(record["env"]["AXIOM_DATA_HOME"], home.to_str().unwrap());
+    }
     assert_eq!(record["env"]["AXIOM_HEADLESS"], "1");
     assert_eq!(record["env"]["AXIOM_BIN"], config.bin.to_str().unwrap());
     assert!(record["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"].is_null());

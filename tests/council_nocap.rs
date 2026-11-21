@@ -34,7 +34,7 @@ fn child(name: &str, nan: bool, snapshot: Option<&Path>) -> Output {
         .env("AXIOM_NOCAP_CHILD", name)
         .env("AXIOM_HOME", temp.path())
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-        .env("AXIOM_DATA_HOME", temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&common::fake("fake_member")).unwrap())
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake("fake_codex")).unwrap())

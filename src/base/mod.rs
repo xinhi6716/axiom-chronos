@@ -127,17 +127,12 @@ pub fn on_path(executable: &str) -> Option<String> {
 }
 #[track_caller]
 pub fn axiom_home() -> Res<PathBuf> {
+    forbid_data_home_override()?;
     if let Some(home) = std::env::var_os("AXIOM_HOME").filter(|s| !s.is_empty()) {
-        return Ok(PathBuf::from(home));
+        return checked_home(home.into());
     }
-    if std::env::var_os("AXIOM_TEST_FORBID_DEFAULT_HOME").is_some_and(|value| value == "1") {
-        return Err(Failure::new(
-            "default_home_forbidden",
-            format!(
-                "AXIOM_TEST_FORBID_DEFAULT_HOME blocked the default Axiom home at {}. Set AXIOM_HOME to a temporary directory.",
-                std::panic::Location::caller()
-            ),
-        ));
+    if test_home_guard() {
+        return Err(forbidden_home("blocked the default Axiom home"));
     }
     Ok(PathBuf::from(
         std::env::var_os("USERPROFILE")
@@ -148,16 +143,110 @@ pub fn axiom_home() -> Res<PathBuf> {
 }
 #[track_caller]
 pub fn data_home() -> Res<PathBuf> {
-    match configured_data_home() {
+    match configured_data_home()? {
         Some(home) => Ok(home),
         None => axiom_home(),
     }
 }
-pub(crate) fn configured_data_home() -> Option<PathBuf> {
-    std::env::var_os("AXIOM_DATA_HOME")
+#[track_caller]
+pub(crate) fn configured_data_home() -> Res<Option<PathBuf>> {
+    forbid_data_home_override()?;
+    let configured = std::env::var_os("AXIOM_DATA_HOME")
         .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var_os("CLAUDE_PLUGIN_DATA").filter(|s| !s.is_empty()))
-        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CLAUDE_PLUGIN_DATA").filter(|s| !s.is_empty()));
+    match configured {
+        Some(home) => Ok(Some(checked_home(home.into())?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn test_home_guard() -> bool {
+    std::env::var_os("AXIOM_TEST_FORBID_DEFAULT_HOME").is_some_and(|value| value == "1")
+}
+
+#[track_caller]
+fn forbid_data_home_override() -> Res<()> {
+    if test_home_guard() && std::env::var_os("AXIOM_DATA_HOME").is_some() {
+        return Err(forbidden_home("refused AXIOM_DATA_HOME"));
+    }
+    Ok(())
+}
+
+#[track_caller]
+fn forbidden_home(reason: &str) -> Failure {
+    Failure::new(
+        "default_home_forbidden",
+        format!(
+            "AXIOM_TEST_FORBID_DEFAULT_HOME {reason} at {}. Set AXIOM_HOME to a temporary directory.",
+            std::panic::Location::caller()
+        ),
+    )
+}
+
+#[track_caller]
+fn checked_home(home: PathBuf) -> Res<PathBuf> {
+    if !test_home_guard() {
+        return Ok(home);
+    }
+    let unreadable = "could not verify the Axiom home path";
+    let Some(resolved) = canonical_home(&home) else {
+        return Err(forbidden_home(unreadable));
+    };
+    let profiles = [
+        std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()).map(PathBuf::from),
+        std::env::var_os("HOME").filter(|p| !p.is_empty()).map(PathBuf::from),
+        std::env::home_dir(),
+    ];
+    for profile in profiles.into_iter().flatten() {
+        let Some(real_profile) = canonical_home(&profile) else {
+            return Err(forbidden_home(unreadable));
+        };
+        let Some(default_home) = canonical_home(&profile.join(".axiom")) else {
+            return Err(forbidden_home(unreadable));
+        };
+        if resolved == real_profile || home_starts_with(&resolved, &default_home) {
+            return Err(forbidden_home("blocked a path to the user's real home"));
+        }
+    }
+    Ok(home)
+}
+
+fn canonical_home(path: &Path) -> Option<PathBuf> {
+    use std::{io::ErrorKind, path::Component};
+    let absolute = std::path::absolute(path).ok()?;
+    let mut missing = Vec::new();
+    for ancestor in absolute.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(mut path) => {
+                for component in missing.into_iter().rev() {
+                    match component {
+                        Component::ParentDir => {
+                            path.pop();
+                        }
+                        _ => path.push(component.as_os_str()),
+                    }
+                }
+                return Some(path);
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                missing.push(ancestor.components().next_back()?);
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn home_starts_with(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut parts = path.components();
+        root.components().all(|root| {
+            parts.next().is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+        })
+    }
+    #[cfg(not(windows))]
+    path.starts_with(root)
 }
 pub fn require_slug(name: &str, value: &str) -> Res<()> {
     let b = value.as_bytes();

@@ -86,6 +86,8 @@ pub struct ClaudeRequest {
     pub model: String,
     pub prompt: String,
     pub cwd: PathBuf,
+    pub config_home: PathBuf,
+    pub data_home: PathBuf,
     pub schema: Value,
     pub timeout: Duration,
 }

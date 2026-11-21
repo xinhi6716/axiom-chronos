@@ -249,6 +249,8 @@ mod tests {
             model: "claude-experimental-x".into(),
             prompt: "compose adapter test".into(),
             cwd: dir.path().to_owned(),
+            config_home: dir.path().to_owned(),
+            data_home: dir.path().to_owned(),
             schema: json!({"type":"object","required":["answer"]}),
             timeout: Duration::from_secs(15),
         };

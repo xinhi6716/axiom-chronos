@@ -15,7 +15,7 @@ fn no_cap_variables_change_nothing() {
             .args(["--exact", "no_cap_variables_change_nothing", "--nocapture"])
             .env("AXIOM_TEST_NO_CAP_CHILD", "1")
             .env("AXIOM_HOME", home.path())
-            .env("AXIOM_DATA_HOME", home.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .output()
             .unwrap();
         assert!(
@@ -509,7 +509,7 @@ fn isolated_home(full_name: &str) -> bool {
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     if matches!(name.rsplit("::").next().unwrap(), "every_round_negative_control" | "usage_negative_control"
         | "malformed_a_negative" | "malformed_b_negative" | "malformed_c_negative") {

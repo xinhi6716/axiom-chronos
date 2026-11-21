@@ -91,10 +91,10 @@ impl Bridge {
     pub fn codex(&self) -> Res<Arc<AppServer>> {
         let mut lock = self.codex.lock().unwrap_or_else(|e| e.into_inner());
         if lock.is_none() {
-            let server = AppServer::new(self.config.codex.clone()?);
+            let command = self.config.codex.clone()?;
             let server = match &self.config.data_home {
-                Some(home) => server.with_slots_home(home.clone()),
-                None => server,
+                Some(home) => AppServer::in_home(command, home.clone()),
+                None => AppServer::new(command),
             };
             *lock = Some(Arc::new(server));
         }

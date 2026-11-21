@@ -73,7 +73,7 @@ pub fn lane_target(lane: usize) -> Res<PathBuf> {
 }
 
 fn build_lane_home(lane: usize) -> Res<PathBuf> {
-    match base::configured_data_home() {
+    match base::configured_data_home()? {
         Some(home) => Ok(home),
         None => {
             let home = base::axiom_home()?;

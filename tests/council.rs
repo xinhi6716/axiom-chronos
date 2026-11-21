@@ -482,7 +482,7 @@ fn invalid_rounds_refuse_start_before_any_child() {
             let record = temp.path().join("record.json");
             let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
                 .env("AXIOM_HOME", temp.path())
-                .env("AXIOM_DATA_HOME", temp.path())
+                .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
                 .env(
                     "AXIOM_CLAUDE_CMD",
                     serde_json::to_string(&common::fake("fake_claude")).unwrap(),
@@ -684,7 +684,7 @@ fn case_uses_an_isolated_home() {
     if crate::isolated_home(concat!(module_path!(), "::case_uses_an_isolated_home")) { return; }
     let case = Case::new();
     assert_eq!(base::axiom_home().unwrap(), case.home, "council ledger must resolve the Case temp home");
-    assert_eq!(std::env::var_os("AXIOM_DATA_HOME").unwrap(), case.home.as_os_str(), "Case data home must be isolated");
+    assert_eq!(base::data_home().unwrap(), case.home, "Case data home must be isolated");
 }
 
 #[test]
@@ -1421,7 +1421,7 @@ fn launch(
 ) -> (Value, std::process::Output) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
     c.env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove(council::ENV)
         .env(
             "AXIOM_CLAUDE_CMD",
@@ -1575,7 +1575,7 @@ fn the_advanced_research_flag_is_refused_on_resume() {
     let temp = common::temp();
     let o = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .env("AXIOM_HOME", temp.path())
-        .env("AXIOM_DATA_HOME", temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .args(["wish", "--resume", "abc", "--advanced-research"])
         .stdin(Stdio::null())
         .output()
@@ -1592,7 +1592,7 @@ fn the_bridge_process_serves_the_tool_only_with_the_switch() {
         let temp = common::temp();
         let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
         c.arg("bridge")
-            .env("AXIOM_DATA_HOME", temp.path())
+            .env("AXIOM_HOME", temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env_remove(council::ENV)
             .env("AXIOM_CLAUDE_CMD", "[\"no-such-claude\"]")
             .env("AXIOM_AGY_CMD", "[\"no-such-agy\"]")
@@ -1633,7 +1633,7 @@ fn cli_rejects_removed_cap_flags() {
         let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(["wish", "--advanced-research", flag, "20", "fix"])
             .env("AXIOM_HOME", temp.path())
-            .env("AXIOM_DATA_HOME", temp.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -1656,7 +1656,7 @@ fn cli_keeps_rounds_and_ignores_old_cap_variables() {
             "fix",
         ])
         .env("AXIOM_HOME", temp.path())
-        .env("AXIOM_DATA_HOME", temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env(
             "AXIOM_CLAUDE_CMD",
             serde_json::to_string(&common::fake("fake_claude")).unwrap(),
@@ -1684,7 +1684,7 @@ fn bridge_refuses_invalid_environment_without_serving_or_calling_members() {
         let temp = common::temp();
         let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
             .arg("bridge")
-            .env("AXIOM_DATA_HOME", temp.path())
+            .env("AXIOM_HOME", temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env(council::ENV, "1")
             .env(name, value)
             .env("AXIOM_CLAUDE_CMD", "[\"no-real-claude\"]")
@@ -1972,7 +1972,7 @@ fn isolated_home(full_name: &str) -> bool {
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
         .env("AXIOM_CASE_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

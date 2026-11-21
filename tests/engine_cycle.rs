@@ -202,7 +202,7 @@ fn crash_points_abort() {
         let f = Fixture::new(&[("one", "echo ok")], "echo ok");
         f.inline();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        cmd.arg("bridge").env("AXIOM_DATA_HOME", f.temp.path()).env("AXIOM_HOME", f.temp.path())
+        common::set_home(&mut cmd, f.temp.path()).arg("bridge")
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake("fake_codex")).unwrap())
             .env_remove("ORCH_STORE").env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

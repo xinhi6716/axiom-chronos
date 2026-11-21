@@ -24,7 +24,7 @@ pub fn p95_on_150_units(accept_only: bool) {
                 continue;
             }
             let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
-            cli.current_dir(&fixture.repo).env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
+            crate::common::set_home(&mut cli, &home).current_dir(&fixture.repo)
                 .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&fixture.store).arg("--json").args(&args);
             let start = Instant::now();
             let out = cli.output().unwrap();

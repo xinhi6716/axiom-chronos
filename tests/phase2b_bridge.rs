@@ -30,9 +30,8 @@ impl Fixture {
         Self { temp, store }
     }
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .env("AXIOM_HOME", self.temp.path())
-            .env("AXIOM_DATA_HOME", self.temp.path())
+        let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+        common::set_home(&mut command, self.temp.path())
             .env_remove("ORCH_STORE")
             .args(args)
             .output()

@@ -42,18 +42,22 @@ pub struct Config {
     pub agy: Res<Vec<String>>,
     pub codex_timeout: Duration,
     pub agy_timeout: Duration,
+    pub data_home: PathBuf,
     /// Where the verdict schema file agy reads is written.
     pub schema_dir: PathBuf,
 }
 impl Config {
     #[track_caller]
     pub fn from_env() -> Res<Self> {
+        let home = base::axiom_home()?;
+        let data_home = base::configured_data_home()?.unwrap_or_else(|| home.clone());
         Ok(Self {
             codex: council::commands::resolve("AXIOM_CODEX_CMD", "codex"),
             agy: council::commands::resolve("AXIOM_AGY_CMD", "agy"),
             codex_timeout: Duration::from_secs(900),
             agy_timeout: Duration::from_secs(600),
-            schema_dir: base::axiom_home()?.join("review"),
+            schema_dir: home.join("review"),
+            data_home,
         })
     }
 }
@@ -353,7 +357,7 @@ fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &V
         Ok(scope) => scope,
         Err(err) => return Attempt::Failed(err),
     };
-    let server = AppServer::new(command).with_slots_home(scope.home.clone())
+    let server = AppServer::in_home(command, config.data_home.clone())
         .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
     let model = match server.resolve_model("astra") {
         Ok(model) => model,
@@ -445,6 +449,7 @@ fn try_agy(
         &schema_path,
         config.agy_timeout,
         stop,
+        &config.data_home,
     );
     match (reply.status, reply.output) {
         (Status::Ok, Some(out)) => Ok(review_of(

@@ -64,7 +64,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
         command
             .env("AXIOM_HOME", &self.home)
-            .env("AXIOM_DATA_HOME", &self.home)
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_FAKE_DISK", &self.disk)
             .env("AXIOM_DISK_POLL_MS", "10")
             .env(

@@ -23,6 +23,7 @@ fn overflowing_provider_counts_are_unknown_in_the_turn_receipt() {
 
 struct Dirs {
     _root: tempfile::TempDir,
+    scope: crate::base::proc::ReadScope,
     cwd: PathBuf,
     file: PathBuf,
     outside: PathBuf,
@@ -43,6 +44,7 @@ fn dirs() -> Dirs {
     std::fs::write(&schema_path, shape.to_string()).unwrap();
     Dirs {
         log: root.path().join("log.jsonl"),
+        scope: crate::base::proc::ReadScope::new(root.path(), &cwd),
         _root: root,
         cwd,
         file,
@@ -71,7 +73,8 @@ impl Dirs {
             timeout: Duration::from_secs(30),
             stop,
             raw_path: None,
-            scope: None,
+            scope: &self.scope,
+            data_home: self._root.path(),
         }
     }
     fn argv(&self) -> Vec<String> {

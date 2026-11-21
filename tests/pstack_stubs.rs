@@ -189,7 +189,7 @@ impl Cli {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(args)
             .env("AXIOM_HOME", self.home.path())
-            .env("AXIOM_DATA_HOME", self.data.path())
+            .env("CLAUDE_PLUGIN_DATA", self.data.path()).env_remove("AXIOM_DATA_HOME")
             .env_remove("ORCH_STORE")
             .current_dir(self.root.path())
             .stdin(Stdio::null())
@@ -600,7 +600,7 @@ fn compile_time_table() {
     let _: fn(Box<dyn ClaudeCall>) -> Res<()> = seams::install_claude_call;
     let _: fn() -> Res<&'static dyn ClaudeCall> = seams::claude_call;
     let _: fn(&dyn ClaudeCall, &ClaudeRequest) -> Res<(Value, CallUsage)> = |c, r| c.call(r);
-    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
+    let _ = ClaudeRequest { command: vec![], model: String::new(), prompt: String::new(), cwd: PathBuf::new(), config_home: PathBuf::new(), data_home: PathBuf::new(), schema: Value::Null, timeout: Duration::ZERO };
     let _ = CallUsage { model: String::new(), usd: None::<f64>, input_tokens: None::<u64>, output_tokens: None::<u64> };
     let _: fn(Box<dyn RepoOps>) -> Res<()> = seams::install_repo_ops;
     let _: fn() -> Res<&'static dyn RepoOps> = seams::repo_ops;

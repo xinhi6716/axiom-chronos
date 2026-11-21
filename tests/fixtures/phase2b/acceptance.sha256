@@ -2,3 +2,4 @@
 b06ad93a6c046aa71503ec76ba3dd5b21596030ea260846b430ad20956273b2d phase 11: fixture brief gains RISK trivial because unrouted briefs are refused as routing_missing; no test name or assertion changed
 bd8c24002e770323fddc4c0448bba3bac5575af322f1884c9721596057523ecc int4: f12cb6a3 uses the composed attempt-bound proof fixture for adjudication; all four acceptance names and outcomes retained
 9d5288c4fac9f7a3778ec84cc170a21f90270c7365989dd30641d99a5651a22f AM-2026-11-21-68 pins cab6a01d's explicit-home fixture under AM-45(a), preserving the four acceptance test names and assertions
+0d310500b1a9e526e5028030ab5f8c81ffe21b90527c8a03d44287d98b9d3ece AM-2026-11-21-72 guarded temp-home fixtures; names and assertions unchanged

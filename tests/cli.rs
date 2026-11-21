@@ -44,7 +44,7 @@ fn preview_cases() -> (bool, bool) {
         for isolate in [false,true] {
             if isolate && sandbox.is_err() {continue;}
             let mut cli=Command::new(&executable);
-            cli.current_dir(&repo).env("AXIOM_HOME",home).env("AXIOM_DATA_HOME",home).env("ORCH_STORE",&store)
+            cli.current_dir(&repo).env("AXIOM_HOME",home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA").env("ORCH_STORE",&store)
                 .env("HTTP_PROXY",&remote).env("HTTPS_PROXY",&remote).env("ALL_PROXY",&remote).env("GH_HOST",&address)
                 .args(["orch","--json"]).args(*args).arg("--dry-run");
             let (status, stdout, stderr) = if isolate {

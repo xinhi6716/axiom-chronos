@@ -445,15 +445,13 @@ fn run_process(
     mut launch: crate::sandbox::provider::Child,
     stdin: Option<String>,
     timeout: Duration,
-    stop: &AtomicBool,
     member: &str,
-    raw_path: Option<&Path>,
+    ask: &Ask<'_>,
     on_line: &mut dyn FnMut(&[u8]) -> bool,
 ) -> std::io::Result<Finished> {
-    let home = crate::base::data_home().map_err(std::io::Error::other)?;
     let child = &mut launch.process;
     // Reporting failure must not abort a paid call or invent an occupancy.
-    let _running = super::running::Member::start(&home, member).ok();
+    let _running = super::running::Member::start(ask.data_home, member).ok();
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
@@ -498,7 +496,7 @@ fn run_process(
     let mut raw_file: Option<std::fs::File> = None;
     let mut exited_at = None;
     let end = loop {
-        if stop.load(Ordering::SeqCst) {
+        if ask.stop.load(Ordering::SeqCst) {
             let _ = child.kill();
             break End::Stopped;
         }
@@ -508,7 +506,7 @@ fn run_process(
         }
         match lines.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => {
-                if let Some(path) = raw_path {
+                if let Some(path) = ask.raw_path {
                     let write = (|| -> std::io::Result<()> {
                         if raw_file.is_none() {
                             raw_file = Some(std::fs::File::create(path)?);
@@ -562,10 +560,7 @@ fn launch_member(
     ask: &Ask<'_>,
     config: Option<&Path>,
 ) -> Res<crate::sandbox::provider::Child> {
-    let mut scope = match ask.scope {
-        Some(scope) => scope.clone(),
-        None => crate::base::proc::ReadScope::new(&crate::base::axiom_home()?, ask.cwd),
-    };
+    let mut scope = ask.scope.clone();
     scope.files.extend(ask.readable.iter().filter(|p| p.is_file()).cloned());
     scope.files.extend(config.map(Path::to_path_buf));
     crate::council::sandbox_guard::launch(provider, &argv[..configured], &argv[configured..], &scope)
@@ -628,7 +623,8 @@ pub(super) struct Ask<'a> {
     pub timeout: Duration,
     pub stop: &'a AtomicBool,
     pub raw_path: Option<&'a Path>,
-    pub scope: Option<&'a crate::base::proc::ReadScope>,
+    pub scope: &'a crate::base::proc::ReadScope,
+    pub data_home: &'a Path,
 }
 
 /// What a Claude member may use. There is no variant that writes or runs commands.

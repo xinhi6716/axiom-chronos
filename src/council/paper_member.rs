@@ -1,15 +1,15 @@
 //! Paper-specific research members, isolated from council calls.
 use super::{
     member::{ask_agy, ask_agy_stdin, ask_fable_model, Answer, Ask, Meter, Tools},
-    Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
+    member_paths, Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
 };
 use crate::{
-    base::Res,
+    base::{proc::ReadScope, Res},
     paper::members::PaperMember,
     research_program::investigation::{MemberCall, MemberReply, ResearchMember},
     usage::pools::HYDROGEN_XHIGH,
 };
-use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
+use std::{path::{Path, PathBuf}, sync::atomic::AtomicBool, time::Duration};
 
 pub struct PaperFable {
     command: Res<Vec<String>>,
@@ -78,7 +78,7 @@ fn prepare(call: &MemberCall) -> Result<PathBuf, String> {
 }
 /// Paper members keep tools off: the paper runner puts every evidence file and the schema in
 /// the prompt, so there is nothing for them to read.
-fn ask<'a>(call: &'a MemberCall, stop: &'a AtomicBool) -> Ask<'a> {
+fn ask<'a>(call: &'a MemberCall, stop: &'a AtomicBool, scope: &'a ReadScope, data_home: &'a Path) -> Ask<'a> {
     Ask {
         prompt: call.prompt.clone(),
         cwd: &call.out_dir,
@@ -87,7 +87,8 @@ fn ask<'a>(call: &'a MemberCall, stop: &'a AtomicBool) -> Ask<'a> {
         timeout: Duration::from_secs(call.timeout_s),
         stop,
         raw_path: None,
-        scope: None,
+        scope,
+        data_home,
     }
 }
 impl ResearchMember for PaperFable {
@@ -100,6 +101,10 @@ impl ResearchMember for PaperFable {
 }
 impl PaperMember for PaperFable {
     fn call_model(&self, call: &MemberCall, model: &str, stop: &AtomicBool) -> MemberReply {
+        let (scope, data_home) = match member_paths(&call.out_dir) {
+            Ok(paths) => paths,
+            Err(error) => return reply(failed(error.to_string()), "fable", model, None),
+        };
         let mut meter = match Meter::open(&self.ledger, "paper", self.cap_usd) {
             Ok(meter) => meter,
             Err(e) => return reply(failed(e.message), "fable", model, None),
@@ -109,7 +114,7 @@ impl PaperMember for PaperFable {
         }
         let answer = ask_fable_model(
             &self.command,
-            ask(call, stop),
+            ask(call, stop, &scope, &data_home),
             Tools::None,
             &mut meter,
             model,
@@ -131,14 +136,18 @@ impl ResearchMember for PaperGemini {
 }
 impl PaperMember for PaperGemini {
     fn call_model(&self, call: &MemberCall, model: &str, stop: &AtomicBool) -> MemberReply {
+        let (scope, data_home) = match member_paths(&call.out_dir) {
+            Ok(paths) => paths,
+            Err(error) => return reply(failed(error.to_string()), "gemini", model, None),
+        };
         let path = match prepare(call) {
             Ok(path) => path,
             Err(e) => return reply(failed(e), "gemini", model, None),
         };
         let mut answer = if call.prompt.encode_utf16().count() <= AGY_PROMPT_LIMIT {
-            ask_agy(&self.command, ask(call, stop), &path, model)
+            ask_agy(&self.command, ask(call, stop, &scope, &data_home), &path, model)
         } else {
-            ask_agy_stdin(&self.command, ask(call, stop), &path, model)
+            ask_agy_stdin(&self.command, ask(call, stop, &scope, &data_home), &path, model)
         };
         let mut meter = match Meter::open(&call.out_dir.join("spend.json"), "paper", f64::INFINITY)
         {

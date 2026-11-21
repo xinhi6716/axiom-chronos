@@ -91,7 +91,7 @@ fn setup_preflight_pauses_and_retries() {
             .env("AXIOM_STORAGE_SITES_CHILD", "1")
             .env("AXIOM_FAKE_DISK", &disk)
             .env("AXIOM_HOME", t.path())
-            .env("AXIOM_DATA_HOME", t.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .status()
             .unwrap()
             .success());

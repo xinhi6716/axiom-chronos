@@ -453,7 +453,7 @@ fn stdin_invalid_and_unknown_exit_zero() {
             .env("HOOK_STDIN_CHILD", "1")
             .env("AXIOM_HEADLESS", "1")
             .env("AXIOM_HOME", d.path())
-            .env("AXIOM_DATA_HOME", d.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -495,7 +495,7 @@ fn hook_process(home: &Path, plugin: Option<&Path>, event: &Value) -> Value {
     command
         .arg("hook")
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove("AXIOM_HEADLESS")
         .env_remove("CLAUDE_PLUGIN_ROOT")
         .stdin(Stdio::piped())

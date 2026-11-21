@@ -40,7 +40,7 @@ struct Connection {
 pub struct AppServer {
     command: Vec<String>,
     launcher: Option<Box<Launcher>>,
-    pub(super) slots_home: Res<std::path::PathBuf>,
+    slots_home: Res<PathBuf>,
     connection: Mutex<Option<Arc<Connection>>>,
     start: Mutex<()>,
     ids: AtomicU64,
@@ -76,15 +76,23 @@ impl AppServer {
             })
     }
     // extreme-mode end
+    #[track_caller]
     pub fn new(command: Vec<String>) -> Self {
         Self::with_request_timeout(command, None)
     }
     #[doc(hidden)]
+    #[track_caller]
     pub fn with_request_timeout(command: Vec<String>, timeout: Option<Duration>) -> Self {
+        Self::configured(command, timeout, super::slots::home())
+    }
+    pub(crate) fn in_home(command: Vec<String>, home: PathBuf) -> Self {
+        Self::configured(command, None, Ok(home))
+    }
+    fn configured(command: Vec<String>, timeout: Option<Duration>, slots_home: Res<PathBuf>) -> Self {
         Self {
             command,
             launcher: None,
-            slots_home: super::slots::home(),
+            slots_home,
             connection: Mutex::new(None),
             start: Mutex::new(()),
             ids: AtomicU64::new(1),
@@ -121,8 +129,7 @@ impl AppServer {
         self
     }
     pub(crate) fn confined(&self, launcher: Box<Launcher>) -> Self {
-        let mut server = Self::with_request_timeout(self.command.clone(), self.request_timeout);
-        server.slots_home = self.slots_home.clone();
+        let mut server = Self::configured(self.command.clone(), self.request_timeout, self.slots_home.clone());
         server.launcher = Some(launcher);
         server
     }

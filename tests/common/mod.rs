@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use std::path::PathBuf;
+use std::{path::{Path, PathBuf}, process::Command};
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -49,6 +49,10 @@ pub fn temp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+pub fn set_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
+    command.env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
+}
+
 pub fn enable_sandbox_fixtures() {
     static ENABLE: std::sync::Once = std::sync::Once::new();
     ENABLE.call_once(|| std::env::set_var("AXIOM_TEST_FORBID_DEFAULT_HOME", "1"));
@@ -60,11 +64,11 @@ pub fn in_isolated_member_home() -> bool {
     if std::env::var("AXIOM_MEMBER_TEST_CHILD").as_deref() == Ok(name) { return true; }
     let home = temp();
     axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+    let output = set_home(&mut command, home.path())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_MEMBER_TEST_CHILD", name)
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-        .env("AXIOM_HOME", home.path()).env("AXIOM_DATA_HOME", home.path())
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&fake("fake_claude")).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&fake("fake_member")).unwrap())
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&fake("fake_codex")).unwrap())

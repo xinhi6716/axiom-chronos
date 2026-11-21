@@ -120,7 +120,7 @@ impl Fixture {
     }
     fn cli(&self, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .env("AXIOM_DATA_HOME", &self.root)
+            .env("AXIOM_HOME", &self.root).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env_remove("ORCH_STORE")
             .arg("orch")
             .arg("--store")

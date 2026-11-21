@@ -89,7 +89,8 @@ pub fn run_with_events(
     }
     let key = sha256(identity.as_bytes());
     let previous = sandbox_guard::record(&work)?.filter(|record| record.key == key);
-    let opt_out = sandbox_guard::owner_opt_out(&base::axiom_home()?)?;
+    let scope = base::proc::ReadScope::new(&base::axiom_home()?, &request.cwd);
+    let opt_out = sandbox_guard::owner_opt_out(&scope.home)?;
     if let Some(halted) = previous.as_ref().filter(|c| c.owner_alert.is_some() && !opt_out) {
         events(&sandbox_guard::alert_event(halted.owner_alert.as_ref().unwrap()));
         save_council(&council_path, halted)?;
@@ -275,7 +276,8 @@ pub fn run_with_events(
                         timeout,
                         stop,
                         raw_path: Some(&raw_path),
-                        scope: None,
+                        scope: &scope,
+                        data_home: &home,
                     };
                     if index == 1 {
                         // Every turn may check evidence; a stance needs something checkable.
@@ -359,7 +361,8 @@ pub fn run_with_events(
                         timeout,
                         stop,
                         raw_path: Some(&repair_path),
-                        scope: None,
+                        scope: &scope,
+                        data_home: &home,
                     }));
                     protection.record(&mut seat.opted_out, &mut sandbox_reason);
                     seat.count_tokens(repaired.tokens);

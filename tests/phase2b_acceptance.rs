@@ -174,7 +174,7 @@ fn needs_manual_wish_finishes_through_adjudicator() {
     let policy = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
         .args(["orch", "--store", f.store.to_str().unwrap(), "--json", "policy", "set", "adjudicator", "on"])
         .env("AXIOM_HOME", f.temp.path())
-        .env("AXIOM_DATA_HOME", f.temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output()
         .unwrap();
     let capture = f.temp.path().join("capture.txt");
@@ -262,7 +262,7 @@ fn approval_runs_exactly_once() {
                 "--digest",
                 digest,
             ])
-            .env("AXIOM_DATA_HOME", f.temp.path())
+            .env("AXIOM_HOME", f.temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .output()
             .unwrap()
     };

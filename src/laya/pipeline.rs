@@ -438,12 +438,20 @@ pub fn cli(args: &[String]) -> i32 {
         eprintln!("axiom: laya: {LAYA_USAGE}");
         return 2;
     }
-    let Some(home) = std::env::var_os("AXIOM_DATA_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    else {
-        eprintln!("axiom: laya: AXIOM_DATA_HOME required");
-        return 2;
+    let home = if crate::base::test_home_guard() {
+        match crate::base::axiom_home() {
+            Ok(home) => home,
+            Err(error) => {
+                eprintln!("axiom: laya: {error}");
+                return 2;
+            }
+        }
+    } else {
+        let Some(home) = std::env::var_os("AXIOM_DATA_HOME").filter(|value| !value.is_empty()) else {
+            eprintln!("axiom: laya: AXIOM_DATA_HOME required");
+            return 2;
+        };
+        PathBuf::from(home)
     };
     match cli_inner(&home, sub, &args[1..]) {
         Ok(()) => 0,

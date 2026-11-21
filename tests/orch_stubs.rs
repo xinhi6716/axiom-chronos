@@ -89,7 +89,7 @@ impl Cli {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(args)
             .env("AXIOM_HOME", self.home.path())
-            .env("AXIOM_DATA_HOME", self.data.path())
+            .env("CLAUDE_PLUGIN_DATA", self.data.path()).env_remove("AXIOM_DATA_HOME")
             .env_remove("ORCH_STORE")
             .current_dir(self.root.path())
             .stdin(Stdio::null())
@@ -720,7 +720,7 @@ fn keeps_unit_claim_finish_review_accept() {
             ])
             .env("AXIOM_STUB_WORKFLOW", "1")
             .env("AXIOM_HOME", cli.home.path())
-            .env("AXIOM_DATA_HOME", cli.data.path())
+            .env("CLAUDE_PLUGIN_DATA", cli.data.path()).env_remove("AXIOM_DATA_HOME")
             .current_dir(cli.root.path())
             .output()
             .unwrap();
@@ -1057,7 +1057,7 @@ fn keeps_run_portable_shell() {
     let env = vec![
         ("AXIOM_HOME".into(), cli.home.path().display().to_string()),
         (
-            "AXIOM_DATA_HOME".into(),
+            "CLAUDE_PLUGIN_DATA".into(),
             cli.data.path().display().to_string(),
         ),
     ];
@@ -1086,7 +1086,7 @@ fn stubs_behave() {
             .args(["--exact", "stubs_behave", "--nocapture"])
             .env("AXIOM_STUB_BEHAVIOUR", "1")
             .env("AXIOM_HOME", cli.home.path())
-            .env("AXIOM_DATA_HOME", cli.data.path())
+            .env("CLAUDE_PLUGIN_DATA", cli.data.path()).env_remove("AXIOM_DATA_HOME")
             .current_dir(cli.root.path())
             .output()
             .unwrap();

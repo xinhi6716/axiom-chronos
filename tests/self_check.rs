@@ -319,11 +319,11 @@ fn gate_through_each_entry() {
                     else { assert_eq!(result.unwrap_err().kind, "selfcheck_required", "{state:?}: {entry}"); }
                 }
                 "cli" => {
-                    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+                    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+                    let out = common::set_home(&mut command, home)
                         .args(["orch", "--store"]).arg(&f.store)
                         .args(["review", "one", "--reviewer", "chronos:reviewer", "--repo"])
                         .arg(&f.repo)
-                        .env("AXIOM_HOME", home).env("AXIOM_DATA_HOME", home)
                         .env_remove("ORCH_STORE").output().unwrap();
                     let error = String::from_utf8_lossy(&out.stderr);
                     assert_eq!(out.status.success(), allowed, "{state:?}: {entry}: {error}");
@@ -788,10 +788,10 @@ fn orch_selfcheck_refuses_units_it_cannot_judge() {
     assert!(stale["error"]["message"].as_str().unwrap().contains(r#"orch ["verify", "one", "--repo", <dir>]"#), "{stale}");
     assert!(logged_turns(&f).is_empty());
     // The CLI has no Codex app server and points at the bridge instead.
-    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    let out = common::set_home(&mut command, f._temp.path())
         .args(["orch", "--store"]).arg(&f.store)
         .args(["selfcheck", "one", "--repo"]).arg(&f.repo)
-        .env("AXIOM_HOME", f._temp.path()).env("AXIOM_DATA_HOME", f._temp.path())
         .env_remove("ORCH_STORE").output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bridge orch tool"), "{}", String::from_utf8_lossy(&out.stderr));

@@ -728,7 +728,9 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             out.push_str(&format!("council: {note}\n"));
         }
     }
-    let cap = crate::codex::slots::from_env().unwrap_or(48);
+    let cap = super::store::storage_context(store)
+        .and_then(|(home, _)| crate::codex::slots::cap(&home))
+        .unwrap_or(crate::codex::slots::DEFAULT);
     if let Ok(path) = super::receipts::write_receipts(store, cap) {
         if let Ok(data) = std::fs::read(&path) {
             if let Ok(r) = serde_json::from_slice::<super::receipts::Receipts>(&data) {
