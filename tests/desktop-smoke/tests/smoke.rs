@@ -56,6 +56,13 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
             }),
             "Research navigation must be present and selected on the Research page",
         );
+        assert!(
+            window.elements().iter().any(|element| {
+                element.label() == Some("Research")
+                    && element.description() == Some("Open the research workspace")
+            }),
+            "the English Research tooltip describes the destination",
+        );
     }).unwrap();
     assert!(!highlighted(cx, "nav-run"), "the underlying Run view is no longer highlighted");
     cx.update_window(window, |_, w, cx| w.press("escape", cx)).unwrap();
@@ -63,6 +70,17 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
     assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
     assert!(!highlighted(cx, "nav-research"), "closing the page clears the Research highlight");
     assert!(highlighted(cx, "nav-run"), "closing Research restores the Run highlight");
+    cx.update(|cx| i18n::set(i18n::Lang::ZhTw, cx));
+    frame(cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.elements().iter().any(|element| {
+                element.label() == Some("研究")
+                    && element.description() == Some("開啟研究工作區")
+            }),
+            "the Traditional Chinese Research tooltip describes the destination",
+        );
+    }).unwrap();
 }
 
 #[gpui_kit::test]
