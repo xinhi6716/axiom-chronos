@@ -345,6 +345,7 @@ struct Calls {
     releases: Vec<String>,
     settlements: Vec<(String, AttemptEnd)>,
     failed_messages: Vec<Value>,
+    ready_checks: usize,
     usage: Vec<Usage>,
     briefs: Vec<String>,
     writers: Vec<(String, Instant)>,
@@ -544,7 +545,10 @@ impl Neighbours for PoolFixture {
         if self.fault == "no_ready" {
             return Ok(vec![]);
         }
-        if matches!(self.fault, "real_ready" | "reported_transport") {
+        if self.fault == "lint_ruling" {
+            self.calls.lock().unwrap().ready_checks += 1;
+        }
+        if matches!(self.fault, "real_ready" | "reported_transport" | "lint_ruling") {
             return axiom::orch::dag::ready_units(&self.store, free);
         }
         let calls = self.calls.lock().unwrap();
@@ -567,7 +571,7 @@ impl Neighbours for PoolFixture {
         Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
     }
     fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> {
-        if self.fault == "reject_brief" {
+        if matches!(self.fault, "reject_brief" | "stop_on_brief_rejection") {
             return Err(axiom::base::Failure::new("invalid_brief", "fixture rejected brief"));
         }
         Ok(())
@@ -589,8 +593,11 @@ impl Neighbours for PoolFixture {
         }
         Ok(self.writer(unit))
     }
-    fn release_writer(&self, _: &Path, _: &Path, unit: &str) -> Res<()> {
+    fn release_writer(&self, store: &Path, _: &Path, unit: &str) -> Res<()> {
         self.calls.lock().unwrap().releases.push(unit.into());
+        if self.fault == "stop_on_brief_rejection" {
+            supervise::stop(store)?;
+        }
         Ok(())
     }
     fn accept(&self, _: &Path, _: &Path, unit: &str) -> Res<Value> {
@@ -777,14 +784,15 @@ fn pending_adjudications(f: &PoolFixture) -> Vec<axiom::orch::events::Event> {
         .collect()
 }
 
-fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, writers: usize) -> Value {
-    fn repeated_lint(store: &Path, _: &str, _: &Path) -> Res<Vec<Value>> {
-        if store.join("lint-corrected").is_file() {
-            Ok(vec![])
-        } else {
-            Ok(vec![json!({"for_worker":"fixture repeated lint"})])
-        }
+fn repeated_lint(store: &Path, _: &str, _: &Path) -> Res<Vec<Value>> {
+    if store.join("lint-corrected").is_file() {
+        Ok(vec![])
+    } else {
+        Ok(vec![json!({"for_worker":"fixture repeated lint"})])
     }
+}
+
+fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, writers: usize) -> Value {
     let (last, result) = f.run_until_with(
         |s| {
             s["steps"]["u0"]["lease"]["fence"].as_u64().is_some_and(|fence| fence > 1)
@@ -838,6 +846,21 @@ fn rejected_brief_requires_adjudication_before_any_rpc() {
 }
 
 #[test]
+fn stopping_during_settlement_still_publishes_adjudication() {
+    let f = PoolFixture::new(1, 1, "stop_on_brief_rejection");
+    let (_, result) = f.run_until(|_| false);
+    result.unwrap();
+    let last = supervise::status(&f.store).unwrap();
+    let lease = &last["steps"]["u0"]["lease"];
+    let pending = pending_adjudications(&f);
+    assert_eq!(pending.len(), 1, "settlement must publish the deterministic failure even when dispatch stops");
+    assert_eq!(pending[0].data["attempt"], lease["attempt_id"]);
+    assert_eq!(pending[0].data["fence"], lease["fence"]);
+    assert_eq!(lease["fence"], 1);
+    assert!(f.calls.lock().unwrap().starts.is_empty());
+}
+
+#[test]
 fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
     let f = PoolFixture::new(2, 1, "unreadable_brief");
     let (last, result) = f.run_until(|s| {
@@ -874,7 +897,7 @@ fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
 
 #[test]
 fn repeated_lint_waits_for_matching_adjudication() {
-    let f = PoolFixture::new(1, 1, "real_ready");
+    let f = PoolFixture::new(1, 1, "lint_ruling");
     let lease = assert_deterministic_failure(&f, "pre_review_lint", 2, 1);
     {
         let calls = f.calls.lock().unwrap();
@@ -892,14 +915,17 @@ fn repeated_lint_waits_for_matching_adjudication() {
     };
     resolve(json!(0));
     let mut stage_before_ruling = None;
-    let start = Instant::now();
-    let (last, result) = f.run_until(|s| {
-        if stage_before_ruling.is_none() && start.elapsed() > Duration::from_millis(650) {
-            stage_before_ruling = Some(s["steps"]["u0"]["stage"].clone());
-            resolve(lease["fence"].clone());
-        }
-        stage_before_ruling.is_some() && s["steps"]["u0"]["stage"] == "done"
-    });
+    let ready_checks = f.calls.lock().unwrap().ready_checks;
+    let (last, result) = f.run_until_with(
+        |s| {
+            if stage_before_ruling.is_none() && f.calls.lock().unwrap().ready_checks >= ready_checks + 2 {
+                stage_before_ruling = Some(s["steps"]["u0"]["stage"].clone());
+                resolve(lease["fence"].clone());
+            }
+            stage_before_ruling.is_some() && s["steps"]["u0"]["stage"] == "done"
+        },
+        || supervise::run_with_lint(&f.store, f.temp.path(), &f, repeated_lint),
+    );
     result.unwrap();
     assert_eq!(stage_before_ruling, Some(json!("failed")), "a stale ruling after restart must leave the original failure fenced");
     assert_eq!(last["steps"]["u0"]["stage"], "done", "the matching ruling must allow the ready unit to finish: {last}");
