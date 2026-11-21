@@ -374,6 +374,15 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 
 #[test]
 fn live_new_task_moves_the_first_followup_to_the_new_checkout() {
+    live_new_task(false);
+}
+
+#[test]
+fn background_result_before_new_task_preserves_unfinished_turn_usage() {
+    live_new_task(true);
+}
+
+fn live_new_task(background: bool) {
     use serde_json::Value;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -384,7 +393,7 @@ fn live_new_task_moves_the_first_followup_to_the_new_checkout() {
         &home,
         &tree,
         r#"
-import json, os, pathlib, re, subprocess, sys
+import json, os, pathlib, re, subprocess, sys, time
 
 def emit(event):
     print(json.dumps(event), flush=True)
@@ -400,6 +409,7 @@ if '--version' in sys.argv:
     sys.exit(0)
 home = pathlib.Path(os.environ['CLAUDE_PLUGIN_DATA'])
 started = home / 'started.json'
+background = os.environ['FAKE_BACKGROUND'] == '1'
 prompt = json.loads(sys.stdin.readline())['message']['content'][0]['text']
 if not started.exists():
     session = sys.argv[sys.argv.index('--session-id') + 1]
@@ -409,10 +419,13 @@ if not started.exists():
     axiom('hook', {'hook_event_name':'UserPromptSubmit', 'session_id':session,
                    'cwd':os.getcwd(), 'prompt':prompt})
     emit({'type':'system','subtype':'init','session_id':session,'model':'sonnet'})
+    if background:
+        for task in ('completed-task', 'still-running-task'):
+            emit({'type':'system','subtype':'task_started','task_id':task,'is_backgrounded':True})
     emit({'type':'result','subtype':'success','result':'first turn settled',
           'total_cost_usd':0.25,'usage':{'input_tokens':12,'output_tokens':7}})
     owner_prompt = None
-    continued = False
+    continued = background
     while owner_prompt is None or not continued:
         message = json.loads(sys.stdin.readline())
         if message['type'] == 'control_request':
@@ -423,6 +436,28 @@ if not started.exists():
             continued = True
         else:
             owner_prompt = text
+    if background:
+        emit({'type':'system','subtype':'task_notification','task_id':'completed-task','status':'completed'})
+        emit({'type':'result','subtype':'success','result':'background completed',
+              'origin':{'kind':'task-notification'},'total_cost_usd':0.375,
+              'usage':{'input_tokens':6,'output_tokens':4}})
+        events = home / 'orchestrate' / original['project'] / original['wish_id'] / 'events.jsonl'
+        while True:
+            try:
+                lines = events.read_text(encoding='utf-8').splitlines()
+            except FileNotFoundError:
+                lines = []
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event['kind'] == 'role_spend' and event['data'].get('usd') == 0.125:
+                    break
+            else:
+                time.sleep(0.025)
+                continue
+            break
     reply = axiom('hook', {'hook_event_name':'UserPromptSubmit', 'session_id':session,
                            'cwd':os.getcwd(), 'prompt':owner_prompt})
     context = reply['hookSpecificOutput']['additionalContext']
@@ -442,6 +477,7 @@ emit({'type':'result','subtype':'success','result':'finished','total_cost_usd':0
       'usage':{'input_tokens':2,'output_tokens':3}})
 "#,
     )
+    .env("FAKE_BACKGROUND", if background { "1" } else { "0" })
     .args(["wish", "original wish"])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -499,9 +535,16 @@ emit({'type':'result','subtype':'success','result':'finished','total_cost_usd':0
     assert!(old.first().is_some_and(|row| {
         row["usd"] == 0.25 && row["input_tokens"] == 12 && row["output_tokens"] == 7
     }), "the previous wish retains its settled spend: {old:?}");
-    assert!(old.len() == 2 && old[1]["usage_unknown"] == true
-        && old[1]["usd"].is_null() && old[1]["input_tokens"].is_null()
-        && old[1]["output_tokens"].is_null(),
+    if background {
+        assert!(old.get(1).is_some_and(|row| {
+            row["usd"] == 0.125 && row["input_tokens"] == 6 && row["output_tokens"] == 4
+                && row["usage_unknown"] == false
+        }), "the previous wish settles the background result before classification: {old:?}");
+    }
+    assert!(old.len() == 2 + usize::from(background) && old.last().is_some_and(|row| {
+        row["usage_unknown"] == true && row["usd"].is_null()
+            && row["input_tokens"].is_null() && row["output_tokens"].is_null()
+    }),
         "the previous wish records unknown spend when the last turn has no result: {old:?}");
     let new = core_receipts(&new_store);
     assert!(new.len() == 1 && new[0]["usd"] == 0.5 && new[0]["usage_unknown"] == false,
