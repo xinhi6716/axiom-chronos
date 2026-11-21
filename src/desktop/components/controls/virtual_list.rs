@@ -48,12 +48,17 @@ impl VirtualListHandle {
             state,
         }
     }
+    /// Passing `offset()` preserves the current row anchor if it rounds to a pixel.
     pub fn visible_range(&self, offset: f32, viewport: f32, overscan: usize) -> Range<usize> {
         let n = self.heights.len();
         if n == 0 || self.offsets[n] <= 0. || !viewport.is_finite() || viewport <= 0. {
             return 0..0;
         }
-        let offset = finite_pixels(offset);
+        let offset = if offset == self.offset() {
+            self.precise_offset()
+        } else {
+            finite_pixels(offset)
+        };
         let viewport = f64::from(viewport);
         let start = self
             .offsets
@@ -232,6 +237,22 @@ impl RenderOnce for VirtualList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_to_keeps_the_anchor_when_its_pixel_offset_rounds() {
+        for (heights, viewport) in [
+            (vec![601.25, 6.30668e-40], 0.25),
+            (vec![8.851913e33, 6.463652e29, 7.216372e-35], 447.02945),
+        ] {
+            let last = heights.len() - 1;
+            let mut handle = VirtualListHandle::variable(heights);
+            handle.scroll_to(last, viewport);
+            assert!(
+                handle.visible_range(handle.offset(), viewport, 0).contains(&last),
+                "the public offset must still locate the fitting row after rounding"
+            );
+        }
+    }
 
     #[test]
     fn scroll_to_a_small_positive_last_row() {
