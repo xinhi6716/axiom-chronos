@@ -52,6 +52,7 @@ const T: Table = &[
     ("Cost and context by wish", "每個願望的花費與內容量"),
     ("Environment checks and preferences", "環境檢查與偏好設定"),
     ("Research", "研究"),
+    ("Open the research workspace", "開啟研究工作區"),
     ("{} not ready", "{} 尚未就緒"),
     ("{}: {}", "{}：{}"),
     ("Search", "搜尋"),
@@ -565,7 +566,7 @@ impl Render for Shell {
             ("nav-usage", Emblem::Astrolabe, "Usage",
                 tr(cx, T, "Cost and context by wish").into(), RailTarget::Screen(Screen::Usage), 0),
             ("nav-research", Emblem::StarBook, "Research",
-                tr(cx, T, "Research").into(), RailTarget::Research, 0),
+                tr(cx, T, "Open the research workspace").into(), RailTarget::Research, 0),
             ("nav-doctor", Emblem::Armillary, "Settings",
                 tr(cx, T, "Environment checks and preferences").into(), RailTarget::Screen(Screen::Doctor), 0),
         ].map(|(id, emblem, label, hint, target, count)| {
