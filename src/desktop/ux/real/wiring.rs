@@ -70,3 +70,8 @@ pub fn production(home: &Path, slots_home: &Path) -> Seams {
         paper: Some(Arc::new(super::paper::SessionPaper::new(home))), // p8:
     }
 }
+
+#[cfg(test)]
+pub(super) fn unwired_seams(_seams: &Seams) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    Vec::new()
+}
