@@ -633,7 +633,12 @@ mod council_stage_integration {
     if crate::isolated_home(concat!(module_path!(), "::", "program_council_argon_every_round_and_pool")) { return; }
         use axiom::usage::pools::{self, Pool};
         let case = Case::new();
-        let mut setup = case.setup("disagree,resolve-a", "disagree");
+        std::env::set_var(axiom::council::ENV, "1");
+        std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", "agy");
+        std::env::set_var("AXIOM_COUNCIL_ARGON_MODEL", "gemini-4-argon-high");
+        let mut setup = Setup::from_env().unwrap().unwrap();
+        setup.fable = case.member("disagree,resolve-a");
+        setup.argon = case.member("disagree");
         setup.argon_every_round = true;
         let reply = case.run(&setup, &Astra::ok()).unwrap();
         let rounds = reply["rounds"].as_array().unwrap();
@@ -648,6 +653,8 @@ mod council_stage_integration {
         let used = |pool| statuses.iter().find(|s| s.pool == pool).unwrap().used_tokens.unwrap();
         assert!(used(Pool::Argon) > 1234);
         assert_eq!(used(Pool::HydrogenFlash), 0);
+        assert!(statuses.iter().filter(|s| s.pool.id() == "neon")
+            .all(|s| s.used_tokens == Some(0)), "Argon cannot debit Neon");
     }
     #[test]
     fn program_council_off_calls_argon_once() {

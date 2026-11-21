@@ -343,8 +343,8 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
     let schema = temp.path().join("schema.json");
     fs::write(&schema, r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
     for scenario in ["measured", "missing", "overflow", "zero", "forbidden"] {
-        let cwd = temp.path().join(scenario);
-        fs::create_dir(&cwd).unwrap();
+        let cwd = temp.path().join("orchestrate").join(scenario);
+        fs::create_dir_all(cwd.join("reports")).unwrap();
         let plan = cwd.join("plan.json");
         fs::write(&plan, r#"{"changes":[]}"#).unwrap();
         let request = Request {
@@ -360,6 +360,8 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
         let calls = fs::read_to_string(&trace).map_or(0, |log| log.lines().count()) - previous_calls;
         assert!(result.is_ok() && calls > 0,
             "the composed default council must invoke the fake API curl: {result:?}");
+        assert!(pools::status(temp.path(), 0).unwrap().iter().all(|p| p.used_tokens == Some(0)),
+            "API-key turns must never debit personal pools");
         let saved = fs::read_to_string(cwd.join("council.json")).unwrap();
         assert!(!saved.contains("fixture-only-gemini-key"));
         let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -382,6 +384,12 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
             assert_eq!(argon["input_tokens"], 17);
             assert_eq!(argon["cached_input_tokens"], 2);
             assert_eq!(argon["output_tokens"], 8, "API thinking is counted exactly once");
+            let events = axiom::base::events::read_events(&cwd, 0).unwrap();
+            let expected = (15.0 * 3.0 + 2.0 * 0.15 + 8.0 * 15.0) / 1_000_000.0;
+            assert!(events.iter().any(|event| event.kind == "role_spend"
+                && event.data["model"] == "gemini-4-neon-xhigh"
+                && event.data["usd"].as_f64().is_some_and(|usd| (usd - expected).abs() < 1e-12)),
+                "the API-key turn must record the measured Neon USD spend");
         } else if scenario == "zero" {
             assert_eq!(argon["input_tokens"], 0);
             assert_eq!(argon["output_tokens"], 0, "reported zero remains known");
