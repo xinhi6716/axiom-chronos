@@ -78,6 +78,30 @@ fn open(
 }
 
 #[gpui_kit::test]
+fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContext) {
+    for (lang, summary) in [
+        (Lang::En, "7 rounds per phase · Every member is metered"),
+        (Lang::ZhTw, "每階段 7 輪 · 每位成員皆計量"),
+    ] {
+        let (window, _) = open(cx, lang, demo::state());
+        cx.update(|cx| {
+            axiom::desktop::Store::edit(cx, |settings| {
+                settings.council_budgets.fable = "invalid legacy cap".into();
+                settings.council_budgets.astra = "invalid legacy cap".into();
+                settings.council_budgets.argon = "invalid legacy cap".into();
+                settings.council_budgets.rounds = "7".into();
+            });
+        });
+        click(cx, window, "composer-research-switch");
+        let visible = ux_support::capture(cx, window);
+        assert!(
+            visible.iter().any(|line| line.text == summary),
+            "advanced research must show only configured rounds and member metering: {visible:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn composer_workflows_in_both_languages(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
         let optimizer = Arc::new(FakeOptimizer::new(vec![

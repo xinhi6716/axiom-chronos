@@ -2,6 +2,26 @@ use super::*;
 use crate::desktop::{demo, i18n::{role_duty, role_name, role_tooltip, ROLES}};
 use std::prelude::v1::test;
 
+#[test]
+fn registered_wish_dialogs_prepare_the_run_view() {
+    use crate::desktop::targets::{self, CaptureState};
+
+    for id in ["dialog.control", "dialog.interjection"] {
+        let target = targets::find(id).expect("registered overlay target");
+        let mut state = demo::state();
+        state.view = Screen::Wishes;
+        assert!(
+            targets::prepare(&target, CaptureState::Live, &mut state).is_ok(),
+            "{id}: the Registered Live capture must prepare successfully"
+        );
+        assert_eq!(state.view, Screen::Run, "{id}: prepare the run view");
+        assert!(
+            targets::prepare(&target, CaptureState::Action, &mut state).is_err(),
+            "{id}: unregistered captures must fail closed"
+        );
+    }
+}
+
 const GLOBALS: [(Global, &str); 8] = [
     (Global::Palette, "OpenPalette"),
     (Global::NewWish, "NewWish"),
