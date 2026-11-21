@@ -178,6 +178,8 @@ fn smoke_finding_blocks_done_without_harness_run() {
 #[test]
 fn smoke_proof_matches_current_tree_and_attempt() {
     let r = Repo::new();
+    let initialized = axiom::orch::run(&r.store, &["init".into()], false, false);
+    assert_eq!(initialized.exit_code, 0, "{:?}", initialized.stderr);
     let unit = "unit";
     let tree = |r: &Repo| format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]));
     let review = |tree: &str| {
