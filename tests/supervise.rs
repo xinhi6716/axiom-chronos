@@ -2056,3 +2056,78 @@ fn security_event_stops_new_claims() {
         "a watch security refusal stops before any dispatch"
     );
 }
+
+#[test]
+fn wish_land_false_stops_at_gated() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    use axiom::{base, goal, orch, orch::worktrees as wt};
+    use std::process::Stdio;
+
+    for (options, wish, land) in [
+        (&["--land=false"][..], "Keep the fixture unsent", false),
+        (&[][..], "Use autopilot-stack for the fixture", false),
+        (&["--land", "true"][..], "Deliver the fixture", true),
+    ] {
+        let temp = common::temp();
+        let home = temp.path().join("home");
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = base::proc::cmd("git").current_dir(&repo)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "baseline"]);
+        let initial = git(&["rev-parse", "HEAD"]);
+        let cli = || {
+            let mut cmd = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+            cmd.current_dir(&repo)
+                .env("AXIOM_HOME", &home)
+                .env_remove("AXIOM_DATA_HOME")
+                .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+                .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_claude")).to_string())
+                .env("AXIOM_CODEX_CMD", json!(common::fake("fake_codex")).to_string())
+                .stdin(Stdio::null()).arg("wish");
+            cmd
+        };
+        let out = cli().args(options).arg(wish).output().unwrap();
+        assert!(out.status.success(), "the composed wish must accept the land policy: {}",
+            String::from_utf8_lossy(&out.stderr));
+        let session = fs::read_dir(home.join("goals")).unwrap().map(Result::unwrap)
+            .map(|row| row.path()).find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        let id = session.file_stem().unwrap().to_str().unwrap();
+        let g = goal::load(&home, id).unwrap().unwrap();
+        let store = orch::store_for_goal(&home, &g).unwrap();
+        let policy = fs::read(store.join("merge-policy.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&policy).unwrap()["land"], land,
+            "the resolved wish policy must be durable before the queue runs");
+        let integration = format!("refs/heads/integration/{}", g.wish_id.unwrap());
+        git(&["update-ref", &integration, &initial]);
+        git(&["switch", "-c", "candidate"]);
+        fs::write(repo.join("new"), "verified candidate").unwrap();
+        git(&["add", "new"]);
+        git(&["commit", "-qm", "candidate"]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "main"]);
+        fs::write(store.join("modules.md"),
+            "## m\nPURPOSE test\nPATHS new\nDEPENDS none\nCONTRACT fixture\nACCEPT check `true`\n").unwrap();
+        fs::write(store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm\tverified\tcandidate\t\t{tip}\t\n")).unwrap();
+        wt::enqueue(&store, &repo, "m", "candidate", &[tip]).unwrap();
+        let step = || wt::merge_next_with(&store, &repo, &|_, _| Ok(()), &|_, _, _| Ok(()));
+        let row = step().unwrap().unwrap();
+        assert_eq!(row["state"], if land { "merged" } else { "gated" });
+        let current = git(&["rev-parse", &integration]);
+        assert_eq!(current == initial, !land, "only land=true can advance the integration ref");
+
+        let resumed = cli().args(["--resume", id]).output().unwrap();
+        assert!(resumed.status.success(), "wish resume: {}", String::from_utf8_lossy(&resumed.stderr));
+        assert_eq!(fs::read(store.join("merge-policy.json")).unwrap(), policy);
+        assert!(step().unwrap().is_none(), "resume must preserve the prior queue outcome");
+        assert_eq!(git(&["rev-parse", &integration]), current);
+    }
+}

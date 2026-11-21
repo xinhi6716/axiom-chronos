@@ -549,3 +549,37 @@ fn pause_does_not_replay_an_earlier_claim_as_a_start() {
         ["m"]
     );
 }
+
+#[test]
+fn interrupted_submission_replays_both_receipt_prefixes() {
+    for sent in [false, true] {
+        let (home, store) = setup();
+        let prompt = "retry this amendment";
+        let journal = store.join("events.jsonl");
+        if sent {
+            submit(home.path(), prompt);
+            let original = fs::read_to_string(&journal).unwrap();
+            let first = original.lines().next().unwrap();
+            assert!(first.contains("interjection_sent"));
+            fs::write(&journal, format!("{first}\n")).unwrap();
+        } else {
+            fs::create_dir(&journal).unwrap();
+            assert!(interjections::submit(home.path(), "s", prompt).is_err());
+            fs::remove_dir(&journal).unwrap();
+        }
+        assert_eq!(
+            submit(home.path(), prompt), "ij-1",
+            "resending after a cut (sent={sent}) must recover the original ID"
+        );
+        let g = goal::load(home.path(), "s").unwrap().unwrap();
+        assert_eq!(g.amendments, [prompt]);
+        let rows = interjections::receipts(&store).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].states.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            ["interjection_sent", "interjection_received"]
+        );
+        assert_eq!(submit(home.path(), prompt), "ij-2", "a new identical prompt is distinct");
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().amendments, [prompt, prompt]);
+    }
+}

@@ -303,3 +303,123 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
         f.supervisor_diagnostics()
     );
 }
+
+fn open_fixture_goal(f: &mut Fixture) -> String {
+    let goal = axiom::goal::open(
+        &f.home,
+        "engine-integration",
+        "Keep the saved result in the engine fixture",
+        f.repo.to_str(),
+    )
+    .unwrap();
+    f.store = orch::store_for_goal(&f.home, &goal).unwrap();
+    fs::create_dir_all(f.store.join("inbox")).unwrap();
+    fs::write(f.store.join("units.tsv"), HEADER).unwrap();
+    goal.wish_id.unwrap()
+}
+
+#[test]
+fn selected_pstack_skill_reaches_the_real_core_packet() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    let output = f.orch().arg("packet").output().unwrap();
+    assert!(
+        output.status.success(),
+        "active wish must build a core packet: {}",
+        detail(&output)
+    );
+    let value = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    let text = value.as_str().unwrap().replace("\r\n", "\n");
+    let selected = axiom::engine::pstack::skill("show-me-your-work")
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        text.contains(selected.trim()),
+        "core packet must carry the selected dispatcher skill text"
+    );
+}
+
+#[test]
+fn a_cold_core_decision_is_replayed_after_the_real_supervisor_is_killed() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    base::events::append_event(
+        &f.store,
+        "core_decision_pending",
+        None,
+        None,
+        json!({"id":"restart-decision","message":"Resume this fixture decision"}),
+    )
+    .unwrap();
+    let script = f.home.join("decision.py");
+    fs::write(
+        &script,
+        r#"import json, sys, time
+sys.stdin.read()
+phase = sys.argv[1]
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'phase': phase}), file=sys.stderr, flush=True)
+if phase == 'hold':
+    time.sleep(60)
+print(json.dumps({"type":"result","subtype":"success","is_error":False,
+    "result":json.dumps({"decision":"continue","reason":"fixture recovery"})}))
+"#,
+    )
+    .unwrap();
+    let entered = f.home.join("decision-calls.jsonl");
+    let flag = format!("--fake-log={}", entered.display());
+    let start = |phase| {
+        let mut cli = f.orch();
+        cli.env(
+            "AXIOM_CLAUDE_CMD",
+            json!([common::python(), "-I", script, phase, flag]).to_string(),
+        );
+        f.start_supervisor(1, cli)
+    };
+    let mut first = start("hold");
+    let open = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let observed = rows(&entered).iter().any(|row| row["phase"] == "hold");
+        (observed || first.0.try_wait().unwrap().is_some()).then_some(observed)
+    });
+    assert_eq!(
+        open,
+        Some(true),
+        "a pending decision must reach the fake CLI through the real supervisor: {}",
+        format!(
+            "{}; events={:?}",
+            f.supervisor_diagnostics(),
+            base::events::read_events(&f.store, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.data["id"] == "restart-decision")
+                .collect::<Vec<_>>()
+        )
+    );
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let mut second = start("resume");
+    let recovered = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let events = base::events::read_events(&f.store, 0).unwrap();
+        let terminal = events
+            .iter()
+            .filter(|event| {
+                event.kind == "supervisor_decision"
+                    && event.data["id"] == "restart-decision"
+                    && event.data["status"] == "DONE"
+            })
+            .count();
+        (terminal > 0 || second.0.try_wait().unwrap().is_some())
+            .then_some((rows(&entered).len(), terminal))
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        second.0.try_wait().unwrap()
+    });
+    assert_eq!(recovered, Some((2, 1)),
+        "the mid-call cut must replay one decision within 60 seconds and persist one completion: {:?}; {}",
+        base::events::read_events(&f.store, 0).unwrap().into_iter().filter(|event| event.data["id"] == "restart-decision").collect::<Vec<_>>(), f.supervisor_diagnostics());
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the restarted supervisor must release its locks: {}",
+        f.supervisor_diagnostics()
+    );
+}

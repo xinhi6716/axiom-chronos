@@ -217,3 +217,31 @@ fn module_claim_keeps_other_module_and_stuck_is_idempotent() {
     assert_eq!(f.pending(), "stuck other\n");
     assert_eq!(f.current(), Stage::Escalation);
 }
+
+#[test]
+fn blocked_close_requires_a_current_fix_rounds_premise() {
+    let f = Fixture::new();
+    let unit = f.exhaust("u");
+    f.review(&unit, 1);
+    fs::write(f.store.join("reports/block.txt"), "checked locally").unwrap();
+    let note = "Reason: credential required\nTried: local check\nEvidence: reports/block.txt";
+    let close = || axiom::goal::set_status_with_batch(f.home.path(), "s", "blocked", Some(note), None);
+    let refused = || {
+        let result = close();
+        assert_eq!(
+            result.as_ref().err().map(|e| e.kind.as_str()), Some("premise_check"),
+            "blocked close must refuse a missing, forged or stale FixRounds premise: {result:?}"
+        );
+        assert_eq!(axiom::goal::load(f.home.path(), "s").unwrap().unwrap().status, "active");
+    };
+    refused();
+    fs::write(f.store.join(format!("reports/{unit}.premise.json")), r#"{"engine_run":true}"#).unwrap();
+    refused();
+    f.premise(&unit);
+    let source = f.home.path().join("repo/src/a");
+    fs::write(&source, "replaced premise\n").unwrap();
+    refused();
+    fs::write(&source, "standing premise\n").unwrap();
+    close().unwrap();
+    assert_eq!(axiom::goal::load(f.home.path(), "s").unwrap().unwrap().status, "blocked");
+}

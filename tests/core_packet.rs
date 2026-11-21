@@ -917,3 +917,27 @@ fn kill_at_three_points_resumes_without_repeating_runs() {
         );
     }
 }
+
+#[test]
+fn figure_it_out_packet_includes_the_complete_vendored_principles_section() {
+    let (home, store) = fixture("unmatched task");
+    let poteto = include_str!("../third_party/pstack/skills/poteto-mode/SKILL.md").replace("\r\n", "\n");
+    let section = poteto.split_once("## Principles\n").unwrap().1.split_once("\n## Autonomy").unwrap().0.trim_end();
+    let expected = format!("## Principles\n{section}\n");
+    let packet = axiom::session::decision::prepare_packet(
+        &store, &home.path().join("demo"), "vendor-design",
+        axiom::engine::pstack::select, axiom::engine::pstack::skill,
+    ).unwrap();
+    assert!(
+        packet.contains(&expected) && packet.contains(&format!(
+            "principles_read: {}", axiom::seams::sha256_hex(expected.as_bytes())
+        )),
+        "the packet must carry the entire vendored FigureItOut principles section"
+    );
+    assert!(packet.find(&expected) < packet.find("## Phase A"));
+    let manifest: axiom::seams::contracts::PacketManifest =
+        serde_json::from_slice(&fs::read(store.join("packets/vendor-design.json")).unwrap()).unwrap();
+    assert!(manifest.leaves.iter().all(|leaf| !matches!(
+        leaf.path.as_str(), "skills/poteto-mode/SKILL.md" | "skills/figure-it-out/SKILL.md"
+    )), "a section and phase headings never attest to reading a full skill");
+}
