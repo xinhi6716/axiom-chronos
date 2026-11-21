@@ -248,6 +248,7 @@ fn validate_entry(
                 || evidence.is_empty()
                 || evidence.iter().any(|e| !exists(repo, e))
                 || !rulings.contains(&ruling)
+                || release_scope::is_deferral_ruling(ruling)
             {
                 findings.push(format!(
                     "{id}: deviation needs reason, existing evidence and approved ruling {ruling}"
@@ -447,20 +448,6 @@ fn validate_port(root: &Path, repo: &Path, port: &Map<String, Value>, findings: 
     }
 }
 
-fn section<'a>(text: &'a str, title: &str) -> &'a str {
-    let heading = format!("## {title}\n");
-    text.strip_prefix(&heading)
-        .or_else(|| text.split_once(&format!("\n{heading}")).map(|(_, body)| body))
-        .map(|body| {
-            if body.starts_with("## ") {
-                ""
-            } else {
-                body.split("\n## ").next().unwrap_or(body)
-            }
-        })
-        .unwrap_or("")
-}
-
 fn release_commit(repo: &Path) -> Result<String, String> {
     fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         let output = axiom::base::proc::cmd("git")
@@ -532,12 +519,24 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     if let Err(e) = &commit {
         findings.push(e.clone());
     }
-    let readiness = fs::read_to_string(repo.join("docs/release-readiness-3.0.0.md"))
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
-    let reds = section(&readiness, "Fail-first evidence");
-    let adoption = section(&readiness, "Pstack adoption");
-    let mut deferrals = release_scope::readiness_rows(&readiness);
+    let readiness_path = "docs/release-readiness-3.0.0.md";
+    let readiness = match fs::read_to_string(repo.join(readiness_path)) {
+        Ok(readiness) => readiness,
+        Err(error) => {
+            findings.push(format!("{readiness_path}: {error}"));
+            return findings;
+        }
+    };
+    let sections = release_scope::readiness_sections(&readiness);
+    for title in ["Fail-first evidence", "Pstack adoption"] {
+        if !sections.contains_key(title) {
+            findings.push(format!("{readiness_path} lacks ## {title}"));
+        }
+    }
+    let reds = sections.get("Fail-first evidence").into_iter().flatten();
+    let adoption = sections.get("Pstack adoption").into_iter().flatten();
+    let planned = sections.get("Planned (3.1)").map(Vec::as_slice).unwrap_or_default();
+    let mut deferrals = release_scope::readiness_rows(planned);
     let rulings = list(main.metadata.get("rulings"));
     match potato::read_rows(repo) {
         Ok(rows) => {
@@ -598,7 +597,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                     }
                 }
                 if test.get("first").and_then(Value::as_str) == Some("beta1-red") {
-                    let red = reds.lines().any(|line| {
+                    let red = reds.clone().any(|line| {
                         let row = line.trim();
                         let mut cells = row
                             .strip_prefix('|')
@@ -628,7 +627,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
         if let Some(d) = entry.get("deviation").and_then(Value::as_object) {
-            if !adoption.lines().any(|line| {
+            if !adoption.clone().any(|line| {
                 let mut identifiers =
                     line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
                 identifiers.clone().any(|token| token == *id)

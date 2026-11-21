@@ -1400,15 +1400,6 @@ fn real_release_check(repo: &Path) {
         "evidence file does not exist: {:?}",
         evidence
     );
-    let readiness = repo.join("docs/release-readiness-3.0.0.md");
-    let text = fs::read_to_string(&readiness).expect("read release readiness");
-    for section in ["## Fail-first evidence", "## Pstack adoption"] {
-        assert!(
-            text.lines().any(|line| line.trim_end() == section),
-            "{} lacks {section}",
-            readiness.display()
-        );
-    }
     assert_clean(
         &guard::check_release(&root, &repo.join("engine/pstack-map"), repo),
         "release checks 9 through 12",

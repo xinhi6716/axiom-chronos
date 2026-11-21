@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 #[derive(Debug)]
 pub struct Mapping {
@@ -49,6 +50,14 @@ fn lex(text: &str) -> Result<Vec<Token>, String> {
             tokens.push(Token::String(
                 serde_json::from_str(&text[i..end]).map_err(|e| e.to_string())?,
             ));
+        } else if c == '\'' {
+            let end = chars
+                .by_ref()
+                .find(|&(_, c)| c == '\'' || matches!(c, '\n' | '\r'))
+                .filter(|&(_, c)| c == '\'')
+                .map(|(end, _)| end)
+                .ok_or("unterminated literal string")?;
+            tokens.push(Token::String(text[i + 1..end].to_owned()));
         } else if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
             let mut word = c.to_string();
             while let Some((_, c)) = chars.peek() {
@@ -197,4 +206,70 @@ pub fn parse_map(text: &str) -> Result<Mapping, String> {
         }
     }
     Ok(out)
+}
+
+pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, String> {
+    let mut parser = Parser {
+        tokens: lex(text)?,
+        at: 0,
+    };
+    let (key, value) = parser.assignment()?;
+    if key != "version" || value.as_u64() != Some(1) {
+        return Err("expected ignore registry version = 1".into());
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut runners = BTreeSet::new();
+    while parser.at < parser.tokens.len() {
+        parser.need('[')?;
+        parser.need('[')?;
+        let section = parser.key()?;
+        parser.need(']')?;
+        parser.need(']')?;
+        let group_skip = match section.as_str() {
+            "ignore" => false,
+            "group_skip" => true,
+            _ => return Err(format!("unsupported ignore registry table {section}")),
+        };
+
+        let mut row = Map::new();
+        while let Some(token) = parser.tokens.get(parser.at) {
+            if *token == Token::Mark('[') {
+                break;
+            }
+            let (key, value) = parser.assignment()?;
+            if !(matches!(key.as_str(), "file" | "test" | "reason" | "owner" | "resolution" | "runner")
+                || key == "group" && group_skip)
+                || value.as_str().is_none_or(|text| text.trim().is_empty())
+                || row.insert(key.clone(), value).is_some()
+            {
+                return Err(format!("invalid {section} field {key}"));
+            }
+        }
+        let required = |key: &str| {
+            row.get(key).and_then(Value::as_str).ok_or_else(|| format!("{section} needs {key}"))
+        };
+        let file = required("file")?;
+        let test = required("test")?;
+        required("reason")?;
+        required("owner")?;
+        if group_skip
+            && (file != "tests/desktop_architecture.rs"
+                || test.strip_suffix("::violations") != Some(required("group")?))
+        {
+            return Err(format!("invalid group_skip registration {file}::{test}"));
+        }
+        if !seen.insert(format!("{file}::{test}")) {
+            return Err(format!("duplicate ignore registration {file}::{test}"));
+        }
+        match required("resolution")? {
+            "remove" if !row.contains_key("runner") => {}
+            "manual_runner" => {
+                required("runner")?;
+                runners.insert(format!("{file}::{test}"));
+            }
+            _ => return Err(format!("invalid resolution for {file}::{test}")),
+        }
+    }
+    Ok(runners)
 }

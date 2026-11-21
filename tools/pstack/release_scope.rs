@@ -19,43 +19,133 @@ fn approved_owner(id: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn readiness_rows(readiness: &str) -> BTreeMap<&str, Option<[&str; 3]>> {
-    let mut rows = BTreeMap::new();
-    let mut in_deferrals = false;
-    for line in readiness.lines() {
+pub(super) fn is_deferral_ruling(ruling: &str) -> bool {
+    matches!(ruling, "PB-51" | "PB-52")
+}
+
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let width = line.bytes().take_while(|&byte| byte == marker as u8).count();
+    (width >= 3).then(|| (marker, width, &line[width..]))
+}
+
+fn atx_heading(line: &str) -> Option<(usize, &str)> {
+    let body = line.trim_start_matches('#');
+    let level = line.len() - body.len();
+    if !(1..=6).contains(&level) || !(body.is_empty() || body.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let title = body.trim();
+    let prefix = title.trim_end_matches('#');
+    let title = if prefix.is_empty() || prefix.ends_with([' ', '\t']) {
+        prefix.trim_end()
+    } else {
+        title
+    };
+    Some((level, title))
+}
+
+pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
+    let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut section = None;
+    let mut open_fence = None;
+    let mut html_end = None;
+    for raw in readiness.lines() {
+        let line = raw.trim_start_matches(' ');
+        let top_level = raw.len() - line.len() <= 3 && !line.starts_with('\t');
         let line = line.trim_end();
-        if line.starts_with("# ") || line.starts_with("## ") {
-            in_deferrals = line == "## Planned (3.1)";
+        let visible = if let Some(end) = html_end {
+            if line.to_ascii_lowercase().contains(end) {
+                html_end = None;
+            }
+            ""
+        } else if let Some((marker, width)) = open_fence {
+            if top_level && fence(line).is_some_and(|(c, n, rest)| c == marker && n >= width && rest.is_empty()) {
+                open_fence = None;
+            }
+            ""
+        } else if !top_level {
+            ""
+        } else if let Some((marker, width, _)) = fence(line).filter(|(c, _, info)| *c == '~' || !info.contains('`')) {
+            open_fence = Some((marker, width));
+            ""
+        } else if let Some(end) = html_block_end(line) {
+            if !line.to_ascii_lowercase().contains(end) {
+                html_end = Some(end);
+            }
+            ""
+        } else {
+            line
+        };
+        if let Some((level @ (1 | 2), title)) = atx_heading(visible) {
+            section = (level == 2).then_some(title);
+            if let Some(title) = section {
+                sections.entry(title).or_default().push("");
+            }
+        } else if let Some(title) = section {
+            sections.entry(title).or_default().push(visible);
         }
-        if !in_deferrals || !line.contains('|') {
-            continue;
+    }
+    sections
+}
+
+fn html_block_end(line: &str) -> Option<&'static str> {
+    if line.starts_with("<!--") {
+        return Some("-->");
+    }
+    let tag = line.strip_prefix('<')?.to_ascii_lowercase();
+    for (name, end) in [
+        ("pre", "</pre>"),
+        ("script", "</script>"),
+        ("style", "</style>"),
+        ("textarea", "</textarea>"),
+    ] {
+        if tag.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '>'])) {
+            return Some(end);
         }
-        let line = line.trim_start();
-        let line = line.strip_prefix('|').unwrap_or(line);
-        let line = line.strip_suffix('|').unwrap_or(line);
-        let cells: Vec<_> = line
-            .split('|')
-            .map(|cell| {
-                let cell = cell.trim();
-                cell.strip_prefix('`')
-                    .and_then(|cell| cell.strip_suffix('`'))
-                    .unwrap_or(cell)
-            })
-            .collect();
-        if cells == ["Row", "Owner", "Release", "Ruling"]
-            || (cells.len() == 4
-                && cells.iter().all(|cell| {
-                    let dashes = cell.trim_matches(':');
-                    !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
-                }))
+    }
+    None
+}
+
+fn table_cells(line: &str) -> Option<Vec<&str>> {
+    if !line.contains('|') || line.starts_with(['#', '>', '<']) {
+        return None;
+    }
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    Some(line.split('|').map(str::trim).collect())
+}
+
+fn separator(cells: Vec<&str>) -> bool {
+    cells.len() == 4 && cells.into_iter().all(|cell| {
+        let dashes = cell.trim_start_matches(':').trim_end_matches(':');
+        !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
+    })
+}
+
+pub(super) fn readiness_rows<'a>(section: &[&'a str]) -> BTreeMap<&'a str, Option<[&'a str; 3]>> {
+    let mut rows = BTreeMap::new();
+    let mut lines = section.iter().copied().peekable();
+    while let Some(line) = lines.next() {
+        if table_cells(line).as_deref() != Some(&["Row", "Owner", "Release", "Ruling"])
+            || !lines.peek().and_then(|line| table_cells(line)).is_some_and(separator)
         {
             continue;
         }
-        let id = cells[0];
-        let record = cells[1..].try_into().ok();
-        rows.entry(id)
-            .and_modify(|previous| *previous = None)
-            .or_insert(record);
+        lines.next();
+        while let Some(cells) = lines.peek().and_then(|line| table_cells(line)) {
+            lines.next();
+            let unquote = |cell: &'a str| {
+                cell.strip_prefix('`')
+                    .and_then(|inner| inner.strip_suffix('`'))
+                    .unwrap_or(cell)
+            };
+            let id = unquote(cells[0]);
+            let record = <[&str; 3]>::try_from(&cells[1..]).ok().map(|row| row.map(unquote));
+            rows.entry(id)
+                .and_modify(|previous| *previous = None)
+                .or_insert(record);
+        }
     }
     rows
 }
@@ -70,7 +160,7 @@ pub(super) fn check_deferral(
     let ruling = row.get("ruling").and_then(Value::as_str).unwrap_or("");
     if approved_owner(id) != Some(owner)
         || row.get("release").and_then(Value::as_str) != Some("3.1")
-        || !matches!(ruling, "PB-51" | "PB-52")
+        || !is_deferral_ruling(ruling)
         || !rulings.contains(&ruling)
     {
         return Some(format!(

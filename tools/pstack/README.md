@@ -68,6 +68,8 @@ has the exact test reference, stub tree, `FAIL` result and assertion, in that
 order. List each deviation's id, reason and ruling under `## Pstack adoption`.
 
 PB-51 and PB-52 allow specific planned Pstack and Potato rows to defer to 3.1.
+These rulings authorize deferrals only. Full and partial deviations need a
+separate approved deviation ruling.
 Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
 `"PB-52"` in the map. Record each deferral once in the release-readiness section
 `## Planned (3.1)` using these columns.
@@ -77,7 +79,9 @@ Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
 | PL-034 | ab-run | 3.1 | PB-51 |
 
 Release fails for any planned map row outside the approved 3.1 scope and for
-any readiness row without a corresponding approved planned map entry.
+any readiness row without a corresponding approved planned map entry. The
+validator reads four-column Markdown tables under the matching H2 and ignores
+examples in code blocks.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test
