@@ -99,104 +99,75 @@ pub(crate) mod headless;
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
-    use gpui_kit::App;
-    use std::{
-        panic::{catch_unwind, AssertUnwindSafe},
-        sync::{Arc, Mutex},
-        time::Instant,
-    };
+    use super::headless::with_headless_app;
+    use std::{panic::resume_unwind, time::Instant};
 
-    // GPUI test-support is not enabled. A headless App supplies a real FocusHandle
-    // so the same Interaction and composed Button/Toolbar used by render can be driven.
     #[test]
     fn composed_controls_snap_and_show_focus_ring() {
-        use std::{sync::mpsc, time::Duration};
-
-        let (exited, exit) = mpsc::channel();
-        let app = std::thread::spawn(move || {
-            let result = Arc::new(Mutex::new(None));
-            let outcome = result.clone();
-            gpui_kit::platform::headless().run(move |cx: &mut App| {
-                let checked = catch_unwind(AssertUnwindSafe(|| {
-                    let now = Instant::now();
-                    let mut interaction = button::Interaction::new(cx.focus_handle());
-                    interaction.hover(true, now, true);
-                    interaction.press(true, now, true);
-                    for t in crate::desktop::theme::both() {
-                        let field = text_field::FieldStyle::new("field", &t);
-                        assert_style(field.style(&interaction, now, true, true), &t, true);
-                        assert_style(field.style(&interaction, now, true, false), &t, false);
-                        let buttons = [
-                            Toggle::new("toggle-off", "Toggle", &t)
-                                .checked(false)
-                                .into_button(),
-                            Toggle::new("toggle-on", "Toggle", &t)
-                                .checked(true)
-                                .into_button(),
-                            Tabs::new("tabs", &t)
-                                .item("tab", "Tab")
-                                .selected(99)
-                                .item_button(0)
-                                .unwrap(),
-                            Segmented::new("segmented", &t)
-                                .item("segment", "Segment")
-                                .selected(99)
-                                .tabs
-                                .item_button(0)
-                                .unwrap(),
-                            Chip::new("chip", "Chip", &t).into_button(),
-                            Tooltip::new(Button::new("tip", "Tip", &t), "Help").into_trigger(),
-                            ListRow::new("row", "Row", &t).into_button(),
-                            StatusDot::new(
-                                "status",
-                                "Status",
-                                crate::desktop::components::tokens::Status::Running,
-                                &t,
-                            )
-                            .into_button(),
-                        ];
-                        for control in buttons {
-                            assert!(control.tab_stop());
-                            assert_style(control.style(&interaction, now, true, true), &t, true);
-                            assert_style(control.style(&interaction, now, true, false), &t, false);
-                        }
-                        let toolbars = [
-                            Toolbar::new("toolbar", &t),
-                            Card::new("card", &t).into_toolbar(),
-                            DialogFrame::new("dialog", &t).into_toolbar(),
-                            EmptyState::new("empty", "Empty", &t).into_toolbar(),
-                            Progress::bar("progress", 0.5, &t).toolbar,
-                            SplitHandle::new("split", &t).toolbar,
-                        ];
-                        assert!(Button::new("button", "Button", &t).tab_stop());
-                        for control in toolbars {
-                            assert!(control.tab_stop());
-                            assert_style(control.style(&interaction, now, true, true), &t, true);
-                            assert_style(control.style(&interaction, now, true, false), &t, false);
-                        }
-                    }
-                    interaction.hover(false, now, true);
-                    assert_eq!(interaction.hover.value(now), 0.);
-                    assert_eq!(interaction.press.value(now), 0.);
-                }));
-                *outcome.lock().unwrap() = Some(checked);
-                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-            });
-            exited.send(()).unwrap();
-            if let Err(panic) = result
-                .lock()
-                .unwrap()
-                .take()
-                .expect("app callback did not run")
-            {
-                std::panic::resume_unwind(panic);
-            };
-        });
-        assert_ne!(
-            exit.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Timeout),
-            "the composed-controls headless event loop must return after checking the focus ring"
-        );
-        app.join().unwrap();
+        if let Err(panic) = with_headless_app(|cx| {
+            let now = Instant::now();
+            let mut interaction = button::Interaction::new(cx.focus_handle());
+            interaction.hover(true, now, true);
+            interaction.press(true, now, true);
+            for t in crate::desktop::theme::both() {
+                let field = text_field::FieldStyle::new("field", &t);
+                assert_style(field.style(&interaction, now, true, true), &t, true);
+                assert_style(field.style(&interaction, now, true, false), &t, false);
+                let buttons = [
+                    Toggle::new("toggle-off", "Toggle", &t)
+                        .checked(false)
+                        .into_button(),
+                    Toggle::new("toggle-on", "Toggle", &t)
+                        .checked(true)
+                        .into_button(),
+                    Tabs::new("tabs", &t)
+                        .item("tab", "Tab")
+                        .selected(99)
+                        .item_button(0)
+                        .unwrap(),
+                    Segmented::new("segmented", &t)
+                        .item("segment", "Segment")
+                        .selected(99)
+                        .tabs
+                        .item_button(0)
+                        .unwrap(),
+                    Chip::new("chip", "Chip", &t).into_button(),
+                    Tooltip::new(Button::new("tip", "Tip", &t), "Help").into_trigger(),
+                    ListRow::new("row", "Row", &t).into_button(),
+                    StatusDot::new(
+                        "status",
+                        "Status",
+                        crate::desktop::components::tokens::Status::Running,
+                        &t,
+                    )
+                    .into_button(),
+                ];
+                for control in buttons {
+                    assert!(control.tab_stop());
+                    assert_style(control.style(&interaction, now, true, true), &t, true);
+                    assert_style(control.style(&interaction, now, true, false), &t, false);
+                }
+                let toolbars = [
+                    Toolbar::new("toolbar", &t),
+                    Card::new("card", &t).into_toolbar(),
+                    DialogFrame::new("dialog", &t).into_toolbar(),
+                    EmptyState::new("empty", "Empty", &t).into_toolbar(),
+                    Progress::bar("progress", 0.5, &t).toolbar,
+                    SplitHandle::new("split", &t).toolbar,
+                ];
+                assert!(Button::new("button", "Button", &t).tab_stop());
+                for control in toolbars {
+                    assert!(control.tab_stop());
+                    assert_style(control.style(&interaction, now, true, true), &t, true);
+                    assert_style(control.style(&interaction, now, true, false), &t, false);
+                }
+            }
+            interaction.hover(false, now, true);
+            assert_eq!(interaction.hover.value(now), 0.);
+            assert_eq!(interaction.press.value(now), 0.);
+        }) {
+            resume_unwind(panic);
+        }
     }
 
     fn assert_style(

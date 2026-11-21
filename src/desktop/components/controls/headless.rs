@@ -1,15 +1,38 @@
 use gpui_kit::App;
+use std::{
+    cell::Cell,
+    panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
-pub(crate) fn with_headless_app(
-    _check: impl FnOnce(&mut App) + Send + 'static,
-) -> std::thread::Result<()> {
-    Err(Box::new("not_implemented"))
+/// Runs a test with a real App and no window. Quit is posted to the running
+/// event loop so startup cannot discard it.
+pub(crate) fn with_headless_app(check: impl FnOnce(&mut App) + Send + 'static) -> thread::Result<()> {
+    let (exited, exit) = mpsc::channel();
+    let app = thread::spawn(move || {
+        let result = Rc::new(Cell::new(None));
+        let outcome = result.clone();
+        gpui_kit::platform::headless().run(move |cx| {
+            outcome.set(Some(catch_unwind(AssertUnwindSafe(|| check(cx)))));
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+        let _ = exited.send(());
+        result
+            .take()
+            .unwrap_or_else(|| Err(Box::new("headless App callback did not run")))
+    });
+    if exit.recv_timeout(Duration::from_secs(30)) == Err(mpsc::RecvTimeoutError::Timeout) {
+        return Err(Box::new("the headless App event loop did not exit"));
+    }
+    app.join()?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     #[test]
     fn runs_the_callback_and_returns_from_the_event_loop() {
