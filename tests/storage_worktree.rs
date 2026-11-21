@@ -535,105 +535,85 @@ fn worktree_not_created_by_engine_never_removed() {
     assert!(p.is_dir(), "PL-129: the manual worktree directory must survive");
 }
 
-fn code_of(src: &str) -> String {
-    src.lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(" ::", "::")
-        .replace(":: ", "::")
-        .replace("{ ", "{")
-        .replace(" }", "}")
+#[derive(Default)]
+struct References {
+    imports: Vec<String>,
+    paths: Vec<String>,
 }
 
-fn expand(prefix: &str, tree: &str, out: &mut Vec<String>) {
-    let (mut depth, mut start) = (0, 0);
-    let mut parts = Vec::new();
-    for (i, c) in tree.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(&tree[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&tree[start..]);
-    for part in parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
-        if let (Some(open), Some(close)) = (part.find('{'), part.rfind('}')) {
-            expand(
-                &format!("{prefix}{}", &part[..open]),
-                &part[open + 1..close],
-                out,
+fn use_tree(prefix: &str, tree: &syn::UseTree, imports: &mut Vec<String>) {
+    use syn::{ext::IdentExt, UseTree};
+
+    match tree {
+        UseTree::Path(path) => {
+            use_tree(
+                &format!("{prefix}{}::", path.ident.unraw()),
+                &path.tree,
+                imports,
             );
-        } else if part == "self" {
-            out.push(prefix.trim_end_matches("::").to_owned());
-        } else {
-            out.push(format!(
-                "{prefix}{}",
-                part.split(" as ").next().unwrap_or(part)
-            ));
         }
-    }
-}
-
-fn use_items(code: &str) -> Vec<(usize, usize)> {
-    let mut items = Vec::new();
-    for (at, _) in code.match_indices("use ") {
-        let boundary = at == 0 || code[..at].ends_with([' ', '}', ';']);
-        if let (true, Some(end)) = (boundary, code[at..].find(';')) {
-            items.push((at, at + end + 1));
+        UseTree::Group(group) => {
+            for item in &group.items {
+                use_tree(prefix, item, imports);
+            }
         }
+        UseTree::Name(name) if name.ident == "self" => {
+            imports.push(prefix.trim_end_matches("::").to_owned());
+        }
+        UseTree::Name(name) => imports.push(format!("{prefix}{}", name.ident.unraw())),
+        UseTree::Rename(rename) if rename.ident == "self" => {
+            imports.push(prefix.trim_end_matches("::").to_owned());
+        }
+        UseTree::Rename(rename) => imports.push(format!("{prefix}{}", rename.ident.unraw())),
+        UseTree::Glob(_) => imports.push(format!("{prefix}*")),
     }
-    items
 }
 
-fn use_paths(src: &str) -> Vec<String> {
-    let code = code_of(src);
-    let mut out = Vec::new();
-    for (start, end) in use_items(&code) {
-        expand("", code[start + 4..end - 1].trim(), &mut out);
+impl<'ast> syn::visit::Visit<'ast> for References {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        use_tree("", &item.tree, &mut self.imports);
+        syn::visit::visit_item_use(self, item);
     }
-    out
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        use syn::ext::IdentExt;
+
+        self.paths.push(
+            path.segments
+                .iter()
+                .map(|part| part.ident.unraw().to_string())
+                .collect::<Vec<_>>()
+                .join("::"),
+        );
+        syn::visit::visit_path(self, path);
+    }
 }
 
-fn upward(path: &str) -> bool {
-    let mut parts = path.split("::");
-    parts.next() == Some("crate") && matches!(parts.next(), Some("orch" | "goal"))
+fn references(src: &str) -> References {
+    use syn::visit::Visit;
+
+    let mut found = References::default();
+    found.visit_file(&syn::parse_file(src).expect("storage source must parse as Rust"));
+    found
 }
 
 fn upward_refs(src: &str) -> Vec<String> {
-    let code = code_of(src);
-    let mut found: Vec<String> = use_paths(src).into_iter().filter(|p| upward(p)).collect();
-    let mut rest = String::new();
-    let mut last = 0;
-    for (start, end) in use_items(&code) {
-        rest.push_str(&code[last..start]);
-        last = end;
-    }
-    rest.push_str(&code[last..]);
-    for (at, _) in rest.match_indices("crate::") {
-        let path: String = rest[at..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
-            .collect();
-        if upward(&path) {
-            found.push(path);
-        }
-    }
-    found
+    let References { imports, paths } = references(src);
+    imports
+        .into_iter()
+        .chain(paths)
+        .filter(|path| {
+            let mut parts = path.split("::");
+            parts.next() == Some("crate") && matches!(parts.next(), Some("orch" | "goal"))
+        })
+        .collect()
 }
 
 #[test]
 fn worktree_storage_uses_only_lower_layer_imports() {
     let reflowed =
         "use crate::base::{\n    self,\n    events,\n    goal::Goal,\n    Failure,\n};\n";
-    let paths = use_paths(reflowed);
+    let paths = references(reflowed).imports;
     assert!(
         paths.contains(&"crate::base::events".to_owned())
             && paths.contains(&"crate::base::goal::Goal".to_owned())
@@ -647,6 +627,11 @@ fn worktree_storage_uses_only_lower_layer_imports() {
         "an upward import inside a brace group must be found"
     );
     assert_eq!(
+        upward_refs("use crate::{ /* rationale */ orch::events };"),
+        ["crate::orch::events"],
+        "a block comment must not hide a grouped upward import"
+    );
+    assert_eq!(
         upward_refs("fn f() {\n    let _ = crate::orch::events::emit;\n}\n"),
         ["crate::orch::events::emit"],
         "an upward path outside a use item must be found"
@@ -656,12 +641,15 @@ fn worktree_storage_uses_only_lower_layer_imports() {
         "comments are not imports"
     );
     let src = include_str!("../src/storage/worktree.rs");
-    let up = upward_refs(src);
+    let up: Vec<_> = [src, include_str!("../src/storage/worktree/removal.rs")]
+        .into_iter()
+        .flat_map(upward_refs)
+        .collect();
     assert!(
         up.is_empty(),
         "R2-3 rows 2-3: worktree uses lower-layer sinks for Goal and events: {up:?}"
     );
-    let used = use_paths(src);
+    let used = references(src).imports;
     assert!(
         used.contains(&"crate::base::events".to_owned())
             && used.contains(&"crate::base::goal::Goal".to_owned()),
