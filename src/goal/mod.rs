@@ -5,10 +5,13 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod batch;
+mod close;
+mod new_task;
 pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
+pub(crate) use new_task::{committed_switch, switch_task, worktree_root};
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -34,9 +37,33 @@ fn required(home: &Path, session: &str) -> Res<Goal> {
     load(home, session)?
         .ok_or_else(|| Failure::new("not_found", format!("no goal for session {session}")))
 }
+fn load_for_update(home: &Path, session: &str) -> Res<Option<Goal>> {
+    let goal = load(home, session)?;
+    if let Some(current) = &goal {
+        new_task::check_pending(home, session, current)?;
+    }
+    Ok(goal)
+}
+fn required_for_update(home: &Path, session: &str) -> Res<Goal> {
+    let goal = required(home, session)?;
+    new_task::check_pending(home, session, &goal)?;
+    Ok(goal)
+}
 pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Goal> {
     let _lock = lock(home)?;
-    let goal = Goal {
+    load_for_update(home, session)?;
+    let goal = fresh(home, wish, cwd);
+    save(home, session, &goal)?;
+    progress::clear(home, session)?;
+    Ok(goal)
+}
+
+fn route(wish: &str, mode: &str) -> crate::playbook::Playbook {
+    crate::playbook::classify(wish, mode).unwrap_or(crate::playbook::Playbook::FigureItOut)
+}
+
+fn fresh(home: &Path, wish: &str, cwd: Option<&str>) -> Goal {
+    Goal {
         wish: wish.into(),
         wish_id: Some(mint_wish_id(home)),
         turn_limit: None,
@@ -60,11 +87,8 @@ pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Go
         queued: vec![],
         interjection_counter: 0,
         provenance: vec![],
-        other: Map::new(),
-    };
-    save(home, session, &goal)?;
-    progress::clear(home, session)?;
-    Ok(goal)
+        other: Map::from_iter([("playbook".into(), crate::playbook::id(route(wish, "")).into())]),
+    }
 }
 fn mint_wish_id(home: &Path) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,7 +144,7 @@ fn leave_waiting(goal: &mut Goal, end: Option<BatchEnd>) {
 }
 pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status != "active" {
@@ -137,7 +161,7 @@ pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
 }
 pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status == "blocked" && goal.reason.as_deref() == Some(crate::storage::preflight::REASON)
@@ -161,7 +185,7 @@ pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
 
 pub fn record_need(home: &Path, session: &str, bytes: u64) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.need_bytes.is_none() {
@@ -179,7 +203,7 @@ pub fn resume_disk_space(
     use crate::storage::{preflight, Policy};
 
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(());
     };
     if goal.status != "blocked" || goal.reason.as_deref() != Some(preflight::REASON) {
@@ -220,7 +244,7 @@ pub fn resume_disk_space(
 
 pub fn set_other(home: &Path, session: &str, key: &str, value: Value) -> Res<Goal> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if value.is_null() {
         goal.other.remove(key);
     } else {
@@ -231,7 +255,7 @@ pub fn set_other(home: &Path, session: &str, key: &str, value: Value) -> Res<Goa
 }
 pub fn cut_off(home: &Path, session: &str, turn_limit: u32) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status != "active" {
@@ -249,7 +273,7 @@ pub fn cut_off(home: &Path, session: &str, turn_limit: u32) -> Res<Option<Goal>>
 }
 pub fn reopen(home: &Path, session: &str) -> Res<Goal> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status == "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -272,7 +296,7 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
         return Ok(None);
     }
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     let (prior_status, prior_note) = match &goal.interjection {
@@ -305,8 +329,11 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
     Ok(Some(goal))
 }
 pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
+    if kind == "new_task" {
+        return switch_task(home, session, None);
+    }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     let pending = goal
         .interjection
         .take()
@@ -365,11 +392,14 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
         ));
     }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.mode_locked {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
-    goal.mode = Some(mode.into());
+    let playbook = route(&goal.wish, mode);
+    goal.mode = Some(crate::playbook::effective_mode(playbook, mode, &goal.wish)?.into());
+    goal.other
+        .insert("playbook".into(), crate::playbook::id(playbook).into());
     goal.mode_locked = true;
     save(home, session, &goal)?;
     Ok(goal)
@@ -377,7 +407,7 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
 /// Spends the goal's one round of questions; false when it is gone or work was dispatched.
 pub fn mark_asked(home: &Path, session: &str) -> Res<bool> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.asked || goal.dispatched {
         return Ok(false);
     }
@@ -387,14 +417,14 @@ pub fn mark_asked(home: &Path, session: &str) -> Res<bool> {
 }
 pub fn mark_dispatched(home: &Path, session: &str) -> Res<()> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     goal.dispatched = true;
     save(home, session, &goal)
 }
 /// A resumed run that matches the last record adds nothing; one that differs is a new entry.
 pub fn add_provenance(home: &Path, session: &str, block: Value) -> Res<()> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.provenance.last() == Some(&block) {
         return Ok(());
     }
@@ -402,7 +432,7 @@ pub fn add_provenance(home: &Path, session: &str, block: Value) -> Res<()> {
     save(home, session, &goal)
 }
 pub fn set_status(home: &Path, session: &str, status: &str, note: Option<&str>) -> Res<Value> {
-    set_status_with_batch(home, session, status, note, None)
+    transition(home, session, status, note, None, false)
 }
 pub fn set_status_with_batch(
     home: &Path,
@@ -411,10 +441,21 @@ pub fn set_status_with_batch(
     note: Option<&str>,
     batch: Option<Batch>,
 ) -> Res<Value> {
-    if !["done", "blocked", "waiting"].contains(&status) {
+    transition(home, session, status, note, batch, true)
+}
+
+fn transition(
+    home: &Path,
+    session: &str,
+    status: &str,
+    note: Option<&str>,
+    batch: Option<Batch>,
+    tool: bool,
+) -> Res<Value> {
+    if !["done", "blocked", "waiting", "inconclusive"].contains(&status) {
         return Err(Failure::new(
             "invalid_argument",
-            "status must be done, blocked or waiting",
+            "status must be done, blocked, inconclusive or waiting",
         ));
     }
     if status == "waiting" && note.unwrap_or("").trim().is_empty() {
@@ -439,7 +480,7 @@ pub fn set_status_with_batch(
         batch.validate()?;
     }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status == "done" && status != "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -467,6 +508,7 @@ pub fn set_status_with_batch(
                     crate::orch::handoff_blocker(&store, h),
                 ));
             }
+            close::check_blocked(&store, &note)?;
             for h in pending {
                 note.push_str(&format!(
                     "\nPending handoff: {} (next: {})",
@@ -474,6 +516,11 @@ pub fn set_status_with_batch(
                     h.next
                 ));
             }
+        } else if tool {
+            return Err(Failure::new(
+                "invalid_argument",
+                "a blocked close needs a wish store for its evidence",
+            ));
         }
         leave_waiting(&mut goal, None);
     } else {
@@ -490,7 +537,7 @@ pub fn set_status_with_batch(
 /// False when the goal no longer waits on that batch, so the caller must not resume it.
 pub fn batch_ended(home: &Path, session: &str, batch: &Batch, end: BatchEnd) -> Res<bool> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status != "waiting" || goal.batch.as_ref() != Some(batch) {
         return Ok(false);
     }
@@ -555,217 +602,4 @@ pub fn creative_requested(goal: &Goal) -> bool {
 }
 
 #[cfg(test)]
-mod disk_tests {
-    use super::*;
-    use crate::storage::preflight::{self, Probe};
-    use serde_json::json;
-
-    struct FakeProbe {
-        home: PathBuf,
-        cwd_free: u64,
-        home_free: u64,
-    }
-    impl Probe for FakeProbe {
-        fn volume(&self, path: &Path) -> Res<String> {
-            Ok(path.display().to_string())
-        }
-        fn free_bytes(&self, path: &Path) -> Res<u64> {
-            Ok(if path == self.home {
-                self.home_free
-            } else {
-                self.cwd_free
-            })
-        }
-    }
-
-    #[test]
-    fn disk_pause_active_and_accept_hold() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let mut goal = open(
-            home.path(),
-            "one",
-            "wish",
-            Some(cwd.path().to_str().unwrap()),
-        )
-        .unwrap();
-        goal.interjection = Some(Interjection {
-            prompt: "x".into(),
-            prior_status: "active".into(),
-            prior_note: None,
-            id: None,
-            amendment_index: None,
-        });
-        save(home.path(), "one", &goal).unwrap();
-        let paused = disk_pause(home.path(), "one", "low disk").unwrap().unwrap();
-        assert_eq!(paused.status, "blocked");
-        assert_eq!(paused.reason.as_deref(), Some("disk_space"));
-        assert_eq!(paused.note.as_deref(), Some("low disk"));
-        assert!(paused.interjection.is_none());
-        assert_eq!(
-            accept_hold(home.path(), paused.project.as_deref().unwrap())
-                .unwrap()
-                .as_deref(),
-            Some("disk_space")
-        );
-        assert!(disk_pause(home.path(), "one", "again").unwrap().is_none());
-    }
-
-    #[test]
-    fn disk_pause_waiting_preserves_batch() {
-        let home = tempfile::tempdir().unwrap();
-        let mut goal = open(home.path(), "one", "wish", None).unwrap();
-        let batch = Batch {
-            progress_file: "progress".into(),
-            marker_file: "marker".into(),
-            pid: 42,
-        };
-        goal.status = "waiting".into();
-        goal.note = Some("waiting for batch".into());
-        goal.batch = Some(batch.clone());
-        save(home.path(), "one", &goal).unwrap();
-        let paused = disk_pause(home.path(), "one", "low disk").unwrap().unwrap();
-        assert_eq!(paused.status, "blocked");
-        assert!(paused.batch.is_none());
-        let waited = paused.waited.unwrap();
-        assert_eq!(waited.batch, Some(batch));
-        assert_eq!(waited.note, "waiting for batch");
-        assert_eq!(waited.end, None);
-    }
-
-    #[test]
-    fn interrupted_hold_is_not_disk_space() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let goal = open(
-            home.path(),
-            "one",
-            "wish",
-            Some(cwd.path().to_str().unwrap()),
-        )
-        .unwrap();
-        interrupt(home.path(), "one", "stopped").unwrap();
-        assert_eq!(
-            accept_hold(home.path(), goal.project.as_deref().unwrap())
-                .unwrap()
-                .as_deref(),
-            Some("goal_blocked")
-        );
-    }
-
-    #[test]
-    fn resume_checks_both_paths_and_preserves_goal_on_failure() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let goal = open(
-            home.path(),
-            "one",
-            "wish",
-            Some(cwd.path().to_str().unwrap()),
-        )
-        .unwrap();
-        std::fs::create_dir_all(home.path().join("storage")).unwrap();
-        std::fs::write(
-            home.path().join("storage/policy.json"),
-            r#"{"reserve_bytes": 1, "estimates": {"wish": 10}}"#,
-        )
-        .unwrap();
-        disk_pause(home.path(), "one", "low disk").unwrap();
-        let before = std::fs::read(path(home.path(), "one").unwrap()).unwrap();
-        for (cwd_free, home_free) in [(0, 100), (100, 0)] {
-            let probe = FakeProbe {
-                home: home.path().into(),
-                cwd_free,
-                home_free,
-            };
-            let err = resume_disk_space(home.path(), "one", &probe).unwrap_err();
-            assert_eq!(err.kind, "disk_space");
-            assert!(err.message.contains("paused, free space then resume"));
-            assert_eq!(
-                std::fs::read(path(home.path(), "one").unwrap()).unwrap(),
-                before
-            );
-        }
-        let probe = FakeProbe {
-            home: home.path().into(),
-            cwd_free: 100,
-            home_free: 100,
-        };
-        resume_disk_space(home.path(), "one", &probe).unwrap();
-        let resumed = load(home.path(), "one").unwrap().unwrap();
-        assert_eq!(resumed.status, "blocked");
-        assert!(resumed.reason.is_none());
-        let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
-        let events = crate::orch::events::read_events(&store, 0).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, preflight::EVENT_DISK_RESUMED);
-        assert_eq!(events[0].data["ok"], true);
-        assert_eq!(events[0].data["path"], json!(home.path()));
-        resume_disk_space(home.path(), "one", &probe).unwrap();
-        assert_eq!(
-            crate::orch::events::read_events(&store, 0).unwrap().len(),
-            1
-        );
-    }
-
-    #[test]
-    fn recorded_need_controls_disk_resume_and_old_files_load() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("storage")).unwrap();
-        std::fs::write(
-            home.path().join("storage/policy.json"),
-            r#"{"reserve_bytes":0,"estimates":{"wish":20}}"#,
-        )
-        .unwrap();
-        let probe = FakeProbe {
-            home: home.path().into(),
-            cwd_free: 50,
-            home_free: 50,
-        };
-        for (id, need, policy_need, passes) in [("large", 100, 20, false), ("small", 10, 80, true)]
-        {
-            std::fs::write(
-                home.path().join("storage/policy.json"),
-                format!(r#"{{"reserve_bytes":0,"estimates":{{"wish":{policy_need}}}}}"#),
-            )
-            .unwrap();
-            open(home.path(), id, "wish", cwd.path().to_str()).unwrap();
-            record_need(home.path(), id, need).unwrap();
-            disk_pause(home.path(), id, "paused").unwrap();
-            assert_eq!(resume_disk_space(home.path(), id, &probe).is_ok(), passes);
-        }
-        open(home.path(), "old", "wish", cwd.path().to_str()).unwrap();
-        assert!(load(home.path(), "old")
-            .unwrap()
-            .unwrap()
-            .need_bytes
-            .is_none());
-        disk_pause(home.path(), "old", "paused").unwrap();
-        std::fs::write(
-            home.path().join("storage/policy.json"),
-            r#"{"reserve_bytes":0,"estimates":{"wish":20}}"#,
-        )
-        .unwrap();
-        assert!(resume_disk_space(home.path(), "old", &probe).is_ok());
-    }
-
-    #[test]
-    fn set_other_saves_and_removes_values() {
-        let home = tempfile::tempdir().unwrap();
-        open(home.path(), "one", "wish", None).unwrap();
-        let goal = set_other(home.path(), "one", "extra", json!({"x": 1})).unwrap();
-        assert_eq!(goal.other["extra"], json!({"x": 1}));
-        assert_eq!(
-            load(home.path(), "one").unwrap().unwrap().other["extra"],
-            json!({"x": 1})
-        );
-        let goal = set_other(home.path(), "one", "extra", Value::Null).unwrap();
-        assert!(!goal.other.contains_key("extra"));
-        assert!(!load(home.path(), "one")
-            .unwrap()
-            .unwrap()
-            .other
-            .contains_key("extra"));
-    }
-}
+mod disk_tests;

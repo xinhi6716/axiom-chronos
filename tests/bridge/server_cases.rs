@@ -289,7 +289,7 @@ fn codex_run_failure_from_a_protocol_change_names_both_versions() {
 #[test]
 fn goal_operations_and_mode_lock() {
     let temp = common::temp();
-    axiom::goal::open(temp.path(), "s", "wish", None).unwrap();
+    let note = blocked_goal_fixture(temp.path(), "wish");
     let b = Bridge::new(config(temp.path()));
     for args in [
         json!({"session":"s"}),
@@ -315,7 +315,7 @@ fn goal_operations_and_mode_lock() {
     let status = invoke(
         &b,
         "goal",
-        json!({"session":"s","status":"blocked","note":"waiting"}),
+        json!({"session":"s","status":"blocked","note":note}),
     );
     check(&status, "completed");
     assert_eq!(status["structuredContent"]["goal"]["status"], "blocked");
@@ -616,13 +616,13 @@ fn goal_classify_amend_and_answer() {
 fn goal_reply_does_not_echo_the_wish() {
     let temp = common::temp();
     let b = Bridge::new(config(temp.path()));
-    axiom::goal::open(temp.path(), "s", "the long wish text", None).unwrap();
+    let note = blocked_goal_fixture(temp.path(), "the long wish text");
     axiom::goal::interject(temp.path(), "s", "the amendment text").unwrap();
     let classified = invoke(&b, "goal", json!({"session":"s","classify":"amend"}));
     let blocked = invoke(
         &b,
         "goal",
-        json!({"session":"s","status":"blocked","note":"the note text"}),
+        json!({"session":"s","status":"blocked","note":note}),
     );
     for reply in [&classified, &blocked] {
         check(reply, "completed");
@@ -632,6 +632,14 @@ fn goal_reply_does_not_echo_the_wish() {
         }
     }
     assert_eq!(blocked["structuredContent"]["goal"]["status"], "blocked");
+}
+
+fn blocked_goal_fixture(home: &std::path::Path, wish: &str) -> &'static str {
+    let g = axiom::goal::open(home, "s", wish, home.to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(home, &g).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("attempt.txt"), "fixture attempted access").unwrap();
+    "Reason: credential required\nTried: the note text\nEvidence: attempt.txt"
 }
 #[test]
 fn panic_in_tool_body_is_bridge_error() {

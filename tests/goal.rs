@@ -5,6 +5,100 @@ use std::fs;
 mod completion_fixture;
 
 #[test]
+fn goal_persists_classified_playbook() {
+    let home = tempfile::tempdir().unwrap();
+    let g = goal::open(home.path(), "s", "unmatched work", None).unwrap();
+    assert_eq!(
+        g.other.get("playbook").and_then(|v| v.as_str()),
+        Some("figure-it-out"),
+        "persist the router fallback on goal creation"
+    );
+    assert_eq!(
+        goal::load(home.path(), "s").unwrap().unwrap().other["playbook"],
+        "figure-it-out"
+    );
+}
+
+#[test]
+fn persisted_forensics_mode_follows_the_live_router() {
+    let home = tempfile::tempdir().unwrap();
+    goal::open(home.path(), "s", "capture a live profile", home.path().to_str()).unwrap();
+    goal::set_mode(home.path(), "s", "change").unwrap();
+    let g = goal::load(home.path(), "s").unwrap().unwrap();
+    assert_eq!(g.mode.as_deref(), Some("answer"), "a runtime-forensics goal persists the router's answer mode");
+    assert_eq!(g.other["playbook"], "runtime-forensics");
+}
+
+fn close_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let g = goal::open(home.path(), "s", "test closure", home.path().to_str()).unwrap();
+    let store = orch::store_for_goal(home.path(), &g).unwrap();
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(
+        store.join("reports/attempt.txt"),
+        "local verification failed",
+    )
+    .unwrap();
+    (home, store)
+}
+
+#[test]
+fn blocked_close_without_reserved_reason_refused() {
+    let (home, store) = close_fixture();
+    let close = |note| goal::set_status(home.path(), "s", "blocked", Some(note));
+    let note = "Reason: person_request:1\nTried: local verification\nEvidence: reports/attempt.txt";
+    assert!(
+        close(note).is_err(),
+        "a claimed person_request needs a matching event in this wish"
+    );
+    let e = orch::events::append_event(
+        &store,
+        "person_request",
+        None,
+        None,
+        serde_json::json!({"reason":"requires owner"}),
+    )
+    .unwrap();
+    assert_eq!(e.seq, 1);
+    assert!(close(note).is_ok());
+}
+
+#[test]
+fn blocked_close_without_write_up_refused() {
+    let (home, _) = close_fixture();
+    let close = |note| goal::set_status(home.path(), "s", "blocked", Some(note));
+    assert!(
+        close("Reason: credential required").is_err(),
+        "reserved authority alone is not an evidence-backed write-up"
+    );
+    assert!(
+        close("Reason: credential required\nTried: checked\nEvidence: reports/absent.txt").is_err()
+    );
+    assert!(
+        close("Reason: credential required\nTried: checked\nEvidence: reports/attempt.txt").is_ok()
+    );
+}
+
+#[test]
+fn inconclusive_close_not_reported_done() {
+    let (home, _) = close_fixture();
+    let result = goal::set_status(
+        home.path(),
+        "s",
+        "inconclusive",
+        Some("insufficient evidence"),
+    );
+    assert!(
+        result.is_ok(),
+        "an inconclusive goal can close without claiming success"
+    );
+    assert_eq!(
+        goal::load(home.path(), "s").unwrap().unwrap().status,
+        "inconclusive"
+    );
+}
+
+#[test]
 fn legacy_and_interjections() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
@@ -122,10 +216,9 @@ fn done_requires_verified_units_and_current_evidence() {
         format!("{header}unit\tt\tpending\t\t\t\t{}\n", brief.display()),
     )
     .unwrap();
-    assert_eq!(
-        goal::set_status(home, "s", "done", None).unwrap_err().kind,
-        "not_done"
-    );
+    let pending = goal::set_status(home, "s", "done", None).unwrap_err();
+    assert_eq!(pending.kind, "not_done", "unit status is checked before full integration evidence");
+    assert!(pending.message.contains("unit=pending"));
     let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&store, "unit", "sol", &repo, false).unwrap() else {
         panic!("the pending unit must run");
     };

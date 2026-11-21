@@ -287,7 +287,7 @@ fn advanced_research_reaches_the_launch_and_stays_with_the_session() {
         setup.project().to_str(),
     )
     .unwrap();
-    goal::set_status(&setup.home, SESSION, "blocked", Some("stopped")).unwrap();
+    goal::interrupt(&setup.home, SESSION, "stopped").unwrap();
     let resumed = Wish::resume(setup.config(), SESSION, None, None).unwrap();
     assert_eq!(resumed.wait().unwrap(), 0);
     assert_eq!(setup.record()["env"]["AXIOM_ADVANCED_RESEARCH"], "1");
@@ -447,7 +447,7 @@ fn resume_continues_a_blocked_goal() {
     if crate::isolated_home(concat!(module_path!(), "::", "resume_continues_a_blocked_goal")) { return; }
     let setup = Setup::new("resume");
     goal::open(&setup.home, SESSION, "original", setup.project().to_str()).unwrap();
-    goal::set_status(&setup.home, SESSION, "blocked", Some("stopped")).unwrap();
+    goal::interrupt(&setup.home, SESSION, "stopped").unwrap();
     let wish = Wish::resume(setup.config(), SESSION, None, Some(17)).unwrap();
     assert_eq!(
         collect(&wish),
@@ -499,7 +499,7 @@ fn resume_sends_the_note_as_the_first_message() {
     if crate::isolated_home(concat!(module_path!(), "::", "resume_sends_the_note_as_the_first_message")) { return; }
     let setup = Setup::new("resume-note");
     goal::open(&setup.home, SESSION, "original", setup.project().to_str()).unwrap();
-    goal::set_status(&setup.home, SESSION, "blocked", Some("stopped")).unwrap();
+    goal::interrupt(&setup.home, SESSION, "stopped").unwrap();
     let wish = Wish::resume(setup.config(), SESSION, Some("use the staging key"), None).unwrap();
     let _ = collect(&wish);
     wish.wait().unwrap();

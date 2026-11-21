@@ -7,6 +7,7 @@ use std::{
 };
 
 const CODEX: &str = "mcp__plugin_chronos_bridge__codex_run";
+const BLOCKED: &str = "Reason: credential required\nTried: launch failed; checked unit status\nEvidence: units.tsv";
 
 fn section(id: &str) -> String {
     format!("## {id}\nPURPOSE purpose\nPATHS src/{id}/\nDEPENDS none\nCONTRACT\n  contract\nACCEPT tests/{id}.rs, `cargo test`\n")
@@ -478,7 +479,7 @@ fn a_handoff_stays_pending_until_a_dispatcher_runs_with_it() {
     assert!(orch::digest(&r.store, &r.project, Some("m1"))
         .unwrap()
         .contains("handoff pending (m1)"));
-    goal::set_status(&r.home, "s", "blocked", Some("needs a key"))
+    goal::set_status(&r.home, "s", "blocked", Some(BLOCKED))
         .expect("a failed offer allows blocked without consuming the note");
     goal::reopen(&r.home, "s").unwrap();
     // A dispatcher started without the note consumes nothing.
@@ -490,7 +491,7 @@ fn a_handoff_stays_pending_until_a_dispatcher_runs_with_it() {
     dispatcher_runs(&r, &retry);
     assert!(pending_modules(&r).is_empty());
     assert_no_handoff(&r, &start);
-    goal::set_status(&r.home, "s", "blocked", Some("needs a key")).unwrap();
+    goal::set_status(&r.home, "s", "blocked", Some(BLOCKED)).unwrap();
 }
 
 #[test]
@@ -501,7 +502,7 @@ fn the_goal_cannot_close_blocked_while_a_handoff_waits() {
     assert_eq!(refused.kind, "handoff_pending");
     assert!(refused.message.contains("names module m2"));
     orch::take_handoff(&r.store, Some("m2")).unwrap();
-    goal::set_status(&r.home, "s", "blocked", Some("needs a key")).unwrap();
+    goal::set_status(&r.home, "s", "blocked", Some(BLOCKED)).unwrap();
 }
 
 #[test]
@@ -542,7 +543,7 @@ fn blocked_is_legal_after_an_offer_but_records_every_pending_handoff() {
         "m2 has never been offered"
     );
     call(&r, &start_with(&r, "Dispatch m2", "Module m2")).unwrap();
-    goal::set_status(&r.home, "s", "blocked", Some("launch failed"))
+    goal::set_status(&r.home, "s", "blocked", Some(BLOCKED))
         .expect("offered but untaken handoffs must allow blocked");
     let note = goal::load(&r.home, "s").unwrap().unwrap().note.unwrap();
     assert!(
@@ -720,7 +721,7 @@ fn three_handoffs_without_progress_stop_the_module() {
     assert!(why.contains("a1 failed"), "{why}");
     assert!(why.contains("blocked"), "{why}");
     // the core can now close the goal as blocked despite the pending note
-    goal::set_status(&r.home, "s", "blocked", Some("stalled")).unwrap();
+    goal::set_status(&r.home, "s", "blocked", Some(BLOCKED)).unwrap();
 }
 
 #[test]

@@ -64,7 +64,7 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                     Err(e) => return Some(json!({"decision":"block","reason":
                         format!("Chronos could not save the interjection: {e}")})),
                 };
-                context(format!("This message amends Chronos goal {session}. The user's words take precedence over the plan. Classify interjection {id} with the bridge goal tool as amend, answer or stop; other options are replan and pause_batch."))
+                context(format!("The user sent interjection {id} for Chronos goal {session}. Their words take precedence over the plan. Classify it with the bridge goal tool as amend, answer, stop, replan, pause_batch or new_task. Use new_task for an explicitly separate task."))
             }
         }
         "SessionStart" => {

@@ -435,7 +435,7 @@ fn resume_with_message() {
         ),
     ] {
         goal::open(&t.path(), session, "wish", t.path().to_str()).unwrap();
-        goal::set_status(&t.path(), session, "blocked", Some("stopped")).unwrap();
+        goal::interrupt(t.path(), session, "stopped").unwrap();
         let o = command(t.path())
             .args(args)
             .env(
