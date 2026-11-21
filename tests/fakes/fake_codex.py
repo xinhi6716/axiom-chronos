@@ -155,7 +155,7 @@ for line in sys.stdin:
             ids = [model.strip() for model in os.environ['FAKE_CODEX_MODELS'].split(',') if model.strip()]
             send({'id': message['id'], 'result': {'data': [{'id': model} for model in ids]}})
         elif params.get('cursor'):
-            send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6.10-terra'}, {'id': 'gpt-6-astra'}, {'id': 'gpt-6-sol'}, {'id': 'gpt-6-terra-lite'}]}})
+            send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6.10-terra'}, {'id': 'gpt-6.2-astra'}, {'id': 'gpt-6.2-sol'}, {'id': 'gpt-6-terra-lite'}]}})
         else:
             send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6-luna', 'isDefault': True}, {'id': 'gpt-5.6-terra'}, {'model': 'gpt-6.9-terra'}], 'nextCursor': 'page-2'}})
     elif method == 'plugin/installed':

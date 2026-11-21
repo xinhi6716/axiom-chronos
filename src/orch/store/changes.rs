@@ -159,7 +159,7 @@ pub(super) fn plan_fix(
     reason: Option<&str>,
 ) -> Res<FixPlan> {
     use crate::codex::routing::{
-        self, Escalation, FixRecord, Risk, Routing, Rule,
+        self, Effort, Escalation, FixRecord, Risk, Routing, Rule, Tier,
     };
     if !rows.iter().any(|u| u.id == old) {
         return Err(Failure::new("not_found", format!("unit {old} not found")));
@@ -258,6 +258,25 @@ pub(super) fn plan_fix(
         (r, Rule::PlanException)
     } else {
         match routing::escalate(parent_tier.ok_or_else(missing)?, parent_effort) {
+            Escalation::Next(r)
+                if r.tier == Tier::Astra
+                    && !two_failed_sol_rounds(store, &chain, old, snapshot.as_ref())? =>
+            {
+                let effort = match (parent_tier, parent_effort) {
+                    (Some(Tier::Sol), Some(Effort::Max)) => Effort::Max,
+                    _ => Effort::Xhigh,
+                };
+                (
+                    Routing {
+                        tier: Tier::Sol,
+                        effort,
+                        risk: None,
+                        reason: "Astra requires two evidenced failed Sol rounds; continue on Sol"
+                            .into(),
+                    },
+                    Rule::FixEscalation,
+                )
+            }
             Escalation::Next(r) => (r, Rule::FixEscalation),
             Escalation::Saturated => {
                 return Err(Failure::new(
@@ -299,6 +318,10 @@ pub(super) fn plan_fix(
     if parsed.effort.is_none() {
         additions.push_str(&format!("EFFORT {effort}\n"));
     }
+    if parsed.risk.is_none() {
+        let name = serde_json::to_value(risk).unwrap();
+        additions.push_str(&format!("RISK {}\n", name.as_str().unwrap()));
+    }
     let mut updated = String::new();
     for part in brief_text.split_inclusive('\n') {
         updated.push_str(part);
@@ -331,6 +354,50 @@ pub(super) fn plan_fix(
         updated,
     })
 }
+
+fn two_failed_sol_rounds(
+    store: &Path,
+    chain: &[String],
+    old: &str,
+    current: Option<&crate::codex::routing::RoutingSnapshot>,
+) -> Res<bool> {
+    use crate::codex::{routing, rpc::role_matches};
+    use crate::orch::{attempts, receipts};
+
+    let Some(previous_unit) = fixed_unit(store, old)? else {
+        return Ok(false);
+    };
+    if previous_unit == old || !chain.contains(&previous_unit) {
+        return Ok(false);
+    }
+    let (Some(current), Some(previous)) = (current, routing::read_snapshot(store, &previous_unit)?)
+    else {
+        return Ok(false);
+    };
+    let sol = |unit: &str, snapshot: &routing::RoutingSnapshot| {
+        snapshot.unit == unit
+            && !snapshot.attempt_id.is_empty()
+            && snapshot.tier == Some(routing::Tier::Sol)
+            && role_matches("sol", &snapshot.model)
+    };
+    if !sol(old, current) || !sol(&previous_unit, &previous) {
+        return Ok(false);
+    }
+    let attempts = attempts::read_latest(store)?;
+    let routes = receipts::read_routing(store)?;
+    Ok([current, &previous].iter().all(|snapshot| {
+        let mut matched = routes
+            .iter()
+            .filter(|row| row.unit == snapshot.unit && row.attempt == snapshot.attempt_id);
+        matched.next().is_some_and(|row| {
+            row.tier.as_deref() == Some("sol")
+                && row.model_assigned == snapshot.model
+                && row.model_used.as_deref().is_some_and(|model| role_matches("sol", model))
+        }) && matched.next().is_none()
+            && attempts::round_failed(&attempts, &snapshot.unit, &snapshot.attempt_id)
+    }))
+}
+
 /// The add response computes readiness: reject existing invalid data before changing either
 /// the units or evidence files. It reads the evidence of every unit, so it runs without the lock.
 pub(super) fn fix_readiness_scan(store: &Path, unit: &str) -> Res<()> {

@@ -13,7 +13,7 @@ impl Fixture {
     fn new(answer: Value, edit: &str) -> Self {
         common::enable_sandbox_fixtures();
         axiom::cli::compose::compose();
-        std::env::set_var("FAKE_CODEX_MODELS", "gpt-6-sol,gpt-6-astra");
+        std::env::set_var("FAKE_CODEX_MODELS", "gpt-6.2-sol,gpt-6.2-astra");
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
@@ -174,7 +174,7 @@ fn model_and_effort_applied() {
         .collect();
     assert!(rows
         .iter()
-        .any(|r| r["method"] == "thread/start" && r["params"]["model"] == "gpt-6-astra"));
+        .any(|r| r["method"] == "thread/start" && r["params"]["model"] == "gpt-6.2-astra"));
     assert!(rows
         .iter()
         .any(|r| r["method"] == "turn/start" && r["params"]["effort"] == "high"));
@@ -401,7 +401,7 @@ fn built_unit_resumes_only_selfcheck() {
         .replace("src/test.py::test_case | checks behavior | echo ok", &format!("src/matrix.py::test_case | checks behavior | {command}"));
     install_quality_verify(&f, &brief);
     let wrapper = f._temp.path().join("wrapper.py");
-    fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6-sol,gpt-6-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+    fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let hook = format!(r#"
 import json,pathlib
 original_stdin = sys.stdin
@@ -639,7 +639,7 @@ class Input:
         return line
 sys.stdin = Input()
 "#, marker=serde_json::to_string(&f.repo.join("src/implemented").to_string_lossy()).unwrap());
-    fs::write(&wrapper, format!("import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6-sol,gpt-6-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\n{hook}\nrunpy.run_path(sys.argv[0],run_name='__main__')\n")).unwrap();
+    fs::write(&wrapper, format!("import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\n{hook}\nrunpy.run_path(sys.argv[0],run_name='__main__')\n")).unwrap();
     let bridge = Bridge::new(Config { data_home: Some(f._temp.path().into()), codex: Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), f.log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned(), format!("--fake-log={}", f.log.display())]), wsl: None, on_windows: false });
     let first = call(&bridge, "codex_run", &json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":false}))["structuredContent"].clone();
     (bridge, first)

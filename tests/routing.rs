@@ -48,7 +48,7 @@ impl RunFixture {
         .unwrap();
         let log = temp.path().join("codex.log");
         let wrapper = temp.path().join("fake.py");
-        fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+        fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
         if !route.is_empty() {
             let hook = format!(
                 r#"
@@ -139,7 +139,7 @@ fn map_unit_line_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason\n  u1 sol/xhigh parser reason",
         "",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("xhigh"),
         Rule::MapUnit,
     );
@@ -149,7 +149,7 @@ fn map_default_line_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason",
         "",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("high"),
         Rule::MapDefault,
     );
@@ -159,7 +159,7 @@ fn brief_tier_effort_applied() {
     check_run(
         "",
         "TIER sol\nEFFORT xhigh",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("xhigh"),
         Rule::Brief,
     );
@@ -169,7 +169,7 @@ fn worker_route_comes_from_engineer_role_for_trivial_risk() {
     check_run(
         "",
         "RISK trivial",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("high"),
         Rule::RiskRubric,
     );
@@ -179,7 +179,7 @@ fn worker_route_comes_from_engineer_role_for_novel_risk() {
     check_run(
         "",
         "RISK novel",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("xhigh"),
         Rule::RiskRubric,
     );
@@ -199,7 +199,7 @@ fn astra_tier_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason\n  u1 astra/xhigh novel reason",
         "",
-        "gpt-6-astra",
+        "gpt-6.2-astra",
         Some("xhigh"),
         Rule::MapUnit,
     );
@@ -253,8 +253,8 @@ fn routing_receipt_written() {
     assert_eq!(r.tier.as_deref(), Some("sol"));
     assert_eq!(r.effort.as_deref(), Some("xhigh"));
     assert_eq!(r.risk.as_deref(), Some("parser"));
-    assert_eq!(r.model_assigned, "gpt-6.1-sol");
-    assert_eq!(r.model_used.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(r.model_assigned, "gpt-6.2-sol");
+    assert_eq!(r.model_used.as_deref(), Some("gpt-6.2-sol"));
     assert_eq!(r.rule, "map_default");
     resume();
     let next = f.run("terra");
@@ -268,7 +268,7 @@ fn sol_role_needs_no_failed_fulltest() {
     let f = RunFixture::new("", "RISK standard");
     let result = f.run("sol");
     assert_eq!(result["status"], "completed", "{result}");
-    assert_eq!(f.params("thread/start")["model"], "gpt-6.1-sol");
+    assert_eq!(f.params("thread/start")["model"], "gpt-6.2-sol");
 }
 #[test]
 fn luna_brief_rejected() {
@@ -1117,7 +1117,7 @@ fn fix_snapshot_preserves_plan_exception_rule() {
         "invalid_argument"
     );
     let wrapper = d.path().join("server.py");
-    std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+    std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let server = axiom::codex::rpc::AppServer::new(vec![
         common::python(),
         wrapper.to_string_lossy().into_owned(),

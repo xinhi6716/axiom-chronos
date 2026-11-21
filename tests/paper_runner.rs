@@ -82,7 +82,7 @@ fn reply(pass: usize) -> MemberReply {
             match pass {
                 2 | 4 => FABLE_MODEL,
                 3 => HYDROGEN_XHIGH,
-                _ => "gpt-6-astra",
+                _ => "gpt-6.2-astra",
             }
             .into(),
         ),
@@ -622,7 +622,7 @@ fn astra_configured_model_and_gemini_expected_accepted() {
     let c = Case::new();
     let m = Members::new();
     let records = c.run(&m).unwrap();
-    assert_eq!(records[0].model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(records[0].model.as_deref(), Some("gpt-6.2-astra"));
     assert_eq!(records[2].model.as_deref(), Some(HYDROGEN_XHIGH));
 }
 

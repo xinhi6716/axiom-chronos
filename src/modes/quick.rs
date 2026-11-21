@@ -156,7 +156,7 @@ impl QuickConfig {
         let home = base::axiom_home()?;
         let slots_home = codex::slots::home()?;
         let server = AppServer::in_home(codex.clone(), slots_home.clone());
-        let model = server.resolve_model("terra")?;
+        let model = server.resolve_default_model("sol")?;
         server.close();
         Ok(Self {
             home,

@@ -456,6 +456,21 @@ impl AppServer {
         }
         Ok(result)
     }
+    pub fn resolve_default_model(&self, role: &str) -> Res<String> {
+        let expected = match role {
+            "sol" => crate::base::models::SOL,
+            "astra" => crate::base::models::ASTRA,
+            _ => return self.resolve_model(role),
+        };
+        if self.list_models()?.iter().any(|model| model == expected) {
+            return Ok(expected.into());
+        }
+        Err(Failure::new(
+            "model_not_found",
+            format!("default model {expected} for {role} is unavailable in model/list"),
+        ))
+    }
+
     pub fn resolve_model(&self, role: &str) -> Res<String> {
         for _ in 0..2 {
             if let Some(model) = self

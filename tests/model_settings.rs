@@ -159,6 +159,27 @@ fn production_defaults_have_no_legacy_codex_ids() {
                 self.ids.push(value);
             }
         }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.scan_tokens(mac.tokens.clone());
+        }
+    }
+
+    impl Legacy<'_> {
+        fn scan_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::TokenTree;
+            for token in tokens {
+                match token {
+                    TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                    TokenTree::Literal(literal) => {
+                        if let Ok(value) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                            self.visit_lit_str(&value);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     let src = common::repo_root().join("src");

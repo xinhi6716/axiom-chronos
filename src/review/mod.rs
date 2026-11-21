@@ -359,7 +359,7 @@ fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &V
     };
     let server = AppServer::in_home(command, config.data_home.clone())
         .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
-    let model = match server.resolve_model("astra") {
+    let model = match server.resolve_default_model("astra") {
         Ok(model) => model,
         Err(e) if e.kind == "not_installed" => return Attempt::Unavailable("codex is not installed".into()),
         Err(e) => return Attempt::Failed(e),

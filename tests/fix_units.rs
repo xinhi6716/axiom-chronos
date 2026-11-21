@@ -666,7 +666,6 @@ fn third_round_unchanged() {
 
 mod common;
 fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
-    use std::process::Command;
     let d = tempfile::tempdir().unwrap();
     let repo = d.path().join("repo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -684,7 +683,7 @@ fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
             "fixture",
         ],
     ] {
-        assert!(Command::new("git")
+        assert!(axiom::base::proc::cmd("git")
             .args(args)
             .current_dir(&repo)
             .status()

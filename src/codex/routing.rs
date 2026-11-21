@@ -77,7 +77,7 @@ pub fn for_attempt(
         )
     };
     let (tier, effort, risk, rule, reason) = if let Some(f) = fix {
-        (Some(f.tier), Some(f.effort), None, f.rule, f.reason)
+        (Some(f.tier), Some(f.effort), brief_risk, f.rule, f.reason)
     } else if let Some(line) = map_line {
         let risk = serde_json::from_value(serde_json::Value::String(line.risk))
             .map_err(|e| invalid(format!("{e}")))?;
@@ -161,7 +161,14 @@ pub fn for_attempt(
         Some(m) => m.to_owned(),
         None => {
             let name = format!("{:?}", tier.unwrap()).to_lowercase();
-            server.resolve_model(&name)?
+            if matches!(
+                rule,
+                Rule::RiskRubric | Rule::FixEscalation | Rule::PlanException
+            ) {
+                server.resolve_default_model(&name)?
+            } else {
+                server.resolve_model(&name)?
+            }
         }
     };
     check_floor(tier, &model)?;

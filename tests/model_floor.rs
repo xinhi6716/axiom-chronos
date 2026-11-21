@@ -320,7 +320,7 @@ fn legacy_luna_worker_setting_cannot_override_routing() {
     policy::save(&f.store, &p).unwrap();
     let r = f.run(json!({}));
     assert_eq!(r["state"], "built", "{r}");
-    assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6-sol");
+    assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6.2-sol");
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn fix_escalates_actual_parent_snapshot_or_refuses_missing_decision() {
                     Some(Tier::Sol),
                     Some(Effort::Xhigh),
                     Tier::Sol,
-                    Effort::Max
+                    Effort::Xhigh
                 )
             );
             let r = call(
@@ -373,7 +373,7 @@ fn fix_escalates_actual_parent_snapshot_or_refuses_missing_decision() {
                 f.requests("thread/start").last().unwrap()["model"],
                 "gpt-6.2-sol"
             );
-            assert_eq!(f.requests("turn/start").last().unwrap()["effort"], "max");
+            assert_eq!(f.requests("turn/start").last().unwrap()["effort"], "xhigh");
         } else {
             assert_ne!(result.exit_code, 0);
             assert!(

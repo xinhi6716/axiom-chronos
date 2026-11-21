@@ -26,7 +26,7 @@ fn codex_call(
     effort: &str,
 ) -> Res<Value> {
     budgets::check(store, c.role, c.case)?;
-    let model = codex.resolve_model(family)?;
+    let model = codex.resolve_default_model(family)?;
     let req = RunRequest {
         model: model.clone(),
         effort: Some(effort.into()),
@@ -79,7 +79,7 @@ pub fn astra_max(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> 
     codex_call(codex, store, c, "astra", "max")
 }
 pub fn codex_low(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> {
-    codex_call(codex, store, c, "terra", "low")
+    codex_call(codex, store, c, "sol", "low")
 }
 fn claude_quick_with(
     store: &Path,
@@ -220,8 +220,8 @@ mod tests {
             .filter(|e| e.kind == kinds::ROLE_SPEND)
             .collect();
         assert_eq!(spends.len(), 2);
-        assert_eq!(spends[0].data["model"], "gpt-6-astra");
-        assert_eq!(spends[1].data["model"], "gpt-6.10-terra");
+        assert_eq!(spends[0].data["model"], crate::base::models::ASTRA);
+        assert_eq!(spends[1].data["model"], crate::base::models::SOL);
         assert!(spends[1].data["usd"].is_null());
     }
     #[test]

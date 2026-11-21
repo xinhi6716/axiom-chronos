@@ -10,6 +10,7 @@ pub mod events;
 pub mod goal;
 pub mod ipc;
 pub mod locks;
+pub mod models;
 pub mod price;
 pub(crate) mod metering;
 pub mod proc;

@@ -498,7 +498,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         } else {
             match explicit {
                 Some(m) => m.to_owned(),
-                None => server.resolve_model(tier.as_deref().or(role).unwrap())?,
+                None => server.resolve_default_model(tier.as_deref().or(role).unwrap())?,
             }
         };
         codex::routing::check_floor(None, &model)?;
