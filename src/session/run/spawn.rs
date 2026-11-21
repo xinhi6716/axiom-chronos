@@ -1,7 +1,7 @@
 use super::*;
 use crate::session::launch::{register_worktree, worktree_owner, worktree_root};
 
-fn fresh_session_id() -> String {
+pub(super) fn fresh_session_id() -> String {
     let hex = base::unique();
     format!(
         "{}-{}-4{}-8{}-{}",
@@ -114,9 +114,9 @@ pub(super) fn spawn_internal(
         ]);
     }
     let root = worktree_root(project)?;
-    let fresh = root
-        .filter(|_| skill == "wish" && resume.is_none())
-        .map(|_| fresh_session_id());
+    let policy_launch = goal::wish_land(text.trim(), launch.land).is_some();
+    let fresh = (skill == "wish" && resume.is_none() && (root.is_some() || policy_launch))
+        .then(fresh_session_id);
     if let Some(id) = resume {
         argv.extend(["--resume".into(), id.into()]);
     } else if let Some(id) = &fresh {
@@ -167,16 +167,19 @@ pub(super) fn spawn_internal(
             }
         })
         .unwrap()?;
-    if let (Some(id), Some(root)) = (&fresh, root) {
+    if let Some(id) = &fresh {
         let cwd = project
             .to_str()
             .ok_or_else(|| failure("project path is not UTF-8"))?;
-        let g = goal::open(&config.home, id, text.trim(), Some(cwd))?;
+        let g = goal::open_with_land(&config.home, id, text.trim(), Some(cwd), launch.land)?;
         let bind = (|| -> Res<()> {
             if let Some(need) = start_need {
                 goal::record_need(&config.home, id, need)?;
             }
-            register_worktree(&config.home, root, &worktree_owner(Some(&g)))
+            if let Some(root) = root {
+                register_worktree(&config.home, root, &worktree_owner(Some(&g)))?;
+            }
+            Ok(())
         })();
         if let Err(error) = bind {
             goal::interrupt(&config.home, id, &error.message)?;

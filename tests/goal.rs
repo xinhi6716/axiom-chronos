@@ -61,6 +61,24 @@ fn blocked_close_without_reserved_reason_refused() {
     .unwrap();
     assert_eq!(e.seq, 1);
     assert!(close(note).is_ok());
+
+    let wrong = "Reason: approval_denied:1\nTried: local verification\nEvidence: reports/attempt.txt";
+    assert_eq!(close(wrong).unwrap_err().kind, "blocked_authority");
+    let other = "Reason: I stopped looking\nTried: local verification\nEvidence: reports/attempt.txt";
+    assert_eq!(close(other).unwrap_err().kind, "blocked_authority");
+
+    let approval = orch::events::append_event(&store, "approval_denied", None, None, serde_json::json!({})).unwrap();
+    let reason = format!("Reason: approval_denied:{}\nTried: local verification\nEvidence: reports/attempt.txt", approval.seq);
+    assert!(close(&reason).is_ok());
+
+    use std::io::Write;
+    let mut foreign = approval;
+    foreign.seq += 1;
+    foreign.wish = "w-1234567890123-other1".into();
+    let mut log = fs::OpenOptions::new().append(true).open(store.join("events.jsonl")).unwrap();
+    writeln!(log, "{}", serde_json::to_string(&foreign).unwrap()).unwrap();
+    let reason = format!("Reason: approval_denied:{}\nTried: local verification\nEvidence: reports/attempt.txt", foreign.seq);
+    assert_eq!(close(&reason).unwrap_err().kind, "blocked_authority");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::preflight::{self, Probe};
+use crate::base::goal::DiskProbe as Probe;
 use serde_json::json;
 
 struct FakeProbe {
@@ -140,7 +140,7 @@ fn resume_checks_both_paths_and_preserves_goal_on_failure() {
     let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
     let events = crate::orch::events::read_events(&store, 0).unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, preflight::EVENT_DISK_RESUMED);
+    assert_eq!(events[0].kind, "disk_resumed");
     assert_eq!(events[0].data["ok"], true);
     assert_eq!(events[0].data["path"], json!(home.path()));
     resume_disk_space(home.path(), "one", &probe).unwrap();

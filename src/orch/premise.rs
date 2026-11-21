@@ -129,7 +129,7 @@ fn standing_candidate(store: &Path, receipt: &StandingPremise) -> Res<Candidate>
     Ok(candidate)
 }
 
-pub(super) fn waiver_fence(
+pub(super) fn standing_fence(
     store: &Path,
     unit: &str,
 ) -> Res<(StandingPremise, super::evidence::snapshots::PublicationFence)> {
@@ -140,9 +140,38 @@ pub(super) fn waiver_fence(
         &candidate.repo, std::iter::once(&scope),
     )?;
     if trees.first() != Some(&receipt.tree) {
-        return Err(Failure::new("premise_check", "the waiver requires the checked standing tree"));
+        return Err(Failure::new("premise_check", "the prerequisite must match the current standing tree"));
     }
     Ok((receipt, fence))
+}
+
+pub(crate) fn with_blocked_close<T>(
+    store: &Path,
+    mut publish: impl FnMut(&dyn Fn() -> Res<()>) -> Res<T>,
+) -> Res<T> {
+    use super::evidence::snapshots::PublicationFence;
+
+    let fix_rounds = || -> Res<Vec<String>> {
+        Ok(super::store::adjudication_entries(store)?.into_iter()
+            .filter_map(|row| row.strip_prefix("fix_rounds ").map(str::to_owned))
+            .collect())
+    };
+    let units = fix_rounds()?;
+    let checked = units.iter().map(|unit| standing_fence(store, unit)).collect::<Res<Vec<_>>>()?;
+    let fences = checked.iter().map(|(_, fence)| fence).collect::<Vec<_>>();
+    let check = || {
+        if fix_rounds()? != units {
+            return Err(Failure::new("premise_check", "FixRounds changed during blocked close validation"));
+        }
+        for (unit, (before, fence)) in units.iter().zip(&checked) {
+            if standing_receipt(store, unit)? != *before {
+                return Err(Failure::new("premise_check", "the verified premise changed during blocked close validation"));
+            }
+            fence.check()?;
+        }
+        Ok(())
+    };
+    PublicationFence::with_fences(store, &fences, || publish(&check))
 }
 
 pub(super) fn capture_candidate(

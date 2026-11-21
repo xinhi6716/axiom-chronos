@@ -20,6 +20,13 @@ pub fn compose() {
             help: crate::engine::pstack::help_command,
             sharpen: crate::engine::pstack::sharpen_command,
         });
+        crate::session::run::install_owner_lint(|text| {
+            crate::prose::lint(text, crate::prose::Profile::Owner)
+                .into_iter()
+                .map(|hit| (hit.rule, hit.line, hit.excerpt))
+                .collect()
+        });
+        orch::packet::install_core_builder(crate::session::decision::build_core_packet);
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {

@@ -139,6 +139,8 @@ fn rows(path: &Path) -> Vec<Value> {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(33) => Vec::new(),
         Err(error) => panic!("read fixture output {}: {error}", path.display()),
     }
 }
@@ -355,9 +357,9 @@ fn a_cold_core_decision_is_replayed_after_the_real_supervisor_is_killed() {
     fs::write(
         &script,
         r#"import json, sys, time
-sys.stdin.read()
+prompt = sys.stdin.read()
 phase = sys.argv[1]
-print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'phase': phase}), file=sys.stderr, flush=True)
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'phase': phase, 'prompt': prompt}), file=sys.stderr, flush=True)
 if phase == 'hold':
     time.sleep(60)
 print(json.dumps({"type":"result","subtype":"success","is_error":False,
@@ -394,10 +396,11 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
                 .collect::<Vec<_>>()
         )
     );
+    let cut = Instant::now();
     first.0.kill().unwrap();
     first.0.wait().unwrap();
     let mut second = start("resume");
-    let recovered = wait_until(Instant::now() + Duration::from_secs(60), || {
+    let recovered = wait_until(cut + Duration::from_secs(60), || {
         let events = base::events::read_events(&f.store, 0).unwrap();
         let terminal = events
             .iter()
@@ -407,9 +410,11 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
                     && event.data["status"] == "DONE"
             })
             .count();
-        (terminal > 0 || second.0.try_wait().unwrap().is_some())
-            .then_some((rows(&entered).len(), terminal))
+        let calls = rows(&entered).len();
+        ((terminal > 0 && calls > 0) || second.0.try_wait().unwrap().is_some())
+            .then_some((calls, terminal))
     });
+    let recovery = cut.elapsed();
     orch::supervise::stop(&f.store).unwrap();
     let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
         second.0.try_wait().unwrap()
@@ -422,4 +427,35 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
         "the restarted supervisor must release its locks: {}",
         f.supervisor_diagnostics()
     );
+
+    let log = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
+    assert_eq!(log.lines().count(), 2, "replay must publish one decision row");
+    let selected = axiom::engine::pstack::skill("show-me-your-work").unwrap();
+    let digest = base::sha256_hex(selected.as_bytes());
+    let selected = selected.replace("\r\n", "\n");
+    let phases = rows(&entered);
+    for row in &phases {
+        let prompt = row["prompt"].as_str().unwrap().replace("\r\n", "\n");
+        assert!(prompt.contains(selected.trim()),
+            "each live supervisor dispatch must send the complete selected skill ({})",
+            row["phase"]);
+    }
+    let max_prompt = phases.iter().map(|row| {
+        base::estimate_context_tokens(row["prompt"].as_str().unwrap())
+    }).max().unwrap();
+    assert!(max_prompt < 200_000, "the fixture Claude context must stay below the ruled limit");
+    let claims = base::events::read_events(&f.store, 0).unwrap().into_iter()
+        .filter(|event| event.data["id"] == "restart-decision" && event.data["status"] == "STARTED")
+        .collect::<Vec<_>>();
+    assert_eq!(claims.len(), 2);
+    assert_ne!(claims[0].data["session"], claims[1].data["session"]);
+    for claim in claims {
+        let id = claim.data["session"].as_str().unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(f.store.join("packets").join(format!("{id}.json"))).unwrap()).unwrap();
+        assert!(manifest["leaves"].as_array().unwrap().iter().any(|leaf|
+            leaf["path"] == "skills/show-me-your-work/SKILL.md" && leaf["sha256"] == digest
+        ), "the dispatched decision must attest the whole selected leaf: {}", manifest["leaves"]);
+    }
+    eprintln!("mid-decision recovery {:.3}s, largest fake Claude prompt {} estimated tokens",
+        recovery.as_secs_f64(), max_prompt);
 }

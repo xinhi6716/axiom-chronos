@@ -1,6 +1,6 @@
 use crate::{
     base::{proc, Failure, Res},
-    graph, memory,
+    graph,
     orch::{self, packet::PacketExtras},
 };
 use serde::Deserialize;
@@ -201,28 +201,7 @@ pub(super) fn collect(store: &Path, repo: &Path, wish: &str) -> Res<PacketExtras
     if let Some(t) = target {
         sweep(repo, t, &mut extras)?;
     }
-    if home.join("memory").is_dir() {
-        let mem = memory::Memory::open(&home)?;
-        let digest = mem.digest(&owner.project, None)?;
-        extras.digest.extend(
-            digest["digest"]
-                .as_str()
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned),
-        );
-        if let Some(t) = target.filter(|s| !memory::query_terms(s).is_empty()) {
-            let result = mem.search(t, Some(&owner.project), 5)?;
-            for e in result["entries"].as_array().into_iter().flatten() {
-                extras.digest.push(format!(
-                    "{}: {}{}",
-                    e["id"],
-                    e["summary"].as_str().unwrap_or_default(),
-                    if e["stale"] == true { " [stale]" } else { "" }
-                ));
-            }
-        }
-    }
+    extras.digest = graph::launch::recall_memory(&home, &owner.project, target)?;
     let health = graph::code::health(&home, repo)?;
     extras.graph = Some(format!(
         "{}; {} indexed files; {} stale",

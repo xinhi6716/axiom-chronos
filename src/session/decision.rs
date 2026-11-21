@@ -34,7 +34,7 @@ fn match_vendored_line_endings(id: &str, text: &mut String) {
     let Some(expected) = source["files"][&path].as_str() else {
         return;
     };
-    if crate::seams::sha256_hex(text.as_bytes()) == expected {
+    if base::sha256_hex(text.as_bytes()) == expected {
         return;
     }
     let alternate = if text.contains("\r\n") {
@@ -42,7 +42,7 @@ fn match_vendored_line_endings(id: &str, text: &mut String) {
     } else {
         text.replace('\n', "\r\n")
     };
-    if crate::seams::sha256_hex(alternate.as_bytes()) == expected {
+    if base::sha256_hex(alternate.as_bytes()) == expected {
         *text = alternate;
     }
 }
@@ -112,6 +112,24 @@ pub fn prepare_packet(
     select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,
     skill: impl Fn(&str) -> Res<String>,
 ) -> Res<String> {
+    render_packet(store, repo, Some(id), select, skill)
+}
+
+pub(crate) fn build_core_packet(store: &Path, repo: Option<&Path>, id: Option<&str>) -> Res<String> {
+    let (_, goal) = wish_record(store)?;
+    match repo.or_else(|| goal.cwd.as_deref().map(Path::new)) {
+        Some(repo) => render_packet(store, repo, id, pstack::select, pstack::skill),
+        None => crate::orch::packet::packet(store),
+    }
+}
+
+fn render_packet(
+    store: &Path,
+    repo: &Path,
+    id: Option<&str>,
+    select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,
+    skill: impl Fn(&str) -> Res<String>,
+) -> Res<String> {
     let (_, goal) = wish_record(store)?;
     let mut extras = super::recall::collect(store, repo, &goal.wish)?;
     if goal.other.get("playbook").and_then(|v| v.as_str()) == Some("figure-it-out") {
@@ -138,7 +156,7 @@ pub fn prepare_packet(
                 let section = format!("## Principles\n{}\n", section.trim_end());
                 Some(format!(
                     "principles_read: {}\n{section}{headings}\n",
-                    crate::seams::sha256_hex(section.as_bytes())
+                    base::sha256_hex(section.as_bytes())
                 ))
             }
             (Err(e), _) | (_, Err(e)) if e.kind == "unknown_skill" => {
@@ -155,7 +173,15 @@ pub fn prepare_packet(
         }
         match_vendored_line_endings(&item.skill, &mut item.text);
     }
-    selected.sort_by_key(|item| !item.skill.starts_with("principle-"));
+    selected.sort_by_key(|item| {
+        if item.skill.starts_with("principle-") {
+            0
+        } else if item.skill == "show-me-your-work" {
+            1
+        } else {
+            2
+        }
+    });
     let mut steer = std::collections::BTreeMap::new();
     for e in crate::orch::events::read_events(store, 0)?
         .into_iter()
@@ -183,7 +209,10 @@ pub fn prepare_packet(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .chain(selected.iter().map(|s| (s.skill.as_str(), s.text.as_str())))
         .collect::<Vec<_>>();
-    packet_for_session_at(store, id, Some(repo), &extras, &leaves)
+    match id {
+        Some(id) => packet_for_session_at(store, id, Some(repo), &extras, &leaves),
+        None => crate::orch::packet::packet_preview(store, repo, &extras, &leaves),
+    }
 }
 
 pub fn run_pending<S: CoreSession>(

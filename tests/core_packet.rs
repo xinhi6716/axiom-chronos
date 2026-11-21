@@ -52,8 +52,8 @@ fn packet_at_most_4000_tokens_on_150_unit_store() {
         "an oversize wish is referenced, not clipped"
     );
     assert!(
-        packet.len() <= 4000,
-        "packet stays below the conservative byte budget"
+        axiom::base::estimate_context_tokens(&packet) <= 4000,
+        "packet stays within the registry context-token budget"
     );
     assert!(
         packet.contains("m149"),
@@ -153,7 +153,7 @@ fn cli_packet_inlines_a_wish_that_fits_with_the_decision() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let packet = String::from_utf8(output.stdout).unwrap();
     assert!(packet.starts_with(&format!("WISH, verbatim:\n{wish}\n")), "a wish that fits alongside its decision stays verbatim at the CLI");
-    assert!(packet.contains("PENDING DECISION:") && packet.trim_end().len() <= 4000);
+    assert!(packet.contains("PENDING DECISION:") && axiom::base::estimate_context_tokens(&packet) <= 4000);
 }
 
 fn cli_packet(home: &Path, store: &Path) -> String {
@@ -171,7 +171,7 @@ fn cli_packet(home: &Path, store: &Path) -> String {
 
 #[test]
 fn cli_packet_reserves_open_gates_and_rulings_before_inlining_wish() {
-    let wish = "long wish line\n".repeat(230);
+    let wish = "long wish line\n".repeat(950);
     let (home, store) = fixture(&wish);
     fs::write(store.join("adjudication.pending"), "Choose a migration boundary\n").unwrap();
     fs::write(
@@ -189,7 +189,7 @@ fn cli_packet_reserves_open_gates_and_rulings_before_inlining_wish() {
     );
     assert!(text.starts_with("WISH, file reference:"));
     assert!(text.contains("PENDING DECISION: Choose a migration boundary"));
-    assert!(text.trim_end().len() <= 4000);
+    assert!(axiom::base::estimate_context_tokens(&text) <= 4000);
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn packet_manifest_lists_inlined_principles() {
     use sha2::{Digest, Sha256};
     let (_home, store) = fixture("Recall the previous decision");
     let text = "Read the real artifact first.";
-    let oversized = "x".repeat(5000);
+    let oversized = "x".repeat(20_000);
     let packet = orch::packet::packet_for_session(
         &store,
         "fresh-core",
@@ -503,7 +503,7 @@ fn pending_unit_selects_its_shipped_risk_skill() {
 #[test]
 fn oversized_selected_skill_has_a_reference_without_read_credit() {
     let (_home, store) = fixture("select a skill");
-    let large = "x".repeat(4500);
+    let large = "x".repeat(20_000);
     let packet = orch::packet::packet_for_session(&store, "bounded", &[("architect", &large)]).unwrap();
     assert!(packet.contains("skills/architect/SKILL.md"), "a selected leaf too large to inline keeps its exact file reference");
     let m: axiom::seams::contracts::PacketManifest = serde_json::from_slice(&fs::read(store.join("packets/bounded.json")).unwrap()).unwrap();
@@ -926,7 +926,7 @@ fn figure_it_out_packet_includes_the_complete_vendored_principles_section() {
     let expected = format!("## Principles\n{section}\n");
     let packet = axiom::session::decision::prepare_packet(
         &store, &home.path().join("demo"), "vendor-design",
-        axiom::engine::pstack::select, axiom::engine::pstack::skill,
+        |_| Vec::new(), axiom::engine::pstack::skill,
     ).unwrap();
     assert!(
         packet.contains(&expected) && packet.contains(&format!(

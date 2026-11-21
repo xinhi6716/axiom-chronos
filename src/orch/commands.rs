@@ -101,7 +101,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 Ok((0, value.to_string(), value))
             }
             "packet" => {
-                let text = super::packet::packet(store)?;
+                let text = super::packet::core_packet(store, None, None)?;
                 Ok((0, text.clone(), serde_json::json!(text)))
             }
             "decide" => {
@@ -552,7 +552,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 let pending = || -> Res<bool> {
                     Ok(super::store::adjudication_entries(store)?.contains(&marker))
                 };
-                let checked = pending()?.then(|| super::premise::waiver_fence(store, unit)).transpose()?;
+                let checked = pending()?.then(|| super::premise::standing_fence(store, unit)).transpose()?;
                 let write = || {
                     if pending()? != checked.is_some() {
                         return Err(Failure::new("premise_check", "FixRounds changed during waiver validation"));

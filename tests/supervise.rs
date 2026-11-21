@@ -2063,6 +2063,23 @@ fn wish_land_false_stops_at_gated() {
     use axiom::{base, goal, orch, orch::worktrees as wt};
     use std::process::Stdio;
 
+    struct OwnedSupervisor(PathBuf);
+    impl OwnedSupervisor {
+        fn stop(&self) {
+            supervise::stop(&self.0).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while supervise::status(&self.0).unwrap()["running"] == true {
+                assert!(Instant::now() < deadline, "the wish supervisor must stop");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    impl Drop for OwnedSupervisor {
+        fn drop(&mut self) {
+            let _ = supervise::stop(&self.0);
+        }
+    }
+
     for (options, wish, land) in [
         (&["--land=false"][..], "Keep the fixture unsent", false),
         (&[][..], "Use autopilot-stack for the fixture", false),
@@ -2080,44 +2097,83 @@ fn wish_land_false_stops_at_gated() {
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "-qb", "main"]);
-        git(&["commit", "--allow-empty", "-qm", "baseline"]);
+        fs::create_dir(repo.join("src")).unwrap();
+        fs::write(repo.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+        fs::write(repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
+        fs::write(repo.join("Cargo.lock"), "version = 4\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "baseline"]);
         let initial = git(&["rev-parse", "HEAD"]);
+        let fake_claude = temp.path().join("wish.py");
+        fs::write(&fake_claude, r#"import json, sys
+sys.stdin.readline()
+option = '--resume' if '--resume' in sys.argv else '--session-id'
+session = sys.argv[sys.argv.index(option) + 1]
+print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': session}), flush=True)
+print(json.dumps({'type': 'result', 'is_error': False}), flush=True)
+"#).unwrap();
         let cli = || {
             let mut cmd = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
             cmd.current_dir(&repo)
                 .env("AXIOM_HOME", &home)
                 .env_remove("AXIOM_DATA_HOME")
                 .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-                .env("AXIOM_CLAUDE_CMD", json!(common::fake("fake_claude")).to_string())
-                .env("AXIOM_CODEX_CMD", json!(common::fake("fake_codex")).to_string())
+                .env("AXIOM_CLAUDE_CMD", json!([common::python(), "-I", fake_claude.to_str().unwrap()]).to_string())
+                .env("AXIOM_CODEX_CMD", json!(common::fake_codex(&[&common::tested_codex_flag()])).to_string())
+                .env("AXIOM_CODEX_MAX_PARALLEL", "1")
                 .stdin(Stdio::null()).arg("wish");
             cmd
         };
         let out = cli().args(options).arg(wish).output().unwrap();
-        assert!(out.status.success(), "the composed wish must accept the land policy: {}",
-            String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "the composed wish must accept the land policy ({wish}): {} stdout={} stderr={}",
+            out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let session = fs::read_dir(home.join("goals")).unwrap().map(Result::unwrap)
             .map(|row| row.path()).find(|path| path.extension().is_some_and(|ext| ext == "json"))
             .unwrap();
         let id = session.file_stem().unwrap().to_str().unwrap();
         let g = goal::load(&home, id).unwrap().unwrap();
         let store = orch::store_for_goal(&home, &g).unwrap();
+        let owned = OwnedSupervisor(store.clone());
+        assert_eq!(supervise::status(&store).unwrap()["running"], true,
+            "the composed wish must start the supervisor after recording the policy");
         let policy = fs::read(store.join("merge-policy.json")).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&policy).unwrap()["land"], land,
             "the resolved wish policy must be durable before the queue runs");
         let integration = format!("refs/heads/integration/{}", g.wish_id.unwrap());
         git(&["update-ref", &integration, &initial]);
-        git(&["switch", "-c", "candidate"]);
-        fs::write(repo.join("new"), "verified candidate").unwrap();
-        git(&["add", "new"]);
-        git(&["commit", "-qm", "candidate"]);
-        let tip = git(&["rev-parse", "HEAD"]);
-        git(&["switch", "main"]);
+        let brief = store.join("unit.brief");
+        fs::write(&brief, "GOAL deliver fixture\nRISK trivial\nSCOPE new\nVERIFY echo verified\nCONTEXT\nFAKE_WRITE new\n").unwrap();
+        base::atomic_write(&store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm\tpending\t\t\t\t{}\n", brief.display()).as_bytes()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let writer = loop {
+            let status = supervise::status(&store).unwrap();
+            let step = &status["steps"]["u1"];
+            if step["stage"] == "done" {
+                break PathBuf::from(step["writer"]["path"].as_str().unwrap());
+            }
+            assert!(
+                status["running"] == true && step["stage"] != "failed" && Instant::now() < deadline,
+                "the fake worker must reach VERIFY through the running wish supervisor: {status}; {}",
+                fs::read_to_string(store.join("supervise.log")).unwrap_or_default(),
+            );
+            thread::sleep(Duration::from_millis(25));
+        };
+        assert!(orch::evidence(&store, "u1").unwrap().iter().any(|row| row.kind == "verify" && row.exit_code == 0));
+        let candidate = fs::read_to_string(writer.join("new")).unwrap();
+        assert_eq!(candidate.trim_end_matches(['\r', '\n']), "fake-written");
+        owned.stop();
+
+        let writer = writer.to_str().unwrap();
+        let branch = git(&["-C", writer, "branch", "--show-current"]);
+        git(&["-C", writer, "add", "new"]);
+        git(&["-C", writer, "commit", "-qm", "candidate"]);
+        let tip = git(&["-C", writer, "rev-parse", "HEAD"]);
         fs::write(store.join("modules.md"),
             "## m\nPURPOSE test\nPATHS new\nDEPENDS none\nCONTRACT fixture\nACCEPT check `true`\n").unwrap();
         fs::write(store.join("units.tsv"), format!(
-            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm\tverified\tcandidate\t\t{tip}\t\n")).unwrap();
-        wt::enqueue(&store, &repo, "m", "candidate", &[tip]).unwrap();
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm\tverified\t{branch}\t\t{tip}\t{}\n", brief.display())).unwrap();
+        wt::enqueue(&store, &repo, "m", &branch, &[tip]).unwrap();
         let step = || wt::merge_next_with(&store, &repo, &|_, _| Ok(()), &|_, _, _| Ok(()));
         let row = step().unwrap().unwrap();
         assert_eq!(row["state"], if land { "merged" } else { "gated" });
@@ -2125,9 +2181,13 @@ fn wish_land_false_stops_at_gated() {
         assert_eq!(current == initial, !land, "only land=true can advance the integration ref");
 
         let resumed = cli().args(["--resume", id]).output().unwrap();
-        assert!(resumed.status.success(), "wish resume: {}", String::from_utf8_lossy(&resumed.stderr));
+        assert!(resumed.status.success(), "wish resume: {} stdout={} stderr={}",
+            resumed.status, String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&resumed.stderr));
+        assert_eq!(supervise::status(&store).unwrap()["running"], true,
+            "wish resume must restart the supervisor");
         assert_eq!(fs::read(store.join("merge-policy.json")).unwrap(), policy);
         assert!(step().unwrap().is_none(), "resume must preserve the prior queue outcome");
         assert_eq!(git(&["rev-parse", &integration]), current);
+        owned.stop();
     }
 }

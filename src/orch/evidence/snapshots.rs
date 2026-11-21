@@ -232,17 +232,27 @@ impl PublicationFence {
         }, trees))
     }
 
-    pub(in crate::orch) fn with_lock<T>(&self, store: &Path, mut publish: impl FnMut() -> Res<T>) -> Res<T> {
+    pub(in crate::orch) fn with_lock<T>(&self, store: &Path, publish: impl FnMut() -> Res<T>) -> Res<T> {
+        Self::with_fences(store, &[self], publish)
+    }
+
+    pub(in crate::orch) fn with_fences<T>(
+        store: &Path,
+        fences: &[&Self],
+        mut publish: impl FnMut() -> Res<T>,
+    ) -> Res<T> {
         use crate::orch::store::{try_with_lock, with_lock, with_lock_until, LOCK_TIMEOUT};
 
-        let Some(converted) = &self.converted else {
+        if fences.iter().all(|fence| fence.converted.is_none()) {
             return with_lock(store, false, publish);
-        };
+        }
         let deadline = base::locks::Rank::Store.deadline();
         loop {
             base::locks::child_allowed()?;
-            if scoped_snapshots(&converted.repo, converted.scopes.iter())? != converted.trees {
-                return Err(candidate_changed());
+            for converted in fences.iter().filter_map(|fence| fence.converted.as_ref()) {
+                if scoped_snapshots(&converted.repo, converted.scopes.iter())? != converted.trees {
+                    return Err(candidate_changed());
+                }
             }
             match try_with_lock(store, || Ok(publish())) {
                 Ok(outcome) => return outcome,

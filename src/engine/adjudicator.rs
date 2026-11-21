@@ -565,9 +565,7 @@ fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
     }
     Ok(history)
 }
-pub fn is_reserved(text: &str) -> bool {
-    Regex::new(r"(?i)\b(?:push|publish|merge to main|delete data|pay|order|purchase|credential|login|password|token|licence|license|goal change|scope change|change the goal|change the scope)\b").unwrap().is_match(text)
-}
+pub use crate::base::goal::is_reserved;
 fn cap(text: &str) -> String {
     let mut end = text.len().min(8192);
     while !text.is_char_boundary(end) {

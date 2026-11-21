@@ -12,11 +12,12 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
     let authority = match reason.split_once(':') {
         Some((kind @ ("approval_denied" | "person_request"), number)) => {
             let seq = number.trim().parse::<u64>().ok();
-            crate::orch::events::read_events(store, 0)?
+            let wish = crate::base::wish_of_store(store);
+            crate::base::events::read_events(store, 0)?
                 .iter()
-                .any(|e| Some(e.seq) == seq && e.kind == kind)
+                .any(|e| Some(e.seq) == seq && e.kind == kind && e.wish == wish)
         }
-        _ => crate::engine::adjudicator::is_reserved(reason),
+        _ => crate::base::goal::is_reserved(reason),
     };
     if !authority {
         return Err(Failure::new("blocked_authority", "Reason: must name a reserved action, approval_denied:<event seq> or person_request:<event seq>"));

@@ -11,7 +11,7 @@ pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
-pub(crate) use new_task::{committed_switch, switch_task, worktree_root};
+pub(crate) use new_task::{committed_switch, switch_task};
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -50,12 +50,28 @@ fn required_for_update(home: &Path, session: &str) -> Res<Goal> {
     Ok(goal)
 }
 pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Goal> {
+    open_with_land(home, session, wish, cwd, None)
+}
+
+pub(crate) fn open_with_land(
+    home: &Path, session: &str, wish: &str, cwd: Option<&str>, land: Option<bool>,
+) -> Res<Goal> {
     let _lock = lock(home)?;
     load_for_update(home, session)?;
     let goal = fresh(home, wish, cwd);
+    if let Some(land) = wish_land(wish, land).filter(|_| cwd.is_some()) {
+        let store = crate::orch::store_for_goal(home, &goal)?;
+        std::fs::create_dir_all(&store).map_err(io_error)?;
+        let policy = serde_json::json!({"land": land});
+        base::atomic_write(&store.join("merge-policy.json"), policy.to_string().as_bytes()).map_err(io_error)?;
+    }
     save(home, session, &goal)?;
     progress::clear(home, session)?;
     Ok(goal)
+}
+
+pub(crate) fn wish_land(wish: &str, explicit: Option<bool>) -> Option<bool> {
+    explicit.or_else(|| (route(wish, "") == crate::playbook::Playbook::AutopilotStack).then_some(false))
 }
 
 fn route(wish: &str, mode: &str) -> crate::playbook::Playbook {
@@ -164,7 +180,7 @@ pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
     let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
-    if goal.status == "blocked" && goal.reason.as_deref() == Some(crate::storage::preflight::REASON)
+    if goal.status == "blocked" && goal.reason.as_deref() == Some(base::goal::DISK_SPACE_REASON)
     {
         goal.note = Some(line.to_owned());
         save(home, session, &goal)?;
@@ -175,7 +191,7 @@ pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
     }
     leave_waiting(&mut goal, None);
     goal.status = "blocked".into();
-    goal.reason = Some(crate::storage::preflight::REASON.into());
+    goal.reason = Some(base::goal::DISK_SPACE_REASON.into());
     goal.note = Some(line.to_owned());
     goal.batch = None;
     goal.interjection = None;
@@ -198,46 +214,16 @@ pub fn record_need(home: &Path, session: &str, bytes: u64) -> Res<Option<Goal>> 
 pub fn resume_disk_space(
     home: &Path,
     session: &str,
-    probe: &dyn crate::storage::preflight::Probe,
+    probe: &dyn base::goal::DiskProbe,
 ) -> Res<()> {
-    use crate::storage::{preflight, Policy};
-
     let _lock = lock(home)?;
     let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(());
     };
-    if goal.status != "blocked" || goal.reason.as_deref() != Some(preflight::REASON) {
+    if goal.status != "blocked" || goal.reason.as_deref() != Some(base::goal::DISK_SPACE_REASON) {
         return Ok(());
     }
-    let cwd = goal
-        .cwd
-        .as_deref()
-        .map(Path::new)
-        .ok_or_else(|| Failure::new("invalid_argument", "goal has no working directory"))?;
-    let policy = Policy::load(home)?;
-    let need = preflight::need(
-        &policy,
-        preflight::Kind::Wish,
-        goal.need_bytes,
-        Some(cwd),
-        None,
-    )?;
-    let cwd_check = preflight::check(home, probe, &policy, cwd, preflight::Kind::Wish, need)?;
-    if !cwd_check.ok {
-        return Err(Failure::new(preflight::REASON, cwd_check.line()));
-    }
-    let check = preflight::check(home, probe, &policy, home, preflight::Kind::Wish, need)?;
-    if !check.ok {
-        return Err(Failure::new(preflight::REASON, check.line()));
-    }
-    let store = crate::orch::store_for_goal(home, &goal)?;
-    crate::orch::events::append_event(
-        &store,
-        preflight::EVENT_DISK_RESUMED,
-        None,
-        None,
-        serde_json::json!(check),
-    )?;
+    crate::orch::wish_checkout::record_disk_resumed(home, &goal, probe)?;
     goal.reason = None;
     save(home, session, &goal)
 }
@@ -292,6 +278,15 @@ pub fn reopen(home: &Path, session: &str) -> Res<Goal> {
     Ok(goal)
 }
 pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> {
+    interject_with_receipt(home, session, prompt, None)
+}
+
+pub(crate) fn interject_with_receipt(
+    home: &Path,
+    session: &str,
+    prompt: &str,
+    receipt: Option<(&Path, &str)>,
+) -> Res<Option<Goal>> {
     if load(home, session)?.is_none() || prompt.trim_start().starts_with('<') {
         return Ok(None);
     }
@@ -299,6 +294,11 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
     let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
+    if let Some((store, _)) = receipt {
+        if crate::orch::store_for_goal(home, &goal)? != store {
+            return Err(Failure::new("held", "wish changed while accepting an interjection"));
+        }
+    }
     let (prior_status, prior_note) = match &goal.interjection {
         Some(pending) => {
             let oldest = goal.queued.first().unwrap_or(pending);
@@ -311,8 +311,14 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
         .interjection_counter
         .checked_add(1)
         .ok_or_else(|| Failure::new("invalid_argument", "interjection counter overflow"))?;
+    let id = format!("ij-{}", goal.interjection_counter);
+    if let Some((_, digest)) = receipt {
+        goal.other.insert("interjection_submission".into(), serde_json::json!({
+            "id": id, "chars": prompt.chars().count(), "digest": digest,
+        }));
+    }
     let pending = Interjection {
-        id: Some(format!("ij-{}", goal.interjection_counter)),
+        id: Some(id),
         prompt: prompt.into(),
         prior_status,
         prior_note,
@@ -479,6 +485,29 @@ fn transition(
         }
         batch.validate()?;
     }
+    if status == "blocked" {
+        let current = required(home, session)?;
+        if current.project.is_some() {
+            let store = crate::orch::store_for_goal(home, &current)?;
+            return crate::orch::premise::with_blocked_close(&store, |check| {
+                transition_locked(home, session, status, note, None, tool, Some((&store, check)))
+            });
+        }
+    }
+    transition_locked(home, session, status, note, batch, tool, None)
+}
+
+type BlockedClose<'a> = (&'a Path, &'a dyn Fn() -> Res<()>);
+
+fn transition_locked(
+    home: &Path,
+    session: &str,
+    status: &str,
+    note: Option<&str>,
+    batch: Option<Batch>,
+    tool: bool,
+    blocked: Option<BlockedClose<'_>>,
+) -> Res<Value> {
     let _lock = lock(home)?;
     let mut goal = required_for_update(home, session)?;
     if goal.status == "done" && status != "done" {
@@ -496,26 +525,30 @@ fn transition(
     }
     let mut note = note.unwrap_or("").to_string();
     if status == "blocked" {
-        if goal.project.is_some() {
-            let store = crate::orch::store_for_goal(home, &goal)?;
-            let pending = crate::orch::pending_handoffs(&store)?;
+        let current_store = goal.project.as_ref().map(|_| crate::orch::store_for_goal(home, &goal)).transpose()?;
+        if current_store.as_deref() != blocked.map(|(store, _)| store) {
+            return Err(Failure::new("held", "wish changed during blocked close"));
+        }
+        if let Some((store, check_premise)) = blocked {
+            let pending = crate::orch::pending_handoffs(store)?;
             if let Some(h) = pending
                 .iter()
-                .find(|h| !h.offered && crate::orch::stalled_out(&store, h).is_none())
+                .find(|h| !h.offered && crate::orch::stalled_out(store, h).is_none())
             {
                 return Err(Failure::new(
                     "handoff_pending",
-                    crate::orch::handoff_blocker(&store, h),
+                    crate::orch::handoff_blocker(store, h),
                 ));
             }
-            close::check_blocked(&store, &note)?;
+            close::check_blocked(store, &note)?;
             for h in pending {
                 note.push_str(&format!(
                     "\nPending handoff: {} (next: {})",
-                    crate::orch::handoff_path(&store, h.module.as_deref()).display(),
+                    crate::orch::handoff_path(store, h.module.as_deref()).display(),
                     h.next
                 ));
             }
+            check_premise()?;
         } else if tool {
             return Err(Failure::new(
                 "invalid_argument",

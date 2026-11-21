@@ -677,4 +677,5 @@ fn append(path: &Path, value: &Value) -> Res<()> {
 }
 
 mod queue;
+pub(crate) use queue::land_policy;
 pub use queue::{enqueue, merge_next, merge_next_space, merge_next_with, withdraw};

@@ -803,6 +803,8 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
             "src/engine/adjudicator.rs: pack.push_str(&format!(\"\\n{}\\nWhy record trail: {record}\", super::pstack::skill(\"why\")?));",
             "src/engine/finding_verification.rs: let instructions = super::pstack::skill(\"show-me-your-work\")?;",
+            "src/engine/interjections.rs: .map(|p| super::pstack::resolve_principles(&p.prompt))",
+            "src/engine/interjections.rs: let principles = super::pstack::resolve_principles(&next.wish);",
             "src/engine/lanes.rs: .or_else(|_| super::pstack::skill(lane.role()))?;",
             "src/engine/lanes.rs: let instructions = super::pstack::role(lane.role())",
             "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
@@ -812,6 +814,12 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/lib.rs: _ => return engine::pstack::skill(name),",
             "src/research_program/runner.rs: for id in crate::engine::pstack::principle_ids() {",
             "src/research_program/runner.rs: let leaf = crate::engine::pstack::skill(&format!(\"principle-{id}\"))?;",
+            "src/session/decision.rs: Some(repo) => render_packet(store, repo, id, pstack::select, pstack::skill),",
+            "src/session/decision.rs: engine::pstack::{self, UnitAttrs},",
+            "src/session/decision.rs: let packet = prepare_packet(store, repo, &id, pstack::select, pstack::skill)?;",
+            "src/session/decision.rs: let principles = pstack::principle_ids();",
+            "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
+            "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
         ],
         "Pstack access stays in the registered CLI, review, research, hook, worker and routine call sites"
     );

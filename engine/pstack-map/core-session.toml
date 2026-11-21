@@ -68,12 +68,12 @@ tests = [{ fn = "tests/core_packet.rs::kill_at_three_points_resumes_without_repe
 id = "PL-050"
 module = "core-session"
 today = "mechanism"
-state = "planned"
-owner = "registry"
+state = "mechanism"
 adds_change = true
-code = ["src/orch/packet.rs::build"]
+code = ["src/base/mod.rs::estimate_context_tokens", "src/orch/packet.rs::build"]
 tests = [
   { fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" },
+  { fn = "tests/core_packet.rs::figure_it_out_packet_includes_the_complete_vendored_principles_section", first = "f54814e4" },
   { fn = "tests/core_packet.rs::packet_uses_the_shipped_registry_budget", first = "4e235536" },
 ]
 

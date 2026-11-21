@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 const FALLBACK_BYTES: usize = 4000;
@@ -19,6 +20,20 @@ pub struct PacketExtras {
     pub sources: BTreeMap<String, String>,
     pub stale_units: BTreeSet<String>,
     pub design: Option<String>,
+}
+
+type CoreBuilder = fn(&Path, Option<&Path>, Option<&str>) -> Res<String>;
+static CORE_BUILDER: OnceLock<CoreBuilder> = OnceLock::new();
+
+pub(crate) fn install_core_builder(build: CoreBuilder) {
+    let _ = CORE_BUILDER.set(build);
+}
+
+pub(super) fn core_packet(store: &Path, repo: Option<&Path>, session: Option<&str>) -> Res<String> {
+    match CORE_BUILDER.get() {
+        Some(build) => build(store, repo, session),
+        None => packet(store),
+    }
 }
 
 pub fn packet(store: &Path) -> Res<String> {
@@ -72,6 +87,12 @@ pub(crate) fn packet_for_session_at(
         None => base::atomic_write(&path, manifest.as_bytes()).map_err(io)?,
     }
     Ok(text)
+}
+
+pub(crate) fn packet_preview(
+    store: &Path, repo: &Path, extras: &PacketExtras, leaves: &[(&str, &str)],
+) -> Res<String> {
+    Ok(build(store, Some(repo), extras, leaves)?.0)
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -131,16 +152,16 @@ pub(crate) fn wish_record(store: &Path) -> Res<(PathBuf, Goal)> {
         .ok_or_else(missing)
 }
 
-fn packet_budget() -> Res<(usize, String)> {
+fn packet_budget(registry_json: &str) -> Res<(usize, bool, String)> {
     let invalid = |message| Failure::new("registry_invalid", message);
     let registry: Value =
-        serde_json::from_str(REGISTRY).map_err(|_| invalid("invalid gate registry JSON"))?;
+        serde_json::from_str(registry_json).map_err(|_| invalid("invalid gate registry JSON"))?;
     let entries = registry["entries"]
         .as_array()
         .ok_or_else(|| invalid("gate registry has no entries"))?;
     let mut matches = entries.iter().filter(|row| row["id"] == "budget.core-packet");
     let Some(row) = matches.next() else {
-        return Ok((FALLBACK_BYTES, format!("fallback ({FALLBACK_BYTES} UTF-8 bytes)")));
+        return Ok((FALLBACK_BYTES, true, format!("fallback ({FALLBACK_BYTES} UTF-8 bytes)")));
     };
     if matches.next().is_some()
         || row["kind"] != "gate"
@@ -154,7 +175,7 @@ fn packet_budget() -> Res<(usize, String)> {
         .and_then(|limit| usize::try_from(limit).ok())
         .filter(|limit| *limit > 0)
         .ok_or_else(|| invalid("budget.core-packet requires a positive integer"))?;
-    Ok((limit, format!("budget.core-packet ({limit} estimated tokens)")))
+    Ok((limit, false, format!("budget.core-packet ({limit} estimated tokens)")))
 }
 
 fn pending_ticket(store: &Path) -> Res<Option<String>> {
@@ -247,9 +268,10 @@ fn build(
     extras: &PacketExtras,
     candidates: &[(&str, &str)],
 ) -> Res<(String, Vec<PacketLeaf>)> {
-    let (budget, budget_source) = packet_budget()?;
+    let (budget, use_bytes, budget_source) = packet_budget(REGISTRY)?;
+    let size = |text: &str| if use_bytes { text.len() } else { base::estimate_context_tokens(text) };
     let append = |text: &mut String, section: &str| {
-        if section.len() > budget.saturating_sub(text.len()) {
+        if size(section) > budget.saturating_sub(size(text)) {
             return false;
         }
         text.push_str(section);
@@ -297,13 +319,13 @@ fn build(
         "WISH, file reference: {} (field: wish)\n\n",
         goal_path.display()
     );
-    let (mut text, upgrade) = if inline.len() <= reference.len() {
+    let (mut text, upgrade) = if size(&inline) <= size(&reference) {
         (inline, None)
     } else {
         (reference, Some(inline))
     };
     let wish_header = text.len();
-    if wish_header > budget || !append(&mut text, &core) {
+    if !append(&mut text, &core) {
         return Err(Failure::new(
             "packet_budget",
             "wish reference and decision do not fit",
@@ -322,7 +344,7 @@ fn build(
         }
     }
     if let Some(inline) = upgrade {
-        if inline.len() - wish_header <= budget - text.len() {
+        if size(&inline).saturating_add(size(&text[wish_header..])) <= budget {
             text.replace_range(..wish_header, &inline);
         }
     }
@@ -407,23 +429,6 @@ fn build(
             &format!("- problem {}: {}\n", label(&unit.id), label(&unit.state)),
         );
     }
-    let mut leaves = Vec::new();
-    let mut seen = BTreeSet::new();
-    for &(id, skill) in candidates {
-        base::require_slug("skill", id)?;
-        if !seen.insert(id) {
-            continue;
-        }
-        let path = format!("skills/{id}/SKILL.md");
-        if !skill.trim().is_empty() && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n")) {
-            leaves.push(PacketLeaf {
-                path,
-                sha256: format!("{:x}", Sha256::digest(skill)),
-            });
-        } else {
-            append(&mut text, &format!("SKILL reference: {path}\n"));
-        }
-    }
     let running = if store.join("claims.tsv").try_exists().map_err(io)? {
         super::read_claims(store)?
             .into_iter()
@@ -465,6 +470,23 @@ fn build(
             break;
         }
     }
+    let mut leaves = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &(id, skill) in candidates {
+        base::require_slug("skill", id)?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let path = format!("skills/{id}/SKILL.md");
+        if !skill.trim().is_empty() && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n")) {
+            leaves.push(PacketLeaf {
+                path,
+                sha256: format!("{:x}", Sha256::digest(skill)),
+            });
+        } else {
+            append(&mut text, &format!("SKILL reference: {path}\n"));
+        }
+    }
     Ok((text, leaves))
 }
 
@@ -477,4 +499,22 @@ fn open_gates(store: &Path) -> Res<Vec<Value>> {
         return Err(Failure::new("invalid_gates", output.stderr));
     }
     serde_json::from_str(&output.stdout).map_err(|e| Failure::new("invalid_gates", e.to_string()))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn core_packet_budget_falls_back_only_when_the_row_is_missing() {
+        assert_eq!(
+            packet_budget(r#"{"entries":[]}"#).unwrap(),
+            (4000, true, "fallback (4000 UTF-8 bytes)".into())
+        );
+        assert_eq!(
+            packet_budget(r#"{"entries":[{"id":"budget.core-packet"}]}"#)
+                .unwrap_err().kind,
+            "registry_invalid",
+        );
+    }
 }

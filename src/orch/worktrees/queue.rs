@@ -194,17 +194,18 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     record(store, &row)
 }
 
-fn land_enabled(store: &Path) -> Res<bool> {
+pub(crate) fn land_policy(store: &Path) -> Res<Option<bool>> {
     match fs::read(store.join("merge-policy.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(io)?["land"]
             .as_bool()
+            .map(Some)
             .ok_or_else(|| {
                 Failure::new(
                     "queue_invalid",
                     "merge-policy.json must have a boolean land field",
                 )
             }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(e)),
     }
 }
@@ -425,7 +426,7 @@ pub fn merge_next_space(
         return Ok(None);
     }
     let current = ctx.head(repo)?;
-    let land = land_enabled(store)?;
+    let land = land_policy(store)?.unwrap_or(true);
     let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
         return Ok(None);
     };

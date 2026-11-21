@@ -1,4 +1,12 @@
 use super::*;
+use std::sync::OnceLock;
+
+type OwnerLint = fn(&str) -> Vec<(String, usize, String)>;
+static OWNER_LINT: OnceLock<OwnerLint> = OnceLock::new();
+
+pub(crate) fn install_owner_lint(lint: OwnerLint) {
+    let _ = OWNER_LINT.set(lint);
+}
 
 pub(super) fn settle_result(
     store: Option<&Path>,
@@ -89,13 +97,14 @@ fn lint_requested_output(store: &Path, text: &str, out: &mut dyn Write) -> Res<(
     else {
         return Ok(());
     };
-    let hits = crate::prose::lint(text, crate::prose::Profile::Owner);
+    let lint = OWNER_LINT.get().ok_or_else(|| Failure::new("not_installed", "owner output lint is unavailable"))?;
+    let hits = lint(text);
     let findings: Vec<_> = hits
         .iter()
-        .map(|hit| json!({"rule":hit.rule,"line":hit.line}))
+        .map(|(rule, line, _)| json!({"rule":rule,"line":line}))
         .collect();
     let data = json!({"skill":"unslop","id":request.data["id"],"applied_seq":request.seq,
-        "sha256":crate::seams::sha256_hex(text.as_bytes()),"findings":findings});
+        "sha256":base::sha256_hex(text.as_bytes()),"findings":findings});
     let recorded =
         orch::events::append_if(store, "owner_output_linted", None, None, data, |rows| {
             if consumed(rows).is_some_and(|seq| seq >= request.seq) {
@@ -111,13 +120,8 @@ fn lint_requested_output(store: &Path, text: &str, out: &mut dyn Write) -> Res<(
         Err(e) if e.kind == "already_linted" => return Ok(()),
         other => other?,
     };
-    for hit in hits {
-        writeln!(
-            out,
-            "unslop line {} (rule {}): {}",
-            hit.line, hit.rule, hit.excerpt
-        )
-        .map_err(failure)?;
+    for (rule, line, excerpt) in hits {
+        writeln!(out, "unslop line {line} (rule {rule}): {excerpt}").map_err(failure)?;
     }
     Ok(())
 }

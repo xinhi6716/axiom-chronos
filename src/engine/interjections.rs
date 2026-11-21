@@ -45,33 +45,64 @@ fn store(home: &Path, session: &str) -> Res<PathBuf> {
 
 pub fn submit(home: &Path, session: &str, prompt: &str) -> Res<Option<(String, Goal)>> {
     let _lock = lock(home)?;
-    if goal::load(home, session)?.is_none() || prompt.trim_start().starts_with('<') {
+    if prompt.trim_start().starts_with('<') {
         return Ok(None);
     }
-    let store = store(home, session)?;
-    let _store_lock = orch::lock_store(&store)?;
-    let Some(goal) = goal::interject(home, session, prompt)? else {
+    let Some(current) = goal::load(home, session)? else {
         return Ok(None);
     };
-    let id = format!("ij-{}", goal.interjection_counter);
-    events::append_event(&store, "interjection_sent", None, None, json!({"id": id}))?;
-    events::append_event(
-        &store,
-        "interjection_received",
-        None,
-        None,
-        json!({
-            "id": id, "chars": prompt.chars().count(),
-            "digest": format!("{:x}", Sha256::digest(prompt.as_bytes()))
-        }),
-    )?;
+    let store = orch::store_for_goal(home, &current)?;
+    std::fs::create_dir_all(&store).map_err(|e| Failure::new("io", e.to_string()))?;
+    let _store_lock = orch::lock_store(&store)?;
+    let digest = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+    if let Some(receipt) = current.other.get("interjection_submission") {
+        let (id, recovered) = complete_submission(&store, receipt)?;
+        if recovered && receipt["digest"] == digest {
+            return Ok(Some((id, current)));
+        }
+    }
+    let Some(goal) = goal::interject_with_receipt(home, session, prompt, Some((&store, &digest)))? else {
+        return Ok(None);
+    };
+    let (id, _) = complete_submission(&store, &goal.other["interjection_submission"])?;
     Ok(Some((id, goal)))
+}
+
+fn complete_submission(store: &Path, receipt: &serde_json::Value) -> Res<(String, bool)> {
+    let id = receipt["id"].as_str().filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("saved submission has no id"))?;
+    if receipt["chars"].as_u64().is_none() || receipt["digest"].as_str().is_none() {
+        return Err(invalid("saved submission receipt is incomplete"));
+    }
+    let mut recovered = false;
+    for (kind, data) in [
+        ("interjection_sent", json!({"id": id})),
+        ("interjection_received", receipt.clone()),
+    ] {
+        match events::append_if(store, kind, None, None, data.clone(), |rows| {
+            match rows.iter().find(|row| row.kind == kind && row.data["id"] == id) {
+                Some(row) if row.data == data => Err(Failure::new("already_recorded", kind)),
+                Some(_) => Err(invalid("receipt does not match the saved interjection")),
+                None => Ok(()),
+            }
+        }) {
+            Ok(_) => recovered = true,
+            Err(e) if e.kind == "already_recorded" => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((id.to_owned(), recovered))
 }
 
 pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
     let _lock = lock(home)?;
     let store = store(home, session)?;
     let _store_lock = orch::lock_store(&store)?;
+    if let Some(current) = goal::load(home, session)? {
+        if let Some(receipt) = current.other.get("interjection_submission") {
+            complete_submission(&store, receipt)?;
+        }
+    }
     if kind == "new_task" {
         return goal::switch_task(home, session, Some(&|prior, id, next| {
             if orch::store_for_goal(home, prior)? != store {

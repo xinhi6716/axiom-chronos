@@ -556,19 +556,26 @@ fn interrupted_submission_replays_both_receipt_prefixes() {
         let (home, store) = setup();
         let prompt = "retry this amendment";
         let journal = store.join("events.jsonl");
+        let event = json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":prompt});
+        let hook = || axiom::hook::handle(&event, Some(home.path()), false).unwrap();
+        let context = |reply: &serde_json::Value, id: &str| {
+            reply["hookSpecificOutput"]["additionalContext"].as_str()
+                .is_some_and(|text| text.contains(&format!("interjection {id} ")))
+        };
         if sent {
-            submit(home.path(), prompt);
+            assert!(context(&hook(), "ij-1"));
             let original = fs::read_to_string(&journal).unwrap();
             let first = original.lines().next().unwrap();
             assert!(first.contains("interjection_sent"));
             fs::write(&journal, format!("{first}\n")).unwrap();
         } else {
             fs::create_dir(&journal).unwrap();
-            assert!(interjections::submit(home.path(), "s", prompt).is_err());
+            assert_eq!(hook()["decision"], "block");
             fs::remove_dir(&journal).unwrap();
         }
-        assert_eq!(
-            submit(home.path(), prompt), "ij-1",
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().amendments, [prompt]);
+        assert!(
+            context(&hook(), "ij-1"),
             "resending after a cut (sent={sent}) must recover the original ID"
         );
         let g = goal::load(home.path(), "s").unwrap().unwrap();
@@ -579,7 +586,7 @@ fn interrupted_submission_replays_both_receipt_prefixes() {
             rows[0].states.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
             ["interjection_sent", "interjection_received"]
         );
-        assert_eq!(submit(home.path(), prompt), "ij-2", "a new identical prompt is distinct");
+        assert!(context(&hook(), "ij-2"), "a new identical prompt is distinct");
         assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().amendments, [prompt, prompt]);
     }
 }

@@ -20,7 +20,9 @@ use std::{
 
 mod drive;
 mod output;
+pub(crate) use output::install_owner_lint;
 mod spawn;
+mod supervised;
 use spawn::spawn_internal;
 pub use spawn::{spawn, spawn_with};
 #[cfg(test)]
@@ -403,6 +405,13 @@ fn run_observed_locked(
         if skill == "wish" && !wait_for_start(config, project, resume, launch, out, announced)? {
             return Ok(75);
         }
+        if skill == "wish" {
+            if let Some(id) = supervised::start(config, text, project, resume, launch)? {
+                observe(&json!({"type":"system","subtype":"init","session_id":id}));
+                writeln!(out, "wish {id} is running under the supervisor").map_err(failure)?;
+                return Ok(0);
+            }
+        }
         if let Some(id) = resume {
             if goal::load(&config.home, id)?.is_some_and(|g| g.status == "blocked" && g.reason.is_none()) {
                 goal::reopen(&config.home, id)?;
@@ -596,6 +605,7 @@ pub struct Launch {
     pub codex_max_parallel: Option<u64>,
     pub need_bytes: Option<u64>,
     pub model: Option<String>,
+    pub land: Option<bool>,
 }
 
 /// Forwards each non-blank line of `input` to claude as a user message until EOF. While the

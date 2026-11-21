@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-pub(super) use crate::goal::worktree_root;
+pub(super) use crate::orch::wish_checkout::worktree_root;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
