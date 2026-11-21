@@ -207,15 +207,16 @@ fn needs_manual_wish_finishes_through_adjudicator() {
     assert_eq!(adjudication[0]["data"]["on_behalf_of_person"], true);
     assert_eq!(adjudication[0]["data"]["decision"], "pass");
     let log = f.turn("AXIOM-ENGINE adjudicator needs_check", "max");
-    let turn = log
+    let turn_index = log
         .iter()
-        .find(|v| {
+        .position(|v| {
             v["method"] == "turn/start"
                 && v["params"]["input"]
                     .to_string()
                     .contains("AXIOM-ENGINE adjudicator needs_check")
         })
         .unwrap();
+    let turn = &log[turn_index];
     let thread = &turn["params"]["threadId"];
     assert_eq!(
         log.iter()
@@ -223,10 +224,10 @@ fn needs_manual_wish_finishes_through_adjudicator() {
             .count(),
         1
     );
-    let start = log
+    let start = log[..turn_index]
         .iter()
         .rev()
-        .find(|v| v["method"] == "thread/start" && v["time"].as_f64() < turn["time"].as_f64())
+        .find(|v| v["method"] == "thread/start")
         .unwrap();
     assert!(
         start["params"].get("developerInstructions").is_none(),
