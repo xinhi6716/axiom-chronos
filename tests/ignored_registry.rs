@@ -1,11 +1,11 @@
 mod common;
 
+use axiom::base::proc::cmd;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
-    process::Command,
 };
 use syn::{
     parse::{Parse, ParseStream, Parser},
@@ -122,7 +122,7 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, Vec<String>> {
         };
         let (key, value) = (key.trim(), value.trim());
         if raw_entries.is_empty() {
-            if key == "version" && value == "1" && !saw_version {
+            if line == "version = 1" && !saw_version {
                 saw_version = true;
             } else {
                 errors.push(format!("{REGISTRY_PATH}:{line_no}: unexpected header key {key:?} = {value:?}"));
@@ -376,6 +376,13 @@ impl<'ast> Visit<'ast> for FileScanner<'_> {
         visit::visit_impl_item_fn(self, node);
     }
 
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if tokens_contain_ignore_attr(node.tokens.clone()) {
+            let name = &node.path.segments.last().expect("macro path").ident;
+            self.errors.push(format!("{}: unhandled macro `{name}!` takes #[ignore]", self.file));
+        }
+    }
+
     fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
         if node.mac.path.is_ident("macro_rules") {
             let name = node.ident.as_ref().map(clean_ident).unwrap_or_else(|| "<unnamed>".into());
@@ -384,6 +391,7 @@ impl<'ast> Visit<'ast> for FileScanner<'_> {
             }
             return;
         }
+        self.visit_macro(&node.mac);
         let pairs_parser = Punctuated::<SkipPair, Token![,]>::parse_terminated;
         if self.file == DESKTOP_ARCH_PATH && node.mac.path.is_ident("group_tests") {
             match pairs_parser.parse2(node.mac.tokens.clone()) {
@@ -545,11 +553,9 @@ fn every_ignore_registered() {
 #[test]
 fn owned_files_resolved_without_beta1_reasons() {
     let repo = common::repo_root();
-    let found = scan_tree(&repo).expect("real tree must scan cleanly");
-    for (file, test) in [("tests/graph_seed_words.rs", "print_after")] {
-        assert!(!found.iter().any(|i| i.file == file && i.test == test), "{file}::{test} must be enabled by default (not #[ignore])");
-    }
     let reconciled = reconcile(&repo).expect("registry must reconcile real tree");
+    assert!(!reconciled.found.iter().any(|entry| entry.file == "tests/graph_seed_words.rs" && entry.test == "print_after"),
+        "tests/graph_seed_words.rs::print_after must be enabled by default (not #[ignore])");
     for (file, test) in [
         ("tests/graph_ab_live.rs", "live_graph_ab"),
         ("tests/graph_seed_words.rs", "write_baseline"),
@@ -605,7 +611,7 @@ fn slop_lint_parses_real_ignored_registry() {
     let real_registry = fs::read_to_string(&registry_path).unwrap();
     let temp = common::temp();
     let git = |args: &[&str]| {
-        let out = Command::new("git").current_dir(temp.path()).args(args).output().unwrap();
+        let out = cmd("git").current_dir(temp.path()).args(args).output().unwrap();
         assert!(out.status.success(), "git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };

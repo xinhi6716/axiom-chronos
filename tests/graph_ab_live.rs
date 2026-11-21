@@ -1,6 +1,7 @@
 mod common;
 
 use axiom::{
+    base::proc::cmd,
     graph::{
         self,
         measure::{self, AbReport, ClaudeUsage, RunUsage},
@@ -14,7 +15,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -36,7 +36,7 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn session_usage(argv: &[String], prompt: &str, repo: &Path, home: &Path) -> Result<RunUsage> {
-    let output = Command::new(&argv[0])
+    let output = cmd(&argv[0])
         .args(&argv[1..])
         .args(["--output-format", "json", prompt])
         .current_dir(repo)

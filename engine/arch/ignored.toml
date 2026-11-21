@@ -297,7 +297,7 @@ test = "a0_record_before"
 reason = "regenerates tracked tests/desktop-smoke/captures/before/ baselines on demand"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "manual desktop UX before-capture refresh (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ux_before -- --ignored --exact a0_record_before); evidence: tests/desktop-smoke/captures/before/"
+runner = "Windows captures-final fixture preparation on an approved disposable checkout. Run cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ux_before -- --ignored --exact a0_record_before. Retain the reviewed diff of tests/desktop-smoke/captures/before/."
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/ux_detail.rs"
@@ -471,7 +471,7 @@ test = "live_graph_ab"
 reason = "starts real Claude sessions when AXIOM_AB_CLAUDE is set"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "manual graph A/B evaluation (AXIOM_AB_CLAUDE=... cargo test --locked --offline --test graph_ab_live -- --ignored --exact live_graph_ab); evidence: target/graph-ab/report.json and report.md"
+runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIOM_AB_CLAUDE to the JSON argv and AXIOM_AB_OUT to the evidence directory. Run cargo test --locked --offline --test graph_ab_live -- --ignored --exact live_graph_ab. Retain report.json and report.md from AXIOM_AB_OUT."
 
 [[ignore]]
 file = "tests/graph_seed_words.rs"
@@ -479,7 +479,7 @@ test = "write_baseline"
 reason = "regenerates tracked tests/fixtures/graph_seed/baseline.json on demand"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "manual graph seed baseline refresh (cargo test --locked --offline --test graph_seed_words -- --ignored --exact write_baseline); evidence: git diff of tests/fixtures/graph_seed/baseline.json"
+runner = "Windows release fixture preparation for an approved graph seed baseline update on a disposable checkout. Run cargo test --locked --offline --test graph_seed_words -- --ignored --exact write_baseline. Retain the reviewed diff of tests/fixtures/graph_seed/baseline.json."
 
 [[ignore]]
 file = "tests/p3_repro.rs"
@@ -487,7 +487,7 @@ test = "p3_events_holder"
 reason = "foreign events.lock holder owned by the P3 watchdog"
 owner = "investigate"
 resolution = "manual_runner"
-runner = "investigate P3 watchdog helper invoked by tools/investigate/p3.py (cargo test --locked --offline --test p3_repro -- --ignored --exact p3_events_holder); evidence: docs/investigation/data/p3/"
+runner = 'E3 investigate P3 watchdog selects this test for the events scenario. Build with cargo test --locked --offline --no-fail-fast --test p3_repro --no-run. Run python tools/investigate/p3.py --binary "$P3_TEST_BINARY" --source-store "$P3_SOURCE_STORE" --output "$P3_EVIDENCE_DIR" with the compiled test binary, a read-only staged store, and a new evidence directory. Retain results.json and events/holder.log there.'
 
 [[ignore]]
 file = "tests/p3_repro.rs"
@@ -495,7 +495,7 @@ test = "p3_manual"
 reason = "manual fault injection; use tools/investigate/p3.py with a read-only source store"
 owner = "investigate"
 resolution = "manual_runner"
-runner = "investigate P3 harness (python tools/investigate/p3.py); evidence: docs/investigation/data/p3/"
+runner = 'E3 investigate P3 watchdog selects this test in each scenario. Build with cargo test --locked --offline --no-fail-fast --test p3_repro --no-run. Run python tools/investigate/p3.py --binary "$P3_TEST_BINARY" --source-store "$P3_SOURCE_STORE" --output "$P3_EVIDENCE_DIR" with the compiled test binary, a read-only staged store, and a new evidence directory. Retain results.json and scenario workload.log files there.'
 
 [[ignore]]
 file = "tests/paper_render.rs"
@@ -660,18 +660,18 @@ runner = "release step (cargo test --locked --offline --test release -- --ignore
 [[ignore]]
 file = "tests/research_workspace.rs"
 test = "real_store_read_only"
-reason = "verifies indexing a real local ml_hfo2_v2 store and project leaves both trees unmodified"
+reason = "verifies indexing leaves the research store and project unmodified"
 owner = "research-fixes"
 resolution = "manual_runner"
-runner = "manual owner check on a host with ~/.axiom/orchestrate/ml_hfo2_v2 (cargo test --locked --offline --test research_workspace -- --ignored --exact real_store_read_only); evidence: command output"
+runner = "Research-fixes owner check on a host with its research fixture available. Run cargo test --locked --offline --test research_workspace -- --ignored --exact real_store_read_only. Retain the command output including whether the fixture was present."
 
 [[ignore]]
 file = "tests/resume_201.rs"
 test = "heldout_rram_copy"
-reason = "requires private held-out store ~/.axiom/orchestrate/ml_hfo2_v2"
+reason = "requires an explicitly staged held-out RRAM home"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "release step on owner host with held-out store (cargo test --locked --offline --test resume_201 -- --ignored --exact heldout_rram_copy); evidence: accept-gate full evidence"
+runner = "Windows release heldout-rram-copy step. Set AXIOM_RESUME_HELDOUT_HOME to a read-only staged home containing the held-out goal and store. Run cargo test --locked --offline --test resume_201 -- --ignored --exact heldout_rram_copy. Retain accept-gate full evidence."
 
 [[ignore]]
 file = "tests/scheduler_wall_clock.rs"
@@ -679,7 +679,7 @@ test = "scheduler_wall_clock_development"
 reason = "short 900ms/60ms local developer timing probe; scheduler_wall_clock_acceptance runs the always-on acceptance gate"
 owner = "arch-ignores"
 resolution = "manual_runner"
-runner = "manual quiet-machine developer probe (cargo test --locked --offline --test scheduler_wall_clock -- --ignored --exact scheduler_wall_clock_development); evidence: stdout T/N ratio and saved dev-*.events.jsonl"
+runner = "Windows scheduler release preflight diagnostic on a quiet host. Run cargo test --locked --offline --test scheduler_wall_clock -- --ignored --exact scheduler_wall_clock_development --nocapture. Retain stdout T/N, concurrency and the printed dev-*.events.jsonl files."
 
 [[ignore]]
 file = "tests/self_check.rs"
