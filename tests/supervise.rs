@@ -513,7 +513,12 @@ class Requests:
                 rejected.touch()
                 if response is None:
                     raise SystemExit(1)
-                print(json.dumps({'id': row['id'], **response}), flush=True)
+                if 'completed_error' in response:
+                    turn = {'id': 'fixture-failed', 'status': 'failed', 'error': response['completed_error']}
+                    print(json.dumps({'id': row['id'], 'result': {'turn': turn}}), flush=True)
+                    print(json.dumps({'method': 'turn/completed', 'params': {'turn': turn}}), flush=True)
+                else:
+                    print(json.dumps({'id': row['id'], **response}), flush=True)
             else:
                 yield line
 sys.stdin = Requests()
@@ -716,6 +721,40 @@ fn pre_turn_codex_exit_is_dispatched_with_a_new_lease() {
         last["steps"]["u0"]["stage"], "done",
         "a Codex exit before any turn is submitted must retry without adjudication: {last}"
     );
+    assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
+    assert!(pending_adjudications(&f).is_empty());
+}
+
+#[test]
+fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.respond_to_first_implementation_rpc(json!({
+        "completed_error":{"message":"fixture context limit","codexErrorInfo":"contextWindowExceeded"}
+    }));
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["lease"]["fence"] == 2
+            || (s["steps"]["u0"]["stage"] == "failed" && !pending_adjudications(&f).is_empty())
+    });
+    result.unwrap();
+    let pending = pending_adjudications(&f);
+    assert_eq!(pending.len(), 1, "a worker-reported context failure must reach adjudication before another lease: {last}");
+    assert_eq!(pending[0].data["fence"], 1);
+    assert_eq!(last["steps"]["u0"]["lease"]["attempt_id"], pending[0].data["attempt"]);
+    assert!(pending[0].data["reason"].as_str().is_some_and(|reason| reason.contains("contextWindowExceeded")));
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.starts.len(), 1);
+    assert!(calls.accepts.is_empty());
+}
+
+#[test]
+fn reported_transport_failure_retries_with_a_new_lease() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.respond_to_first_implementation_rpc(json!({
+        "completed_error":{"message":"fixture disconnected transport","codexErrorInfo":"transport"}
+    }));
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "a known transport failure must retry: {last}");
     assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
     assert!(pending_adjudications(&f).is_empty());
 }
