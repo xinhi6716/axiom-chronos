@@ -1,12 +1,21 @@
 use axiom::{goal, hook};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
 const EXISTING_WORDING_TESTS: &[&str] = &[
     "agent_window.rs::wish_skill_has_no_auto_compact_window",
+    "cost_controls.rs::a_module_dispatcher_leaves_the_full_test_to_the_last_one",
+    "engine/text_cases.rs::council_precedes_astra_in_step_2a",
+    "engine/text_cases.rs::required_phrases_are_present",
+    "engine/text_cases.rs::wish_forbids_obsolete_dispatch_rules",
     "narrator.rs::wish_hands_the_digest_to_the_narrator",
     "narrator.rs::wish_starts_narrator_and_closes_goal_in_parallel",
+    "paper_gates.rs::always_loaded_prompts_do_not_reference_engine_paper",
     "wish_flow.rs::dispatcher_reports_the_digest_and_reviews_through_the_pack",
     "wish_flow.rs::empty_memory_and_module_outcomes_are_forwarded",
     "wish_flow.rs::fix_rounds_are_resolved_by_the_core",
@@ -618,51 +627,54 @@ fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
         .map(|entry| entry.as_str().expect("prompt_cap path"))
         .collect();
     let source = syn::parse_file(source).expect("Rust test source");
-    wording_tests_in(&source.items, &registered, BTreeSet::new())
+    wording_tests_in(&source.items, &registered, PromptBindings::default())
 }
 
 fn wording_tests_in(
     items: &[syn::Item],
     paths: &[&str],
-    mut bindings: BTreeSet<String>,
+    mut bindings: PromptBindings,
 ) -> Vec<String> {
     use syn::{visit::Visit, Item};
 
     for item in items {
         if let Item::Use(item) = item {
-            collect_assets_imports(&item.tree, false, &mut bindings);
+            collect_assets_imports(&item.tree, false, &mut bindings.text);
         }
     }
     loop {
-        let before = bindings.len();
+        let before = (bindings.text.len(), bindings.paths.len());
         for item in items {
             let mut refs = PromptRefs::new(paths, &bindings);
-            let name = match item {
-                Item::Const(item) => {
-                    refs.visit_expr(&item.expr);
-                    &item.ident
-                }
-                Item::Static(item) => {
-                    refs.visit_expr(&item.expr);
-                    &item.ident
-                }
+            let (name, expr) = match item {
+                Item::Const(item) => (&item.ident, &item.expr),
+                Item::Static(item) => (&item.ident, &item.expr),
                 Item::Fn(item)
                     if !item.attrs.iter().any(|attr| attr.path().is_ident("test"))
                         && returns_text(&item.sig.output) =>
                 {
                     refs.visit_block(&item.block);
-                    &item.sig.ident
+                    if refs.found {
+                        bindings.text.insert(item.sig.ident.to_string());
+                    }
+                    continue;
                 }
                 _ => continue,
             };
+            refs.visit_expr(expr);
+            let fields = refs.path_fields(expr);
             if refs.found {
-                bindings.insert(name.to_string());
+                bindings.text.insert(name.to_string());
+            }
+            if !fields.is_empty() {
+                bindings.paths.insert(name.to_string(), fields);
             }
         }
-        if bindings.len() == before {
+        if (bindings.text.len(), bindings.paths.len()) == before {
             break;
         }
     }
+    let helpers = wording_helpers(items, paths);
 
     let mut pins = Vec::new();
     for item in items {
@@ -671,7 +683,7 @@ fn wording_tests_in(
                 let mut assertions = PromptAssertions {
                     paths,
                     bindings: bindings.clone(),
-                    predicates: BTreeSet::new(),
+                    helpers: &helpers,
                     prose: false,
                     other: false,
                 };
@@ -693,6 +705,39 @@ fn wording_tests_in(
         }
     }
     pins
+}
+
+fn wording_helpers(items: &[syn::Item], paths: &[&str]) -> BTreeMap<String, Vec<usize>> {
+    let mut helpers = BTreeMap::new();
+    let no_helpers = BTreeMap::new();
+    for item in items {
+        let syn::Item::Fn(function) = item else { continue };
+        let [syn::Stmt::Expr(body, None)] = function.block.stmts.as_slice() else { continue };
+        let returns_bool = matches!(&function.sig.output, syn::ReturnType::Type(_, ty)
+            if matches!(ty.as_ref(), syn::Type::Path(path) if path.path.is_ident("bool")));
+        let returns_match = matches!(body, syn::Expr::MethodCall(call)
+            if call.method == "then_some" || call.method == "then");
+        if !returns_bool && !returns_match {
+            continue;
+        }
+        for (index, arg) in function.sig.inputs.iter().enumerate() {
+            let syn::FnArg::Typed(arg) = arg else { continue };
+            let syn::Pat::Ident(name) = arg.pat.as_ref() else { continue };
+            let mut bindings = PromptBindings::default();
+            bindings.text.insert(name.ident.to_string());
+            let probe = PromptAssertions {
+                paths,
+                bindings,
+                helpers: &no_helpers,
+                prose: false,
+                other: false,
+            };
+            if probe.wording(body) {
+                helpers.entry(function.sig.ident.to_string()).or_insert_with(Vec::new).push(index);
+            }
+        }
+    }
+    helpers
 }
 
 fn returns_text(output: &syn::ReturnType) -> bool {
@@ -726,14 +771,51 @@ fn collect_assets_imports(tree: &syn::UseTree, in_engine: bool, names: &mut BTre
     }
 }
 
+type PathFields = BTreeSet<Vec<usize>>;
+
+fn path_field(fields: &PathFields, index: usize) -> PathFields {
+    fields.iter().filter_map(|field| {
+        let (&first, rest) = field.split_first()?;
+        (first == index).then(|| rest.to_vec())
+    }).collect()
+}
+
+#[derive(Clone, Default)]
+struct PromptBindings {
+    text: BTreeSet<String>,
+    predicates: BTreeSet<String>,
+    paths: BTreeMap<String, PathFields>,
+}
+
+impl PromptBindings {
+    fn bind_path(&mut self, pat: &syn::Pat, fields: PathFields) {
+        match pat {
+            syn::Pat::Ident(binding) => {
+                let name = binding.ident.to_string();
+                if fields.is_empty() {
+                    self.paths.remove(&name);
+                } else {
+                    self.paths.insert(name, fields);
+                }
+            }
+            syn::Pat::Tuple(tuple) => {
+                for (index, item) in tuple.elems.iter().enumerate() {
+                    self.bind_path(item, path_field(&fields, index));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 struct PromptRefs<'a> {
     paths: &'a [&'a str],
-    bindings: &'a BTreeSet<String>,
+    bindings: &'a PromptBindings,
     found: bool,
 }
 
 impl<'a> PromptRefs<'a> {
-    fn new(paths: &'a [&'a str], bindings: &'a BTreeSet<String>) -> Self {
+    fn new(paths: &'a [&'a str], bindings: &'a PromptBindings) -> Self {
         Self {
             paths,
             bindings,
@@ -744,18 +826,57 @@ impl<'a> PromptRefs<'a> {
     fn registered(&self, path: &str) -> bool {
         let path = path.replace('\\', "/");
         self.paths.iter().any(|registered| {
-            path == *registered
-                || path
-                    .strip_suffix(*registered)
-                    .is_some_and(|prefix| prefix.ends_with('/'))
+            [*registered, registered.trim_start_matches("engine/")]
+                .into_iter()
+                .any(|suffix| {
+                    path == suffix || path.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('/'))
+                })
         })
+    }
+
+    fn path_fields(&self, expr: &syn::Expr) -> PathFields {
+        use syn::{Expr, Lit, Member};
+        match expr {
+            Expr::Lit(expr) if matches!(&expr.lit, Lit::Str(path) if self.registered(&path.value())) => {
+                BTreeSet::from([Vec::new()])
+            }
+            Expr::Path(expr) => expr.path.segments.last()
+                .and_then(|name| self.bindings.paths.get(&name.ident.to_string()))
+                .cloned().unwrap_or_default(),
+            Expr::Array(array) => array.elems.iter().flat_map(|value| self.path_fields(value)).collect(),
+            Expr::Tuple(tuple) => tuple.elems.iter().enumerate().flat_map(|(index, value)| {
+                self.path_fields(value).into_iter().map(move |field| {
+                    std::iter::once(index).chain(field).collect()
+                })
+            }).collect(),
+            Expr::Field(expr) => match &expr.member {
+                Member::Unnamed(index) => path_field(&self.path_fields(&expr.base), index.index as usize),
+                Member::Named(_) => PathFields::new(),
+            },
+            Expr::MethodCall(call) if call.method == "join" => {
+                call.args.first().map(|arg| self.path_fields(arg)).unwrap_or_default()
+            }
+            Expr::MethodCall(call) if matches!(
+                call.method.to_string().as_str(), "iter" | "into_iter" | "copied" | "as_path" | "to_path_buf"
+            ) => self.path_fields(&call.receiver),
+            Expr::Call(call) if matches!(call.func.as_ref(), Expr::Path(function)
+                if function.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "Path" || s.ident == "PathBuf")
+                    && function.path.segments.last().is_some_and(|s| s.ident == "new" || s.ident == "from")) =>
+            {
+                call.args.first().map(|arg| self.path_fields(arg)).unwrap_or_default()
+            }
+            Expr::Reference(expr) => self.path_fields(&expr.expr),
+            Expr::Paren(expr) => self.path_fields(&expr.expr),
+            Expr::Group(expr) => self.path_fields(&expr.expr),
+            _ => PathFields::new(),
+        }
     }
 }
 
 impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
         if let Some(last) = expr.path.segments.last() {
-            self.found |= self.bindings.contains(&last.ident.to_string())
+            self.found |= self.bindings.text.contains(&last.ident.to_string())
                 || (last.ident == "FILES"
                     && expr
                         .path
@@ -768,6 +889,11 @@ impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.path.segments.last().is_some_and(|part| part.ident == "read_to_string" || part.ident == "read"))
+        {
+            self.found |= call.args.first().is_some_and(|arg| self.path_fields(arg).contains(&[][..]));
+        }
         self.visit_expr(&call.func);
     }
 
@@ -782,14 +908,30 @@ impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
             self.found |= mac
                 .parse_body::<syn::LitStr>()
                 .is_ok_and(|path| self.registered(&path.value()));
+        } else if mac.path.is_ident("format") {
+            use syn::parse::Parser;
+            let Ok(args) = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                .parse2(mac.tokens.clone()) else { return };
+            if let Some(syn::Expr::Lit(lit)) = args.first() {
+                if let syn::Lit::Str(format) = &lit.lit {
+                    let template = format.value().replace("{{", "").replace("}}", "");
+                    self.found |= self.bindings.text.iter().any(|name| {
+                        template.contains(&format!("{{{name}}}"))
+                            || template.contains(&format!("{{{name}:"))
+                    });
+                }
+            }
+            for arg in args.iter().skip(1) {
+                self.visit_expr(arg);
+            }
         }
     }
 }
 
 struct PromptAssertions<'a> {
     paths: &'a [&'a str],
-    bindings: BTreeSet<String>,
-    predicates: BTreeSet<String>,
+    bindings: PromptBindings,
+    helpers: &'a BTreeMap<String, Vec<usize>>,
     prose: bool,
     other: bool,
 }
@@ -808,9 +950,18 @@ impl PromptAssertions<'_> {
             Expr::Path(path) => path
                 .path
                 .get_ident()
-                .is_some_and(|id| self.predicates.contains(&id.to_string())),
+                .is_some_and(|id| self.bindings.predicates.contains(&id.to_string())),
             Expr::Paren(expr) => self.wording(&expr.expr),
             Expr::Group(expr) => self.wording(&expr.expr),
+            Expr::Closure(expr) => self.wording(&expr.body),
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Path(function) => function.path.segments.last()
+                    .and_then(|name| self.helpers.get(&name.ident.to_string()))
+                    .is_some_and(|indices| indices.iter().any(|&index| {
+                        call.args.iter().nth(index).is_some_and(|arg| self.prompt_ref(arg))
+                    })),
+                _ => false,
+            },
             Expr::Unary(expr) if matches!(expr.op, UnOp::Not(_)) => self.wording(&expr.expr),
             Expr::Binary(expr)
                 if matches!(expr.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)) =>
@@ -835,6 +986,9 @@ impl PromptAssertions<'_> {
             {
                 self.prompt_ref(&call.receiver)
             }
+            Expr::MethodCall(call) if call.method == "any" || call.method == "all" => {
+                call.args.iter().any(|arg| self.wording(arg))
+            }
             Expr::MethodCall(call) => self.wording(&call.receiver),
             _ => false,
         }
@@ -850,21 +1004,39 @@ impl PromptAssertions<'_> {
 }
 
 impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outside = self.bindings.clone();
+        syn::visit::visit_block(self, block);
+        self.bindings = outside;
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.visit_expr(&expr.expr);
+        let outside = self.bindings.clone();
+        let fields = PromptRefs::new(self.paths, &self.bindings).path_fields(&expr.expr);
+        self.bindings.bind_path(&expr.pat, fields);
+        self.visit_block(&expr.body);
+        self.bindings = outside;
+    }
+
     fn visit_local(&mut self, local: &'ast syn::Local) {
         syn::visit::visit_local(self, local);
-        if let (syn::Pat::Ident(binding), Some(init)) = (&local.pat, &local.init) {
+        let Some(init) = &local.init else { return };
+        let fields = PromptRefs::new(self.paths, &self.bindings).path_fields(&init.expr);
+        if let syn::Pat::Ident(binding) = &local.pat {
             let name = binding.ident.to_string();
             if self.wording(&init.expr) {
-                self.predicates.insert(name.clone());
+                self.bindings.predicates.insert(name.clone());
             } else {
-                self.predicates.remove(&name);
+                self.bindings.predicates.remove(&name);
             }
             if self.prompt_ref(&init.expr) {
-                self.bindings.insert(name);
+                self.bindings.text.insert(name);
             } else {
-                self.bindings.remove(&name);
+                self.bindings.text.remove(&name);
             }
         }
+        self.bindings.bind_path(&local.pat, fields);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
