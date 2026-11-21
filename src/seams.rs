@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod domain;
 pub mod contracts;
+pub mod model_call;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};

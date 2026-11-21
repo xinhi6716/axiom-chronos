@@ -35,7 +35,7 @@ owner = "briefs + design-arms"
 remaining = "Consume the recorded prototype decision and artifact digest in the actual ruling or parked gate."
 code = ["src/engine/arena.rs"]
 tests = [
-  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::prototype_result_recorded_as_ruling_input", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -73,7 +73,7 @@ owner = "capture-harness + design-arms"
 remaining = "Bind labelled observation files to the production capture or timing run and its switcher."
 code = ["src/engine/arena.rs"]
 tests = [
-  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::prototype_variants_share_one_switcher_and_each_has_labelled_capture", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -109,13 +109,17 @@ module = "design-arms"
 today = "absent"
 state = "planned"
 adds_change = true
-owner = "design-arms + council"
-remaining = "Arena snapshots the frame, runs independent candidates, records same-family default substitutions and checks close. Reuse provider-reported replacement slugs and finish named Gemini model support."
-code = ["src/engine/arena.rs"]
+owner = "briefs + scheduler"
+remaining = "Use the arena from the architect and novel or one-way-door production routes."
+code = ["src/engine/arena.rs", "src/seams/model_call.rs", "src/council/member/agy.rs"]
 tests = [
   { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::refused_seat_runs_on_family_default_and_is_recorded", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::advertised_gemini_replacement_is_used_and_recorded", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::rubric_requires_three_to_six_criteria", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::divergent_candidates_force_reframe_flag", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::runner_seats_typed_by_longest_prefix_family", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/arena.rs::close_without_synthesis_refused", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
@@ -123,13 +127,15 @@ tests = [
 id = "SK-08"
 module = "design-arms"
 today = "partial"
-state = "mechanism"
+state = "planned"
 adds_change = true
+owner = "accept-gate"
+remaining = "Display the scoped skipped judge status and its reasons in orch report."
 code = ["src/engine/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::same_vendor_judge_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::skipped_judge_reported", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -138,12 +144,13 @@ module = "design-arms"
 today = "partial"
 state = "planned"
 adds_change = true
-owner = "briefs + design-arms"
-remaining = "Connect recorded base and grafts to the production before-build gate and exercise the one-way-door arm count."
+owner = "scheduler + accept-gate"
+remaining = "Connect recorded base and grafts to the production before-build gate."
 code = ["src/engine/arena.rs"]
 tests = [
-  { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/design_arms.rs::novel_module_needs_two_arm_records_before_verified", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::judge_vendor_differs_from_coordinator_vendor", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::base_and_grafts_recorded_before_build", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::one_way_door_requires_three_submitted_arms", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]

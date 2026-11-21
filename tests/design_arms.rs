@@ -24,11 +24,11 @@ replies = json.loads(config.read_text(encoding='utf-8'))
 def log(event):
     print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
         'provider':'claude','event':event,'seat':cwd.name,'model':model,
-        'prompt':prompt,'timestamp':time.monotonic_ns(),'cwd':str(cwd)
-    }), flush=True)
+        'prompt':prompt,'cwd':str(cwd)
+    }), file=sys.stderr, flush=True)
 log('start')
 if replies.get('hold') and cwd.name.startswith('candidate-'):
-    time.sleep(2)
+    time.sleep(3)
 log('finish')
 reply = replies.get(model, replies.get(cwd.name))
 if model == 'claude-unavailable':
@@ -51,12 +51,14 @@ config = Path(sys.argv[1].split('=', 1)[1])
 model = sys.argv[sys.argv.index('--model') + 1]
 print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
     'provider':'agy','event':'start','model':model,'seat':Path.cwd().name
-}), flush=True)
+}), file=sys.stderr, flush=True)
 replies = json.loads(config.read_text(encoding='utf-8'))
 reply = replies.get(model, replies.get(Path.cwd().name))
 if reply is None:
     sys.exit(6)
-result = {'error':reply['error']} if 'error' in reply else {'response':reply,'usage':{'totalTokenCount':6}}
+result = {'error':reply['error']} if 'error' in reply else {
+    'response':reply,'usage':replies.get('agy_usage', {'totalTokenCount':6})
+}
 print(json.dumps({'event':'result','result':result} if '--input-format' in sys.argv else result))
 "#;
 
@@ -251,7 +253,7 @@ fn same_vendor_judge_refused() {
     }}));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
     assert!(out.status.success(), "arena starts with the planning picker: {}", detail(&out));
-    assert!(case.calls("claude").iter().all(|call| call["seat"] != "judge"), "an available Fable judge cannot judge an Opus picker");
+    assert!(!case.run_dir().join("judge/attempt-0.json").exists(), "an available Fable judge cannot judge an Opus picker");
 }
 
 #[test]
@@ -267,6 +269,8 @@ fn judge_vendor_differs_from_coordinator_vendor() {
     let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(out.status.success(), "named judge's assessment is usable: {}", detail(&out));
     assert_eq!(case.record().unwrap()["judge"]["model"], model);
+    let attempt: Value = serde_json::from_slice(&fs::read(case.run_dir().join("judge/attempt-1.json")).unwrap()).unwrap();
+    assert_eq!(attempt["usage"]["tokens"], 6, "Gemini's reported usage is persisted");
 }
 
 #[test]
@@ -313,6 +317,10 @@ fn base_and_grafts_recorded_before_build() {
     let out = case.close(note.clone());
     assert!(out.status.success(), "valid sourced graft closes: {}", detail(&out));
     assert_eq!(case.record().unwrap()["synthesis"], note, "the closed record carries base, graft and verification");
+    let record = arena::read_record(&case.store(), "case").unwrap().unwrap();
+    assert_eq!(record.synthesis.base, "candidate-0");
+    assert_eq!(record.synthesis.grafts[0].source, "candidate-1");
+    assert!(arena::read_record(&case.store(), "other-unit").unwrap().is_none());
 }
 
 #[test]
@@ -366,11 +374,14 @@ fn one_way_door_requires_three_submitted_arms() {
 
     let mut replies = two();
     replies["gemini-4-neon-high"] = answer("Third design");
+    replies["agy_usage"] = json!({"promptTokenCount":4});
     let case = Case::new(json!({"brief":"Explore","one_way_door":true}), replies, "opus", json!([]));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2,gemini-4-neon-high"]);
     assert!(out.status.success(), "three independent seats start: {}", detail(&out));
     let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1","candidate-2"]));
     assert!(out.status.success(), "three submitted designs qualify: {}", detail(&out));
+    let attempt: Value = serde_json::from_slice(&fs::read(case.run_dir().join("candidate-2/attempt-0.json")).unwrap()).unwrap();
+    assert!(attempt["usage"]["tokens"].is_null(), "partial Gemini usage leaves the total unknown");
 }
 
 fn prototype_fixture() -> (Case, Value) {
@@ -433,12 +444,27 @@ fn runners_get_separate_outputs() {
         .arg("arena")
         .args(&args)
         .env("ORCH_STORE", case.path().join("wrong-store"));
-    let concurrent = explicit
+    let mut concurrent = explicit
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let out = case.bin(&args).output().unwrap();
+    let mut ordinary = case.bin(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    let observed_parallel_attempts = loop {
+        let pending = ["candidate-0", "candidate-1"].iter().all(|seat| {
+            let path = case.run_dir().join(seat).join("attempt-0.json");
+            fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|attempt| attempt["status"] == "running")
+        });
+        if pending || concurrent.try_wait().unwrap().is_some() || ordinary.try_wait().unwrap().is_some() {
+            break pending;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let out = ordinary.wait_with_output().unwrap();
     let second = concurrent.wait_with_output().unwrap();
     assert!(
         out.status.success() && second.status.success(),
@@ -451,9 +477,7 @@ fn runners_get_separate_outputs() {
     let finishes: Vec<_> = calls.iter().filter(|call| call["event"] == "finish").collect();
     assert_eq!(starts.len(), 2, "concurrent start does not duplicate runner calls");
     assert_eq!(finishes.len(), 2, "both runners returned");
-    assert!(starts.iter().all(|start| finishes.iter().all(|finish|
-        start["timestamp"].as_u64().unwrap() < finish["timestamp"].as_u64().unwrap())),
-        "both runners are active concurrently");
+    assert!(observed_parallel_attempts, "both runner attempts are in flight concurrently");
     assert_ne!(starts[0]["cwd"], starts[1]["cwd"], "each runner has its own working directory");
     for (seat, artifact) in [
         ("candidate-0", "First design"),
@@ -498,6 +522,17 @@ fn runners_get_separate_outputs() {
         calls.len(),
         "restart does not invoke a completed paid seat again"
     );
+    fs::remove_file(case.run_dir().join("ready.json")).unwrap();
+    fs::remove_file(work.join("artifact.md")).unwrap();
+    case.write("store/arena/case/candidate-1/attempt-0.json", json!({
+        "status":"running","model":"claude-fable-5-2","usage":null
+    }));
+    let out = case.bin(&args).output().unwrap();
+    assert!(out.status.success(), "incomplete call produces an inspectable dropout: {}", detail(&out));
+    let attempt: Value = serde_json::from_slice(&fs::read(work.join("attempt-0.json")).unwrap()).unwrap();
+    assert_eq!(attempt["error"]["kind"], "interrupted", "restart records the interrupted attempt");
+    assert!(attempt["usage"].is_null(), "interrupted usage remains unknown");
+    assert_eq!(case.calls("claude").len(), calls.len(), "restart cannot repeat an interrupted paid call");
 }
 
 #[test]
@@ -521,7 +556,7 @@ fn dropout_recorded_and_n_minus_1_proceeds() {
         detail(&out)
     );
     let record = case.record().unwrap();
-    assert_eq!(record["candidates"][2]["status"], "dropout");
+    assert_eq!(record["candidates"][2]["status"], "dropout", "failed seats are explicitly recorded");
     assert!(record["candidates"][2]["error"].is_object());
     assert_eq!(record["judge"]["status"], "skipped");
     assert!(case.calls("claude").iter().all(|call| call["seat"] != "judge"));
@@ -571,6 +606,10 @@ fn alias_seat_never_judges() {
         "cross-vendor judge runs after submissions: {}",
         detail(&out)
     );
+    for index in 0..3 {
+        assert!(!case.run_dir().join(format!("judge/attempt-{index}.json")).exists(),
+            "aliases and the picker vendor never consume a judge attempt");
+    }
     let calls = case.calls("claude");
     let prompt = calls.iter().find(|call| call["seat"] == "judge").unwrap()["prompt"].as_str().unwrap();
     assert!(prompt.contains("Second design") && prompt.contains("correctness"));
@@ -876,6 +915,13 @@ fn security_denial_stops_cross_judge_pool() {
         !case.run_dir().join("judge/attempt-1.json").exists(),
         "security denial cannot fall through to another vendor"
     );
+
+    let mut replies = two();
+    replies["gemini-4-neon-high"] = json!({"error":{"code":403,"message":"access denied"}});
+    let case = Case::new(json!({"brief":"Explore"}), replies, "opus", json!(["gemini-4-neon-high", "gpt-6-astra"]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(!out.status.success() && detail(&out).contains("security_denied"), "structured Gemini denial stops the arena: {}", detail(&out));
+    assert!(!case.run_dir().join("judge/attempt-1.json").exists(), "structured denial cannot fall through");
 }
 
 #[test]

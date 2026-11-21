@@ -3,12 +3,63 @@ use super::{
     ARGV_LIMIT_UTF16,
 };
 use crate::{
-    base::{schema, Res},
+    base::{self, schema, Failure, Res},
     council::{evidence::plain_path, Status, ARGON_MODEL},
     sandbox::provider::Provider,
+    seams::model_call::{Error, Reply, Request},
 };
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
+
+pub(super) fn named_call(request: &Request<'_>) -> Result<Reply, Error> {
+    let command = base::resolve_command("AXIOM_AGY_CMD", "agy");
+    let (scope, data_home) = super::super::member_paths(request.cwd).map_err(Error::Failed)?;
+    let schema_path = plain_path(&request.cwd.join("schema.json"));
+    let schema = serde_json::to_vec(request.schema)
+        .map_err(|err| Error::Failed(Failure::new("agy_schema", err.to_string())))?;
+    base::atomic_write(&schema_path, &schema)
+        .map_err(|err| Error::Failed(Failure::new("io", err.to_string())))?;
+    let answer = ask_agy(&command, Ask {
+        prompt: request.prompt.into(),
+        cwd: request.cwd,
+        readable: &[],
+        schema: request.schema,
+        timeout: Duration::from_secs(1800),
+        stop: &AtomicBool::new(false),
+        raw_path: None,
+        scope: &scope,
+        data_home: &data_home,
+    }, &schema_path, request.model);
+    let envelope = answer.raw.as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok().or_else(|| stream_result(raw)));
+    let error = envelope.as_ref().and_then(|value| value.get("error"));
+    if let Some(error) = error {
+        let code = &error["code"];
+        let message = error["message"].as_str().unwrap_or("Gemini refused the call");
+        if code == 403 || code == "403" || error["status"] == "PERMISSION_DENIED" {
+            return Err(Error::Failed(Failure::new("security_denied", message)));
+        }
+        if matches!(code.as_str(), Some("model_not_found" | "unsupported_model" | "invalid_model")) {
+            let replacements = error["available_models"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).map(str::to_owned).collect();
+            return Err(Error::Refused { message: message.into(), replacements });
+        }
+    }
+    let output = answer.output.ok_or_else(|| Error::Failed(Failure::new(
+        "agy_call", answer.detail.unwrap_or_else(|| "Gemini call did not complete".into()),
+    )))?;
+    let total_tokens = envelope.as_ref().and_then(reported_tokens);
+    Ok(Reply { output, usage: json!({"model":request.model,"tokens":total_tokens,"usd":null}) })
+}
+
+fn reported_tokens(envelope: &Value) -> Option<u64> {
+    let usage = envelope.get("usage").or_else(|| envelope.get("usageMetadata"))?;
+    let find = |keys: &[&str]| keys.iter().find_map(|key| usage[*key].as_u64());
+    find(&["totalTokenCount", "total_tokens", "totalTokens"]).or_else(|| {
+        let input = find(&["promptTokenCount", "input_tokens", "inputTokens"])?;
+        input.checked_add(find(&["candidatesTokenCount", "output_tokens", "outputTokens"])?)
+    })
+}
 
 /// Windows' CreateProcess limit, less a margin for the executable path and quoting.
 const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
