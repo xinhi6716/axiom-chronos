@@ -7,6 +7,8 @@ mod validate;
 mod ratchet;
 #[path = "../tools/arch/ratchet_tests.rs"]
 mod ratchet_tests;
+#[path = "../tools/arch/r4_tests.rs"]
+mod r4_tests;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};

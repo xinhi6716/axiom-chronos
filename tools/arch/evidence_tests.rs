@@ -311,6 +311,10 @@ fn evidence_doc_matches_baseline() {
         text.contains("整合器與 Linux 佇列必須匯出 `AXIOM_ARCH_BASELINE`"),
         "docs/architecture/a20-evidence.md: E2 must require AXIOM_ARCH_BASELINE for the integrator and Linux queue"
     );
+    assert!(
+        !text.contains("AXIOM_ARCH_NO_REFERENCE"),
+        "docs/architecture/a20-evidence.md: E2 must not advertise the retired reference bypass"
+    );
     for (prefix, count) in [("K", 4), ("P", 7), ("S", 7), ("X", 7)] {
         for number in 1..=count {
             let id = format!("{prefix}{number}");

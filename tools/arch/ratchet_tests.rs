@@ -3,6 +3,101 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 
+fn upward_fixture() -> (tempfile::TempDir, serde_json::Value) {
+    let dir = common::temp();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("lower")).unwrap();
+    fs::write(src.join("lib.rs"), "pub mod lower; pub mod upper;").unwrap();
+    fs::write(src.join("lower/mod.rs"), "").unwrap();
+    fs::write(src.join("upper.rs"), "pub struct Item;").unwrap();
+    let baseline = json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [], "fan_out": {},
+        "layers": [
+            {"layer": 0, "name": "lower", "modules": ["lower"]},
+            {"layer": 1, "name": "upper", "modules": ["upper"]}
+        ],
+        "upward": [],
+        "fan_out_targets": {"lower": [], "upper": []}
+    });
+    fs::write(dir.path().join("baseline.json"), baseline.to_string()).unwrap();
+    git_init_and_commit(dir.path(), "clean layered tree");
+    (dir, baseline)
+}
+
+#[test]
+fn gate_rejects_uncommitted_and_untracked_source() {
+    let (dir, _) = upward_fixture();
+    let repo = dir.path();
+    let baseline = repo.join("baseline.json");
+    let opts = ratchet::CheckOptions::default();
+    let check = || ratchet::check_repo_inner(repo, &baseline, &opts, Some(repo));
+    let clean = check();
+    assert_eq!(clean.code, 0, "clean source must pass: {clean:?}");
+    let assert_dirty = |path: &str, state: &str| {
+        let outcome = check();
+        assert_eq!(
+            outcome.code, 2,
+            "dirty_source_tree: must refuse {state} changes in {path}: {outcome:?}"
+        );
+        assert!(
+            outcome.stderr.contains("dirty_source_tree") && outcome.stderr.contains(path),
+            "dirty_source_tree: must diagnose {state} changes in {path}: {outcome:?}"
+        );
+    };
+
+    fs::write(repo.join("src/lower/new.rs"), "use crate::upper::Item;").unwrap();
+    assert_dirty("src/lower/new.rs", "untracked");
+    fs::remove_file(repo.join("src/lower/new.rs")).unwrap();
+    let tracked = "src/lower/mod.rs";
+    fs::write(repo.join(tracked), "use crate::upper::Item;").unwrap();
+    assert_dirty(tracked, "unstaged");
+    let staged = axiom::base::proc::cmd("git")
+        .current_dir(repo)
+        .args(["add", "--", tracked])
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "git add failed: {staged:?}");
+    assert_dirty(tracked, "staged");
+    git_init_and_commit(repo, "commit the upward dependency");
+
+    let committed = check();
+    assert_eq!(
+        committed.code, 1,
+        "the committed upward import must invalidate the cached clean result: {committed:?}"
+    );
+    assert!(committed.stdout.contains("rule: upward_edge"));
+}
+
+#[test]
+fn gate_rejects_uncovered_upward_importer() {
+    let (dir, mut baseline) = upward_fixture();
+    let repo = dir.path();
+    baseline["upward"] = json!([{
+        "from": "lower", "to": "upper", "owners": ["first-owner"],
+        "method": "seam", "break_side": "from",
+        "owner_files": {"first-owner": ["src/lower/mod.rs"]}
+    }]);
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, baseline.to_string()).unwrap();
+    fs::write(repo.join("src/lower/mod.rs"), "mod new;").unwrap();
+    fs::write(repo.join("src/lower/new.rs"), "use crate::upper::Item;").unwrap();
+    git_init_and_commit(repo, "import from outside the assigned partition");
+
+    let outcome = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        outcome.code, 1,
+        "owner_files: the ruled edge must refuse its uncovered importer: {outcome:?}"
+    );
+    assert!(
+        outcome.stdout.contains("rule: upward_edge")
+            && outcome.stdout.contains("file: src/lower/new.rs")
+            && outcome.stdout.contains("importer files not covered by owner_files"),
+        "owner_files: upward_edge must identify the uncovered importer: {outcome:?}"
+    );
+}
+
 #[test]
 fn presentation_bypass_ratchet_refuses_growth_and_allows_protocol() {
     let dir = common::temp();
@@ -377,5 +472,86 @@ fn owner_files_shrinking_dropping_narrowing_and_uncovered_refused() {
     assert!(
         bypass::validate_bypass_classes(&conflicting_overlap).is_err(),
         "overlap row with conflicting owners must fail validation"
+    );
+}
+
+#[test]
+fn bypass_uses_only_shrink_in_measurement_and_reference() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub mod desktop; pub mod engine;").unwrap();
+    fs::write(repo.join("src/engine.rs"), "pub struct A; pub struct B;").unwrap();
+    fs::write(repo.join("src/desktop.rs"), "use crate::engine::{A, B};").unwrap();
+    let mut baseline = json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [],
+        "fan_out": {"desktop": ["engine"]},
+        "presentation_bypass": [{
+            "from": "desktop", "to": "engine", "owners": ["arch-live"],
+            "owner_files": {"arch-live": ["src/desktop.rs"]},
+            "rows": [{
+                "from": "desktop", "to": "engine", "file": "src/desktop.rs",
+                "uses": 1, "test_only": false, "owner": "arch-live"
+            }]
+        }],
+        "research_bypass": []
+    });
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, baseline.to_string()).unwrap();
+    git_init_and_commit(repo, "two live uses against one allowed");
+    let reference = baseline.clone();
+
+    let code_growth = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        code_growth.code, 1,
+        "R4 uses: measured bypass uses above the baseline must fail: {code_growth:?}"
+    );
+    assert!(code_growth.stdout.contains("rule: presentation_bypass"));
+    assert!(code_growth.stdout.contains("file: src/desktop.rs"));
+
+    baseline["presentation_bypass"][0]["rows"][0]["uses"] = json!(2);
+    fs::write(&bp, baseline.to_string()).unwrap();
+    let edit_growth = ratchet::check_repo(
+        repo, &bp, &ratchet::CheckOptions { reference: Some(reference), ..Default::default() },
+    );
+    assert_eq!(
+        edit_growth.code, 1,
+        "R4 uses: raising the allowance to match measured growth must fail: {edit_growth:?}"
+    );
+    assert!(edit_growth.stdout.contains("rule: baseline_growth"));
+}
+
+#[test]
+fn introducing_bypasses_rejects_unused_allowance_rows() {
+    let (dir, reference) = upward_fixture();
+    let repo = dir.path();
+    let mut candidate = reference.clone();
+    candidate["presentation_bypass"] = json!([{
+        "from": "desktop", "to": "upper", "owners": ["arch-live"],
+        "owner_files": {"arch-live": ["src/desktop.rs"]},
+        "rows": [{
+            "from": "desktop", "to": "upper", "file": "src/desktop.rs",
+            "uses": 1, "test_only": false, "owner": "arch-live"
+        }]
+    }]);
+    candidate["research_bypass"] = json!([]);
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, candidate.to_string()).unwrap();
+    let opts = ratchet::CheckOptions { reference: Some(reference), ..Default::default() };
+    let outcome = ratchet::check_repo(repo, &bp, &opts);
+    assert_eq!(
+        outcome.code, 1,
+        "R4 introduction: a legacy reference cannot authorize an unmeasured allowance: {outcome:?}"
+    );
+    assert!(outcome.stdout.contains("rule: baseline_growth"));
+
+    candidate["presentation_bypass"] = json!([]);
+    fs::write(&bp, candidate.to_string()).unwrap();
+    let clean = ratchet::check_repo(repo, &bp, &opts);
+    assert_eq!(
+        clean.code, 0,
+        "R4 introduction: empty classes must pass on a clean tree: {clean:?}"
     );
 }
