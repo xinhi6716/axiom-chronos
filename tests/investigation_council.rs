@@ -672,17 +672,7 @@ fn round_two_structure_covers_all_pairs_and_sccs() {
     );
     assert!(components(&nodes, &BTreeSet::from([("a", "b"), ("b", "c")])).is_empty());
 
-    let measured = axiom::base::proc::cmd(common::python())
-        .args(["-B", "tools/arch/measure.py", "--repo", ".", "--json"])
-        .current_dir(repo())
-        .output()
-        .expect("launch the existing arch-metrics measurement");
-    assert!(
-        measured.status.success(),
-        "arch-metrics failed: {}",
-        String::from_utf8_lossy(&measured.stderr)
-    );
-    let current: Value = serde_json::from_slice(&measured.stdout).expect("read arch-metrics JSON");
+    let current = axiom::slop::edges(&repo()).expect("measure current architecture");
     let covered: BTreeSet<_> = list(&structure["layers"])
         .iter()
         .flat_map(|layer| names(&layer["modules"]))

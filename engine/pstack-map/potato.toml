@@ -638,13 +638,15 @@ state = "planned"
 id = "PO-100"
 disposition = "adopt"
 owner = "bench"
-state = "planned"
+mechanism = "Benchmark evidence requires an observed limiter and alternating baseline and candidate runs"
+tests = ["tests/perf_claims.rs::missing_limiter_gives_inconclusive", "tests/perf_claims.rs::runs_alternate_ab"]
 
 [[entry]]
 id = "PO-101"
 disposition = "adopt"
 owner = "bench"
-state = "planned"
+mechanism = "The gate rejects component speedup claims above the measured Amdahl bound"
+tests = ["tests/perf_claims.rs::component_claim_above_amdahl_bound_refused"]
 
 [[entry]]
 id = "PO-102"
@@ -762,7 +764,8 @@ tests = ["tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline"]
 id = "PO-120"
 disposition = "adopt"
 owner = "bench"
-state = "planned"
+mechanism = "The benchmark gate checks claims against measured fractions and the plan gate requires a restated premise"
+tests = ["tests/perf_claims.rs::amdahl_claim_above_measured_bound_refused", "tests/plan_schema.rs::plan_without_restated_problem_refused"]
 
 [[entry]]
 id = "PO-121"

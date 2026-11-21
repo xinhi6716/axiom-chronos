@@ -4,8 +4,8 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/bench.py::measure"]
-tests = [{ fn = "tools/bench/test_bench.py::test_fake_axiom_keeps_errors_and_imports_scorer", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/measure.rs::measure"]
+tests = [{ fn = "tests/perf_claims.rs::fake_axiom_keeps_errors_and_imports_scorer", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-040"
@@ -13,8 +13,12 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::run_gate", "tools/bench/gate.py::performance_unit"]
-tests = [{ fn = "tools/bench/test_bench.py::test_slower_change_fails_equal_passes", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_limits_change_in_change_tree_ignored", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/gate.rs::run_gate_with", "src/cli/bench/gate.rs::performance_unit"]
+tests = [
+  { fn = "tests/perf_claims.rs::slower_change_fails_equal_passes", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::gate_ignores_limits_in_change_tree", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::round3_live_gate_refuses_limits_resolving_to_change_tree", first = "508f6080", platforms = ["windows"] },
+]
 
 [[entry]]
 id = "PL-057"
@@ -22,8 +26,8 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::compare", "tools/bench/gate.py::run_gate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_new_work_requires_absolute_budget", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_alternating_runs_and_base_limits", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/gate.rs::compare", "src/cli/bench/gate.rs::run_gate_with"]
+tests = [{ fn = "tests/perf_claims.rs::new_work_requires_absolute_budget", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/perf_claims.rs::alternating_runs_and_base_limits", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PR-07"
@@ -31,8 +35,12 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::performance_unit", "tools/bench/gate.py::validate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_result_without_limiter_or_spread_rejected", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/gate.rs::performance_unit", "src/cli/bench/validate.rs::validate"]
+tests = [
+  { fn = "tests/perf_claims.rs::result_without_limiter_or_spread_rejected", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::round3_requires_150_distinct_verified_units_per_repeat", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_requires_workload_metrics_and_samples", first = "508f6080", platforms = ["windows"] },
+]
 
 [[entry]]
 id = "SK-17"
@@ -40,8 +48,13 @@ module = "bench"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/bench.py::measured_fractions", "tools/bench/gate.py::validate", "tools/bench/gate.py::compare", "tools/bench/gate.py::run_gate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_missing_limiter_gives_inconclusive", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_runs_alternate_ab", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_declared_timing_cannot_back_speedup", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/stats.rs::measured_fractions", "src/cli/bench/validate.rs::validate", "src/cli/bench/gate.rs::compare", "src/cli/bench/gate.rs::run_gate_with", "src/cli/bench/provenance.rs::alternating_runs"]
+tests = [
+  { fn = "tests/perf_claims.rs::missing_limiter_gives_inconclusive", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::runs_alternate_ab", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::declared_timing_cannot_back_speedup", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::round3_gate_refuses_self_declared_alternation_at_any_load", first = "508f6080", platforms = ["windows"] },
+]
 
 [[entry]]
 id = "GD-49"
@@ -49,8 +62,8 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::validate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_verdict_forced_inconclusive_without_limiter_or_tuning", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/validate.rs::validate"]
+tests = [{ fn = "tests/perf_claims.rs::verdict_forced_inconclusive_without_limiter_or_tuning", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-097"
@@ -58,8 +71,8 @@ module = "bench"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::compare"]
-tests = [{ fn = "tools/bench/test_bench.py::test_gap_within_range_is_no_difference", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_overlap_within_noise_is_fail", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/gate.rs::compare"]
+tests = [{ fn = "tests/perf_claims.rs::gap_within_range_is_no_difference", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/perf_claims.rs::overlap_within_noise_is_fail", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "SK-44"
@@ -67,8 +80,8 @@ module = "bench"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/bench.py::host_record", "tools/bench/gate.py::validate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_claim_written_after_first_sample_refused", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tools/bench/test_bench.py::test_windows_multiple_processor_groups_report_blocker", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/host.rs::host_record", "src/cli/bench/validate.rs::validate"]
+tests = [{ fn = "tests/perf_claims.rs::claim_written_after_first_sample_refused", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/perf_claims.rs::windows_multiple_processor_groups_report_blocker", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "GD-37"
@@ -76,5 +89,10 @@ module = "bench"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tools/bench/gate.py::performance_unit", "tools/bench/gate.py::validate"]
-tests = [{ fn = "tools/bench/test_bench.py::test_performance_unit_needs_vetted_files", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/perf_claims.rs::performance_unit_without_profile_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/cli/bench/gate.rs::performance_unit", "src/cli/bench/validate.rs::validate", "src/cli/bench/provenance.rs::validate_unit_sources"]
+tests = [
+  { fn = "tests/perf_claims.rs::performance_unit_needs_vetted_files", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::performance_unit_without_profile_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_unbound_profile", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_same_measurement_for_both_sides", first = "508f6080", platforms = ["windows"] },
+]

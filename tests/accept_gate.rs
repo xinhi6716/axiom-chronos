@@ -1703,6 +1703,43 @@ fn fulltest_includes_the_app_formal_virtual_list_suite() {
 }
 
 #[test]
+fn fulltest_runs_rust_arch_and_bench_with_legacy_directories_present() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    for tool in ["arch", "bench"] {
+        fs::create_dir_all(work.path().join("tools").join(tool)).unwrap();
+    }
+    fs::create_dir(work.path().join("tests")).unwrap();
+    for target in ["arch_gates", "perf_claims"] {
+        fs::write(work.path().join(format!("tests/{target}.rs")), "").unwrap();
+    }
+    let calls = std::cell::RefCell::new(Vec::new());
+    let result = validation::fulltest_with_linux_runner(
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
+            calls.borrow_mut().push(command.to_owned());
+            Ok(linux_output())
+        },
+    );
+    result.expect("FULL TEST must pass with the registered Rust commands");
+    for target in ["arch_gates", "perf_claims"] {
+        assert!(
+            calls.borrow().contains(&format!("{FULL_CT} --test {target}")),
+            "FULL TEST must run the Rust target {target}"
+        );
+    }
+    for tool in ["arch", "bench"] {
+        assert!(
+            !calls.borrow().iter().any(|call| call.contains(&format!("discover -s tools/{tool}"))),
+            "FULL TEST must omit the retired Python suite {tool}"
+        );
+    }
+}
+
+#[test]
 fn fulltest_step_deadline_records_the_step_and_stops() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();

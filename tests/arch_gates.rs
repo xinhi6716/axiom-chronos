@@ -128,6 +128,23 @@ fn assert_exit(outcome: &ratchet::GateOutcome, expected: i32, file: &str, rule: 
 }
 
 #[test]
+fn real_tree_resolves_chronos_entry_points() {
+    let metrics = axiom::slop::edges(&common::repo_root()).expect("measure current architecture");
+    let calls = metrics["bin_uses"].as_array().expect("binary call occurrences");
+    for (module, symbol) in [
+        ("cli", "cli::main"),
+        ("desktop", "desktop::parse_options"),
+        ("desktop", "desktop::run"),
+    ] {
+        assert!(
+            calls.iter().any(|call| call["file"] == "src/bin/chronos.rs"
+                && call["module"] == module && call["symbol"] == symbol),
+            "Q4: the Chronos binary must resolve {symbol}"
+        );
+    }
+}
+
+#[test]
 fn real_tree_not_worse_than_baseline() {
     let repo = common::repo_root();
     let path = repo.join("engine/arch/baseline.json");

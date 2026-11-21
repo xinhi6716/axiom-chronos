@@ -1639,6 +1639,8 @@ fn section8_commands() -> BTreeMap<&'static str, BTreeSet<String>> {
         section8.insert(id.to_owned(), (command.to_owned(), None, None));
     }
     for (id, args, stage) in [
+        ("arch-gates", "--test arch_gates", None),
+        ("perf-claims", "--test perf_claims", None),
         ("desktop-lib", "--features app --lib desktop::", None),
         (
             "desktop-smoke",
@@ -1677,7 +1679,7 @@ fn section8_commands() -> BTreeMap<&'static str, BTreeSet<String>> {
             (format!("{ct} {args}"), None, stage.map(str::to_owned)),
         );
     }
-    for tool in ["ab", "bench", "arch", "pstack", "investigate"] {
+    for tool in ["ab", "pstack", "investigate"] {
         let dir = format!("tools/{tool}");
         section8.insert(
             format!("tools-{tool}"),

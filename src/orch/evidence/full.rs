@@ -107,7 +107,12 @@ fn suites(repo: &Path) -> Vec<String> {
         format!("{CT} --features app --lib desktop::"),
         format!("{CT} --manifest-path tests/desktop-smoke/Cargo.toml -j 1"),
     ];
-    for tool in ["ab", "bench", "arch", "pstack", "investigate"] {
+    for target in ["arch_gates", "perf_claims"] {
+        if repo.join(format!("tests/{target}.rs")).is_file() {
+            suites.push(format!("{CT} --test {target}"));
+        }
+    }
+    for tool in ["ab", "pstack", "investigate"] {
         if repo.join("tools").join(tool).is_dir() {
             suites.push(format!(
                 "python -m unittest discover -s tools/{tool} -p \"test_*.py\""
