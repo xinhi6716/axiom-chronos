@@ -16,7 +16,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -86,7 +86,14 @@ pub struct ReviewInput<'a> {
 }
 
 pub fn run(input: &ReviewInput<'_>, lanes: &[Lane]) -> Res<Vec<LaneFinding>> {
-    run_with_probe(input, lanes, sandbox::available)
+    let mut requested = lanes.to_vec();
+    if !requested.contains(&Lane::CommentSicko)
+        && !input.packet.verified_tree.is_empty()
+        && adds_comments(input.repo, &input.packet)?
+    {
+        requested.push(Lane::CommentSicko);
+    }
+    run_with_probe(input, &requested, sandbox::available)
 }
 
 #[doc(hidden)]
@@ -126,6 +133,18 @@ pub fn run_with_probe(
     let mut signatures = BTreeMap::<String, usize>::new();
     let mut first_error = None;
     for &lane in lanes {
+        let mut plan = plan.clone();
+        let mut scope = scope.clone();
+        let dependents = if lane == Lane::BlastRadius {
+            let before = resolve_tree(repo, packet.base_tree)?;
+            let after = resolve_tree(repo, tree)?;
+            let dependents = orch::validation::blast::out_of_scope_dependents(repo, &before, &after, packet.scope)?;
+            scope.files.extend(dependents.iter().map(|(path, _)| repo.join(path)));
+            plan["out_of_scope_dependents"] = json!(dependents);
+            dependents
+        } else {
+            Vec::new()
+        };
         let seats = if lane == Lane::Adversary { &models.adversaries } else { &models.cross_judge_pool };
         let mut families = BTreeSet::new();
         let mut ran = false;
@@ -157,7 +176,7 @@ pub fn run_with_probe(
                     }
                 }
             }
-            let reply = match result {
+            let (reply, fingerprint) = match result {
                 Ok(reply) => reply,
                 Err(err) => {
                     let status = if matches!(err.kind.as_str(), "sandbox_unavailable" | "not_installed") { "not_run" } else { "failed" };
@@ -171,7 +190,21 @@ pub fn run_with_probe(
             ran = true;
             let mut kept = Vec::new();
             let mut dropped = Vec::new();
+            let mut covered = BTreeSet::new();
+            let mut cleared = false;
             for f in reply {
+                if lane == Lane::BlastRadius && f.severity == "cleared" {
+                    if safety_proof(repo, &f)? {
+                        cleared = true;
+                        if let Some((path, _)) = f.location.as_deref().and_then(|location| location.rsplit_once(':')) {
+                            covered.insert(path.replace('\\', "/"));
+                        }
+                        kept.push(json!({"safety_fact":f}));
+                    } else {
+                        dropped.push(json!({"finding":f,"reason":"not_reproduced"}));
+                    }
+                    continue;
+                }
                 if lane == Lane::Adversary || lane == Lane::BlastRadius {
                     let Some(signature) = proof(repo, &f)? else {
                         let reason = if f.command.is_none() { "no_command" } else { "not_reproduced" };
@@ -179,6 +212,9 @@ pub fn run_with_probe(
                         continue;
                     };
                     let next = findings.len();
+                    if let Some((path, _)) = f.location.as_deref().and_then(|location| location.rsplit_once(':')) {
+                        covered.insert(path.replace('\\', "/"));
+                    }
                     let index = *signatures.entry(signature.clone()).or_insert(next);
                     kept.push(json!({"signature":signature,"finding":f}));
                     if index == next {
@@ -189,8 +225,16 @@ pub fn run_with_probe(
                     findings.push(f);
                 }
             }
+            if lane == Lane::BlastRadius && (!cleared || dependents.iter().any(|(path, _)| !covered.contains(path))) {
+                let reason = "blast radius requires a successful safety check and evidence for each dependent";
+                lane_event(store, unit, lane, "failed", json!({
+                    "model":model,"reason":reason,"pack":plan,"kept":kept,"dropped":dropped,
+                }))?;
+                return Err(Failure::new("blast_radius_unproven", reason));
+            }
             lane_event(store, unit, lane, "completed", json!({
-                "model":model,"alias":alias.then_some(seat),"effort":effort,"pack":plan,"kept":kept,"dropped":dropped
+                "model":model,"alias":alias.then_some(seat),"effort":effort,"pack":plan,"kept":kept,"dropped":dropped,
+                "tree_before":fingerprint,"tree_after":fingerprint,
             }))?;
             if lane != Lane::Adversary {
                 break;
@@ -228,23 +272,56 @@ fn invalid(err: impl ToString) -> Failure {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Res<Vec<u8>> {
-    let output = proc::spawn_group(proc::checked_cmd("git")?
+    command_output(proc::checked_cmd("git")?
         .current_dir(repo)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
-        .map_err(io_failure)?;
-    let output = proc::capture(output, Duration::from_secs(120))?;
-    if output.timed_out || output.holders_ended {
-        return Err(Failure::new("git_timeout", format!("git {} exceeded its deadline", args.join(" "))));
-    }
-    if output.exit_code != 0 {
-        return Err(Failure::new("git", format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr))));
-    }
-    Ok(output.stdout)
+        .args(args), "git")
 }
 
-fn fingerprint(repo: &Path) -> Res<Vec<u8>> {
+pub(crate) fn command_output(command: &mut Command, kind: &str) -> Res<Vec<u8>> {
+    let private = ProofHome::create()?;
+    let out = private.0.join("stdout");
+    let err = private.0.join("stderr");
+    command.stdin(Stdio::null())
+        .stdout(fs::File::create(&out).map_err(io_failure)?)
+        .stderr(fs::File::create(&err).map_err(io_failure)?);
+    let child = proc::spawn_group(command).map_err(io_failure);
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = child?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return fs::read(out).map_err(io_failure),
+            Ok(Some(_)) => return Err(Failure::new(kind, String::from_utf8_lossy(&fs::read(err).map_err(io_failure)?))),
+            Ok(None) if start.elapsed() < PROOF_DEADLINE => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                proc::kill_tree(&mut child);
+                return Err(Failure::new(&format!("{kind}_timeout"), format!("{kind} exceeded its deadline")));
+            }
+            Err(error) => {
+                proc::kill_tree(&mut child);
+                return Err(io_failure(error));
+            }
+        }
+    }
+}
+
+fn resolve_tree(repo: &Path, tree: &str) -> Res<String> {
+    let tree = tree.strip_prefix("tree:").unwrap_or(tree);
+    let bytes = git(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{tree}^{{tree}}")])?;
+    Ok(String::from_utf8(bytes).map_err(invalid)?.trim().to_owned())
+}
+
+fn adds_comments(repo: &Path, packet: &ReviewPacket<'_>) -> Res<bool> {
+    let before = resolve_tree(repo, packet.base_tree)?;
+    let after = resolve_tree(repo, packet.verified_tree)?;
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--unified=0", &before, &after, "--"];
+    args.extend(packet.scope.iter().map(String::as_str));
+    let diff = String::from_utf8(git(repo, &args)?).map_err(invalid)?;
+    Ok(diff.lines().any(|line| line.strip_prefix('+').is_some_and(|added| added.trim_start().starts_with("//"))))
+}
+
+fn fingerprint(repo: &Path) -> Res<String> {
     let mut hash = Sha256::new();
     for args in [
         &["rev-parse", "HEAD^{tree}"][..],
@@ -270,19 +347,19 @@ fn fingerprint(repo: &Path) -> Res<Vec<u8>> {
             return Err(Failure::new("invalid_tree", format!("unsupported untracked path {name}")));
         }
     }
-    Ok(hash.finalize().to_vec())
+    Ok(format!("{:x}", hash.finalize()))
 }
 
-fn checked_tree<T>(repo: &Path, call: impl FnOnce() -> Res<T>) -> Res<T> {
+fn checked_tree<T>(repo: &Path, call: impl FnOnce() -> Res<T>) -> Res<(T, String)> {
     let before = fingerprint(repo)?;
     let result = call();
     if before != fingerprint(repo)? {
         return Err(Failure::new("review_tree_changed", "read-only lane changed the tree"));
     }
-    result
+    result.map(|result| (result, before))
 }
 
-fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effort: &str, plan: &Value, paths: &[String]) -> Res<Vec<LaneFinding>> {
+fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effort: &str, plan: &Value, paths: &[String]) -> Res<(Vec<LaneFinding>, String)> {
     let repo = &scope.cwd;
     let (schema, fields) = if lane == Lane::CommentSicko {
         (comment_schema(), "Return comments with file, line, exact snippet, verdict, directive, and encoding when required.")
@@ -298,11 +375,14 @@ fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effo
     };
     let instructions = super::pstack::role(lane.role())
         .or_else(|_| super::pstack::skill(lane.role()))?;
-    let pack = format!("{instructions}\n{plan}\n{fields}");
+    let safety = if lane == Lane::BlastRadius {
+        "\nFor a cleared dependent or safety fact, use severity 'cleared' and supply a check that exits successfully with the expected output. Cite each dependent as a risk or clearance."
+    } else { "" };
+    let pack = format!("{instructions}\n{plan}\n{fields}{safety}");
     let call = EngineCall { role: Role::Reviewer, case: lane.role(), pack, cwd: repo, schema, timeout_s: 900 };
-    let answer = checked_tree(repo, || confined_seat(store, scope, model, effort, &call))?;
+    let (answer, fingerprint) = checked_tree(repo, || confined_seat(store, scope, model, effort, &call))?;
     if lane == Lane::CommentSicko {
-        return comment_findings(repo, paths, &answer["comments"]);
+        return Ok((comment_findings(repo, paths, &answer["comments"])?, fingerprint));
     }
     let mut findings: Vec<LaneFinding> = serde_json::from_value(answer["findings"].clone()).map_err(invalid)?;
     for f in &mut findings {
@@ -312,11 +392,14 @@ fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effo
         if f.confidence == Confidence::Direct && !resolving_quote(&f.text, repo) {
             return Err(invalid("direct finding requires a resolving quote"));
         }
-        if matches!(lane, Lane::Adversary | Lane::BlastRadius) && !matches!(f.severity.as_str(), "major" | "blocker") {
+        let safety_fact = lane == Lane::BlastRadius && f.severity == "cleared";
+        if matches!(lane, Lane::Adversary | Lane::BlastRadius)
+            && !safety_fact && !matches!(f.severity.as_str(), "major" | "blocker")
+        {
             return Err(invalid("a reproduced issue must be major or blocker"));
         }
     }
-    Ok(findings)
+    Ok((findings, fingerprint))
 }
 
 pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
@@ -523,24 +606,13 @@ fn proof_with_timeout(repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<Op
     if observed.trim().is_empty() || expected.trim().is_empty() || observed.trim() == expected.trim() {
         return Ok(None);
     }
-    let args: Vec<String> = serde_json::from_str(command).map_err(invalid)?;
-    let Some(program) = args.first().filter(|arg| !arg.trim().is_empty()) else {
-        return Ok(None);
-    };
-    let executable = if Path::new(program).is_absolute() {
-        PathBuf::from(program)
-    } else if Path::new(program).components().count() == 1 {
-        base::on_path(program).map(PathBuf::from).ok_or_else(|| Failure::new("not_installed", "reproducer executable unavailable"))?
-    } else {
-        repo.join(program)
-    }.canonicalize().map_err(io_failure)?;
-    let run = checked_tree(repo, || capture_proof(repo, &executable, &args[1..], timeout))?;
+    let Some((code, output)) = execute_proof(repo, command, timeout)? else { return Ok(None); };
     let normalize = crate::memory::lint::normalize;
-    if !run.0 || !normalize(&run.1).contains(&normalize(observed)) {
+    if code == 0 || !normalize(&output).contains(&normalize(observed)) {
         return Ok(None);
     }
     let first = observed.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(observed);
-    let location = run.1.lines().find(|line| line.contains(first))
+    let location = output.lines().find(|line| line.contains(first))
         .and_then(|line| {
             static LOCATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
             LOCATION.get_or_init(|| regex::Regex::new(r"[\w./\\-]+\.[\w]+:\d+").expect("file and line pattern"))
@@ -552,7 +624,34 @@ fn proof_with_timeout(repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<Op
     }))
 }
 
-fn capture_proof(repo: &Path, executable: &Path, args: &[String], timeout: Duration) -> Res<(bool, String)> {
+fn safety_proof(repo: &Path, finding: &LaneFinding) -> Res<bool> {
+    let (Some(command), Some(expected)) = (&finding.command, &finding.expected) else { return Ok(false); };
+    let expected = crate::memory::lint::normalize(expected);
+    if expected.is_empty() {
+        return Ok(false);
+    }
+    Ok(execute_proof(repo, command, PROOF_DEADLINE)?.is_some_and(|(code, output)| {
+        code == 0 && crate::memory::lint::normalize(&output).contains(&expected)
+    }))
+}
+
+fn execute_proof(repo: &Path, command: &str, timeout: Duration) -> Res<Option<(i32, String)>> {
+    let args: Vec<String> = serde_json::from_str(command).map_err(invalid)?;
+    let Some(program) = args.first().filter(|arg| !arg.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let executable = if Path::new(program).is_absolute() {
+        PathBuf::from(program)
+    } else if Path::new(program).components().count() == 1 {
+        base::on_path(program).map(PathBuf::from).ok_or_else(|| Failure::new("not_installed", "reproducer executable unavailable"))?
+    } else {
+        repo.join(program)
+    }.canonicalize().map_err(io_failure)?;
+    let ((status, output), _) = checked_tree(repo, || capture_proof(repo, &executable, &args[1..], timeout))?;
+    Ok(status.map(|code| (code, output)))
+}
+
+fn capture_proof(repo: &Path, executable: &Path, args: &[String], timeout: Duration) -> Res<(Option<i32>, String)> {
     let private = ProofHome::create()?;
     let output = private.0.join("output");
     fs::create_dir(&output).map_err(io_failure)?;
@@ -595,7 +694,7 @@ fn capture_proof(repo: &Path, executable: &Path, args: &[String], timeout: Durat
         };
         let out = out.join().map_err(|_| invalid("stdout capture failed"))??;
         let err = err.join().map_err(|_| invalid("stderr capture failed"))??;
-        Ok((status.code().is_some_and(|code| code != 0),
+        Ok((status.code(),
             format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err))))
     })
 }

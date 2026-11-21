@@ -175,13 +175,14 @@ pub(crate) fn adjudicate_from(
     if evidence.is_empty() {
         return person(store, case, "missing_evidence");
     }
-    let trail = match case {
+    let why = match case {
         Case::FixRounds { unit } => match why_trail(store, repo, unit) {
             Ok(trail) => trail,
             Err(error) => return failed(store, case, error),
         },
-        _ => BTreeMap::new(),
+        _ => WhyTrail::default(),
     };
+    let trail = why.citations();
     let mut pack = format!(
         "{}\n{}",
         asset("roles/adjudicator.md").unwrap_or_default(),
@@ -190,10 +191,10 @@ pub(crate) fn adjudicate_from(
     for item in &evidence {
         pack.push_str(&format!("\n[{}] {}", item.id, item.text));
     }
-    if !trail.is_empty() {
-        pack.push_str(&format!("\nWhy record trail: {}", json!(trail)));
-        events::append_event(store, "why_trail", None, case.unit(),
-            json!({"commits":trail,"pr_discussions":"not_run"}))?;
+    if matches!(case, Case::FixRounds { .. }) {
+        let record = json!({"commits":why.commits,"pr_discussions":why.discussions,"sources":why.sources});
+        pack.push_str(&format!("\n{}\nWhy record trail: {record}", super::pstack::skill("why")?));
+        events::append_event(store, "why_trail", None, case.unit(), record)?;
     }
     let schema = json!({"type":"object","properties":{
         "decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"},
@@ -227,10 +228,10 @@ pub(crate) fn adjudicate_from(
             match value.get("why_answer") {
                 Some(answer) => {
                     if let Err(err) = validate_why_answer(answer, &trail) {
-                        return failed(store, case, err);
+                        return failed_why(store, case, err, &trail);
                     }
                 }
-                None => return failed(store, case, Failure::new("invalid_response", "missing retried why answer")),
+                None => return failed_why(store, case, Failure::new("invalid_response", "missing retried why answer"), &trail),
             }
         }
     }
@@ -390,9 +391,101 @@ fn response_confidence(value: &Value, repo: &Path, store: &Path) -> Res<super::l
     }
 }
 
-fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<BTreeMap<String, String>> {
+fn failed_why(store: &Path, case: &Case, error: Failure, trail: &BTreeMap<String, String>) -> Res<Outcome> {
+    events::append_event(store, "why_unanswered", None, case.unit(), json!({
+        "confidence":"unknown","reason":error.message,"searched":trail.keys().collect::<Vec<_>>()
+    }))?;
+    failed(store, case, error)
+}
+
+#[derive(Default)]
+struct WhyTrail {
+    commits: BTreeMap<String, String>,
+    discussions: BTreeMap<String, String>,
+    sources: Vec<Value>,
+}
+
+impl WhyTrail {
+    fn citations(&self) -> BTreeMap<String, String> {
+        self.commits.iter().chain(self.discussions.iter())
+            .map(|(key, value)| (key.clone(), value.clone())).collect()
+    }
+}
+
+fn github_command(repo: &Path, argv: &[String], args: &[&str]) -> Res<Vec<u8>> {
+    let mut command = base::proc::command(argv);
+    command.current_dir(repo).env("GH_PROMPT_DISABLED", "1").args(args);
+    super::lanes::command_output(&mut command, "github")
+}
+
+fn github_available(repo: &Path) -> Res<Option<Vec<String>>> {
+    if std::env::var_os("AXIOM_TEST_FORBID_DEFAULT_HOME").is_some()
+        && std::env::var_os("AXIOM_GH_CMD").is_none()
+    {
+        return Ok(None);
+    }
+    let command = match base::resolve_command("AXIOM_GH_CMD", "gh") {
+        Ok(command) => command,
+        Err(error) if error.kind == "not_installed" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match github_command(repo, &command, &["auth", "status"]) {
+        Ok(_) => Ok(Some(command)),
+        Err(error) if error.kind == "github" && !error.message.contains("403") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn pr_numbers(commits: &BTreeMap<String, String>) -> Res<BTreeSet<u64>> {
+    static PR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let pattern = PR.get_or_init(|| Regex::new(r"(?m)(?:^Merge pull request #([0-9]+)\b|\(#([0-9]+)\)$)")
+        .expect("PR title pattern"));
+    commits.values().flat_map(|message| pattern.captures_iter(message)).map(|capture| {
+        capture.get(1).or_else(|| capture.get(2)).unwrap().as_str().parse::<u64>()
+            .ok().filter(|number| *number != 0)
+            .ok_or_else(|| Failure::new("invalid_pr_number", "invalid PR reference in a commit"))
+    }).collect()
+}
+
+fn thin_trail_sources(store: &Path, repo: &Path, unit: &str,
+    locations: &BTreeSet<(String, usize)>, github: Option<&[String]>) -> Res<Vec<Value>> {
+    let mut rows = Vec::new();
+    let roster = include_str!("../../engine/pstack/sources.toml");
+    for entry in roster.lines().filter_map(|line| line.strip_prefix("id = ")) {
+        let id: String = serde_json::from_str(entry).map_err(|e| Failure::new("invalid_why_sources", e.to_string()))?;
+        let result = match id.as_str() {
+            "git" => {
+                let mut command = base::proc::checked_cmd("git")?;
+                let output = super::lanes::command_output(command.current_dir(repo).args(["notes","list"]), "git")?;
+                let text = String::from_utf8(output).map_err(|err| Failure::new("git", err.to_string()))?;
+                if text.trim().is_empty() { Value::Null } else { json!(text) }
+            }
+            "github" if github.is_some() => {
+                let query = locations.iter().map(|(path, _)| path.as_str()).collect::<BTreeSet<_>>()
+                    .into_iter().collect::<Vec<_>>().join(" ");
+                let data = github_command(repo, github.unwrap(),
+                    &["pr","list","--state","all","--search",&query,"--json","number,title,body"])?;
+                let found: Vec<Value> = serde_json::from_slice(&data)
+                    .map_err(|err| Failure::new("github", err.to_string()))?;
+                if found.is_empty() { Value::Null } else { json!(found) }
+            }
+            _ => {
+                let row = json!({"source":id,"status":"skipped","reason":"no connector"});
+                events::append_event(store, "why_source", None, Some(unit), row.clone())?;
+                rows.push(row);
+                continue;
+            }
+        };
+        let row = json!({"source":id,"status":"completed","result":result});
+        events::append_event(store, "why_source", None, Some(unit), row.clone())?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
     base::require_slug("unit", unit)?;
-    let mut history = BTreeMap::new();
+    let mut history = WhyTrail::default();
     let Some(verdict) = orch::read_verdict(store, unit)? else { return Ok(history); };
     let mut locations = BTreeSet::new();
     for finding in verdict.findings {
@@ -407,21 +500,50 @@ fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<BTreeMap<String, Stri
         if !locations.insert((file.to_owned(), row)) {
             continue;
         }
-        let output = base::proc::checked_cmd("git")?.current_dir(repo)
-            .args(["log", "--no-patch", "--format=%H%x00%B%x00", "-L", &format!("{row},{row}:{file}")])
-            .output().map_err(|err| Failure::new("io", err.to_string()))?;
-        if !output.status.success() {
-            return Err(Failure::new("git", format!("why trail for {file}:{row}: {}", String::from_utf8_lossy(&output.stderr))));
-        }
-        let text = String::from_utf8(output.stdout).map_err(|err| Failure::new("git", err.to_string()))?;
+        let mut command = base::proc::checked_cmd("git")?;
+        let output = super::lanes::command_output(command.current_dir(repo)
+            .args(["log","--no-patch","--format=%H%x00%B%x00","-L",&format!("{row},{row}:{file}")]), "git")
+            .map_err(|err| Failure::new(&err.kind, format!("why trail for {file}:{row}: {}", err.message)))?;
+        let text = String::from_utf8(output).map_err(|err| Failure::new("git", err.to_string()))?;
         let mut fields = text.split('\0');
         while let Some(id) = fields.next().map(str::trim).filter(|id| !id.is_empty()) {
             let message = fields.next().ok_or_else(|| Failure::new("git", "incomplete record trail"))?;
             if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(Failure::new("git", "invalid commit ID in record trail"));
             }
-            history.insert(id.into(), message.to_owned());
+            history.commits.insert(id.into(), message.to_owned());
         }
+    }
+    if locations.is_empty() {
+        return Ok(history);
+    }
+    let numbers = pr_numbers(&history.commits)?;
+    let no_commit_body = history.commits.values().all(|message| message.lines().skip(1).all(|line| line.trim().is_empty()));
+    let github = if no_commit_body || !numbers.is_empty() { github_available(repo)? } else { None };
+    if let Some(argv) = &github {
+        for number in numbers {
+            let output = github_command(repo, argv, &["pr","view",&number.to_string(),"--json","number,body,comments,reviews"])?;
+            let discussion: Value = serde_json::from_slice(&output).map_err(|err| Failure::new("github", err.to_string()))?;
+            if discussion["number"].as_u64() != Some(number)
+                || !discussion["body"].is_string() || !discussion["comments"].is_array() || !discussion["reviews"].is_array()
+            {
+                return Err(Failure::new("github", "invalid or mismatched PR discussion"));
+            }
+            let mut text = discussion["body"].as_str().unwrap().to_owned();
+            for item in discussion["comments"].as_array().unwrap().iter().chain(discussion["reviews"].as_array().unwrap()) {
+                if let Some(body) = item["body"].as_str() {
+                    text.push('\n');
+                    text.push_str(body);
+                }
+            }
+            history.discussions.insert(format!("pr:{number}"), text);
+        }
+    } else if !numbers.is_empty() {
+        events::append_event(store, "why_pr_discussion", None, Some(unit),
+            json!({"status":"skipped","reason":"no connector","pull_requests":numbers}))?;
+    }
+    if no_commit_body && history.discussions.values().all(|text| text.trim().is_empty()) {
+        history.sources = thin_trail_sources(store, repo, unit, &locations, github.as_deref())?;
     }
     Ok(history)
 }

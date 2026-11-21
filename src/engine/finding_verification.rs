@@ -48,12 +48,27 @@ type Key = (String, String, usize);
 fn key(c: &Check) -> Key {
     (c.review_id.clone(), c.tree.clone(), c.finding)
 }
+fn review_family(reviewer: &str) -> Family {
+    if reviewer.starts_with("engine-astra:") { Family::OpenAi } else { base::family_of(reviewer) }
+}
+
+fn independent(reviewer: &str, verifier: &str) -> bool {
+    let reviewer = review_family(reviewer);
+    let verifier = base::family_of(verifier);
+    reviewer != Family::Unknown && verifier != Family::Unknown && reviewer != verifier
+}
+
 fn all_checks(store: &Path) -> Res<BTreeMap<Key, Check>> {
     let mut latest = BTreeMap::new();
     for event in events::read_events(store, 0)? {
         if event.kind == kinds::FINDING_VERIFIED {
-            let check = serde_json::from_value::<Check>(event.data)
+            let mut check = serde_json::from_value::<Check>(event.data)
                 .map_err(|err| Failure::new("invalid_finding_record", err.to_string()))?;
+            if !check.failed && !independent(&check.reviewer, &check.verifier_model) {
+                check.status = Status::Inconclusive;
+                check.reason = "verifier family is not independent".into();
+                check.failed = true;
+            }
             latest.insert(key(&check), check);
         }
     }
@@ -235,11 +250,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                 .command
                 .split_once(orch::CARRIED_MARK)
                 .map_or(review.row.command.as_str(), |(s, _)| s);
-            let family = if reviewer.starts_with("engine-astra:") {
-                Family::OpenAi
-            } else {
-                base::family_of(reviewer)
-            };
+            let family = review_family(reviewer);
             let mut pack = format!(
                 "{}\nTree: {}\n",
                 include_str!("../../engine/roles/verifier.md"),
@@ -272,7 +283,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                                 && e.data["call"] == "finding"
                         })
                         .and_then(|e| e.data["model"].as_str().map(str::to_owned))
-                        .unwrap_or_else(|| "terra".into());
+                        .unwrap_or_default();
                     (answer, model)
                 }
                 Family::OpenAi => (calls::claude_quick(store, &call, "sonnet"), "sonnet".into()),
@@ -281,6 +292,13 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     String::new(),
                 ),
             };
+            let reply = reply.and_then(|answer| {
+                if independent(reviewer, &model) {
+                    Ok(answer)
+                } else {
+                    Err(Failure::new("same_family_verifier", "verification requires a known independent model"))
+                }
+            });
             let risk = unit_risk(store, unit)?;
             for f in missing {
                 let (mut status, mut reason, mut failed) = match &reply {
@@ -302,7 +320,9 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                 let requires_adjudication = protected(risk.as_deref())
                     || protected(metadata["risk_class"].as_str())
                     || protected(metadata["check_class"].as_str());
-                if !failed && status == Status::Confirmed {
+                if !failed && (status == Status::Confirmed
+                    || matches!(f.severity, Severity::Blocker) && status == Status::Inconclusive && !requires_adjudication)
+                {
                     match reproduce(store, repo, unit, &review.row.commit, f, metadata) {
                         Ok(Some(drop_reason)) => {
                             status = Status::Rejected;
