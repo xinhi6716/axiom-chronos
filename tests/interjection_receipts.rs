@@ -70,6 +70,47 @@ fn new_task_opens_separate_goal_and_store() {
         "interjection_applied"
     );
 }
+
+#[test]
+fn new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish() {
+    let (home, old_store) = setup();
+    let old = goal::load(home.path(), "s").unwrap().unwrap();
+    let id = submit(home.path(), "open a separate wish");
+    let journal = old_store.join("events.jsonl");
+    let backup = old_store.join("events.backup");
+    fs::rename(&journal, &backup).unwrap();
+    fs::create_dir(&journal).unwrap();
+    let failed = interjections::classify(home.path(), "s", "new_task");
+    assert!(failed.is_err(), "failed journaling refuses to publish the switch");
+    let current = goal::load(home.path(), "s").unwrap().unwrap();
+    assert_eq!(
+        current.wish_id, old.wish_id,
+        "new_task leaves its original session available until both receipts are durable"
+    );
+    fs::remove_dir(&journal).unwrap();
+    fs::rename(&backup, &journal).unwrap();
+    let ids = std::thread::scope(|scope| {
+        let finish = || interjections::classify(home.path(), "s", "new_task");
+        let first = scope.spawn(finish);
+        let second = scope.spawn(finish);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert!(
+        ids.iter().all(Result::is_ok),
+        "concurrent new_task retries both succeed with the committed switch"
+    );
+    let [first, second] = ids.map(Result::unwrap);
+    assert_eq!(first.wish_id, second.wish_id, "all attempts use one new wish id");
+    assert_eq!(fs::read_dir(old_store.parent().unwrap()).unwrap().count(), 2);
+    let receipt = interjections::receipts(&old_store).unwrap();
+    assert_eq!(receipt.len(), 1);
+    assert_eq!(receipt[0].id, id);
+    assert_eq!(
+        receipt[0].states.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["interjection_sent", "interjection_received", "interjection_classified", "interjection_applied"],
+        "retry leaves exactly one classified and applied receipt"
+    );
+}
 fn submit(home: &Path, text: &str) -> String {
     interjections::submit(home, "s", text).unwrap().unwrap().0
 }

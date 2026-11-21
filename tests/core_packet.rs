@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{cell::Cell, collections::VecDeque, path::Path};
 use std::{fs, path::PathBuf};
 
+mod common;
+
 fn fixture(wish: &str) -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("demo");
@@ -293,6 +295,37 @@ fn packet_cross_checks_latest_evidence() {
     );
 }
 
+#[test]
+fn mapped_module_without_accept_keeps_dependents_waiting() {
+    let (_home, store) = fixture("finish client");
+    fs::write(
+        store.join("modules.md"),
+        "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `check`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `check`\n",
+    )
+    .unwrap();
+    fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tverified\t\t\t\t\nc\tclient\tpending\t\t\t\t\n",
+    )
+    .unwrap();
+    fs::create_dir(store.join("reports")).unwrap();
+    let evidence = store.join("reports/a.evidence.tsv");
+    let checks = "kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\ttree:a\t1\nverify\tcheck\t0\ttree:a\t2\n";
+    let review = "review\tgpt-review\t0\ttree:a\t4\n";
+    fs::write(&evidence, format!("{checks}{review}")).unwrap();
+    let pending = orch::packet::packet(&store).unwrap();
+    assert!(
+        pending.contains("- client [waiting api]") && !pending.contains("- api [verified]"),
+        "mapped module without ACCEPT keeps dependent work waiting\n{pending}"
+    );
+    fs::write(&evidence, format!("{checks}accept\tcheck\t0\ttree:a\t3\n{review}")).unwrap();
+    let ready = orch::packet::packet(&store).unwrap();
+    assert!(
+        ready.contains("- api [verified]") && !ready.contains("- client [waiting api]"),
+        "passing ACCEPT releases the dependent work\n{ready}"
+    );
+}
+
 fn decision_text(store: &Path, repo: &Path) -> String {
     let done = Cell::new(false);
     let live = Cell::new(false);
@@ -308,6 +341,7 @@ fn decision_text(store: &Path, repo: &Path) -> String {
                 signals: [Signal::Recorded].into(),
                 completed: &done,
                 live: &live,
+                consumed: None,
             })
         },
     )
@@ -441,6 +475,10 @@ fn packet_includes_project_digest() {
 #[test]
 fn named_target_packet_runs_source_sweep_and_lists_skips() {
     let (home, store) = fixture("investigate src/missing.rs");
+    if std::env::var_os("CORE_SESSION_TEST_SOURCE_SCENARIO").is_none() {
+        source_case(home.path(), "named_target_packet_runs_source_sweep_and_lists_skips", "unavailable");
+        return;
+    }
     let repo = home.path().join("demo");
     let git = |args: &[&str]| {
         std::process::Command::new("git")
@@ -468,6 +506,7 @@ fn named_target_packet_runs_source_sweep_and_lists_skips() {
     assert!(
         text.contains(head.trim())
             && text.contains("git: null result")
+            && text.contains("github: skipped (no connector)")
             && text.contains("sentry: skipped (no connector)"),
         "read live git, retaining empty results and unavailable sources"
     );
@@ -490,7 +529,13 @@ fn named_target_uses_shipped_roster_and_probes_github() {
         assert!(packet.contains("SOURCE incident: skipped (connector not queried)") && !packet.contains("SOURCE incidents:"), "use the configured server ID in the shipped roster");
         return;
     }
-    let script = home.path().join("fake_gh.py");
+    for scenario in ["hit", "empty", "unavailable", "failed"] {
+        source_case(home.path(), "named_target_uses_shipped_roster_and_probes_github", scenario);
+    }
+}
+
+fn source_case(home: &Path, test: &str, scenario: &str) {
+    let script = home.join("fake_gh.py");
     fs::write(&script, r#"import json, os, sys
 args = sys.argv[1:]
 case = os.environ["CORE_SESSION_TEST_SOURCE_SCENARIO"]
@@ -500,15 +545,18 @@ if args[:2] != ["issue", "list"] or "src/missing.rs" not in args or case in ("un
     sys.exit(2)
 print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still reproducible", "url": "https://example.invalid/7"}]))
 "#).unwrap();
-    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
-    for scenario in ["hit", "empty", "unavailable", "failed"] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "named_target_uses_shipped_roster_and_probes_github", "--nocapture"])
-            .env("CORE_SESSION_TEST_SOURCE_SCENARIO", scenario)
-            .env("AXIOM_GH_CMD", json!([python, script]).to_string())
-            .output().unwrap();
-        assert!(output.status.success(), "query the shared roster with the scoped fake GitHub CLI for {scenario}\n{}", String::from_utf8_lossy(&output.stderr));
-    }
+    let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("CORE_SESSION_TEST_SOURCE_SCENARIO", scenario)
+        .env("AXIOM_GH_CMD", json!([common::python(), script]).to_string())
+        .env("GH_CONFIG_DIR", home.join("gh-config"))
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "query the shared roster with the scoped fake GitHub CLI for {scenario}\n{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]
@@ -548,11 +596,15 @@ struct FakeSession<'a> {
     signals: VecDeque<Signal>,
     completed: &'a Cell<bool>,
     live: &'a Cell<bool>,
+    consumed: Option<&'a Cell<usize>>,
 }
 
 impl CoreSession for FakeSession<'_> {
     fn next(&mut self) -> Res<Signal> {
         let signal = self.signals.pop_front().unwrap_or(Signal::Exited);
+        if let Some(consumed) = self.consumed {
+            consumed.set(consumed.get() + 1);
+        }
         if signal == Signal::Recorded {
             self.completed.set(true);
         }
@@ -600,6 +652,8 @@ fn three_triggers_start_fresh_session_with_packet() {
         let completed = Cell::new(false);
         let live = Cell::new(false);
         let mut launches = Vec::new();
+        let consumed = Cell::new(0);
+        let trigger_at = trigger.len();
         let mut script = VecDeque::from([trigger, vec![Recorded]]);
         let result = run_pending(
             &ctl,
@@ -612,11 +666,18 @@ fn three_triggers_start_fresh_session_with_packet() {
                     "close the old session before opening its replacement"
                 );
                 assert!(packet.starts_with("WISH, verbatim:\nKeep verified work"));
+                if !launches.is_empty() {
+                    assert_eq!(
+                        consumed.get(), trigger_at,
+                        "replacement waits for the final qualifying signal"
+                    );
+                }
                 launches.push(id.to_owned());
                 Ok(FakeSession {
                     signals: script.pop_front().unwrap().into(),
                     completed: &completed,
                     live: &live,
+                    consumed: Some(&consumed),
                 })
             },
         );
@@ -641,15 +702,21 @@ fn three_triggers_start_fresh_session_with_packet() {
 
 #[test]
 fn session_no_longer_uses_external_codegraph() {
-    for source in [
-        include_str!("../src/session/run.rs"),
-        include_str!("../src/session/render.rs"),
-    ] {
-        assert!(
-            !source.contains("codegraph::"),
-            "session uses the native graph bridge instead of codegraph"
-        );
+    fn check(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check(&path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                assert!(
+                    !fs::read_to_string(&path).unwrap().contains("codegraph"),
+                    "{} uses the native graph bridge instead of codegraph",
+                    path.display()
+                );
+            }
+        }
     }
+    check(&common::repo_root().join("src/session"));
 }
 
 #[test]
@@ -726,6 +793,7 @@ fn kill_at_three_points_resumes_without_repeating_runs() {
                     signals: [Signal::Exited].into(),
                     completed: &done,
                     live: &live,
+                    consumed: None,
                 })
             },
         );
@@ -747,6 +815,7 @@ fn kill_at_three_points_resumes_without_repeating_runs() {
                     signals: [Signal::Recorded].into(),
                     completed: &done,
                     live: &live,
+                    consumed: None,
                 })
             },
         )

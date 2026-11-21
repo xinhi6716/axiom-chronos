@@ -15,7 +15,8 @@ use axiom::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const CORE_ID: &str = "12345678-1234-1234-1234-123456789abc";
@@ -228,23 +229,32 @@ fn fresh_wish_owns_worktree_before_first_prompt() {
             serde_json::json!({"marker": "retained"}),
         )
         .unwrap();
-    let out = cli(
+    let goal_lock = axiom::orch::lock_store(&home.join("goals")).unwrap();
+    let child = cli(
         &home,
         &tree,
         r#"
 import json, os, pathlib, sqlite3, sys
 home = pathlib.Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA'])
-sys.stdin.readline()
 with sqlite3.connect(home / 'storage' / 'ledger.sqlite3') as db:
     owner = db.execute("SELECT project, wish FROM ledger_entries WHERE class='worktree'").fetchone()
 session = sys.argv[sys.argv.index('--session-id') + 1] if '--session-id' in sys.argv else None
 (home / 'observed.json').write_text(json.dumps([owner, session]))
+sys.stdin.readline()
 print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 "#,
     )
     .args(["wish", "repair checkout"])
-    .output()
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
     .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !home.join("observed.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(goal_lock);
+    let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -255,7 +265,7 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
     assert_eq!(
         seen[0][0],
         base::slug_for_dir(&tree),
-        "the first prompt already owns the worktree under the wish project"
+        "the CLI sees wish ownership before reading stdin"
     );
     let g = goal::load(&home, seen[1].as_str().unwrap())
         .unwrap()
