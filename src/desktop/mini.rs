@@ -97,7 +97,7 @@ pub type PlacementCompletion = Box<dyn FnOnce(Res<()>, &mut App)>;
 
 pub(super) struct PlacementProbe(pub(super) Option<Box<dyn FnOnce(PlacementCompletion)>>);
 
-impl Global for PlacementProbe {}
+impl gpui_kit::Global for PlacementProbe {}
 
 #[doc(hidden)]
 pub fn observe_next_placement_for_test(
