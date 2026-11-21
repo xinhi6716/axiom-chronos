@@ -1,5 +1,6 @@
-use crate::{bypass, common, ratchet, read};
-use serde_json::Value;
+use crate::{bypass, common, git_init_and_commit, ratchet, read};
+use serde_json::{json, Value};
+use std::fs;
 
 const MEASURED_COMMIT: &str = "9e991c9c59b54fdd7c78a7b4d175f131a7a16815";
 
@@ -92,5 +93,65 @@ fn r4_evidence_explains_removed_pairs() {
             doc.lines().any(|line| line.contains(pair) && line.contains(commit)),
             "R4 evidence must identify removed pair {pair} and commit {commit}"
         );
+    }
+}
+
+#[test]
+fn r4_final_protocol_dependencies_allow_only_base_and_own_protocol() {
+    let dir = common::temp();
+    let repo = dir.path();
+    let src = repo.join("src");
+    fs::create_dir_all(src.join("service")).unwrap();
+    fs::create_dir_all(src.join("workshop")).unwrap();
+    let client = "use crate::base::Id; use super::protocol::Snapshot;";
+    let permissions = "use crate::base::Id; use super::manifest::Manifest;";
+    for (file, contents) in [
+        ("lib.rs", "pub mod base; pub mod seams; pub mod service; pub mod workshop;"),
+        ("base.rs", "pub struct Id;"),
+        ("seams.rs", "pub struct Port;"),
+        ("service/mod.rs", "pub mod client; pub mod protocol;"),
+        ("service/client.rs", client),
+        ("service/protocol.rs", "pub struct Snapshot;"),
+        ("workshop/mod.rs", "pub mod manifest; pub mod permissions;"),
+        ("workshop/manifest.rs", "pub struct Manifest;"),
+        ("workshop/permissions.rs", permissions),
+    ] {
+        fs::write(src.join(file), contents).unwrap();
+    }
+    let baseline = repo.join("baseline.json");
+    fs::write(&baseline, json!({
+        "version": 1, "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [], "fan_out": {},
+        "layers": [
+            {"layer": 0, "name": "base", "modules": ["base", "seams"]},
+            {"layer": 7, "name": "hosts", "modules": ["service", "workshop"]}
+        ],
+        "upward": [], "presentation_bypass": [], "research_bypass": [],
+        "fan_out_targets": {"base": [], "seams": [], "service": ["base", "seams"], "workshop": ["base", "seams"]}
+    }).to_string()).unwrap();
+    let env = ratchet::GateEnv {
+        baseline_override: Some(baseline.to_string_lossy().into_owned()),
+        final_check: true,
+        ..Default::default()
+    };
+    git_init_and_commit(repo, "both protocols depend only on base and their own types");
+    let clean = ratchet::check_repo_with_env(repo, &baseline, &env);
+    assert_eq!(clean.code, 0, "R4 final: base and intra-protocol imports must pass: {clean:?}");
+
+    for (file, clean_source, target, symbol) in [
+        ("service/client.rs", client, "seams", "Port"),
+        ("workshop/permissions.rs", permissions, "seams", "Port"),
+        ("workshop/permissions.rs", permissions, "service", "protocol::Snapshot"),
+    ] {
+        let path = src.join(file);
+        fs::write(&path, format!("{clean_source}\nuse crate::{target}::{symbol};")).unwrap();
+        git_init_and_commit(repo, "add external protocol dependency outside base");
+        let bad = ratchet::check_repo_with_env(repo, &baseline, &env);
+        assert!(
+            bad.code == 1 && bad.stdout.contains("rule: protocol_dependency\n")
+                && bad.stdout.contains(&format!("file: src/{file}\n")),
+            "R4 final: src/{file} must reject an external dependency on {target}: {bad:?}"
+        );
+        fs::write(path, clean_source).unwrap();
     }
 }

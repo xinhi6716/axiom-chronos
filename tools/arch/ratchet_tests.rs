@@ -257,6 +257,34 @@ fn presentation_bypass_ratchet_refuses_growth_and_allows_protocol() {
             "R4: {path} must use its defining server file: {bad:?}"
         );
     }
+
+    fs::write(
+        repo.join("src/service/mod.rs"),
+        "pub mod client; pub mod protocol; pub mod server;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/desktop/mod.rs"), "use crate::service::protocol::*;")
+    .unwrap();
+    for (visibility, code) in [("pub(in crate::service)", 0), ("pub(crate)", 1), ("pub(in crate)", 1)] {
+        fs::write(
+            repo.join("src/service/protocol.rs"),
+            format!("pub struct Snapshot; {visibility} use super::server::Server;"),
+        )
+        .unwrap();
+        git_init_and_commit(repo, "check host re-export visibility through the protocol glob");
+        let outcome = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+        assert_eq!(
+            outcome.code, code,
+            "R4: a desktop protocol glob must reject {visibility} host re-exports only if crate-visible: {outcome:?}"
+        );
+        if code == 1 {
+            assert!(
+                outcome.stdout.contains("rule: presentation_bypass\n")
+                    && outcome.stdout.contains("file: src/desktop/mod.rs\n"),
+                "R4: a crate-visible host re-export must diagnose the desktop importer: {outcome:?}"
+            );
+        }
+    }
 }
 
 #[test]

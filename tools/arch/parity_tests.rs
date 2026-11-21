@@ -116,6 +116,11 @@ fn rust_metrics_detect_ignored_tests() {
 }
 
 #[test]
+fn rust_metrics_detect_group_skips() {
+    assert_metrics_fixture("group_skip", "group_skips");
+}
+
+#[test]
 fn rust_metrics_detect_private_background() {
     assert_metrics_fixture("private_bg", "private_service_background");
 }

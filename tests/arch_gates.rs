@@ -292,6 +292,47 @@ fn rust_tool_matches_ruled_baseline() {
 }
 
 #[test]
+fn gate_rejects_same_layer_scc_already_allowed_by_e1() {
+    let dir = common::temp();
+    let repo = dir.path();
+    let src = repo.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("lib.rs"), "pub mod a; pub mod b; pub mod c;").unwrap();
+    fs::write(src.join("a.rs"), "pub struct A; use crate::b::B;").unwrap();
+    fs::write(src.join("b.rs"), "pub struct B; use crate::c::C;").unwrap();
+    fs::write(src.join("c.rs"), "pub struct C;").unwrap();
+    let baseline = repo.join("engine/arch/baseline.json");
+    fs::create_dir_all(baseline.parent().unwrap()).unwrap();
+    fs::write(&baseline, serde_json::json!({
+        "version": 1, "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [["a", "b", "c"]], "domain_edges": [],
+        "big_files": [], "fan_out": {},
+        "layers": [{"layer": 1, "name": "same", "modules": ["a", "b", "c"]}],
+        "upward": [], "fan_out_targets": {"a": ["b"], "b": ["c"], "c": ["a"]},
+        "presentation_bypass": [], "research_bypass": []
+    }).to_string()).unwrap();
+    git_init_and_commit(repo, "reference permits an existing E1 component");
+    let env = ratchet::GateEnv { base_ref: Some("HEAD^".into()), ..Default::default() };
+
+    fs::write(src.join("c.rs"), "pub struct C; use crate::a::A;").unwrap();
+    git_init_and_commit(repo, "form the E1-approved same-layer component");
+    let bad = ratchet::check_repo_with_env(repo, &baseline, &env);
+    assert!(
+        bad.code == 1 && bad.stdout.contains("rule: same_layer_scc\n"),
+        "E2: same_layer_scc must independently reject a cycle allowed by E1: {bad:?}"
+    );
+    for file in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+        assert!(bad.stdout.contains(&format!("file: {file}\n")), "E2: missing cycle importer {file}: {bad:?}");
+    }
+    assert_eq!(bad.stdout.matches("rule: ").count(), 1, "E2: E1 must allow the fixture: {bad:?}");
+
+    fs::write(src.join("c.rs"), "pub struct C;").unwrap();
+    git_init_and_commit(repo, "break the same-layer cycle");
+    let clean = ratchet::check_repo_with_env(repo, &baseline, &env);
+    assert_eq!(clean.code, 0, "E2: the same-layer DAG must pass: {clean:?}");
+}
+
+#[test]
 fn gate_reads_base_tree_baseline_without_env() {
     let dir = common::temp();
     let repo = dir.path();
