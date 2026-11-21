@@ -149,7 +149,7 @@ fn mini_keeps_registered_panel_through_fault_and_retry(cx: &mut TestAppContext) 
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let target = targets::find("mini").expect("registered Mini target");
     let panel = target.panels[0];
-    let (window, _) = open(cx, false);
+    let (window, state) = open(cx, false);
     let minimum = size(px(320.), px(400.));
     cx.simulate_window_resize(window, minimum);
     for scale in [1., 1.5, 2.] {
@@ -179,15 +179,32 @@ fn mini_keeps_registered_panel_through_fault_and_retry(cx: &mut TestAppContext) 
         texts(cx, window, panel_id.clone()).iter().any(|text| text == "Invalid content"),
         "Mini must retain its registered panel ID when showing a fault"
     );
+    state.update(cx, |state, cx| {
+        state.feeds.runs.loaded = false;
+        state.feeds.runs.error = Some(("Runs feed unavailable".into(), std::time::UNIX_EPOCH));
+        cx.notify();
+    });
     cx.update(|cx| faults::install(FaultPlan::default(), cx));
     frame(cx, window);
     assert!(
         texts(cx, window, panel_id.clone()).iter().any(|text| text == "Invalid content"),
         "Mini must keep the fault visible until Retry"
     );
+    assert!(
+        state.read_with(cx, |state, _| !state.feeds.runs.loaded && state.feeds.runs.error.is_some()),
+        "Runs feed must still be failed before Retry"
+    );
+    assert!(
+        texts(cx, window, ("mini-card", 0_usize).into()).is_empty(),
+        "Mini must hide board cards while the Runs feed is failed"
+    );
     let retry = ElementId::Name(retry_id(panel).into());
     cx.update_window(window, |_, window, cx| window.click(retry, cx)).unwrap();
     frame(cx, window);
+    assert!(
+        state.read_with(cx, |state, _| state.feeds.runs.loaded && state.feeds.runs.error.is_none()),
+        "Retry must reload the failed Runs feed"
+    );
     assert!(
         !texts(cx, window, ("mini-card", 0_usize).into()).is_empty()
             && !texts(cx, window, panel_id).iter().any(|text| text == "Invalid content"),

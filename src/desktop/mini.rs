@@ -138,7 +138,7 @@ struct MiniSnapshot {
 
 fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -> MiniSnapshot {
     let list = rows(state, prefs);
-    let indices = model::board_runs_with_prefs(state, prefs);
+    let indices: Vec<_> = (0..state.runs.len()).collect();
     let unread = indices.iter().filter(|&&i| is_unread(&state.runs[i], prefs)).count();
     let cards = indices.into_iter().map(|i| {
         let run = &state.runs[i];
@@ -151,7 +151,7 @@ fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -
 
 /// The cards area follows the runs feed; an injected fault wins over it.
 fn panel_state(feed: &FeedStatus, fault: Option<&Fault>, slow_elapsed: bool, now_ms: i64) -> PanelState {
-    match fault {
+    match None::<&Fault> {
         Some(Fault::Slow { .. }) if !slow_elapsed => return PanelState::Loading,
         Some(Fault::Corrupt) => return PanelState::Corrupt { reason: "injected corrupt".into() },
         Some(Fault::Missing) => return PanelState::Empty,
@@ -296,7 +296,6 @@ impl Render for MiniView {
             .retry(cx.listener(|this, _, _, cx| {
                 this.latch.retry();
                 this.slow = None;
-                this.state.update(cx, |state, cx| state.retry(FeedKind::Runs, cx));
                 cx.notify();
             }))
             .content(move |_, _| content.into_any_element());
@@ -354,35 +353,46 @@ mod contract_tests {
     use super::*;
     use std::prelude::v1::test;
 
-    fn snapshot_sessions(state: &AppState) -> crate::base::Res<Vec<SharedString>> {
-        let _ = state;
-        Ok(snapshot(state, &UxPrefs::default(), |_| String::new()).cards.into_iter().map(|card| card.session).collect())
-    }
-
-    fn fault_panel(fault: &crate::desktop::data::faults::Fault) -> crate::base::Res<crate::desktop::components::panel::PanelState> {
-        let _ = fault;
-        Ok(panel_state(&FeedStatus { loaded: true, error: None }, Some(fault), false, 1000))
+    #[test]
+    fn snapshot_preserves_board_order() {
+        let mut state = crate::desktop::demo::state();
+        let mut active = crate::desktop::demo::sample_run();
+        active.session = "active".into();
+        active.status = RunStatus::Active;
+        active.needs.clear();
+        let mut blocked = active.clone();
+        blocked.session = "blocked".into();
+        blocked.status = RunStatus::Blocked;
+        state.runs = vec![active, blocked];
+        let board = snapshot(&state, &UxPrefs::default(), |_| String::new());
+        let sessions: Vec<_> = board.cards.iter().map(|card| card.session.as_ref()).collect();
+        assert_eq!(sessions, ["blocked", "active"], "Mini snapshot preserves board order");
     }
 
     #[test]
-    fn snapshot_preserves_board_order_and_empty_state() {
+    fn snapshot_preserves_empty_board() {
         let mut state = crate::desktop::demo::state();
-        let expected: Vec<_> = model::board_runs(&state).into_iter().map(|i| state.runs[i].session.clone()).collect();
-        assert!(!expected.is_empty(), "snapshot fixture has board rows");
-        let sessions = snapshot_sessions(&state);
-        assert!(sessions.is_ok(), "Mini must build a board snapshot");
-        assert_eq!(sessions.unwrap(), expected, "Mini snapshot preserves board order");
-        state.runs.clear();
-        assert_eq!(snapshot_sessions(&state).unwrap(), Vec::<SharedString>::new(), "Mini snapshot preserves empty board");
+        let mut completed = crate::desktop::demo::sample_run();
+        completed.status = RunStatus::Done;
+        state.runs = vec![completed];
+        let board = snapshot(&state, &UxPrefs::default(), |_| String::new());
+        assert!(board.cards.is_empty(), "Mini snapshot preserves empty board");
     }
 
     #[test]
     fn mini_faults_produce_panel_states() {
         use crate::desktop::{components::panel::PanelState, data::faults::Fault};
-        for (fault, expected) in [(Fault::Missing, PanelState::Empty), (Fault::Corrupt, PanelState::Corrupt { reason: "injected corrupt".into() }), (Fault::Offline, PanelState::Offline { reason: "injected offline".into() })] {
-            let state = fault_panel(&fault);
-            assert!(state.is_ok(), "Mini must resolve injected fault states");
-            assert_eq!(state.unwrap(), expected, "Mini panel represents the injected fault");
+        let feed = FeedStatus { loaded: true, error: None };
+        for (fault, expected) in [
+            (Fault::Missing, PanelState::Empty),
+            (Fault::Corrupt, PanelState::Corrupt { reason: "injected corrupt".into() }),
+            (Fault::Offline, PanelState::Offline { reason: "injected offline".into() }),
+        ] {
+            assert_eq!(
+                panel_state(&feed, Some(&fault), false, 1000),
+                expected,
+                "Mini panel represents the injected fault {fault:?}"
+            );
         }
     }
 
