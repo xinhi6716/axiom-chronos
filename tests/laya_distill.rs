@@ -804,3 +804,20 @@ fn acceptance_report_case_alias_cannot_replace_frozen_evidence() {
         "a differently cased split must be rejected without replacing frozen evidence: {attempt:?}"
     );
 }
+
+#[test]
+fn calibration_evidence_does_not_echo_receipt_model_version() {
+    let (_temp, home, store, out) = dirs();
+    let private = "E:/private/Avery/model/secret XYZ";
+    interior(&store, ["sol", "astra"], |units| {
+        for unit in units {
+            unit[0]["prediction"]["model_version"] = json!(private);
+        }
+    });
+    let result = run(&home, &out, &[&store], false);
+    assert!(result.status.success(), "same-version receipts can be evaluated: {}", stderr(&result));
+    assert!(
+        report(&out)["ece_after"].is_number() && !artifact(&out, "calibration.json").contains(private),
+        "calibration evidence must score the fixtures without echoing a receipt's private model-version string"
+    );
+}
