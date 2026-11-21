@@ -943,6 +943,7 @@ fn committed_registry_change_is_checked_against_the_trusted_queue_base() {
 fn map_amend_fences_the_registry_to_the_registered_writer_base() {
     let f = cargo_fixture();
     let writer = f.writer("a");
+    fs::write(writer.path.join("note.txt"), "candidate note\n").unwrap();
     Fixture::commit(&writer.path, "engine/registry/gates.json",
         r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":[]}"#);
     let amendment = f.store.join("amendment");
