@@ -55,6 +55,52 @@ fn focus_border(cx: &mut TestAppContext, window: AnyWindowHandle, id: ElementId)
 }
 
 #[gpui_kit::test]
+fn mini_placement_failure_rolls_back_only_its_own_window(cx: &mut TestAppContext) {
+    use axiom::base::Failure;
+    use axiom::desktop::{mini, settings::WindowMode};
+    use std::{cell::RefCell, rc::Rc};
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let pending = Rc::new(RefCell::new(None::<mini::PlacementCompletion>));
+    let observe = |cx: &mut TestAppContext| {
+        let pending = pending.clone();
+        cx.update(|cx| mini::observe_next_placement_for_test(cx, move |complete| {
+            assert!(pending.borrow_mut().replace(complete).is_none());
+        }));
+    };
+    let take = || pending.borrow_mut().take().expect("the actual Mini opener must forward native verification completion");
+    let shortcut = if cfg!(target_os = "macos") { "cmd-shift-m" } else { "ctrl-shift-m" };
+
+    observe(cx);
+    let (first, state) = open(cx, false);
+    let main = cx.windows().into_iter().find(|window| *window != first).unwrap();
+    let fail = take();
+    cx.update(|cx| fail(Err(Failure::new("window_open", "synthetic placement refusal")), cx));
+    frame(cx, main);
+    assert_eq!(cx.windows(), vec![main], "failed hidden Mini must be closed");
+    assert_eq!(cx.update(|cx| Store::current(cx).ux.mode), WindowMode::Full);
+    assert!(state.read_with(cx, |state, _| state.errors.iter().any(|error| {
+        error.message.contains("synthetic placement refusal")
+    })), "the Shell reports the original placement failure");
+
+    observe(cx);
+    press(cx, main, shortcut);
+    let old = take();
+    assert_eq!(cx.windows().len(), 2, "the failed placement leaves the shortcut retryable");
+    press(cx, main, shortcut);
+    assert_eq!(cx.windows(), vec![main]);
+    observe(cx);
+    press(cx, main, shortcut);
+    let latest = take();
+    let current = cx.windows().into_iter().find(|window| *window != main).unwrap();
+    cx.update(|cx| old(Err(Failure::new("window_open", "stale placement refusal")), cx));
+    frame(cx, main);
+    assert!(cx.windows().contains(&current), "an older failure cannot close the newer Mini");
+    assert_eq!(cx.update(|cx| Store::current(cx).ux.mode), WindowMode::Mini);
+    cx.update(|cx| latest(Ok(()), cx));
+}
+
+#[gpui_kit::test]
 fn cards_follow_board_and_language(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut other = cx.new_app();

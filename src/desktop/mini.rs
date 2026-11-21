@@ -92,6 +92,22 @@ pub(crate) fn window_plan(placed: Option<&place::Chosen>, offscreen: bool, windo
 }
 
 
+#[doc(hidden)]
+pub type PlacementCompletion = Box<dyn FnOnce(Res<()>, &mut App)>;
+
+pub(super) struct PlacementProbe(pub(super) Option<Box<dyn FnOnce(PlacementCompletion)>>);
+
+impl Global for PlacementProbe {}
+
+#[doc(hidden)]
+pub fn observe_next_placement_for_test(
+    cx: &mut App,
+    observer: impl FnOnce(PlacementCompletion) + 'static,
+) {
+    assert!(cx.is_test(), "Mini placement injection requires a test App");
+    cx.set_global(PlacementProbe(Some(Box::new(observer))));
+}
+
 /// Opens Mini from the Shell's window switch; the perf root records its frames.
 pub fn open_mini(state: Entity<AppState>, on_top: bool, cx: &mut App) -> Res<AnyWindowHandle> {
     super::targets::mini::open_from_shell(state, on_top, cx)
