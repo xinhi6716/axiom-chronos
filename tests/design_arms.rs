@@ -231,6 +231,16 @@ fn task_rejects_unknown_fields() {
 }
 
 #[test]
+fn invalid_policy_document_refused_before_dispatch() {
+    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
+    case.write("store/policy.json", json!("not a policy object"));
+    let out = case.start("design", &["--runners", "opus"]);
+    assert!(!out.status.success() && detail(&out).contains("policy.json"),
+        "a scalar policy document cannot silently select the global roster: {}", detail(&out));
+    assert!(!case.run_dir().exists());
+}
+
+#[test]
 fn novel_and_prototype_require_different_runner_families() {
     for kind in ["design", "prototype"] {
         let case = Case::new(json!({"brief":"Explore","novel":true}), two(), "opus", json!([]));
@@ -301,6 +311,8 @@ fn base_and_grafts_recorded_before_build() {
     note["grafts"] = json!([{"source":"candidate-1","change":"Use an explicit rollback"}]);
     note["rejections"] = json!(["Reject the implicit fallback because it hides failures"]);
     for (field, replacement, diagnostic) in [
+        ("grafts", json!([{"source":" candidate-1 ","change":"use rollback"}]), "non-base source"),
+        ("base", json!(" candidate-0 "), "name a submitted candidate"),
         ("grafts", json!([{"source":"candidate-0","change":"use rollback"}]), "non-base source"),
         ("grafts", json!([{"source":"candidate-2","change":"use rollback"}]), "non-base source"),
         ("grafts", json!([{"source":"candidate-1","change":" "}]), "needs a change"),
@@ -800,6 +812,10 @@ fn prototype_question_decision_must_cite_artifact() {
         detail(&case.close(note.clone())).contains("cite"),
         "requires a recorded artifact citation"
     );
+    note["prototype"]["decision"]["artifact"] = json!(" a.txt ");
+    let out = case.close(note.clone());
+    assert!(!out.status.success() && detail(&out).contains("cite"),
+        "decision citation must match an exact persisted artifact key: {}", detail(&out));
     note["prototype"]["decision"]["artifact"] = json!("a.txt");
     note["prototype"]["variants"][1]["artifact"] = json!("../outside.txt");
     fs::write(scratch.parent().unwrap().join("outside.txt"), "outside").unwrap();
