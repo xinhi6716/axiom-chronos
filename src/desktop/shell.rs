@@ -328,6 +328,8 @@ impl Shell {
                             .text_color(t.rail_ink(lit))
                             .child(
                                 div()
+                                    .id((id, kind as usize))
+                                    .test_support()
                                     .relative()
                                     .child(ornament::emblem(kind, 20., t.rail_ink(lit)))
                                     .when(count > 0, |this| this.child(count_badge(count, &t, d))),
@@ -438,6 +440,7 @@ impl Shell {
             .child(Icon::new(IconName::Search).size(px(SEARCH_ICON_SIZE)))
             .child(label)
             .child(palette::key_cap(palette::keys_of(palette::Global::Palette)))
+            .test_support()
     }
 
     fn title_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

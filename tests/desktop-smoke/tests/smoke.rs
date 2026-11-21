@@ -77,6 +77,8 @@ fn first_frame_input_reaches_the_shell_and_is_reported(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
+    use axiom::desktop::ornament::Emblem;
+
     let _input = INPUT_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -104,6 +106,11 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
     };
     frame(cx);
     assert!(shown(cx, "nav-research"), "the rail offers Research before a page is open");
+    cx.update_window(window, |_, window, _| {
+        let book = Emblem::StarBook as usize;
+        assert!(window.try_find(("nav-memory", book)).is_some(), "Memory keeps its StarBook glyph");
+        assert!(window.try_find(("nav-research", book)).is_none(), "Research must have a separate glyph from Memory");
+    }).unwrap();
     let highlighted = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(window, |_, w, _| {
             w.try_find((ElementId::from(id), "underline"))
