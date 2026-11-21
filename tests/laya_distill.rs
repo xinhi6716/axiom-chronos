@@ -253,7 +253,7 @@ fn ece_fixture(store: &Path, test_label: &str) {
     attempts(store, &rows);
 }
 
-const CAL_WISHES: [&str; 3] = ["w2", "w4", "w6"];
+const CAL_WISHES: [&str; 3] = ["w2", "w4", "w7"];
 const HELD_WISHES: [&str; 2] = ["w0", "w1"];
 
 fn interior(store: &Path, held: [&str; 2], edit: impl Fn(&mut [Vec<Value>])) {
@@ -635,13 +635,15 @@ fn save_comparison(path: &Path, hash: &str, matched: u64) {
 #[test]
 fn active_mode_refused_without_evidence() {
     let (_temp, home, store, _) = dirs();
-    let config = setup_model(&home);
     let config_path = home.join("laya/router.json");
-    let mut active = serde_json::to_value(&config).unwrap();
-    active["mode"] = json!("active");
-    let set_active = || fs::write(&config_path, active.to_string()).unwrap();
-    let check = |missing_calibration, missing_comparison| {
-        set_active();
+    let active_value = |config: &router::RouterConfig| {
+        let mut active = serde_json::to_value(config).unwrap();
+        active["mode"] = json!("active");
+        active.to_string()
+    };
+    let check = |config: &router::RouterConfig, missing_calibration, missing_comparison| {
+        let active = active_value(config);
+        fs::write(&config_path, &active).unwrap();
         let result = laya_command(&home).arg("status").output().unwrap();
         let msg = stderr(&result);
         assert!(!result.status.success() && msg.contains("laya_pd3_refused"),
@@ -650,20 +652,13 @@ fn active_mode_refused_without_evidence() {
             "active refusal names the missing calibration exactly when needed: {msg}");
         assert_eq!(msg.contains("held-out routing comparison"), missing_comparison,
             "active refusal names the missing comparison exactly when needed: {msg}");
-        assert_eq!(fs::read_to_string(&config_path).unwrap(), active.to_string());
-        router::save_config(&home, &config).unwrap();
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), active);
+        router::save_config(&home, config).unwrap();
     };
-    check(true, true);
-    let (hash, comparison) = acceptance_path(&home, &config);
-    save_comparison(&comparison, &hash, 2);
-    check(true, false);
-
-    let report_dir = home.join("laya/distill");
-    improving(&store);
-    let result = run(&home, &report_dir, &[&store], false);
-    assert!(result.status.success(), "calibration fixture must produce evidence: {}", stderr(&result));
-    let report_path = report_dir.join("calibration.json");
-    let good = report(&report_dir);
+    check(&setup_model(&home), true, true);
+    let (config, report_path, good) = installed_candidate(&home, &store);
+    let comparison = candidate_acceptance_path(&home, &config, &good);
+    seed_candidate_comparison(&home, &config, &good, 2);
     for (field, value) in [
         ("ece_after", good["ece_before"].clone()),
         ("ece_before", json!(1.1)),
@@ -673,17 +668,18 @@ fn active_mode_refused_without_evidence() {
         let mut bad = good.clone();
         bad[field] = value;
         fs::write(&report_path, bad.to_string()).unwrap();
-        check(true, false);
+        check(&config, true, false);
     }
     fs::write(&report_path, good.to_string()).unwrap();
-    save_comparison(&comparison, &hash, 1);
-    check(false, true);
+    seed_candidate_comparison(&home, &config, &good, 1);
+    check(&config, false, true);
     save_comparison(&comparison, "stale", 3);
-    check(false, true);
-    save_comparison(&comparison, &hash, 4);
-    check(false, true);
-    save_comparison(&comparison, &hash, 2);
-    set_active();
+    check(&config, false, true);
+    seed_candidate_comparison(&home, &config, &good, 4);
+    check(&config, false, true);
+    seed_candidate_comparison(&home, &config, &good, 2);
+    let active = active_value(&config);
+    fs::write(&config_path, &active).unwrap();
     let result = laya_command(&home).arg("status").output().unwrap();
     assert!(result.status.success(), "equal held-out routing quality authorizes the user setting: {}", stderr(&result));
     assert!(String::from_utf8_lossy(&result.stdout).starts_with("mode: shadow\n"),
@@ -692,7 +688,7 @@ fn active_mode_refused_without_evidence() {
     fs::write(&report_path, "{").unwrap();
     let error = router::save_config(&home, &config).unwrap_err();
     assert_eq!(error.kind, "laya_pd3_refused", "saving active mode rechecks current evidence");
-    assert_eq!(fs::read_to_string(&config_path).unwrap(), active.to_string());
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), active);
     let recovery = laya_command(&home).args(["shadow", "off"]).output().unwrap();
     assert!(recovery.status.success(), "a stale active setting can always be switched off: {}", stderr(&recovery));
     assert_eq!(router::load_config(&home).unwrap().mode, router::Mode::Off);
@@ -723,10 +719,8 @@ fn promote_requires_pd3_at_both_entry_points_and_reports_shadow_status() {
     assert_eq!(error.kind, "laya_pd3_refused", "library promotion cannot bypass PD3");
     assert!(!home.join("laya/promotion.json").exists());
 
-    improving(&store);
-    let result = run(&home, &home.join("laya/distill"), &[&store], false);
-    assert!(result.status.success(), "calibration fixture must produce evidence: {}", stderr(&result));
-    save_comparison(&path, &hash, 2);
+    let (config, _, evidence) = installed_candidate(&home, &store);
+    seed_candidate_comparison(&home, &config, &evidence, 2);
     let result = promote();
     assert!(!result.status.success() && stderr(&result).contains("not_git_repo"),
         "both valid artifacts allow promotion to reach ordinary repo validation: {}", stderr(&result));
@@ -952,6 +946,22 @@ fn pd3_refuses_incomplete_and_inconsistent_fit_evidence() {
         assert!(result.is_err_and(|e| e.kind == "laya_pd3_refused" && e.message.contains("calibration.json")),
             "PD3 must reject incomplete or inconsistent calibration field {field}");
     }
+}
+
+#[test]
+fn pd3_requires_artifact_identity_for_every_scored_receipt() {
+    let (_temp, home, store, _) = dirs();
+    setup_model(&home);
+    improving(&store);
+    let out = home.join("laya/distill");
+    let result = run(&home, &out, &[&store], true);
+    assert!(result.status.success(), "version-only legacy logits can still calibrate shadow mode: {}", stderr(&result));
+    let config = router::load_config(&home).unwrap();
+    seed_candidate_comparison(&home, &config, &report(&out), 2);
+    let mut active = config;
+    active.mode = router::Mode::Active;
+    assert!(router::save_config(&home, &active).is_err_and(|e| e.kind == "laya_pd3_refused"),
+        "model version alone cannot authorize PD3 for unproven calibration logits");
 }
 
 #[test]
