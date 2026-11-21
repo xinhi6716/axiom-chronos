@@ -208,38 +208,46 @@ pub fn parse_map(text: &str) -> Result<Mapping, String> {
     Ok(out)
 }
 
-pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, String> {
+fn registry_assignment(line: &str) -> Result<(String, Value), String> {
     let mut parser = Parser {
-        tokens: lex(text)?,
+        tokens: lex(line)?,
         at: 0,
     };
-    let (key, value) = parser.assignment()?;
+    let assignment = parser.assignment()?;
+    if parser.at != parser.tokens.len() {
+        return Err("expected one ignore registry field per line".into());
+    }
+    Ok(assignment)
+}
+
+pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, String> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .peekable();
+    let (key, value) = registry_assignment(lines.next().ok_or("missing ignore registry version")?)?;
     if key != "version" || value.as_u64() != Some(1) {
         return Err("expected ignore registry version = 1".into());
     }
 
     let mut seen = BTreeSet::new();
     let mut runners = BTreeSet::new();
-    while parser.at < parser.tokens.len() {
-        parser.need('[')?;
-        parser.need('[')?;
-        let section = parser.key()?;
-        parser.need(']')?;
-        parser.need(']')?;
-        let group_skip = match section.as_str() {
-            "ignore" => false,
-            "group_skip" => true,
+    while let Some(section) = lines.next() {
+        let group_skip = match section {
+            "[[ignore]]" => false,
+            "[[group_skip]]" => true,
             _ => return Err(format!("unsupported ignore registry table {section}")),
         };
 
         let mut row = Map::new();
-        while let Some(token) = parser.tokens.get(parser.at) {
-            if *token == Token::Mark('[') {
-                break;
-            }
-            let (key, value) = parser.assignment()?;
-            if !(matches!(key.as_str(), "file" | "test" | "reason" | "owner" | "resolution" | "runner")
-                || key == "group" && group_skip)
+        while let Some(line) = lines.next_if(|line| !line.starts_with('[')) {
+            let (key, value) = registry_assignment(line)?;
+            let allowed = matches!(
+                key.as_str(),
+                "file" | "test" | "reason" | "owner" | "resolution" | "runner"
+            ) || key == "group" && group_skip;
+            if !allowed
                 || value.as_str().is_none_or(|text| text.trim().is_empty())
                 || row.insert(key.clone(), value).is_some()
             {
@@ -247,7 +255,9 @@ pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, Strin
             }
         }
         let required = |key: &str| {
-            row.get(key).and_then(Value::as_str).ok_or_else(|| format!("{section} needs {key}"))
+            row.get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{section} needs {key}"))
         };
         let file = required("file")?;
         let test = required("test")?;

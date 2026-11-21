@@ -42,7 +42,8 @@ pub(super) fn check_adopted(repo: &Path, rows: &[Row]) -> Vec<String> {
         Ok(source) => parse_manual_runners(&source),
         Err(error)
             if error.kind() == ErrorKind::NotFound
-                && fs::symlink_metadata(&path).is_err_and(|error| error.kind() == ErrorKind::NotFound) =>
+                && fs::symlink_metadata(&path)
+                    .is_err_and(|error| error.kind() == ErrorKind::NotFound) =>
         {
             Ok(BTreeSet::new())
         }

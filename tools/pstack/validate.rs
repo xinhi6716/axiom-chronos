@@ -504,10 +504,20 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
-    let evidence_path = env::var_os("AXIOM_PSTACK_EVIDENCE").map(PathBuf::from);
-    let evidence_text = evidence_path
-        .and_then(|p| fs::read_to_string(p).ok())
-        .unwrap_or_default();
+    let Some(evidence_path) = env::var_os("AXIOM_PSTACK_EVIDENCE").map(PathBuf::from) else {
+        findings.push("AXIOM_PSTACK_EVIDENCE must name evidence JSON lines".into());
+        return findings;
+    };
+    let evidence_text = match fs::read_to_string(&evidence_path) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            findings.push(format!(
+                "AXIOM_PSTACK_EVIDENCE ({}): {error}",
+                evidence_path.display()
+            ));
+            return findings;
+        }
+    };
     let mut evidence = Vec::new();
     for line in evidence_text.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Value>(line) {
@@ -535,7 +545,10 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     }
     let reds = sections.get("Fail-first evidence").into_iter().flatten();
     let adoption = sections.get("Pstack adoption").into_iter().flatten();
-    let planned = sections.get("Planned (3.1)").map(Vec::as_slice).unwrap_or_default();
+    let planned = sections
+        .get("Planned (3.1)")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let mut deferrals = release_scope::readiness_rows(planned);
     let rulings = list(main.metadata.get("rulings"));
     match potato::read_rows(repo) {

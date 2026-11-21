@@ -45,9 +45,36 @@ fn atx_heading(line: &str) -> Option<(usize, &str)> {
     Some((level, title))
 }
 
+fn setext_level(line: &str) -> Option<usize> {
+    let first = *line.as_bytes().first()?;
+    if !line.bytes().all(|byte| byte == first) {
+        return None;
+    }
+    match first {
+        b'=' => Some(1),
+        b'-' => Some(2),
+        _ => None,
+    }
+}
+
+fn paragraph_line(line: &str) -> bool {
+    !line.is_empty()
+        && !line.contains('|')
+        && !line.starts_with(['>', '<'])
+        && !["- ", "+ ", "* "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        && !line.split_ascii_whitespace().next().is_some_and(|word| {
+            word.strip_suffix(['.', ')']).is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+}
+
 pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
     let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut section = None;
+    let mut paragraph = None;
     let mut open_fence = None;
     let mut html_end = None;
     for raw in readiness.lines() {
@@ -60,13 +87,17 @@ pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
             }
             ""
         } else if let Some((marker, width)) = open_fence {
-            if top_level && fence(line).is_some_and(|(c, n, rest)| c == marker && n >= width && rest.is_empty()) {
+            if top_level
+                && fence(line).is_some_and(|(c, n, rest)| c == marker && n >= width && rest.is_empty())
+            {
                 open_fence = None;
             }
             ""
         } else if !top_level {
             ""
-        } else if let Some((marker, width, _)) = fence(line).filter(|(c, _, info)| *c == '~' || !info.contains('`')) {
+        } else if let Some((marker, width, _)) =
+            fence(line).filter(|(c, _, info)| *c == '~' || !info.contains('`'))
+        {
             open_fence = Some((marker, width));
             ""
         } else if let Some(end) = html_block_end(line) {
@@ -77,14 +108,28 @@ pub(super) fn readiness_sections(readiness: &str) -> BTreeMap<&str, Vec<&str>> {
         } else {
             line
         };
-        if let Some((level @ (1 | 2), title)) = atx_heading(visible) {
+        let setext = setext_level(visible);
+        let underline = setext.zip(paragraph);
+        let heading = atx_heading(visible).or_else(|| {
+            let (level, (title, start)) = underline?;
+            if let Some(body) = section.and_then(|title| sections.get_mut(title)) {
+                body.truncate(start);
+            }
+            Some((level, title))
+        });
+        let mut index = 0;
+        if let Some((level @ (1 | 2), title)) = heading {
             section = (level == 2).then_some(title);
             if let Some(title) = section {
                 sections.entry(title).or_default().push("");
             }
         } else if let Some(title) = section {
-            sections.entry(title).or_default().push(visible);
+            let body = sections.entry(title).or_default();
+            index = body.len();
+            body.push(if heading.is_none() { visible } else { "" });
         }
+        paragraph = (heading.is_none() && setext.is_none() && paragraph_line(visible))
+            .then(|| paragraph.map_or((visible, index), |(_, start)| ("", start)));
     }
     sections
 }
@@ -100,7 +145,10 @@ fn html_block_end(line: &str) -> Option<&'static str> {
         ("style", "</style>"),
         ("textarea", "</textarea>"),
     ] {
-        if tag.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '>'])) {
+        if tag
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '>']))
+        {
             return Some(end);
         }
     }
@@ -117,10 +165,12 @@ fn table_cells(line: &str) -> Option<Vec<&str>> {
 }
 
 fn separator(cells: Vec<&str>) -> bool {
-    cells.len() == 4 && cells.into_iter().all(|cell| {
-        let dashes = cell.trim_start_matches(':').trim_end_matches(':');
-        !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
-    })
+    cells.len() == 4
+        && cells.into_iter().all(|cell| {
+            let dashes = cell.strip_prefix(':').unwrap_or(cell);
+            let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+            !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
+        })
 }
 
 pub(super) fn readiness_rows<'a>(section: &[&'a str]) -> BTreeMap<&'a str, Option<[&'a str; 3]>> {
@@ -128,7 +178,10 @@ pub(super) fn readiness_rows<'a>(section: &[&'a str]) -> BTreeMap<&'a str, Optio
     let mut lines = section.iter().copied().peekable();
     while let Some(line) = lines.next() {
         if table_cells(line).as_deref() != Some(&["Row", "Owner", "Release", "Ruling"])
-            || !lines.peek().and_then(|line| table_cells(line)).is_some_and(separator)
+            || !lines
+                .peek()
+                .and_then(|line| table_cells(line))
+                .is_some_and(separator)
         {
             continue;
         }
@@ -141,7 +194,9 @@ pub(super) fn readiness_rows<'a>(section: &[&'a str]) -> BTreeMap<&'a str, Optio
                     .unwrap_or(cell)
             };
             let id = unquote(cells[0]);
-            let record = <[&str; 3]>::try_from(&cells[1..]).ok().map(|row| row.map(unquote));
+            let record = <[&str; 3]>::try_from(&cells[1..])
+                .ok()
+                .map(|row| row.map(unquote));
             rows.entry(id)
                 .and_modify(|previous| *previous = None)
                 .or_insert(record);

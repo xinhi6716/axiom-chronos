@@ -1393,13 +1393,6 @@ fn check_unit_hash_emission(root: &Path, destination: Option<&Path>) {
 fn real_release_check(repo: &Path) {
     let root = real_root(repo);
     let _lock = RELEASE_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let evidence = env::var_os("AXIOM_PSTACK_EVIDENCE")
-        .expect("AXIOM_PSTACK_EVIDENCE must name evidence JSON lines");
-    assert!(
-        Path::new(&evidence).is_file(),
-        "evidence file does not exist: {:?}",
-        evidence
-    );
     assert_clean(
         &guard::check_release(&root, &repo.join("engine/pstack-map"), repo),
         "release checks 9 through 12",
