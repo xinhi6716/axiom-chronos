@@ -1,5 +1,6 @@
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
+mod common;
 
 use axiom::{
     base::{Failure, Res},
@@ -799,7 +800,7 @@ fn record_candidate_full_passes(f: &Fixture, commit: &str) {
     f.units(&[&format!("a\tm\tverified\tgood\t\t{commit}\t{}", brief.display())]);
     orch::append_evidence(&f.store, "a", &orch::Evidence {
         kind: "run".into(),
-        command: "gpt-worker".into(),
+        command: "gpt-6.2-sol".into(),
         exit_code: 0,
         commit: String::new(),
         ts: axiom::base::now_iso(),
@@ -816,6 +817,26 @@ fn fake_candidate_verdict(f: &Fixture, tree: &str, reviewer: &str) {
     fs::write(f.store.join("evidence/candidate-verdict.json"), serde_json::json!({
         "tree": tree, "verdict": "pass", "reviewer": reviewer, "worker": "gpt-6.2-sol"
     }).to_string()).unwrap();
+}
+
+fn fake_candidate_reviewer(f: &Fixture, response: &str) {
+    let script = f.home.join("candidate-review.py");
+    let response = serde_json::to_string(response).unwrap();
+    fs::write(&script, format!(r#"
+import json, os, pathlib, re, sys
+assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
+prompt = sys.stdin.read()
+tree = re.search(r'^Candidate tree: ([a-f0-9]+)$', prompt, re.M)[1]
+assert pathlib.Path('note.txt').read_text().strip() == 'note'
+mode = {response}
+if mode == 'missing':
+    sys.exit(0)
+if mode == 'stale':
+    tree = '0' * len(tree)
+answer = {{'tree':tree,'verdict':'pass','findings':[]}}
+print(json.dumps({{'type':'result','subtype':'success','is_error':False,'structured_output':answer}}))
+"#)).unwrap();
+    std::env::set_var("AXIOM_CLAUDE_CMD", serde_json::json!([common::python(), "-I", script]).to_string());
 }
 
 #[test]
@@ -835,7 +856,8 @@ fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
             && error.message.contains("candidate verdict")), "{result:?}");
         assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
     }
-    fake_candidate_verdict(&f, &tree, "claude-opus");
+    fs::remove_file(f.store.join("evidence/candidate-verdict.json")).unwrap();
+    fake_candidate_reviewer(&f, "pass");
     let landed = wt::merge_next(&f.store, &f.repo);
     assert!(
         matches!(&landed, Ok(Some(row)) if row["state"] == "merged"),
@@ -867,7 +889,7 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     let tip = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &tip);
     let tree = git(&f.repo, &["rev-parse", &format!("{tip}^{{tree}}")]);
-    fake_candidate_verdict(&f, &tree, "claude-opus");
+    fake_candidate_reviewer(&f, "pass");
     fs::create_dir_all(&lane).unwrap();
     let held = fs::OpenOptions::new()
         .create(true)
