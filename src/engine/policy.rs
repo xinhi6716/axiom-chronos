@@ -243,13 +243,12 @@ impl Default for CodexStage {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "CoreModelSettings", into = "CoreModelSettings")]
 pub struct CoreModels {
     pub planning: String,
     pub build: String,
     pub escalation: String,
     pub close: String,
-    pub model: String,
     pub effort: String,
     pub fast: bool,
 }
@@ -260,9 +259,55 @@ impl Default for CoreModels {
             build: "sonnet".into(),
             escalation: "opus".into(),
             close: "opus".into(),
-            model: "opus".into(),
             effort: "high".into(),
             fast: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct CoreModelSettings {
+    planning: Option<String>,
+    model: Option<String>,
+    build: Option<String>,
+    escalation: Option<String>,
+    close: Option<String>,
+    effort: Option<String>,
+    fast: bool,
+}
+
+impl TryFrom<CoreModelSettings> for CoreModels {
+    type Error = &'static str;
+
+    fn try_from(settings: CoreModelSettings) -> Result<Self, Self::Error> {
+        if let (Some(planning), Some(model)) = (&settings.planning, &settings.model) {
+            if planning != model {
+                return Err("conflicting core planning and model values");
+            }
+        }
+        let defaults = Self::default();
+        Ok(Self {
+            planning: settings.planning.or(settings.model).unwrap_or(defaults.planning),
+            build: settings.build.unwrap_or(defaults.build),
+            escalation: settings.escalation.unwrap_or(defaults.escalation),
+            close: settings.close.unwrap_or(defaults.close),
+            effort: settings.effort.unwrap_or(defaults.effort),
+            fast: settings.fast,
+        })
+    }
+}
+
+impl From<CoreModels> for CoreModelSettings {
+    fn from(core: CoreModels) -> Self {
+        Self {
+            model: Some(core.planning.clone()),
+            planning: Some(core.planning),
+            build: Some(core.build),
+            escalation: Some(core.escalation),
+            close: Some(core.close),
+            effort: Some(core.effort),
+            fast: core.fast,
         }
     }
 }
@@ -413,7 +458,7 @@ impl Models {
             (key, &role.model, &role.effort, role.fast)
         }
         [
-            ("core", &self.core.model, &self.core.effort, self.core.fast),
+            ("core", &self.core.planning, &self.core.effort, self.core.fast),
             ("reviewer", &self.reviewer.model, &self.reviewer.effort, self.reviewer.fast),
             ("self_check", &self.self_check.model, &self.self_check.effort, self.self_check.fast),
             entry("council_astra", &self.council_astra),
@@ -440,8 +485,8 @@ impl Models {
     pub fn validate(&self) -> Res<()> {
         validate_stage(&self.self_check)?;
         validate_stage(&self.reviewer)?;
-        if !self.worker.is_empty() {
-            return Err(invalid("worker models are chosen per unit"));
+        for tier in self.worker.keys() {
+            validate_tier(tier)?;
         }
         if [
             &self.core.planning,
@@ -462,9 +507,9 @@ impl Models {
                 validate_model(role, model, None, false)?;
             }
         }
-        if model_switch(&self.core.model).is_some()
+        if model_switch(&self.core.planning).is_some()
             && model_switch(&self.reviewer.model).is_some()
-            && model_family(&self.core.model) == model_family(&self.reviewer.model)
+            && model_family(&self.core.planning) == model_family(&self.reviewer.model)
         {
             return Err(invalid("reviewer must be from a different family than core"));
         }
@@ -504,7 +549,7 @@ impl Models {
             *effort = EFFORT[target].into();
         };
         let baseline = Self::default();
-        adjust(&mut self.core.effort, &baseline.core.effort, &self.core.model);
+        adjust(&mut self.core.effort, &baseline.core.effort, &self.core.planning);
         adjust(&mut self.reviewer.effort, &baseline.reviewer.effort, &self.reviewer.model);
         adjust(&mut self.self_check.effort, &baseline.self_check.effort, &self.self_check.model);
         for (role, default) in [
@@ -568,7 +613,7 @@ pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModel
 pub fn save_global_models(home: &Path, models: &Models) -> Res<u64> {
     models.validate()?;
     let rank = base::locks::Rank::Store;
-    let _guard = base::locks::file(&home.join("settings/models.lock"), rank, "save models", rank.deadline())?;
+    let _guard = base::locks::file(&home.join("models-settings.lock"), rank, "save models", rank.deadline())?;
     let existing = read_global(home)?;
     let mut models = models.clone();
     models.defaults = 2;

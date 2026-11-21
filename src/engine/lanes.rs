@@ -129,7 +129,7 @@ pub fn run_with_probe(
             let Some(model) = policy::model_switch(seat) else { continue };
             let family = base::family_of(model);
             if family == Family::Unknown
-                || (!matches!(lane, Lane::Adversary) && family == base::family_of(&models.core.model))
+                || (!matches!(lane, Lane::Adversary) && family == base::family_of(&models.core.planning))
                 || !families.insert(format!("{family:?}"))
             {
                 continue;

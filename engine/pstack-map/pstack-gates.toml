@@ -1,1 +1,243 @@
+[[entry]]
+id = "PL-005"
 module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + core-session"
+remaining = "Default metered fix-rounds adjudication is implemented. Wire stuck dispatch and verify restart of the decision materialization."
+
+[[entry]]
+id = "PL-088"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + core-session"
+remaining = "Exercise the blocked-close refusal through the goal entry while an automatic path exists."
+
+[[entry]]
+id = "PM-08"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "council + pstack-gates"
+remaining = "Invoke the gated interrogate path for contested cases."
+
+[[entry]]
+id = "PM-18"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "registry + pstack-gates"
+remaining = "Record eligible rejected patterns from the production triage path."
+
+[[entry]]
+id = "PM-29"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + accept-gate"
+remaining = "Prove configured author and reviewer family separation at the composed entry points."
+
+[[entry]]
+id = "PM-40"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + registry"
+remaining = "Join eligible rejection observations into the persistent candidate and strong-pattern triage."
+
+[[entry]]
+id = "PM-43"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "registry + pstack-gates"
+remaining = "Verify every ask-by-default class through the composed review triage."
+
+[[entry]]
+id = "PL-007"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "registry + pstack-gates"
+remaining = "Connect terminal automatic paths to the goal predicate."
+
+[[entry]]
+id = "PL-011"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "accept-gate + pstack-gates"
+remaining = "Wire the required pre-close independent verification."
+
+[[entry]]
+id = "PL-013"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "registry + pstack-gates"
+remaining = "Exercise co-core countersigning from the root-layer entry."
+
+[[entry]]
+id = "PL-025"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates"
+remaining = "Protected findings enter adjudication. Verify all protected classes and retries from the production review path."
+
+[[entry]]
+id = "PL-028"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + prompts"
+remaining = "The fix-rounds waiver requires an in-root artifact. Prove the corresponding bug-fix plan gate."
+
+[[entry]]
+id = "PL-157"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "playbook-router + pstack-gates"
+remaining = "Connect the selected playbook to all required review lanes."
+
+[[entry]]
+id = "PR-08"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "briefs + pstack-gates"
+remaining = "Carry the root-cause requirement into the composed fix workflow."
+
+[[entry]]
+id = "SK-12"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates"
+remaining = "Git line history is recorded. Collect the associated PR discussions and validate end-to-end why evidence."
+
+[[entry]]
+id = "SK-13"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + prose-lint"
+remaining = "Apply and verify confidence evidence across verifier, co-core, investigation and reporting."
+
+[[entry]]
+id = "SK-18"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + engine-integration"
+remaining = "Wire interrogate before review passes and verify complete multi-adversary provenance and grouping."
+
+[[entry]]
+id = "SK-23"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + accept-gate"
+remaining = "Invoke the audit at goal close and prove complete fork/receipt recovery."
+
+[[entry]]
+id = "SK-26"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates"
+remaining = "Keep planned under AM-2026-11-21-18."
+
+[[entry]]
+id = "SK-39"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + engine-integration"
+remaining = "Persisted settings and advisory effort adjustment exist. Connect provider detection, setup migration notices and role launchers."
+
+[[entry]]
+id = "SK-56"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + pstack-skills"
+remaining = "Run one investigator per available configured source on thin trails and retain null/skipped evidence."
+
+[[entry]]
+id = "SK-57"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + prose-lint"
+remaining = "Prove preservation of unknown search evidence through narration and other readers."
+
+[[entry]]
+id = "SK-58"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates"
+remaining = "Strict schema and retry are implemented. Prove commit and PR citations and unanswered output end to end."
+
+[[entry]]
+id = "AG-01"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + pstack-skills"
+remaining = "Rust snippet/deletion validation and retry exist. Connect trace-backed keeps, constraint encoding and fix handoff."
+
+[[entry]]
+id = "GD-27"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + briefs"
+remaining = "Proof validation is installed in verify_review. Produce proof fields from the real reviewer and prove a confirmed failing command through both call sites."
+
+[[entry]]
+id = "GD-43"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + pstack-skills"
+remaining = "Route added comment lines to a fresh reviewer and record the required encoding."
+
+[[entry]]
+id = "GD-63"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + accept-gate"
+remaining = "Write and display the row-linked audit at the real close entry."
+
+[[entry]]
+id = "GD-85"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + design-arms"
+remaining = "Store aliases and reject them for judging. Verify inherited core and panel seats in the launchers."
+
+[[entry]]
+id = "PK-02"
+module = "pstack-gates"
+today = "partial"
+state = "planned"
+owner = "pstack-gates + ro-sandbox"
+remaining = "Require recorded before/after proof for each installed lane. Sandbox refusal and a matching failure rerun are tested."
+
+[[entry]]
+id = "PK-04"
+module = "pstack-gates"
+today = "deviation"
+state = "deviation"
+adds_change = true
+code = ["src/engine/policy.rs::save_global_models"]
+tests = [
+  { fn = "tests/models_policy.rs::setup_never_writes_claude_rules_or_agents_md", first = "4595bea6", platforms = ["windows", "linux"] },
+]
+deviation = { ruling = "R13", reason = "Use the existing versioned Chronos model settings writer, preserving Claude and project instruction files.", evidence = ["tests/models_policy.rs::setup_never_writes_claude_rules_or_agents_md"] }

@@ -146,7 +146,7 @@ pub fn adjudicate(
     evidence: Vec<Evidence>,
     reserved: bool,
 ) -> Res<Outcome> {
-    let family = base::family_of(&policy::effective_models(None, store)?.models.core.model);
+    let family = base::family_of(&policy::effective_models(None, store)?.models.core.planning);
     adjudicate_from(codex, store, repo, case, evidence, reserved, family)
 }
 

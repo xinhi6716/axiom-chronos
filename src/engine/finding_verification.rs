@@ -460,7 +460,7 @@ pub(crate) fn run_close_audit(store: &Path) -> Res<Value> {
     }
     sandbox::available().map_err(|reason| Failure::new("sandbox_unavailable", reason))?;
     let models = policy::effective_models(Some(&home), store)?.models;
-    let core = &models.core.model;
+    let core = &models.core.planning;
     let core_family = base::family_of(core);
     if core_family == Family::Unknown {
         return Err(Failure::new("audit_inconclusive", "close audit requires a resolved core family"));
