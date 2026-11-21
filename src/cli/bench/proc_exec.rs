@@ -203,9 +203,6 @@ pub fn execute(
                                 let now = Instant::now();
                                 if now >= dl {
                                     status = "timeout".into();
-                                    let _ = kill_pid_tree(child.id());
-                                    let _ = child.kill();
-                                    let _ = child.wait();
                                     break;
                                 }
                                 let rem = dl.saturating_duration_since(now);

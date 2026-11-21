@@ -73,7 +73,7 @@ pub fn measure(opts: &MeasureOptions) -> Result<Value, String> {
     }
     let timeout = match settings
         .entry("run_timeout_s".to_owned())
-        .or_insert(Value::Null)
+        .or_insert(json!(60.0))
     {
         Value::Null => None,
         other => {

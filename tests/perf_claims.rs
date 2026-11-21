@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
-    process::Command,
     sync::{Arc, Mutex},
 };
 
@@ -88,7 +87,7 @@ fn write_limits(tree: &Path, rules: &Value) -> Vec<u8> {
 
 fn run_axiom_bench(args: &[&str], home: &Path) -> (i32, Value, String) {
     common::enable_sandbox_fixtures();
-    let mut cmd = Command::new(axiom_bin());
+    let mut cmd = axiom::base::proc::cmd(axiom_bin());
     common::set_home(&mut cmd, home);
     cmd.env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .arg("bench")
@@ -1311,16 +1310,59 @@ fn harness_measures_fractions_and_labels_declarations() {
 }
 
 #[test]
+fn command_without_deadline_is_unbounded() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake_axiom, fake_score, _, tariff) = write_fake_bench_scripts(root);
+    let original = fs::read_to_string(&fake_axiom).unwrap();
+    fs::write(
+        &fake_axiom,
+        format!(
+            r#"import sys, time
+if sys.argv[-1] == "init":
+    time.sleep(75)
+    print("finished uncapped init", file=sys.stderr, flush=True)
+{original}"#
+        ),
+    )
+    .unwrap();
+    let out = root.join("out");
+    run_axiom_bench(
+        &[
+            "--axiom", fake_axiom.to_str().unwrap(),
+            "--out", out.to_str().unwrap(),
+            "--repeats", "1",
+            "--workers", "1",
+            "--scorer", fake_score.to_str().unwrap(),
+            "--tariff", tariff.to_str().unwrap(),
+        ],
+        &root.join("home"),
+    );
+    let calls = fs::read_to_string(out.join("run-000/calls.jsonl")).unwrap();
+    let init: Value = serde_json::from_str(calls.lines().next().unwrap()).unwrap();
+    assert_eq!(init["command"], "init");
+    assert_eq!(
+        init["status"], "completed",
+        "default bench must let a fake command finish past the former 60-second cap: {init}"
+    );
+    assert_eq!(init["exit_code"], 0, "uncapped init must exit successfully");
+    assert_eq!(init["stderr"].as_str().unwrap().trim(), "finished uncapped init");
+}
+
+#[test]
 fn configured_deadline_stops_child_and_excludes_partial_run() {
     let temp = common::temp();
     let root = temp.path();
     let slow_axiom = root.join("slow_axiom.py");
     fs::write(
         &slow_axiom,
-        r#"import sys, time
-print("started", flush=True)
-if "status" in sys.argv:
-    time.sleep(10)
+        r#"import os, sys, time
+from pathlib import Path
+if sys.argv[-1] == "init":
+    print(os.getpid(), flush=True)
+    print("init started", file=sys.stderr, flush=True)
+    time.sleep(12)
+    Path("finished-naturally").touch()
 "#,
     )
     .unwrap();
@@ -1331,7 +1373,7 @@ if "status" in sys.argv:
         out: out.clone(),
         repeats: 1,
         workers: 1,
-        method: json!({"run_timeout_s": 1.0}),
+        method: json!({"run_timeout_s": 3.0}),
         scorer_path: Some(fake_score),
         tariff_path: Some(tariff),
         claim: None,
@@ -1344,7 +1386,7 @@ if "status" in sys.argv:
     );
     let registration: Value =
         serde_json::from_str(&fs::read_to_string(out.join("registration.json")).unwrap()).unwrap();
-    assert_eq!(registration["method"]["run_timeout_s"], json!(1.0));
+    assert_eq!(registration["method"]["run_timeout_s"], json!(3.0));
     assert!(
         result["errors"]
             .as_array()
@@ -1356,11 +1398,50 @@ if "status" in sys.argv:
         json!({}),
         "a timed-out repeat cannot contribute any measurement"
     );
-    let calls = fs::read_to_string(out.join("run-000/calls.jsonl")).unwrap_or_default();
+    let calls = fs::read_to_string(out.join("run-000/calls.jsonl")).unwrap();
+    let call: Value = serde_json::from_str(calls.lines().next().unwrap()).unwrap();
+    assert_eq!(call["command"], "init");
+    assert_eq!(call["status"], "timeout");
+    let pid = call["stdout"].as_str().unwrap().trim().parse::<u32>();
     assert!(
-        calls.contains("started"),
-        "the timed-out child's stdout must be preserved in calls.jsonl"
+        pid.as_ref().is_ok_and(|pid| *pid > 0 && call["pid"] == json!(pid)),
+        "timeout log must preserve the PID printed to stdout by the timed-out child: {call}"
     );
+    assert_eq!(call["stderr"].as_str().unwrap().trim(), "init started");
+    let pid = pid.unwrap();
+    assert!(!axiom::base::proc::pid_alive(pid), "timed-out child {pid} must be gone");
+    assert!(
+        !out.join("run-000/repo/finished-naturally").exists(),
+        "bench must terminate the timed-out child before it finishes naturally"
+    );
+}
+
+#[test]
+fn invalid_deadline_is_a_cli_error() {
+    let temp = common::temp();
+    let root = temp.path();
+    let fake_axiom = root.join("not_started.py");
+    fs::write(&fake_axiom, "raise AssertionError('invalid deadline started work')\n").unwrap();
+    let method = root.join("method.json");
+    for value in [1e100, 1e-20] {
+        fs::write(&method, json!({"run_timeout_s": value}).to_string()).unwrap();
+        let out = root.join("out");
+        let (exit, _, stderr) = run_axiom_bench(
+            &[
+                "--axiom", fake_axiom.to_str().unwrap(),
+                "--out", out.to_str().unwrap(),
+                "--method", method.to_str().unwrap(),
+                "--repeats", "1",
+            ],
+            &root.join("home"),
+        );
+        assert_eq!(
+            exit, 2,
+            "an unrepresentable deadline must return a CLI configuration error: {value}, {stderr}"
+        );
+        assert!(stderr.contains("run_timeout_s"), "{stderr}");
+        assert!(!out.exists(), "invalid deadline must fail before starting work");
+    }
 }
 
 #[test]
@@ -1418,6 +1499,36 @@ fn parallel_coupled_builds_observe_distinct_compilers() {
         .collect();
     assert_eq!(targets.len(), 3);
     assert_eq!(got["passed"], true);
+}
+
+#[test]
+fn compiler_probe_refuses_previous_run_evidence() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (_, _, fake_build, _) = write_fake_bench_scripts(root);
+    let out = root.join("probe");
+    let repo = common::repo_root();
+    let first = bench::parallel_builds(
+        &[common::python(), fake_build.to_string_lossy().into_owned()],
+        &out,
+        2,
+        axiom_bin(),
+        Some(&repo),
+    )
+    .unwrap();
+    assert_eq!(first["passed"], true, "the first probe must record real fake compiler activity");
+
+    let second = bench::parallel_builds(
+        &[common::python(), "-c".into(), "pass".into()],
+        &out,
+        2,
+        axiom_bin(),
+        Some(&repo),
+    );
+    assert!(
+        !second.as_ref().is_ok_and(|result| result["passed"] == true),
+        "a probe with no new compiler activity must not pass on a prior run: {second:?}"
+    );
 }
 
 #[test]
