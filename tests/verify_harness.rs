@@ -635,7 +635,7 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
     let patched = r.commit();
     r.write("surface.txt", "owner's uncommitted value");
     let runner = r.temp.path().join("runner.py");
-    fs::write(&runner, "import pathlib, sys\ns = pathlib.Path('surface.txt').read_text()\nprint(s)\nsys.exit(s != 'fixed')\n").unwrap();
+    fs::write(&runner, "import json, pathlib, sys\ns = pathlib.Path('surface.txt').read_text()\nprint(json.dumps(dict(symptom_present=s != 'fixed', end_state=s)))\nsys.exit(s != 'fixed')\n").unwrap();
     let argv = [common::python(), runner.to_string_lossy().into_owned()];
     let execution = execution(Duration::from_secs(30));
     let result =
@@ -664,6 +664,61 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
         matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &["surface.txt"], &argv, &execution),
         Err(e) if e.kind == "git"),
         "failed git resolution must stop verification"
+    );
+}
+
+#[test]
+fn verify_mode_requires_a_baseline_symptom_after_launch() {
+    let r = Repo::new();
+    let base = git(&r.root, &["rev-parse", "HEAD"]);
+    r.write("surface.txt", "fixed");
+    let patched = r.commit();
+    let argv = [
+        common::python(),
+        "-c".into(),
+        r#"
+import json, pathlib, sys
+if pathlib.Path('surface.txt').read_text() != 'fixed':
+    sys.exit('could not start application')
+print(json.dumps(dict(symptom_present=False, end_state='opened')))
+"#.into(),
+    ];
+    let result = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &["surface.txt"], &argv,
+        &execution(Duration::from_secs(30)),
+    );
+    assert!(
+        matches!(&result, Ok(row) if row["outcome"] == "inconclusive"
+            && row["base"][0]["exit"] == 1 && row["base"][1]["exit"] == 1
+            && row["patched"][0]["exit"] == 0 && row["patched"][1]["exit"] == 0),
+        "two matching startup failures must not establish the baseline symptom: {result:?}"
+    );
+}
+
+#[test]
+fn verify_mode_requires_a_patched_symptom_observation() {
+    let r = Repo::new();
+    let base = git(&r.root, &["rev-parse", "HEAD"]);
+    r.write("surface.txt", "fixed");
+    let patched = r.commit();
+    let argv = [
+        common::python(),
+        "-c".into(),
+        r#"
+import json, pathlib, sys
+if pathlib.Path('surface.txt').read_text() != 'fixed':
+    print(json.dumps(dict(symptom_present=True, end_state='dialog stuck')))
+    sys.exit(1)
+print('started, but did not observe the reported path')
+"#.into(),
+    ];
+    let result = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &["surface.txt"], &argv,
+        &execution(Duration::from_secs(30)),
+    );
+    assert!(
+        matches!(&result, Ok(row) if row["outcome"] == "inconclusive"),
+        "successful exits without patched symptom evidence must remain inconclusive: {result:?}"
     );
 }
 
@@ -744,7 +799,7 @@ fn verify_mode_refuses_implicit_fixture_change() {
     let r = Repo::new();
     r.write(
         "verification/check.py",
-        "import pathlib, sys\nexpected = pathlib.Path('data/expected.txt').read_text()\nsys.exit(pathlib.Path('surface.txt').read_text() != expected)\n",
+        "import json, pathlib, sys\nexpected = pathlib.Path('data/expected.txt').read_text()\nstate = pathlib.Path('surface.txt').read_text()\nprint(json.dumps(dict(symptom_present=state != expected, end_state=state)))\nsys.exit(state != expected)\n",
     );
     r.write("data/expected.txt", "fixed");
     let base = r.commit();
@@ -798,7 +853,7 @@ fn verify_mode_reuses_published_result_after_interruption() {
     let argv = [
         common::python(),
         "-c".into(),
-        "import pathlib, sys; sys.exit(pathlib.Path('surface.txt').read_text() != 'fixed')".into(),
+        "import json, pathlib, sys; s = pathlib.Path('surface.txt').read_text(); print(json.dumps(dict(symptom_present=s != 'fixed', end_state=s))); sys.exit(s != 'fixed')".into(),
     ];
     let run = execution(Duration::from_secs(30));
     let first = harness::verify_existing_fix(

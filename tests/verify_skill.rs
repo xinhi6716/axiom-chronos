@@ -560,6 +560,49 @@ fn cli_setup_reserves_builtin_verification_id() {
 }
 
 #[test]
+fn cli_setup_recovers_with_corrected_cleanup_after_failure() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let fixture = p.repo.join("fixture.py");
+    let body = fs::read_to_string(&fixture).unwrap()
+        .replace("    (out / 'app').write_text('ready')",
+            "    with pathlib.Path('../resource').open('x') as resource:\n        resource.write(out.name)\n    (out / 'app').write_text('ready')")
+        .replace("    (out / 'app').unlink()",
+            "    resource = pathlib.Path('../resource')\n    assert resource.read_text() == out.name\n    resource.unlink()\n    (out / 'app').unlink()");
+    fs::write(fixture, body).unwrap();
+    let declaration = p.repo.join(".axiom/verify-project.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&declaration).unwrap()).unwrap();
+    let corrected = spec["commands"]["cleanup"].clone();
+    let missing = p.temp.path().join("missing-cleanup.exe");
+    spec["commands"]["cleanup"] = json!([missing]);
+    fs::write(declaration, spec.to_string()).unwrap();
+    assert!(p.cli_setup().status.success());
+    let first = verify_harness::proof(&p.store).unwrap().unwrap();
+    assert!(
+        first["e04_proof"]["checks"].as_array().unwrap().iter().any(|check|
+            check["check"] == "cleanup" && check["status"] == "NOT_RUN"),
+        "the first setup must record the missing Cleanup: {first:?}"
+    );
+    let resource = p.temp.path().join("resource");
+    let old_run = fs::read_to_string(&resource).unwrap();
+    let old_dir = p.store.join("verify/runs").join(old_run);
+    assert!(old_dir.join("app").is_file());
+
+    spec["commands"]["cleanup"] = corrected;
+    fs::write(p.repo.join(".axiom/verify/driver.json"), spec.to_string()).unwrap();
+    let restarted = p.cli_setup();
+    let proof = verify_harness::proof(&p.store);
+    assert!(
+        restarted.status.success()
+            && !resource.exists() && !old_dir.join("app").exists()
+            && matches!(&proof, Ok(Some(row)) if row["e04_proof"]["status"] == "PASS"
+                && row["e04_proof"]["artifact"].as_str().is_some_and(|path|
+                    !p.store.join(path).starts_with(&old_dir))),
+        "corrected Cleanup must retire the failed run's resources before setup publishes a fresh PASS: {restarted:?}, {proof:?}"
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn cli_setup_recovers_driver_after_supervisor_is_killed() {
     use std::{thread, time::{Duration, Instant}};
