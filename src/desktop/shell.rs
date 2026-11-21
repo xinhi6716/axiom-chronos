@@ -243,8 +243,8 @@ pub struct Shell {
 
 impl Shell {
     /// Plays the launch over this window.
-    pub fn with_launch(mut self, launch: Launch) -> Self {
-        self.launch = launch;
+    pub fn with_launch(mut self, launch: impl Into<Launch>) -> Self {
+        self.launch = launch.into();
         self
     }
 
@@ -613,6 +613,7 @@ impl Render for Shell {
             let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
             launch::overlay(s, w, h, self.rail_portrait.get(), super::theme::night())
                 .id("launch")
+                .test_support()
         });
         motion.finish(window);
         div()

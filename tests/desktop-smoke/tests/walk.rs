@@ -383,6 +383,20 @@ fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
 }
 
 #[gpui_kit::test]
+fn focus_panel_takes_precedence_over_research(cx: &mut TestAppContext) {
+    let _home = TestHome::audit2("research-focus");
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), seed_pair);
+    cx.update_window(window, |_, w, cx| w.click("nav-research", cx)).unwrap();
+    frame(cx, window);
+    assert!(shown(cx, window, "research.page"), "Research opens from the rail");
+    press(cx, window, FOCUS);
+    assert_focus(cx, window, &state, FocusPanel::Graph);
+    assert!(!shown(cx, window, "research.page"), "Focus hides the open Research page");
+    press(cx, window, FOCUS);
+    assert!(shown(cx, window, "research.page"), "leaving Focus returns to Research");
+}
+
+#[gpui_kit::test]
 fn density_global_falls_back_sets_and_returns(cx: &mut TestAppContext) {
     let _home = TestHome::new("density-global");
     let (window, _) = open_with(cx, Store::open(true).unwrap(), |s| s.view = Screen::Wishes);
@@ -941,6 +955,10 @@ fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'
         let invoker = focused(cx, window);
         open_menu_keys(cx, window);
         assert!(shown(cx, window, "popup-menu"), "Shift+F10 opens the focused council graph's unit menu");
+        let graph_owns_menu = cx.update_window(window, |_, window, _| {
+            window.find("popup-menu").path().contains(&ElementId::from(panel))
+        }).unwrap();
+        assert!(graph_owns_menu, "the council graph owns the menu opened by Shift+F10");
         assert_menu(cx, window, UNIT_MENU);
         return invoker;
     }
@@ -1514,6 +1532,28 @@ fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
         assert_full(app, main);
         assert_eq!(app.windows(), vec![main], "both Back and Close remove the Mini window");
     }
+}
+
+#[gpui_kit::test]
+fn cancelling_close_in_mini_keeps_both_windows(cx: &mut TestAppContext) {
+    let _home = TestHome::audit2("mini-close-cancel");
+    let (main, _) = open_with(cx, Store::open(true).unwrap(), |s| {
+        seed_pair(s);
+        s.runs[1].hosted = true;
+    });
+    press(cx, main, MINI);
+    let mini = mini_window(cx, main);
+    assert!(!gpui_kit::VisualTestContext::from_window(main, cx).simulate_close());
+    frame(cx, main);
+    assert!(shown(cx, main, "keep-working"), "the active wish prompts before closing");
+    let cancel = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.update_window(main, |_, window, cx| window.click("keep-working", cx))
+    }));
+    assert!(matches!(cancel, Ok(Ok(()))), "cancelling close in Mini avoids unsupported native minimize");
+    frame(cx, main);
+    assert!(!shown(cx, main, "keep-working"), "the close prompt is dismissed");
+    assert_eq!(prefs(cx).mode, "Mini");
+    assert!(cx.windows().contains(&mini) && cx.windows().contains(&main));
 }
 
 #[gpui_kit::test]

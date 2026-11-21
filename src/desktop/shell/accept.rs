@@ -29,20 +29,6 @@ fn shell_target_states_prepare_the_declared_view() {
 }
 
 #[test]
-fn first_frame_input_reaches_the_shell_and_is_reported() {
-    let source = include_str!("../shell.rs");
-    let skip = source.split("fn skip_launch(").nth(1).unwrap().split("fn nav_item(").next().unwrap();
-    assert!(skip.find("crate::desktop::perf::interactive(cx)").unwrap() < skip.find("self.launch.playing").unwrap());
-    let render = source.split("impl Render for Shell").nth(1).unwrap();
-    let mouse = render.split(".capture_any_mouse_down(").nth(1).unwrap().split("}))").next().unwrap();
-    let key = render.split(".capture_key_down(").nth(1).unwrap().split("}))").next().unwrap();
-    assert!(mouse.contains("this.skip_launch(cx)"));
-    assert!(key.contains("this.skip_launch(cx)"));
-    assert!(!key.contains("stop_propagation"));
-    assert!(!render.contains(".occlude()"));
-}
-
-#[test]
 fn shell_targets_reject_mismatched_descriptors_without_changing_the_state() {
     use crate::desktop::targets::{self, CaptureState, Opening};
 

@@ -6,11 +6,78 @@ use axiom::desktop::{demo, i18n, theme, Shell, Store};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Bounds, ElementId, Point, TestAppContext, WindowBounds, WindowOptions};
+use std::{fs, sync::Mutex, thread, time::{Duration, Instant}};
 
 const SCREENS: [Screen; 5] = [Screen::Run, Screen::Wishes, Screen::Memory, Screen::Usage, Screen::Doctor];
+static INPUT_TESTS: Mutex<()> = Mutex::new(());
+
+#[gpui_kit::test]
+fn first_frame_input_reaches_the_shell_and_is_reported(cx: &mut TestAppContext) {
+    let _input = INPUT_TESTS.lock().unwrap_or_else(|error| error.into_inner());
+    let log = tempfile::tempdir().unwrap();
+    let path = log.path().join("interactive.jsonl");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).expect("open temporary settings"));
+    });
+    for (target, shortcut, expected) in [
+        ("ctrl-k", true, Some("palette-results")),
+        ("x", true, None),
+        ("nav-research", false, Some("research.page")),
+    ] {
+        let state = cx.new(|_| {
+            let mut state = demo::state();
+            state.reduce_motion = false;
+            state
+        });
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Shell::new(state, false, window, cx).with_launch(Instant::now()))
+            })
+        }).expect("open the headless shell");
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("launch").is_some(), "the intro is present on the first frame");
+            if target == "ctrl-k" {
+                axiom::desktop::perf::install(path.clone(), Instant::now(), cx);
+            }
+            if shortcut {
+                w.press(target, cx);
+            } else {
+                w.click(target, cx);
+            }
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            if let Some(expected) = expected {
+                assert!(w.try_find(expected).is_some(), "first-frame input {target} reaches its control");
+            }
+            assert!(w.try_find("launch").is_none(), "first-frame input {target} ends the intro");
+            w.remove_window();
+        }).unwrap();
+        if target == "ctrl-k" {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let reported = loop {
+                let record = fs::read_to_string(&path).unwrap_or_default();
+                if record.lines().any(|line| line.contains("\"t\":\"interactive\"")) {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert!(reported, "the first-frame bound shortcut writes the interactive marker");
+        }
+    }
+}
 
 #[gpui_kit::test]
 fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
+    let _input = INPUT_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
