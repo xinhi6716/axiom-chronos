@@ -72,6 +72,76 @@ fn packet_deterministic_for_store_state() {
 }
 
 #[test]
+fn packet_uses_the_shipped_registry_budget() {
+    let (_home, store) = fixture("Keep the packet small");
+    let packet = orch::packet::packet(&store).unwrap();
+    assert!(
+        packet.contains("PACKET BUDGET: budget.core-packet (4000 estimated tokens)"),
+        "the packet reports the bound selected from the shipped registry"
+    );
+}
+
+#[test]
+fn packet_names_a_live_supervisor_ticket() {
+    let (_home, store) = fixture("Pick a direction");
+    let events = [
+        ("core_decision_pending", json!({"id":"prior","role":"core"})),
+        ("decision_resolved", json!({"id":"prior","role":"core"})),
+        ("core_decision_pending", json!({"id":"current","role":"core"})),
+    ];
+    for (kind, data) in events {
+        orch::events::append_event(&store, kind, None, None, data).unwrap();
+    }
+    let packet = orch::packet::packet(&store).unwrap();
+    assert!(
+        packet.contains("PENDING DECISION: current (core)"),
+        "the packet identifies the live supervisor ticket after skipping the resolved ticket"
+    );
+}
+
+#[test]
+fn supervised_result_is_applied_once() {
+    let (_home, store) = fixture("Record the proposed direction");
+    let row = json!({
+        "id":"plan/core", "role":"core", "unit":null,
+        "answer":{"decision":"retain the interface","reason":"compatibility"}
+    });
+    let record = |status, detail| {
+        orch::events::append_event(
+            &store, "supervisor_decision", None, None,
+            json!({"id":"plan/core","role":"core","status":status,"detail":detail}),
+        ).unwrap()
+    };
+    assert!(orch::decide::decide(&store, &row).is_err(), "an unrecorded answer cannot apply");
+    orch::events::append_event(
+        &store, "core_decision_pending", None, None, json!({"id":"plan/core","role":"core"}),
+    ).unwrap();
+    record("STARTED", json!(null));
+    let result = record("RESULT", json!({"row":row}));
+
+    std::thread::scope(|scope| {
+        let one = scope.spawn(|| orch::decide::decide(&store, &row));
+        let two = scope.spawn(|| orch::decide::decide(&store, &row));
+        for attempt in [one, two] {
+            let applied = attempt.join().unwrap();
+            assert!(applied.is_ok(), "the persisted supervisor answer applies through the real decide entry: {applied:?}");
+        }
+    });
+
+    let log = fs::read_to_string(store.join("decisions.tsv")).unwrap();
+    assert_eq!(log.lines().count(), 2, "concurrent replay writes one TSV row");
+    assert!(log.contains(&format!("events.jsonl#{}", result.seq)), "the row points to its persisted result");
+    let resolved = orch::events::read_events(&store, 0).unwrap().into_iter()
+        .filter(|event| event.kind == "decision_resolved").collect::<Vec<_>>();
+    assert_eq!(resolved.len(), 1, "concurrent replay records one resolution");
+    assert_eq!(resolved[0].data["id"], "plan/core");
+    let mut different = row;
+    different["answer"]["decision"] = json!("replace the interface");
+    assert!(orch::decide::decide(&store, &different).is_err(), "an ID cannot apply a different answer");
+    assert_eq!(fs::read_to_string(store.join("decisions.tsv")).unwrap(), log);
+}
+
+#[test]
 fn cli_packet_inlines_a_wish_that_fits_with_the_decision() {
     let wish = "exact wish line\n".repeat(143);
     let (home, store) = fixture(&wish);
