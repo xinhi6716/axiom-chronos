@@ -86,6 +86,7 @@ pub struct ReviewInput<'a> {
 }
 
 pub fn run(input: &ReviewInput<'_>, lanes: &[Lane]) -> Res<Vec<LaneFinding>> {
+    base::require_slug("unit", input.unit)?;
     let mut requested = lanes.to_vec();
     if !requested.contains(&Lane::CommentSicko) && !input.packet.verified_tree.is_empty() {
         match adds_comments(input.repo, &input.packet) {
@@ -210,45 +211,52 @@ pub fn run_with_probe(
             let mut dropped = Vec::new();
             let mut covered = BTreeSet::new();
             let mut cleared = false;
-            for f in reply {
-                if lane == Lane::BlastRadius && f.severity == "cleared" {
-                    if safety_proof(repo, &f)? {
-                        cleared = true;
+            let checked = (|| -> Res<()> {
+                for f in reply {
+                    if lane == Lane::BlastRadius && f.severity == "cleared" {
+                        if safety_proof(repo, &f)? {
+                            cleared = true;
+                            if let Some((path, _)) = f.location.as_deref().and_then(|location| location.rsplit_once(':')) {
+                                covered.insert(path.replace('\\', "/"));
+                            }
+                            kept.push(json!({"safety_fact":f}));
+                        } else {
+                            dropped.push(json!({"finding":f,"reason":"not_reproduced"}));
+                        }
+                        continue;
+                    }
+                    if lane == Lane::Adversary || lane == Lane::BlastRadius {
+                        let Some(signature) = proof(repo, &f)? else {
+                            let reason = if f.command.is_none() { "no_command" } else { "not_reproduced" };
+                            dropped.push(json!({"finding":f,"reason":reason}));
+                            continue;
+                        };
+                        let next = findings.len();
                         if let Some((path, _)) = f.location.as_deref().and_then(|location| location.rsplit_once(':')) {
                             covered.insert(path.replace('\\', "/"));
                         }
-                        kept.push(json!({"safety_fact":f}));
+                        let index = *signatures.entry(signature.clone()).or_insert(next);
+                        kept.push(json!({"signature":signature,"finding":f}));
+                        if index == next {
+                            findings.push(f);
+                        }
                     } else {
-                        dropped.push(json!({"finding":f,"reason":"not_reproduced"}));
-                    }
-                    continue;
-                }
-                if lane == Lane::Adversary || lane == Lane::BlastRadius {
-                    let Some(signature) = proof(repo, &f)? else {
-                        let reason = if f.command.is_none() { "no_command" } else { "not_reproduced" };
-                        dropped.push(json!({"finding":f,"reason":reason}));
-                        continue;
-                    };
-                    let next = findings.len();
-                    if let Some((path, _)) = f.location.as_deref().and_then(|location| location.rsplit_once(':')) {
-                        covered.insert(path.replace('\\', "/"));
-                    }
-                    let index = *signatures.entry(signature.clone()).or_insert(next);
-                    kept.push(json!({"signature":signature,"finding":f}));
-                    if index == next {
+                        kept.push(json!({"finding":f}));
                         findings.push(f);
                     }
-                } else {
-                    kept.push(json!({"finding":f}));
-                    findings.push(f);
                 }
-            }
-            if lane == Lane::BlastRadius && (!cleared || dependents.iter().any(|(path, _)| !covered.contains(path))) {
-                let reason = "blast radius requires a successful safety check and evidence for each dependent";
+                if lane == Lane::BlastRadius && (!cleared || dependents.iter().any(|(path, _)| !covered.contains(path))) {
+                    let reason = "blast radius requires a successful safety check and evidence for each dependent";
+                    return Err(Failure::new("blast_radius_unproven", reason));
+                }
+                Ok(())
+            })();
+            if let Err(error) = checked {
                 lane_event(store, unit, lane, "failed", json!({
-                    "model":model,"reason":reason,"pack":plan,"kept":kept,"dropped":dropped,
+                    "model":model,"error_kind":error.kind,"reason":error.message,
+                    "pack":plan,"kept":kept,"dropped":dropped,
                 }))?;
-                return unavailable_lanes(store, unit, &lanes[index + 1..], Failure::new("blast_radius_unproven", reason));
+                return unavailable_lanes(store, unit, &lanes[index + 1..], error);
             }
             lane_event(store, unit, lane, "completed", json!({
                 "model":model,"alias":alias.then_some(seat),"effort":effort,"pack":plan,"kept":kept,"dropped":dropped,

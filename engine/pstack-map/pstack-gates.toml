@@ -228,7 +228,7 @@ module = "pstack-gates"
 today = "partial"
 state = "planned"
 owner = "pstack-gates + ro-sandbox"
-remaining = "Require recorded before/after proof for each installed lane. Sandbox refusal and a matching failure rerun are tested."
+remaining = "Wire the production review and close entries and require strict confinement at launch. Confined Codex and Claude seats, sandbox refusal and a matching failure rerun have local coverage."
 
 [[entry]]
 id = "PK-04"
