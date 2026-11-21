@@ -16,7 +16,6 @@ use gpui_kit::{
 
 const PAGE_SIZE: usize = 20;
 const T: Table = &[
-    ("No research open or indexing", "尚未開啟研究或正在建立索引"),
     (
         "Page {physical} (printed {printed})",
         "第 {physical} 頁（印刷頁碼 {printed}）",
@@ -172,10 +171,7 @@ impl EvidencePanel {
             .gap(gap)
             .text_color(colors.text);
         if matches!(wb.load, super::LoadState::NoResearch) {
-            return panel.child(
-                tr(lang, "No research open or indexing")
-                    .test_text(tr(lang, "No research open or indexing")),
-            );
+            return panel.child(super::empty_state(lang));
         }
         let mut switches = div().flex().gap(gap);
         for (name, label, raw) in [("literature", "Literature", false), ("raw", "Raw", true)] {

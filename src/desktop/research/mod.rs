@@ -658,6 +658,10 @@ fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
         .child(text.clone().test_text(text))
 }
 
+fn empty_state(lang: Lang) -> impl IntoElement {
+    marked("research-load", load_text(&LoadState::NoResearch, lang))
+}
+
 fn form_ref(root: &str, store: &str) -> Option<ResearchRef> {
     let root = root.trim();
     if root.is_empty() {

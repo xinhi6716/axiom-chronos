@@ -13,7 +13,6 @@ use gpui_kit::{
 use std::path::PathBuf;
 
 const T: Table = &[
-    ("No research open", "尚未開啟研究"),
     ("Destination", "目的地"),
     ("Enter a destination", "請輸入目的地"),
     ("Export CSV", "匯出 CSV"),
@@ -101,7 +100,7 @@ impl ExportsPanel {
                 tr(lang, "Vault and memory are not in this version").into(),
             ));
         if !matches!(wb.load, LoadState::Ready) {
-            return panel.child(marked("research-load", tr(lang, "No research open").into()));
+            return panel.child(super::empty_state(lang));
         }
         let dest_input = self.dest.clone();
         let left_content = div()

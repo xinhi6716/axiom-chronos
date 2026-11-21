@@ -41,7 +41,6 @@ const T: Table = &[
     ("Failed", "失敗"),
     ("Duplicate", "重複"),
     ("Group", "群組"),
-    ("No research open", "尚未開啟研究"),
 ];
 fn tr(lang: Lang, key: &'static str) -> &'static str {
     translate(lang, T, key)
@@ -145,6 +144,9 @@ impl SourcesPanel {
             .flex_col()
             .w_full()
             .gap(gap);
+        if matches!(wb.load, LoadState::NoResearch) {
+            return panel.child(super::empty_state(lang));
+        }
         if wb.map_pending {
             return panel.child(marked(
                 "research-sources-loading",
@@ -191,10 +193,7 @@ impl SourcesPanel {
                 LoadState::Failed { message, .. } => {
                     format!("{}: {message}", tr(lang, "Sources could not be loaded"))
                 }
-                LoadState::Opening | LoadState::Indexing { .. } | LoadState::Ready => {
-                    tr(lang, "Loading sources…").into()
-                }
-                _ => tr(lang, "No research open").into(),
+                _ => tr(lang, "Loading sources…").into(),
             };
             return panel.child(marked("research-sources-status", text));
         }
