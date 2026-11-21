@@ -130,6 +130,7 @@ for line in sys.stdin:
     request = json.loads(line)
     if 'id' not in request: continue
     if request.get('method') == 'model/list':
+        print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'method': 'model/list'}), file=sys.stderr, flush=True)
         time.sleep(2)
         result = {'data': []}
     else:
