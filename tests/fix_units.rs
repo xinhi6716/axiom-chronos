@@ -177,9 +177,10 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     let next = axiom::orch::snapshot(repo, &scope);
     append_evidence(p, "fix2", &row("verify", &next, 0)).unwrap();
     let before = fs::read(&log).unwrap();
-    assert!(decide().is_err_and(|e| e.kind == "premise_check")
+    let stale = decide();
+    assert!(stale.as_ref().is_err_and(|e| e.kind == "premise_check")
         && fs::read(&log).unwrap() == before,
-        "a new VERIFY must invalidate the old premise before another model call");
+        "a new VERIFY must invalidate the old premise before another model call: {stale:?}");
     assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
         "a ruling cannot waive findings after its premise becomes stale");
     brief_gate::pre_review_lint(p, "fix2", repo).unwrap();

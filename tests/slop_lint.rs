@@ -418,7 +418,7 @@ fn s04_accepts_a_registered_ignore() {
     repo.write(
         "engine/arch/ignored.toml",
         concat!(
-            "[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
+            "version = 1\n[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
             "reason = \"manual\"\nowner = \"release\"\n",
             "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
         ),
@@ -734,7 +734,7 @@ fn a_two_thousand_line_diff_takes_under_one_second() {
     repo.write(
         "engine/arch/ignored.toml",
         concat!(
-            "[[ignore]]\nfile = \"src/a.rs\"\ntest = \"registered\"\n",
+            "version = 1\n[[ignore]]\nfile = \"src/a.rs\"\ntest = \"registered\"\n",
             "reason = \"manual\"\nowner = \"release\"\n",
             "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
         ),

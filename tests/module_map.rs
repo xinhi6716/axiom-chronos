@@ -664,3 +664,43 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
     write(p, "modules.md", &map(plain, plain));
     assert_eq!(call(p, &["map"], false).exit_code, 0);
 }
+
+#[test]
+fn desktop_module_without_surface_accept_refused() {
+    let fixture = |surface: &str, driver: &str, accept: &str| {
+        format!("## engine\nPURPOSE test\nKIND investigation\nPATHS src/main.rs\nDEPENDS none\nCONTRACT shape\nSURFACE {surface}\n{driver}ACCEPT src/main.rs `{accept}`\n")
+    };
+    for surface in ["desktop", "cli"] {
+        for driver in ["", "SURFACE_ACCEPT cargo test --test driver\n"] {
+            let text = fixture(surface, driver, "cargo test --test unit");
+            let issues = axiom::orch::lint_map(&text, None, None);
+            assert!(issues.iter().any(|issue| issue.kind == "surface_accept_required"),
+                "{surface} must execute its declared driver: {issues:?}");
+        }
+    }
+    let text = fixture("desktop", "SURFACE_ACCEPT cargo test --test driver\n",
+        "cargo test --test unit && cargo test --test driver");
+    assert!(axiom::orch::lint_map(&text, None, None).is_empty(), "matching driver step is accepted");
+    let parsed = axiom::orch::parse_map(&text).unwrap();
+    assert_eq!(parsed.modules[0].surface.unwrap().as_str(), "desktop");
+    assert_eq!(parsed.modules[0].surface_accept.as_ref().unwrap().argv,
+        ["cargo", "test", "--test", "driver"]);
+}
+
+#[test]
+fn surface_map_without_harness_requires_generation_module() {
+    axiom::cli::compose::compose();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/main.rs"), "fn main() {}").unwrap();
+    let text = "## engine\nPURPOSE test\nPATHS src/main.rs\nDEPENDS none\nCONTRACT shape\nSURFACE cli\nSURFACE_ACCEPT cargo test --test driver\nACCEPT src/main.rs `cargo test --test driver`\n";
+    let lint = |text| axiom::orch::lint_map(text, None, Some(repo.path()));
+    let issues = lint(text);
+    let offer = issues.iter().find(|issue| issue.kind == "verify_generation_module_missing")
+        .unwrap_or_else(|| panic!("surface change must get the generate-and-prove module: {issues:?}"));
+    assert!(offer.message.contains("axiom orch setup prove --repo ."), "{offer:?}");
+    let amended = format!("{text}{}", offer.message);
+    assert!(lint(&amended).is_empty(), "adding the offered module satisfies the gate: {:?}", lint(&amended));
+    let investigation = text.replace("PURPOSE", "KIND investigation\nPURPOSE");
+    assert!(lint(&investigation).is_empty(), "investigation remains exempt");
+}

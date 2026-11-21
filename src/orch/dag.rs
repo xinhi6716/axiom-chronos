@@ -173,13 +173,7 @@ impl Phase {
         if track == "scaffold" {
             return Self::Scaffold;
         }
-        match brief.and_then(|b| {
-            b.text
-                .lines()
-                .skip_while(|line| !field(line, "GOAL"))
-                .take_while(|line| !field(line, "CONTEXT"))
-                .find_map(|line| line.strip_prefix("KIND ").map(str::trim))
-        }) {
+        match brief.and_then(super::unit_kind) {
             Some("scaffold") => Self::Scaffold,
             Some("remove") => Self::Remove,
             Some("cleanup") => Self::Cleanup,
@@ -418,13 +412,16 @@ fn critical_paths(pending: &[bool], edges: &[Prerequisites]) -> Vec<usize> {
     chain
 }
 
-fn risk(unit: &str, module: Option<&Module>, brief: Option<&Brief>) -> usize {
+pub(crate) fn routed_risk<'a>(unit: &str, module: Option<&'a Module>, brief: Option<&'a Brief>) -> Option<&'a str> {
     let route = module.and_then(|m| {
         m.routing.iter().find(|r| r.key == unit)
             .or_else(|| m.routing.iter().find(|r| r.key == "default"))
     });
-    let risk = route.map(|r| r.risk.as_str()).or_else(|| brief.and_then(|b| b.risk.as_deref()));
-    match risk {
+    route.map(|r| r.risk.as_str()).or_else(|| brief.and_then(|b| b.risk.as_deref()))
+}
+
+fn risk(unit: &str, module: Option<&Module>, brief: Option<&Brief>) -> usize {
+    match routed_risk(unit, module, brief) {
         Some("novel") => 4,
         Some("prior_failure") => 3,
         Some("state_machine") => 2,
@@ -466,6 +463,10 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn rejected_brief(&self, unit: &str) -> bool {
+        self.rejected.iter().any(|rejection| rejection.unit == unit)
+    }
+
     pub(super) fn record_rejections(&self, store: &Path, history: &[events::Event]) -> Res<()> {
         const KIND: &str = "unit_brief_rejected";
         for BriefRejection { unit, module, failure } in &self.rejected {

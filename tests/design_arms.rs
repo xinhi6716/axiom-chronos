@@ -1261,3 +1261,18 @@ fn prototype_gate_keeps_incomplete_decisions_parked() {
             "incomplete prototype evidence stays parked by the shared rule: {error:?}");
     }
 }
+
+#[test]
+fn library_arena_command_uses_explicit_store() {
+    axiom::cli::compose::compose();
+    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "candidates available: {}", detail(&out));
+    case.write("synthesis.json", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    let note = case.path().join("synthesis.json");
+    let args = ["arena", "close", "--id", "case", "--synthesis", note.to_str().unwrap()]
+        .map(str::to_owned);
+    let out = axiom::orch::commands::run_extra(&case.store(), &args, false).unwrap();
+    assert_eq!(out.exit_code, 0, "library dispatch must use its store argument: {out:?}");
+    assert!(case.record().is_some(), "explicit store receives the closed arena");
+}

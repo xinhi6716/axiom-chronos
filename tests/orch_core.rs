@@ -230,7 +230,11 @@ fn adoption_map_names_mechanisms_tests_and_pending_owners() {
     let test_ref = regex::Regex::new(r#"fn\s*=\s*"([^"]+)::(\w+)""#).unwrap();
     let code_ref = regex::Regex::new(r#""(src/[^"]+\.rs)::(\w+)""#).unwrap();
     let mut sections = map.split("[[entry]]");
-    let related = sections.next().unwrap().lines().map(str::trim).filter(|l| l.starts_with("{ id = "));
+    sections.next().unwrap();
+    let shared = include_str!("../engine/pstack-map/pstack-drift-guard.toml")
+        .split_once("orch_core_related = [").unwrap().1
+        .split_once("\n]").unwrap().0;
+    let related = shared.lines().map(str::trim).filter(|l| l.starts_with("{ id = "));
     let records: Vec<_> = related.chain(sections).collect();
     for (id, owners) in [("PR-14", &["supervise", "receipts", "accept-gate"][..]),
         ("PL-107", &["playbook-router", "investigate"][..])] {

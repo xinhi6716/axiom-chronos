@@ -150,6 +150,22 @@ fn check_input(store: &Path, text: &str) -> Res<()> {
 
 pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     check_input(store, text)?;
+    if text
+        .lines()
+        .take_while(|line| field(line, "CONTEXT").is_none())
+        .any(|line| field(line, "RACE").is_some() || field(line, "RACE_ARM").is_some())
+    {
+        return Err(Failure::new("planned", "race-dispatch planned (3.1)"));
+    }
+    if let Ok(brief) = parse_brief(text) {
+        if super::unit_kind(&brief) == Some("prototype") {
+            if brief.decision.is_none() {
+                return Err(Failure::new("prototype_decision_required", "prototype briefs require DECISION"));
+            }
+            let root = crate::base::arena::scratch_root(store)?;
+            crate::base::arena::require_prototype_scope(&root, &brief.scope)?;
+        }
+    }
     let map_path = store.join("modules.md");
     let map_text = match std::fs::read_to_string(&map_path) {
         Ok(text) => text,

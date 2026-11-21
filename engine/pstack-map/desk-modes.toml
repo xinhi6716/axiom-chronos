@@ -1,20 +1,7 @@
 [[entry]]
-id = "AU-05"
-module = "desk-modes"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/routines/followup/issues.rs::poll_repro", "src/routines/followup/issues.rs::check_fix", "src/routines/followup/issues.rs::open_draft", "src/routines/runner.rs::status"]
-tests = [
-  { fn = "tests/routines_pstack.rs::repro_expires_with_no_verdict_without_posting", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::routine_pr_always_draft_with_evidence_body", first = "beta1-red" },
-]
-deviation = { reason = "Run records replace the Slack operations thread", evidence = ["tests/routines_pstack.rs::repro_expires_with_no_verdict_without_posting"], ruling = "R13" }
-
-[[entry]]
 id = "GD-70"
 module = "desk-modes"
-today = "present"
+today = "mechanism"
 state = "mechanism"
 adds_change = false
 code = ["src/desktop/shell/modes/routine.rs"]

@@ -698,8 +698,8 @@ pub fn read_record(store: &Path, scope: &str) -> Res<Option<ArenaRecord>> {
     Ok(closed)
 }
 
-pub fn command(args: &[String]) -> i32 {
-    if let Err(e) = run_command(args) {
+pub fn command(store: &Path, args: &[String]) -> i32 {
+    if let Err(e) = run_command(store, args) {
         eprintln!("axiom: {e}");
         return 2;
     }

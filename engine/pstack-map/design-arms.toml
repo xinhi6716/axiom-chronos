@@ -215,16 +215,3 @@ tests = [
   { fn = "tests/arena.rs::partitioned_task_refused_with_swarm_route", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::race_brief_rejects_rubric_graft_close", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
-
-[[entry]]
-id = "PO-11"
-module = "design-arms"
-today = "partial"
-state = "planned"
-adds_change = true
-owner = "briefs + design-arms"
-remaining = "Deliver the dependent plan-schema premise gate and production prototype evidence. The arena supplies parallel isolated outputs."
-code = ["src/engine/arena.rs"]
-tests = [
-  { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
-]

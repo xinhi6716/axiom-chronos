@@ -286,7 +286,7 @@ impl<'a> Context<'a> {
                 "refactoring needs target module layout, types and call graph",
             ),
             "reader-load" => reader_load(s).map(|_| ()),
-            "arms" => arms(s),
+            "arms" => super::arena::unit_arms(s, &self.unit.id, self.unit.kind == "prototype"),
             "map-arena" => {
                 if self
                     .plan

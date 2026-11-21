@@ -8,23 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn command_store() -> Res<PathBuf> {
-    let mut store = std::env::var_os("ORCH_STORE")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let mut argv = std::env::args_os().skip(1);
-    if argv.next().as_deref() == Some(std::ffi::OsStr::new("orch")) {
-        while let Some(arg) = argv.next() {
-            match arg.to_str() {
-                Some("--store") => store = argv.next().map(PathBuf::from),
-                Some("--json" | "--force") => {}
-                _ => break,
-            }
-        }
-    }
-    store.ok_or_else(|| invalid("orch arena requires --store or ORCH_STORE"))
-}
-pub(super) fn run_command(args: &[String]) -> Res<()> {
+pub(super) fn run_command(store: &Path, args: &[String]) -> Res<()> {
     let Some((action, tail)) = args.split_first() else {
         return Err(invalid("expected arena start or close"));
     };
@@ -62,7 +46,6 @@ pub(super) fn run_command(args: &[String]) -> Res<()> {
             .copied()
             .ok_or_else(|| invalid(format!("missing {flag}")))
     };
-    let store = command_store()?;
     if action == "start" {
         let kind = options.get("--kind").copied().unwrap_or("design");
         let id = options
@@ -82,7 +65,7 @@ pub(super) fn run_command(args: &[String]) -> Res<()> {
             references: options.get("--references").map(PathBuf::from),
         };
         let subject = options.get("--scope").copied().unwrap_or(&spec.id);
-        let id = start_subject(&store, subject, &spec, configured_models(&store)?)?;
+        let id = start_subject(store, subject, &spec, configured_models(store)?)?;
         let run: Run = load(&store.join("arena").join(&id).join("ready.json"))?
             .ok_or_else(|| invalid("missing arena result"))?;
         let mut result = json!({"id":id,"judge":run.judge.status,"reframe":run.reframe});
@@ -94,8 +77,8 @@ pub(super) fn run_command(args: &[String]) -> Res<()> {
         println!("{result}");
     } else {
         let id = required("--id")?;
-        close(&store, id, Path::new(required("--synthesis")?))?;
-        let value = record(&store, id)?.ok_or_else(|| invalid("missing closed arena record"))?;
+        close(store, id, Path::new(required("--synthesis")?))?;
+        let value = record(store, id)?.ok_or_else(|| invalid("missing closed arena record"))?;
         println!("{value}");
     }
     Ok(())

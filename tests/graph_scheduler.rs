@@ -10,6 +10,8 @@ fn module(id: &str, path: &str, owner: Option<&str>) -> Module {
     Module {
         id: id.into(),
         kind: None,
+        surface: None,
+        surface_accept: None,
         purpose: "x".into(),
         paths: vec![path.into()],
         depends: vec![],

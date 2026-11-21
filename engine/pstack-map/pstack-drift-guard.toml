@@ -28,6 +28,79 @@ contributions = [
   ] },
 ]
 
+orch_core_related = [
+    { id = "PR-10", owner = "worktrees + orch-core", state = "mechanism", code = ["src/base/locks.rs::file"], tests = [{ fn = "tests/race_store.rs::t4_foreign_runs_and_routing_holders_time_out_naming_holder", first = "beta1-red" }] },
+    { id = "PR-22", source = "principle-separate-before-serializing-shared-state", owner = "worktrees + orch-core", state = "mechanism", code = ["src/orch/lifecycle/core/reservation.rs::validate"], tests = [{ fn = "tests/race_store.rs::begin_conflicts_on_changed_evidence_after_reserving", first = "beta1-red" }] },
+    { id = "PR-14", source = "principle-make-operations-idempotent", owner = "supervise + receipts + accept-gate", state = "mechanism", scope = "orch-core replays an interrupted claim release exactly once.", code = ["src/orch/lifecycle/core/claims_impl.rs::replay_release"], tests = [{ fn = "tests/race_store.rs::release_replays_missing_event_exactly_once", first = "beta1-red" }] },
+    { id = "PL-107", source = "runtime-forensics", owner = "playbook-router + investigate", state = "mechanism", scope = "orch-core injects slow Git and observes a peer during begin. The investigation proof field belongs to the matrix owners.", code = ["src/orch/lifecycle/core/claims_impl.rs::begin_inner"], tests = [{ fn = "tests/race_store.rs::p3_slow_git_under_begin_does_not_block_peers", first = "beta1-red" }] },
+    { id = "PO-71", owner = "orch-core", state = "mechanism", code = ["src/orch/store/cli.rs::preview"], tests = [{ fn = "tests/cli.rs::dry_run_makes_no_network_call", first = "beta1-red" }, { fn = "tests/cli.rs::dry_run_writes_nothing", first = "beta1-red" }] },
+    { id = "PO-87", owner = "orch-core", state = "mechanism", code = ["src/orch/decide.rs::validate_citations"], tests = [{ fn = "tests/decision_log.rs::principle_not_in_session_packet_refused", first = "beta1-red" }, { fn = "tests/decision_log.rs::unknown_principle_id_refused", first = "beta1-red" }] },
+    { id = "PO-109", owner = "orch-core", state = "mechanism", code = ["src/orch/lifecycle/core/matrix.rs::baseline"], tests = [{ fn = "tests/test_first.rs::rerun_does_not_wedge_red", first = "beta1-red" }, { fn = "src/orch/lifecycle/core/matrix_kind_tests.rs::existing_row_proven_by_earlier_red_accepted", first = "beta1-red" }] },
+    { id = "PO-112", owner = "orch-core", state = "mechanism", code = ["src/base/locks.rs::file"], tests = [{ fn = "tests/race_store.rs::t5_store_lock_same_and_foreign_process_time_out_without_patient_scope", first = "beta1-red" }] },
+    { id = "PM-21", owner = "registry + orch-core", state = "mechanism", code = ["src/orch/decide.rs::validate_citations"], tests = [{ fn = "tests/decision_log.rs::unknown_principle_id_refused", first = "beta1-red" }] },
+    { id = "PL-168", owner = "playbook-router + orch-core", state = "planned", remaining = "Route a failed refactor pin to a separate bug-fix or feature unit." },
+    { id = "PM-03", owner = "prompts + orch-core", state = "planned", remaining = "Log the decision class and evidence before escalating a fork." },
+    { id = "GD-88", owner = "playbook-router + orch-core", state = "planned", remaining = "Audit unattended forks against decision rows." },
+]
+
+slop_lint_contributions = [
+  { id = "PO-18", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::lint_diff", "src/slop/rules.rs"], tests = [
+    { fn = "tests/slop_lint.rs::each_rule_fires_on_fixture_and_not_on_clean", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::s05_inventory_only_shrinks", first = "beta1-red" },
+  ] },
+  { id = "PO-36", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::lint_diff"], tests = [
+    { fn = "tests/slop_lint.rs::each_rule_fires_on_fixture_and_not_on_clean", first = "beta1-red" },
+  ] },
+  { id = "PO-50", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::lint_diff"], tests = [
+    { fn = "tests/slop_lint.rs::s02_file_over_800_lines_flagged", first = "beta1-red" },
+  ] },
+  { id = "PO-51", module = "slop-lint", owner = "slop-lint", code = ["src/slop/inventory.rs::ratchet", "src/slop/ast.rs::scan", "engine/slop/s05-inventory.json"], tests = [
+    { fn = "tests/slop_lint.rs::s05_new_fixed_delay_flagged", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::s05_registered_wait_helper_exempt", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::s05_inventory_only_shrinks", first = "beta1-red" },
+  ] },
+  { id = "PO-53", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::Violation::for_worker", "src/slop/rules.rs"], tests = [
+    { fn = "tests/slop_lint.rs::every_rule_example_path_exists", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::for_worker_has_why_how_example", first = "beta1-red" },
+  ] },
+  { id = "PO-54", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::Rule::exempts"], tests = [
+    { fn = "tests/slop_lint.rs::rule_path_exemption_respected", first = "beta1-red" },
+  ] },
+  { id = "PO-56", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::Rule::exempts"], tests = [
+    { fn = "tests/slop_lint.rs::rule_path_exemption_respected", first = "beta1-red" },
+  ] },
+  { id = "PO-62", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::comment_finding"], tests = [
+    { fn = "tests/slop_lint.rs::keep_list_maps_vendored_five_classes", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::external_constraint_without_link_routed_to_lane", first = "beta1-red" },
+  ] },
+  { id = "PO-118", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::comments"], tests = [
+    { fn = "tests/slop_lint.rs::unchanged_existing_comments_are_not_flagged", first = "beta1-red" },
+  ] },
+  { id = "PO-132", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::lint_diff", "src/slop/mod.rs::Violation::for_worker"], tests = [
+    { fn = "tests/slop_lint.rs::each_rule_fires_on_fixture_and_not_on_clean", first = "beta1-red" },
+    { fn = "tests/slop_lint.rs::for_worker_has_why_how_example", first = "beta1-red" },
+  ] },
+  { id = "PO-133", module = "slop-lint", owner = "slop-lint", code = ["src/slop/mod.rs::Violation::for_worker"], tests = [
+    { fn = "tests/slop_lint.rs::for_worker_has_why_how_example", first = "beta1-red" },
+  ] },
+]
+
+potato_contributions = [
+  { id = "PO-03", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/brief_gate.rs"], tests = [{ fn = "tests/brief_gate.rs::templated_fanout_without_lever_refused", first = "beta1-red" }] },
+  { id = "PO-35", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/brief_gate.rs"], tests = [{ fn = "tests/brief_gate.rs::lever_second_run_is_noop", first = "beta1-red" }] },
+  { id = "PO-40", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/brief_gate.rs"], tests = [{ fn = "tests/brief_gate.rs::brief_without_served_plan_item_refused", first = "beta1-red" }] },
+  { id = "PO-41", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/findings.rs"], tests = [{ fn = "tests/brief_gate.rs::redispatch_brief_missing_new_evidence_refused", first = "beta1-red" }] },
+  { id = "PO-60", module = "briefs", today = "partial", state = "mechanism", adds_change = true, code = ["src/orch/brief_gate.rs"], tests = [{ fn = "tests/brief_gate.rs::new_md_file_not_named_in_scope_refused", first = "beta1-red" }] },
+  { id = "PO-63", module = "briefs", today = "absent", state = "mechanism", adds_change = true, code = ["src/orch/findings.rs"], tests = [{ fn = "tests/brief_gate.rs::new_allow_of_correctness_lint_refused_with_reason", first = "beta1-red" }] },
+  { id = "PO-79", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/restore.rs"], tests = [{ fn = "tests/brief_gate.rs::how_runs_one_readonly_explainer_without_explorers", first = "beta1-red" }] },
+  { id = "PO-82", module = "briefs", today = "partial", state = "planned", adds_change = true, code = ["src/orch/findings.rs"], tests = [{ fn = "tests/module_map.rs::shared_api_module_without_doc_refused", first = "beta1-red" }] },
+  { id = "PO-83", module = "briefs", today = "absent", state = "planned", adds_change = true, code = ["src/orch/findings.rs"], tests = [{ fn = "tests/module_map.rs::shared_api_module_without_doc_refused", first = "beta1-red" }] },
+  { id = "PO-11", module = "design-arms", today = "partial", state = "planned", adds_change = true, owner = "briefs + design-arms", remaining = "Deliver the dependent plan-schema premise gate and production prototype evidence. The arena supplies parallel isolated outputs.", code = ["src/engine/arena.rs"], tests = [{ fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] }] },
+  { id = "PO-42", module = "verify-harness", today = "partial", state = "planned", adds_change = true, owner = "verify-harness + briefs", code = ["src/verify_harness/run.rs::run"], tests = [{ fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "beta1-red", red_commit = "29ec684b" }], remaining = "Require real module-map surface ACCEPT and bind proof to production verification." },
+  { id = "PO-72", module = "verify-harness", today = "absent", state = "planned", adds_change = true, owner = "verify-harness + capture-harness + modes-followup", code = ["src/verify_harness/maintain.rs::maintenance_policy", "src/verify_harness/maintain.rs::maintenance"], tests = [{ fn = "tests/verify_harness.rs::maintain_verify_template_daily_covers_verify_chronos", first = "beta1-red", red_commit = "29ec684b" }, { fn = "tests/verify_skill.rs::chronos_repo_maintain_enabled_after_proving_run", first = "beta1-red", red_commit = "29ec684b" }], remaining = "Replace the AM-20 fixture with the landed desk-drive receipt and enable the real Chronos routine after proof." },
+  { id = "PO-138", module = "verify-harness", today = "absent", state = "planned", adds_change = true, owner = "verify-harness + orch-core", code = ["src/verify_harness/run.rs::run"], tests = [{ fn = "tests/verify_harness.rs::harness_check_with_no_driver_recorded_not_run", first = "beta1-red", red_commit = "29ec684b" }, { fn = "tests/verify_harness.rs::harness_journey_passes_real_ui_receipt_gate", first = "beta1-red", red_commit = "6f5f8d44" }, { fn = "tests/verify_harness.rs::harness_journey_missing_stage_emits_tool_gap_at_real_ui_receipt_gate", first = "beta1-red", red_commit = "6f5f8d44" }, { fn = "tests/verify_harness.rs::harness_journey_rejects_unchecked_writes", first = "beta1-red", red_commit = "6f5f8d44" }, { fn = "tests/verify_harness.rs::desktop_verify_refuses_cli_driver", first = "beta1-red", red_commit = "128b1866" }], remaining = "Propagate the harness check statuses through the authoritative E04/E05 receipt writer." },
+]
+
 [units]
 "skill:architect" = { rows = ["XC-01", "SK-01", "SK-02", "SK-05", "SK-06"], sha256 = "5bc0b705c0141a2d36af146440574eef5537f7d0a28853d476073f58bff6e5a0" }
 "skill:architect#start" = { rows = ["SK-01", "SK-02"], sha256 = "fb48ebce87f387189078e10b9bc7bad4594c1ad8e88321ff37b294589e449c3b" }
@@ -1033,10 +1106,9 @@ tests = [
 id = "PM-42"
 module = "pstack-drift-guard"
 today = "absent"
-state = "planned"
-pending_owner = "briefs"
+state = "mechanism"
 adds_change = true
-code = ["tools/pstack/validate.rs::validate_port", "src/orch/watch.rs", "src/orch/brief_gate.rs::pre_review_lint"]
+code = ["tools/pstack/validate.rs::validate_port", "src/orch/watch.rs", "src/orch/findings.rs::plan_lint"]
 tests = [
   { fn = "tests/pstack_drift.rs::fixture_pm42_requires_sha_linked_rust_ports", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" },

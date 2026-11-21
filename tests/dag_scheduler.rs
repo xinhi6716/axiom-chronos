@@ -1061,3 +1061,83 @@ fn schedule_and_activity_commands_support_text_and_timeout_validation() {
     assert_eq!(value["event"]["data"]["outcome"], "finished");
     assert!(events::open_activities(&store).unwrap().is_empty());
 }
+
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
+#[test]
+fn novel_unit_claim_requires_current_closed_arena() {
+    use axiom::orch::{self, lifecycle::scheduler};
+    axiom::install_arena_records().unwrap();
+    let dir = common::temp();
+    let store = dir.path();
+    let brief = store.join("u.brief");
+    let map = "## m\nPURPOSE test\nPATHS src/\nDEPENDS none\nCONTRACT test\nACCEPT test `echo ok`\n";
+    fs::write(store.join("modules.md"), map).unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display())).unwrap();
+    let text = "GOAL test\nSCOPE src/a\nVERIFY echo ok\nRISK novel\n";
+    fs::write(&brief, text).unwrap();
+    let claim = || scheduler::claim(store, "m");
+    assert!(matches!(claim(), Err(error) if error.kind == "arena_required"));
+    let seats = [("opus", "first candidate"), ("claude-fable-5-2", "second candidate")];
+    let open = arena_fixture::open_arena(store, "u", "u", "design", &seats, &[]);
+    assert!(open.status.success(), "{open:?}");
+    assert!(matches!(claim(), Err(error) if error.kind == "arena_open"));
+    let closed = arena_fixture::closed_arena(store, "u", "u", "design", &seats, &[]);
+    assert!(closed.status.success(), "{closed:?}");
+    fs::write(&brief, format!("{text}CONTEXT\nchanged input\n")).unwrap();
+    assert!(matches!(claim(), Err(error) if error.kind == "arena_stale"));
+    fs::write(&brief, text).unwrap();
+    let result = claim();
+    assert!(result.is_ok(), "current closed arena should allow claim: {result:?}");
+    assert!(orch::events::read_events(store, 0).unwrap().iter()
+        .any(|event| event.kind == orch::events::MODULE_CLAIMED));
+}
+
+#[test]
+fn prototype_module_parked_until_closed_decision() {
+    use axiom::{base::arena::scratch_root, orch::lifecycle::scheduler};
+    axiom::install_arena_records().unwrap();
+    let dir = common::temp();
+    let store = dir.path();
+    let brief = store.join("u.brief");
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(store.join("modules.md"), "## m
+PURPOSE test
+PATHS src/
+DEPENDS none
+CONTRACT test
+ACCEPT test `echo ok`
+").unwrap();
+    fs::write(store.join("units.tsv"), format!("id	track	state	branch	pr	sha	brief
+u	m	built				{}
+", brief.display())).unwrap();
+    fs::write(store.join("reports/u.evidence.tsv"), "kind	command	exit_code	commit	ts
+run	worker	0	tree:1	t
+verify	verify	0	tree:1	t
+accept	accept	0	tree:1	t
+review	chronos:reviewer	0	tree:1	t
+").unwrap();
+    let update = |scope: &std::path::Path| {
+        fs::write(&brief, format!("GOAL trial
+KIND prototype
+SCOPE {}
+VERIFY echo ok
+DECISION inspect result
+", scope.display())).unwrap();
+    };
+    let verified = || scheduler::module_verified(store, "m").unwrap();
+    let seats = [("opus", "first candidate"), ("claude-fable-5-2", "second candidate")];
+    update(&scratch_root(store).unwrap().join("u/probe.txt"));
+    assert!(!verified(), "missing arena leaves the prototype parked");
+    let open = arena_fixture::open_arena(store, "u", "u", "prototype", &seats, &[]);
+    assert!(open.status.success(), "open prototype: {open:?}");
+    assert!(!verified(), "open arena leaves the prototype parked");
+    let closed = arena_fixture::closed_arena(store, "u", "u", "prototype", &seats, &[]);
+    assert!(closed.status.success(), "closed prototype: {closed:?}");
+    assert!(verified(), "current closed prototype with scratch scope and decision verifies");
+    update(&store.join("outside.txt"));
+    let closed = arena_fixture::closed_arena(store, "u", "u-other", "prototype", &seats, &[]);
+    assert!(closed.status.success(), "closed prototype with mismatched scope: {closed:?}");
+    assert!(!verified(), "a current closed arena cannot authorize scope outside its scratch");
+}

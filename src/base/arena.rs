@@ -292,3 +292,18 @@ fn require<'a>(
     }
     Ok(active)
 }
+
+pub fn require_prototype_scope(root: &Path, scope: &[String]) -> Res<()> {
+    for entry in scope {
+        let path = Path::new(entry);
+        if !path.starts_with(root)
+            || path.components().any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(Failure::new(
+                "prototype_scope",
+                format!("prototype SCOPE {entry} must be inside {}", root.display()),
+            ));
+        }
+    }
+    Ok(())
+}

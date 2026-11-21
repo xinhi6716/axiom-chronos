@@ -107,6 +107,11 @@ pub fn enqueue(
     }
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
+    for unit in units.iter().filter(|unit| unit.track == module && unit.superseded_by().is_none() && !unit.brief.is_empty()) {
+        if crate::orch::unit_kind(&crate::orch::unit_brief(store, &unit.id)?) == Some("prototype") {
+            return Err(Failure::new("prototype_not_mergeable", format!("prototype {0} is confined to scratch", unit.id)));
+        }
+    }
     if !units
         .iter()
         .any(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)

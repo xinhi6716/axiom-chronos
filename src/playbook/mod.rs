@@ -1,6 +1,8 @@
 mod answers;
 mod catalog;
+mod arena;
 mod gates;
+pub use arena::install_arena_reader;
 mod hillclimb;
 mod intake;
 mod records;

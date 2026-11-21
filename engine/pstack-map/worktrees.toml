@@ -177,6 +177,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/orch/worktrees/queue.rs::merge_next_with", "src/hook/mod.rs"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "pre-existing" }]
 
 [[entry]]
 id = "PL-042"
@@ -212,6 +213,7 @@ today = "absent"
 state = "planned"
 adds_change = true
 code = ["src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/no_silent_waits.rs::stalled_merge_candidate_alerts", first = "pre-existing" }]
 
 [[entry]]
 id = "PL-133"

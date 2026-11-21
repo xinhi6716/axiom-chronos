@@ -420,6 +420,7 @@ fn feature_goal_requires_grounding_before_map() {
 
 #[test]
 fn novel_unit_without_arms_record_not_dispatched() {
+    axiom::install_arena_records().unwrap();
     let s = store("figure-it-out");
     put(
         s.path(),
@@ -428,8 +429,8 @@ fn novel_unit_without_arms_record_not_dispatched() {
     );
     denies(
         playbook::check_step(s.path(), "dispatch"),
-        "arms_required",
-        "novel work needs an arms record",
+        "arena_required",
+        "novel work needs an active engine arena record",
     );
     put(
         s.path(),

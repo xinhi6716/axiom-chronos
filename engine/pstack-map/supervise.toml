@@ -1,5 +1,3 @@
-reference = "0.15.42"
-
 [[entry]]
 id = "PM-23"
 module = "supervise"

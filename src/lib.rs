@@ -66,6 +66,12 @@ pub fn compose_routines() {
                 .ok_or_else(|| base::Failure::new("missing_template", format!("missing shipped {template}")))
         },
         classify: |wish| playbook::classify(wish, "routine").map(playbook::id),
+        maintain_verify_enabled: |store, repo, enabled| {
+            let policy = verify_harness::maintenance_policy(store, repo, enabled)?;
+            policy["enabled"].as_bool().ok_or_else(|| {
+                base::Failure::new("verify_maintenance", "maintenance policy did not resolve enablement")
+            })
+        },
     });
 }
 
@@ -81,7 +87,24 @@ fn install_cli_evidence_gates() {
     .expect("install the CLI evidence gates");
 }
 
+/// Installs the engine reader for arena records used by orchestration.
+pub fn install_arena_records() -> base::Res<()> {
+    for installed in [
+        seams::arena_record::install_adapter(Box::new(engine::arena::Records)),
+        playbook::install_arena_reader(seams::arena_record::active),
+    ] {
+        if let Err(error) = installed {
+            if error.kind != "seam_already_installed" {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn install_cli_schedule_ports() {
+    install_arena_records().expect("install the arena record reader");
+    orch::parse::install_generation_offer(verify_harness::generation_module);
     orch::dag::install_ports(orch::dag::SchedulePorts {
         pause: engine::interjections::paused,
         checkpoint_required: |store, map| {

@@ -542,6 +542,9 @@ fn chat_mode_can_load_teach() {
             "chat loads {name}"
         );
     }
+    let bundled = include_str!("../engine/pstack/skills/teach/SKILL.md");
+    let teach = selected.iter().find(|skill| skill.skill == "teach").unwrap();
+    assert_eq!(teach.text.trim(), bundled.trim(), "load the shipped Teach skill");
     assert!(!pstack::select(&attrs()).iter().any(|x| x.skill == "teach"));
 }
 
@@ -793,13 +796,16 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
+            "src/engine/arena.rs: super::pstack::role(\"architect-runner\")?,",
+            "src/engine/arena.rs: super::pstack::role(\"judge\")?,",
+            "src/engine/arena.rs: super::pstack::skill(\"architect/references/design-red-flags.md\")?",
             "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
             "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
             "src/lib.rs: _ => return engine::pstack::skill(name),",
         ],
-        "Pstack access stays in CLI commands, hook contracts and composed worker and routine ports"
+        "Pstack access stays in CLI commands, arena roles, hook contracts and composed worker and routine ports"
     );
 }
 

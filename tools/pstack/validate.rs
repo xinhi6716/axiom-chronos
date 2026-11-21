@@ -28,7 +28,7 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
         let pattern = format!(r"(?m)^\s*def\s+{}\s*\(", regex::escape(name));
         return Regex::new(&pattern).ok()?.is_match(&text).then_some(text);
     }
-    if file.starts_with("tests/") {
+    if file.starts_with("tests/") || file.starts_with("src/") {
         rust_test(repo, reference).map(|(body, _)| body)
     } else {
         None
@@ -37,7 +37,7 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
 
 fn named_test_path(reference: &str) -> bool {
     reference.split_once("::").is_some_and(|(file, name)| {
-        ((file.starts_with("tests/") && file.ends_with(".rs"))
+        (((file.starts_with("tests/") || file.starts_with("src/")) && file.ends_with(".rs"))
             || (file.starts_with("tools/") && file.ends_with(".py")))
             && relative_path(Path::new(file))
             && name.split("::").all(|part| !part.trim().is_empty())

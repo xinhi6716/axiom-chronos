@@ -3,13 +3,17 @@ use crate::{
     desktop::ux::seams::{RoutineRow, RoutineSeam},
     service::scheduler::{controls::RoutineControls, SchedulerConfig},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct StoreRoutines(RoutineControls);
 
 impl StoreRoutines {
     pub fn new(home: PathBuf) -> Self {
         Self(RoutineControls::new(home))
+    }
+
+    pub fn register_maintain_verify(&self, store: &Path, repo: &Path, owner_enabled: bool) -> Res<()> {
+        self.0.register_maintain_verify(store, repo, owner_enabled)
     }
 
     pub fn with_scheduler(home: PathBuf, scheduler: SchedulerConfig) -> Self {

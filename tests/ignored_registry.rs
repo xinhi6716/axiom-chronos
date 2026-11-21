@@ -645,6 +645,8 @@ fn slop_lint_parses_real_ignored_registry() {
     git(&["commit", "-q", "-m", "missing registry version"]);
     let versionless_head = git(&["rev-parse", "HEAD"]);
     let slop = axiom::slop::lint_diff(temp.path(), &base, &versionless_head, None);
+    assert!(matches!(slop, Err(ref error) if error.kind == "slop_ignore_registry"),
+        "S04 must reject a present registry with no version: {slop:?}");
     assert!(parse_registry(&versionless).is_err(),
         "registry gate must reject a registry with no version header (S04 result: {slop:?})");
 }

@@ -6,13 +6,14 @@ pub mod store;
 use crate::base::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
 
 pub(crate) struct Ports {
     pub skill: fn(&str) -> Res<String>,
     pub classify: fn(&str) -> Option<&'static str>,
+    pub maintain_verify_enabled: fn(&Path, &Path, bool) -> Res<bool>,
 }
 
 static PORTS: OnceLock<Ports> = OnceLock::new();

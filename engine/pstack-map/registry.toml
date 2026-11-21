@@ -15,7 +15,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
-tests = []
+tests = [{ fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "pre-existing" }]
 
 [[entry]]
 id = "PM-22"

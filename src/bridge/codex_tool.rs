@@ -339,6 +339,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 effort = snapshot.effort.map(|e| format!("{e:?}").to_lowercase());
                 tier = value.tier;
                 brief = value.text;
+                if let Some(packet) = crate::engine::arena::active(root, u)?.and_then(|arena| arena.packet()) {
+                    brief = format!("{packet}\n{brief}");
+                }
                 routing_snapshot = Some(snapshot);
                 brief = graph::constraints::prepend(
                     &brief,

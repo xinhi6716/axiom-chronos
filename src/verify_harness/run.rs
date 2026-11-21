@@ -1,3 +1,4 @@
+use crate::base::verify::Surface;
 use super::{
     artifact, error, git, git_oid, hash, io, portable, project, project_and_store, proof_for_reuse,
     read_json, run_dir, store_lock, write_json, DriverExit, Execution, Harness, PROOF,
@@ -40,21 +41,6 @@ pub struct UnitProof<'a> {
     pub unit: &'a str,
     pub binding: &'a dyn Fn() -> Res<ProofBinding>,
     pub surface: Option<Surface>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Surface {
-    Desktop,
-    Cli,
-}
-
-impl Surface {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Cli => "cli",
-        }
-    }
 }
 
 fn validate_binding(binding: &ProofBinding) -> Res<()> {

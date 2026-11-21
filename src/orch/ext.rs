@@ -30,7 +30,7 @@ pub(crate) fn setup(store: &Path, args: &[String]) -> Res<Value> {
 type Command = fn(&[String]) -> i32;
 
 pub(crate) struct EngineCommands {
-    pub arena: Command,
+    pub arena: fn(&Path, &[String]) -> i32,
     pub help: Command,
     pub sharpen: Command,
 }
@@ -41,9 +41,9 @@ pub(crate) fn install_engine(commands: EngineCommands) {
     assert!(ENGINE.set(commands).is_ok(), "engine commands already installed");
 }
 
-pub fn orch(cmd: &str, args: &[String]) -> Option<i32> {
+pub fn orch(store: &Path, cmd: &str, args: &[String]) -> Option<i32> {
     match cmd {
-        "arena" => Some((ENGINE.get()?.arena)(args)),
+        "arena" => Some((ENGINE.get()?.arena)(store, args)),
         _ => None,
     }
 }

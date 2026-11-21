@@ -98,6 +98,36 @@ impl Store {
         self.write("routines.json", &routines)
     }
 
+    pub fn register_maintain_verify(
+        &self, wish_store: &Path, repo: &Path, owner_enabled: bool, start_ms: i64,
+    ) -> Res<()> {
+        let repo = repo.canonicalize().map_err(|error| Failure::new("io", error.to_string()))?;
+        let enabled = (super::ports()?.maintain_verify_enabled)(wish_store, &repo, owner_enabled)?;
+        let routine = Routine {
+            id: "maintain-verify".into(),
+            project_dir: repo,
+            wish: "Review the verification skill".into(),
+            enabled,
+            schedule: Some(super::Schedule { every_minutes: 1_440, start_ms }),
+            triggers: Vec::new(),
+        };
+        validate(&routine)?;
+        let _lock = self.lock()?;
+        let mut routines: Vec<Routine> = self.read("routines.json")?;
+        if let Some(current) = routines.iter_mut().find(|row| row.id == routine.id) {
+            if current.project_dir != routine.project_dir
+                || current.schedule.as_ref().map(|schedule| schedule.every_minutes) != Some(1_440)
+                || !current.triggers.is_empty()
+            {
+                return Err(Failure::new("routine_conflict", "maintain-verify is tied to a different project or schedule"));
+            }
+            current.enabled |= enabled;
+        } else {
+            routines.push(routine);
+        }
+        self.write("routines.json", &routines)
+    }
+
     pub(super) fn update_followup<T>(
         &self,
         update: impl FnOnce(&mut FollowupState) -> Res<T>,
