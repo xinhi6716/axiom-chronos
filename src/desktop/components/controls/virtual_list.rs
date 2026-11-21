@@ -2,15 +2,15 @@
 use super::toolbar::Toolbar;
 use crate::desktop::components::tokens::{space, Density, Step, Tokens};
 use gpui_kit::{
-    div, list, px, AnyElement, App, ElementId, IntoElement, ListAlignment, ListOffset, ListState,
-    Div, ParentElement, Pixels, RenderOnce, Styled, Window,
+    div, list, px, AnyElement, App, Context, Div, ElementId, Entity, IntoElement, ListAlignment,
+    ListOffset, ListState, ParentElement, Pixels, RenderOnce, Styled, Window,
 };
 use std::{ops::Range, rc::Rc};
 
 #[derive(Clone)]
 pub struct VirtualListHandle {
     heights: Rc<Vec<f32>>,
-    offsets: Rc<Vec<f32>>,
+    offsets: Rc<Vec<f64>>,
     state: ListState,
 }
 impl VirtualListHandle {
@@ -23,9 +23,16 @@ impl VirtualListHandle {
             .map(|h| if h.is_finite() && h > 0. { h } else { 0. })
             .collect();
         let mut offsets = Vec::with_capacity(heights.len() + 1);
-        offsets.push(0.);
+        let mut end = 0_f64;
+        offsets.push(end);
         for &h in &heights {
-            offsets.push(offsets.last().copied().unwrap_or(0.) + h);
+            let next = end + f64::from(h);
+            end = if h > 0. && next == end {
+                end.next_up()
+            } else {
+                next
+            };
+            offsets.push(end);
         }
         let state = ListState::new(
             heights.len(),
@@ -46,11 +53,8 @@ impl VirtualListHandle {
         if n == 0 || self.offsets[n] <= 0. || !viewport.is_finite() || viewport <= 0. {
             return 0..0;
         }
-        let offset = if offset.is_finite() {
-            offset.max(0.)
-        } else {
-            0.
-        };
+        let offset = finite_pixels(offset);
+        let viewport = f64::from(viewport);
         let start = self
             .offsets
             .partition_point(|&v| v <= offset)
@@ -58,7 +62,7 @@ impl VirtualListHandle {
             .min(n);
         let end = self
             .offsets
-            .partition_point(|&v| v < offset + viewport)
+            .partition_point(|&v| v - offset < viewport)
             .min(n);
         start.saturating_sub(overscan)..end.saturating_add(overscan).min(n)
     }
@@ -66,47 +70,96 @@ impl VirtualListHandle {
         if index >= self.heights.len() {
             return;
         }
-        let viewport = if viewport.is_finite() {
-            viewport.max(0.)
-        } else {
-            0.
-        };
-        let mut offset = self.offset();
+        let viewport = finite_pixels(viewport);
+        let mut offset = self.precise_offset();
         let top = self.offsets[index];
         let bottom = self.offsets[index + 1];
         if top < offset {
             offset = top;
-        } else if bottom > offset + viewport {
-            offset = (bottom - viewport).max(0.);
+        } else if bottom - offset > viewport {
+            let mut target = (bottom - viewport).max(0.);
+            if f64::from(self.heights[index]) <= viewport {
+                target = target.min(top);
+            }
+            let pixels = target as f32;
+            let next = f64::from(pixels.next_up());
+            offset = if f64::from(pixels) < target && next < bottom {
+                next
+            } else {
+                target
+            };
         }
+        self.set_precise_offset(offset);
+    }
+
+    /// Restores a pixel position from the top of the content. The rendered list
+    /// can move it further up to fill the viewport at the end.
+    pub fn set_offset(&self, offset: f32) {
+        self.set_precise_offset(finite_pixels(offset).min(self.offsets[self.heights.len()]));
+    }
+
+    fn set_precise_offset(&self, offset: f64) {
         let first = self
             .offsets
             .partition_point(|&v| v <= offset)
-            .saturating_sub(1)
-            .min(self.heights.len() - 1);
+            .saturating_sub(1);
         self.state.scroll_to(ListOffset {
             item_ix: first,
-            offset_in_item: px(offset - self.offsets[first]),
+            offset_in_item: px((offset - self.offsets[first]) as f32),
         });
     }
+
     pub fn offset(&self) -> f32 {
+        self.precise_offset().min(f64::from(f32::MAX)) as f32
+    }
+
+    fn precise_offset(&self) -> f64 {
         let top = self.state.logical_scroll_top();
-        self.offsets
-            .get(top.item_ix)
-            .copied()
-            .unwrap_or_else(|| *self.offsets.last().unwrap_or(&0.))
-            + top.offset_in_item.as_f32()
+        self.offsets[top.item_ix.min(self.heights.len())] + f64::from(top.offset_in_item.as_f32())
     }
 }
+
+fn finite_pixels(value: f32) -> f64 {
+    if value.is_finite() {
+        f64::from(value.max(0.))
+    } else {
+        0.
+    }
+}
+
+type RenderRow = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
+
 #[derive(IntoElement)]
 pub struct VirtualList {
     id: ElementId,
     handle: VirtualListHandle,
     tokens: Tokens,
-    render: Rc<dyn Fn(usize) -> AnyElement>,
+    render: Box<RenderRow>,
+    estimate_range: bool,
     row_width: Option<Pixels>,
 }
 impl VirtualList {
+    /// Builds variable-height rows with the current entity and its context.
+    /// GPUI requests rows as needed for layout, including its overscan.
+    pub fn for_entity<T: 'static, E: IntoElement>(
+        id: impl Into<ElementId>,
+        handle: VirtualListHandle,
+        tokens: &Tokens,
+        entity: Entity<T>,
+        render: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) -> E + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            handle,
+            tokens: *tokens,
+            render: Box::new(move |index, window, cx| {
+                entity.update(cx, |view, cx| render(view, index, window, cx).into_any_element())
+            }),
+            estimate_range: false,
+            row_width: None,
+        }
+    }
+
     pub fn new<E: IntoElement>(
         id: impl Into<ElementId>,
         handle: VirtualListHandle,
@@ -117,7 +170,8 @@ impl VirtualList {
             id: id.into(),
             handle,
             tokens: *tokens,
-            render: Rc::new(move |i| render(i).into_any_element()),
+            render: Box::new(move |i, _, _| render(i).into_any_element()),
+            estimate_range: true,
             row_width: None,
         }
     }
@@ -127,7 +181,7 @@ impl VirtualList {
     }
 }
 fn build_row(
-    render: &Rc<dyn Fn(usize) -> AnyElement>,
+    render: impl FnOnce(usize) -> AnyElement,
     heights: &[f32],
     range: &Range<usize>,
     index: usize,
@@ -137,7 +191,7 @@ fn build_row(
     if let Some(width) = width {
         row = row.w(width);
     }
-    if range.contains(&index) {
+    if heights[index] > 0. && range.contains(&index) {
         row.child(render(index))
     } else {
         row
@@ -149,26 +203,89 @@ fn render_range(handle: &VirtualListHandle, window_height: f32, offset: f32) -> 
 }
 impl RenderOnce for VirtualList {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        // The window height bounds the list viewport even on its first layout and after resizing.
-        let range = render_range(
-            &self.handle,
-            window.viewport_size().height.as_f32(),
-            self.handle.offset(),
-        );
+        let range = if self.estimate_range {
+            render_range(
+                &self.handle,
+                window.viewport_size().height.as_f32(),
+                self.handle.offset(),
+            )
+        } else {
+            0..self.handle.heights.len()
+        };
         let render = self.render;
         let heights = self.handle.heights.clone();
         let row_width = self.row_width;
-        let rows = list(self.handle.state, move |i, _, _| {
-            build_row(&render, &heights, &range, i, row_width).into_any_element()
+        let rows = list(self.handle.state, move |i, window, cx| {
+            build_row(|index| render(index, window, cx), &heights, &range, i, row_width)
+                .into_any_element()
         })
         .size_full();
-        Toolbar::new(self.id, &self.tokens).child(rows)
+        let toolbar = Toolbar::new(self.id, &self.tokens).child(rows);
+        if self.estimate_range {
+            toolbar
+        } else {
+            toolbar.fill_parent()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_to_a_small_positive_last_row() {
+        for (height, viewport) in [(1., 1.), (10., 5.)] {
+            let mut handle = VirtualListHandle::variable(vec![height, f32::EPSILON / 4.]);
+            handle.scroll_to(1, viewport);
+            assert!(
+                handle.visible_range(handle.offset(), viewport, 0).contains(&1),
+                "scroll_to(1) must show the positive fitting last row even after cumulative rounding"
+            );
+        }
+
+        let tiny = 8.286054e-34;
+        let mut heights = vec![0.; 21];
+        heights[14] = 0.25;
+        heights[17] = tiny;
+        for viewport in [4.3836273e-13, tiny] {
+            let mut handle = VirtualListHandle::variable(heights.clone());
+            handle.scroll_to(17, viewport);
+            assert!(
+                handle.visible_range(handle.offset(), viewport, 0).contains(&17),
+                "scroll_to(17) must show the tiny positive row among zero-height neighbours"
+            );
+            if viewport == tiny {
+                assert_eq!(
+                    handle.state.logical_scroll_top().item_ix,
+                    17,
+                    "the narrow viewport must anchor on the tiny row itself"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restores_pixel_offsets_through_clones_and_clamps_boundaries() {
+        let handle = VirtualListHandle::variable(vec![0., 17., 38., 0., 11., 0.]);
+        let clone = handle.clone();
+        handle.set_offset(22.5);
+        assert_eq!(
+            clone.offset(), 22.5,
+            "set_offset restores a pixel position inside a variable-height row"
+        );
+        assert_eq!(clone.state.logical_scroll_top().item_ix, 2);
+        assert_eq!(clone.state.logical_scroll_top().offset_in_item, px(5.5));
+        for offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.] {
+            handle.set_offset(offset);
+            assert_eq!(clone.offset(), 0., "invalid offsets start the list");
+        }
+        handle.set_offset(f32::MAX);
+        assert_eq!(clone.offset(), 66., "finite offsets are bounded by the list's content");
+        let empty = VirtualListHandle::variable(vec![]);
+        empty.set_offset(10.);
+        assert_eq!(empty.offset(), 0., "an empty list has no scrollable content");
+    }
     #[test]
     fn row_width_is_optional_and_applied_to_all_rows() {
         let tokens = crate::desktop::theme::night();
@@ -179,9 +296,10 @@ mod tests {
         assert_eq!(list.row_width, Some(px(120.)));
         let range = 0..1;
         for index in 0..2 {
-            let mut row = build_row(&list.render, &handle.heights, &range, index, list.row_width);
+            let render = |_| div().into_any_element();
+            let mut row = build_row(render, &handle.heights, &range, index, list.row_width);
             assert_eq!(row.style().size.width, Some(px(120.).into()));
-            let mut default_row = build_row(&list.render, &handle.heights, &range, index, None);
+            let mut default_row = build_row(render, &handle.heights, &range, index, None);
             assert_eq!(default_row.style().size.width, None);
         }
     }
@@ -217,10 +335,10 @@ mod tests {
     fn builds_only_rows_in_visible_range() {
         let called = Rc::new(std::cell::RefCell::new(Vec::new()));
         let received = called.clone();
-        let render: Rc<dyn Fn(usize) -> AnyElement> = Rc::new(move |i| {
+        let render = move |i| {
             received.borrow_mut().push(i);
             div().into_any_element()
-        });
+        };
         let h = VirtualListHandle::uniform(100_000, 20.);
         let range = h.visible_range(1_000_000., 40., 1);
         assert_eq!(range, 49_999..50_003);
