@@ -1,5 +1,87 @@
+use super::{Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+
+pub(crate) const DISK_SPACE_REASON: &str = "disk_space";
+
+pub(crate) fn path(home: &Path, session: &str) -> Res<PathBuf> {
+    if session.is_empty()
+        || session.len() > 64
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(Failure::new(
+            "invalid_argument",
+            format!("not a session id: {session:?}"),
+        ));
+    }
+    Ok(home.join("goals").join(format!("{session}.json")))
+}
+
+pub fn load(home: &Path, session: &str) -> Res<Option<Goal>> {
+    let file = path(home, session)?;
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| Failure::new("invalid_json", e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+pub fn accept_hold(home: &Path, project: &str) -> Res<Option<String>> {
+    let entries = match std::fs::read_dir(home.join("goals")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(e)),
+    };
+    let mut newest = None;
+    for entry in entries {
+        let entry = entry.map_err(io_error)?;
+        let file = entry.path();
+        if file.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(session) = file.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path(home, session).is_err() {
+            continue;
+        }
+        let Some(goal) = load(home, session)? else {
+            continue;
+        };
+        if goal.project.as_deref() != Some(project) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(io_error)?;
+        if newest.as_ref().map_or(true, |(time, _)| modified > *time) {
+            newest = Some((modified, goal));
+        }
+    }
+    Ok(newest.and_then(|(_, goal)| {
+        if goal.interjection.is_some() {
+            Some("amend_pending".into())
+        } else if goal.status == "blocked" && goal.reason.as_deref() == Some("user_stop") {
+            Some("stopped".into())
+        } else if goal.status == "blocked" && goal.reason.as_deref() == Some(DISK_SPACE_REASON) {
+            Some(DISK_SPACE_REASON.into())
+        } else if goal.status != "active" {
+            Some(format!("goal_{}", goal.status))
+        } else {
+            None
+        }
+    }))
+}
+
+fn io_error(e: std::io::Error) -> Failure {
+    Failure::new("io", e.to_string())
+}
 
 fn is_false(v: &bool) -> bool {
     !v

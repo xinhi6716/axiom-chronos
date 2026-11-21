@@ -251,7 +251,11 @@ print(tmp)
 "#,
     )
     .unwrap();
-    let command = format!("\"{}\" \"{}\"", common::python(), script.display());
+    let command = format!(
+        "\"{}\" \"{}\"",
+        common::python().replace('\\', "/"),
+        script.to_string_lossy().replace('\\', "/")
+    );
     fs::write(
         store.join("brief.txt"),
         format!("GOAL x\nSCOPE file.txt\nVERIFY {command}\n"),

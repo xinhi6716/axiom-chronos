@@ -62,3 +62,27 @@ pub fn program_dir(store: &Path) -> PathBuf {
     store.join("research").join("program")
 }
 pub use state::gate;
+
+pub(crate) fn install_domain() {
+    crate::seams::domain::install(std::sync::Arc::new(ResearchProgram));
+}
+
+struct ResearchProgram;
+
+impl crate::seams::domain::DomainProgram for ResearchProgram {
+    fn id(&self) -> &'static str {
+        "research_program"
+    }
+
+    fn gate(&self, store: &Path) -> crate::base::Res<()> {
+        gate(store)
+    }
+
+    fn tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn call(&self, tool: &str, _: &serde_json::Value, _: &Path) -> crate::base::Res<serde_json::Value> {
+        Err(crate::base::Failure::new("unknown_tool", tool))
+    }
+}

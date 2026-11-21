@@ -752,7 +752,7 @@ pub fn command(args: &[String]) -> i32 {
     if base::require_slug("project", &opts.project).is_err() {
         return 2;
     }
-    match dream(&base::axiom_home(), &opts) {
+    match base::axiom_home().and_then(|home| dream(&home, &opts)) {
         Ok(r) => {
             if json_output {
                 println!("{}", serde_json::to_string(&r).unwrap_or_default())

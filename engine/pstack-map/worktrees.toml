@@ -158,7 +158,7 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::land_enabled", "src/orch/worktrees/queue.rs::merge_next_with"]
+code = ["src/orch/worktrees/queue.rs::land_enabled", "src/orch/worktrees/queue.rs::merge_next_with"]
 tests = [{ fn = "tests/writer_worktrees.rs::land_false_stops_at_gated", first = "beta1-red" }]
 
 [[entry]]
@@ -303,5 +303,5 @@ module = "worktrees"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees.rs::input_tips", "src/orch/worktrees.rs::land_enabled"]
+code = ["src/orch/worktrees.rs::input_tips", "src/orch/worktrees/queue.rs::land_enabled"]
 tests = [{ fn = "tests/writer_worktrees.rs::writer_branch_bases_only_on_dag_inputs", first = "beta1-red" }]

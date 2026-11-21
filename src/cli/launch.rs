@@ -88,7 +88,7 @@ pub fn command(args: &[String]) -> i32 {
         marker_file,
         register,
     };
-    match launch::launch(&base::axiom_home(), &*preflight::os_probe(), &spec) {
+    match base::axiom_home().and_then(|home| launch::launch(&home, &*preflight::os_probe(), &spec)) {
         Ok(Launched::Started { pid, .. }) => {
             println!(
                 "{}",

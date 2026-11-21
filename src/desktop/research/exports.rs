@@ -228,7 +228,9 @@ impl ExportsPanel {
                     if cx.try_global::<persist::LayoutState>().is_some()
                         && this.wb.read(cx).layout_persistence_safe()
                     {
-                        persist::remember("research.exports", next, cx);
+                        if let Err(error) = persist::remember("research.exports", next, cx) {
+                            eprintln!("axiom: {error}");
+                        }
                     }
                     cx.notify();
                 });

@@ -215,11 +215,18 @@ pub struct CallUsage {
     pub non_standard_tier: bool,
 }
 impl CallUsage {
-    pub fn cache_write_5m(&self) -> u64 {
-        self.cache_write.saturating_sub(self.cache_write_1h)
+    pub fn cache_write_5m(&self) -> Option<u64> {
+        self.cache_write.checked_sub(self.cache_write_1h)
     }
+
     pub fn context(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write
+        self.checked_context().unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn checked_context(&self) -> Option<u64> {
+        self.input
+            .checked_add(self.cache_read)?
+            .checked_add(self.cache_write)
     }
     pub fn is_zero(&self) -> bool {
         self.input == 0 && self.cache_read == 0 && self.cache_write == 0 && self.output == 0
@@ -247,15 +254,21 @@ impl Rates {
             self.output * k,
         )
     }
-    fn write_cost(&self, u: &CallUsage) -> f64 {
-        (u.cache_write_5m() as f64 * self.write_5m + u.cache_write_1h as f64 * self.write_1h) / 1e6
+    fn write_cost(&self, u: &CallUsage) -> Option<f64> {
+        Some(
+            (u.cache_write_5m()? as f64 * self.write_5m
+                + u.cache_write_1h as f64 * self.write_1h)
+                / 1e6,
+        )
     }
-    fn cost(&self, u: &CallUsage) -> f64 {
-        (u.input as f64 * self.input
-            + u.cache_read as f64 * self.read
-            + u.output as f64 * self.output)
-            / 1e6
-            + self.write_cost(u)
+    fn cost(&self, u: &CallUsage) -> Option<f64> {
+        Some(
+            (u.input as f64 * self.input
+                + u.cache_read as f64 * self.read
+                + u.output as f64 * self.output)
+                / 1e6
+                + self.write_cost(u)?,
+        )
     }
 }
 
@@ -276,7 +289,7 @@ fn rates_for(model: &str, u: &CallUsage) -> Option<Rates> {
         return None;
     }
     let mut rates = match family.over_100k {
-        Some(long) if u.context() > LONG_PROMPT_TOKENS => long,
+        Some(long) if u.checked_context().is_none_or(|n| n > LONG_PROMPT_TOKENS) => long,
         _ => family.rates,
     };
     if u.fast {
@@ -290,11 +303,11 @@ fn rates_for(model: &str, u: &CallUsage) -> Option<Rates> {
 
 pub fn usd(model: &str, usage: &CallUsage) -> Option<f64> {
     let rates = rates_for(model, usage)?;
-    Some(rates.cost(usage) + usage.web_searches as f64 * WEB_SEARCH_USD)
+    Some(rates.cost(usage)? + usage.web_searches as f64 * WEB_SEARCH_USD)
 }
 
 pub fn cache_write_usd(model: &str, usage: &CallUsage) -> Option<f64> {
-    Some(rates_for(model, usage)?.write_cost(usage))
+    rates_for(model, usage)?.write_cost(usage)
 }
 
 #[cfg(test)]

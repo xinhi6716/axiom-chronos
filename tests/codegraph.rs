@@ -69,7 +69,7 @@ fn axiom(f: &Fixture, home: &Path) -> Command {
     command
         .env("PATH", &f.path)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home);
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
     command
 }
 

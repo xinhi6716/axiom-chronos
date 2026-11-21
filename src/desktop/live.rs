@@ -404,8 +404,7 @@ fn launch(
 
 /// Starts the worker and keeps `state` up to date from it. The task holds `state` weakly: the
 /// state owns the backend, and the worker only exits once the backend has told it to quit.
-pub fn connect(state: Entity<AppState>, cx: &mut App) {
-    let locations = Locations::from_env();
+pub fn connect(state: Entity<AppState>, home: PathBuf, cx: &mut App) {
     let spawn = match std::env::current_exe() {
         Ok(exe) => Some(exe),
         Err(error) => {
@@ -416,7 +415,7 @@ pub fn connect(state: Entity<AppState>, cx: &mut App) {
             None
         }
     };
-    connect_service(state, locations.home, spawn, cx);
+    connect_service(state, home, spawn, cx);
 }
 
 fn install_service_background(
@@ -438,12 +437,11 @@ pub fn connect_service(
     quota::publish_pools(super::quota::unknown_pools(), cx);
     let (commands, receiver) = mpsc::channel();
     let inbox = Inbox::default();
-    let projects = Locations::from_env().projects;
     let background: Arc<dyn BackgroundService> = Arc::new(ServiceBackground { home: home.clone() });
     let mut engine = Engine::new(
         home.clone(),
-        projects,
-        Box::new(Config::from_env),
+        Locations::projects_from_env(),
+        Box::new(move || Config::with_home(home.clone())),
         commands.clone(),
         inbox.clone(),
     );
@@ -551,10 +549,11 @@ fn map_board_settings(
 pub fn smoke_read(home: &Path, state: &mut AppState) -> Res<()> {
     let (commands, _receiver) = mpsc::channel();
     let inbox = Inbox::default();
+    let config_home = home.to_path_buf();
     let mut engine = Engine::new(
         home.to_path_buf(),
         home.join("projects"),
-        Box::new(Config::from_env),
+        Box::new(move || Config::with_home(config_home.clone())),
         commands,
         inbox.clone(),
     );
@@ -3649,7 +3648,8 @@ mod pools_refresh {
         let home = tempfile::tempdir().unwrap();
         let (commands, _) = mpsc::channel();
         let inbox = Inbox::default();
-        let mut engine = Engine::new(home.path().to_owned(), home.path().join("projects"), Box::new(Config::from_env), commands, inbox.clone());
+        let config_home = home.path().to_path_buf();
+        let mut engine = Engine::new(home.path().to_owned(), home.path().join("projects"), Box::new(move || Config::with_home(config_home.clone())), commands, inbox.clone());
         engine.refresh_pools(true);
         assert!(matches!(inbox.lock().updates.pop(), Some(Update::Pools(_))));
         pools::charge(home.path(), pools::HYDROGEN_XHIGH, Some(123), None, "test").unwrap();

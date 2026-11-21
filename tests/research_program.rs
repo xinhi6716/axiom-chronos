@@ -425,38 +425,32 @@ fn stage_prompts_ask_for_exactly_the_json_their_schema_checks() {
     );
 }
 #[test]
-fn program_members_read_evidence_outside_cwd_and_say_when_they_could_not() {
-    if crate::isolated_home(concat!(module_path!(), "::", "program_members_read_evidence_outside_cwd_and_say_when_they_could_not")) { return; }
+fn program_members_read_only_declared_evidence_and_report_denials() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_members_read_only_declared_evidence_and_report_denials")) { return; }
     let temp = tempfile::tempdir().unwrap();
     let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
     let refs = home.join("refs");
     fs::create_dir_all(&cwd).unwrap();
     fs::create_dir_all(&refs).unwrap();
-    let file = refs.join("brief.md");
+    let file = cwd.join("brief.md");
     fs::write(&file, "P1 is confirmed by units.tsv").unwrap();
-    let readable = axiom::council::evidence_dirs(
-        &cwd,
-        &home,
-        None,
-        &format!("the binding brief is {}", file.display()),
-    );
-    assert_eq!(readable, vec![cwd.clone(), home.clone(), refs.clone()]);
+    let readable = [file];
     let member = Ok(common::fake("fake_member"));
     let setup = axiom::council::Setup::new(member.clone(), member.clone());
     let shape =
         json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = temp.path().join("schema.json");
     fs::write(&schema_path, shape.to_string()).unwrap();
-    let prompt = format!("Confirm P1.\nREAD-EVIDENCE {}\n", file.display());
+    let prompt = "Confirm P1.\nREAD-EVIDENCE brief.md\n";
     let stop = AtomicBool::new(false);
     let timeout = std::time::Duration::from_secs(30);
     let fable = |dirs: &[std::path::PathBuf]| {
-        axiom::council::ask_fable_once(&setup, &prompt, &cwd, dirs, &shape, timeout, &stop)
+        axiom::council::ask_fable_once(&setup, prompt, &cwd, dirs, &shape, timeout, &stop)
     };
     let argon = |dirs: &[std::path::PathBuf]| {
         axiom::council::ask_agy_reading(
             &member,
-            &prompt,
+            prompt,
             &cwd,
             dirs,
             &shape,
@@ -694,7 +688,6 @@ mod bridge_program {
         cwd: PathBuf,
         home: PathBuf,
         store: PathBuf,
-        refs: PathBuf,
         brief: PathBuf,
         outside: PathBuf,
         log: PathBuf,
@@ -708,7 +701,7 @@ mod bridge_program {
             for dir in [&cwd, &refs, &outside.parent().unwrap().to_path_buf()] {
                 fs::create_dir_all(dir).unwrap();
             }
-            let brief = refs.join("brief.md");
+            let brief = cwd.join("brief.md");
             fs::write(&brief, EVIDENCE).unwrap();
             fs::write(&outside, "not under any readable directory").unwrap();
             Self {
@@ -717,7 +710,6 @@ mod bridge_program {
                 _temp: temp,
                 cwd,
                 home,
-                refs,
                 brief,
                 outside,
             }
@@ -728,8 +720,6 @@ mod bridge_program {
             argv.push(format!("--fake-log={}", self.log.display()));
             Ok(argv)
         }
-        /// Runs the program through the bridge; the brief names the binding brief under the data
-        /// home, and every member tries to read `read`. Astra has no Codex here, so it fails.
         fn run(&self, scenario: &str, read: &Path) -> Value {
             let bridge = Bridge::new(Config {
                 data_home: Some(self.home.clone()),
@@ -738,15 +728,12 @@ mod bridge_program {
                 on_windows: false,
             })
             .with_council(Setup::new(self.member(scenario), self.member(scenario)));
-            let brief = format!(
-                "Confirm P1; the binding brief is {}.\nREAD-EVIDENCE {}\n",
-                self.brief.display(),
-                read.display()
-            );
+            let path = read.strip_prefix(&self.cwd).unwrap_or(read);
+            let brief = format!("Confirm P1 from the binding brief.\nREAD-EVIDENCE {}\n", path.display());
             call(
                 &bridge,
                 "council",
-                &json!({"action":"program", "project":"demo", "cwd":self.cwd, "brief":brief}),
+                &json!({"action":"program", "project":"demo", "cwd":self.cwd, "brief":brief, "sources":["brief.md"]}),
             )
         }
         /// The investigation turn of `role`, as the fake logged it.
@@ -786,35 +773,27 @@ mod bridge_program {
     }
 
     #[test]
-    fn program_members_get_the_project_home_store_and_named_refs_and_read_outside_cwd() {
-    if crate::isolated_home(concat!(module_path!(), "::", "program_members_get_the_project_home_store_and_named_refs_and_read_outside_cwd")) { return; }
+    fn program_members_get_a_staged_packet_with_only_declared_sources() {
+    if crate::isolated_home(concat!(module_path!(), "::", "program_members_get_a_staged_packet_with_only_declared_sources")) { return; }
         let p = Program::new();
         p.run("", &p.brief);
-        let expected = vec![
-            p.cwd.clone(),
-            p.home.clone(),
-            p.store.clone(),
-            p.refs.clone(),
-        ];
         let agy = p.investigation_call("argon");
         let agy_argv = argv(&agy);
-        let roots = added(&agy_argv);
-        assert_eq!(roots.len(), expected.len());
-        assert_eq!(roots[0], PathBuf::from(agy["cwd"].as_str().unwrap()));
-        assert_eq!(roots[2], roots[1].join("orchestrate/demo"));
-        assert_eq!(roots[3], roots[1].join("refs"));
-        assert!(roots[1] != p.home, "Argon must receive a separate evidence view without sibling work directories");
-        assert!(!p.home.starts_with(&roots[1]), "Argon must receive a separate evidence view without sibling work directories");
-        assert!(roots[1].components().any(|c| c.as_os_str().to_string_lossy().starts_with(".argon-evidence-")), "Argon must receive a separate evidence view without sibling work directories");
+        assert!(added(&agy_argv).is_empty());
         assert!(agy_argv.iter().any(|a| a == "--sandbox"));
         assert_eq!(value_of(&agy_argv, "--mode"), "plan");
         let fable = p.investigation_call("fable");
         let fable_argv = argv(&fable);
-        assert_eq!(added(&fable_argv), expected);
+        assert!(added(&fable_argv).is_empty());
         assert_eq!(value_of(&fable_argv, "--tools"), "Read,Glob,Grep");
         assert_eq!(value_of(&fable_argv, "--allowedTools"), "Read,Glob,Grep");
         assert!(fable_argv.iter().any(|a| a == "--restricted"));
-        assert_eq!(PathBuf::from(fable["cwd"].as_str().unwrap()), p.cwd);
+        for call in [&agy, &fable] {
+            let cwd = Path::new(call["cwd"].as_str().unwrap());
+            assert_ne!(cwd, p.cwd);
+            assert_eq!(cwd.file_name(), p.cwd.file_name());
+            assert!(!cwd.exists(), "provider input files must be cleaned up");
+        }
         let program = research_program::program_dir(&p.store);
         for member in ["argon", "fable"] {
             let findings = program
@@ -875,15 +854,17 @@ fn isolated_home(full_name: &str) -> bool {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_RED_HOME_CHILD", name)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&crate::common::fake("fake_claude")).unwrap())
         .env("AXIOM_AGY_CMD", serde_json::to_string(&crate::common::fake("fake_member")).unwrap())
         .env("AXIOM_CODEX_CMD", serde_json::to_string(&crate::common::fake("fake_codex")).unwrap())
         .env("FAKE_CLAUDE_RECORD", home.path().join("fake-session.json"))
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     assert!(output.status.success(), "isolated test {name} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

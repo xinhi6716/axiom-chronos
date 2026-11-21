@@ -8,7 +8,7 @@ use axiom::{
     research_program::history::{self, ProviderSpend, RunSummary},
     seams::sha256_hex,
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs};
 use tempfile::tempdir;
 
 fn models(names: &[&str]) -> Vec<String> {
@@ -266,9 +266,10 @@ fn failed_save_latches_all_later_calls() {
     let path = paper_dir(store).join("budget.json");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(budget
+    let save_error = budget
         .charge(store, store, "argon", "argon", Some(0.1), 10)
-        .is_err());
+        .unwrap_err();
+    assert_eq!(save_error.kind, "io");
     for member in ["fable", "argon", "reviewer"] {
         assert_metering_failed(&budget, store, member);
     }

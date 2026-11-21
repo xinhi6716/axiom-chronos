@@ -262,7 +262,7 @@ pub fn run_passes(
                 member: member_name.into(),
                 stage: format!("paper-pass-{}", pass.number()),
                 prompt,
-                readable: vec![dir.clone()],
+                readable: vec![],
                 out_dir: dir.clone(),
                 schema: schema.clone(),
                 timeout_s: cfg.timeout_s,

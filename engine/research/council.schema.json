@@ -13,6 +13,20 @@
     "phases"
   ],
   "properties": {
+    "sandbox_unavailable": {"type": "string"},
+    "owner_alert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cause", "reason", "opt_out_setting", "degraded_rounds", "halted", "message"],
+      "properties": {
+        "cause": {"enum": ["sandbox_unavailable"]},
+        "reason": {"type": "string"},
+        "opt_out_setting": {"type": "string"},
+        "degraded_rounds": {"type": "integer"},
+        "halted": {"type": "boolean"},
+        "message": {"type": "string"}
+      }
+    },
     "key": {
       "type": "string"
     },
@@ -33,6 +47,8 @@
           "usd"
         ],
         "properties": {
+          "sandbox": {"enum": ["opted_out"]},
+          "packet_session": {"type": "string"},
           "name": {
             "type": "string",
             "enum": [
@@ -60,7 +76,7 @@
             ]
           },
           "tokens": {
-            "type": "integer"
+            "type": ["integer", "null"]
           },
           "unpriced_tokens": {
             "type": "integer"

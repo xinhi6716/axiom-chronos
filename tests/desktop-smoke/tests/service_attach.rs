@@ -164,7 +164,7 @@ fn init(cx: &mut TestAppContext) {
         cx.set_reduce_motion(true);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
 }
 fn open(cx: &mut TestAppContext, home: PathBuf) -> (AnyWindowHandle, Entity<AppState>) {

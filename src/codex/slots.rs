@@ -82,10 +82,11 @@ pub fn parse(value: Option<String>) -> Result<u64, BudgetError> {
     }
 }
 pub fn from_env() -> Res<u64> {
-    cap(&home())
+    cap(&home()?)
 }
-pub fn home() -> PathBuf {
-    base::data_home().unwrap_or_else(|_| base::axiom_home())
+#[track_caller]
+pub fn home() -> Res<PathBuf> {
+    base::data_home()
 }
 fn failure(e: std::io::Error) -> Failure {
     Failure::new("codex_slots", e.to_string())

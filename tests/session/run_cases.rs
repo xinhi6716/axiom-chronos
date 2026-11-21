@@ -131,7 +131,12 @@ fn execute(
         std::fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap(),
         std::fs::canonicalize(temp.path()).unwrap()
     );
-    assert_eq!(record["env"]["AXIOM_DATA_HOME"], home.to_str().unwrap());
+    if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() == Ok("1") {
+        assert!(record["env"]["AXIOM_DATA_HOME"].is_null());
+        assert_eq!(record["env"]["CLAUDE_PLUGIN_DATA"], home.to_str().unwrap());
+    } else {
+        assert_eq!(record["env"]["AXIOM_DATA_HOME"], home.to_str().unwrap());
+    }
     assert_eq!(record["env"]["AXIOM_HEADLESS"], "1");
     assert_eq!(record["env"]["AXIOM_BIN"], config.bin.to_str().unwrap());
     assert!(record["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"].is_null());
@@ -889,6 +894,7 @@ fn resume_rejects_missing_done_and_missing_cwd() {
 struct StageRun { turns: Vec<Value>, record: Value, users: Vec<String>, argv: Vec<Value>, code: i32, trace: Vec<(String,String,u64)> }
 fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resume: bool) -> StageRun {
     use axiom::{orch, engine::policy, session::stage};
+    use crate::proof_fixture;
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _restore = EnvRestore::new();
     let temp = common::temp(); let home = temp.path().join("home"); let record = temp.path().join("record.json");
@@ -897,11 +903,15 @@ fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resu
     std::env::set_var("FAKE_CLAUDE_SESSION", SESSION);
     std::env::remove_var("FAKE_CLAUDE_SET_MODEL");
     if supported { std::env::set_var("FAKE_CLAUDE_SET_MODEL", "supported"); }
-    let g = goal::open(&home, SESSION, "stage wish", temp.path().to_str()).unwrap();
+    proof_fixture::compose();
+    let repo = temp.path().join("repo");
+    proof_fixture::init_completion_repo(&repo);
+    std::fs::write(repo.join("fixture.txt"), "work\n").unwrap();
+    let revision = proof_fixture::baseline(&repo);
+    let g = goal::open(&home, SESSION, "stage wish", repo.to_str()).unwrap();
     let store = orch::store_for_goal(&home, &g).unwrap();
     std::fs::create_dir_all(store.join("astra")).unwrap();
     std::fs::create_dir_all(store.join("reports")).unwrap();
-    std::fs::write(store.join("reports/_full.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nfull\tfixture\t0\t\t9999\n").unwrap();
     let mut models = policy::Models::default();
     if equal { models.core.build = "opus".into(); }
     policy::save_global_models(&home, &models).unwrap();
@@ -911,7 +921,7 @@ fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resu
         claude.extend(["-c".into(), format!("import sys,runpy; sys.exit(3) if '--resume' in sys.argv else None; sys.argv=[{}]+sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')", serde_json::json!(fake))]);
     }
     let config = Config { claude: Ok(claude), home: home.clone(), bin: temp.path().join("axiom"), clock: Clock::system() };
-    let spawned = axiom::session::spawn(&config, "wish", "stage wish", temp.path(), None, None).unwrap();
+    let spawned = axiom::session::spawn(&config, "wish", "stage wish", &repo, None, None).unwrap();
     let mut n = 0; let mut users = vec![]; let mut argv = vec![];
     let result = axiom::session::drive(spawned, &config, &mut Vec::new(), &std::sync::atomic::AtomicBool::new(false), &mut |event| {
         if event["type"] == "system" && event["subtype"] == "init" {
@@ -925,10 +935,23 @@ fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resu
         users.push(r["messages"].as_array().unwrap().iter().rev().find(|m| m["type"] == "user").unwrap()["message"]["content"][0]["text"].as_str().unwrap().to_owned());
         if unchanged { if n == 3 { goal::set_status(&home, SESSION, "done", None).unwrap(); } return; }
         match n {
-            1 => { std::fs::write(store.join("astra/plan-final.md"), "plan").unwrap(); std::fs::write(store.join("modules.md"), "modules").unwrap(); }
+            1 => { std::fs::write(store.join("astra/plan-final.md"), "plan").unwrap(); std::fs::write(store.join("modules.md"), "## m1\nPURPOSE stage fixture\nPATHS fixture.txt\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n").unwrap(); }
             2 => { std::fs::write(store.join("gates.md"), "# Gates\n\n## g1\n- Question: q\n- Options: a,b\n- Default: a\n- Status: open\n").unwrap(); if reread { models.core.build = "haiku".into(); policy::save_global_models(&home, &models).unwrap(); } }
             3 => { std::fs::write(store.join("gates.md"), "# Gates\n\n## g1\n- Question: q\n- Options: a,b\n- Default: a\n- Status: resolved\n- Answer: a\n").unwrap(); }
-            4 => { std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tverified\t\t\t\t\n").unwrap(); }
+            4 => {
+                let brief = store.join("u1.brief");
+                std::fs::write(&brief, "GOAL stage fixture\nSCOPE fixture.txt\nVERIFY echo ok\n").unwrap();
+                std::fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tverified\t\t\t\t{}\n", brief.display())).unwrap();
+                let tree = orch::snapshot(&repo, &["fixture.txt".into()]);
+                for (kind, command) in [("run", "gpt-6-sol"), ("verify", "echo ok"), ("accept", "echo ok"), ("review", "chronos:reviewer")] {
+                    orch::append_evidence(&store, "u1", &orch::Evidence {
+                        kind: kind.into(), command: command.into(), exit_code: 0,
+                        commit: tree.clone(), ts: axiom::base::now_iso(),
+                    }).unwrap();
+                }
+                proof_fixture::proof_for_verify(&store, "u1", &revision);
+                proof_fixture::full_passes(&store, &repo, axiom::base::now_iso);
+            }
             _ => { goal::set_status(&home, SESSION, "done", None).unwrap(); }
         }
     });

@@ -47,12 +47,17 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         raw: None,
         tokens: 0,
         model: None,
-        detail: Some(e.message),
+        detail: Some(if e.kind == council::sandbox_guard::SANDBOX_UNAVAILABLE { e.to_string() } else { e.message }),
     };
-    let server = match b.codex() {
-        Ok(server) => server,
+    let home = b.home().unwrap_or(store);
+    let mut scope = base::proc::ReadScope::new(home, std::path::Path::new(cwd));
+    scope.files.extend(extra_readable.iter().filter(|p| p.is_file()).cloned());
+    let args = match b.config.codex.clone() {
+        Ok(args) => args,
         Err(e) => return failed(e),
     };
+    let server = crate::codex::AppServer::in_home(args, home.to_owned())
+        .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
     let model = match server.resolve_model("astra") {
         Ok(model) => model,
         Err(e) => return failed(e),
@@ -72,18 +77,8 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         keep_plugins: vec![],
         web_search: false,
     };
-    let home = b.home().unwrap_or(store);
-    let mut readable = council::evidence_dirs(std::path::Path::new(cwd), home, Some(store), &request.prompt);
-    for dir in extra_readable { if dir.is_dir() && !readable.contains(dir) { readable.push(dir.clone()); } }
-    let program = crate::research_program::program_dir(store);
-    let mut denied = super::paper_tool::private_member_dirs(store).to_vec();
-    for member in ["fable", "argon"] {
-            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Investigation.artifact()).join(member)));
-            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Council.artifact()).join("council").join(member)));
-            denied.push(council::plain_path(&store.join("astra/council").join(member)));
-    }
     let mut report =
-        match server.run_reading(&run, Some(b.council_flags().1), &readable, &denied) {
+        match server.run_reading(&run, Some(b.council_flags().1), &[], &[]) {
             Ok(report) => report,
             Err(e) => return failed(e),
         };

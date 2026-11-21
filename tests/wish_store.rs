@@ -22,8 +22,7 @@ fn consecutive_wishes_isolate_store_and_resume() {
     let home = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path().to_str().unwrap();
-    let mut config = Config::from_env();
-    config.data_home = Some(home.path().into());
+    let config = Config::from_home(Some(home.path().into()));
     let bridge = Bridge::new(config);
     let first = goal::open(home.path(), "first", "first wish", Some(cwd)).unwrap();
     let project = first.project.as_deref().unwrap();
@@ -168,6 +167,16 @@ fn claims_upgrade_legacy_and_preserve_new_fields() {
         "unit\tattempt\tscope\tstarted\na\t1\tsrc\tnow\nb\t2\tdoc\tlater\n",
     )
     .unwrap();
+    orch::attempts::open(store.path(), &orch::attempts::AttemptOpen {
+        unit: Some("a".into()),
+        attempt_id: "1".into(),
+        stage: "claimed".into(),
+        role: "sol".into(),
+        model: "fixture".into(),
+        effort: "high".into(),
+        reason: "fixture".into(),
+        claimed_ms: 1,
+    }).unwrap();
     orch::release_claim(store.path(), "a", "1").unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),

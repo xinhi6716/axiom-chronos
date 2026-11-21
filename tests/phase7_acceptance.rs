@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 #[path = "phase7/mod.rs"]
 mod phase7;
 
@@ -12,7 +15,10 @@ use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 fn seeds() -> PathBuf {
     common::repo_root().join("tests/fixtures/phase7/acceptance")
 }
-fn workload() -> phase7::Workload { phase7::run_workload(&seeds()) }
+fn workload() -> phase7::Workload {
+    common::enable_sandbox_fixtures();
+    phase7::run_workload(&seeds())
+}
 fn before() -> phase7::Metrics {
     serde_json::from_slice(&fs::read(seeds().parent().unwrap().join("before.json")).unwrap()).unwrap()
 }
@@ -65,7 +71,7 @@ fn per_model_role_table_printed() {
 fn selfcheck_catches_both_seeds_before_review() {
     let w = workload();
     for (unit, finding) in [("vacuous", "vacuous_check"), ("missing", "untested")] {
-        let report: Value = serde_json::from_slice(&fs::read(w.store.join(format!("reports/{unit}.selfcheck.json"))).unwrap()).unwrap();
+        let report: Value = serde_json::from_slice(&fs::read(w.store.join(format!("reports/{unit}.selfcheck.1.json"))).unwrap()).unwrap();
         assert!(report["findings"].as_array().unwrap().iter().any(|f| f["kind"] == finding), "{unit}: {report}");
         let rows = orch::evidence(&w.store, unit).unwrap();
         let check = rows.iter().position(|r| r.kind == "selfcheck").expect("selfcheck evidence");
@@ -150,12 +156,14 @@ fn wish_acceptance_items_present() {
         fs::write(w.store.join("modules.md"), format!("{modules}\n## matrix\nPURPOSE acceptance\nPATHS acceptance/ src/\nDEPENDS none\nCONTRACT result\nACCEPT test `echo ok`\nROUTING\n  default {tier}/{effort} standard acceptance\n")).unwrap();
         fs::create_dir_all(w.repo.join("acceptance")).unwrap();
         fs::write(w.repo.join("acceptance/value.txt"), "stub").unwrap();
+        proof_fixture::baseline(&w.repo);
         let template = "import pathlib,unittest\nclass Matrix(unittest.TestCase):\n def test_value(self):\n  self.assertEqual(pathlib.Path('acceptance/value.txt').read_text(), 'implemented')\nunittest.main(verbosity=2)\n";
         let template_path = w.home.path().join("matrix-template.py");
         fs::write(&template_path, template).unwrap();
         let brief = w.store.join("matrix.md");
         let command = format!("\"{}\" acceptance/matrix.py", common::python());
-        fs::write(&brief, format!("GOAL implement result\nSCOPE acceptance/ src/\nVERIFY {command}\nTIER {tier}\nEFFORT {effort}\nRISK standard\nCONTRACT Return implemented\nTEST_MATRIX\nA | behaviour | acceptance/matrix.py::test_value | checks result | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n")).unwrap();
+        let verify = proof_fixture::verify_with_quality(&w.store, "matrix", &command);
+        fs::write(&brief, format!("GOAL implement result\nSCOPE acceptance/ src/\nVERIFY {verify}\nTIER {tier}\nEFFORT {effort}\nRISK standard\nCONTRACT Return implemented\nTEST_MATRIX\nA | behaviour | acceptance/matrix.py::test_value | checks result | {command}\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n")).unwrap();
         orch_ok(&w, &["unit", "add", "matrix", "--track", "matrix", "--brief", brief.to_str().unwrap()]);
         assert_eq!(axiom::engine::policy::load(&w.store).unwrap().reviewer, axiom::engine::policy::ReviewerMode::AstraMax);
         assert_eq!(orch::unit_brief(&w.store, "matrix").unwrap().test_matrix.len(), 1);
@@ -200,7 +208,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         assert!(threads.iter().any(|t| t["params"]["model"] == "gpt-6-astra"));
         let rows = orch::evidence(&w.store, "matrix").unwrap();
         assert!(rows.iter().any(|r| r.kind == "red" && r.exit_code == 1));
-        assert!(rows.iter().any(|r| r.kind == "verify" && r.exit_code == 0 && r.command == command));
+        assert!(rows.iter().any(|r| r.kind == "verify" && r.exit_code == 0 && r.command == verify));
         assert!(rows.iter().any(|r| r.kind == "review" && r.exit_code == 0));
         assert_eq!(orch::read_units(&w.store).unwrap().iter().find(|u| u.id == "matrix").unwrap().state, "verified");
     }
