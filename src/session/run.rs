@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::Duration,
@@ -525,6 +525,7 @@ pub struct BudgetStdin {
     home: PathBuf,
     session: Arc<Mutex<Option<String>>>,
     wish_store: Option<PathBuf>,
+    pending_turns: Arc<AtomicUsize>,
 }
 
 /// Where a run's forwarder returns a line it read but could not deliver because the run is over.
@@ -550,10 +551,11 @@ pub fn send(stdin: &mut BudgetStdin, text: &str) -> std::io::Result<()> {
         budgets::check(&store, Role::Core, "session")
             .map_err(|e| std::io::Error::other(format!("{}: {}", e.kind, e.message)))?;
     }
-    stdin
-        .stdin
-        .write_all(user_message(text).as_bytes())
-        .and_then(|_| stdin.stdin.flush())
+    let pending = stdin.pending_turns.load(Ordering::Relaxed).checked_add(1)
+        .ok_or_else(|| std::io::Error::other("pending session turns overflow"))?;
+    stdin.stdin.write_all(user_message(text).as_bytes())?;
+    stdin.pending_turns.store(pending, Ordering::Relaxed);
+    stdin.stdin.flush()
 }
 
 /// A running claude with its first message sent; `drive` takes it from here.
@@ -576,6 +578,7 @@ pub struct Spawned {
     session: Arc<Mutex<Option<String>>>,
     start_need: Option<u64>,
     wish_store: Option<PathBuf>,
+    pending_turns: Arc<AtomicUsize>,
 }
 
 impl Spawned {

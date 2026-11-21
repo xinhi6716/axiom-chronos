@@ -372,6 +372,7 @@ fn drive_once(
         mut pending_switch,
         start_need,
         mut wish_store,
+        pending_turns,
         ..
     } = spawned;
     let mut switch = None;
@@ -421,6 +422,7 @@ fn drive_once(
                 }
                 Ok(Some(next)) => {
                     writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let mut unsettled = pending_turns.load(Ordering::Relaxed);
                     tree.kill(&mut child);
                     close_session(store);
                     for bytes in received.into_iter().chain(rx) {
@@ -428,11 +430,15 @@ fn drive_once(
                         if let Ok(event) = serde_json::from_slice::<Value>(&bytes) {
                             if event["type"] == "result" {
                                 super::output::record_spend(store, &event, &model, previous_cost)?;
+                                unsettled = unsettled.saturating_sub(1);
                                 if let Some(total) = event["total_cost_usd"].as_f64() {
                                     previous_cost = total;
                                 }
                             }
                         }
+                    }
+                    if unsettled > 0 {
+                        super::output::record_spend(store, &Value::Null, &model, previous_cost)?;
                     }
                     task = Some(next);
                     break Ok(0);
@@ -525,6 +531,9 @@ fn drive_once(
                     if let Some(total) = event["total_cost_usd"].as_f64() {
                         previous_cost = total;
                     }
+                    let _ = pending_turns.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        n.checked_sub(1)
+                    });
                 }
                 if let Err(e) = super::output::render(&mut renderer, &event, out, &config.home, shared_session) {
                     tree.kill(&mut child);

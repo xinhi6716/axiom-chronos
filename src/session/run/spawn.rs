@@ -242,11 +242,13 @@ pub(super) fn spawn_internal(
         }
     };
     let tree = ProcessTree::of(&child);
+    let pending_turns = Arc::new(AtomicUsize::new(1));
     let mut stdin = BudgetStdin {
         stdin: child.stdin.take().unwrap(),
         home: config.home.clone(),
         session: Arc::clone(&session),
         wish_store: wish_store.clone(),
+        pending_turns: Arc::clone(&pending_turns),
     };
     if let Err(e) = stdin
         .stdin
@@ -304,5 +306,6 @@ pub(super) fn spawn_internal(
         session,
         start_need,
         wish_store,
+        pending_turns,
     })
 }
