@@ -367,7 +367,25 @@ fn stale_review(unit: &str) -> Failure {
 }
 
 fn review_schema() -> Value {
-    json!({"type":"object","properties":{"verdict":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"location":{"type":"string"},"check":{"type":"string"},"evidence":{"type":"string"},"fix":{"type":"string"},"needs":{"type":["string","null"]}}}}},"required":["verdict","findings"]})
+    json!({
+        "type":"object",
+        "required":["verdict","findings"],
+        "properties":{
+            "verdict":{"type":"string"},
+            "findings":{"type":"array","items":{"type":"object","properties":{
+                "severity":{"type":"string"},
+                "location":{"type":"string"},
+                "check":{"type":"string"},
+                "evidence":{"type":"string"},
+                "fix":{"type":"string"},
+                "needs":{"type":["string","null"]},
+                "command":{"type":["array","null"],"items":{"type":"string"},
+                    "description":"Executable and arguments that reproduce a blocker or major finding on this tree."},
+                "output":{"type":["string","null"],"description":"Observed failure from the reproducer."},
+                "expected":{"type":["string","null"],"description":"Expected output when the finding is fixed."}
+            }}}
+        }
+    })
 }
 
 fn record_usage(store: &Path, model: &str, report: &Value) -> Res<()> {
