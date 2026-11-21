@@ -315,6 +315,42 @@ mod codex_tests {
     use super::*;
 
     #[test]
+    fn gpt_6_2_prices_uncached_cached_and_output_separately() {
+        for (model, rates) in [
+            ("gpt-6.2-sol", [2.0, 0.10, 10.0]),
+            ("gpt-6.2-astra", [8.0, 0.40, 40.0]),
+        ] {
+            for ((input, cached_input, output), rate) in
+                [(1_000_000, 0, 0), (1_000_000, 1_000_000, 0), (0, 0, 1_000_000)]
+                    .into_iter()
+                    .zip(rates)
+            {
+                let usage = CodexUsage { input, cached_input, output };
+                assert_eq!(codex_usd(model, &usage), Some(rate),
+                    "AM-32: Codex runtime must price {model} at the approved list rate for {usage:?}");
+                assert_eq!(council_usd_on(model, "2026-11-21", input, cached_input, output), Some(rate));
+            }
+        }
+    }
+
+    #[test]
+    fn neon_prices_both_efforts_at_flat_rates() {
+        for model in ["gemini-4-neon-high", "gemini-4-neon-xhigh"] {
+            for (input, cached, output, rate) in [
+                (1_000_000, 0, 0, 3.0),
+                (1_000_000, 1_000_000, 0, 0.15),
+                (0, 0, 1_000_000, 15.0),
+            ] {
+                let cost = council_usd_on(model, "2026-12-01", input, cached, output);
+                assert!(
+                    cost.is_some_and(|cost| (cost - rate).abs() < 1e-12),
+                    "AM-86: {model} must account for input={input}, cached={cached}, output={output} at ${rate}, got {cost:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn computes_cost_from_literal_rates() {
         let terra = CodexUsage {
             input: 1_000_000,

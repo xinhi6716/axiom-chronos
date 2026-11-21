@@ -809,6 +809,81 @@ fn extension_records(ext: &usage::extensions::ExtRecord) -> Vec<usage::extension
 }
 
 #[test]
+fn extension_ledger_preserves_missing_counters_in_a_mixed_group() {
+    use usage::extensions::{self, ExtRecord, Tier};
+
+    let home = tempfile::tempdir().unwrap();
+    extensions::append(home.path(), &ExtRecord {
+        module: Some("module".into()),
+        project: Some("project".into()),
+        provider: "codex".into(),
+        input_tokens: 10,
+        cached_input_tokens: 0,
+        output_tokens: 5,
+        usd: Some(0.5),
+        ..Default::default()
+    }).unwrap();
+
+    use std::io::Write as _;
+    fs::OpenOptions::new().append(true).open(extensions::path(home.path()))
+        .unwrap().write_all(concat!(
+            r#"{"provider":"codex","module":"module","project":"project","tier":"extreme","turn":"missing","output_tokens":6,"cached_input_tokens":0}"#,
+            "\n",
+        ).as_bytes()).unwrap();
+
+    let (records, skipped) = extensions::read(home.path()).unwrap();
+    assert_eq!((records.len(), skipped), (2, 0));
+    for totals in [
+        extensions::total(&records),
+        extensions::by_module(&records).remove("module").unwrap(),
+        extensions::by_project(&records).remove("project").unwrap(),
+    ] {
+        let row = serde_json::to_value(&totals).unwrap();
+        assert_eq!(row.get("input_tokens"), Some(&Value::Null),
+            "L21: a missing turn input must make only that counter unknown");
+        assert_eq!(row["cached_input_tokens"], 0);
+        assert_eq!(row["output_tokens"], 11);
+        assert_eq!(row.get("usd"), Some(&Value::Null));
+        assert_eq!(row["priced_usd"], 0.5);
+        assert_eq!(row["unpriced_records"], 1);
+        assert_eq!(row["unknown"], json!(["input_tokens"]));
+    }
+    let tiers = extensions::by_tier(&records);
+    let extreme = serde_json::to_value(&tiers[&Tier::Extreme]).unwrap();
+    assert_eq!(extreme.get("input_tokens"), Some(&Value::Null));
+    assert_eq!(extreme["output_tokens"], 6);
+}
+
+#[test]
+fn extension_ledger_round_trips_null_and_out_of_range_counters() {
+    use usage::extensions;
+
+    let home = tempfile::tempdir().unwrap();
+    let path = extensions::path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, concat!(
+        r#"{"provider":"codex","tier":"extreme","turn":"overflow","input_tokens":18446744073709551616,"cached_input_tokens":null,"output_tokens":7}"#,
+        "\n",
+    )).unwrap();
+    let (records, skipped) = extensions::read(home.path()).unwrap();
+    assert_eq!((records.len(), skipped), (1, 0),
+        "L21: a bad counter must not discard the other measurements in its receipt");
+
+    let copy = tempfile::tempdir().unwrap();
+    extensions::append(copy.path(), &records[0]).unwrap();
+    let raw: Value = serde_json::from_slice(&fs::read(extensions::path(copy.path())).unwrap()).unwrap();
+    assert_eq!(raw.get("input_tokens"), Some(&Value::Null));
+    assert_eq!(raw.get("cached_input_tokens"), Some(&Value::Null));
+    assert_eq!(raw["output_tokens"], 7);
+    let (round_trip, skipped) = extensions::read(copy.path()).unwrap();
+    assert_eq!((round_trip.len(), skipped), (1, 0));
+    let row = serde_json::to_value(extensions::total(&round_trip)).unwrap();
+    assert_eq!(row["unknown"], json!(["cached_input_tokens", "input_tokens"]));
+    assert_eq!(row["output_tokens"], 7);
+    assert_eq!(row.get("usd"), Some(&Value::Null));
+}
+
+#[test]
 fn usage_cost_extension_totals_keep_unpriced_records_unknown() {
     use usage::extensions::{self, ExtRecord, Tier};
     use usage::price::CodexUsage;
