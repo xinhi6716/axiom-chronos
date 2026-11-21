@@ -951,7 +951,9 @@ fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
 // FocusHandle or calling ContextMenu.
 fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'static str) -> gpui_kit::FocusHandle {
     if panel == "mesh-graph" {
-        let invoker = unit_menu_by_keys(cx, window, "todo-list");
+        tab_to(cx, window, panel);
+        let invoker = focused(cx, window);
+        open_menu_keys(cx, window);
         assert!(shown(cx, window, "popup-menu"), "Shift+F10 opens the focused council graph's unit menu");
         let graph_owns_menu = cx.update_window(window, |_, window, _| {
             window.find("popup-menu").path().contains(&ElementId::from(panel))
