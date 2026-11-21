@@ -1,11 +1,11 @@
 //! Gzip archives for individual storage files.
 use crate::base::{self, Failure, Res};
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{bufread, read::GzDecoder, Compression, GzBuilder};
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
-    fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -102,59 +102,260 @@ pub fn compress(path: &Path) -> Res<Compressed> {
 }
 
 fn compress_inner(path: &Path) -> io::Result<Compressed> {
-    if has_suffix(path, SUFFIX) || !fs::symlink_metadata(path)?.file_type().is_file() {
+    if has_suffix(path, SUFFIX) {
+        return Err(not_regular());
+    }
+    let mut source = open_source(path)?;
+    let source_id = file_id(&source)?;
+    let mut original = Vec::new();
+    source.read_to_end(&mut original)?;
+    let archive = archived_path(path);
+    let published = match open_archive(&archive) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            publish_verified(&archive, &source_id, &original)?;
+            open_archive(&archive)?
+        }
+        Err(e) => return Err(e),
+    };
+    let mut decoder = bufread::GzDecoder::new(BufReader::new(&published));
+    let expected = publication_header(&source_id, &published)?;
+    if decoder.header().and_then(|h| h.extra()) != Some(expected.as_slice()) {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular uncompressed file",
+            io::ErrorKind::AlreadyExists,
+            "gzip belongs to a different publication",
         ));
     }
-    let original = fs::read(path)?;
-    let archive = archived_path(path);
+    verify(&mut decoder, &original)?;
+    let archived_bytes = published.metadata()?.len();
+    unlink_source(path, &source_id)?;
+    Ok(Compressed {
+        original_bytes: original.len() as u64,
+        archived_bytes,
+    })
+}
+
+fn not_regular() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file")
+}
+
+fn regular(file: File) -> io::Result<File> {
+    if !file.metadata()?.file_type().is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
+
+fn read_options() -> OpenOptions {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
+}
+
+#[cfg(windows)]
+fn open_source(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+    regular(
+        read_options()
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)?,
+    )
+}
+
+#[cfg(unix)]
+fn open_source(path: &Path) -> io::Result<File> {
+    open_archive(path)
+}
+
+fn open_archive(path: &Path) -> io::Result<File> {
+    regular(read_options().open(path)?)
+}
+
+type FileId = [u8; 24];
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let mut id = [0; 24];
+    id[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
+    id[8..].copy_from_slice(&info.FileId.Identifier);
+    Ok(id)
+}
+
+#[cfg(unix)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    let mut id = [0; 24];
+    id[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    id[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    Ok(id)
+}
+
+/// This gzip extra subfield binds a publication to both files even across a
+/// process restart. Copying the gzip creates a different filesystem identity.
+fn publication_header(source_id: &FileId, archive: &File) -> io::Result<Vec<u8>> {
+    let archive_id = file_id(archive)?;
+    Ok([b"AX\x31\x00\x01".as_slice(), source_id, &archive_id].concat())
+}
+
+fn verify(decoder: &mut bufread::GzDecoder<BufReader<&File>>, original: &[u8]) -> io::Result<()> {
+    let mut buffer = [0; 8192];
+    for expected in original.chunks(buffer.len()) {
+        let actual = &mut buffer[..expected.len()];
+        decoder.read_exact(actual)?;
+        if actual != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "gzip payload differs from the source",
+            ));
+        }
+    }
+    if decoder.read(&mut buffer[..1])? != 0 || !decoder.get_mut().fill_buf()?.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gzip contains trailing data",
+        ));
+    }
+    Ok(())
+}
+
+fn publish_verified(archive: &Path, source_id: &FileId, original: &[u8]) -> io::Result<()> {
     let mut temp_name = archive.as_os_str().to_os_string();
     temp_name.push(format!(".{}.tmp", base::unique()));
     let temp = PathBuf::from(temp_name);
-    let file = OpenOptions::new()
+    let file = File::options()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(&temp)?;
     let result = (|| {
-        let mut encoder = GzEncoder::new(file, Compression::default());
-        encoder.write_all(&original)?;
+        let header = publication_header(source_id, &file)?;
+        let mut encoder = GzBuilder::new()
+            .extra(header)
+            .write(file, Compression::default());
+        encoder.write_all(original)?;
         let mut file = encoder.finish()?;
-        file.flush()?;
+        file.sync_all()?;
+        file.rewind()?;
+        verify(&mut bufread::GzDecoder::new(BufReader::new(&file)), original)?;
         drop(file);
-        let mut verified = Vec::new();
-        GzDecoder::new(fs::File::open(&temp)?).read_to_end(&mut verified)?;
-        if verified != original {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "archive verification failed",
-            ));
-        }
-        let archived_bytes = fs::metadata(&temp)?.len();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match fs::rename(&temp, &archive) {
-                Err(e)
-                    if cfg!(windows)
-                        && matches!(e.raw_os_error(), Some(5 | 32))
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                result => break result?,
-            }
-        }
-        fs::remove_file(path)?;
-        Ok(Compressed {
-            original_bytes: original.len() as u64,
-            archived_bytes,
-        })
+        publish(&temp, archive)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+#[cfg(windows)]
+fn publish(temp: &Path, archive: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+    let temp = fs::canonicalize(temp)?;
+    let archive = temp.with_file_name(archive.file_name().ok_or_else(not_regular)?);
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let temp = wide(&temp);
+    let archive = wide(&archive);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if unsafe { MoveFileExW(temp.as_ptr(), archive.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(5 | 32)) || Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn publish(temp: &Path, archive: &Path) -> io::Result<()> {
+    fs::hard_link(temp, archive)?;
+    fs::remove_file(temp)
+}
+
+fn verify_source_id(file: &File, expected: &FileId) -> io::Result<()> {
+    if &file_id(file)? != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source identity changed before unlink",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn unlink_source(path: &Path, expected: &FileId) -> io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Foundation::GENERIC_READ,
+        Storage::FileSystem::{
+            FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+        },
+    };
+    let file = regular(
+        read_options()
+            .access_mode(GENERIC_READ | DELETE)
+            .open(path)?,
+    )?;
+    verify_source_id(&file, expected)?;
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn unlink_source(path: &Path, expected: &FileId) -> io::Result<()> {
+    verify_source_id(&open_source(path)?, expected)?;
+    fs::remove_file(path)
 }
 
 pub fn eligible(path: &Path, now: SystemTime, after_days: u64) -> bool {
