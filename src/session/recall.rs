@@ -187,7 +187,7 @@ fn sweep(repo: &Path, target: &str, extras: &mut PacketExtras) -> Res<()> {
 }
 
 pub(super) fn collect(store: &Path, repo: &Path, wish: &str) -> Res<PacketExtras> {
-    let (home, owner) = orch::storage_context(store);
+    let (home, owner) = orch::storage_context(store)?;
     let units = if store.join("units.tsv").is_file() {
         orch::read_units(store)?
     } else {
