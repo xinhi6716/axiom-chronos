@@ -129,6 +129,67 @@ fn paper_default_uses_current_astra() {
     );
 }
 
+#[test]
+fn production_defaults_have_no_legacy_codex_ids() {
+    use syn::visit::{self, Visit};
+
+    struct Legacy<'a> {
+        pattern: &'a regex::Regex,
+        ids: Vec<String>,
+    }
+
+    impl<'ast> Visit<'ast> for Legacy<'_> {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            let test_only = item.attrs.iter().any(|attr| {
+                attr.path().is_ident("cfg")
+                    && attr.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test"))
+            });
+            if !test_only {
+                visit::visit_item_mod(self, item);
+            }
+        }
+
+        fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+            let value = literal.value();
+            if self.pattern.is_match(&value) {
+                self.ids.push(value);
+            }
+        }
+    }
+
+    let src = common::repo_root().join("src");
+    let mut directories = vec![src.clone()];
+    let pattern = regex::Regex::new(r"(?i)\bgpt-6(?:\.[01])?-(?:sol|astra|terra|luna)\b").unwrap();
+    let mut stale = Vec::new();
+    while let Some(dir) = directories.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(&src).unwrap();
+            if relative.starts_with("council") || relative.starts_with("desktop")
+                || relative == std::path::Path::new("base").join("price.rs")
+            {
+                continue;
+            }
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path.file_stem().unwrap().to_string_lossy().ends_with("_tests")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if pattern.is_match(&text) {
+                    let mut scanner = Legacy { pattern: &pattern, ids: Vec::new() };
+                    scanner.visit_file(&syn::parse_file(&text).unwrap());
+                    for id in scanner.ids {
+                        stale.push(format!("{}: {id}", relative.display()));
+                    }
+                }
+            }
+        }
+    }
+    stale.sort();
+    assert!(stale.is_empty(), "legacy Codex IDs in production defaults: {stale:?}");
+}
+
 fn server(d: &std::path::Path) -> axiom::codex::rpc::AppServer {
     let w = d.join("wrapper.py");
     std::fs::write(&w,"import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();

@@ -791,3 +791,64 @@ fn successful_round_does_not_count_as_a_sol_failure() {
     assert_eq!(result["state"], "built", "{result}");
     assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "max");
 }
+
+fn two_failed_rounds() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge, String) {
+    let (d, repo, store, bridge) = dispatch_fixture();
+    let origin = dispatch_brief(&store, "origin", "exit 1");
+    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+    let result = dispatch(&bridge, &repo, "origin");
+    assert_eq!(result["state"], "failed", "{result}");
+    let first = dispatch_brief(&store, "fix", "exit 1");
+    let out = exception(&store, &first, "sol/max", "reproduce with Sol");
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let result = dispatch(&bridge, &repo, "fix");
+    assert_eq!(result["state"], "failed", "{result}");
+    let attempt = result["attempt_id"].as_str().unwrap().to_owned();
+    (d, repo, store, bridge, attempt)
+}
+
+#[test]
+fn unreadable_attempt_evidence_refuses_before_fix_persistence() {
+    let (_d, _, store, _, _) = two_failed_rounds();
+    let attempt_log = store.join("receipts/attempts.jsonl");
+    fs::write(attempt_log, "invalid attempt evidence\n").unwrap();
+    let next = dispatch_brief(&store, "next", "echo ok");
+    let before = snapshot(&store);
+    let out = add(&store, "next", &next, Some("fix"), false);
+    assert!(out.exit_code != 0 && out.stderr.contains("attempts.jsonl"),
+        "invalid attempt evidence must refuse the fix: {out:?}");
+    assert_eq!(snapshot(&store), before);
+}
+
+#[test]
+fn stale_attempt_on_fix_chain_does_not_count_as_a_failure() {
+    let (d, repo, store, bridge, second_attempt) = two_failed_rounds();
+    let mut origin = routing::read_snapshot(&store, "origin").unwrap().unwrap();
+    origin.attempt_id = second_attempt;
+    routing::write_snapshot(&store, &origin).unwrap();
+    let next = dispatch_brief(&store, "next", "echo ok");
+    let out = add(&store, "next", &next, Some("fix"), false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let record = routing::read_fix(&store, "next").unwrap().unwrap();
+    assert_eq!(record.tier, Tier::Sol, "another unit's attempt must not count");
+    let result = dispatch(&bridge, &repo, "next");
+    assert_eq!(result["state"], "built", "{result}");
+    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "max");
+}
+
+#[test]
+fn recorded_judgement_can_launch_astra_without_failed_rounds() {
+    let (d, repo, store, bridge) = dispatch_fixture();
+    let origin = dispatch_brief(&store, "origin", "echo ok");
+    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+    parent(&store, Tier::Sol, Effort::Xhigh, Risk::Novel);
+    let fix = dispatch_brief(&store, "fix", "echo ok");
+    let result = exception(&store, &fix, "astra/high", "owner authorised Astra");
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let record = routing::read_fix(&store, "fix").unwrap().unwrap();
+    assert_eq!((record.tier, record.rule, record.reason.as_str()),
+        (Tier::Astra, Rule::PlanException, "owner authorised Astra"));
+    let result = dispatch(&bridge, &repo, "fix");
+    assert_eq!(result["state"], "built", "{result}");
+    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-astra", "high");
+}
