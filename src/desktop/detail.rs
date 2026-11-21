@@ -26,6 +26,9 @@ mod actions;
 mod demo;
 #[path = "detail/parts/document_markdown.rs"]
 mod document_markdown;
+#[cfg(test)]
+#[path = "detail/parts/event_viewport.rs"]
+mod event_viewport;
 #[path = "wishes/detail/documents.rs"]
 mod documents;
 use documents::*;
