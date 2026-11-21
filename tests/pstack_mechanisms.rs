@@ -13,6 +13,7 @@ const EXISTING_WORDING_TESTS: &[&str] = &[
     "engine/text_cases.rs::council_precedes_astra_in_step_2a",
     "engine/text_cases.rs::required_phrases_are_present",
     "engine/text_cases.rs::wish_forbids_obsolete_dispatch_rules",
+    "graph_docs.rs::graph_documents_and_agent_contracts",
     "narrator.rs::wish_hands_the_digest_to_the_narrator",
     "narrator.rs::wish_starts_narrator_and_closes_goal_in_parallel",
     "paper_gates.rs::always_loaded_prompts_do_not_reference_engine_paper",
@@ -811,10 +812,12 @@ struct PromptBindings {
 }
 
 impl PromptBindings {
-    fn bind_path(&mut self, pat: &syn::Pat, fields: PathFields) {
+    fn bind_pattern(&mut self, pat: &syn::Pat, fields: PathFields) {
         match pat {
             syn::Pat::Ident(binding) => {
                 let name = binding.ident.to_string();
+                self.text.remove(&name);
+                self.predicates.remove(&name);
                 if fields.is_empty() {
                     self.paths.remove(&name);
                 } else {
@@ -823,9 +826,11 @@ impl PromptBindings {
             }
             syn::Pat::Tuple(tuple) => {
                 for (index, item) in tuple.elems.iter().enumerate() {
-                    self.bind_path(item, path_field(&fields, index));
+                    self.bind_pattern(item, path_field(&fields, index));
                 }
             }
+            syn::Pat::Reference(reference) => self.bind_pattern(&reference.pat, fields),
+            syn::Pat::Type(typed) => self.bind_pattern(&typed.pat, fields),
             _ => {}
         }
     }
@@ -1037,29 +1042,38 @@ impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
         self.visit_expr(&expr.expr);
         let outside = self.bindings.clone();
         let fields = PromptRefs::new(self.paths, &self.bindings).path_fields(&expr.expr);
-        self.bindings.bind_path(&expr.pat, fields);
+        self.bindings.bind_pattern(&expr.pat, fields);
         self.visit_block(&expr.body);
         self.bindings = outside;
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         syn::visit::visit_local(self, local);
-        let Some(init) = &local.init else { return };
-        let fields = PromptRefs::new(self.paths, &self.bindings).path_fields(&init.expr);
-        if let syn::Pat::Ident(binding) = &local.pat {
+        let (fields, wording, text) = local
+            .init
+            .as_ref()
+            .map(|init| {
+                (
+                    PromptRefs::new(self.paths, &self.bindings).path_fields(&init.expr),
+                    self.wording(&init.expr),
+                    self.prompt_ref(&init.expr),
+                )
+            })
+            .unwrap_or_default();
+        self.bindings.bind_pattern(&local.pat, fields);
+        let pattern = match &local.pat {
+            syn::Pat::Type(typed) => typed.pat.as_ref(),
+            pattern => pattern,
+        };
+        if let syn::Pat::Ident(binding) = pattern {
             let name = binding.ident.to_string();
-            if self.wording(&init.expr) {
+            if wording {
                 self.bindings.predicates.insert(name.clone());
-            } else {
-                self.bindings.predicates.remove(&name);
             }
-            if self.prompt_ref(&init.expr) {
+            if text {
                 self.bindings.text.insert(name);
-            } else {
-                self.bindings.text.remove(&name);
             }
         }
-        self.bindings.bind_path(&local.pat, fields);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
