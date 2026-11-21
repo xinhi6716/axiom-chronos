@@ -3,8 +3,9 @@ use axiom::base::proc;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    fs,
-    path::Path,
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -64,8 +65,12 @@ const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
 
 pub fn write_providers(home: &Path) {
     axiom::council::sandbox_guard::set_opt_out(home, true).unwrap();
-    fs::write(home.join("provider.py"), FAKE).unwrap();
-    fs::write(home.join("agy.py"), FAKE_AGY).unwrap();
+    write_provider_scripts(home);
+}
+
+fn write_provider_scripts(work: &Path) {
+    fs::write(work.join("provider.py"), FAKE).unwrap();
+    fs::write(work.join("agy.py"), FAKE_AGY).unwrap();
 }
 
 pub fn command(home: &Path, store: &Path, codex: &Value) -> Command {
@@ -96,6 +101,56 @@ pub fn command(home: &Path, store: &Path, codex: &Value) -> Command {
         .env("AXIOM_AGY_CMD", provider("agy.py").to_string())
         .env("AXIOM_CODEX_CMD", codex.to_string());
     cmd
+}
+
+struct FixtureSettings {
+    originals: [(PathBuf, Option<Vec<u8>>); 2],
+    _lock: File,
+}
+
+impl FixtureSettings {
+    fn save(home: &Path) -> Self {
+        fs::create_dir_all(home.join("settings")).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join(".arena-fixture.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let originals = ["settings/models.json", "config.toml"].map(|name| {
+            let path = home.join(name);
+            let original = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => panic!("read fixture settings at {}: {error}", path.display()),
+            };
+            (path, original)
+        });
+        Self { originals, _lock: lock }
+    }
+}
+
+impl Drop for FixtureSettings {
+    fn drop(&mut self) {
+        for (path, original) in &self.originals {
+            let result = match original {
+                Some(bytes) => axiom::base::atomic_write(path, bytes),
+                None => fs::remove_file(path),
+            };
+            if let Err(error) = result {
+                if original.is_none() && error.kind() == io::ErrorKind::NotFound {
+                    continue;
+                }
+                let message = format!("restore fixture settings at {}: {error}", path.display());
+                if !std::thread::panicking() {
+                    panic!("{message}");
+                }
+                eprintln!("{message}");
+            }
+        }
+    }
 }
 
 pub fn open_arena(
@@ -130,13 +185,18 @@ fn run_arena(
     close: bool,
 ) -> Output {
     let store = fs::canonicalize(store).unwrap();
-    let home = tempfile::Builder::new()
-        .prefix(".arena-fixture-")
-        .tempdir_in(&store)
-        .unwrap();
-    let home_path = home.path();
-    fs::create_dir(home_path.join("settings")).unwrap();
-    write_providers(home_path);
+    let home = if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() == Ok("1")
+        && std::env::var_os("AXIOM_HOME").is_some_and(|value| !value.is_empty())
+    {
+        axiom::base::axiom_home().unwrap()
+    } else {
+        store.join(".arena-fixture")
+    };
+    let _settings = FixtureSettings::save(&home);
+    let home = fs::canonicalize(home).unwrap();
+    axiom::council::sandbox_guard::set_opt_out(&home, true).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    write_provider_scripts(work.path());
     let runners: Vec<_> = seats.iter().map(|&(model, _)| model).collect();
     let entries = seats
         .iter()
@@ -151,15 +211,17 @@ fn run_arena(
         })
         .collect::<BTreeMap<_, _>>();
     let write = |name: &str, value: &Value| {
-        fs::write(home_path.join(name), value.to_string()).unwrap();
+        fs::write(work.path().join(name), value.to_string()).unwrap();
     };
-    write(
-        "settings/models.json",
-        &json!({"version":1,"models":{
+    let models = json!({"version":1,"models":{
             "core":{"planning":"opus"},"arena_runners":runners, "architect_runners":runners,
             "cross_judge_pool":pool
-        }}),
-    );
+        }});
+    axiom::base::atomic_write(
+        &home.join("settings/models.json"),
+        models.to_string().as_bytes(),
+    )
+    .unwrap();
     write("replies.json", &json!(entries));
     write(
         "task.json",
@@ -167,8 +229,8 @@ fn run_arena(
     );
     write("rubric.json", &json!(CRITERIA));
     let cli = || {
-        let mut cmd = command(home_path, &store, &json!([home_path.join("absent-codex")]));
-        cmd.arg("--store").arg(&store).arg("arena");
+        let mut cmd = command(work.path(), &store, &json!([work.path().join("absent-codex")]));
+        cmd.env("AXIOM_HOME", &home).arg("--store").arg(&store).arg("arena");
         cmd
     };
     let start = cli()
@@ -187,17 +249,10 @@ fn run_arena(
         ])
         .output()
         .unwrap();
-    if !start.status.success() {
+    if !start.status.success() || !close {
         return start;
     }
 
-    let reply: Value = serde_json::from_slice(&start.stdout).unwrap();
-    if !close {
-        if kind == "prototype" {
-            let _ = home.keep();
-        }
-        return start;
-    }
     let ready: Value =
         serde_json::from_slice(&fs::read(store.join("arena").join(id).join("ready.json")).unwrap())
             .unwrap();
@@ -224,6 +279,7 @@ fn run_arena(
     let mut note = json!({"base":labels.first(), "scores":scores, "grafts":[], "rejections":[],
         "reason":"fits the brief", "convergence":"compared the alternatives", "verify":verify, "arm_verify":arm_verify});
     if kind == "prototype" {
+        let reply: Value = serde_json::from_slice(&start.stdout).unwrap();
         let scratch = Path::new(reply["scratch"].as_str().unwrap());
         fs::write(scratch.join("observation.txt"), "fixture observation").unwrap();
         note["prototype"] = json!({
@@ -232,12 +288,8 @@ fn run_arena(
         });
     }
     write("synthesis.json", &note);
-    let output = cli()
+    cli()
         .args(["close", "--id", id, "--synthesis", "synthesis.json"])
         .output()
-        .unwrap();
-    if kind == "prototype" {
-        let _ = home.keep();
-    }
-    output
+        .unwrap()
 }
