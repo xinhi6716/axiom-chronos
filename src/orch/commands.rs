@@ -101,7 +101,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 Ok((0, value.to_string(), value))
             }
             "packet" => {
-                let text = super::packet::packet(store)?;
+                let text = super::packet::core_packet(store, None, None)?;
                 Ok((0, text.clone(), serde_json::json!(text)))
             }
             "decide" => {
@@ -427,8 +427,11 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             "review" => {
                 let repo = Path::new(option("--repo")?);
                 let reviewer = option("--reviewer")?;
-                if reviewer != "chronos:reviewer" {
-                    return Err(invalid("reviewer must be chronos:reviewer"));
+                if !matches!(reviewer, "chronos:reviewer" | "chronos:pm-qa" | "engine-astra:") {
+                    return Err(invalid("reviewer must be chronos:reviewer, chronos:pm-qa or engine-astra:"));
+                }
+                if reviewer != "chronos:reviewer" && has("--verdict-file") {
+                    return Err(invalid("this review authority uses its own verdict file"));
                 }
                 let mut units = Vec::new();
                 let mut i = 1;
@@ -454,7 +457,13 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                         format!("unit {} not found", units[0]),
                     ));
                 }
-                let default_path = verdict_path(store, &units[0]);
+                if reviewer == "engine-astra:" {
+                    let value = super::ext::setup(store, &[
+                        "engine-review".into(), units[0].clone(), repo.to_string_lossy().into_owned(),
+                    ])?;
+                    return Ok((0, value.to_string(), value));
+                }
+                let default_path = review_verdict_path(store, &units[0], reviewer);
                 let path = if has("--verdict-file") {
                     Path::new(option("--verdict-file")?)
                 } else {
@@ -531,26 +540,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .get(1)
                     .filter(|s| !s.starts_with("--"))
                     .ok_or_else(|| invalid("missing unit"))?;
-                if !read_units(store)?.iter().any(|u| u.id == *unit) {
-                    return Err(Failure::new("not_found", format!("unit {unit} not found")));
-                }
-                let rows = evidence(store, unit)?;
-                let review = rows
-                    .iter()
-                    .rfind(|r| r.kind == "review")
-                    .ok_or_else(|| invalid("no review to waive"))?;
-                let verdict = read_verdict(store, unit)?
-                    .ok_or_else(|| invalid("no verdict file to waive"))?;
-                let number = args
-                    .get(2)
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .filter(|&n| {
-                        verdict
-                            .findings
-                            .iter()
-                            .any(|f| f.number == n && f.is_serious())
-                    })
-                    .ok_or_else(|| invalid("number must identify a blocker or major finding"))?;
                 let reason = args
                     .iter()
                     .position(|s| s == "--reason")
@@ -559,30 +548,76 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| invalid("reason must not be empty"))?;
-                let mut waived: BTreeSet<_> =
-                    waivers(&rows).into_iter().map(|w| w.number).collect();
-                if !waived.insert(number) {
-                    return Err(invalid("finding already waived for this review"));
+                let marker = format!("fix_rounds {unit}");
+                let pending = || -> Res<bool> {
+                    Ok(super::store::adjudication_entries(store)?.contains(&marker))
+                };
+                let checked = pending()?.then(|| super::premise::standing_fence(store, unit)).transpose()?;
+                let write = || {
+                    if pending()? != checked.is_some() {
+                        return Err(Failure::new("premise_check", "FixRounds changed during waiver validation"));
+                    }
+                    let receipt = checked.as_ref().map(|(receipt, _)| receipt);
+                    if let Some(before) = &receipt {
+                        if &super::premise::standing_receipt(store, unit)? != *before || before.unit != *unit {
+                            return Err(Failure::new("premise_check", "the waiver must bind the current standing premise"));
+                        }
+                    }
+                    if !read_units(store)?.iter().any(|u| u.id == *unit) {
+                        return Err(Failure::new("not_found", format!("unit {unit} not found")));
+                    }
+                    let rows = evidence(store, unit)?;
+                    let review = rows
+                        .iter()
+                        .rfind(|r| r.kind == "review")
+                        .ok_or_else(|| invalid("no review to waive"))?;
+                    let verdict = read_verdict(store, unit)?
+                        .ok_or_else(|| invalid("no verdict file to waive"))?;
+                    let number = args
+                        .get(2)
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|&n| {
+                            verdict
+                                .findings
+                                .iter()
+                                .any(|f| f.number == n && f.is_serious())
+                        })
+                        .ok_or_else(|| invalid("number must identify a blocker or major finding"))?;
+                    if receipt.as_ref().is_some_and(|r| review.commit != r.tree || verdict.tree != r.tree) {
+                        return Err(Failure::new("premise_check", "the review and verdict must bind the current standing tree"));
+                    }
+                    let mut waived: BTreeSet<_> =
+                        waivers(&rows).into_iter().map(|w| w.number).collect();
+                    if !waived.insert(number) {
+                        return Err(invalid("finding already waived for this review"));
+                    }
+                    let remaining = verdict
+                        .findings
+                        .iter()
+                        .filter(|f| f.fails() && !waived.contains(&f.number))
+                        .count();
+                    append_evidence_locked(
+                        store,
+                        unit,
+                        &waive_row(number, reason, &review.commit, remaining == 0),
+                    )?;
+                    let state = super::evidence::update_unit_state_locked(store, unit)?;
+                    if remaining == 0 {
+                        super::store::clear_adjudication_locked(store, unit, false)?;
+                    }
+                    Ok((
+                        0,
+                        format!("{unit}\twaived #{number}\t{state}\tremaining={remaining}"),
+                        serde_json::json!({"unit":unit,"number":number,"state":state,"remaining":remaining}),
+                    ))
+                };
+                match checked.as_ref() {
+                    Some((_, fence)) => fence.with_lock(store, || {
+                        fence.check()?;
+                        write()
+                    }),
+                    None => with_lock(store, false, write),
                 }
-                let remaining = verdict
-                    .findings
-                    .iter()
-                    .filter(|f| f.fails() && !waived.contains(&f.number))
-                    .count();
-                append_evidence(
-                    store,
-                    unit,
-                    &waive_row(number, reason, &review.commit, remaining == 0),
-                )?;
-                let state = update_unit_state(store, unit)?;
-                if remaining == 0 {
-                    clear_adjudication(store, unit, false)?;
-                }
-                Ok((
-                    0,
-                    format!("{unit}\twaived #{number}\t{state}\tremaining={remaining}"),
-                    serde_json::json!({"unit":unit,"number":number,"state":state,"remaining":remaining}),
-                ))
             }
             _ => {
                 let unit = args.get(1).ok_or_else(|| invalid("missing unit"))?;
@@ -613,7 +648,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         Err(e) => Output {
             exit_code: if e.kind == "not_found" { 2 } else { 1 },
             stdout: String::new(),
-            stderr: if cmd == "schedule" || e.kind == "pre_review_lint" {
+            stderr: if cmd == "schedule" || matches!(e.kind.as_str(), "pre_review_lint" | "premise_check") {
                 format!("error: {e}\n")
             } else {
                 format!("error: {}\n", e.message)

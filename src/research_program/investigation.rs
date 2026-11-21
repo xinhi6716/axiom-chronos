@@ -10,35 +10,7 @@ use std::{
     thread,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemberCall {
-    pub member: String,
-    pub stage: String,
-    pub prompt: String,
-    pub readable: Vec<PathBuf>,
-    pub out_dir: PathBuf,
-    pub schema: Value,
-    pub timeout_s: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemberReply {
-    pub status: Status,
-    pub output: Option<Value>,
-    pub raw: Option<String>,
-    pub model: Option<String>,
-    pub provider: String,
-    pub usd: Option<f64>,
-    pub tokens: u64,
-    pub detail: Option<String>,
-}
-
-pub trait ResearchMember: Sync {
-    fn name(&self) -> &str;
-    /// Production adapters persist detailed receipts themselves, including adjudication.
-    fn meters_usage(&self) -> bool { false }
-    fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply;
-}
+pub use crate::seams::domain::{MemberCall, MemberReply, ResearchMember};
 
 pub fn findings_schema() -> Value {
     serde_json::from_str(include_str!("../../engine/research/dossier.schema.json"))

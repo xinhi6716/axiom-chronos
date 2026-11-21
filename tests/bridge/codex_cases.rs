@@ -501,6 +501,46 @@ fn sol_runs_on_external_failure_recorded_through_the_bridge() {
     assert_eq!(r["state"], "built", "{r}");
 }
 #[test]
+fn astra_bridge_spend_uses_request_tiers() {
+    let temp = common::temp();
+    let (repo, store) = fixture(temp.path(), &[]);
+    let script = temp.path().join("tiered-usage.json");
+    common::tiered_usage_script(&script);
+    let b = Bridge::new(Config {
+        data_home: Some(temp.path().into()),
+        codex: Ok(common::fake_codex(&[&format!("--fake-script={}", script.display())])),
+        wsl: None, on_windows: cfg!(windows),
+    });
+    let cases = [
+        ("meter-split", "gpt-6.2-astra", Some(2.052)),
+        ("meter-single", "gpt-6.2-astra", Some(4.088)),
+        ("meter-aggregate", "gpt-6.2-astra", None),
+        ("meter-aggregate", "gpt-6-astra", Some(2.59)),
+    ];
+    for (brief, model, _) in cases {
+        let result = invoke(&b, json!({"project":"demo","cwd":repo,"role":"astra",
+            "sandbox":"read-only","model":model,"brief":brief,
+            "save_to":store.join("astra/plan.json"),"output_schema":{"type":"object"}}));
+        assert_eq!(result["status"], "completed", "{result}");
+    }
+    let rows = orch::events::read_events(&store, 0).unwrap().into_iter()
+        .filter(|event| event.kind == "role_spend" && event.data["call"] == "codex_run")
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), cases.len());
+    for (row, (name, model, expected)) in rows.iter().zip(cases) {
+        assert_eq!(row.data["model"], model);
+        assert_eq!(row.data["input_tokens"], 300000);
+        assert_eq!(row.data["cached_input_tokens"], 50000);
+        assert_eq!(row.data["output_tokens"], 800);
+        assert!(match (row.data["usd"].as_f64(), expected) {
+            (Some(actual), Some(expected)) => (actual - expected).abs() < 1e-12,
+            (None, None) => true,
+            _ => false,
+        }, "bridge spend for {name}/{model}: {}", row.data);
+    }
+}
+
+#[test]
 fn astra_save_records_only_astra() {
     let temp = common::temp();
     let (repo, store) = fixture(temp.path(), &[]);

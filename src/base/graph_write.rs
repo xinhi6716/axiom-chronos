@@ -1,6 +1,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub struct Record {
+    pub project: String,
+    pub project_dir: String,
+    pub unit: String,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub symbols: Vec<String>,
+    pub files: Vec<String>,
+    pub wish: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeSpec {
     pub key: String,

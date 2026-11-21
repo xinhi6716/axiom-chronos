@@ -151,8 +151,9 @@ for line in sys.stdin:
                 send({'method': 'account/other', 'params': {}})
             send({'method': 'account/rateLimits/updated', 'params': {'rateLimits': {'primary': {'usedPercent': 41, 'windowDurationMins': 300, 'resetsAt': 1900000000}}}})
     elif method == 'model/list':
-        if 'FAKE_CODEX_MODELS' in os.environ:
-            ids = [model.strip() for model in os.environ['FAKE_CODEX_MODELS'].split(',') if model.strip()]
+        model_list = option('models') or os.environ.get('FAKE_CODEX_MODELS')
+        if model_list:
+            ids = [model.strip() for model in model_list.split(',') if model.strip()]
             send({'id': message['id'], 'result': {'data': [{'id': model} for model in ids]}})
         elif params.get('cursor'):
             send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6.10-terra'}, {'id': 'gpt-6.2-astra'}, {'id': 'gpt-6.2-sol'}, {'id': 'gpt-6-terra-lite'}]}})
@@ -386,7 +387,11 @@ for line in sys.stdin:
             if option('usage') != 'none':
                 if option('usage') == 'input-only':
                     usage = {'inputTokens': 0}
-                send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': thread_id, 'turnId': turn_id, 'tokenUsage': {'total': usage, 'last': usage}}})
+                    updates = [{'total': usage, 'last': usage}]
+                else:
+                    updates = (script_entry or {}).get('usage_updates', [{'total': usage, 'last': usage}])
+                for update in updates:
+                    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': thread_id, 'turnId': turn_id, 'tokenUsage': update}})
             echo = {'model': models[thread_id], 'effort': params.get('effort'), 'brief': text, 'config': configs[thread_id],
                     'disabled_plugin_ids': params.get('disabledPluginIds'), 'thread_params': thread_params[thread_id]}
             final = json.dumps({'answer': 'ok'}) if params.get('outputSchema') else json.dumps(echo, ensure_ascii=False)

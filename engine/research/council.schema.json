@@ -79,7 +79,7 @@
             "type": ["integer", "null"]
           },
           "unpriced_tokens": {
-            "type": "integer"
+            "type": ["integer", "null"]
           },
           "usd": {},
           "usage_unknown": {"type": "boolean"},
@@ -176,7 +176,7 @@
                   "type": ["number", "null"]
                 },
                 "unpriced_tokens": {
-                  "type": "integer"
+                  "type": ["integer", "null"]
                 },
                 "usage_unknown": {"type": "boolean"},
                 "price": {"type": "string"},
@@ -363,7 +363,7 @@
         "usage_unknown": {"type": "boolean"},
         "price": {"type": "string"},
         "unpriced_tokens": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "cut": {
           "type": "array",

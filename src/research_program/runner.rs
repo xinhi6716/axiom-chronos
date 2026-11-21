@@ -2,7 +2,7 @@
 use super::{
     adjudication::{Adjudication, Adjudicator, Finding},
     budget::Budget,
-    dossier, history,
+    dossier, history, location_history,
     investigation::{self, InvestigationRequest, MemberCall, MemberReply, ResearchMember},
     program_dir,
     state::{self, ProgramState, StageEntry, StageStatus},
@@ -16,7 +16,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -160,7 +160,8 @@ impl ResearchMember for Metered<'_> {
                 .insert(self.name().into(), format!("{:?}", reply.status));
         }
         if !self.member.meters_usage() {
-            if let Err(e) = self.budget.lock().unwrap().charge(&reply.provider, reply.usd, reply.tokens) {
+            let total = (reply.tokens > 0).then_some(reply.tokens);
+            if let Err(e) = self.budget.lock().unwrap().charge_total(&reply.provider, reply.usd, total) {
                 *self.failure.lock().unwrap() = Some(e);
             }
         }
@@ -233,28 +234,41 @@ fn investigator_note(o: &investigation::MemberOutcome) -> Option<String> {
 /// The prompt for a red-team, pre-mortem or synthesis turn. It names the stage's task and
 /// carries the stage's schema itself, so every member is asked for exactly the JSON that is
 /// checked, whether or not its transport also passes the schema.
-fn stage_prompt(stage: Stage, question: &str, dir: &Path, shape: &Value) -> Res<String> {
+fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) -> Res<(String, BTreeSet<String>)> {
     let task = match stage {
         Stage::RedTeam => "Red team the council's result. Give a verdict (pass, revise or reject) and one finding per problem: its check (out_of_scope, overclaim, unfalsifiable or complexity), the item it concerns and the reason.",
         Stage::PreMortem => "Pre-mortem: assume the plan was carried out and failed. Return {\"failures\":[{\"scenario\":\"...\",\"item\":\"...\",\"likelihood\":\"low|medium|high\",\"mitigation\":\"...\"}]} with one entry per likely failure: scenario is how it failed, item the claim or change it concerns, likelihood low, medium or high, and mitigation what would prevent it.",
         _ => "Synthesize the dossier, council, red team and pre-mortem: a summary, conclusions (id, claim, confidence, evidence), open questions, priority checks and the final plan.",
     };
+    let dossier = read_json(&dir.join(Stage::Dossier.artifact()))?;
     let mut prompt = format!(
-        "Question: {question}\nDossier: {}\nCouncil: {}\n",
-        read_json(&dir.join(Stage::Dossier.artifact()))?,
+        "Question: {}\nDossier: {dossier}\nCouncil: {}\n",
+        cfg.question,
         read_json(&dir.join(Stage::Council.artifact()).join("digest.json"))?
     );
+    let mut sources = BTreeSet::new();
     if stage == Stage::Synthesis {
+        sources = location_history::locations(dossier["items"].as_array().into_iter().flatten()
+            .flat_map(|item| item["sources"].as_array().into_iter().flatten()).map(|reference| &reference["source"]));
+        let history = location_history::for_locations(&cfg.cwd, &sources)?;
+        prompt.push_str(&format!("Source history (evidence): {history}\n"));
         prompt.push_str(&format!(
             "Red team: {}\nPre-mortem: {}\n",
             read_json(&dir.join(Stage::RedTeam.artifact()))?,
             read_json(&dir.join(Stage::PreMortem.artifact()))?
         ));
+        prompt.push_str("Principle index:\n");
+        for id in crate::engine::pstack::principle_ids() {
+            let leaf = crate::engine::pstack::skill(&format!("principle-{id}"))?;
+            let trigger = leaf.lines().find_map(|line| line.strip_prefix("description: "))
+                .ok_or_else(|| Failure::new("invalid_asset", format!("principle {id} has no trigger")))?;
+            prompt.push_str(&format!("- {id}: {}\n", trigger.trim_matches('"')));
+        }
     }
     prompt.push_str(&format!(
         "{task}\nAnswer with one JSON object matching this schema exactly:\n{shape}\n"
     ));
-    Ok(prompt)
+    Ok((prompt, sources))
 }
 fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -267,6 +281,7 @@ fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
                 out.push(Finding {
                     id: format!("{}{}", prefix, i + 1),
                     stage,
+                    check: v["check"].as_str().map(str::to_owned),
                     item: v[item].as_str().unwrap_or_default().into(),
                     reason: v[reason].as_str().unwrap_or_default().into(),
                 });
@@ -275,7 +290,7 @@ fn findings(red: &Value, pre: &Value) -> Vec<Finding> {
     }
     out
 }
-fn validate_rulings(a: &Adjudication, f: &[Finding]) -> Res<()> {
+fn validate_rulings(a: &Adjudication, f: &[Finding], plan: &Value) -> Res<()> {
     let expected: HashSet<_> = f.iter().map(|f| f.id.as_str()).collect();
     let mut seen = HashSet::new();
     for r in &a.rulings {
@@ -285,6 +300,24 @@ fn validate_rulings(a: &Adjudication, f: &[Finding]) -> Res<()> {
     }
     if seen.len() != expected.len() {
         return Err(Failure::new("malformed", "missing ruling for finding"));
+    }
+    if plan.get("schema_version").is_some() {
+        use super::adjudication::RulingDecision;
+        for ruling in &a.rulings {
+            let decision = match ruling.decision {
+                RulingDecision::Upheld => "upheld",
+                RulingDecision::Narrowed => "narrowed",
+                RulingDecision::Overruled => continue,
+            };
+            let Some(finding) = f.iter().find(|f| f.id == ruling.finding
+                && f.check.as_deref() == Some("complexity")) else { continue; };
+            let in_plan = plan["changes"].as_array().into_iter().flatten()
+                .any(|change| change["id"].as_str() == Some(&finding.item));
+            if in_plan && !a.dropped_changes.contains(&finding.item) {
+                return Err(Failure::new("malformed", format!(
+                    "{decision} complexity finding {} leaves {} unchanged", finding.id, finding.item)));
+            }
+        }
     }
     Ok(())
 }
@@ -320,11 +353,14 @@ fn remove_published(store: &Path) -> Res<()> {
     }
     Ok(())
 }
-fn publish(store: &Path, plan: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
-    let shape: Value =
-        serde_json::from_str(include_str!("../../engine/research/audit.schema.json"))
-            .map_err(io)?;
-    schema::validate(&shape, plan).map_err(|e| Failure::new("malformed", e))?;
+fn publish(cfg: &ProgramConfig, synthesis: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
+    let plan = &synthesis["plan"];
+    let vendored_root = cfg.cwd.join("third_party/pstack");
+    let packet = synthesis["packet_session"].as_str().map(|session| super::plan_schema::PacketContext {
+        store: &cfg.store, session, vendored_root: &vendored_root,
+    });
+    super::plan_schema::validate_audit(plan, &cfg.cwd, packet)?;
+    let store = &cfg.store;
     let dir = store.join("astra");
     fs::create_dir_all(&dir).map_err(io)?;
     let mut ruling = String::new();
@@ -335,6 +371,15 @@ fn publish(store: &Path, plan: &Value, red: &Value, adjudication: &Adjudication)
         ));
     }
     let mut final_plan = String::new();
+    if let Some(goal) = plan["restated_goal"].as_str() {
+        final_plan.push_str(&format!("{goal}\n\n"));
+    }
+    if let Some(problem) = plan["restated_problem"].as_str() {
+        final_plan.push_str(&format!("{problem}\n\n"));
+    }
+    if let Some(predicate) = plan["done_predicate"].as_str() {
+        final_plan.push_str(&format!("## Completion check\n\n{predicate}\n\n"));
+    }
     for change in plan["changes"].as_array().unwrap() {
         let id = change["id"].as_str().unwrap_or_default();
         if !adjudication.dropped_changes.iter().any(|d| d == id) {
@@ -349,6 +394,16 @@ fn publish(store: &Path, plan: &Value, red: &Value, adjudication: &Adjudication)
             ));
         }
     }
+    let mut owner_choices = plan["open_choices"].as_array().into_iter().flatten()
+        .filter(|choice| choice["settle_by"] == "owner")
+        .filter_map(|choice| choice["question"].as_str()).peekable();
+    if owner_choices.peek().is_some() {
+        final_plan.push_str("## Owner choices\n\n");
+        for question in owner_choices {
+            final_plan.push_str(&format!("- {question}\n"));
+        }
+        final_plan.push('\n');
+    }
     final_plan.push_str("## Coverage\n\n");
     for key in ["read", "not_read"] {
         final_plan.push_str(&format!("{}:\n", key));
@@ -356,7 +411,12 @@ fn publish(store: &Path, plan: &Value, red: &Value, adjudication: &Adjudication)
             final_plan.push_str(&format!("- {}\n", item.as_str().unwrap_or_default()));
         }
     }
-    write_json(&dir.join("plan.json"), plan)?;
+    let mut effective = plan.clone();
+    if effective.get("schema_version").is_some() {
+        effective["changes"].as_array_mut().unwrap().retain(|change|
+            !adjudication.dropped_changes.iter().any(|id| Some(id.as_str()) == change["id"].as_str()));
+    }
+    write_json(&dir.join("plan.json"), &effective)?;
     write_json(&dir.join("review.json"), red)?;
     base::atomic_write(&dir.join("ruling.md"), ruling.as_bytes()).map_err(io)?;
     base::atomic_write(&dir.join("plan-final.md"), final_plan.as_bytes()).map_err(io)?;
@@ -538,7 +598,10 @@ pub fn run(
                         super::budget::record_council(&cfg.store, &saved, "program")?;
                         budget.lock().unwrap().refresh()?;
                     } else {
-                        budget.lock().unwrap().charge("council", digest.pointer("/cost/usd").and_then(Value::as_f64), digest.pointer("/cost/unpriced_tokens").and_then(Value::as_u64).unwrap_or(0))?;
+                        let usd = digest.pointer("/cost/usd").and_then(Value::as_f64);
+                        let tokens = if usd.is_some() { digest.pointer("/cost/total_tokens") }
+                            else { digest.pointer("/cost/unpriced_tokens") };
+                        budget.lock().unwrap().charge_total("council", usd, tokens.and_then(Value::as_u64))?;
                     }
                     write_json(&path.join("digest.json"), &digest)?;
                 }
@@ -557,20 +620,45 @@ pub fn run(
                         ),
                         _ => (
                             members.synthesizer,
-                            json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":serde_json::from_str::<Value>(include_str!("../../engine/research/audit.schema.json")).map_err(io)?}}),
+                            json!({"type":"object","required":["summary","conclusions","open_questions","priority_checks","plan"],"properties":{"summary":{"type":"string"},"conclusions":{"type":"array","items":{"type":"object","required":["id","claim","confidence","evidence"],"properties":{"id":{"type":"string"},"claim":{"type":"string"},"confidence":{"type":"string","enum":["low","medium","high"]},"evidence":{"type":"array","items":{"type":"string"}}}}},"open_questions":{"type":"array","items":{"type":"string"}},"priority_checks":{"type":"array","items":{"type":"string"}},"plan":super::plan_schema::new_audit_schema()?}}),
                         ),
                     };
-                    let context = stage_prompt(stage, &cfg.question, &dir, &shape)?;
-                    let (value, reported) = call_member(
-                        member,
-                        stage.as_str(),
-                        context,
-                        shape,
-                        &dir.join("scratch").join(stage.as_str()),
-                        &budget,
-                        &failure,
-                        stop,
-                    )?;
+                    let (mut context, mut seen) = stage_prompt(stage, cfg, &dir, &shape)?;
+                    let scratch = dir.join("scratch").join(stage.as_str());
+                    let mut call_dir = scratch.clone();
+                    let mut prompt = context.clone();
+                    let vendored_root = cfg.cwd.join("third_party/pstack");
+                    let (value, reported) = loop {
+                        if stop.load(Ordering::Relaxed) { return Err(Failure::new("interrupted", "research interrupted")); }
+                        let session = if stage == Stage::Synthesis {
+                            let session = format!("research-{}", base::unique());
+                            prompt = super::plan_schema::synthesis_pack(
+                                &cfg.store, &vendored_root, &cfg.sources, &session, &prompt,
+                            )?;
+                            Some(session)
+                        } else {
+                            None
+                        };
+                        let (mut value, detail) = call_member(member, stage.as_str(), prompt, shape.clone(), &call_dir, &budget, &failure, stop)?;
+                        let Some(session) = session else { break (value, detail); };
+                        let plan = &value["plan"];
+                        let packet = super::plan_schema::PacketContext {
+                            store: &cfg.store, session: &session, vendored_root: &vendored_root,
+                        };
+                        super::plan_schema::validate_audit(plan, &cfg.cwd, Some(packet))?;
+                        let named = location_history::locations(plan["changes"].as_array().into_iter().flatten()
+                            .map(|change| &change["location"]));
+                        let new: BTreeSet<_> = named.difference(&seen).cloned().collect();
+                        if new.is_empty() {
+                            value["packet_session"] = json!(session);
+                            break (value, detail);
+                        }
+                        let evidence = location_history::for_locations(&cfg.cwd, &new)?;
+                        seen.extend(new);
+                        context.push_str(&format!("\nAdditional source history (evidence): {evidence}\n"));
+                        prompt = format!("{context}Reassess your draft against the collected history and return the complete synthesis.\nDraft: {plan}");
+                        call_dir = scratch.join(sha256_hex(prompt.as_bytes()));
+                    };
                     stage_detail =
                         reported.map(|detail| format!("{}: ok; {detail}", member.name()));
                     member_status.insert(member.name().into(), "ok".into());
@@ -582,7 +670,7 @@ pub fn run(
                     let pre = read_json(&dir.join(Stage::PreMortem.artifact()))?;
                     let f = findings(&red, &pre);
                     let a = adjudicator.adjudicate(&synth["plan"], &f, stop)?;
-                    validate_rulings(&a, &f)?;
+                    validate_rulings(&a, &f, &synth["plan"])?;
                     write_json(&path, &a)?;
                 }
             }
@@ -633,12 +721,13 @@ pub fn run(
         let a: Adjudication =
             serde_json::from_value(read_json(&dir.join(Stage::Adjudication.artifact()))?)
                 .map_err(|e| Failure::new("malformed", e.to_string()))?;
-        validate_rulings(&a, &findings(&red, &pre))?;
+        validate_rulings(&a, &findings(&red, &pre), &synth["plan"])?;
         let completed = (|| {
-            publish(&cfg.store, &synth["plan"], &red, &a)?;
+            publish(cfg, &synth, &red, &a)?;
             budget.lock().unwrap().refresh()?;
-            history::append(
+            history::append_once(
                 &cfg.home,
+                &cfg.store,
                 &budget.lock().unwrap().summary(PROGRAM_TYPE, &models, true),
             )?;
             state.complete = true;
@@ -653,11 +742,10 @@ pub fn run(
     }
     let budget = budget.lock().unwrap();
     let summary = budget.summary(PROGRAM_TYPE, &models, state.complete);
-    let unpriced: u64 = summary
+    let unpriced = summary
         .per_provider
         .values()
-        .map(|s| s.unpriced_tokens)
-        .sum();
+        .try_fold(0_u64, |total, s| total.checked_add(s.unpriced_tokens?));
     let bounded = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let mut digest = json!({"complete":state.complete,"run_id":bounded(&run_id, 300),"stages":state.stages.iter().map(|e| json!({"stage":e.stage,"status":e.status})).collect::<Vec<_>>(),"estimate_line":bounded(&estimate_line, 1000),"budget":{"cap_usd":budget.cap_usd(),"priced_spent":budget.priced_spent(),"unpriced_tokens":unpriced},"plan_final":bounded(&cfg.store.join("astra/plan-final.md").to_string_lossy(), 2000),"note":"Research program complete"});
     if digest.to_string().chars().count() > council::DIGEST_MAX_CHARS {

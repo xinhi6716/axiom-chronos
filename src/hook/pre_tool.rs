@@ -28,6 +28,31 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             _ => {}
         }
     }
+    let background_goal = if matches!(tool, "Agent" | "Task")
+        && matches!(subagent, Some("chronos:memory-keeper" | "chronos:dispatcher"))
+        && input.get("run_in_background").and_then(Value::as_bool) == Some(true)
+    {
+        home.map(|home| goal::load(home, session))
+    } else {
+        None
+    };
+    if let (Some(home), Some(name), Some(Ok(Some(g)))) = (home, subagent, &background_goal) {
+        if g.status == "active" {
+            let store = (name == "chronos:dispatcher")
+                .then(|| store_of_goal(home, g))
+                .flatten();
+            let allowed = match store {
+                Some(store) => match background_dispatch_allowed(&store, input) {
+                    Ok(allowed) => allowed,
+                    Err(reason) => return deny(&reason),
+                },
+                None => false,
+            };
+            if !allowed {
+                return deny(&format!("Run {name} in the foreground; waiting needs no polling."));
+            }
+        }
+    }
     if matches!(tool, "Agent" | "Task") {
         if let Some((name, role, store)) = subagent.and_then(|name| {
             let role = crate::engine::budgets::role_for_agent(name)?;
@@ -40,44 +65,6 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             {
                 return deny(&e.message);
             }
-        }
-    }
-    if matches!(tool, "Agent" | "Task")
-        && matches!(
-            subagent,
-            Some("chronos:memory-keeper" | "chronos:dispatcher")
-        )
-        && input.get("run_in_background").and_then(Value::as_bool) == Some(true)
-        && home
-            .and_then(|h| goal::load(h, session).ok().flatten())
-            .is_some_and(|g| g.status == "active")
-    {
-        let allowed = subagent == Some("chronos:dispatcher")
-            && home
-                .and_then(|h| {
-                    goal::load(h, session)
-                        .ok()
-                        .flatten()
-                        .and_then(|g| store_of_goal(h, &g))
-                })
-                .is_some_and(|store| {
-                    if !store.join("modules.md").is_file() {
-                        return false;
-                    }
-                    let pending = crate::orch::pending_handoffs(&store).unwrap_or_default();
-                    match target(&store, input, &pending) {
-                        Target::Module(m) => {
-                            crate::orch::lifecycle::scheduler::claimed_modules(&store)
-                                .is_ok_and(|claims| claims.contains(&m))
-                        }
-                        _ => false,
-                    }
-                });
-        if !allowed {
-            return deny(&format!(
-                "Run {} in the foreground; waiting needs no polling.",
-                subagent.unwrap_or("this agent")
-            ));
         }
     }
     if agent && matches!(tool, "Agent" | "Task") {
@@ -120,7 +107,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         }
     }
     let home = home?;
-    let g = match goal::load(home, session) {
+    let g = match background_goal.unwrap_or_else(|| goal::load(home, session)) {
         Ok(Some(g)) => g,
         Ok(None) => return None,
         Err(e) if e.kind == "invalid_argument" => return None,
@@ -309,7 +296,9 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             Err(_) => return deny("Could not record the question."),
         }
     }
-    let contract = if g.status == "active" && matches!(tool, "Agent" | "Task") {
+    let narrating_close = subagent == Some("chronos:narrator")
+        && matches!(g.status.as_str(), "done" | "blocked");
+    let contract = if (g.status == "active" || narrating_close) && matches!(tool, "Agent" | "Task") {
         match contract::load(subagent.unwrap_or_default(), mode, headless) {
             Ok(block) => block,
             Err(reason) => return deny(&format!("Cannot load the agent contract: {reason}")),
@@ -320,14 +309,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
     if contract.is_some() && !input.get("prompt").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
         return deny("An agent needs a prompt to receive its contract.");
     }
-    if dispatcher
-        && !agent
-        && mode == Some("change")
-        && goal::mark_dispatched(home, session).is_err()
-    {
-        return deny("Could not record dispatch.");
-    }
-    if let Some(block) = contract {
+    let updated = if let Some(block) = contract {
         let updated = if dispatcher && !agent {
             match start_dispatcher(home, session, &g, input) {
                 Some(Err(reason)) => return deny(&reason),
@@ -337,7 +319,18 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         } else {
             input.clone()
         };
-        let updated = contract::prepend(updated, block)?;
+        Some(contract::prepend(updated, block)?)
+    } else {
+        None
+    };
+    if dispatcher
+        && !agent
+        && mode == Some("change")
+        && goal::mark_dispatched(home, session).is_err()
+    {
+        return deny("Could not record dispatch.");
+    }
+    if let Some(updated) = updated {
         return Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":updated}}));
     }
     if agent && g.status == "active" && context::in_dispatcher(event) {
@@ -352,4 +345,24 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         }
     }
     warning.map(|line| json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":line}}))
+}
+
+fn background_dispatch_allowed(store: &Path, input: &Value) -> Result<bool, String> {
+    if !store
+        .join("modules.md")
+        .try_exists()
+        .map_err(|e| format!("Could not read the dispatcher module map: {e}"))?
+    {
+        return Ok(false);
+    }
+    let pending = crate::orch::pending_handoffs(store)
+        .map_err(|e| format!("Could not read pending handoffs: {e}"))?;
+    let Target::Module(module) = target(store, input, &pending)
+        .map_err(|e| format!("Could not read the dispatcher module map: {e}"))?
+    else {
+        return Ok(false);
+    };
+    let claims = crate::orch::lifecycle::scheduler::claimed_modules(store)
+        .map_err(|e| format!("Could not read dispatcher schedule claims: {e}"))?;
+    Ok(claims.contains(&module))
 }

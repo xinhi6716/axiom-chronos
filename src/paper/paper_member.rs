@@ -1,5 +1,5 @@
 //! Paper-specific research members, isolated from council calls.
-use super::{
+use crate::council::{
     member::{ask_agy, ask_agy_stdin, ask_fable_model, Answer, Ask, Meter, Tools},
     member_paths, Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
 };
@@ -74,7 +74,7 @@ fn prepare(call: &MemberCall) -> Result<PathBuf, String> {
     let path = call.out_dir.join("schema.json");
     std::fs::write(&path, call.schema.to_string()).map_err(|e| e.to_string())?;
     // The child runs in out_dir; relative schema paths must not be interpreted twice.
-    path.canonicalize().map(|path| super::plain_path(&path)).map_err(|e| e.to_string())
+    path.canonicalize().map(|path| crate::council::plain_path(&path)).map_err(|e| e.to_string())
 }
 /// Paper members keep tools off: the paper runner puts every evidence file and the schema in
 /// the prompt, so there is nothing for them to read.

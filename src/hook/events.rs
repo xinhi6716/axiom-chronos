@@ -7,6 +7,13 @@ fn wish_text(prompt: &str) -> Option<&str> {
         .map(|c| c.get(1).map_or("", |m| m.as_str()))
 }
 
+fn stop_read_error(event: &Value, reason: String) -> Option<Value> {
+    if event.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    Some(json!({"decision":"block","reason":reason}))
+}
+
 pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Value> {
     let kind = event.get("hook_event_name")?.as_str()?;
     let session = event
@@ -19,9 +26,13 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
             let prompt = event.get("prompt").and_then(Value::as_str).unwrap_or("");
             if let Some(wish) = wish_text(prompt) {
                 let cwd = event.get("cwd").and_then(Value::as_str);
-                let g = match goal::load(home, session).ok()? {
-                    Some(g) if matches!(g.status.as_str(), "active" | "waiting") => g,
-                    _ => goal::open(home, session, wish.trim(), cwd).ok()?,
+                let g = match goal::load(home, session).and_then(|recorded| match recorded {
+                    Some(g) if matches!(g.status.as_str(), "active" | "waiting") => Ok(g),
+                    _ => goal::open(home, session, wish.trim(), cwd),
+                }) {
+                    Ok(g) => g,
+                    Err(e) => return Some(json!({"decision":"block","reason":
+                        format!("Chronos could not open the wish: {e}")})),
                 };
                 let mut text = format!("Chronos goal {session} is open for this wish. Program slug: {}. Reply in the language of the wish.", g.project.as_deref().unwrap_or("project"));
                 if headless {
@@ -34,16 +45,26 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                 }
                 context(text)
             } else {
-                let id = match crate::engine::interjections::submit(home, session, prompt) {
-                    Ok(Some((id, _))) => id,
+                if prompt.trim_start().starts_with('<') {
+                    return None;
+                }
+                let receipt = match crate::engine::interjections::submit(home, session, prompt) {
                     // Older goals can lack a project and therefore have no event store.
-                    Err(_) if goal::load(home, session).ok().flatten().is_some_and(|g| store_of_goal(home, &g).is_none()) => {
-                        let g = goal::interject(home, session, prompt).ok()??;
-                        format!("ij-{}", g.interjection_counter)
-                    }
-                    _ => return None,
+                    Err(e) => match goal::load(home, session) {
+                        Ok(Some(g)) if g.project.is_none() => goal::interject(home, session, prompt)
+                            .map(|goal| goal.map(|g| (format!("ij-{}", g.interjection_counter), g))),
+                        Ok(None) => return None,
+                        Err(load) if load.kind == "invalid_argument" => return None,
+                        _ => Err(e),
+                    },
+                    result => result,
                 };
-                context(format!("This message amends Chronos goal {session}. The user's words take precedence over the plan. Classify interjection {id} with the bridge goal tool as amend, answer or stop; other options are replan and pause_batch."))
+                let id = match receipt {
+                    Ok(pending) => pending?.0,
+                    Err(e) => return Some(json!({"decision":"block","reason":
+                        format!("Chronos could not save the interjection: {e}")})),
+                };
+                context(format!("The user sent interjection {id} for Chronos goal {session}. Their words take precedence over the plan. Classify it with the bridge goal tool as amend, answer, stop, replan, pause_batch or new_task. Use new_task for an explicitly separate task."))
             }
         }
         "SessionStart" => {
@@ -81,7 +102,11 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
         }
         "Stop" => {
             let home = home?;
-            let g = goal::load(home, session).ok()??;
+            let g = match goal::load(home, session) {
+                Ok(g) => g?,
+                Err(e) if e.kind == "invalid_argument" => return None,
+                Err(e) => return stop_read_error(event, format!("Chronos could not read the goal for Stop: {e}")),
+            };
             if g.status != "active" || (g.interjection.is_none() && agent_running(event)) {
                 return None;
             }
@@ -90,10 +115,7 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                     Some(json!({"decision":"block", "reason":stop_reason_in(home, session, &g)}))
                 }
                 Ok(false) => None,
-                Err(e) => {
-                    eprintln!("Chronos Stop progress guard: {e}");
-                    None
-                }
+                Err(e) => stop_read_error(event, format!("Chronos could not check progress for Stop: {e}")),
             }
         }
         "PreToolUse" => pre_tool::handle(event, home, headless, session),

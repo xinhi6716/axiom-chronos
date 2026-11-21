@@ -1093,9 +1093,8 @@ fn review_is_bound_to_unit_and_reviewer() {
     assert!(out.stderr.contains("review is for unit proc, not a"));
     assert_eq!(evidence(&store, "a").unwrap().len(), before);
     for reviewer in ["gemini-4-argon-high", "claude-review"] {
-        assert!(call(&["a"], reviewer, false)
-            .stderr
-            .contains("reviewer must be chronos:reviewer"));
+        let out = call(&["a"], reviewer, false);
+        assert!(out.stderr.contains("reviewer must be chronos:reviewer"), "{out:?}");
     }
     assert!(call(&["a", "b"], "chronos:reviewer", false)
         .stderr
@@ -1218,6 +1217,9 @@ fn tracks_dependencies_and_auto_accept() {
         let first = scope.spawn(move || accept_if_ready(store, "a", repo).unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !repo.join(".git/accept.entered").is_file() {
+            if first.is_finished() {
+                panic!("the first ACCEPT exited before entering: {:?}", first.join());
+            }
             assert!(Instant::now() < deadline, "the first ACCEPT must start");
             thread::sleep(Duration::from_millis(10));
         }

@@ -1,6 +1,6 @@
 use axiom::slop::{edges, lint_diff, Violation, ViolationKind};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path, time::Instant};
+use std::{collections::BTreeSet, fs, path::Path};
 
 #[path = "fixtures/slop/regressions.rs"]
 mod regressions;

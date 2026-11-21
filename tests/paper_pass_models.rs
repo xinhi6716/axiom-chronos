@@ -225,7 +225,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: impl AsRef<Path>) -> T {
 }
 
 mod common;
-use axiom::council::paper_member::{PaperFable, PaperGemini};
+use axiom::paper::paper_member::{PaperFable, PaperGemini};
 
 fn process_members(c: &Case, scenario: &str) -> (PaperFable, PaperGemini) {
     let mut command = common::fake("fake_paper_member");

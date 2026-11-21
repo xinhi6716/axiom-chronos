@@ -22,7 +22,7 @@ pub(in crate::council) fn ask_fable(
     ask_fable_model(command, ask, tools, meter, FABLE_MODEL)
 }
 
-pub(in crate::council) fn ask_fable_model(
+pub(crate) fn ask_fable_model(
     command: &Res<Vec<String>>,
     ask: Ask,
     tools: Tools,

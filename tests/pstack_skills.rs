@@ -531,20 +531,26 @@ fn state_machine_unit_gets_adversary_lane() {
 
 #[test]
 fn chat_mode_can_load_teach() {
+    let (_home, plugin) = installed();
     let mut unit = attrs();
     unit.mode = "chat".into();
     let selected = pstack::select(&unit);
-    for name in ["teach", "how", "why"] {
-        assert!(
-            selected
-                .iter()
-                .any(|x| x.skill == name && !x.text.is_empty()),
-            "chat loads {name}"
-        );
+    for (name, source) in [
+        ("teach", "engine/pstack/skills/teach/SKILL.md"),
+        ("how", "engine/pstack/skills/how/SKILL.md"),
+        ("why", "engine/pstack/skills/why/SKILL.md"),
+    ] {
+        let path = plugin.join(source.strip_prefix("engine/").unwrap());
+        let installed = fs::read_to_string(path).unwrap_or_else(|e| panic!("missing installed {name}: {e}"));
+        assert!(!installed.trim().is_empty(), "empty installed {name}");
+        let loaded: Vec<_> = selected.iter().filter(|skill| skill.skill == name)
+            .map(|skill| skill.text.as_str()).collect();
+        assert_eq!(loaded, [installed.as_str()], "chat loads the installed {name} once");
     }
-    let bundled = include_str!("../engine/pstack/skills/teach/SKILL.md");
-    let teach = selected.iter().find(|skill| skill.skill == "teach").unwrap();
-    assert_eq!(teach.text.trim(), bundled.trim(), "load the shipped Teach skill");
+    for mode in ["change", "review", "answer"] {
+        unit.mode = mode.into();
+        assert!(!pstack::select(&unit).iter().any(|x| x.skill == "teach"), "{mode} must exclude teach");
+    }
     assert!(!pstack::select(&attrs()).iter().any(|x| x.skill == "teach"));
 }
 
@@ -796,16 +802,30 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
+            "src/engine/adjudicator.rs: pack.push_str(&format!(\"\\n{}\\nWhy record trail: {record}\", super::pstack::skill(\"why\")?));",
             "src/engine/arena.rs: super::pstack::role(\"architect-runner\")?,",
             "src/engine/arena.rs: super::pstack::role(\"judge\")?,",
             "src/engine/arena.rs: super::pstack::skill(\"architect/references/design-red-flags.md\")?",
+            "src/engine/finding_verification.rs: let instructions = super::pstack::skill(\"show-me-your-work\")?;",
+            "src/engine/interjections.rs: .map(|p| super::pstack::resolve_principles(&p.prompt))",
+            "src/engine/interjections.rs: let principles = super::pstack::resolve_principles(&next.wish);",
+            "src/engine/lanes.rs: .or_else(|_| super::pstack::skill(lane.role()))?;",
+            "src/engine/lanes.rs: let instructions = super::pstack::role(lane.role())",
             "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
             "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
             "src/lib.rs: _ => return engine::pstack::skill(name),",
+            "src/research_program/runner.rs: for id in crate::engine::pstack::principle_ids() {",
+            "src/research_program/runner.rs: let leaf = crate::engine::pstack::skill(&format!(\"principle-{id}\"))?;",
+            "src/session/decision.rs: Some(repo) => render_packet(store, repo, id, pstack::select, pstack::skill),",
+            "src/session/decision.rs: engine::pstack::{self, UnitAttrs},",
+            "src/session/decision.rs: let packet = prepare_packet(store, repo, &id, pstack::select, pstack::skill)?;",
+            "src/session/decision.rs: let principles = pstack::principle_ids();",
+            "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
+            "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
         ],
-        "Pstack access stays in CLI commands, arena roles, hook contracts and composed worker and routine ports"
+        "Pstack access stays in the registered CLI, arena, review, research, hook, worker and routine call sites"
     );
 }
 

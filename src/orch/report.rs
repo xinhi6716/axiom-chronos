@@ -24,40 +24,6 @@ pub use sections::{PLAYBOOK_REPLY_FIELDS, PROSE_CHECK, REVIEW_MATERIAL};
 fn io(e: std::io::Error) -> Failure {
     Failure::new("io", e.to_string())
 }
-fn report_evidence(store: &Path, unit: &str) -> Res<Vec<Evidence>> {
-    let path = store.join("reports").join(format!("{unit}.evidence.tsv"));
-    let text = match crate::storage::archive::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(io(e)),
-    };
-    let mut lines = text.lines();
-    if lines.next() != Some("kind\tcommand\texit_code\tcommit\tts") {
-        return Err(Failure::new("invalid_argument", "invalid evidence header"));
-    }
-    lines
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let c: Vec<_> = line.split('\t').collect();
-            if c.len() != 5 {
-                return Err(Failure::new("invalid_argument", "malformed evidence row"));
-            }
-            Ok(Evidence {
-                kind: c[0].into(),
-                command: c[1].into(),
-                exit_code: c[2]
-                    .parse()
-                    .map_err(|_| Failure::new("invalid_argument", "invalid evidence exit code"))?,
-                commit: c[3].into(),
-                ts: c[4].into(),
-            })
-        })
-        .collect()
-}
-fn evidence(store: &Path, unit: &str) -> Res<Vec<Evidence>> {
-    base::require_slug("unit", unit)?;
-    report_evidence(store, unit)
-}
 fn cut(text: &str, max: usize) -> (String, bool) {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max).collect();
@@ -441,6 +407,7 @@ fn label(state: &str) -> &str {
 fn unit_paths(
     store: &Path,
     unit: &str,
+    rows: &[Evidence],
     repo: &Path,
     notes: &mut Vec<String>,
 ) -> Res<BTreeSet<String>> {
@@ -453,7 +420,6 @@ fn unit_paths(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(io(e)),
     };
-    let rows = evidence(store, unit)?;
     let tree = |r: &&Evidence| r.commit.starts_with("tree:");
     let base = rows.iter().filter(|r| r.kind == "run").find(tree);
     if let (Some(base), Some(last)) = (base, rows.iter().rev().find(tree)) {
@@ -480,6 +446,10 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             format!("module {} has no units", module.unwrap_or("")),
         ));
     }
+    let unit_evidence = units
+        .iter()
+        .map(|unit| Ok((*unit, evidence(store, &unit.id)?)))
+        .collect::<Res<Vec<_>>>()?;
     let mut out = sections::attention(store)?;
     if let Some(goal) = sections::restated_goal(store)? {
         out.push_str(&format!("Goal: {goal}\n"));
@@ -530,9 +500,9 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             .iter()
             .filter(|m| module.is_none_or(|x| x == m.id))
         {
-            let mut latest: Option<Evidence> = None;
-            for u in all.iter().filter(|u| u.track == m.id) {
-                for r in evidence(store, &u.id)? {
+            let mut latest: Option<&Evidence> = None;
+            for (_, rows) in unit_evidence.iter().filter(|(unit, _)| unit.track == m.id) {
+                for r in rows {
                     if r.kind == "accept" && latest.as_ref().map_or(true, |l| r.ts >= l.ts) {
                         latest = Some(r);
                     }
@@ -564,8 +534,8 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
             None => "full test: not run\n".to_string(),
         });
         let mut sol = Vec::new();
-        for u in &all {
-            if evidence(store, &u.id)?
+        for (u, rows) in &unit_evidence {
+            if rows
                 .iter()
                 .any(|r| r.kind == "run" && crate::codex::role_matches("sol", &r.command))
             {
@@ -580,8 +550,8 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
     }
     let mut changed = BTreeSet::new();
     let mut notes = Vec::new();
-    for u in &units {
-        changed.extend(unit_paths(store, &u.id, repo, &mut notes)?);
+    for (u, rows) in &unit_evidence {
+        changed.extend(unit_paths(store, &u.id, rows, repo, &mut notes)?);
     }
     out.push_str(&format!("changed files ({}):\n", changed.len()));
     for path in changed.iter().take(MAX_PATHS) {
@@ -602,11 +572,11 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
     let mut answered = 0;
     let mut needs = Vec::new();
     let mut ruled = Vec::new();
-    for u in &units {
+    for (u, rows) in &unit_evidence {
         let Ok(Some(verdict)) = findings::read_verdict(store, &u.id) else {
             continue;
         };
-        let waivers = findings::waivers(&evidence(store, &u.id)?);
+        let waivers = findings::waivers(rows);
         let mut minor_here = 0;
         for f in &verdict.findings {
             match findings::classify(&all, u, f, &waivers) {

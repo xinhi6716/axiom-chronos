@@ -83,7 +83,10 @@ pub fn run_with_events(
     roots.retain(|p| p.is_dir());
     let private = evidence::private_seat_dirs(&request.cwd, &roots, &work);
     let leaves = packet::referenced(&request.brief, &roots, &home, &private)?;
-    let mut identity = format!("{}\0{}\0{}", request.brief, sha256(&plan_bytes), setup.argon_every_round);
+    let argon_model = setup.gemini_model();
+    let transport = if setup.gemini_api { "api" } else { "agy" };
+    let mut identity = format!("{}\0{}\0{}\0{}\0{}", request.brief,
+        sha256(&plan_bytes), setup.argon_every_round, argon_model, transport);
     if !leaves.content.is_empty() {
         identity.push_str(&sha256(leaves.content.as_bytes()));
     }
@@ -115,25 +118,35 @@ pub fn run_with_events(
     let argon_meter = std::sync::Mutex::new(Meter::open(&dir.join("council-argon-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?);
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
-        let mut answer = member::ask_argon_with_leaves(&setup.argon, ask, &schema2_path, &leaves.content);
-        let receipt = member::turn_usage(&answer, ARGON_MODEL);
+        let mut answer = member::gemini::ask(setup, ask, &schema2_path, &leaves.content);
+        let receipt = member::turn_usage(&answer, argon_model);
+        let quota = member::gemini::quota_tokens(answer.raw.as_deref());
         argon_meter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .charge_answer(&mut answer, ARGON_MODEL);
+            .charge_answer(&mut answer, argon_model);
         let charged = (|| -> Res<()> {
-            crate::usage::pools::charge(
-                &home,
-                ARGON_MODEL,
-                (!receipt.usage_unknown).then_some(answer.tokens),
-                receipt.usd,
-                "council",
-            )?;
+            if !setup.gemini_api && answer.raw.is_some() {
+                crate::usage::pools::charge(
+                    &home,
+                    argon_model,
+                    quota,
+                    receipt.usd,
+                    "council",
+                )?;
+            }
             if real_store.is_some() {
+                let mut persisted = member::receipt_value(receipt);
+                if let Some(total) = quota {
+                    persisted["total_tokens"] = json!(total);
+                    if persisted["usd"].is_null() {
+                        persisted["unpriced_tokens"] = json!(total);
+                    }
+                }
                 crate::engine::budgets::record_receipt(
                     store,
                     crate::engine::budgets::Role::CouncilMember,
-                    &receipt.into(),
+                    &persisted,
                     "council",
                 )?;
             }
@@ -151,9 +164,9 @@ pub fn run_with_events(
         answer
     };
     let mut seats = [
-        Seat::new("astra", "gpt-6-astra"),
+        Seat::new("astra", base::models::ASTRA),
         Seat::new("fable", FABLE_MODEL),
-        Seat::new("argon", ARGON_MODEL),
+        Seat::new("argon", argon_model),
     ];
     let mut claims = Vec::new();
     let mut dropped = 0;
@@ -430,15 +443,13 @@ pub fn run_with_events(
                 if let Some(model) = receipt.get("model").and_then(Value::as_str) {
                     seat.model = model.to_owned();
                 }
-                let unknown = receipt.get("unpriced_tokens").and_then(Value::as_u64).unwrap_or(0);
-                if let Some(total) = seat.unpriced_tokens.checked_add(unknown) {
-                    seat.unpriced_tokens = total;
+                let unpriced = receipt.get("unpriced_tokens").and_then(Value::as_u64);
+                seat.unpriced_tokens = seat.unpriced_tokens.and_then(|total| total.checked_add(unpriced?));
+                seat.usage_unknown |= seat.unpriced_tokens.is_none()
+                    || receipt.get("usage_unknown") == Some(&json!(true));
+                if seat.usage_unknown || seat.unpriced_tokens != Some(0) {
+                    seat.usd = None;
                 } else {
-                    seat.usage_unknown = true;
-                }
-                seat.usage_unknown |= receipt.get("usage_unknown") == Some(&json!(true));
-                if unknown > 0 || seat.usage_unknown { seat.usd = None; }
-                else if seat.unpriced_tokens == 0 {
                     if let Some(usd) = receipt.get("usd").and_then(Value::as_f64) {
                         seat.usd = Some(seat.usd.unwrap_or(0.0) + usd);
                     }
@@ -533,11 +544,13 @@ pub fn run_with_events(
     }
     seats[1].tokens = meter.tokens();
     seats[1].usd = (meter.priced() && !seats[1].usage_unknown).then_some(meter.spent_usd());
-    seats[1].unpriced_tokens = meter.unpriced_tokens();
+    seats[1].unpriced_tokens = (!seats[1].usage_unknown).then_some(meter.unpriced_tokens());
     let seat_usd: f64 = seats.iter().filter_map(|s| s.usd).sum();
-    let unpriced = seats.iter().map(|s| s.unpriced_tokens).try_fold(0u64, u64::checked_add);
-    let usage_unknown = unpriced.is_none() || seats.iter().any(|s| s.usage_unknown);
-    let unpriced_tokens = unpriced.unwrap_or_default();
+    let unpriced_tokens = seats.iter().try_fold(0_u64, |total, s| {
+        if s.usage_unknown { return None; }
+        total.checked_add(s.unpriced_tokens?)
+    });
+    let usage_unknown = unpriced_tokens.is_none();
     let degraded = seats.iter().any(|s| s.status != Status::Ok);
     let owner_alert = sandbox_reason.as_deref()
         .filter(|reason| previous.as_ref().and_then(|c| c.sandbox_unavailable.as_deref()) == Some(*reason))
@@ -557,7 +570,7 @@ pub fn run_with_events(
                 packet_session: Some(packet_session),
                 tokens: (!s.usage_unknown).then_some(s.tokens),
                 usd: s.usd,
-                unpriced_tokens: s.unpriced_tokens,
+                unpriced_tokens: s.unpriced_tokens.filter(|_| !s.usage_unknown),
                 usage_unknown: s.usage_unknown,
                 detail: s.detail,
             })

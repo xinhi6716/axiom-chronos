@@ -753,6 +753,8 @@ fn merge_build_is_refused_when_disk_drops_after_checkout() {
 fn cargo_fixture() -> Fixture {
     let mut f = Fixture::new();
     proof_fixture::init_completion_repo(&f.repo);
+    fs::write(f.repo.join("engine/registry/gates.json"),
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
     fs::write(f.store.join("modules.md"),
         "## m\nPURPOSE fixture\nPATHS note.txt src/lib.rs\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n").unwrap();
     fs::create_dir_all(f.repo.join("src")).unwrap();
@@ -810,12 +812,30 @@ fn record_candidate_full_passes(f: &Fixture, commit: &str) {
     git(&f.repo, &["switch", "main"]);
 }
 
+fn fake_candidate_verdict(f: &Fixture, tree: &str, reviewer: &str) {
+    fs::write(f.store.join("evidence/candidate-verdict.json"), serde_json::json!({
+        "tree": tree, "verdict": "pass", "reviewer": reviewer, "worker": "gpt-6.2-sol"
+    }).to_string()).unwrap();
+}
+
 #[test]
 fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     let (_lane, _) = real_lane();
     let f = cargo_fixture();
     let good = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &good);
+    let tree = git(&f.repo, &["rev-parse", &format!("{good}^{{tree}}")]);
+    let stale = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    for receipt in [None, Some((&tree, "gpt-6.2-astra")), Some((&stale, "claude-opus"))] {
+        if let Some((tree, reviewer)) = receipt {
+            fake_candidate_verdict(&f, tree, reviewer);
+        }
+        let result = wt::merge_next(&f.store, &f.repo);
+        assert!(matches!(&result, Err(error) if error.kind == "integration_gate"
+            && error.message.contains("candidate verdict")), "{result:?}");
+        assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    }
+    fake_candidate_verdict(&f, &tree, "claude-opus");
     let landed = wt::merge_next(&f.store, &f.repo);
     assert!(
         matches!(&landed, Ok(Some(row)) if row["state"] == "merged"),
@@ -846,6 +866,8 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     let f = cargo_fixture();
     let tip = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &tip);
+    let tree = git(&f.repo, &["rev-parse", &format!("{tip}^{{tree}}")]);
+    fake_candidate_verdict(&f, &tree, "claude-opus");
     fs::create_dir_all(&lane).unwrap();
     let held = fs::OpenOptions::new()
         .create(true)
@@ -865,6 +887,77 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     let landed = wt::merge_next(&f.store, &f.repo);
     assert!(matches!(&landed, Ok(Some(row)) if row["state"] == "merged"), "{landed:?}");
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), tip);
+}
+
+#[test]
+fn am110_real_ci_failure_retires_candidate_but_missing_evidence_can_retry() {
+    let (_lane, _) = real_lane();
+    let f = cargo_fixture();
+    let tip = f.queue("good", "note.txt", "CI will reject this tree");
+    let tree = git(&f.repo, &["rev-parse", &format!("{tip}^{{tree}}")]);
+    let other_tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    let queue = f.store.join("merge-queue.jsonl");
+    let assert_retryable = |diagnostic: &str| {
+        let outcome = wt::merge_next(&f.store, &f.repo);
+        assert!(matches!(&outcome, Err(error) if error.kind == "integration_gate"
+            && error.message.contains(diagnostic)), "{outcome:?}");
+        let rows = fs::read_to_string(&queue).unwrap();
+        assert!(rows.lines().last().unwrap().contains("\"building\""));
+        assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    };
+    assert_retryable("");
+    fs::create_dir_all(f.store.join("evidence")).unwrap();
+    let observations = f.store.join("evidence/ci.jsonl");
+    for (observed, exit, diagnostic) in [(&other_tree, serde_json::json!(1), ""), (&tree, serde_json::Value::Null, "invalid CI exit")] {
+        let row = serde_json::json!({"tree": observed, "platform": "windows", "run_id": "fixture-other", "exit": exit});
+        fs::write(&observations, format!("{row}\n")).unwrap();
+        assert_retryable(diagnostic);
+    }
+    axiom::orch::validation::record_ci_observation(
+        &f.store, &tree, "windows", "fixture-red", 1, "cargo test", "fixture toolchain", true,
+    ).unwrap();
+    let result = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&result, Ok(Some(row)) if row["state"] == "red"
+        && row["reason"].as_str().is_some_and(|reason| reason.contains("fixture-red"))),
+        "exact Windows CI failure must retire the candidate: {result:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    assert!(wt::merge_next(&f.store, &f.repo).unwrap().is_none());
+}
+
+#[test]
+fn committed_registry_change_is_checked_against_the_trusted_queue_base() {
+    let (_lane, _) = real_lane();
+    let f = cargo_fixture();
+    let registry = "engine/registry/gates.json";
+    let candidate = f.queue("registry", registry,
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":[]}"#);
+    assert_ne!(git(&f.repo, &["rev-parse", INTEGRATION]), candidate);
+    let result = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&result, Err(error) if error.kind == "registry_conflict"
+        && error.message.contains("ci_suites")),
+        "the committed candidate cannot delete CI gates from its trusted queue base: {result:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+}
+
+#[test]
+fn map_amend_fences_the_registry_to_the_registered_writer_base() {
+    let f = cargo_fixture();
+    let writer = f.writer("a");
+    fs::write(writer.path.join("note.txt"), "candidate note\n").unwrap();
+    Fixture::commit(&writer.path, "engine/registry/gates.json",
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":[]}"#);
+    let amendment = f.store.join("amendment");
+    fs::write(&amendment, "Clarify the candidate check.").unwrap();
+    let map = f.store.join("modules.md");
+    let before = fs::read(&map).unwrap();
+    let output = axiom::orch::run(&f.store, &[
+        "map".into(), "amend".into(), "m".into(), "--repo".into(), writer.path.to_string_lossy().into_owned(),
+        "--text".into(), amendment.to_string_lossy().into_owned(),
+    ], true, false);
+    assert!(output.exit_code != 0 && output.stderr.contains("ci_suites"),
+        "map amend must refuse a committed registry deletion on its writer: {output:?}");
+    assert_eq!(fs::read(&map).unwrap(), before);
+    wt::release_writer(&f.store, &f.repo, "a").unwrap();
 }
 
 #[test]

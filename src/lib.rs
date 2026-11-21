@@ -45,6 +45,11 @@ pub mod sandbox;
 /// An explicitly installed adapter takes precedence.
 pub fn compose_graph() {
     crate::seams::install_default_graph_tx(&crate::graph::store::GraphTxAdapter);
+    crate::seams::install_memory_correction(|home, record| memory::Memory::open(home)?.record(record));
+}
+
+fn install_council_transport() {
+    council::install_gemini_transport(paper::http::CurlTransport::gemini_json);
 }
 
 pub fn compose_routines() {

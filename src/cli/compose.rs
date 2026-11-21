@@ -20,25 +20,43 @@ pub fn compose() {
             help: crate::engine::pstack::help_command,
             sharpen: crate::engine::pstack::sharpen_command,
         });
+        crate::session::run::install_owner_lint(|text| {
+            crate::prose::lint(text, crate::prose::Profile::Owner)
+                .into_iter()
+                .map(|hit| (hit.rule, hit.line, hit.excerpt))
+                .collect()
+        });
+        orch::packet::install_core_builder(crate::session::decision::build_core_packet);
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
         orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {
             Ok(crate::slop::lint_diff(repo, base, head, layers)?
                 .into_iter()
-                .map(|v| serde_json::json!({
-                    "kind": "slop",
-                    "path": v.file,
-                    "line": v.line,
-                    "rule": v.rule_id,
-                    "why": v.why,
-                    "how": v.how,
-                    "message": v.for_worker(),
-                }))
+                .map(|v| {
+                    let worker_text = v.for_worker();
+                    let mut row = serde_json::json!({
+                        "kind": "slop",
+                        "path": v.file,
+                        "line": v.line,
+                        "rule": v.rule_id,
+                        "rule_id": v.rule_id,
+                        "location": format!("{}:{}", v.file, v.line),
+                        "why": v.why,
+                        "how": v.how,
+                        "message": worker_text,
+                        "for_worker": worker_text,
+                    });
+                    if v.kind == crate::slop::ViolationKind::Comment {
+                        row["lane"] = serde_json::json!(crate::engine::lanes::Lane::CommentSicko.role());
+                    }
+                    row
+                })
                 .collect())
         });
-        crate::orch::ext::install_setup(super::orch_upper);
+        crate::orch::ext::install_setup(orch_upper);
         crate::install_cli_schedule_ports();
         crate::research_program::install_domain();
+        crate::install_council_transport();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
@@ -203,6 +221,20 @@ impl StoreSource for OrchReviewStoreSource {
         }
         Ok(ReviewInput { events, fixes })
     }
+}
+
+pub(crate) fn orch_upper(store: &Path, args: &[String]) -> Option<Res<serde_json::Value>> {
+    if let [command, unit, repo] = args {
+        if command == "engine-review" {
+            let result = (|| {
+                let (home, _) = orch::store::storage_context(store)?;
+                let bridge = crate::bridge::Bridge::new(crate::bridge::Config::from_home(Some(home)));
+                crate::bridge::tools::engine_review(&bridge, store, unit, Path::new(repo))
+            })();
+            return Some(result);
+        }
+    }
+    super::orch_upper(store, args)
 }
 
 fn lint(args: &[String]) -> Option<i32> {

@@ -4,11 +4,12 @@ module = "prompts"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/hook/policy.rs::shell_reason", "src/hook/policy.rs::poll_reason"]
+code = ["src/hook/policy.rs::shell_reason", "src/hook/policy.rs::poll_reason", "src/hook/pre_tool.rs::background_dispatch_allowed"]
 tests = [
     { fn = "tests/pstack_mechanisms.rs::dispatcher_sleep_loop_denied", first = "beta1-red" },
     { fn = "tests/pstack_mechanisms.rs::repeated_schedule_poll_denied", first = "beta1-red" },
     { fn = "tests/pstack_mechanisms.rs::background_command_without_wakeup_denied", first = "beta1-red" },
+    { fn = "tests/phase11_prompts.rs::dispatcher_background_requires_an_engine_claim", first = "pre-existing", platforms = ["windows"] },
     { fn = "tests/pstack_mechanisms.rs::invalid_poll_cursor_does_not_consume_the_snapshot", first = "beta1-red" },
     { fn = "tests/pstack_mechanisms.rs::unreadable_progress_does_not_consume_the_snapshot", first = "beta1-red" },
 ]
@@ -63,11 +64,14 @@ tests = [{ fn = "tests/hook.rs::dispatcher_agent_prompt_gets_selected_skill_text
 id = "PR-27"
 module = "prompts"
 today = "absent"
-# Prompts owns lint coverage of indirect prose-only assertions.
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["tests/pstack_mechanisms.rs::literal_prompt_pins"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing" }]
+code = ["tests/pstack_mechanisms.rs::new_prompt_wording_pins", "tests/pstack_mechanisms.rs::prompt_wording_tests", "engine/registry/gates.json"]
+tests = [
+    { fn = "tests/pstack_mechanisms.rs::indirect_prompt_wording_assertions_are_refused", first = "beta1-red", platforms = ["windows"] },
+    { fn = "tests/pstack_mechanisms.rs::whole_test_tree_is_checked_for_prompt_wording", first = "beta1-red", platforms = ["windows"] },
+    { fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing", platforms = ["windows"] },
+]
 
 [[entry]]
 id = "GD-07"

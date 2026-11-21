@@ -17,8 +17,8 @@ pub struct BabysitPlan {
 
 fn bridge_call_for_require(unit: &UnitId, target: &str) -> Res<BridgeCall> {
     let target = target.trim();
-    if target.is_empty() {
-        return Err(invalid("requirement target is empty"));
+    if !matches!(target, "chronos:reviewer" | "engine-astra:" | "chronos:pm-qa") {
+        return Err(invalid(format!("unknown review requirement {target:?}")));
     }
     Ok(BridgeCall {
         tool: "orch".into(),
@@ -160,7 +160,7 @@ pub(crate) fn check_unit_ceiling(store: &Path, repo: &Path, unit: &str) -> Res<(
     check_perf_ceiling_claim(&message, artifact.as_deref())
 }
 
-fn extract_error_paths(output: &str) -> Vec<String> {
+pub(super) fn extract_error_paths(output: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
@@ -169,7 +169,11 @@ fn extract_error_paths(output: &str) -> Vec<String> {
             .or_else(|| trimmed.split_once("panicked at ").map(|(_, rest)| rest))
             .map(str::trim);
         if let Some(rest) = candidate {
-            let path_part = rest.split(':').next().unwrap_or("").trim();
+            let drive = rest.as_bytes().get(1) == Some(&b':')
+                && rest.as_bytes().get(2).is_some_and(|p| matches!(p, b'/' | b'\\'));
+            let start = if drive { 2 } else { 0 };
+            let end = rest[start..].find(':').map_or(rest.len(), |end| start + end);
+            let path_part = rest[..end].trim();
             if !path_part.is_empty() {
                 paths.push(path_part.replace('\\', "/"));
             }
@@ -178,17 +182,39 @@ fn extract_error_paths(output: &str) -> Vec<String> {
     paths
 }
 
+pub(super) fn infra_signature(output: &str, timed_out: bool) -> Option<Vec<String>> {
+    if timed_out {
+        return Some(vec!["deadline".into()]);
+    }
+    let mut diagnostics = Vec::new();
+    for line in output.lines() {
+        for marker in [
+            "STATUS_ACCESS_VIOLATION",
+            "internal compiler error",
+            "No space left on device",
+        ] {
+            if let Some(offset) = line.find(marker) {
+                diagnostics.push(line[offset..].trim_end().to_owned());
+            }
+        }
+    }
+    diagnostics.sort_unstable();
+    diagnostics.dedup();
+    (!diagnostics.is_empty()).then_some(diagnostics)
+}
+
 pub fn classify_failure(diff_paths: &[String], output: &str, timed_out: bool) -> &'static str {
-    if timed_out
-        || output.contains("STATUS_ACCESS_VIOLATION")
-        || output.contains("internal compiler error")
-        || output.contains("No space left on device")
-    {
+    if infra_signature(output, timed_out).is_some() {
         return "infra";
     }
     let norm_diff: Vec<String> = diff_paths
         .iter()
-        .map(|p| p.replace('\\', "/").trim_start_matches("./").to_owned())
+        .map(|p| {
+            p.replace('\\', "/")
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_owned()
+        })
         .collect();
     let referenced = extract_error_paths(output);
     if !referenced.is_empty()
@@ -197,7 +223,14 @@ pub fn classify_failure(diff_paths: &[String], output: &str, timed_out: bool) ->
             let norm = path.trim_start_matches("./");
             !norm_diff
                 .iter()
-                .any(|d| norm == d || norm.ends_with(&format!("/{d}")) || norm.starts_with(&format!("{d}/")))
+                .any(|d| {
+                    d.is_empty()
+                        || d == "."
+                        || norm == d
+                        || norm.ends_with(&format!("/{d}"))
+                        || norm.starts_with(&format!("{d}/"))
+                        || norm.contains(&format!("/{d}/"))
+                })
         })
     {
         return "stale_base";

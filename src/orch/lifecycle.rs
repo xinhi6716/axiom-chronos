@@ -161,15 +161,16 @@ fn read_checkpoint(store: &Path, unit: &str) -> Res<Checkpoint> {
     serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))
 }
 
-pub(super) fn awaiting_worker_result(store: &Path, unit: &str) -> Res<bool> {
+pub(super) fn active_worker_base(store: &Path, unit: &str) -> Res<Option<(String, String)>> {
     let bytes = match std::fs::read(checkpoint_path(store, unit)) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Failure::new("io", e.to_string())),
     };
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
-    Ok(checkpoint.unit == unit && checkpoint.pid == std::process::id() && checkpoint.stage == "claimed")
+    Ok((checkpoint.unit == unit && checkpoint.pid == std::process::id() && checkpoint.stage == "claimed")
+        .then_some((checkpoint.attempt_id, checkpoint.base_tree)))
 }
 
 fn owned_checkpoint(store: &Path, unit: &str, attempt: &str) -> Res<Checkpoint> {

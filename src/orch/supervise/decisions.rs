@@ -22,6 +22,7 @@ pub(super) struct Ticket {
     expected: &'static str,
     unit: Option<String>,
     detail: Value,
+    result: Option<Value>,
 }
 
 impl Ticket {
@@ -73,6 +74,17 @@ impl Queue {
             }
             return;
         }
+        if let Some(ticket) = self.pending.get_mut(id).filter(|ticket| ticket.expected == "core") {
+            match (e.kind.as_str(), e.data["status"].as_str()) {
+                ("supervisor_decision", Some("STARTED")) => return,
+                ("supervisor_decision", Some("RESULT")) => {
+                    ticket.result = Some(e.data["detail"]["row"].clone());
+                    return;
+                }
+                ("decision_resolved", _) if ticket.result.is_some() => return,
+                _ => (),
+            }
+        }
         let role = match e.kind.as_str() {
             "adjudication_pending" => "adjudicator",
             "module_brief_pending" => "architect",
@@ -97,6 +109,7 @@ impl Queue {
                     expected: role,
                     unit: e.unit.clone(),
                     detail: e.data.clone(),
+                    result: None,
                 },
             );
         }
@@ -131,6 +144,7 @@ impl Queue {
                     expected: "adjudicator",
                     unit: (kind == "fix_rounds").then(|| target.into()),
                     detail: json!({"kind":kind,"target":target}),
+                    result: None,
                 });
             }
         }
@@ -221,7 +235,16 @@ pub(super) fn dispatch(
         });
         return blocked(result.unwrap_or_else(|error| error));
     }
-    let packet = match orch::packet::packet(store) {
+    if let Some(row) = &t.result {
+        return apply_result(store, t, row);
+    }
+    let session = (t.role == "core").then(base::unique);
+    let rendered = if let Some(session) = &session {
+        orch::packet::core_packet(store, Some(repo), Some(session))
+    } else {
+        orch::packet::packet(store)
+    };
+    let packet = match rendered {
         Ok(p) if !p.trim().is_empty() => p,
         Ok(_) => return record("NOT_RUN", "empty_packet", Value::Null),
         Err(e) => return blocked(e),
@@ -267,17 +290,23 @@ pub(super) fn dispatch(
         Ok(s) => s,
         Err(e) => return blocked(e),
     };
+    let mut claim = json!({"id":t.id,"role":t.role,"status":"STARTED","model":request.model});
+    if let Some(session) = session {
+        claim["session"] = json!(session);
+    }
     let claimed = events::append_if(
         store,
         "supervisor_decision",
         None,
         t.unit.as_deref(),
-        json!({"id":t.id,"role":t.role,"status":"STARTED","model":request.model}),
+        claim,
         |rows| {
             if rows.iter().any(|e| {
                 e.data["id"] == t.id
                     && match e.kind.as_str() {
-                        "supervisor_decision" | "decision_resolved" => true,
+                        "supervisor_decision" => !(t.expected == "core"
+                            && e.data["role"] == "core" && e.data["status"] == "STARTED"),
+                        "decision_resolved" => true,
                         "adjudication_resolved" => {
                             !t.id.starts_with("interrupted/") || t.matches_resolution(e)
                         }
@@ -309,8 +338,12 @@ pub(super) fn dispatch(
         "model_returned",
         json!({"row":row,"model":usage.model,"usd":usage.usd,"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens}),
     )?;
-    match orch::decide::decide(store, &row) {
-        Ok(()) => record("DONE", "applied", Value::Null),
-        Err(e) => record("NOT_APPLIED", &e.kind, json!(e.message)),
+    apply_result(store, t, &row)
+}
+
+fn apply_result(store: &Path, ticket: &Ticket, row: &Value) -> Res<()> {
+    match orch::decide::decide(store, row) {
+        Ok(()) => ticket.record(store, "DONE", "applied", Value::Null),
+        Err(e) => ticket.record(store, "NOT_APPLIED", &e.kind, json!(e.message)),
     }
 }

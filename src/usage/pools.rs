@@ -16,19 +16,22 @@ pub const HYDROGEN_XHIGH: &str = "gemini-4-hydrogen-xhigh";
 pub enum Pool {
     HydrogenFlash,
     Argon,
+    Neon,
 }
 impl Pool {
-    pub const ALL: [Pool; 2] = [Pool::HydrogenFlash, Pool::Argon];
+    pub const ALL: [Pool; 3] = [Pool::HydrogenFlash, Pool::Argon, Pool::Neon];
     pub fn id(self) -> &'static str {
         match self {
             Self::HydrogenFlash => "hydrogen_flash",
             Self::Argon => "argon",
+            Self::Neon => "neon",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::HydrogenFlash => "Hydrogen/Flash",
             Self::Argon => "Argon",
+            Self::Neon => "Neon",
         }
     }
 }
@@ -38,6 +41,8 @@ pub fn pool_for_model(model: &str) -> Option<Pool> {
         Some(Pool::HydrogenFlash)
     } else if model.starts_with("gemini-4-argon") {
         Some(Pool::Argon)
+    } else if model.starts_with("gemini-4-neon") {
+        Some(Pool::Neon)
     } else {
         None
     }
@@ -88,6 +93,8 @@ struct Limits {
     hydrogen_flash: Limit,
     #[serde(default)]
     argon: Limit,
+    #[serde(default)]
+    neon: Limit,
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -97,8 +104,8 @@ fn invalid(e: impl std::fmt::Display) -> Failure {
     Failure::new("invalid_argument", e.to_string())
 }
 
-fn append(home: &Path, entry: &Entry) -> Res<()> {
-    let dir = home.join("usage");
+fn append(ledger_root: &Path, entry: &Entry) -> Res<()> {
+    let dir = ledger_root.join("usage");
     fs::create_dir_all(&dir).map_err(io)?;
     let mut line = serde_json::to_vec(entry).map_err(invalid)?;
     line.push(b'\n');
@@ -119,6 +126,16 @@ pub fn charge(
     cost_usd: Option<f64>,
     caller: &str,
 ) -> Res<Option<Pool>> {
+    charge_in(home, model, tokens, cost_usd, caller)
+}
+
+pub fn charge_in(
+    ledger_root: &Path,
+    model: &str,
+    tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    caller: &str,
+) -> Res<Option<Pool>> {
     let Some(pool) = pool_for_model(model) else {
         return Ok(None);
     };
@@ -126,7 +143,7 @@ pub fn charge(
         return Err(invalid("invalid cost"));
     }
     append(
-        home,
+        ledger_root,
         &Entry::Charge {
             pool,
             model: model.into(),
@@ -141,8 +158,12 @@ pub fn charge(
 /// Record a provider exhaustion mark. When the provider gives no reset time,
 /// callers should pass the current time plus 60 minutes as `until_ms`.
 pub fn mark_exhausted(home: &Path, pool: Pool, until_ms: i64, reason: &str) -> Res<()> {
+    mark_exhausted_in(home, pool, until_ms, reason)
+}
+
+pub fn mark_exhausted_in(ledger_root: &Path, pool: Pool, until_ms: i64, reason: &str) -> Res<()> {
     append(
-        home,
+        ledger_root,
         &Entry::Exhausted {
             pool,
             until_ms,
@@ -152,6 +173,10 @@ pub fn mark_exhausted(home: &Path, pool: Pool, until_ms: i64, reason: &str) -> R
 }
 
 pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
+    status_in(home, home, now_ms)
+}
+
+pub fn status_in(home: &Path, ledger_root: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
     let limits: Limits = match fs::read(home.join("settings/pools.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
@@ -167,7 +192,27 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
             exhausted_until_ms: None,
         })
         .collect();
-    let path = home.join("usage/pools.jsonl");
+    let shared = home == ledger_root || home.canonicalize().ok().zip(ledger_root.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    read_ledger(home, now_ms, &mut statuses)?;
+    if !shared {
+        read_ledger(ledger_root, now_ms, &mut statuses)?;
+    }
+    for (s, limit) in statuses
+        .iter_mut()
+        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit, limits.neon.token_limit])
+    {
+        s.remaining = match (limit, s.used_tokens) {
+            (Some(limit), Some(used)) => Remaining::Known {
+                tokens: limit.saturating_sub(used),
+            },
+            _ => Remaining::Unknown,
+        };
+    }
+    Ok(statuses)
+}
+
+fn read_ledger(ledger_root: &Path, now_ms: i64, statuses: &mut [PoolStatus]) -> Res<()> {
+    let path = ledger_root.join("usage/pools.jsonl");
     let mut contents = String::new();
     match File::open(path) {
         Ok(mut file) => {
@@ -186,7 +231,7 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
                 cost_usd,
                 ..
             } => {
-                let s = &mut statuses[if pool == Pool::HydrogenFlash { 0 } else { 1 }];
+                let s = statuses.iter_mut().find(|s| s.pool == pool).expect("all pools present");
                 s.used_tokens = s
                     .used_tokens
                     .zip(tokens)
@@ -197,7 +242,7 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
                 });
             }
             Entry::Exhausted { pool, until_ms, .. } if until_ms > now_ms => {
-                let s = &mut statuses[if pool == Pool::HydrogenFlash { 0 } else { 1 }];
+                let s = statuses.iter_mut().find(|s| s.pool == pool).expect("all pools present");
                 s.exhausted_until_ms = Some(
                     s.exhausted_until_ms
                         .map_or(until_ms, |old| old.max(until_ms)),
@@ -206,18 +251,7 @@ pub fn status(home: &Path, now_ms: i64) -> Res<Vec<PoolStatus>> {
             Entry::Exhausted { .. } => {}
         }
     }
-    for (s, limit) in statuses
-        .iter_mut()
-        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit])
-    {
-        s.remaining = match (limit, s.used_tokens) {
-            (Some(limit), Some(used)) => Remaining::Known {
-                tokens: limit.saturating_sub(used),
-            },
-            _ => Remaining::Unknown,
-        };
-    }
-    Ok(statuses)
+    Ok(())
 }
 
 pub fn check(home: &Path, model: &str) -> Res<()> {

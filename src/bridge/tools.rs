@@ -15,6 +15,12 @@ use std::path::Path;
 mod reply_size;
 pub use reply_size::bound_reply;
 
+pub(crate) fn engine_review(b: &Bridge, store: &Path, unit: &str, repo: &Path) -> Res<Value> {
+    let codex = b.codex()?;
+    crate::review::roles::engine_review_with_home(codex.as_ref(), Some(b.home()?), store, unit, repo)?
+        .ok_or_else(|| Failure::new("invalid_argument", "the reviewer policy must require an Astra review"))
+}
+
 fn dual(
     b: &Bridge,
     store: &Path,
@@ -335,6 +341,20 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                 .map(Path::new)
                 .or(explicit_cwd)
                 .or(known_cwd.as_deref());
+            if args.first().is_some_and(|arg| arg == "review")
+                && args.windows(2).any(|pair| pair[0] == "--reviewer" && pair[1] == "engine-astra:")
+            {
+                let unit = args.get(1).filter(|arg| !arg.starts_with("--"))
+                    .ok_or_else(|| Failure::new("invalid_argument", "review requires a unit"))?;
+                let repo = explicit_cwd.or(cwd)
+                    .ok_or_else(|| Failure::new("invalid_argument", "review requires a repository"))?;
+                if !matches!(args.len(), 4 | 6) || args[2..].chunks_exact(2)
+                    .any(|pair| !matches!(pair[0].as_str(), "--repo" | "--reviewer")) {
+                    return Err(Failure::new("invalid_argument", "the Astra route takes one unit and its repository"));
+                }
+                let verdict = engine_review(b, &path, unit, repo)?;
+                return Ok(json!({"status":"completed","exit_code":0,"store":path,"verdict":verdict}));
+            }
             if args.first().map(String::as_str) == Some("unit")
                 && args.get(1).map(String::as_str) == Some("add")
             {
@@ -398,7 +418,28 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     json!({"status":"failed","error":{"kind":"dual_core","message":"decision not upheld"},"dual_core":dual_result}),
                 );
             }
-            let r = orch::run(&path, &args, json_flag, force);
+            let review_args = (explicit_cwd.is_none() && args.first().is_some_and(|arg| arg == "review"))
+                .then_some(cwd).flatten().map(|repo| {
+                    let mut resolved = args.clone();
+                    resolved.extend(["--repo".into(), repo.to_string_lossy().into_owned()]);
+                    resolved
+                });
+            let r = if args.first().map(String::as_str) == Some("policy") {
+                match orch::ext::setup(&path, &args) {
+                    Ok(value) => orch::Output {
+                        exit_code: 0,
+                        stdout: if json_flag { format!("{value}\n") } else { format!("{value:#}\n") },
+                        stderr: String::new(),
+                    },
+                    Err(error) => orch::Output {
+                        exit_code: if error.kind == "not_found" { 2 } else { 1 },
+                        stdout: String::new(),
+                        stderr: format!("error: {}\n", error.message),
+                    },
+                }
+            } else {
+                orch::run(&path, review_args.as_deref().unwrap_or(&args), json_flag, force)
+            };
             let schedule_kind = (args.first().map(String::as_str) == Some("schedule"))
                 .then(|| {
                     r.stderr

@@ -113,6 +113,15 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     let scope = ["src/a".into()];
     let base = axiom::orch::snapshot(repo, &scope);
     fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = axiom::base::proc::cmd("git").args(args).current_dir(repo).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["add", "src/a"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-m", "Standing premise fixture", "-m", "Keep the counter semantics."]);
+    let commit = git(&["rev-parse", "HEAD"]);
     let tree = axiom::orch::snapshot(repo, &scope);
     let row = |kind: &str, commit: &str, exit_code| Evidence {
         kind: kind.into(), commit: commit.into(), exit_code,
@@ -123,7 +132,7 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
         append_evidence(p, "fix2", &row(kind, commit, exit)).unwrap();
     }
     fs::write(p.join("reports/fix2.verdict.json"), json!({
-        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major"}]
+        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major","location":"src/a:1"}]
     }).to_string()).unwrap();
     brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
     policy::set(p, "adjudicator", "on").unwrap();
@@ -132,14 +141,18 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     let script = p.join("script.json");
     fs::write(&script, json!([{
         "match":"AXIOM-ENGINE adjudicator",
-        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"]}
+        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"],
+            "why_answer":{"cited":[{"source":commit,"quote":"Keep the counter semantics."}],
+                "inferred":[],"unanswered":[]}}
     }]).to_string()).unwrap();
     let server = AppServer::new(common::fake_codex(&[
         &format!("--fake-log={}", log.display()),
         &format!("--fake-script={}", script.display()),
     ])).with_slots_home(p.join("slots"));
+    let capture = p.join("reports/fix2.observed.txt");
+    fs::write(&capture, "Observed the counter behavior.").unwrap();
     let decide = || adjudicator::adjudicate(&server, p, repo, &case, vec![Item {
-        id: "E1".into(), path: None, text: "fixture".into(),
+        id: "E1".into(), path: Some(capture.clone()), text: "Observed the counter behavior.".into(),
     }], false);
     let ruling = Ruling { id: "adj-1".into(), decision: "waive".into(), reason: "fixture".into(), evidence: vec!["E1".into()], answer: None };
     let apply = || adjudicator::apply(p, &case, &ruling);
@@ -168,7 +181,12 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
         "real third-fix registration must preserve evidence and persist rebrief: {third:?}");
     assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "rebrief"),
         "rebrief must prevent another worker launch under the invalidated brief");
-    let Outcome::Ruled(valid) = decide().unwrap() else { panic!("expected a ruling for a valid receipt") };
+    let outcome = decide().unwrap();
+    let Outcome::Ruled(valid) = outcome else {
+        let failures = axiom::orch::events::read_events(p, 0).unwrap().into_iter()
+            .filter(|event| event.kind == "adjudication_failed").collect::<Vec<_>>();
+        panic!("expected a ruling for a valid receipt: {outcome:?}: {failures:?}")
+    };
     assert_eq!(valid.decision, "waive");
     adjudicator::apply(p, &case, &valid).unwrap();
     adjudicator::apply(p, &case, &valid).unwrap();
@@ -287,7 +305,7 @@ mod fix_rounds_bridge {
         fn failed_review(&self) {
             Self::evidence(&self.store, "review", &self.tree, 1);
             fs::write(verdict_path(&self.store, "fix2"), json!({
-                "unit":"fix2","tree":self.tree,"verdict":"fail","findings":[{"severity":"major"}]
+                "unit":"fix2","tree":self.tree,"verdict":"fail","findings":[{"severity":"major","location":"src/a:1"}]
             }).to_string()).unwrap();
         }
     }

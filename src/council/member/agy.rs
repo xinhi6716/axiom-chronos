@@ -64,7 +64,7 @@ fn reported_tokens(envelope: &Value) -> Option<u64> {
 /// Windows' CreateProcess limit, less a margin for the executable path and quoting.
 const COMMAND_LINE_LIMIT_UTF16: usize = 32_000;
 
-fn token_count(value: &Value) -> Option<u64> {
+pub(super) fn token_count(value: &Value) -> Option<u64> {
     let find = |names: &[&str]| {
         names
             .iter()
@@ -75,8 +75,12 @@ fn token_count(value: &Value) -> Option<u64> {
     }
     let input = find(&["promptTokenCount", "input_tokens", "inputTokens"]);
     let output = find(&["candidatesTokenCount", "output_tokens", "outputTokens"]);
-    if input.is_some() || output.is_some() {
-        return input.unwrap_or(0).checked_add(output.unwrap_or(0));
+    if let (Some(input), Some(output)) = (input, output) {
+        let thinking = match value.get("thoughtsTokenCount") {
+            Some(count) => count.as_u64()?,
+            None => 0,
+        };
+        return input.checked_add(output)?.checked_add(thinking);
     }
     match value {
         Value::Object(map) => map.values().find_map(token_count),
@@ -203,21 +207,12 @@ pub(in crate::council) fn ask_argon(command: &Res<Vec<String>>, ask: Ask, schema
 }
 
 /// `--sandbox --mode plan` keeps agy read-only; `--add-dir` widens only what it may read.
-pub(in crate::council) fn ask_agy(
+pub(crate) fn ask_agy(
     command: &Res<Vec<String>>,
     ask: Ask,
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    ask_with_leaves(command, ask, schema_path, model, "")
-}
-
-pub(in crate::council) fn ask_argon_with_leaves(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, leaves: &str) -> Answer {
-    ask_with_leaves(command, ask, schema_path, ARGON_MODEL, leaves)
-}
-
-fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path, model: &str, leaves: &str) -> Answer {
-    ask.prompt.push_str(leaves);
     ask_agy_direct(command, ask, schema_path, model)
 }
 fn append_print_timeout(argv: &mut Vec<String>, timeout: Duration) {
@@ -310,7 +305,7 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
 /// output NDJSON events ending in `{"event":"result","result":{status,response,usage,...}}`,
 /// where `result` is the same envelope `--output-format json` prints. Same read-only sandbox
 /// and readable directories as the command-line transport.
-pub(in crate::council) fn ask_agy_stdin(
+pub(crate) fn ask_agy_stdin(
     command: &Res<Vec<String>>,
     ask: Ask,
     schema_path: &Path,

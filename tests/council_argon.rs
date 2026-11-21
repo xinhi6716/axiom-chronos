@@ -316,7 +316,12 @@ mod council {
     fn usage(on: bool) {
         use axiom::usage::pools::{self, Pool};
         let case = Case::new();
-        let mut setup = case.setup("ok", "ok");
+        std::env::set_var(council::ENV, "1");
+        std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", "agy");
+        std::env::set_var("AXIOM_COUNCIL_ARGON_MODEL", "gemini-4-argon-high");
+        let mut setup = Setup::from_env().unwrap().unwrap();
+        setup.fable = case.member("ok");
+        setup.argon = case.member("ok");
         setup.argon_every_round = on;
         case.run(&setup, &Astra::ok()).unwrap();
         let statuses = pools::status(case.temp.path(), 0).unwrap();
@@ -329,6 +334,8 @@ mod council {
                 .unwrap()
         };
         assert_eq!(used(Pool::HydrogenFlash), 0);
+        assert!(statuses.iter().filter(|s| s.pool.id() == "neon")
+            .all(|s| s.used_tokens == Some(0)), "Argon cannot debit Neon");
         assert!(
             used(Pool::Argon) > 1234,
             "argon usage includes every-round calls"
@@ -338,6 +345,23 @@ mod council {
     fn argon_usage_is_charged_to_the_argon_pool_only() {
     if crate::isolated_home(concat!(module_path!(), "::", "argon_usage_is_charged_to_the_argon_pool_only")) { return; }
         usage(true);
+    }
+
+    #[test]
+    fn neon_agy_debits_only_the_neon_pool() {
+        if crate::isolated_home(concat!(module_path!(), "::", "neon_agy_debits_only_the_neon_pool")) { return; }
+        let case = Case::new();
+        let mut setup = case.setup("ok", "ok");
+        setup.argon_every_round = true;
+        case.run(&setup, &Astra::ok()).unwrap();
+        let statuses = axiom::usage::pools::status(case.temp.path(), 0).unwrap();
+        assert!(statuses.iter().any(|status| status.pool.id() == "neon"
+            && status.used_tokens.is_some_and(|tokens| tokens > 1234)),
+            "Neon agy turns must debit their own pool: {statuses:?}");
+        assert!(statuses.iter().any(|status| status.pool.id() == "neon" && status.cost_usd.is_none()),
+            "aggregate-only Neon quota tokens must not fabricate a USD charge: {statuses:?}");
+        assert!(statuses.iter().filter(|status| status.pool.id() != "neon")
+            .all(|status| status.used_tokens == Some(0)), "{statuses:?}");
     }
     #[test]
     #[should_panic]

@@ -428,8 +428,13 @@ pub fn pre_review_lint_with(
     lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>,
 ) -> Res<Vec<Value>> {
     crate::base::require_slug("unit id", unit)?;
-    let (changed, verified) = if super::lifecycle::awaiting_worker_result(store, unit)? {
-        (Vec::new(), None)
+    let worker = super::lifecycle::active_worker_base(store, unit)?;
+    let (changed, verified) = if let Some((_, base)) = &worker {
+        let brief = super::unit_brief(store, unit)?;
+        let head = super::snapshot(repo, &brief.scope);
+        let base = lint_tree(unit, base)?;
+        let head = lint_tree(unit, &head)?;
+        (Vec::new(), Some((base, head)))
     } else {
         let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
         let changed = match crate::storage::archive::read_to_string(&changed_path) {
@@ -481,7 +486,7 @@ pub fn pre_review_lint_with(
     }
     let brief = super::unit_brief(store, unit)?;
     let mut base_tree = verified.as_ref().map(|(base, _)| base.clone());
-    for path in &paths {
+    for path in paths.iter().filter(|_| worker.is_none()) {
         let outside_scope = !covers(&brief.scope, &path);
         let outside_paths = module
             .as_ref()
@@ -548,16 +553,8 @@ pub fn pre_review_lint_with(
             .ok_or_else(|| {
                 Failure::new("missing_lint_base", format!("no run tree for unit {unit}"))
             })?;
-        let sha = |s: &str| {
-            s.strip_prefix("tree:")
-                .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()))
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    Failure::new("missing_lint_base", format!("invalid tree for unit {unit}"))
-                })
-        };
-        let base = sha(&tree.commit)?;
-        let head = sha(&super::snapshot(repo, &brief.scope))?;
+        let base = lint_tree(unit, &tree.commit)?;
+        let head = lint_tree(unit, &super::snapshot(repo, &brief.scope))?;
         Some((base, head))
     } else {
         None
@@ -572,14 +569,35 @@ pub fn pre_review_lint_with(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(Failure::new("io", e.to_string())),
         };
-        findings.extend(lint(
+        let candidate_findings = lint(
             repo,
             &base,
             &head,
             record.as_ref().and_then(|r| r.pointer("/structure/layers")),
-        )?);
+        )?;
+        if let Some((attempt, _)) = &worker {
+            if let Some(row) = candidate_findings.iter().find(|row| {
+                row["rule_id"].is_string() && row["location"].is_string()
+            }) {
+                super::events::append_event(store, "candidate_slop", None, Some(unit), serde_json::json!({
+                    "attempt": attempt,
+                    "detail": {
+                        "check_id": format!("{attempt}:{head}"),
+                        "slop": {"rule_id": row["rule_id"], "location": row["location"]}
+                    },
+                }))?;
+            }
+        }
+        findings.extend(candidate_findings);
     }
     Ok(findings)
+}
+
+fn lint_tree(unit: &str, snapshot: &str) -> Res<String> {
+    snapshot.strip_prefix("tree:")
+        .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new("missing_lint_base", format!("invalid tree for unit {unit}")))
 }
 
 fn architecture_lint(repo: &Path, accept: &str, findings: &mut Vec<Value>) -> Res<()> {
