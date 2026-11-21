@@ -1593,9 +1593,24 @@ fn am110_writer_release_and_reopen_preserve_a_recreated_checkout() {
 
 #[test]
 fn am110_storage_remove_refuses_a_replacement_validation_checkout() {
+    replaced_validation_checkout_is_preserved(false);
+}
+
+#[test]
+fn am121_legacy_validation_registration_cannot_authorize_removal() {
+    replaced_validation_checkout_is_preserved(true);
+}
+
+fn replaced_validation_checkout_is_preserved(legacy: bool) {
     let f = Fixture::new();
     f.queue("interrupted", "new", "interrupted");
     let path = leave_validation_checkout(&f);
+    if legacy {
+        Ledger::open(&f.home)
+            .unwrap()
+            .set_meta(&path, serde_json::json!({"validation_checkout_id": null}))
+            .unwrap();
+    }
     let path_arg = path.to_str().unwrap();
     git(&f.repo, &["worktree", "remove", "--force", "--force", "--", path_arg]);
     let replacement = Fixture::commit(&f.repo, "earlier", "replacement commit");
@@ -1616,4 +1631,171 @@ fn am110_storage_remove_refuses_a_replacement_validation_checkout() {
         matches!(&result, Err(e) if e.kind == "not_engine_worktree") && path.exists(),
         "confirmed storage removal must preserve a replacement even before the queue sweeps: {result:?}"
     );
+}
+
+fn am121_interrupted_landing(f: &Fixture) -> serde_json::Value {
+    f.queue("candidate", "new", "candidate");
+    let integration = Fixture::commit(&f.repo, "advanced", "advanced integration");
+    git(&f.repo, &["update-ref", INTEGRATION, &integration]);
+    let lock = f.repo.join(".git").join(format!("{INTEGRATION}.lock"));
+    let result = wt::merge_next_with(
+        &f.store,
+        &f.repo,
+        &|_, _| {
+            fs::write(&lock, "").unwrap();
+            Ok(())
+        },
+        &green,
+    );
+    fs::remove_file(lock).unwrap();
+    assert!(matches!(result, Err(e) if e.kind == "git"));
+    let history = fs::read_to_string(f.store.join("merge-queue.jsonl")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(history.lines().last().unwrap()).unwrap();
+    assert_eq!(row["state"], "gated");
+    assert_eq!(row["pre_ref"], integration);
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), integration);
+    row
+}
+
+fn prune_fixture_commits(repo: &Path) {
+    git(repo, &["reflog", "expire", "--expire=now", "--all"]);
+    git(repo, &["prune", "--expire=now"]);
+}
+
+#[test]
+fn am121_gated_merge_commit_survives_checkout_cleanup_and_pruning() {
+    let f = Fixture::new();
+    let row = am121_interrupted_landing(&f);
+    let head = row["land_commit"].as_str().unwrap();
+    prune_fixture_commits(&f.repo);
+    assert!(
+        git(&f.repo, &["rev-list", "--all"]).lines().any(|oid| oid == head),
+        "an interrupted landing must keep its gated merge commit reachable after pruning"
+    );
+    let outcome = f.step(&pass, &green);
+    assert_eq!(outcome["state"], "merged");
+    assert!(
+        git(&f.repo, &["for-each-ref", "refs/axiom/worktree-landing"]).is_empty(),
+        "a completed landing must release its temporary Git ref"
+    );
+}
+
+#[test]
+fn am121_requeues_legacy_gated_commit_pruned_by_git() {
+    for entry in ["enqueue", "withdraw", "merge"] {
+        let f = Fixture::new();
+        let row = am121_interrupted_landing(&f);
+        let head = row["land_commit"].as_str().unwrap();
+        let refs = git(&f.repo, &["for-each-ref", "--format=%(refname)", "refs/axiom/worktree-landing"]);
+        for reference in refs.lines() {
+            git(&f.repo, &["update-ref", "-d", reference]);
+        }
+        prune_fixture_commits(&f.repo);
+        assert!(
+            !f.repo.join(".git/objects").join(&head[..2]).join(&head[2..]).exists(),
+            "legacy fixture must lose the unreferenced merge commit"
+        );
+        let tip = row["tip"].as_str().unwrap().to_owned();
+        let result = match entry {
+            "enqueue" => wt::enqueue(&f.store, &f.repo, "m", "candidate", &[tip]),
+            "withdraw" => wt::withdraw(&f.store, &f.repo, "m", "candidate"),
+            _ => wt::merge_next_with(&f.store, &f.repo, &pass, &green)
+                .and_then(|row| row.ok_or_else(|| Failure::new("empty_queue", "fixture"))),
+        };
+        let expected = match entry {
+            "enqueue" => "queued",
+            "withdraw" => "withdrawn",
+            _ => "merged",
+        };
+        assert!(
+            matches!(&result, Ok(row) if row["state"] == expected),
+            "{entry} must recover a pruned legacy landing as pending: {result:?}"
+        );
+    }
+}
+
+fn am121_legacy_paused_writer(f: &Fixture) -> wt::Writer {
+    claim(f, "attempt-1");
+    let writer = f.writer("a");
+    fs::write(writer.path.join("resume-me"), "saved WIP").unwrap();
+    wt::settle_writer(&f.store, &f.repo, "a", "attempt-1", wt::Disposition::Paused).unwrap();
+    let admin = git(&writer.path, &["rev-parse", "--absolute-git-dir"]);
+    fs::remove_file(Path::new(&admin).join("axiom-writer")).unwrap();
+    Ledger::open(&f.home).unwrap().set_meta(
+        &writer.path, serde_json::json!({"writer_delivered": null})
+    ).unwrap();
+    writer
+}
+
+#[test]
+fn am121_legacy_paused_writer_resumes_its_checkpoint() {
+    let f = Fixture::new();
+    let old = am121_legacy_paused_writer(&f);
+    claim(&f, "attempt-2");
+    let resumed = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
+    assert!(
+        matches!(&resumed, Ok(writer) if writer.path == old.path && writer.base == old.base),
+        "a legacy paused writer must reopen on its saved base: {resumed:?}"
+    );
+    assert_eq!(git(&old.path, &["show", "HEAD:resume-me"]), "saved WIP");
+    fs::write(old.path.join("new-wip"), "more work").unwrap();
+    wt::settle_writer(&f.store, &f.repo, "a", "attempt-2", wt::Disposition::Paused).unwrap();
+}
+
+#[test]
+fn am121_legacy_paused_writer_refuses_replacement_at_the_same_checkpoint() {
+    let f = Fixture::new();
+    let old = am121_legacy_paused_writer(&f);
+    let path = old.path.to_str().unwrap();
+    git(&f.repo, &["worktree", "remove", "--", path]);
+    git(&f.repo, &["worktree", "add", "--", path, &old.branch]);
+    let result = wt::writer_for_with(&f.store, &f.repo, "a", &pass);
+    assert!(
+        matches!(result, Err(e) if e.kind == "ownership_conflict"),
+        "a replacement with the same branch and WIP must not inherit legacy ownership"
+    );
+    let admin = git(&old.path, &["rev-parse", "--absolute-git-dir"]);
+    assert!(!Path::new(&admin).join("axiom-writer").exists());
+    assert_eq!(git(&old.path, &["show", "HEAD:resume-me"]), "saved WIP");
+}
+
+#[test]
+fn am121_undelivered_writer_refreshes_integration_and_verified_input() {
+    let f = Fixture::new();
+    map(&f);
+    let input_branch = format!("w/{WISH}/a");
+    git(&f.repo, &["switch", "-c", &input_branch]);
+    let input = Fixture::commit(&f.repo, "new", "obsolete input");
+    let units = |sha: &str| {
+        f.units(&[
+            &format!("a\tm\tverified\t{input_branch}\t\t{sha}\t"),
+            "b\tn\tpending\t\t\t\t",
+        ]);
+    };
+    units(&input);
+    git(&f.repo, &["switch", "main"]);
+    let failed = wt::writer_for_with(&f.store, &f.repo, "b", &reject);
+    assert!(matches!(failed, Err(e) if e.kind == "build_red"));
+    let current = Fixture::commit(&f.repo, "integration-fix", "fixed integration");
+    git(&f.repo, &["update-ref", INTEGRATION, &current]);
+    git(&f.repo, &["switch", &input_branch]);
+    git(&f.repo, &["reset", "--hard", &f.initial]);
+    let rewritten = Fixture::commit(&f.repo, "replacement-input", "verified replacement");
+    git(&f.repo, &["switch", "main"]);
+    units(&rewritten);
+    let retried = wt::writer_for_with(&f.store, &f.repo, "b", &|path, _| {
+        if path.join("integration-fix").is_file()
+            && path.join("replacement-input").is_file()
+            && !path.join("new").exists()
+        {
+            Ok(())
+        } else {
+            Err(Failure::new("build_red", "retry saw an obsolete base"))
+        }
+    });
+    assert!(
+        retried.is_ok(),
+        "an undelivered writer must build from current integration and only current verified inputs: {retried:?}"
+    );
+    wt::release_writer(&f.store, &f.repo, "b").unwrap();
 }
