@@ -54,6 +54,25 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> 
 }
 
 #[gpui_kit::test]
+fn palette_opens_the_registered_routine_page(cx: &mut TestAppContext) {
+    use axiom::desktop::ux::{real::routines::StoreRoutines, Page};
+
+    let home = tempfile::tempdir().unwrap();
+    let (window, state) = open_with(cx, |state| {
+        state.ux.seams.routines = Some(std::sync::Arc::new(StoreRoutines::new(home.path().into())));
+    });
+    press(cx, window, PALETTE);
+    type_text(cx, window, "Routine");
+    press(cx, window, "enter");
+    assert_eq!(
+        state.read_with(cx, |state, _| state.ux.page.clone()),
+        Some(Page::Routine),
+        "a newly registered page must open through the same palette dispatch"
+    );
+    assert!(shown(cx, window, "routine.page"));
+}
+
+#[gpui_kit::test]
 fn the_palette_finds_a_memory_and_goes_to_it(cx: &mut TestAppContext) {
     let (window, state) = open(cx);
     assert!(!shown(cx, window, "palette-scrim"));
