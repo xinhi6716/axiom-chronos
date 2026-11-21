@@ -1,14 +1,4 @@
 [[entry]]
-id = "PM-22"
-module = "prompts"
-today = "partial"
-# Registry owns release pre-approvals. The hook's refusal is verified here.
-state = "planned"
-adds_change = true
-code = ["src/hook/policy.rs::shell_reason", "src/engine/approvals.rs::execute"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "beta1-red" }]
-
-[[entry]]
 id = "PL-023"
 module = "prompts"
 today = "partial"
@@ -59,16 +49,6 @@ state = "planned"
 adds_change = true
 code = ["src/hook/policy.rs::question_reason"]
 tests = [{ fn = "tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_route", first = "beta1-red" }]
-
-[[entry]]
-id = "PM-19"
-module = "prompts"
-today = "partial"
-# Evolve-loop owns the defect event and rework path.
-state = "planned"
-adds_change = true
-code = ["src/hook/policy.rs::shell_reason", "src/orch/defect.rs::add"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_sed_on_store_brief_denied", first = "beta1-red" }]
 
 [[entry]]
 id = "AG-02"

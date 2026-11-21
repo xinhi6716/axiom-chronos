@@ -1,12 +1,28 @@
-use super::map::parse_map;
+use super::map::{parse_manual_runners, parse_map};
 use serde_json::{Map, Value};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
 #[path = "test_ref.rs"]
 mod test_ref;
 use test_ref::rust_test;
 
 type Row = Map<String, Value>;
+const INDEX: &str = "engine/pstack-map/potato.toml";
+const IGNORE_REGISTRY: &str = "engine/arch/ignored.toml";
+pub(super) const ROW_COUNT: u16 = 146;
+
+pub(super) fn read_rows(repo: &Path) -> Result<Vec<Row>, String> {
+    let source = fs::read_to_string(repo.join(INDEX)).map_err(|error| format!("{INDEX}: {error}"))?;
+    let index = parse_map(&source).map_err(|error| format!("{INDEX}: {error}"))?;
+    if !index.metadata.is_empty()
+        || !index.units.is_empty()
+        || !index.external.is_empty()
+        || !index.ports.is_empty()
+    {
+        return Err(format!("{INDEX}: Potato map contains only row entries"));
+    }
+    Ok(index.entries)
+}
 
 fn text<'a>(row: &'a Row, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
@@ -21,25 +37,26 @@ fn adoption(row: &Row) -> bool {
 }
 
 pub(super) fn check_adopted(repo: &Path, rows: &[Row]) -> Vec<String> {
-    let registry = fs::read_to_string(repo.join("engine/arch/ignored.toml"))
-        .ok()
-        .and_then(|source| parse_map(&source).ok());
+    let path = repo.join(IGNORE_REGISTRY);
+    let registry = match fs::read_to_string(&path) {
+        Ok(source) => parse_manual_runners(&source),
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && fs::symlink_metadata(&path)
+                    .is_err_and(|error| error.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(BTreeSet::new())
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let registry = match registry {
+        Ok(registry) => registry,
+        Err(error) => return vec![format!("{IGNORE_REGISTRY}: {error}")],
+    };
 
     let is_runnable = |reference: &str| match rust_test(repo, reference) {
         Some((_, false)) => true,
-        Some((_, true)) => {
-            let (file, name) = reference.split_once("::").unwrap();
-            registry.as_ref().is_some_and(|registry| {
-                registry.entries.iter().any(|row| {
-                    text(row, "file") == file
-                        && text(row, "test") == name
-                        && text(row, "resolution") == "manual_runner"
-                        && ["runner", "owner", "reason"]
-                            .iter()
-                            .all(|key| has_text(row, key))
-                })
-            })
-        }
+        Some((_, true)) => registry.contains(reference),
         None => false,
     };
 
@@ -91,7 +108,7 @@ pub(super) fn check_rows(rows: &[Row], row_count: u16) -> Vec<String> {
             findings.push(format!("{id}: invalid state"));
         }
         for key in row.keys() {
-            if !["id", "disposition", "owner", "tests", "reason", "mechanism", "state"]
+            if !["id", "disposition", "owner", "tests", "reason", "mechanism", "state", "release", "ruling"]
                 .contains(&key.as_str())
             {
                 findings.push(format!("{id}: unknown field {key}"));

@@ -5,12 +5,16 @@ use std::{collections::BTreeMap, fs, path::Path};
 mod enumeration;
 #[path = "map.rs"]
 mod map;
+#[path = "potato.rs"]
+mod potato;
+#[path = "release_scope.rs"]
+mod release_scope;
 #[path = "test_ref.rs"]
 mod test_ref;
 #[path = "validate.rs"]
 mod validate;
 pub use enumeration::enumerate;
-pub use map::parse_map;
+pub use map::{Mapping, parse_map};
 pub use validate::{check_release, check_tree};
 
 #[derive(Debug)]

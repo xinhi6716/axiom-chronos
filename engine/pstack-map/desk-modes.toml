@@ -1,42 +1,4 @@
 [[entry]]
-id = "AU-01"
-module = "desk-modes"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/routines/followup.rs::register_templates", "src/routines/followup.rs::enable_benny", "src/routines/benny_config.rs"]
-tests = [
-  { fn = "tests/routines_pstack.rs::triage_and_repro_templates_disabled_by_default", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::routine_fails_closed_without_verify_harness", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::routine_fails_closed_without_feature_map", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::benny_config_inside_engine_plugin_refused", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::benny_enable_refused_when_shared_skill_missing", first = "beta1-red" },
-]
-deviation = { reason = "GitHub routines replace Slack and Cursor; templates ship in the engine, config is project-owned, and watches never cap paid work", evidence = ["src/routines/benny_config.rs", "tests/routines_pstack.rs::repro_expires_with_no_verdict_without_posting"], ruling = "R13" }
-
-[[entry]]
-id = "AU-02"
-module = "desk-modes"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/routines/followup/issues.rs::begin_triage", "src/routines/followup/issues.rs::post_verdict", "src/routines/followup/issues.rs::reply"]
-tests = [
-  { fn = "tests/routines_pstack.rs::triage_posts_one_verdict_and_refuses_second", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::triage_wish_runs_in_answer_mode", first = "beta1-red" },
-]
-
-[[entry]]
-id = "AU-04"
-module = "desk-modes"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/routines/followup/issues.rs", "src/routines/benny_config.rs::Routes"]
-tests = [{ fn = "tests/routines_pstack.rs::triage_refuses_post_to_another_target", first = "beta1-red" }]
-deviation = { reason = "GitHub issue coordinates replace Slack threads and the Linear adapter", evidence = ["src/routines/followup/issues.rs"], ruling = "R13" }
-
-[[entry]]
 id = "AU-05"
 module = "desk-modes"
 today = "absent"
@@ -48,19 +10,6 @@ tests = [
   { fn = "tests/routines_pstack.rs::routine_pr_always_draft_with_evidence_body", first = "beta1-red" },
 ]
 deviation = { reason = "Run records replace the Slack operations thread", evidence = ["tests/routines_pstack.rs::repro_expires_with_no_verdict_without_posting"], ruling = "R13" }
-
-[[entry]]
-id = "AU-07"
-module = "desk-modes"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/routines/benny_config.rs::key_disposition", "src/routines/followup.rs::render_template", "src/routines/followup/issues.rs::issue_wish"]
-tests = [
-  { fn = "tests/routines_pstack.rs::every_vendored_benny_config_key_mapped", first = "beta1-red" },
-  { fn = "tests/routines_pstack.rs::template_with_unfilled_placeholder_refused", first = "beta1-red" },
-]
-deviation = { reason = "Slack-only and Cursor-only configuration keys have explicit reasons and no runtime controls", evidence = ["src/routines/benny_config.rs::key_disposition"], ruling = "R13" }
 
 [[entry]]
 id = "GD-70"

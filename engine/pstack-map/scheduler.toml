@@ -1,11 +1,3 @@
-contributions = [
-  { id = "PL-164", module = "scheduler", owner = "worktrees", state = "mechanism", code = ["src/orch/dag.rs::prerequisites"], tests = [{ fn = "tests/unit_dag.rs::removal_units_run_before_build_units_on_same_paths", first = "beta1-red" }] },
-  { id = "PR-09", module = "scheduler", owner = "briefs", state = "mechanism", code = ["src/orch/dag.rs::prerequisites"], tests = [{ fn = "tests/unit_dag.rs::feature_units_wait_for_scaffold_accept", first = "pre-existing" }, { fn = "tests/unit_dag.rs::scaffold_and_removal_units_ordered_before_features", first = "beta1-red" }] },
-  { id = "SK-05", module = "scheduler", owner = "briefs", state = "mechanism", code = ["src/orch/dag.rs::ready_units"], tests = [{ fn = "tests/unit_dag.rs::modules_depending_only_on_scaffold_ready_in_parallel", first = "beta1-red" }] },
-  { id = "SK-14", module = "scheduler", owner = "council", state = "mechanism", code = ["src/orch/dag.rs::risk"], tests = [{ fn = "tests/unit_dag.rs::riskiest_unknown_first_among_equal_critical_path", first = "beta1-red" }] },
-  { id = "SK-43", module = "scheduler", owner = "playbook-router", state = "mechanism", code = ["src/playbook/gates.rs::checkpoint_state", "src/orch/lifecycle/scheduler.rs::claim_ready_using", "src/orch/dag.rs::missing_for_claim"], tests = [{ fn = "tests/unit_dag.rs::checkpointed_goal_holds_implementation_until_approval", first = "ad191c30" }, { fn = "tests/unit_dag.rs::checkpoint_does_not_exempt_a_feature_named_scaffold", first = "c9267e67" }] },
-]
-
 [[entry]]
 id = "PM-06"
 module = "scheduler"
@@ -44,26 +36,6 @@ code = ["src/orch/dag.rs::ready_units"]
 tests = [{ fn = "tests/unit_dag.rs::unit_ready_when_own_inputs_verified", first = "beta1-red" }]
 
 [[entry]]
-id = "SK-09"
-module = "scheduler"
-today = "partial"
-state = "planned"
-pending = "Scheduler returns the frozen rule, brief digest and arm routes. Supervise consumes the offer and applies the rule. Accept-gate owns aggregation and gaps."
-adds_change = true
-code = ["src/orch/dag.rs::ready_offers_for_map", "src/orch/dag.rs::race_offer"]
-tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }, { fn = "tests/unit_dag.rs::race_rule_declared_before_spawn_is_applied", first = "c9267e67" }]
-
-[[entry]]
-id = "GD-26"
-module = "scheduler"
-today = "partial"
-state = "planned"
-pending = "supervise owns execution and dropouts. Scheduler readiness already supplies disjoint units to the free slots."
-adds_change = true
-code = ["src/orch/dag.rs::ready_units"]
-tests = [{ fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" }]
-
-[[entry]]
 id = "PR-11"
 module = "scheduler"
 today = "partial"
@@ -90,3 +62,13 @@ adds_change = true
 code = ["src/orch/dag.rs::ready_units"]
 tests = [{ fn = "tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing", first = "beta1-red" }]
 deviation = { reason = "D8 disallows a global pilot barrier; detached-batch pilot and verification-path gates remain separate from DAG admission.", evidence = ["tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing"], ruling = "R13" }
+
+[[entry]]
+id = "SK-14"
+module = "scheduler"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/dag.rs::risk"]
+tests = [
+  { fn = "tests/unit_dag.rs::riskiest_unknown_first_among_equal_critical_path", first = "beta1-red" },
+]

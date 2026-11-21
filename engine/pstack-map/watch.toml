@@ -50,7 +50,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/watch.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::failed_workers_get_cause_specific_fenced_recommendations", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::two_distinct_failed_fixes_rebrief_across_attempts", first = "beta1-red" }]
-deviation = "Provisional per-site deadlines. Supervisor consumes fenced recovery recommendations."
 
 [[entry]]
 id = "SK-27"
@@ -59,7 +58,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/cli/status.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::status_lists_every_pending_approval_and_person_request", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::status_lists_visible_surface_and_captures", first = "beta1-red" }]
-deviation = "Status does not own narrator, orch report, or video."
 
 [[entry]]
 id = "GD-45"
@@ -92,7 +90,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/forensics.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::stall_alert_captures_artifact", first = "beta1-red" }]
-deviation = "Linux kernel stack reads require /proc permission. Windows debugger capture follows PB-42 PD7."
 
 [[entry]]
 id = "PL-106"
@@ -133,12 +130,3 @@ state = "mechanism"
 adds_change = true
 code = ["tools/forensics/ci.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::fake_gh_classifies_before_one_fresh_retrigger_and_records_logs", first = "beta1-red" }]
-
-[[entry]]
-id = "PM-42"
-module = "watch"
-state = "mechanism"
-adds_change = true
-code = ["tools/forensics/watch_pr/mod.rs"]
-tests = [{ fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" }]
-deviation = "PB-8 Rust adaptation. Tests use fake GitHub commands and clocks."

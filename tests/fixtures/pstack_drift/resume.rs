@@ -261,6 +261,8 @@ fn fixture_release_red_evidence_requires_the_exact_test_row() {
 #[test]
 fn fixture_release_deviation_evidence_requires_exact_identifiers() {
     let mut fixture = Fixture::new();
+    let row = PARTIAL_DEVIATION_ROW;
+    fixture.set_row_id(row);
     let reason = "Deliberate fixture difference";
     fixture.entry.deviation = Some((
         reason.into(),
@@ -274,20 +276,20 @@ fn fixture_release_deviation_evidence_requires_exact_identifiers() {
         fs::write(&readiness, format!("{original}\n{id}: {reason}; {ruling}.\n")).unwrap();
         fixture.evidence(&["windows", "linux"])
     };
-    let evidence = write_row(ROW, "R13");
+    let evidence = write_row(row, "R13");
     let _env = EvidenceEnv::set(&evidence);
     assert_clean(
         &fixture.release(),
         "release notes list the exact deviation and ruling",
     );
 
-    let wrong_ids = [(format!("{ROW}-sibling"), "R13"), (ROW.into(), "R130")];
+    let wrong_ids = [(format!("{row}-sibling"), "R13"), (row.into(), "R130")];
     let findings = wrong_ids.map(|(id, ruling)| {
         write_row(&id, ruling);
         fixture.release()
     });
     let expected = vec![format!(
-        "{ROW}: deviation missing reason/ruling in Pstack adoption"
+        "{row}: deviation missing reason/ruling in Pstack adoption"
     )];
     assert_eq!(
         findings,

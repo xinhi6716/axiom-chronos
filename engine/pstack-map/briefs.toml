@@ -1,9 +1,3 @@
-[[rust_port]]
-upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
-sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
-port = "tests/module_map.rs::check_plan_markdown_port"
-state = "ported"
-
 [[entry]]
 id = "PL-085"
 module = "briefs"
@@ -241,8 +235,8 @@ module = "briefs"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/module_map.rs::cross_module_contract_without_scaffold_refused", first = "beta1-red" }]
+code = ["src/orch/findings.rs", "src/orch/dag.rs::prerequisites"]
+tests = [{ fn = "tests/module_map.rs::cross_module_contract_without_scaffold_refused", first = "beta1-red" }, { fn = "tests/unit_dag.rs::feature_units_wait_for_scaffold_accept", first = "pre-existing" }, { fn = "tests/unit_dag.rs::scaffold_and_removal_units_ordered_before_features", first = "beta1-red" }]
 
 [[entry]]
 id = "PR-13"
@@ -304,8 +298,8 @@ module = "briefs"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/parse.rs::parse_map", "src/orch/parse.rs::module_kind"]
-tests = [{ fn = "tests/module_map.rs::scaffold_kind_parses_and_dependents_start_together", first = "757c755f" }]
+code = ["src/orch/parse.rs::parse_map", "src/orch/parse.rs::module_kind", "src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/module_map.rs::scaffold_kind_parses_and_dependents_start_together", first = "757c755f" }, { fn = "tests/unit_dag.rs::modules_depending_only_on_scaffold_ready_in_parallel", first = "beta1-red" }]
 
 [[entry]]
 id = "SK-06"

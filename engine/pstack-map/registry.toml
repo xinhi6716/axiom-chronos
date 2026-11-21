@@ -20,12 +20,21 @@ tests = []
 [[entry]]
 id = "PM-22"
 module = "registry"
-owner = "prompts"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["engine/registry/gates.json", "src/engine/mod.rs::OWN_FILES"]
-tests = []
+code = [
+    "src/hook/policy.rs::shell_reason",
+    "src/engine/approvals.rs::execute",
+    "engine/registry/gates.json",
+    "src/engine/mod.rs::OWN_FILES",
+]
+tests = [
+    { fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "beta1-red" },
+    { fn = "tests/gate_registry.rs::engine_installs_registry_assets_and_release_preapproval", first = "beta1-red" },
+    { fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "beta1-red" },
+    { fn = "tests/approvals.rs::execution_checks_action_after_approval", first = "pre-existing" },
+]
 
 [[entry]]
 id = "PL-013"
@@ -129,18 +138,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/registry.rs::check_change_at"]
 tests = [{ fn = "tests/gate_registry.rs::change_loosening_its_own_gate_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "GD-76"
-module = "registry"
-today = "partial"
-state = "mechanism"
-adds_change = true
-code = ["engine/registry/gates.json", "src/orch/registry.rs"]
-tests = [
-  { fn = "tests/gate_registry.rs::doc_level_rule_with_two_occurrences_fails", first = "beta1-red" },
-  { fn = "tests/gate_registry.rs::new_check_fails_on_recorded_past_mistake", first = "beta1-red" },
-]
 
 [[entry]]
 id = "GD-81"

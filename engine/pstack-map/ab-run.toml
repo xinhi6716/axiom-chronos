@@ -1,0 +1,10 @@
+[[entry]]
+id = "PL-034"
+module = "ab-run"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["tools/ab/score.py"]
+tests = [
+  { fn = "tests/ab_result.rs::metrics_derived_from_receipts_only", first = "beta1-red" },
+]

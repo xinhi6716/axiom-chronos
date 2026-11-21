@@ -1,5 +1,5 @@
 pstack_version = "0.15.42"
-rulings = ["R13"]
+rulings = ["R13", "PB-51", "PB-52"]
 co_module_notes = [{ id = "PL-032", module = "ab-freeze", ruling = "R7", note = "Candidate-visible blinding is implemented by ab-freeze; evolve-loop owns the row entry. This note does not duplicate that entry." }]
 
 # Shared Pstack IDs have one canonical entry in the primary owner's fragment.
@@ -1047,7 +1047,7 @@ tests = [
   { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_readiness_truth_table_and_snapshot_planning", first = "beta1-red" },
   { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_tier_major_stack_and_draft_gate", first = "beta1-red" },
   { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines", first = "beta1-red" },
-  { fn = "tests/brief_gate.rs::pstack_check_plan", first = "beta1-red" },
+  { fn = "tests/module_map.rs::check_plan_markdown_port", first = "beta1-red" },
 ]
 
 [[entry]]
@@ -1232,6 +1232,5 @@ state = "ported"
 [[rust_port]]
 upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
 sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
-port = "tests/brief_gate.rs::pstack_check_plan"
-state = "planned"
-pending_owner = "briefs"
+port = "tests/module_map.rs::check_plan_markdown_port"
+state = "ported"

@@ -1,75 +1,321 @@
-module = "supervise"
 reference = "0.15.42"
 
-[[mechanism]]
-rows = ["PM-23", "PM-26", "PL-020", "GD-71", "PO-06"]
-implementation = "src/orch/supervise/process.rs"
-tests = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited, tests/supervise.rs::killed_launcher_leaves_real_units_progressing"
-deviation = "The engine owns the process and the router chooses the worker. No background-agent flag. The ready brief is checked against the Codex input limit."
+[[entry]]
+id = "PM-23"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/process.rs"]
+tests = [
+  { fn = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PL-009", "PL-038", "PL-090", "PL-111", "PR-14"]
-implementation = "src/orch/supervise/state.rs"
-tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify, tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease, tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease, tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication, tests/supervise.rs::adjudication_releases_only_its_interrupted_lease, tests/supervise.rs::repeated_lint_waits_for_matching_adjudication, tests/supervise.rs::legacy_failed_entry_escalates_when_no_retry_reason_was_recorded, tests/supervise.rs::stopping_during_settlement_still_publishes_adjudication, tests/supervise.rs::an_out_of_scope_write_requires_adjudication_before_verify"
-deviation = "The supervisor lease, lifecycle reservation, writer checkout and single settled worker receipt use the same attempt identity. A deterministic failure keeps its lease fenced until the matching adjudication resolves."
+[[entry]]
+id = "PM-26"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/process.rs"]
+tests = [
+  { fn = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PL-015", "PL-060", "PL-091", "GD-65"]
-implementation = "src/orch/pause.rs"
-tests = "tests/supervise.rs::hold_interrupts_running_worker_and_no_write_lands, tests/supervise.rs::pause_emits_no_git_operation, tests/supervise.rs::pause_leaves_an_engine_handoff_for_resume"
-deviation = "Hold preserves the current unit journal and leaves a standard handoff pointing to it. Resume consumes the engine's own handoff."
+[[entry]]
+id = "PL-020"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/process.rs"]
+tests = [
+  { fn = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PL-079", "PM-06", "PM-30", "GD-26", "SK-09", "PO-02", "PO-34"]
-implementation = "src/orch/supervise/pool.rs"
-tests = "tests/supervise.rs::slot_refilled_on_settle_within_target, tests/supervise.rs::eight_free_slots_start_eight_eligible_workers, tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport, tests/supervise.rs::eligible_slot_idle_and_refill"
-deviation = "Ready workers receive separate writers. VERIFY and ACCEPT are engine operations. The idle budget is checked with three eligible fake workers."
+[[entry]]
+id = "GD-71"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/process.rs"]
+tests = [
+  { fn = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PM-28"]
-implementation = "src/bridge/codex_tool/reply.rs"
-tests = "tests/unit_cycle.rs::success_and_plain_share_bounded_shape, tests/unit_cycle.rs::accept_lists_other_review_units_when_trigger_review_is_carried"
-deviation = "The bridge derives the unit handoff from the evidence and review pack. Whole-wish handoff is a core-session dependency."
+[[entry]]
+id = "PL-009"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/state.rs"]
+tests = [
+  { fn = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stale_token_finish_refused", first = "beta1-red" },
+  { fn = "tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried", first = "beta1-red" },
+  { fn = "tests/supervise.rs::completed_verify_resumes_at_accept_only", first = "beta1-red" },
+  { fn = "tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::adjudication_releases_only_its_interrupted_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::repeated_lint_waits_for_matching_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::legacy_failed_entry_escalates_when_no_retry_reason_was_recorded", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stopping_during_settlement_still_publishes_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::an_out_of_scope_write_requires_adjudication_before_verify", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["XC-01", "SK-15"]
-implementation = "src/orch/supervise/cycle.rs"
-tests = "tests/unit_dispatch.rs::tests_first_records_actual_turns_and_selfcheck_is_confined"
-deviation = "The TDD instructions accompany the tests-first turn. The worker meter includes both separately metered threads."
+[[entry]]
+id = "PL-038"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/state.rs"]
+tests = [
+  { fn = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stale_token_finish_refused", first = "beta1-red" },
+  { fn = "tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried", first = "beta1-red" },
+  { fn = "tests/supervise.rs::completed_verify_resumes_at_accept_only", first = "beta1-red" },
+  { fn = "tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::adjudication_releases_only_its_interrupted_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::repeated_lint_waits_for_matching_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::legacy_failed_entry_escalates_when_no_retry_reason_was_recorded", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stopping_during_settlement_still_publishes_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::an_out_of_scope_write_requires_adjudication_before_verify", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PO-27"]
-implementation = "src/orch/supervise/gaps.rs"
-tests = "tests/supervise.rs::tool_gap_opens_follow_on_unit, tests/supervise.rs::owner_only_tool_gap_opens_one_person_request"
-deviation = "An authorized harness becomes a follow-up unit. Required owner action becomes a deduplicated request."
+[[entry]]
+id = "PL-090"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/state.rs"]
+tests = [
+  { fn = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stale_token_finish_refused", first = "beta1-red" },
+  { fn = "tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried", first = "beta1-red" },
+  { fn = "tests/supervise.rs::completed_verify_resumes_at_accept_only", first = "beta1-red" },
+  { fn = "tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::adjudication_releases_only_its_interrupted_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::repeated_lint_waits_for_matching_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::legacy_failed_entry_escalates_when_no_retry_reason_was_recorded", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stopping_during_settlement_still_publishes_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::an_out_of_scope_write_requires_adjudication_before_verify", first = "beta1-red" },
+]
 
-[[mechanism]]
-rows = ["PM-27"]
-implementation = "src/codex/run.rs"
-tests = "tests/supervise.rs::urgent_base_red_unit_uses_default_service_tier"
-deviation = "PB-12 reserves fast mode for an explicit owner setting."
+[[entry]]
+id = "PL-111"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/state.rs"]
+tests = [
+  { fn = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt", first = "beta1-red" },
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stale_token_finish_refused", first = "beta1-red" },
+  { fn = "tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried", first = "beta1-red" },
+  { fn = "tests/supervise.rs::completed_verify_resumes_at_accept_only", first = "beta1-red" },
+  { fn = "tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::adjudication_releases_only_its_interrupted_lease", first = "beta1-red" },
+  { fn = "tests/supervise.rs::repeated_lint_waits_for_matching_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::legacy_failed_entry_escalates_when_no_retry_reason_was_recorded", first = "beta1-red" },
+  { fn = "tests/supervise.rs::stopping_during_settlement_still_publishes_adjudication", first = "beta1-red" },
+  { fn = "tests/supervise.rs::an_out_of_scope_write_requires_adjudication_before_verify", first = "beta1-red" },
+]
 
-[[planned]]
-rows = ["PL-076"]
-owner = "supervise, core-session"
-reason = "Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle."
+[[entry]]
+id = "PL-015"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/pause.rs"]
+tests = [
+  { fn = "tests/supervise.rs::hold_interrupts_running_worker_and_no_write_lands", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_emits_no_git_operation", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_leaves_an_engine_handoff_for_resume", first = "beta1-red" },
+]
 
-[[planned]]
-rows = ["PO-87"]
-owner = "supervise, core-session, ro-sandbox"
-reason = "A live registered decision requires a real decision packet, a result sink and a protected reviewer launch. Architect principle-leaf receipts need the actual packet producer."
+[[entry]]
+id = "PL-060"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/pause.rs"]
+tests = [
+  { fn = "tests/supervise.rs::hold_interrupts_running_worker_and_no_write_lands", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_emits_no_git_operation", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_leaves_an_engine_handoff_for_resume", first = "beta1-red" },
+]
 
-[[planned]]
-rows = ["PM-25"]
-owner = "core-session, registry, playbook-router, merge-queue"
-reason = "A successful engine decision requires authoritative packets, an idempotent decision writer and authorized journal evidence."
+[[entry]]
+id = "PL-091"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/pause.rs"]
+tests = [
+  { fn = "tests/supervise.rs::hold_interrupts_running_worker_and_no_write_lands", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_emits_no_git_operation", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_leaves_an_engine_handoff_for_resume", first = "beta1-red" },
+]
 
-[[planned]]
-rows = ["PM-32", "PL-046", "PL-048", "PL-167", "PK-06", "PK-08", "GD-21"]
-owner = "supervise, playbook-router, core-session, merge-queue"
-reason = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+[[entry]]
+id = "GD-65"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/pause.rs"]
+tests = [
+  { fn = "tests/supervise.rs::hold_interrupts_running_worker_and_no_write_lands", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_emits_no_git_operation", first = "beta1-red" },
+  { fn = "tests/supervise.rs::pause_leaves_an_engine_handoff_for_resume", first = "beta1-red" },
+]
 
-[[planned]]
-rows = ["PM-07", "SK-43"]
-owner = "supervise, worktrees, core"
-reason = "The separately reviewed RACE arena and blind judge remain deferred."
+[[entry]]
+id = "PL-079"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/pool.rs"]
+tests = [
+  { fn = "tests/supervise.rs::slot_refilled_on_settle_within_target", first = "beta1-red" },
+  { fn = "tests/supervise.rs::eight_free_slots_start_eight_eligible_workers", first = "beta1-red" },
+  { fn = "tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport", first = "beta1-red" },
+  { fn = "tests/supervise.rs::eligible_slot_idle_and_refill", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PM-30"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/supervise/pool.rs"]
+tests = [
+  { fn = "tests/supervise.rs::slot_refilled_on_settle_within_target", first = "beta1-red" },
+  { fn = "tests/supervise.rs::eight_free_slots_start_eight_eligible_workers", first = "beta1-red" },
+  { fn = "tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport", first = "beta1-red" },
+  { fn = "tests/supervise.rs::eligible_slot_idle_and_refill", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PM-28"
+module = "supervise"
+state = "mechanism"
+adds_change = true
+code = ["src/bridge/codex_tool/reply.rs"]
+tests = [
+  { fn = "tests/unit_cycle.rs::success_and_plain_share_bounded_shape", first = "beta1-red" },
+  { fn = "tests/unit_cycle.rs::accept_lists_other_review_units_when_trigger_review_is_carried", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PL-076"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle."
+
+[[entry]]
+id = "PM-25"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "A successful engine decision requires authoritative packets, an idempotent decision writer and authorized journal evidence."
+
+[[entry]]
+id = "PM-32"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "PL-046"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "PL-048"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "PL-167"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "PK-06"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "GD-21"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
+
+[[entry]]
+id = "PM-07"
+module = "supervise"
+state = "planned"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The separately reviewed RACE arena and blind judge remain deferred."

@@ -52,6 +52,8 @@ id = "PO-09"
 disposition = "adopt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-10"
@@ -70,6 +72,8 @@ id = "PO-12"
 disposition = "adopt"
 owner = "ab-run"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-13"
@@ -292,12 +296,16 @@ id = "PO-46"
 disposition = "adopt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-47"
 disposition = "adopt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-48"
@@ -348,9 +356,12 @@ tests = ["tests/slop_lint.rs::rule_path_exemption_respected", "tests/gate_regist
 
 [[entry]]
 id = "PO-55"
-disposition = "differ"
-owner = "arch-close"
+disposition = "adopt"
+owner = "workspace-split"
 reason = "The measured R2-1 layer order applies in 3.0.0. The narrower desktop and CLI facade is deferred with the 3.1.0 crate split."
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-56"
@@ -376,6 +387,8 @@ id = "PO-59"
 disposition = "adopt"
 owner = "comment-purge"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-60"
@@ -506,8 +519,10 @@ reason = "Vendored Pstack 0.15.42 requires a single read-only explainer for how.
 [[entry]]
 id = "PO-80"
 disposition = "adapt"
-owner = "pstack-gates"
+owner = "why-sources"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-81"
@@ -651,12 +666,16 @@ id = "PO-102"
 disposition = "adapt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-103"
 disposition = "adopt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-104"
@@ -707,6 +726,8 @@ id = "PO-111"
 disposition = "adopt"
 owner = "ab-run"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-112"
@@ -881,6 +902,8 @@ id = "PO-139"
 disposition = "adopt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-140"
@@ -926,3 +949,5 @@ id = "PO-146"
 disposition = "adapt"
 owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"

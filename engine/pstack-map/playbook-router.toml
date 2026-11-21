@@ -117,15 +117,6 @@ code = ["src/playbook/gates.rs"]
 tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
-id = "PL-156"
-module = "playbook-router"
-today = "partial"
-state = "mechanism"
-adds_change = true
-code = ["src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
 id = "PL-157"
 module = "playbook-router"
 today = "partial"
@@ -133,15 +124,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/playbook/gates.rs"]
 tests = [{ fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
-id = "PL-158"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["src/playbook/hillclimb.rs"]
-tests = [{ fn = "tests/hillclimb.rs::hypothesis_without_grounded_mechanism_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
 id = "PL-162"
@@ -280,15 +262,6 @@ tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_
 
 [[entry]]
 id = "PL-137"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
-id = "PL-139"
 module = "playbook-router"
 today = "absent"
 state = "mechanism"
