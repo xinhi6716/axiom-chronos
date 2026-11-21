@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 mod batch;
 mod close;
+mod new_task;
 pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
+pub(crate) use new_task::switch_task;
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -37,6 +39,9 @@ fn required(home: &Path, session: &str) -> Res<Goal> {
 }
 pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Goal> {
     let _lock = lock(home)?;
+    if let Some(current) = load(home, session)? {
+        new_task::check_pending(home, session, &current)?;
+    }
     let goal = fresh(home, wish, cwd);
     save(home, session, &goal)?;
     progress::clear(home, session)?;
@@ -284,6 +289,7 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
     let Some(mut goal) = load(home, session)? else {
         return Ok(None);
     };
+    new_task::check_pending(home, session, &goal)?;
     let (prior_status, prior_note) = match &goal.interjection {
         Some(pending) => {
             let oldest = goal.queued.first().unwrap_or(pending);
@@ -314,50 +320,17 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
     Ok(Some(goal))
 }
 pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
+    if kind == "new_task" {
+        return switch_task(home, session, None);
+    }
     let _lock = lock(home)?;
     let mut goal = required(home, session)?;
+    new_task::check_pending(home, session, &goal)?;
     let pending = goal
         .interjection
         .take()
         .ok_or_else(|| Failure::new("invalid_argument", "no pending interjection"))?;
     match kind {
-        "new_task" => {
-            let prior = goal
-                .wish_id
-                .clone()
-                .ok_or_else(|| Failure::new("not_found", "wish has no id"))?;
-            if !base::is_wish_id(&prior) || prior == session || goal.project.is_none() {
-                return Err(Failure::new(
-                    "invalid_argument",
-                    "new_task needs a project wish and an independent session id",
-                ));
-            }
-            if !goal.queued.is_empty() || goal.batch.is_some() {
-                return Err(Failure::new(
-                    "held",
-                    "resolve outstanding interjections or the live batch before switching tasks",
-                ));
-            }
-            let mut next = fresh(home, &pending.prompt, goal.cwd.as_deref());
-            next.project.clone_from(&goal.project);
-            let store = crate::orch::store_for_goal(home, &next)?;
-            std::fs::create_dir_all(&store).map_err(io_error)?;
-            if let Some(index) = pending
-                .amendment_index
-                .filter(|&i| goal.amendments.get(i) == Some(&pending.prompt))
-            {
-                goal.amendments.remove(index);
-            }
-            goal.status = "waiting".into();
-            goal.note = Some(format!(
-                "Parked for {}. Resume from the pending decision in the original wish store.",
-                next.wish_id.as_deref().unwrap()
-            ));
-            save(home, &prior, &goal)?;
-            progress::clear(home, session)?;
-            save(home, session, &next)?;
-            return Ok(next);
-        }
         "amend" | "replan" | "pause_batch" => (),
         "answer" => {
             if pending.prior_status == "waiting" {

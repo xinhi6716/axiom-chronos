@@ -142,6 +142,11 @@ fn new_task_replays_each_persisted_prefix_before_publishing() {
     fs::create_dir(&progress).unwrap();
     assert!(classify().is_err(), "a progress IO failure leaves a replayable handoff");
     still_original();
+    assert_eq!(
+        interjections::submit(home.path(), "s", "a later interjection").unwrap_err().kind,
+        "held",
+        "an incomplete handoff cannot be overtaken by a later interjection"
+    );
     let record = fs::read(&handoff).unwrap();
     let row: serde_json::Value = serde_json::from_slice(&record).unwrap();
     let wish_id = row["next"]["wish_id"].as_str().unwrap();
@@ -159,6 +164,16 @@ fn new_task_replays_each_persisted_prefix_before_publishing() {
         &old_store, "interjection_classified", None, None,
         json!({"id": pending, "kind": "new_task", "principles": [], "output_lint": null}),
     ).unwrap();
+    assert_eq!(
+        interjections::apply(home.path(), "s", &pending, links()).unwrap_err().kind,
+        "held",
+        "generic apply cannot publish a staged new_task receipt"
+    );
+    assert_eq!(
+        interjections::decline(home.path(), "s", &pending, "fixture").unwrap_err().kind,
+        "held",
+        "generic decline cannot resolve a staged new_task receipt"
+    );
     fs::create_dir(&parked).unwrap();
     assert!(classify().is_err(), "parking failure follows a durable applied receipt");
     still_original();

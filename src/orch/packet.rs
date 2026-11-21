@@ -313,6 +313,15 @@ fn build(
     for line in &extras.digest {
         append(&mut text, &format!("MEMORY: {}\n", label(line)));
     }
+    let map = optional(&store.join("modules.md"))?
+        .map(|s| super::parse_map(&s))
+        .transpose()
+        .map_err(|e| Failure::new("invalid_map", e))?;
+    let mapped_tracks: BTreeSet<_> = map
+        .iter()
+        .flat_map(|m| &m.modules)
+        .map(|module| module.id.as_str())
+        .collect();
     let mut units = if store.join("units.tsv").try_exists().map_err(io)? {
         super::read_units(store)?
     } else {
@@ -322,7 +331,12 @@ fn build(
         if unit.superseded_by().is_none() && unit.state != "reverted" {
             let rows = super::evidence(store, &unit.id)?;
             if !rows.is_empty() || unit.state == "verified" {
-                unit.state = super::derive_state(&rows, rows.iter().any(|r| r.kind == "accept"));
+                let needs_accept = if map.is_some() {
+                    mapped_tracks.contains(unit.track.as_str())
+                } else {
+                    rows.iter().any(|r| r.kind == "accept")
+                };
+                unit.state = super::derive_state(&rows, needs_accept);
             }
             if unit.state == "verified" && extras.stale_units.contains(&unit.id) {
                 unit.state = "reverted".into();
@@ -374,10 +388,6 @@ fn build(
             append(&mut text, &format!("SKILL reference: {path}\n"));
         }
     }
-    let map = optional(&store.join("modules.md"))?
-        .map(|s| super::parse_map(&s))
-        .transpose()
-        .map_err(|e| Failure::new("invalid_map", e))?;
     let running = if store.join("claims.tsv").try_exists().map_err(io)? {
         super::read_claims(store)?
             .into_iter()
