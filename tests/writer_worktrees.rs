@@ -1048,6 +1048,16 @@ fn stale_validation_checkouts_are_swept_before_the_next_merge() {
             &f.initial,
         ],
     );
+    worktree::register_engine(
+        &f.home,
+        &stale.join("checkout"),
+        &axiom::storage::Owner {
+            project: "project".into(),
+            wish: Some(WISH.into()),
+        },
+    )
+    .unwrap()
+    .unwrap();
     let merged = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
     assert!(matches!(&merged, Ok(Some(row)) if row["state"] == "merged"));
     assert!(
@@ -1058,4 +1068,84 @@ fn stale_validation_checkouts_are_swept_before_the_next_merge() {
         !git(&f.repo, &["worktree", "list", "--porcelain"]).contains("merge-1-0"),
         "a swept checkout must leave the git worktree list"
     );
+}
+
+#[test]
+fn merge_sweep_preserves_foreign_worktree_and_files() {
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    let parent = f.store.join("merge-123-456");
+    fs::create_dir(&parent).unwrap();
+    let foreign = parent.join("checkout");
+    git(
+        &f.repo,
+        &["worktree", "add", "--detach", "--", foreign.to_str().unwrap(), &f.initial],
+    );
+    fs::write(foreign.join("private"), "belongs to the operator").unwrap();
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    assert_eq!(
+        fs::read_to_string(foreign.join("private")).ok().as_deref(),
+        Some("belongs to the operator"),
+        "merge recovery must never remove a checkout based on its name alone"
+    );
+}
+
+#[test]
+fn candidate_changed_during_validation_cannot_land() {
+    let f = Fixture::new();
+    let tip = f.queue("candidate", "new", "candidate");
+    let result = wt::merge_next_with(&f.store, &f.repo, &pass, &|_, _, _| {
+        let newer = Fixture::commit(&f.repo, "other", "new branch tip");
+        git(&f.repo, &["update-ref", "refs/heads/candidate", &newer, &tip]);
+        Ok(())
+    });
+    assert_eq!(
+        git(&f.repo, &["rev-parse", INTEGRATION]),
+        f.initial,
+        "integration must stay put when the validated branch tip changes"
+    );
+    assert!(matches!(&result, Err(e) if e.kind == "candidate_moved"), "expected candidate_moved: {result:?}");
+}
+
+#[test]
+fn integration_alias_cannot_enter_the_merge_queue() {
+    let f = Fixture::new();
+    git(&f.repo, &["symbolic-ref", "refs/heads/alias", INTEGRATION]);
+    f.units(&[&format!("a\tm\tverified\talias\t\t{}\t", f.initial)]);
+    let result = wt::enqueue(&f.store, &f.repo, "m", "alias", &[f.initial.clone()]);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "integration_ref"),
+        "a symbolic alias must not enter the queue as an independent writer branch: {result:?}"
+    );
+    assert!(!f.store.join("merge-queue.jsonl").exists());
+}
+
+#[test]
+fn stalled_merge_candidate_alerts_from_the_real_queue() {
+    use axiom::{base::events, orch::watch};
+
+    let f = Fixture::new();
+    f.queue("candidate", "new", "candidate");
+    let row = f.step(&|_, _| {
+        let concurrent = wt::merge_next_with(&f.store, &f.repo, &pass, &green);
+        assert!(matches!(&concurrent, Err(e) if e.kind == "merge_busy"));
+        let start = events::read_events(&f.store, 0).unwrap().into_iter().find(|e| {
+            e.kind == "wait_started" && e.data["site"] == "merge_queue"
+        });
+        assert!(start.is_some(), "queue validation must register its wait with watch");
+        let start = start.unwrap();
+        let at = u64::try_from(start.ts_ms).unwrap().checked_add(90_000).unwrap();
+        let actions = watch::tick_at(&f.store, at, |_| Some(true)).unwrap();
+        assert!(actions.iter().any(|a| {
+            a["what"] == "merge_queue" && a["action"] == "alert" && a["id"] == start.data["id"]
+        }), "watch must alert on the actual stalled candidate: {actions:?}");
+        assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+        Ok(())
+    }, &green);
+    assert_eq!(row["state"], "merged");
+    let journal = events::read_events(&f.store, 0).unwrap();
+    let start = journal.iter().find(|e| e.kind == "wait_started").unwrap();
+    assert!(journal.iter().any(|e| {
+        e.kind == "wait_finished" && e.data["id"] == start.data["id"]
+    }), "successful landing must close the same wait");
 }
