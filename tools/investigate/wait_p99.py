@@ -47,7 +47,7 @@ def record_wait(event, kind, waits):
     if key not in waits:
         raise ValueError(f"{kind} without matching wait_started")
     wait = waits[key]
-    if at < wait.started_at:
+    if kind == FINISH and at < wait.started_at:
         raise ValueError("wait timestamp precedes its start")
     if kind == FINISH:
         if wait.finished_at is not None:

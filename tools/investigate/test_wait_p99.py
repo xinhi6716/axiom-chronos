@@ -149,6 +149,7 @@ class WaitP99Tests(unittest.TestCase):
             ("mismatched_unit", [start, event("wait_finished", 120, unit="other")], "wait_finished without matching wait_started"),
             ("orphan_exit", [event("wait_exit", 120)], "wait_exit without matching wait_started"),
             ("reverse_ts", [start, event("wait_finished", 99)], "wait timestamp precedes its start"),
+            ("reverse_exit_ts", [start, event("wait_exit", 99)], "wait timestamp precedes its start"),
             ("bool_ts", [start, event("wait_finished", True)], "ts_ms must be a nonnegative i64"),
             ("negative_ts", [event("wait_started", -1, site="core")], "ts_ms must be a nonnegative i64"),
             ("overflow_ts", [event("wait_started", 2**63, site="core")], "ts_ms must be a nonnegative i64"),
