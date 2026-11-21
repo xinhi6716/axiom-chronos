@@ -288,8 +288,6 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
     if !matches!(tool, "Write" | "Edit") {
         return None;
     }
-    let map =
-        crate::orch::parse_map(&std::fs::read_to_string(store.join("modules.md")).ok()?).ok()?;
     let cwd = event.get("cwd").and_then(Value::as_str);
     let path = resolved_path(input.get("file_path")?.as_str()?, cwd)?;
     if !path
@@ -298,10 +296,22 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
     {
         return None;
     }
+    let map_text = match std::fs::read_to_string(store.join("modules.md")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("Could not read the dispatcher module map: {e}")),
+    };
+    let map = match crate::orch::parse_map(&map_text) {
+        Ok(map) => map,
+        Err(e) => return Some(format!("Could not parse the dispatcher module map: {e}")),
+    };
     let text = if tool == "Write" {
         input.get("content")?.as_str()?.to_string()
     } else {
-        let current = std::fs::read_to_string(&path).ok()?;
+        let current = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => return Some(format!("Could not read the current brief: {e}")),
+        };
         let old = input.get("old_string")?.as_str()?;
         let new = input.get("new_string")?.as_str()?;
         if old.is_empty() || !current.contains(old) {
@@ -314,21 +324,22 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
         }
     };
     let brief = crate::orch::parse_brief(&text).ok()?;
-    let marker = store.join("agents").join(key);
-    let read_marker = || {
-        std::fs::read_to_string(&marker)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+    let units = match crate::orch::read_units(store) {
+        Ok(units) => units,
+        Err(e) => return Some(format!("Could not read units for the dispatcher brief: {e}")),
     };
+    let marker = store.join("agents").join(key);
     let mut matches = map
         .modules
         .iter()
         .filter(|m| brief.scope.iter().all(|p| crate::orch::covers(&m.paths, p)));
     let candidate = matches.next().filter(|_| matches.next().is_none());
-    let bound = crate::orch::with_lock(store, false, || {
-        if let Some(bound) = read_marker() {
-            return Ok(Some(bound));
+    let binding = crate::orch::with_lock(store, false, || {
+        match std::fs::read_to_string(&marker) {
+            Ok(bound) if !bound.trim().is_empty() => return Ok(Some(bound.trim().to_string())),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(base::Failure::new("io", e.to_string())),
         }
         let Some(candidate) = candidate else {
             return Ok(None);
@@ -338,20 +349,21 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
         base::atomic_write(&marker, candidate.id.as_bytes())
             .map_err(|e| base::Failure::new("io", e.to_string()))?;
         Ok(Some(candidate.id.clone()))
-    })
-    .ok()??;
-    if let Ok(units) = crate::orch::read_units(store) {
-        if let Some(unit) = units.iter().find(|u| {
-            u.track != bound
-                && (path.file_stem().and_then(|s| s.to_str()) == Some(u.id.as_str())
-                    || (!u.brief.is_empty()
-                        && resolved_path(&u.brief, cwd).is_some_and(|p| same_path(&path, &p))))
-        }) {
-            return Some(format!(
-                "This dispatcher works on module {bound}; brief belongs to module {} (unit {}).",
-                unit.track, unit.id
-            ));
-        }
+    });
+    let bound = match binding {
+        Ok(bound) => bound?,
+        Err(e) => return Some(format!("Could not check the dispatcher module binding: {e}")),
+    };
+    if let Some(unit) = units.iter().find(|u| {
+        u.track != bound
+            && (path.file_stem().and_then(|s| s.to_str()) == Some(u.id.as_str())
+                || (!u.brief.is_empty()
+                    && resolved_path(&u.brief, cwd).is_some_and(|p| same_path(&path, &p))))
+    }) {
+        return Some(format!(
+            "This dispatcher works on module {bound}; brief belongs to module {} (unit {}).",
+            unit.track, unit.id
+        ));
     }
     let module = map.modules.iter().find(|m| m.id == bound);
     if let Some(path) = brief

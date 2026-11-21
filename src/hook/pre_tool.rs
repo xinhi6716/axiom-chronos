@@ -296,7 +296,9 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             Err(_) => return deny("Could not record the question."),
         }
     }
-    let contract = if g.status == "active" && matches!(tool, "Agent" | "Task") {
+    let narrating_close = subagent == Some("chronos:narrator")
+        && matches!(g.status.as_str(), "done" | "blocked");
+    let contract = if (g.status == "active" || narrating_close) && matches!(tool, "Agent" | "Task") {
         match contract::load(subagent.unwrap_or_default(), mode, headless) {
             Ok(block) => block,
             Err(reason) => return deny(&format!("Cannot load the agent contract: {reason}")),
