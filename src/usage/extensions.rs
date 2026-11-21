@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -96,6 +96,18 @@ fn io_failure(path: &Path, error: std::io::Error) -> Failure {
     Failure::new("io", format!("{}: {error}", path.display()))
 }
 
+fn append_line(file: &mut File, line: &[u8]) -> std::io::Result<()> {
+    if file.metadata()?.len() != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            file.write_all(b"\n")?;
+        }
+    }
+    file.write_all(line)
+}
+
 pub fn append(home: &Path, record: &ExtRecord) -> Res<()> {
     let path = path(home);
     let dir = home.join("usage");
@@ -114,9 +126,7 @@ pub fn append(home: &Path, record: &ExtRecord) -> Res<()> {
         .open(&path)
         .map_err(|error| io_failure(&path, error))?;
     file.lock().map_err(|error| io_failure(&path, error))?;
-    let write_result = file
-        .write_all(&line)
-        .map_err(|error| io_failure(&path, error));
+    let write_result = append_line(&mut file, &line).map_err(|error| io_failure(&path, error));
     let unlock_result = file.unlock().map_err(|error| io_failure(&path, error));
     write_result.and(unlock_result)
 }
