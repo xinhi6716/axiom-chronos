@@ -103,8 +103,8 @@ impl Members {
     /// Looks for the commands the way the council does, including the override variables.
     pub fn detect() -> Self {
         Self {
-            fable: crate::desktop::model::facade::settings::command_exists("AXIOM_CLAUDE_CMD", "claude"),
-            argon: crate::desktop::model::facade::settings::command_exists("AXIOM_AGY_CMD", "agy"),
+            fable: crate::desktop::model::facade::settings::command_exists("AXIOM_AGY_CMD", "agy"),
+            argon: crate::desktop::model::facade::settings::command_exists("AXIOM_CLAUDE_CMD", "claude"),
         }
     }
 
@@ -479,10 +479,41 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn member_detection_uses_settings_facade() {
-        let source = include_str!("superswitch.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(source.contains("settings::command_exists(\"AXIOM_CLAUDE_CMD\", \"claude\")"), "member detection must use settings facade");
-        assert!(source.contains("settings::command_exists(\"AXIOM_AGY_CMD\", \"agy\")"), "Argon detection must use settings facade");
+    fn member_detection_distinguishes_valid_and_invalid_overrides() {
+        const PROBE: &str = "AXIOM_TEST_MINI_ACTIVE_MEMBER";
+        const COMPLETED: &str = "Mini council override probe passed";
+        if let Ok(member) = std::env::var(PROBE) {
+            let members = Members::detect();
+            assert_eq!(
+                (members.fable, members.argon),
+                (member == "fable", member == "argon"),
+                "member detection must honor each valid override and reject the malformed one"
+            );
+            println!("{COMPLETED}");
+            return;
+        }
+
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::member_detection_distinguishes_valid_and_invalid_overrides");
+        let executable = std::env::current_exe().expect("current test executable");
+        for (member, claude, agy) in [
+            ("fable", r#"["fake-claude"]"#, "invalid-json"),
+            ("argon", "invalid-json", r#"["fake-agy"]"#),
+        ] {
+            let output = crate::base::proc::cmd(&executable)
+                .args(["--exact", &test, "--nocapture"])
+                .env(PROBE, member)
+                .env("AXIOM_CLAUDE_CMD", claude)
+                .env("AXIOM_AGY_CMD", agy)
+                .output()
+                .expect("run isolated member detection");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(COMPLETED),
+                "{member} override probe failed\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]

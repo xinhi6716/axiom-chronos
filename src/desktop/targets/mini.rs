@@ -10,7 +10,7 @@ use crate::desktop::{
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     px, size, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Entity, IntoElement, ParentElement as _,
-    Window, WindowBounds, WindowKind, WindowOptions,
+    Pixels, Size, Window, WindowBounds, WindowKind, WindowOptions,
 };
 
 pub(super) fn targets() -> Vec<Target> { vec![
@@ -61,31 +61,37 @@ pub(crate) fn open_from_shell(state: Entity<AppState>, on_top: bool, cx: &mut Ap
  Ok(handle)
 }
 
-/// Opens hidden when a placement is installed; the native verifier alone may show it.
-pub(crate) fn open_window(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
- let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
- let placement = place::installed(cx);
- let plan = window_plan(placement.as_ref(), offscreen, window_size);
+fn window_options(placement: Option<&place::Chosen>, on_top: bool, offscreen: bool, window_size: Size<Pixels>, cx: &App) -> Res<WindowOptions> {
+ let plan = window_plan(placement, offscreen, window_size);
  let display_id = match plan.display_id {
   Some(id) => Some(cx.displays().iter().find(|display| place::display_id(display.as_ref()) == id).map(|display| display.id())
    .ok_or_else(|| Failure::new("window_open", format!("placement failed: display {id} is no longer available")))?),
   None => None,
  };
- let options = WindowOptions {
+ Ok(WindowOptions {
   window_bounds: Some(WindowBounds::Windowed(plan.bounds.unwrap_or_else(|| Bounds::centered(None, window_size, cx)))),
   display_id,
   window_min_size: Some(size(px(MINI_MIN_WIDTH), px(MINI_MIN_HEIGHT))),
   titlebar: Some(TitleBar::title_bar_options()),
-  show: plan.show,
-  focus: plan.focus,
+  show: true,
+  focus: true,
   kind: kind_for(on_top),
   ..Default::default()
- };
+ })
+}
+
+/// Opens hidden when a placement is installed; the native verifier alone may show it.
+pub(crate) fn open_window(state: Entity<AppState>, on_top: bool, offscreen: bool, cx: &mut App) -> Res<AnyWindowHandle> {
+ let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
+ let placement = place::installed(cx);
+ let options = window_options(placement.as_ref(), on_top, offscreen, window_size, cx)?;
+ #[cfg(windows)]
+ let display_id = options.display_id;
  #[cfg(windows)]
  let previous_windows = if placement.is_some() && !cx.is_test() {
   place::process_windows().map_err(|error| Failure::new("window_open", format!("placement failed: {error}")))?
  } else { Vec::new() };
- let focus = plan.focus;
+ let focus = options.focus;
  let handle = gpui_kit::open_window(options, cx, move |window, cx| {
   cx.new(|cx| MiniView::new(state, focus, window, cx))
  }).map(|(handle, _)| handle).map_err(|error| Failure::new("window_open", error.to_string()))?;
@@ -133,14 +139,24 @@ pub(crate) fn title_bar(content: AnyElement, on_close: impl Fn(&mut Window, &mut
 #[cfg(test)]
 mod contract_tests {
  use super::*;
+ use gpui_kit::TestAppContext;
  use std::prelude::v1::test;
 
- #[test]
- fn opener_uses_hidden_placement_and_native_verification() {
-  let source = include_str!("mini.rs").split("#[cfg(test)]").next().unwrap();
-  for required in ["place::installed(cx)", "show: plan.show", "focus: plan.focus", "place::verify_and_show(", "window.remove_window()"] {
-   assert!(source.contains(required), "C17: Mini opener missing {required}");
-  }
+ #[gpui_kit::test]
+ fn opener_options_keep_installed_placement_hidden_and_unfocused(cx: &mut TestAppContext) {
+  cx.update(|cx| {
+   let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
+   place::install(place::Place::Offscreen, cx);
+   let placement = place::installed(cx);
+   let placed = window_options(placement.as_ref(), false, false, window_size, cx)
+    .expect("installed offscreen placement resolves");
+   assert_eq!((placed.show, placed.focus), (false, false), "C17: the GPUI opener must receive hidden and unfocused flags");
+   let normal = window_options(None, false, false, window_size, cx).expect("normal Mini options");
+   assert_eq!((normal.show, normal.focus), (true, true), "normal Mini starts shown and focused");
+   let missing = place::Chosen::Display { id: u32::MAX, origin: place::offscreen_origin() };
+   let invalid = window_options(Some(&missing), false, false, window_size, cx);
+   assert!(invalid.is_err(), "C17: a missing display must not fall back to the primary display");
+  });
  }
 
  #[test]

@@ -27,18 +27,8 @@ fn open(cx: &mut TestAppContext, chinese: bool) -> (AnyWindowHandle, Entity<AppS
             frame(cx, main);
         }
     }
-    // The locked test platform cannot minimize. Catch only that documented platform panic.
-    let site = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let captured = site.clone();
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| { if let Some(p) = info.location() { *captured.lock().unwrap() = Some((p.file().replace('\\', "/"), p.line())); } }));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| press(cx, main, if cfg!(target_os = "macos") { "cmd-shift-m" } else { "ctrl-shift-m" })));
-    std::panic::set_hook(previous);
-    if let Err(error) = result {
-        let allowed = site.lock().unwrap().as_ref().is_some_and(|(file, line)| file.ends_with("/gpui-pre-0.3.11/src/platform/test/window.rs") && *line == 473)
-            && error.downcast_ref::<&str>() == Some(&"not implemented");
-        if !allowed { std::panic::resume_unwind(error); }
-    }
+    press(cx, main, if cfg!(target_os = "macos") { "cmd-shift-m" } else { "ctrl-shift-m" });
+    assert!(cx.update_window(main, |_, _, _| ()).is_ok(), "the Mini shortcut must leave the Shell window usable");
     let mini = cx.windows().into_iter().find(|w| *w != main).expect("mini window");
     frame(cx, mini);
     (mini, state)
@@ -134,9 +124,12 @@ fn shell_mini_honors_installed_offscreen_placement(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(|cx| place::install(Place::Offscreen, cx));
     let (mini, _) = open(cx, false);
-    let bounds = cx.update_window(mini, |_, window, _| window.bounds()).unwrap();
+    let (bounds, focused) = cx.update_window(mini, |_, window, cx| {
+        (window.bounds(), window.focused(cx).is_some())
+    }).unwrap();
     assert_eq!(bounds.origin, gpui_kit::point(px(-3000.), px(-3000.)), "C17: Shell Mini must honor installed offscreen placement");
     assert_eq!(bounds.size, size(px(380.), px(520.)), "C17: placement preserves Mini size");
+    assert!(!focused, "C17: opening a placed Mini must leave its GPUI focus unclaimed");
 }
 
 #[gpui_kit::test]
