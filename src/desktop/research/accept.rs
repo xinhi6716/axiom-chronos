@@ -3,7 +3,8 @@ use std::prelude::v1::test;
 
 #[test]
 fn switching_projects_keeps_indexing_preferences() {
-    let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+    use std::time::Duration;
+
     let temp = Temp::new();
     let home = temp.0.join("home");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research");
@@ -14,55 +15,75 @@ fn switching_projects_keeps_indexing_preferences() {
     let manifest = second.join("research-manifest.json");
     let json = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(&manifest, json.replace("\"rawonly\"", "\"second\"")).unwrap();
-    let wb = cx.new(|cx| {
-        Workbench::new(
-            ResearchSeams {
-                research_home: Some(home.clone()),
-                ..Default::default()
-            },
-            None,
-            Arc::new(crate::seams::SystemClock),
-            cx,
-        )
-    });
-    cx.run_until_parked();
-    let (reached, started) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let (switched, observed) = mpsc::channel();
-    let mut switch = Some((second, release));
-    wb.update(&mut cx, |wb, cx| {
-        cx.observe_self(move |wb, cx| {
-            if matches!(wb.load, LoadState::Indexing { .. }) {
-                if let Some((second, release)) = switch.take() {
-                    wb.set_tab(Tab::Evidence, cx);
-                    wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
-                    wb.set_tab(Tab::Dataset, cx);
-                    wb.open_paths(second, None, cx);
-                    release.send(()).unwrap();
-                    switched.send(()).unwrap();
-                }
-            }
-        })
-        .detach();
-        wb.map_adapter.before_index(move || {
-            reached.send(()).unwrap();
-            resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let timeout = Duration::from_secs(30);
+    let (result, observed) = mpsc::channel();
+    let (exited, exit) = mpsc::channel();
+    let app_home = home.clone();
+    let app = std::thread::spawn(move || {
+        gpui_kit::platform::headless().run(move |cx| {
+            let wb = cx.new(|cx| {
+                Workbench::new(
+                    ResearchSeams {
+                        research_home: Some(app_home),
+                        ..Default::default()
+                    },
+                    None,
+                    Arc::new(crate::seams::SystemClock),
+                    cx,
+                )
+            });
+            let (release, resume) = mpsc::channel();
+            let mut switch = Some((second, release));
+            let (ready, opened) = mpsc::channel();
+            let mut ready = Some(ready);
+            wb.update(cx, |wb, cx| {
+                cx.observe_self(move |wb, cx| {
+                    if matches!(wb.load, LoadState::Indexing { .. }) {
+                        if let Some((second, release)) = switch.take() {
+                            wb.set_tab(Tab::Evidence, cx);
+                            wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
+                            wb.set_tab(Tab::Dataset, cx);
+                            wb.open_paths(second, None, cx);
+                            release.send(()).unwrap();
+                        }
+                    }
+                    if matches!(wb.load, LoadState::Ready) {
+                        if let Some(ready) = ready.take() {
+                            let id = wb.located.as_ref().map(|located| located.id.clone());
+                            ready.send((id, wb.tab)).unwrap();
+                        }
+                    }
+                })
+                .detach();
+                wb.map_adapter.before_index(move || {
+                    resume.recv_timeout(timeout).unwrap();
+                });
+                wb.open_paths(first, None, cx);
+            });
+            cx.spawn(async move |cx| {
+                let actual = cx
+                    .background_executor()
+                    .spawn(async move { opened.recv_timeout(timeout) })
+                    .await;
+                drop(wb);
+                let _ = cx.update(|cx| cx.quit());
+                let _ = result.send(actual);
+            })
+            .detach();
         });
-        wb.open_paths(first, None, cx);
+        let _ = exited.send(());
     });
-    started.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
-    cx.run_until_parked();
-    assert!(observed.try_recv().is_ok(), "switch must happen while indexing is paused");
-    wb.read_with(&cx, |wb, _| wb.map_adapter.clone()).flush();
-    cx.run_until_parked();
-    wb.read_with(&cx, |wb, _| {
-        assert!(matches!(wb.load, LoadState::Ready));
-        assert_eq!(wb.located.as_ref().unwrap().id, "second");
-        assert_eq!(wb.tab, Tab::Map);
-    });
+    let (id, tab) = observed
+        .recv_timeout(timeout)
+        .expect("the headless Workbench must complete")
+        .expect("the second project must be ready after the barrier");
+    exit.recv_timeout(timeout).expect("the headless Workbench must quit");
+    app.join().unwrap();
+    assert_eq!(id.as_deref(), Some("second"));
+    assert_eq!(tab, Tab::Map);
     let (reply, loaded) = mpsc::channel();
     assert!(session_queue(&home).send(SessionCommand::Load(reply)).is_ok());
-    let saved = loaded.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let saved = loaded.recv_timeout(timeout).unwrap();
     assert_eq!(
         saved.views.get("rawonly").map(|view| view.tab.as_str()),
         Some("dataset"),
