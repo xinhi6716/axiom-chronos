@@ -2,6 +2,64 @@ use axiom::{engine::budgets::{self, Role}, seams::{self, ClaudeRequest}, usage::
 use serde_json::json;
 use std::{fs, path::Path, time::Duration};
 
+mod common;
+
+#[test]
+fn council_requires_an_installed_domain() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let temp = common::temp();
+    let offline = axiom::base::Failure::new("fixture_offline", "no fake reply");
+    let bridge = axiom::bridge::Bridge::new(axiom::bridge::Config {
+        data_home: Some(temp.path().to_owned()),
+        codex: Err(offline.clone()),
+        wsl: None,
+        on_windows: cfg!(windows),
+    })
+    .with_council(axiom::council::Setup::new(Err(offline.clone()), Err(offline)));
+    for action in ["program", "run", "rule"] {
+        let reply = axiom::bridge::call(&bridge, "council", &json!({
+            "action": action, "project": "domain", "cwd": temp.path(), "brief": "fixture"
+        }));
+        assert_eq!(
+            reply["structuredContent"]["error"]["kind"],
+            "domain_missing",
+            "council {action} must require the installed domain"
+        );
+    }
+    assert!(!temp.path().join("orchestrate").exists());
+}
+
+#[test]
+fn bridge_orch_policy_reaches_the_upper_dispatcher() {
+    axiom::cli::compose::compose();
+    let temp = common::temp();
+    let bridge = axiom::bridge::Bridge::new(axiom::bridge::Config {
+        data_home: Some(temp.path().to_owned()),
+        codex: Err(axiom::base::Failure::new("fixture_offline", "no fake reply")),
+        wsl: None,
+        on_windows: cfg!(windows),
+    });
+    let reply = axiom::bridge::call(&bridge, "orch", &json!({
+        "project": "policy", "args": ["policy", "show"]
+    }));
+    assert_eq!(
+        reply["structuredContent"]["status"], "completed",
+        "policy show must reach the upper dispatcher: {reply}"
+    );
+    let policy: serde_json::Value = serde_json::from_str(
+        reply["structuredContent"]["stdout"].as_str().unwrap()
+    ).unwrap();
+    assert!(policy["dual_core"].is_boolean());
+}
+
+#[test]
+fn gemini_council_seat_defaults_to_neon_xhigh() {
+    assert_eq!(axiom::council::ARGON_MODEL, "gemini-4-neon-xhigh",
+        "the argon seat must default to the Neon XHigh model");
+}
+
 #[test]
 fn member_files_stay_under_line_limit() {
     fn check(path: &Path) {
