@@ -319,3 +319,31 @@ fn generated_harness_feature_map_linted() {
     fs::write(entry, broken).unwrap();
     assert!(matches!(verify_harness::setup(&p.store, &p.repo), Err(e) if e.kind == "verify_map"));
 }
+
+#[test]
+fn setup_replays_after_an_untracked_driver_changes() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    assert_eq!(
+        verify_harness::setup(&p.store, &p.repo).unwrap().unwrap()["e04_proof"]["status"],
+        "PASS"
+    );
+    fs::write(p.repo.join("fixture.py"), "raise SystemExit(1)\n").unwrap();
+    let result = verify_harness::setup(&p.store, &p.repo);
+    assert!(
+        matches!(&result, Ok(Some(r)) if r["e04_proof"]["status"] == "FAIL"),
+        "a changed untracked driver must invalidate the setup proof: {result:?}"
+    );
+}
+
+#[test]
+fn setup_recovers_after_legacy_verification_lock_is_left_behind() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    fs::create_dir_all(p.store.join("setup/.verify-harness.lock")).unwrap();
+    let output = p.cli_setup();
+    assert!(
+        output.status.success() && verify_harness::proof(&p.store).unwrap().is_some(),
+        "an orphaned directory lock must not wedge verification setup: {output:?}"
+    );
+}

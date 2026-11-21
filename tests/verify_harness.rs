@@ -352,3 +352,34 @@ fn maintain_verify_records_source_and_live_per_feature() {
     args["features"].as_object_mut().unwrap().remove("search");
     assert!(harness::maintenance(&r.store, &r.root, &args).is_err());
 }
+
+#[test]
+fn maintenance_branch_cannot_create_its_own_edit_scope() {
+    let r = Repo::new();
+    r.write("src/product.rs", "original product");
+    let base = r.commit();
+    r.write("src/SKILL.md", SKILL);
+    let (_, sample) = copy_map();
+    for name in ["README.md", "create-note.md", "search.md"] {
+        r.write(
+            &format!("src/features/{name}"),
+            &fs::read_to_string(sample.join(name)).unwrap(),
+        );
+    }
+    r.write("src/product.rs", "modified product");
+    let head = r.commit();
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/observed"), "fixture observation").unwrap();
+    let record = json!({
+        "directory":"src","base":base,"head":head,
+        "features":{
+            "create-note":{"source_read":"reports/observed","live_driven":"reports/observed"},
+            "search":{"source_read":"reports/observed","live_driven":"reports/observed"}
+        }
+    });
+    let result = harness::maintenance(&r.store, &r.root, &record);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "verify_scope" && e.message.contains("base")),
+        "maintenance must freeze the skill scope at the base revision: {result:?}"
+    );
+}
