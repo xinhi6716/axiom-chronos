@@ -264,15 +264,39 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
         seed_bridge_review_proof(std::path::Path::new(&store));
         return;
     }
-    bridge_lint_with_pending_unit(false);
+    bridge_lint(BridgeLintCase::FreshAndResumed);
 }
 
 #[test]
 fn fresh_bridge_preserves_lint_with_a_pending_module_unit() {
-    bridge_lint_with_pending_unit(true);
+    bridge_lint(BridgeLintCase::PendingSibling);
 }
 
-fn bridge_lint_with_pending_unit(pending: bool) {
+#[test]
+fn bridge_preserves_lint_found_at_reviewer_dispatch() {
+    if std::env::var_os("AXIOM_TEST_BRIEFS_LATE_LINT").is_some() {
+        bridge_lint(BridgeLintCase::DuringDispatch);
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", "bridge_preserves_lint_found_at_reviewer_dispatch", "--nocapture"])
+        .env("AXIOM_TEST_BRIEFS_LATE_LINT", "1")
+        .env("AXIOM_HOME", home.path())
+        .env("CARGO_BUILD_BUILD_DIR", home.path().join("intermediates"))
+        .env("CARGO_TARGET_DIR", home.path().join("target"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+enum BridgeLintCase {
+    FreshAndResumed,
+    PendingSibling,
+    DuringDispatch,
+}
+
+fn bridge_lint(case: BridgeLintCase) {
     use axiom::{bridge::{call, Bridge, Config}, engine::policy, orch};
     use serde_json::json;
     axiom::cli::compose::compose();
@@ -280,10 +304,32 @@ fn bridge_lint_with_pending_unit(pending: bool) {
     let repo = home.path().join("repo");
     let p = repo.as_path();
     let store = orch::store_for(home.path(), "fixture").unwrap();
+    let pending = matches!(case, BridgeLintCase::PendingSibling);
+    let late = matches!(case, BridgeLintCase::DuringDispatch);
     fs::create_dir_all(p.join("src")).unwrap();
     fs::create_dir_all(&store).unwrap();
     assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
     write_lint_store(&store, "src/");
+    if late {
+        fs::create_dir(p.join("tests")).unwrap();
+        fs::write(p.join("Cargo.toml"),
+            "[package]\nname='late_p5_fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
+        fs::write(p.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = 'late_p5_fixture'\nversion = '0.1.0'\n").unwrap();
+        fs::write(p.join("tests/desktop_architecture.rs"), r#"
+mod deps {
+    #[test]
+    fn panels() {
+        let config = std::fs::read_to_string(".git/config").unwrap();
+        assert!(!config.contains("late-lint"), "src/mod.py:7: view dependency");
+    }
+}
+"#).unwrap();
+        fs::write(store.join("modules.md"), MAP.replace(
+            "cargo test --test smoke",
+            "cargo test --locked --offline --test desktop_architecture -- deps::panels && git config fixture.late-lint true",
+        )).unwrap();
+    }
     if pending {
         let units = store.join("units.tsv");
         let rows = fs::read_to_string(&units).unwrap();
@@ -300,9 +346,13 @@ fn bridge_lint_with_pending_unit(pending: bool) {
     } else {
         format!("AXIOM_TEST_BRIEFS_PROOF_STORE=\"{store_arg}\" {command}")
     };
-    let second_finding = if pending { "FAKE_WRITE src/unlisted-second-document.md\n" } else { "" };
+    let changes = match case {
+        BridgeLintCase::FreshAndResumed => "FAKE_WRITE src/unlisted.md\n",
+        BridgeLintCase::PendingSibling => "FAKE_WRITE src/unlisted.md\nFAKE_WRITE src/unlisted-second-document-that-needs-explicit-scope.md\n",
+        BridgeLintCase::DuringDispatch => "FAKE_WRITE src/mod.py\n",
+    };
     fs::write(store.join("unit.brief"), format!(
-        "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY {verify}\nCONTEXT\nFAKE_WRITE src/unlisted.md\n{second_finding}"
+        "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY {verify}\nCONTEXT\n{changes}"
     )).unwrap();
     let git = |args: &[&str]| {
         assert!(axiom::base::proc::cmd("git").args(args).current_dir(p).status().unwrap().success());
@@ -334,6 +384,26 @@ fn bridge_lint_with_pending_unit(pending: bool) {
         );
     };
     let fresh = cycle();
+    if late {
+        assert!(
+            fresh["error"]["kind"] == "pre_review_lint"
+                && fresh["next"] == "fix"
+                && fresh["verify_exit"] == 0
+                && fresh["accept"]["exit_code"] == 0
+                && fresh["changed"]["sample"] == json!(["src/mod.py"])
+                && fresh["usage"].is_object(),
+            "dispatch-time lint must preserve the verified unit reply and send it to fix: {fresh}"
+        );
+        let findings: serde_json::Value =
+            serde_json::from_str(fresh["error"]["message"].as_str().unwrap()).unwrap();
+        assert_eq!(findings[0]["rule"], "view dependency");
+        assert_eq!(findings[0]["path"], "src/mod.py");
+        assert_eq!(findings[0]["line"], 7);
+        assert!(fresh["pack"].is_null() && fresh["paths"].get("pack").is_none());
+        assert_eq!(fresh["review"], json!([]));
+        assert!(!fs::read_to_string(&log).unwrap().contains("AXIOM-ENGINE reviewer review"));
+        return;
+    }
     if pending {
         assert!(
             fresh["verify_exit"] == 0
@@ -350,7 +420,7 @@ fn bridge_lint_with_pending_unit(pending: bool) {
             serde_json::from_str(fresh["error"]["message"].as_str().unwrap()).unwrap();
         let paths = findings.iter().map(|r| r["path"].as_str().unwrap())
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(paths, ["src/unlisted.md", "src/unlisted-second-document.md"].into());
+        assert_eq!(paths, ["src/unlisted.md", "src/unlisted-second-document-that-needs-explicit-scope.md"].into());
         assert!(findings.iter().all(|r| r["kind"] == "scope"
             && r["message"] == "new Markdown file must be named explicitly in unit SCOPE"));
         assert_eq!(fresh["changed"]["count"], 2);
