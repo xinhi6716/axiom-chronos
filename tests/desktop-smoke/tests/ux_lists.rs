@@ -138,18 +138,11 @@ fn wish_card_opens_filtered_usage(cx: &mut TestAppContext) {
     }
 }
 
-fn choose(cx: &mut TestAppContext, w: AnyWindowHandle, picker: &str, query: &str) {
-    cx.update_window(w, |_, w, cx| {
-        let scope: ElementId = picker.to_owned().into();
-        let input: ElementId = "input".into();
-        let b = w.elements().iter().find(|e| e.path().contains(&scope) && e.path().contains(&input)).expect("picker input").bounds();
-        w.pointer_down(b.center(), gpui_kit::MouseButton::Left, cx);
-        w.pointer_up(b.center(), gpui_kit::MouseButton::Left, cx);
-    }).unwrap();
-    ux_support::capture(cx, w);
+fn choose(cx: &mut TestAppContext, w: AnyWindowHandle, index: usize, query: &str) {
+    click(cx, w, (ElementId::from(("usage-search", index)), "input"));
     cx.update_window(w, |_, w, cx| w.input(query, cx)).unwrap();
     ux_support::capture(cx, w);
-
+    click(cx, w, (ElementId::from(("usage-picker", index)), "field"));
     press(cx, w, "down"); press(cx, w, "enter");
 }
 fn reopen(cx: &mut TestAppContext, state: &Entity<AppState>) -> AnyWindowHandle {
@@ -168,9 +161,9 @@ fn picker_comparison_and_reopening(cx: &mut TestAppContext) {
         for id in ["usage-wish-picker", "usage-compare"] {
             assert!(cx.update_window(w, |_, w, _| w.elements().iter().any(|e| e.path().contains(&ElementId::from(id)))).unwrap());
         }
-        choose(cx, w, "usage-wish-picker", "Alpha");
+        choose(cx, w, 0, "Alpha");
         assert_eq!(prefs(cx).usage_wish.as_deref(), Some("wish-a"));
-        choose(cx, w, "usage-compare", "Beta");
+        choose(cx, w, 1, "Beta");
         assert_eq!(prefs(cx).usage_compare.as_deref(), Some("wish-b"));
         let lines = ux_support::capture(cx, w);
         for marker in ["Alpha wish", "Beta wish", "$3.00", "$5.00", "−$2.00"] {
