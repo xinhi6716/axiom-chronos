@@ -125,7 +125,7 @@ fn broken_variant_gives_counterexample() {
     broken.extend(check(&steer::SteerControl {variant:steer::Variant::DuplicateFirstOnDelivery}).broken().into_iter().map(str::to_owned));
     broken.extend(check(&unit_lease::UnitLease { variant: unit_lease::Variant::NoFencing }).broken().iter().map(|s| s.to_string()));
     broken.extend(check(&unit_lease::UnitLease { variant: unit_lease::Variant::NoJournal }).broken().iter().map(|s| s.to_string()));
-    broken.extend(check(&lock_order::LockOrder { variant: lock_order::Variant::ReversedAcquire }).broken().iter().map(|s| s.to_string()));
+    broken.extend(check(&lock_order::LockOrder { variant: lock_order::Variant::ReversedWithoutRankGuard }).broken().iter().map(|s| s.to_string()));
     broken.extend(check(&lock_order::LockOrder { variant: lock_order::Variant::ChildUnderLock }).broken().iter().map(|s| s.to_string()));
     broken.extend(check(&steer::SteerControl { variant: steer::Variant::NoAttachedElsewhereCheck }).broken().iter().map(|s| s.to_string()));
     for record in records() {
