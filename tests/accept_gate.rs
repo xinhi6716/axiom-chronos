@@ -904,6 +904,78 @@ fn requirements_name_real_bridge_calls_and_refuse_empty_tool() {
 }
 
 #[test]
+fn required_review_calls_record_only_the_selected_role_and_tree() {
+    use axiom::{bridge::{self, Bridge, Config}, engine::policy, seams::contracts::UnitId};
+    proof_fixture::compose();
+    let home = common::temp();
+    let repo = home.path().join("repo");
+    let store = orch::store_for(home.path(), "review-fixture").unwrap();
+    fs::create_dir_all(store.join("reports")).unwrap();
+    proof_fixture::init_completion_repo(&repo);
+    fs::write(repo.join("a.txt"), "reviewed candidate\n").unwrap();
+    let revision = proof_fixture::baseline(&repo);
+    let brief = store.join("u.brief");
+    fs::write(&brief, "GOAL review\nSCOPE a.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(store.join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tbuilt\t\t\t\t{}\n", brief.display()
+    )).unwrap();
+    let tree = orch::snapshot(&repo, &["a.txt".into()]);
+    for (kind, command) in [
+        ("run", "gpt-6.2-sol"), ("verify", "echo ok"),
+        ("require", "chronos:reviewer"), ("require", "engine-astra:"),
+        ("require", "chronos:pm-qa"),
+    ] {
+        orch::append_evidence(&store, "u", &orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code: 0, commit: tree.clone(),
+            ts: axiom::base::now_iso(),
+        }).unwrap();
+    }
+    proof_fixture::quality_receipt(&store, "u", "1", &revision, &tree);
+    policy::set(&store, "reviewer", "both").unwrap();
+    policy::set(&store, "pm_qa", "on").unwrap();
+    orch::hooks::reviewer_start(&store, &orch::hooks::UnitId::new("u"), &repo).unwrap();
+    let script = home.path().join("fake-review.json");
+    fs::write(&script, json!([{"match": "AXIOM-ENGINE reviewer review",
+        "reply": {"verdict":"pass","findings":[]}}]).to_string()).unwrap();
+    let bridge = Bridge::new(Config {
+        data_home: Some(home.path().into()),
+        codex: Ok(common::fake_codex(&[&format!("--fake-script={}", script.display())])),
+        wsl: None, on_windows: cfg!(windows),
+    });
+    axiom::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
+    let reqs = validation::requirements(&store, &UnitId::new("u")).unwrap();
+    let call = |role: &str| {
+        let req = reqs.iter().find(|req| req.call.args.last().unwrap() == role).unwrap();
+        let mut args = req.call.args.clone();
+        args.extend(["--repo".into(), repo.to_string_lossy().into_owned()]);
+        bridge::call(&bridge, &req.call.tool, &json!({"project":"review-fixture", "args":args}))["structuredContent"].clone()
+    };
+    let reviews = || orch::evidence(&store, "u").unwrap().into_iter()
+        .filter(|row| row.kind == "review").collect::<Vec<_>>();
+    let claude = orch::verdict_path(&store, "u");
+    let pm_qa = orch::review_verdict_path(&store, "u", "chronos:pm-qa");
+    let verdict = |tree: &str| json!({"unit":"u","tree":tree,"verdict":"pass","findings":[]}).to_string();
+    fs::write(&claude, verdict(&tree)).unwrap();
+    assert_ne!(call("chronos:pm-qa")["status"], "completed", "a reviewer verdict cannot satisfy PM-QA");
+    fs::write(&pm_qa, verdict("tree:old")).unwrap();
+    assert_ne!(call("chronos:pm-qa")["status"], "completed", "an old verdict cannot satisfy PM-QA");
+    assert!(reviews().is_empty());
+    fs::write(&pm_qa, verdict(&tree)).unwrap();
+    let pm = call("chronos:pm-qa");
+    assert_eq!(pm["status"], "completed", "the PM-QA requirement must import its own verdict: {pm}");
+    assert_eq!(reviews()[0].command, "chronos:pm-qa");
+    let reviewer = call("chronos:reviewer");
+    assert_eq!(reviewer["status"], "completed", "{reviewer}");
+    let engine = call("engine-astra:");
+    assert_eq!(engine["status"], "completed", "the Astra requirement must run the reviewer: {engine}");
+    let rows = reviews();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.commit == tree && row.exit_code == 0));
+    assert_eq!(rows[1].command, "chronos:reviewer");
+    assert!(rows[2].command.starts_with("engine-astra:"));
+}
+
+#[test]
 fn perf_ceiling_claim_without_measurement_artifact_refused() {
     let temp = tempfile::tempdir().unwrap();
     let missing = temp.path().join("missing-bench.json");
