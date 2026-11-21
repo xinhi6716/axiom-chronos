@@ -513,39 +513,51 @@ mod tests {
             })
         }
     }
-    #[gpui_kit::test]
-    fn composer_actions_select_the_live_default_runners(cx: &mut TestAppContext) {
+    #[test]
+    fn composer_actions_select_the_live_default_runners() {
         use std::any::TypeId;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::Mutex;
 
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::apply(crate::desktop::ThemeMode::Dark, None, cx);
-            crate::desktop::i18n::set(Lang::En, cx);
-            cx.set_global(Store::open(true).unwrap());
-        });
-        let (window, composer) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                let mut state = crate::desktop::demo::state();
-                state.ux.seams.optimizer = None;
-                state.ux.seams.github = None;
-                let state = cx.new(|_| state);
-                cx.new(|cx| Composer::new(state, window, cx))
-            })
-        }).expect("open headless composer");
-        cx.update_window(window, |_, window, cx| {
-            composer.update(cx, |composer, cx| {
-                composer.panel.runner_probe = Some(Vec::new());
-                composer.run_optimizer("Improve the wish".into(), window, cx);
-                composer.panel.reference.update(cx, |field, cx| {
-                    field.set_value("sample/repo#42", window, cx);
-                });
-                composer.import_issue(window, cx);
-                assert_eq!(composer.panel.runner_probe.as_deref().unwrap(), &[
-                    TypeId::of::<optimizer::ClaudeOptimizer>(),
-                    TypeId::of::<github::RealGh>(),
-                ], "the composer actions must select ClaudeOptimizer and RealGh when no seams are installed");
+        std::thread::spawn(|| {
+            let result = Arc::new(Mutex::new(None));
+            let outcome = result.clone();
+            gpui_kit::platform::headless().run(move |cx| {
+                let check = catch_unwind(AssertUnwindSafe(|| {
+                    gpui_kit::init(cx);
+                    theme::apply(theme::ThemeMode::Dark, None, cx);
+                    crate::desktop::i18n::set(Lang::En, cx);
+                    cx.set_global(Store::open(true).unwrap());
+                    let options = WindowOptions { show: false, focus: false, ..Default::default() };
+                    let (window, composer) = gpui_kit::open_window(options, cx, |window, cx| {
+                        let mut state = crate::desktop::demo::state();
+                        state.ux.seams.optimizer = None;
+                        state.ux.seams.github = None;
+                        let state = cx.new(|_| state);
+                        cx.new(|cx| Composer::new(state, window, cx))
+                    }).expect("open headless composer");
+                    cx.update_window(window, |_, window, cx| {
+                        composer.update(cx, |composer, cx| {
+                            composer.panel.runner_probe = Some(Vec::new());
+                            composer.run_optimizer("Improve the wish".into(), window, cx);
+                            composer.panel.reference.update(cx, |field, cx| {
+                                field.set_value("sample/repo#42", window, cx);
+                            });
+                            composer.import_issue(window, cx);
+                            assert_eq!(composer.panel.runner_probe.as_deref().unwrap(), &[
+                                TypeId::of::<optimizer::ClaudeOptimizer>(),
+                                TypeId::of::<github::RealGh>(),
+                            ], "the composer actions must select ClaudeOptimizer and RealGh when no seams are installed");
+                        });
+                    }).unwrap();
+                }));
+                *outcome.lock().unwrap() = Some(check);
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             });
-        }).unwrap();
+            if let Err(error) = result.lock().unwrap().take().expect("app callback did not run") {
+                std::panic::resume_unwind(error);
+            };
+        }).join().unwrap();
     }
     struct BlockingGh(AtomicUsize);
     impl GhRunner for BlockingGh {
