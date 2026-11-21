@@ -354,7 +354,7 @@ pub fn verify_existing_fix(
         ));
     }
     let evidence = run_dir(&store, "repro")?;
-    let (home, _) = crate::orch::store::storage_context(&store);
+    let (home, _) = crate::orch::store::storage_context(&store)?;
     let _lease = crate::storage::Ledger::open(&home)?.lease(&evidence)?;
     write_json(&recovery, &binding)?;
     let comparison = Comparison {

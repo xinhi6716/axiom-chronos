@@ -188,7 +188,7 @@ fn project_and_store(project: &Path, store: &Path) -> Res<(PathBuf, PathBuf)> {
 
 fn run_dir(store: &Path, family: &str) -> Res<PathBuf> {
     let dir = store.join("verify").join(family).join(base::unique());
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     crate::storage::ensure_dir(&home, &dir, crate::storage::Class::Evidence, &owner)?;
     Ok(dir)
 }

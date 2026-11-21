@@ -221,7 +221,7 @@ fn replay(
     feature: &str,
 ) -> Res<(Vec<Value>, Option<(String, String)>)> {
     let dir = run_dir(store, "runs")?;
-    let (home, _) = orch::store::storage_context(store);
+    let (home, _) = orch::store::storage_context(store)?;
     let _lease = crate::storage::Ledger::open(&home)?.lease(&dir)?;
     let mut checks = Vec::new();
     let mut blocked = false;
