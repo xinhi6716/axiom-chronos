@@ -86,10 +86,11 @@ impl Git<'_> {
     }
 
     pub fn optional_blob(&self, rev: &str, path: &str) -> Res<Option<String>> {
-        if self.paths(rev, path)?.iter().any(|entry| entry == path) {
-            return self.blob(rev, path).map(Some);
+        match self.blob(rev, path) {
+            Ok(source) => Ok(Some(source)),
+            Err(err) if self.paths(rev, path)?.iter().any(|entry| entry == path) => Err(err),
+            Err(_) => Ok(None),
         }
-        Ok(None)
     }
 
     pub fn root(&self) -> Res<PathBuf> {

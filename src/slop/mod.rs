@@ -96,14 +96,13 @@ fn lint(
         sources.insert(file.clone(), source);
     }
     let index = if layers.is_some() && parsed.keys().any(|file| file.starts_with("src/")) {
-        let root = match parsed.get("src/lib.rs") {
-            Some(_) => None,
-            None => git
-                .optional_blob(head, "src/lib.rs")?
-                .map(|source| ast::parse("src/lib.rs", &source))
-                .transpose()?,
-        };
         let paths = git.paths(head, "src")?;
+        let root = match parsed.get("src/lib.rs") {
+            None if paths.iter().any(|path| path == "src/lib.rs") => {
+                Some(ast::parse("src/lib.rs", &git.blob(head, "src/lib.rs")?)?)
+            }
+            _ => None,
+        };
         let mut index = ast::Index::new(
             paths
                 .iter()
