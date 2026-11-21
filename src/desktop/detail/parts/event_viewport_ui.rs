@@ -8,9 +8,9 @@ mod tests {
     };
     use gpui_kit::base::test_support::{texts, TextSnapshot};
     use gpui_kit::component::ThemeMode;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        point, px, size, App, AppContext as _, Bounds, InputEvent as _, Modifiers, Pixels, Point,
+        point, px, size, App, AppContext as _, Bounds, ElementId, InputEvent as _, Modifiers, Pixels, Point,
         ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase, Window, WindowBounds,
         WindowOptions,
     };
@@ -98,6 +98,16 @@ mod tests {
                 assert!(
                     before.iter().any(|(index, _)| *index == ROWS - 1),
                     "the newest event must initially be drawn in the run pane"
+                );
+                let panel = window.try_find("run.overview").expect("Run overview panel");
+                let detail = ElementId::from("detail-events-viewport");
+                let overflow = window.elements().into_iter().find(|element| {
+                    element.path().contains(&detail)
+                        && element.bounds().right() > panel.bounds().right()
+                });
+                assert!(
+                    overflow.is_none(),
+                    "Detail rows must fit the Run overview horizontally: {overflow:?}"
                 );
                 let position = before[0].1.bounds().center();
                 for _ in 0..12 {
