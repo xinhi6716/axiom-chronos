@@ -14,3 +14,15 @@ pub fn capture_variant(scratch: &Path, scope: &str, label: &str, artifact: &Path
     let _ = (scratch, scope, label, artifact);
     Err(Failure::new("not_implemented", "capture_variant"))
 }
+
+pub fn launch_with(
+    scratch: &Path,
+    scope: &str,
+    label: &str,
+    artifact: &Path,
+    exe: &Path,
+    run: impl FnOnce(std::process::Command, axiom::sandbox::Policy) -> Res<()>,
+) -> Res<CaptureReceipt> {
+    let _ = (scratch, scope, label, artifact, exe, run);
+    Err(Failure::new("not_implemented", "launch_with"))
+}

@@ -187,6 +187,11 @@ fn no_session(dir: &Path) -> String {
 }
 
 impl Session {
+    pub fn load_optional(dir: &Path) -> Result<Option<Session>, String> {
+        let _ = dir;
+        Ok(None)
+    }
+
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let record = json!({

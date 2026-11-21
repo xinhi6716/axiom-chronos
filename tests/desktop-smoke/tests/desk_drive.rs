@@ -262,6 +262,50 @@ fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
 }
 
 #[test]
+fn cleanup_refuses_session_paths_outside_the_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("run");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut session = session_in(&dir);
+    session.home = outside.clone();
+    session.save(&dir).unwrap();
+    let attempted = std::cell::Cell::new(false);
+    let result = drive::cleanup_session(&dir, &|_, _| {
+        attempted.set(true);
+        Ok(())
+    });
+    assert!(result.is_err() && !attempted.get() && outside.is_dir(),
+        "cleanup must reject a foreign home before stopping a process or removing its files: {result:?}");
+}
+
+#[test]
+fn relaunch_distinguishes_missing_from_corrupt_session() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(drive::Session::load_optional(dir.path()), Ok(None));
+    std::fs::write(dir.path().join("session.json"), b"invalid JSON").unwrap();
+    let result = drive::Session::load_optional(dir.path());
+    assert!(matches!(result, Err(ref error) if error.contains("not valid JSON")),
+        "relaunch must treat a corrupt session as an error, not an empty slot: {result:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn prototype_cli_refuses_mismatched_scope_before_spawning() {
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let fake = temp.path().join("fake.exe");
+    std::fs::write(&fake, b"fake").unwrap();
+    let output = axiom::base::proc::cmd(tool()).arg("--session").arg(&scratch)
+        .arg("--exe").arg(&fake)
+        .args(["inspect", "prototype", "arena-2", "first", "first.png"]).output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && error.contains("scratch directory does not belong"),
+        "the real prototype command must reject a mismatched arena before spawning: {error}");
+}
+
+#[test]
 fn verify_skill_is_complete_and_its_map_resolves() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
     let skill = std::fs::read_to_string(root.join("SKILL.md")).expect("verify-chronos/SKILL.md");

@@ -44,6 +44,41 @@ fn prototype_capture_is_bound_to_scope_and_label() {
     }
 }
 
+#[test]
+fn prototype_launch_scopes_switcher_and_requires_fresh_observation() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = temp.path().join("fake-switcher.exe");
+    std::fs::write(&exe, b"fake switcher").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let result = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, policy| {
+        assert_eq!(policy.read, vec![exe.canonicalize().unwrap()]);
+        assert_eq!(policy.write, vec![root.clone()]);
+        assert!(!policy.network);
+        assert_eq!(command.get_current_dir(), Some(root.as_path()));
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(&args[..5], &["--scope", "arena-1", "--variant", "first", "--capture"]);
+        std::fs::write(args[5], b"captured").unwrap();
+        Ok(())
+    });
+    assert!(result.is_ok(), "a scoped, successful switcher must produce a receipt: {result:?}");
+    assert_eq!(result.unwrap().sha256, png_support::hash(b"captured"));
+    for bad in ["first.png", "../outside.png"] {
+        let response = launch_with(&scratch, "arena-1", "first", bad.as_ref(), &exe, |_, _| {
+            panic!("must refuse {bad} before starting the switcher")
+        });
+        assert!(response.is_err());
+    }
+    let failure = launch_with(&scratch, "arena-1", "first", "second.png".as_ref(), &exe, |_, _| {
+        Err(axiom::base::Failure::new("fake_switcher", "failed"))
+    }).unwrap_err();
+    assert_eq!(failure.kind, "fake_switcher", "switcher errors must fail the receipt");
+    assert!(launch_with(&scratch, "arena-1", "first", "second.png".as_ref(), &exe, |_, _| Ok(())).is_err(),
+        "a successful process without a fresh artifact must fail");
+}
+
 fn paint(png: &mut png_support::Png, rect: (u32, u32, u32, u32), rgb: [u8; 3]) {
     for y in rect.1..rect.3 {
         for x in rect.0..rect.2 {
