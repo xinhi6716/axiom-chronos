@@ -270,6 +270,50 @@ fn fix_attach_guard_does_not_mutate_messages() {
 }
 
 #[test]
+fn steer_model_accepts_injection_without_steering_ownership() {
+    let model = steer::SteerControl { variant: steer::Variant::Correct };
+    let initial = model.init().pop().unwrap();
+    for state in std::iter::once(initial.clone()).chain(
+        model.next(&initial).into_iter().filter(|(action, _)| *action == "Attach").map(|(_, state)| state),
+    ) {
+        assert!(
+            model.next(&state).iter().any(|(action, after)| {
+                *action == "Inject" && after.attached == state.attached && after.queued == [1]
+            }),
+            "a live wish accepts an interjection without transferring steering ownership"
+        );
+    }
+}
+
+#[test]
+fn steer_model_delivers_the_latest_pending_message() {
+    let model = steer::SteerControl { variant: steer::Variant::Correct };
+    let mut state = model.init().pop().unwrap();
+    for action in ["Attach", "Inject", "Inject"] {
+        state = model.next(&state).into_iter().find(|(step, _)| *step == action).unwrap().1;
+    }
+    let after = model.next(&state).into_iter().find(|(step, _)| *step == "Deliver").unwrap().1;
+    assert_eq!((&after.delivered[..], &after.queued[..]), (&[2][..], &[1][..]), "the newest pending identity is delivered and the earlier one remains queued");
+}
+
+#[test]
+fn steer_model_reclaims_at_end_and_retains_pending_messages() {
+    let model = steer::SteerControl { variant: steer::Variant::Correct };
+    let mut state = model.init().pop().unwrap();
+    for action in ["Attach", "Inject"] {
+        state = model.next(&state).into_iter().find(|(step, _)| *step == action).unwrap().1;
+    }
+    let reclaimed = model.next(&state).into_iter().find(|(step, _)| *step == "Reclaim");
+    assert!(reclaimed.is_some(), "ending a wish clears ownership even if its steering client stays alive");
+    let ended = reclaimed.unwrap().1;
+    assert_eq!(ended.attached, None);
+    assert_eq!(ended.queued, [1]);
+    assert!(model.next(&ended).iter().all(|(step, _)| !matches!(*step, "Attach" | "Inject")));
+    let restarted = model.next(&ended).into_iter().find(|(step, _)| *step == "Restart").unwrap().1;
+    assert!(model.next(&restarted).iter().any(|(step, after)| *step == "Attach" && after.attached == Some(1)));
+}
+
+#[test]
 fn fix_committed_lock_charts_check_conditions() {
     for variant in [lock_order::Variant::Correct, lock_order::Variant::ReversedAcquire] {
         let problems = labels_of(
