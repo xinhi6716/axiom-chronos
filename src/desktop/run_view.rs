@@ -24,7 +24,7 @@ use super::{ornament, todo::Todo};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{base::TestTextExt as _, *};
 use gpui_kit::component::ElementExt as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -629,6 +629,11 @@ pub struct RunView {
 
 impl RunView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if cx.try_global::<layout::persist::LayoutState>().is_none() {
+            if let Ok(home) = settings::axiom_home() {
+                layout::persist::init(&home, cx);
+            }
+        }
         cx.observe(&state, |this, _, cx| {
             if this.state.read(cx).view != Screen::Run { this.columns_shown = false; }
             this.settle_first_day(cx);
@@ -771,7 +776,7 @@ impl RunView {
             .child(run_icon(icon, Step::Lg, color, &t))
             .child(
                 div().id("run-brief-text").min_w_0().max_w(theme::READ_WIDTH).truncate().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text)
-                    .tooltip(tooltip(tip)).child(text),
+                    .tooltip(tooltip(tip)).child(text.clone().test_text(text)),
             )
     }
 }

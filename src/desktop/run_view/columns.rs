@@ -87,6 +87,12 @@ impl RunView {
             }
         }
     }
+
+    fn overview_status(&self, run: &Run, text: status::PanelText, height: Pixels, cx: &App) -> impl IntoElement {
+        h_flex().flex_none().w_full().h(height).overflow_hidden()
+            .child(div().flex_1().min_w_0().h_full().child(self.brief(run, cx)))
+            .child(div().flex_1().min_w_0().h_full().overflow_y_scrollbar().child(status::panel(text, cx)))
+    }
 }
 
 impl Render for RunView {
@@ -138,7 +144,7 @@ impl Render for RunView {
                 settings::FocusPanel::Checklist => panel("focus.checklist.panel", div().id("focus.checklist.panel").size_full().child(column(self.todo.clone()).bg(t.surface))),
             };
             let result = v_flex().size_full()
-                .when(needs_you(run), |this| this.child(div().flex_none().h(heights.brief).overflow_y_scrollbar().child(status::panel(status_text, cx))))
+                .when(needs_you(run), |this| this.child(self.overview_status(run, status_text, heights.brief, cx)))
                 .child(h_flex().w_full().flex_none().justify_end()
                     .px(theme::space(d, Step::Lg)).py(theme::space(d, Step::Sm))
                     .child(Button::new(match target { settings::FocusPanel::Graph => "action:focus.graph.exit", settings::FocusPanel::Checklist => "action:focus.checklist.exit" }, tr(cx, TEXT, "Exit focus"), &t).gold_leaf().leading_icon(IconName::ArrowLeft).tooltip(tr(cx, TEXT, "Back to the whole window (Ctrl+Shift+F)")).on_click(|_, _, cx| { settings::set_mode(settings::WindowMode::Full, cx); })))
@@ -189,7 +195,7 @@ impl Render for RunView {
         };
         let result = v_flex()
             .size_full()
-            .child(div().flex_none().h(heights.brief).overflow_y_scrollbar().child(status::panel(status_text, cx)))
+            .child(self.overview_status(run, status_text, heights.brief, cx))
             .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
             .when_some(self.first_day_card(cx), |this, card| {
                 this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).pt(theme::space(theme::density(cx), Step::Md)).child(card))

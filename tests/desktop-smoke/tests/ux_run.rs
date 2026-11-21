@@ -688,13 +688,14 @@ fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut 
         note: "".into(),
     }];
     let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
-    for (name, mode) in [
-        ("Run", WindowMode::Full),
-        ("Graph focus", WindowMode::Focus(FocusPanel::Graph)),
-        ("Checklist focus", WindowMode::Focus(FocusPanel::Checklist)),
+    for (name, mode, marker) in [
+        ("Run", WindowMode::Full, "action:run.make-wish"),
+        ("Graph focus", WindowMode::Focus(FocusPanel::Graph), "action:focus.graph.exit"),
+        ("Checklist focus", WindowMode::Focus(FocusPanel::Checklist), "action:focus.checklist.exit"),
     ] {
         cx.update(|cx| settings::set_mode(mode, cx));
         let lines = ux_support::capture(cx, w);
+        assert!(has(cx, w, marker), "{name}: the requested view must be open");
         assert!(ux_support::shows(&lines, "run-brief-text", "Approve the migration"),
             "{name}: the blocked Run brief must retain its AppState reason");
         assert!(ux_support::shows(&lines, "run-status-feed", "status not available"),
@@ -735,12 +736,8 @@ fn checklist_shift_f10_opens_a_menu_and_escape_restores_focus(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut TestAppContext) {
-    use axiom::{base::wish_store, desktop::{i18n, theme, Shell, Store}, orch::watch};
-    use gpui_kit::{
-        base::Root,
-        component::{ThemeMode, WindowExt as _},
-        point, px, size, Bounds, WindowBounds, WindowOptions,
-    };
+    use axiom::{base::wish_store, orch::watch};
+    use gpui_kit::component::WindowExt as _;
     use serde_json::{json, Value};
 
     let home = TestHome::new();
@@ -764,33 +761,13 @@ fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut Tes
     };
     publish(&["unit-a", "unit-b"]);
 
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::apply(ThemeMode::Dark, None, cx);
-        i18n::set(Lang::En, cx);
-        cx.set_global(Store::open(true).unwrap());
-    });
     let mut s = seed();
-    s.view = Screen::Run;
     let run = &mut s.runs[s.current.unwrap()];
     run.project = "run-alert-history".into();
     s.ux.wish_ids.insert(run.session.clone(), wish.into());
     let selected = s.current.unwrap();
     let other = s.runs.iter().enumerate().find(|(i, _)| *i != selected).unwrap().0;
-    let state = cx.new(|_| s);
-    let (w, _) = cx.update(|cx| {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(0.), px(0.)),
-                size: size(px(1440.), px(900.)),
-            })),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let shell = cx.new(|cx| Shell::new(state.clone(), false, window, cx));
-            cx.new(|cx| Root::new(shell, window, cx))
-        })
-    }).unwrap();
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
     let notifications = |cx: &mut TestAppContext| {
         ux_support::capture(cx, w);
         ux_support::capture(cx, w);

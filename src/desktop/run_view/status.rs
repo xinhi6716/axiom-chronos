@@ -84,10 +84,11 @@ pub(super) fn panel_text(snapshot: &Snapshot<Value>, lang: Lang) -> PanelText {
 pub(super) fn unavailable(lang: Lang) -> PanelText {
     PanelText { unavailable: Some(translate(lang, TEXT, "status not available").into()), ..Default::default() }
 }
+/// Watch publishes alerts in append-only history order. Two entries can have the same display fields.
 pub(super) fn new_alert_notices(snapshot: &Snapshot<Value>, seen: &mut HashSet<String>) -> Vec<String> {
     let Some(s) = current(snapshot) else { return Vec::new(); };
-    s.alerts.into_iter().filter_map(|a| {
-        let key = serde_json::to_string(&(&s.wish, &a.kind, a.at_ms, &a.text)).expect("string tuple");
+    s.alerts.into_iter().enumerate().filter_map(|(index, a)| {
+        let key = serde_json::to_string(&(&s.wish, index, &a.kind, a.at_ms, &a.text)).expect("alert key tuple");
         seen.insert(key).then_some(a.text)
     }).collect()
 }

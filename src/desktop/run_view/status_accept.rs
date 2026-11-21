@@ -230,11 +230,11 @@ fn new_alert_raises_notice_once() {
     let mut value = status_fixture();
     let generated = value["generated_ms"].as_u64().unwrap();
     for (poll_index, (alerts, expected)) in [
-        (json!([a.clone(), a.clone()]), 1),
-        (json!([a.clone()]), 1),
-        (json!([a.clone(), b]), 2),
-        (json!([]), 2),
-        (json!([a]), 2),
+        (json!([a.clone(), a.clone()]), 2),
+        (json!([a.clone()]), 2),
+        (json!([a.clone(), a.clone(), b]), 3),
+        (json!([]), 3),
+        (json!([a]), 3),
     ]
     .into_iter()
     .enumerate()
@@ -252,7 +252,7 @@ fn new_alert_raises_notice_once() {
     }
     assert_eq!(
         notices,
-        ["Review the status report", "Review the status report"]
+        ["Review the status report", "Review the status report", "Review the status report"]
     );
 }
 
