@@ -1,0 +1,927 @@
+[[entry]]
+id = "PO-01"
+disposition = "reference"
+owner = "ab-run"
+reason = "The roles and volume figures are historical context. PO-12 tracks quality through the frozen rework measures because the integration branch fixes forward."
+
+[[entry]]
+id = "PO-02"
+disposition = "adopt"
+owner = "supervise"
+state = "planned"
+
+[[entry]]
+id = "PO-03"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-04"
+disposition = "adopt"
+owner = "registry"
+mechanism = "Registry rules require a recorded failure, and the decision log requires evidence"
+tests = ["tests/gate_registry.rs::rule_without_past_failure_refused", "tests/decision_log.rs::decision_row_without_evidence_refused"]
+
+[[entry]]
+id = "PO-05"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "The mental-model heading introduces PO-06 through PO-11."
+
+[[entry]]
+id = "PO-06"
+disposition = "adopt"
+owner = "supervise"
+state = "planned"
+
+[[entry]]
+id = "PO-07"
+disposition = "adapt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-08"
+disposition = "adopt"
+owner = "serve-steer"
+state = "planned"
+
+[[entry]]
+id = "PO-09"
+disposition = "adopt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-10"
+disposition = "adapt"
+owner = "capture-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-11"
+disposition = "adopt"
+owner = "design-arms"
+state = "planned"
+
+[[entry]]
+id = "PO-12"
+disposition = "adopt"
+owner = "ab-run"
+state = "planned"
+
+[[entry]]
+id = "PO-13"
+disposition = "adopt"
+owner = "playbook-router"
+mechanism = "The playbook router checks its dispatch table against the vendored playbooks"
+tests = ["tests/playbook_router.rs::playbooks_toml_equals_vendored_dir"]
+
+[[entry]]
+id = "PO-14"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "This describes a side project and sets no product rule."
+
+[[entry]]
+id = "PO-15"
+disposition = "adopt"
+owner = "registry"
+mechanism = "The registry rejects rules without an enforcer"
+tests = ["tests/gate_registry.rs::rule_without_enforcer_refused"]
+
+[[entry]]
+id = "PO-16"
+disposition = "adopt"
+owner = "registry"
+mechanism = "Registry entries below the architecture level require a reason higher levels cannot enforce the rule"
+tests = ["tests/gate_registry.rs::rule_without_higher_level_reason_refused"]
+
+[[entry]]
+id = "PO-17"
+disposition = "adapt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-18"
+disposition = "adapt"
+owner = "slop-lint"
+mechanism = "Slop rules report fixture violations and ratchet the fixed-wait inventory"
+tests = ["tests/slop_lint.rs::each_rule_fires_on_fixture_and_not_on_clean", "tests/slop_lint.rs::s05_inventory_only_shrinks"]
+
+[[entry]]
+id = "PO-19"
+disposition = "adapt"
+owner = "formal-verify"
+state = "planned"
+
+[[entry]]
+id = "PO-20"
+disposition = "adopt"
+owner = "registry"
+mechanism = "The registry rejects multi-sentence prose rules"
+tests = ["tests/gate_registry.rs::judgment_rule_longer_than_one_sentence_refused"]
+
+[[entry]]
+id = "PO-21"
+disposition = "adopt"
+owner = "core-session"
+mechanism = "The intake gate routes unresolved approach questions to a prototype"
+tests = ["tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_route"]
+
+[[entry]]
+id = "PO-22"
+disposition = "adapt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-23"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "This heading introduces PO-24 through PO-49."
+
+[[entry]]
+id = "PO-24"
+disposition = "adopt"
+owner = "registry"
+mechanism = "The registry blocks a candidate from weakening the gate that judges it"
+tests = ["tests/gate_registry.rs::change_loosening_its_own_gate_refused"]
+
+[[entry]]
+id = "PO-25"
+disposition = "adopt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-26"
+disposition = "adopt"
+owner = "proof-receipts"
+state = "planned"
+
+[[entry]]
+id = "PO-27"
+disposition = "adopt"
+owner = "proof-receipts"
+state = "planned"
+
+[[entry]]
+id = "PO-28"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate rejects receipts without E05"
+tests = ["tests/proof_receipts.rs::receipt_without_e05_refused"]
+
+[[entry]]
+id = "PO-29"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate requires the feature journey and observed result for UI work"
+tests = ["tests/proof_receipts.rs::ui_receipt_with_screenshot_but_no_journey_blocked"]
+
+[[entry]]
+id = "PO-30"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate requires a paired performance profile"
+tests = ["tests/proof_receipts.rs::perf_unit_with_one_profile_blocked"]
+
+[[entry]]
+id = "PO-31"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate rejects a quality unit without a recorded lint run"
+tests = ["tests/proof_receipts.rs::quality_unit_without_lint_run_proof_incomplete"]
+
+[[entry]]
+id = "PO-32"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate requires a UI evidence artifact"
+tests = ["tests/proof_receipts.rs::ui_unit_without_capture_blocked_missing_check"]
+
+[[entry]]
+id = "PO-33"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "A named tool gap remains recorded in E05 when it is outside the required proof class"
+tests = ["tests/proof_receipts.rs::non_class_check_not_run_naming_tool_passes_and_listed"]
+
+[[entry]]
+id = "PO-34"
+disposition = "adopt"
+owner = "supervise"
+state = "planned"
+
+[[entry]]
+id = "PO-35"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-36"
+disposition = "adopt"
+owner = "slop-lint"
+state = "planned"
+
+[[entry]]
+id = "PO-37"
+disposition = "adopt"
+owner = "evolve-loop"
+mechanism = "The registry opens a candidate after a correction repeats"
+tests = ["tests/gate_registry.rs::repeated_correction_opens_candidate"]
+
+[[entry]]
+id = "PO-38"
+disposition = "adopt"
+owner = "pstack-skills"
+mechanism = "The skill loader installs the coordinator, verifier, and gardener roles"
+tests = ["tests/pstack_skills.rs::role_loads_three_aos_roles"]
+
+[[entry]]
+id = "PO-39"
+disposition = "adopt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-40"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-41"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-42"
+disposition = "adopt"
+owner = "verify-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-43"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The integration gate binds passing results to the candidate tree"
+tests = ["tests/accept_gate.rs::integration_gate_refuses_pass_on_different_tree"]
+
+[[entry]]
+id = "PO-44"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate accepts a complete receipt with recorded check states"
+tests = ["tests/proof_receipts.rs::complete_receipt_passes"]
+
+[[entry]]
+id = "PO-45"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "Changed contracts invalidate stored validation and require a rerun"
+tests = ["tests/accept_gate.rs::changed_contract_revision_reruns"]
+
+[[entry]]
+id = "PO-46"
+disposition = "adopt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-47"
+disposition = "adopt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-48"
+disposition = "adapt"
+owner = "core-session"
+state = "planned"
+
+[[entry]]
+id = "PO-49"
+disposition = "adopt"
+owner = "worktrees"
+mechanism = "The merge queue records pre_ref and the close report names rollback points"
+tests = ["tests/writer_worktrees.rs::merge_record_names_pre_ref", "tests/accept_gate.rs::close_report_lists_rollback_points", "tests/accept_gate.rs::done_gate_refuses_ignored_release_gate"]
+
+[[entry]]
+id = "PO-50"
+disposition = "adopt"
+owner = "slop-lint"
+mechanism = "Slop rule S02 flags added or growing Rust files over the ruled 800-line limit"
+tests = ["tests/slop_lint.rs::s02_file_over_800_lines_flagged"]
+
+[[entry]]
+id = "PO-51"
+disposition = "adapt"
+owner = "slop-lint"
+mechanism = "Slop rule S05 blocks new fixed delays outside registered helpers and ratchets the inventory"
+tests = ["tests/slop_lint.rs::s05_new_fixed_delay_flagged", "tests/slop_lint.rs::s05_registered_wait_helper_exempt", "tests/slop_lint.rs::s05_inventory_only_shrinks"]
+
+[[entry]]
+id = "PO-52"
+disposition = "reference"
+owner = "registry"
+reason = "The cited rule count is historical context. Registry admission requires a recorded failure."
+
+[[entry]]
+id = "PO-53"
+disposition = "adopt"
+owner = "slop-lint"
+mechanism = "Slop diagnostics include the reason, repair, and a verified example path"
+tests = ["tests/slop_lint.rs::every_rule_example_path_exists", "tests/slop_lint.rs::for_worker_has_why_how_example"]
+
+[[entry]]
+id = "PO-54"
+disposition = "adapt"
+owner = "slop-lint"
+mechanism = "Slop rules support path-glob exemptions and the registry keeps render-effect inactive pending a recorded failure"
+tests = ["tests/slop_lint.rs::rule_path_exemption_respected", "tests/gate_registry.rs::render_effect_candidate_inactive_until_failure"]
+
+[[entry]]
+id = "PO-55"
+disposition = "differ"
+owner = "arch-close"
+reason = "The measured R2-1 layer order applies in 3.0.0. The narrower desktop and CLI facade is deferred with the 3.1.0 crate split."
+
+[[entry]]
+id = "PO-56"
+disposition = "adapt"
+owner = "slop-lint"
+mechanism = "Slop rule exemptions are keyed by path globs"
+tests = ["tests/slop_lint.rs::rule_path_exemption_respected"]
+
+[[entry]]
+id = "PO-57"
+disposition = "adopt"
+owner = "perf-final"
+state = "planned"
+
+[[entry]]
+id = "PO-58"
+disposition = "reference"
+owner = "perf-final"
+reason = "These are Grok Bot measurements. PO-57 maps their categories to Chronos measurements."
+
+[[entry]]
+id = "PO-59"
+disposition = "adopt"
+owner = "comment-purge"
+state = "planned"
+
+[[entry]]
+id = "PO-60"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-61"
+disposition = "adopt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-62"
+disposition = "adopt"
+owner = "slop-lint"
+mechanism = "Slop rule S01 uses the five approved comment classes and routes unsupported external constraints for review"
+tests = ["tests/slop_lint.rs::keep_list_maps_vendored_five_classes", "tests/slop_lint.rs::external_constraint_without_link_routed_to_lane"]
+
+[[entry]]
+id = "PO-63"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-64"
+disposition = "adopt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-65"
+disposition = "adapt"
+owner = "capture-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-66"
+disposition = "adapt"
+owner = "capture-harness"
+mechanism = "Desk-drive exposes six groups and rejects eval"
+tests = ["tests/desktop-smoke/tests/desk_drive.rs::cli_lists_six_groups_without_eval"]
+
+[[entry]]
+id = "PO-67"
+disposition = "adopt"
+owner = "watch"
+state = "planned"
+
+[[entry]]
+id = "PO-68"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "Accept-gate isolates homes per unit and checks whether the ORT runtime remains available"
+tests = ["tests/accept_gate.rs::parallel_units_get_distinct_axiom_home", "tests/accept_gate.rs::scratch_home_keeps_real_ort_runtime", "tests/accept_gate.rs::scratch_home_without_runtime_names_cause"]
+
+[[entry]]
+id = "PO-69"
+disposition = "adapt"
+owner = "capture-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-70"
+disposition = "adopt"
+owner = "capture-harness"
+mechanism = "The capture harness checks build identity and confines input to an isolated instance"
+tests = ["tests/desktop-smoke/tests/png_capture.rs::stale_build_id_refused", "tests/desktop-smoke/tests/isolation.rs::harness_uses_only_isolated_launch_and_posted_input"]
+
+[[entry]]
+id = "PO-71"
+disposition = "adopt"
+owner = "orch-core"
+mechanism = "Dry-run launches are offline and preserve fixture trees, and writing journeys require a side-effect check"
+tests = ["tests/proof_receipts.rs::writing_journey_without_side_effect_check_blocked", "tests/cli.rs::dry_run_writes_nothing", "tests/cli.rs::dry_run_makes_no_network_call"]
+
+[[entry]]
+id = "PO-72"
+disposition = "adopt"
+owner = "verify-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-73"
+disposition = "adapt"
+owner = "formal-verify"
+state = "planned"
+
+[[entry]]
+id = "PO-74"
+disposition = "adapt"
+owner = "formal-verify"
+state = "planned"
+
+[[entry]]
+id = "PO-75"
+disposition = "adapt"
+owner = "desk-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-76"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "This heading introduces PO-77 through PO-84."
+
+[[entry]]
+id = "PO-77"
+disposition = "adapt"
+owner = "council"
+state = "planned"
+
+[[entry]]
+id = "PO-78"
+disposition = "adopt"
+owner = "pstack-skills"
+mechanism = "The chat-mode skill loader resolves teach"
+tests = ["tests/pstack_skills.rs::chat_mode_can_load_teach"]
+
+[[entry]]
+id = "PO-79"
+disposition = "differ"
+owner = "briefs"
+reason = "Vendored Pstack 0.15.42 requires a single read-only explainer for how. Upstream changes are handled through the drift guard."
+
+[[entry]]
+id = "PO-80"
+disposition = "adapt"
+owner = "pstack-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-81"
+disposition = "adopt"
+owner = "core-session"
+state = "planned"
+
+[[entry]]
+id = "PO-82"
+disposition = "adapt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-83"
+disposition = "adopt"
+owner = "briefs"
+state = "planned"
+
+[[entry]]
+id = "PO-84"
+disposition = "adopt"
+owner = "prose-lint"
+mechanism = "Reference-document prose lint detects procedure steps and gives rule IDs"
+tests = ["tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", "tests/prose_lint.rs::unslop_rule_ids_detected"]
+
+[[entry]]
+id = "PO-85"
+disposition = "adopt"
+owner = "pstack-skills"
+mechanism = "The engine checks trigger-table entries against installed skill targets"
+tests = ["tests/pstack_skills.rs::trigger_table_targets_exist"]
+
+[[entry]]
+id = "PO-86"
+disposition = "adopt"
+owner = "playbook-router"
+mechanism = "The playbook router blocks completion while a mandatory step is unresolved"
+tests = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"]
+
+[[entry]]
+id = "PO-87"
+disposition = "adopt"
+owner = "orch-core"
+state = "planned"
+
+[[entry]]
+id = "PO-88"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The mutation probe flags behavioral checks that pass after the implementation is reverted"
+tests = ["tests/accept_gate.rs::mutation_probe_fails_when_no_row_catches_reverted_implementation"]
+
+[[entry]]
+id = "PO-89"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "Private-code rewrites probe for implementation-pinned checks and record unbuildable variants"
+tests = ["tests/accept_gate.rs::internal_rename_failing_row_flagged_implementation_pinned", "tests/accept_gate.rs::inlined_helper_in_module_test_flagged_implementation_pinned", "tests/accept_gate.rs::internal_rewrite_lib_compile_failure_recorded_not_run"]
+
+[[entry]]
+id = "PO-90"
+disposition = "adopt"
+owner = "playbook-router"
+mechanism = "The playbook catalog is checked against the vendored directory"
+tests = ["tests/playbook_router.rs::playbooks_toml_equals_vendored_dir"]
+
+[[entry]]
+id = "PO-91"
+disposition = "adopt"
+owner = "playbook-router"
+mechanism = "Answer playbooks bypass the tests-first pipeline"
+tests = ["tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline"]
+
+[[entry]]
+id = "PO-92"
+disposition = "adopt"
+owner = "playbook-router"
+state = "planned"
+
+[[entry]]
+id = "PO-93"
+disposition = "adopt"
+owner = "playbook-router"
+state = "planned"
+
+[[entry]]
+id = "PO-94"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The done gate requires verified units and current evidence and refuses ignored release gates"
+tests = ["tests/accept_gate.rs::done_gate_refuses_ignored_release_gate", "tests/goal.rs::done_requires_verified_units_and_current_evidence"]
+
+[[entry]]
+id = "PO-95"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The validation key survives unrelated tree changes and is invalidated by contract revisions"
+tests = ["tests/accept_gate.rs::unrelated_tree_change_keeps_key", "tests/accept_gate.rs::changed_contract_revision_reruns"]
+
+[[entry]]
+id = "PO-96"
+disposition = "adopt"
+owner = "pstack-skills"
+state = "planned"
+
+[[entry]]
+id = "PO-97"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The migration gate checks for leftover legacy symbols and verifies in isolated writer worktrees"
+tests = ["tests/accept_gate.rs::migration_module_not_verified_while_legacy_symbol_defined", "tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees"]
+
+[[entry]]
+id = "PO-98"
+disposition = "adopt"
+owner = "accept-gate"
+mechanism = "The performance gate requires vetted results before completing a performance unit"
+tests = ["tests/perf_claims.rs::performance_unit_not_done_without_vetted_results"]
+
+[[entry]]
+id = "PO-99"
+disposition = "adopt"
+owner = "core-session"
+state = "planned"
+
+[[entry]]
+id = "PO-100"
+disposition = "adopt"
+owner = "bench"
+state = "planned"
+
+[[entry]]
+id = "PO-101"
+disposition = "adopt"
+owner = "bench"
+state = "planned"
+
+[[entry]]
+id = "PO-102"
+disposition = "adapt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-103"
+disposition = "adopt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-104"
+disposition = "adapt"
+owner = "modes-followup"
+state = "planned"
+
+[[entry]]
+id = "PO-105"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "These links point to Pstack and Bombadil. The Pstack matrix and PO-75 record their adoption."
+
+[[entry]]
+id = "PO-106"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "These links are supporting references for the preceding rows."
+
+[[entry]]
+id = "PO-107"
+disposition = "reference"
+owner = "pstack-drift-guard"
+reason = "These links are supporting references."
+
+[[entry]]
+id = "PO-108"
+disposition = "reference"
+owner = "arch-metrics"
+reason = "The architecture metrics work records the measured inventory and corrections."
+
+[[entry]]
+id = "PO-109"
+disposition = "adapt"
+owner = "orch-core"
+mechanism = "The matrix validator accepts an existing row with earlier RED evidence and supports retry"
+tests = ["src/orch/lifecycle/core/matrix_kind_tests.rs::existing_row_proven_by_earlier_red_accepted", "tests/test_first.rs::rerun_does_not_wedge_red"]
+
+[[entry]]
+id = "PO-110"
+disposition = "adopt"
+owner = "prompts"
+mechanism = "Prompt-size gates enforce the registry byte caps"
+tests = ["tests/prompt_size.rs::prompt_sizes_stay_within_caps", "tests/pstack_mechanisms.rs::every_prompt_under_cap"]
+
+[[entry]]
+id = "PO-111"
+disposition = "adopt"
+owner = "ab-run"
+state = "planned"
+
+[[entry]]
+id = "PO-112"
+disposition = "adopt"
+owner = "orch-core"
+state = "planned"
+
+[[entry]]
+id = "PO-113"
+disposition = "adopt"
+owner = "pstack-drift-guard"
+state = "planned"
+
+[[entry]]
+id = "PO-114"
+disposition = "adapt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-115"
+disposition = "adopt"
+owner = "desk-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-116"
+disposition = "adopt"
+owner = "arch-live"
+state = "planned"
+
+[[entry]]
+id = "PO-117"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate blocks vacuous checks before review"
+tests = ["tests/proof_receipts.rs::vacuous_check_blocks_before_review"]
+
+[[entry]]
+id = "PO-118"
+disposition = "adopt"
+owner = "slop-lint"
+state = "planned"
+
+[[entry]]
+id = "PO-119"
+disposition = "adopt"
+owner = "playbook-router"
+mechanism = "Answer playbooks use the router without entering the build pipeline"
+tests = ["tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline"]
+
+[[entry]]
+id = "PO-120"
+disposition = "adopt"
+owner = "bench"
+state = "planned"
+
+[[entry]]
+id = "PO-121"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate blocks UI work without capture proof"
+tests = ["tests/proof_receipts.rs::ui_unit_without_capture_blocked_missing_check"]
+
+[[entry]]
+id = "PO-122"
+disposition = "adopt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-123"
+disposition = "adapt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-124"
+disposition = "adopt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-125"
+disposition = "adopt"
+owner = "desk-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-126"
+disposition = "adopt"
+owner = "arch-live"
+state = "planned"
+
+[[entry]]
+id = "PO-127"
+disposition = "adapt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-128"
+disposition = "adapt"
+owner = "arch-close"
+state = "planned"
+
+[[entry]]
+id = "PO-129"
+disposition = "adapt"
+owner = "shared-types"
+mechanism = "Event types live in base with a compatibility re-export, and base stays free of other top-level modules"
+tests = ["tests/shared_types.rs::event_is_one_type", "tests/shared_types.rs::keeps_base_free_of_other_modules"]
+
+[[entry]]
+id = "PO-130"
+disposition = "adopt"
+owner = "council-followup"
+state = "planned"
+
+[[entry]]
+id = "PO-131"
+disposition = "adapt"
+owner = "arch-live"
+state = "planned"
+
+[[entry]]
+id = "PO-132"
+disposition = "adopt"
+owner = "slop-lint"
+state = "planned"
+
+[[entry]]
+id = "PO-133"
+disposition = "adopt"
+owner = "slop-lint"
+mechanism = "Slop diagnostics format each finding with a reason, repair, and example"
+tests = ["tests/slop_lint.rs::for_worker_has_why_how_example"]
+
+[[entry]]
+id = "PO-134"
+disposition = "adopt"
+owner = "proof-receipts"
+mechanism = "The proof gate rejects a vacuous check before reviewer launch"
+tests = ["tests/proof_receipts.rs::vacuous_check_blocks_before_review"]
+
+[[entry]]
+id = "PO-135"
+disposition = "adopt"
+owner = "proof-receipts"
+state = "planned"
+
+[[entry]]
+id = "PO-136"
+disposition = "adapt"
+owner = "desk-gates"
+state = "planned"
+
+[[entry]]
+id = "PO-137"
+disposition = "adopt"
+owner = "pstack-skills"
+state = "planned"
+
+[[entry]]
+id = "PO-138"
+disposition = "adopt"
+owner = "verify-harness"
+state = "planned"
+
+[[entry]]
+id = "PO-139"
+disposition = "adopt"
+owner = "evolve-loop"
+state = "planned"
+
+[[entry]]
+id = "PO-140"
+disposition = "adapt"
+owner = "laya-distill"
+state = "planned"
+
+[[entry]]
+id = "PO-141"
+disposition = "adopt"
+owner = "serve-steer, arch-live"
+state = "planned"
+
+[[entry]]
+id = "PO-142"
+disposition = "adapt"
+owner = "watch"
+mechanism = "Gemini usage parsing preserves known counts and watch pauses after repeated slop alerts"
+tests = ["tests/usage_gemini.rs::fixture_logs_give_known_counts", "tests/no_silent_waits.rs::same_slop_rule_three_times_pauses"]
+
+[[entry]]
+id = "PO-143"
+disposition = "adopt"
+owner = "ro-sandbox"
+state = "planned"
+
+[[entry]]
+id = "PO-144"
+disposition = "adopt"
+owner = "pstack-drift-guard"
+mechanism = "The Potato map checks every disposition and requires runnable evidence for implemented adoption"
+tests = ["tests/potato_map.rs::adopted_rows_name_existing_tests", "tests/potato_map.rs::differ_and_reference_rows_have_reason"]
+
+[[entry]]
+id = "PO-145"
+disposition = "differ"
+owner = "core-session"
+reason = "The owner handles irreversible and preference decisions. Interjection provides steering without a plan-annotation inbox on the verification path."
+
+[[entry]]
+id = "PO-146"
+disposition = "adapt"
+owner = "evolve-loop"
+state = "planned"

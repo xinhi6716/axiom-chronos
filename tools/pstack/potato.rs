@@ -16,6 +16,10 @@ fn has_text(row: &Row, key: &str) -> bool {
     !text(row, key).trim().is_empty()
 }
 
+fn adoption(row: &Row) -> bool {
+    matches!(text(row, "disposition"), "adopt" | "adapt")
+}
+
 pub(super) fn check_adopted(repo: &Path, rows: &[Row]) -> Vec<String> {
     let registry = fs::read_to_string(repo.join("engine/arch/ignored.toml"))
         .ok()
@@ -40,7 +44,7 @@ pub(super) fn check_adopted(repo: &Path, rows: &[Row]) -> Vec<String> {
     };
 
     rows.iter()
-        .filter(|row| matches!(text(row, "disposition"), "adopt" | "adapt"))
+        .filter(|row| adoption(row) && text(row, "state") != "planned")
         .filter(|row| {
             !row.get("tests")
                 .and_then(Value::as_array)
@@ -70,13 +74,26 @@ pub(super) fn check_rows(rows: &[Row], row_count: u16) -> Vec<String> {
             findings.push(format!("{id}: missing owner"));
         }
         match text(row, "disposition") {
+            "adopt" | "adapt" if text(row, "state") == "planned" => {
+                if row.contains_key("mechanism") || row.contains_key("tests") {
+                    findings.push(format!("{id}: planned row claims implementation evidence"));
+                }
+            }
+            "adopt" | "adapt" if !has_text(row, "mechanism") => {
+                findings.push(format!("{id}: missing mechanism"));
+            }
             "adopt" | "adapt" => (),
             "differ" | "reference" if has_text(row, "reason") => (),
             "differ" | "reference" => findings.push(format!("{id}: missing reason")),
             value => findings.push(format!("{id}: invalid disposition {value:?}")),
         }
+        if row.contains_key("state") && (!adoption(row) || text(row, "state") != "planned") {
+            findings.push(format!("{id}: invalid state"));
+        }
         for key in row.keys() {
-            if !["id", "disposition", "owner", "tests", "reason"].contains(&key.as_str()) {
+            if !["id", "disposition", "owner", "tests", "reason", "mechanism", "state"]
+                .contains(&key.as_str())
+            {
                 findings.push(format!("{id}: unknown field {key}"));
             }
         }

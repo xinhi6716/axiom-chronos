@@ -78,6 +78,12 @@ id = "PO-02"
 disposition = "adapt"
 owner = "demo"
 tests = ["tests/demo.rs::works"]
+
+[[entry]]
+id = "PO-03"
+disposition = "adopt"
+owner = "upcoming"
+state = "planned"
 "#,
     );
     let write_case = |path: &str, source: &str| {
@@ -132,22 +138,40 @@ id = "PO-02"
 disposition = "reference"
 owner = "demo"
 reason = "Heading introduces mapped rules"
+
+[[entry]]
+id = "PO-03"
+disposition = "adopt"
+owner = "upcoming"
+state = "planned"
+
+[[entry]]
+id = "PO-04"
+disposition = "adapt"
+owner = "demo"
+mechanism = "Rejects entries without evidence"
 "#,
     );
     clean(
-        &potato::check_rows(&fixture, 2),
+        &potato::check_rows(&fixture, 4),
         "every Potato row is accounted for",
     );
 
     fixture[0].insert("reason".into(), " ".into());
     fixture[1].insert("id".into(), "PO-01".into());
     fixture[1].insert("source_text".into(), "Private source text".into());
-    let findings = potato::check_rows(&fixture, 2);
+    fixture[2].insert("tests".into(), serde_json::json!(["tests/demo.rs::works"]));
+    fixture[3].remove("mechanism");
+    fixture[3].insert("state".into(), "done".into());
+    let findings = potato::check_rows(&fixture, 4);
     for message in [
         "PO-01: missing reason",
         "duplicate Potato row PO-01",
         "missing Potato row PO-02",
         "unknown field source_text",
+        "PO-03: planned row claims implementation evidence",
+        "PO-04: missing mechanism",
+        "PO-04: invalid state",
     ] {
         finding(&findings, message);
     }
