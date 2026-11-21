@@ -213,7 +213,7 @@ class WaitP99Tests(unittest.TestCase):
         self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
 
     def test_rust_json_number_range_is_checked(self):
-        for token in (b"1e400", b"-1e400", b"9" * 310):
+        for token in (b"1e400", b"-1e400", b"9" * 310, b"1.7976931348623158e308"):
             with self.subTest(token=token[:16]):
                 self.write_sample(token)
                 self.rejected("line 3: JSON number out of range")
