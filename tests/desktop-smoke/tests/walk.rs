@@ -1544,14 +1544,18 @@ fn cancelling_close_in_mini_keeps_both_windows(cx: &mut TestAppContext) {
     press(cx, main, MINI);
     let mini = mini_window(cx, main);
     assert!(!gpui_kit::VisualTestContext::from_window(main, cx).simulate_close());
-    frame(cx, main);
-    assert!(shown(cx, main, "keep-working"), "the active wish prompts before closing");
+    cx.run_until_parked();
+    cx.update_window(main, |_, w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+    }).unwrap();
+    assert!(shown(cx, main, "action:dialog.close.cancel"), "the active wish prompts before closing");
     let cancel = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cx.update_window(main, |_, window, cx| window.click("keep-working", cx))
+        cx.update_window(main, |_, window, cx| window.click("action:dialog.close.cancel", cx))
     }));
     assert!(matches!(cancel, Ok(Ok(()))), "cancelling close in Mini avoids unsupported native minimize");
     frame(cx, main);
-    assert!(!shown(cx, main, "keep-working"), "the close prompt is dismissed");
+    assert!(!shown(cx, main, "action:dialog.close.cancel"), "the close prompt is dismissed");
     assert_eq!(prefs(cx).mode, "Mini");
     assert!(cx.windows().contains(&mini) && cx.windows().contains(&main));
 }
