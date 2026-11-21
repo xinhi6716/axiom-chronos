@@ -660,13 +660,13 @@ fn supervisor_starts_eight_distinct_writers_within_targets() {
         let turns = f.turns();
         (turns.len() >= 8 || supervisor.0.try_wait().unwrap().is_some()).then_some(turns)
     });
-    fs::write(gate, "release fake turns").unwrap();
-    orch::supervise::stop(&f.store).unwrap();
     let skill = axiom::engine::pstack::skill("show-me-your-work").unwrap();
     let starts = rows(&f.home.join("codex.jsonl"))
         .into_iter()
         .filter(|row| row["method"] == "thread/start")
         .collect::<Vec<_>>();
+    fs::write(gate, "release fake turns").unwrap();
+    orch::supervise::stop(&f.store).unwrap();
     assert_eq!(
         starts.len(),
         8,
