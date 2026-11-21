@@ -323,11 +323,15 @@ fn record_fallback(store: &Path, module: &str, reason: &str) -> Res<()> {
 /// (made while a dependency was unverified, or by an engine that did not record `ready`) leaves
 /// the module unclaimed, so `schedule next` claims it again once its DEPENDS are verified.
 pub(in crate::orch) fn states(store: &Path) -> Res<HashMap<String, String>> {
+    Ok(states_from(&events::read_events(store, 0)?))
+}
+
+fn states_from(history: &[events::Event]) -> HashMap<String, String> {
     let mut result = HashMap::new();
-    for e in events::read_events(store, 0)? {
-        if let Some(m) = e.module {
+    for e in history {
+        if let Some(m) = &e.module {
             if e.kind == events::MODULE_RELEASED && e.data["ready"] != true {
-                result.remove(&m);
+                result.remove(m);
             } else if [
                 events::MODULE_CLAIMED,
                 events::MODULE_RELEASED,
@@ -335,13 +339,17 @@ pub(in crate::orch) fn states(store: &Path) -> Res<HashMap<String, String>> {
             ]
             .contains(&e.kind.as_str())
             {
-                result.insert(m, e.kind);
+                result.insert(m.clone(), e.kind.clone());
             }
         }
     }
-    Ok(result)
+    result
 }
 pub fn module_verified(store: &Path, module: &str) -> Res<bool> {
+    module_verified_using(store, module, None)
+}
+
+fn module_verified_using(store: &Path, module: &str, map: Option<&orch::Map>) -> Res<bool> {
     let units = orch::read_units(store)?;
     let relevant: Vec<_> = units
         .iter()
@@ -364,50 +372,57 @@ pub fn module_verified(store: &Path, module: &str) -> Res<bool> {
         let rows = orch::evidence(store, &u.id)?;
         // derive_state orders ACCEPT and review: a review stands until a later VERIFY or ACCEPT
         // saw different files, so re-running ACCEPT on reviewed, unchanged code keeps it.
-        if orch::derive_state(&rows, orch::needs_accept(store, &u.id)?) != "verified" {
+        let needs_accept = match map {
+            Some(map) => map.modules.iter().any(|m| m.id == module),
+            None => orch::needs_accept(store, &u.id)?,
+        };
+        if orch::derive_state(&rows, needs_accept) != "verified" {
             return Ok(false);
         }
     }
     Ok(true)
 }
 pub fn claimed_modules(store: &Path) -> Res<Vec<String>> {
-    let map = map(store)?;
-    let state = states(store)?;
+    claimed_modules_using(store, &map(store)?, &states(store)?)
+}
+
+fn claimed_modules_using(store: &Path, map: &orch::Map, state: &HashMap<String, String>) -> Res<Vec<String>> {
     let mut out = Vec::new();
-    for m in map.modules {
+    for m in &map.modules {
         if state
             .get(&m.id)
             .is_some_and(|s| s == events::MODULE_CLAIMED)
-            && !module_verified(store, &m.id)?
+            && !module_verified_using(store, &m.id, Some(map))?
         {
-            out.push(m.id);
+            out.push(m.id.clone());
         }
     }
     Ok(out)
 }
 pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
     let checks = &mut ConflictChecks::prepare(store, &legacy_inputs(store))?;
-    claim_ready_using(store, checks, || legacy_holds(store).hold())
+    Ok(claim_ready_using(store, checks, || legacy_holds(store).hold())?.2)
 }
 
 fn claim_ready_using(
     store: &Path,
     checks: &mut ConflictChecks,
     hold: impl FnOnce() -> Res<Option<String>>,
-) -> Res<Vec<String>> {
+) -> Res<(orch::Map, Checkpoint, Vec<String>)> {
     orch::with_lock(store, false, || {
         let (map, text) = map_with_text(store)?;
-        if hold()?.is_some() {
-            return Ok(vec![]);
-        }
+        let held = hold()?;
         let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
+        if held.is_some() {
+            return Ok((map, checkpoint, vec![]));
+        }
         let state = states(store)?;
         let mut active = Vec::new();
         for m in &map.modules {
             if state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED)
-                && !module_verified(store, &m.id)?
+                && !module_verified_using(store, &m.id, Some(&map))?
             {
                 active.push(m.clone());
             }
@@ -417,13 +432,13 @@ fn claim_ready_using(
             if !checkpoint_allows(checkpoint, &map, &m.id) || state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED || s == events::MODULE_RELEASED)
-                || module_verified(store, &m.id)?
+                || module_verified_using(store, &m.id, Some(&map))?
             {
                 continue;
             }
             let mut ready = true;
             for d in &m.depends {
-                if !module_verified(store, d)? {
+                if !module_verified_using(store, d, Some(&map))? {
                     ready = false;
                     break;
                 }
@@ -440,7 +455,7 @@ fn claim_ready_using(
                 active.push(m.clone());
             }
         }
-        Ok(out)
+        Ok((map, checkpoint, out))
     })
 }
 pub fn claim(store: &Path, module: &str) -> Res<()> {
@@ -481,13 +496,14 @@ fn claim_using(
         if playbook::checkpoint_state(store, "goal.json", (Some(&text), kind))? == Checkpoint::Required {
             return Err(orch::dag::checkpoint_error());
         }
-        if module_verified(store, module)? {
+        if module_verified_using(store, module, Some(&map))? {
             return Err(Failure::new(
                 "already_verified",
                 format!("{module} is verified"),
             ));
         }
-        if states(store)?
+        let state = states(store)?;
+        if state
             .get(module)
             .is_some_and(|s| s == events::MODULE_CLAIMED)
         {
@@ -498,7 +514,7 @@ fn claim_using(
         }
         let mut missing = Vec::new();
         for d in &m.depends {
-            if !module_verified(store, d)? {
+            if !module_verified_using(store, d, Some(&map))? {
                 missing.push(d.clone());
             }
         }
@@ -508,7 +524,7 @@ fn claim_using(
                 format!("unverified dependencies: {}", missing.join(", ")),
             ));
         }
-        let claimed = claimed_modules(store)?;
+        let claimed = claimed_modules_using(store, &map, &state)?;
         let active: Vec<_> = map
             .modules
             .iter()
@@ -530,16 +546,17 @@ fn claim_using(
 }
 pub fn release(store: &Path, module: &str, reason: &str) -> Res<()> {
     orch::with_lock(store, false, || {
-        if !claimed_modules(store)?.iter().any(|m| m == module) {
+        let map = map(store)?;
+        if !claimed_modules_using(store, &map, &states(store)?)?.iter().any(|m| m == module) {
             return Err(Failure::new(
                 "not_claimed",
                 format!("{module} is not claimed"),
             ));
         }
         let mut ready = true;
-        for m in map(store)?.modules.iter().filter(|m| m.id == module) {
+        for m in map.modules.iter().filter(|m| m.id == module) {
             for d in &m.depends {
-                ready &= module_verified(store, d)?;
+                ready &= module_verified_using(store, d, Some(&map))?;
             }
         }
         events::append_event(
@@ -606,12 +623,11 @@ fn next_using(
     let mut observed = after;
     loop {
         let current = inputs();
-        claim_ready_using(store, checks, || claim_hold(&current))?;
-        let all = events::read_events(store, after)?;
+        let (m, checkpoint, _) = claim_ready_using(store, checks, || claim_hold(&current))?;
+        let history = events::read_events(store, 0)?;
+        let state = states_from(&history);
+        let all: Vec<_> = history.into_iter().filter(|event| event.seq > after).collect();
         observed = observed.max(all.last().map_or(after, |e| e.seq));
-        let (m, text) = map_with_text(store)?;
-        let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
-        let state = states(store)?;
         let held = inputs().hold()?;
         let mut running = vec![];
         let mut verified = vec![];
@@ -622,13 +638,13 @@ fn next_using(
             if state
                 .get(&module.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED)
-                && !module_verified(store, &module.id)?
+                && !module_verified_using(store, &module.id, Some(&m))?
             {
                 active.push(module.clone());
             }
         }
         for module in &m.modules {
-            if module_verified(store, &module.id)? {
+            if module_verified_using(store, &module.id, Some(&m))? {
                 verified.push(module.id.clone());
                 continue;
             }
@@ -641,7 +657,7 @@ fn next_using(
             }
             let mut on = vec![];
             for d in &module.depends {
-                if !module_verified(store, d)? {
+                if !module_verified_using(store, d, Some(&m))? {
                     on.push(d.clone());
                 }
             }
