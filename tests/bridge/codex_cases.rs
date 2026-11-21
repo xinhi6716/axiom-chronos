@@ -374,6 +374,9 @@ fn unit_failures_release_claims_and_refuse_invalid_inputs() {
             assert!(r["verify_exit"].is_null());
             assert!(repo.join("outside.txt").exists());
         }
+        if unit != "limitunit" {
+            common::refresh_brief_receipts(&store, &store.join(format!("{unit}.brief")));
+        }
         let retry = invoke(&b, args);
         if unit == "limitunit" {
             assert_eq!(retry["attempt"], r["attempt"], "{retry}");
@@ -440,7 +443,7 @@ fn astra_gate_requires_every_prerequisite() {
         {
             if missing != i + 1 {
                 fs::create_dir_all(store.join("astra")).unwrap();
-                fs::write(store.join("astra").join(name), "ok").unwrap();
+                fs::write(store.join("astra").join(name), if *name == "plan.json" { "{}" } else { "ok" }).unwrap();
             }
         }
         let r = invoke(
@@ -651,7 +654,7 @@ fn creative_goal_requires_architect() {
     orch::record_stage(&store, "astra", "gpt-6-astra", true).unwrap();
     fs::create_dir_all(store.join("astra")).unwrap();
     for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
-        fs::write(store.join("astra").join(name), "ok").unwrap();
+        fs::write(store.join("astra").join(name), if name == "plan.json" { "{}" } else { "ok" }).unwrap();
     }
     let result = invoke(&b, args);
     assert_eq!(result["state"], "built", "{result}");

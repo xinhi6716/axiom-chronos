@@ -60,10 +60,18 @@ pub fn brief_with_current_receipts(store: &Path, mut brief: String) -> String {
             assert!(row.ends_with(b"\n"), "unfinished receipt in {path}");
             let line = index + 1;
             let hash = axiom::seams::sha256_hex(row);
-            brief.push_str(&format!("\nEVIDENCE {path}#L{line} {hash}\n"));
+            let reference = format!("EVIDENCE {path}#L{line} {hash}");
+            if !brief.lines().any(|line| line == reference) {
+                brief.push_str(&format!("\n{reference}\n"));
+            }
         }
     }
     brief
+}
+
+pub fn refresh_brief_receipts(store: &Path, path: &Path) {
+    let brief = std::fs::read_to_string(path).unwrap();
+    std::fs::write(path, brief_with_current_receipts(store, brief)).unwrap();
 }
 
 pub fn set_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {

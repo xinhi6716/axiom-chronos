@@ -44,11 +44,11 @@ pub fn for_attempt(
 ) -> Res<crate::codex::routing::RoutingSnapshot> {
     use crate::codex::routing;
     check_input(store, &brief.text)?;
-    dispatch_evidence(store, unit, &brief.text)?;
     if let Some(s) = routing::read_snapshot(store, unit)?.filter(|s| s.attempt_id == attempt) {
         routing::check_floor(s.tier, &s.model)?;
         return Ok(s);
     }
+    dispatch_evidence(store, unit, &brief.text)?;
     let fix = routing::read_fix(store, unit)?;
     let line = if fix.is_some() {
         None
@@ -407,23 +407,19 @@ pub fn pre_review_lint_with(
     lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>,
 ) -> Res<Vec<Value>> {
     crate::base::require_slug("unit id", unit)?;
-    let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
-    let changed = match crate::storage::archive::read_to_string(&changed_path) {
-        Ok(text) => serde_json::from_str::<Vec<String>>(&text).map_err(|e| {
-            Failure::new(
-                "invalid_evidence",
-                format!("{}: {e}", changed_path.display()),
-            )
-        })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            return Err(Failure::new(
-                "io",
-                format!("{}: {e}", changed_path.display()),
-            ))
-        }
+    let (changed, verified) = if super::lifecycle::awaiting_worker_result(store, unit)? {
+        (Vec::new(), None)
+    } else {
+        let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
+        let changed = match crate::storage::archive::read_to_string(&changed_path) {
+            Ok(text) => serde_json::from_str::<Vec<String>>(&text).map_err(|e| {
+                Failure::new("invalid_evidence", format!("{}: {e}", changed_path.display()))
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(Failure::new("io", format!("{}: {e}", changed_path.display()))),
+        };
+        (changed, super::premise::capture_candidate(store, unit, repo)?)
     };
-    let verified = super::premise::capture_candidate(store, unit, repo)?;
     let mut paths: std::collections::BTreeSet<_> =
         changed.iter().map(|path| normalized_path(path)).collect();
     if let Some((base, head)) = &verified {

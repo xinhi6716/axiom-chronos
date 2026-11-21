@@ -151,6 +151,7 @@ fn core_null_on_success_set_on_fix_rounds() {
     assert!(r.get("core").is_some_and(Value::is_null), "{r}");
     let f = Fixture::new(&[("one", "exit 1")], "echo ok");
     for _ in 0..2 {
+        common::refresh_brief_receipts(&f.store, &f.store.join("one.brief"));
         let r = f.cycle("one");
         assert_eq!(r["core"]["kind"], "fix_decision", "{r}");
         assert!(!r["core"]["reason"].as_str().unwrap().is_empty());

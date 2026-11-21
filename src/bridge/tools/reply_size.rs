@@ -15,6 +15,7 @@ fn protected(key: &str) -> bool {
             | "report_json"
             | "verify_output"
             | "output_file"
+            | "handoff"
     ) || key.ends_with("_file")
 }
 
@@ -66,7 +67,7 @@ fn shrink(value: &mut Value, limit: usize, keep: bool, level: u8) {
                         || (level == 1
                             && matches!(
                                 k.as_str(),
-                                "status" | "kind" | "unit" | "state" | "next" | "exit_code"
+                                "status" | "kind" | "unit" | "state" | "next" | "exit_code" | "handoff"
                             )));
                 shrink(v, limit, keep, level);
             }
