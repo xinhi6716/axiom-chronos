@@ -59,6 +59,7 @@ elif stage == 'drive':
 elif stage == 'evidence':
     assert (out / 'action').read_text() == 'open'
     (out / 'proof.txt').write_text('opened the fixture')
+    print('{{"end_state":"opened","writes":false}}')
 elif stage == 'cleanup':
     (out / 'app').unlink()
     {cleanup}
@@ -256,12 +257,18 @@ fn concurrent_setup_publishes_one_proof_and_repairs_missing_state() {
 fn existing_e2e_is_detected_without_generating_a_skill() {
     let p = Project::new();
     fs::write(p.repo.join("playwright.config.ts"), "").unwrap();
+    p.declare("pass", "change", true);
     let detected = verify_harness::detect(&p.repo);
     assert!(
         matches!(detected, Some(h) if h.dir == p.repo),
         "an existing project e2e entry must be detected"
     );
     assert!(p.cli_setup().status.success());
+    assert_eq!(
+        verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"],
+        "PASS",
+        "a mapped e2e driver must actually prove a feature"
+    );
     assert!(!p.repo.join(".axiom/verify").exists());
 }
 
@@ -291,8 +298,8 @@ fn generation_module_offered_without_project_declaration() {
     let e2e = p.repo.join("playwright.config.ts");
     fs::write(&e2e, "").unwrap();
     assert!(
-        matches!(verify_harness::generation_module(&p.repo), Ok(None)),
-        "an existing e2e harness must suppress the generation offer"
+        matches!(verify_harness::generation_module(&p.repo), Ok(Some(_))),
+        "an unmapped e2e configuration must still offer verification"
     );
     fs::remove_file(e2e).unwrap();
     let skill = p.repo.join(".axiom/verify/SKILL.md");
@@ -302,6 +309,80 @@ fn generation_module_offered_without_project_declaration() {
         matches!(verify_harness::generation_module(&p.repo), Ok(None)),
         "an existing verification skill must suppress the generation offer"
     );
+}
+
+#[test]
+fn required_setup_proof_replays_legacy_evidence_as_a_journey() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    p.prove().unwrap().unwrap();
+    let result = setup::prove(&p.store, &p.repo);
+    let proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    assert!(
+        matches!(&result, Ok(step) if step.state == "succeeded")
+            && proof["e04_proof"]["end_state"] == "opened"
+            && proof["e04_proof"]["writes"] == false
+            && proof["e04_proof"]["journey_stdout"].is_string(),
+        "strict setup must retain a journey even after a legacy setup run: {result:?}, {proof:?}"
+    );
+}
+
+#[test]
+fn required_setup_proof_rejects_missing_invalid_or_overwritten_journey() {
+    for (case, observation, cleanup) in [
+        ("missing", "", "pass"),
+        ("invalid", "print('invalid JSON')", "pass"),
+        ("unchecked", r#"print('{"end_state":"opened","writes":true}')"#, "pass"),
+        ("overwritten", r#"print('{"end_state":"opened","writes":false}')"#,
+            r#"(out / 'evidence.stdout').write_text('{"end_state":"different","writes":false}')"#),
+    ] {
+        let p = Project::new();
+        p.declare(cleanup, "change", true);
+        let script = p.repo.join("fixture.py");
+        let source = fs::read_to_string(&script).unwrap();
+        let source = source.lines().map(|line| {
+            if line.trim_start().starts_with("print(") {
+                format!("    {observation}")
+            } else {
+                line.to_owned()
+            }
+        }).collect::<Vec<_>>().join("\n");
+        fs::write(script, source).unwrap();
+        let result = setup::prove(&p.store, &p.repo);
+        assert!(
+            matches!(&result, Err(e) if e.kind == "missing_check")
+                && verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"] == "FAIL",
+            "strict setup must reject {case} journey evidence: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn required_setup_proof_accepts_registered_writer_checkout_only() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    git(&p.repo, &["add", "."]);
+    git(&p.repo, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "add driver"]);
+    let writers = p.store.join("writer-worktrees");
+    let writer = writers.join("prove-unit");
+    fs::create_dir_all(&writers).unwrap();
+    git(&p.repo, &["worktree", "add", "--detach", writer.to_str().unwrap(), "HEAD"]);
+    let result = setup::prove(&p.store, &writer);
+    assert!(
+        matches!(&result, Ok(step) if step.state == "succeeded")
+            && verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"] == "PASS",
+        "strict setup must accept the registered writer layout: {result:?}"
+    );
+    let impostor = writers.join("unregistered");
+    fs::create_dir_all(&impostor).unwrap();
+    git(&impostor, &["init", "-q"]);
+    assert!(setup::prove(&p.store, &impostor).is_err());
+
+    let nested = p.store.join("verify/unexpected");
+    git(&p.repo, &["worktree", "add", "--detach", nested.to_str().unwrap(), "HEAD"]);
+    let result = setup::prove(&p.store, &nested);
+    assert!(result.is_err(), "the evidence tree may not contain a verification checkout");
 }
 
 #[test]
@@ -726,4 +807,109 @@ fn cli_setup_cancel_stops_the_active_driver() {
         .any(|s| s.id == "verify-harness" && s.state == "cancelled"));
     assert!(!p.temp.path().join("driver-finished").exists());
     assert!(verify_harness::proof(&p.store).unwrap().is_none());
+}
+
+#[test]
+fn cli_setup_cancel_runs_cleanup_after_launch() {
+    use std::{thread, time::{Duration, Instant}};
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    fs::write(p.repo.join("fixture.py"), r#"
+import pathlib, sys, time
+stage = sys.argv[1]
+if stage == 'launch':
+    pathlib.Path('../resource').touch()
+elif stage == 'doctor':
+    pathlib.Path('../doctor-started').touch()
+    time.sleep(5)
+elif stage == 'cleanup':
+    pathlib.Path('../resource').unlink()
+    pathlib.Path('../cleaned').touch()
+"#).unwrap();
+    let (cancel, start) = thread::scope(|scope| {
+        let start = scope.spawn(|| p.cli_setup());
+        let ready = p.temp.path().join("doctor-started");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.is_file() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ready.is_file(), "fixture must reach Doctor after Launch");
+        let cancel = proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .args(["orch", "--store"]).arg(&p.store)
+            .args(["setup", "cancel", "verify-harness"])
+            .env("AXIOM_HOME", p.temp.path()).output().unwrap();
+        (cancel, start.join().unwrap())
+    });
+    assert!(
+        cancel.status.success() && start.status.success()
+            && p.temp.path().join("cleaned").is_file()
+            && !p.temp.path().join("resource").exists()
+            && setup::status(&p.store).unwrap().iter().any(|s| s.id == "verify-harness" && s.state == "cancelled")
+            && verify_harness::proof(&p.store).unwrap().is_none(),
+        "cancelling Doctor must clean up the launched resource and retain the cancelled state: {cancel:?}, {start:?}"
+    );
+}
+
+fn declare_repro_adapter(p: &Project, feature: &str, failing: bool) {
+    p.declare("pass", "change", true);
+    let declaration = p.repo.join(".axiom/verify-project.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&declaration).unwrap()).unwrap();
+    spec["features"]["safe"] = json!({"name":"Safe","purpose":"Inspect a fixture.","entry":"Run safe."});
+    spec["harmless_feature"] = json!(feature);
+    for stage in ["bring_up", "drive_ui", "drive_feature", "inspect_state", "screenshot", "record", "cleanup"] {
+        spec["adapter"][stage] = json!([common::python(), "adapter.py", stage, feature, failing.to_string()]);
+    }
+    fs::write(declaration, spec.to_string()).unwrap();
+    fs::write(p.repo.join("adapter.py"), r#"
+import os, pathlib, sys
+stage, feature, failing = sys.argv[1:]
+assert os.environ['AXIOM_VERIFY_FEATURE'] == feature
+out = pathlib.Path(os.environ['AXIOM_VERIFY_OUT'])
+with (out / 'steps').open('a') as stream:
+    print(stage, file=stream)
+if stage == 'drive_ui' and failing == 'true':
+    sys.exit(1)
+if stage == 'record':
+    (out / 'proof.txt').write_text('adapter drove ' + feature)
+if stage == 'cleanup':
+    (out / 'cleanup-done').touch()
+"#).unwrap();
+}
+
+#[test]
+fn repro_enablement_rejects_failing_declared_adapter() {
+    let p = Project::new();
+    declare_repro_adapter(&p, "open", true);
+    let proof = p.prove().unwrap().unwrap();
+    assert_eq!(proof["e04_proof"]["status"], "PASS");
+    let result = verify_harness::repro_enabled(&p.store, &p.repo);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "missing_check"),
+        "ordinary setup PASS must not enable a failing repro adapter: {result:?}"
+    );
+}
+
+#[test]
+fn repro_enablement_uses_retained_adapter_proof_of_selected_feature() {
+    let p = Project::new();
+    declare_repro_adapter(&p, "safe", false);
+    let proof = p.prove().unwrap().unwrap();
+    let result = verify_harness::repro_enabled(&p.store, &p.repo);
+    assert!(
+        result.is_ok() && proof["feature"] == "open",
+        "repro enablement must prove the declared harmless feature through the adapter: {result:?}"
+    );
+    let adapter_proof = &proof["repro_adapter"];
+    let path = p.store.join(adapter_proof["artifact"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "adapter drove safe");
+    let steps = fs::read_to_string(path.with_file_name("steps")).unwrap();
+    assert_eq!(steps.lines().collect::<Vec<_>>(), ["bring_up", "drive_ui", "drive_feature",
+        "inspect_state", "screenshot", "record", "cleanup"]);
+    assert!(path.with_file_name("cleanup-done").is_file());
+    fs::write(&path, "changed observation").unwrap();
+    assert!(verify_harness::repro_enabled(&p.store, &p.repo).is_err());
+    let _ = p.prove().unwrap().unwrap();
+    assert!(verify_harness::repro_enabled(&p.store, &p.repo).is_ok());
+    fs::write(p.repo.join("adapter.py"), "raise SystemExit(1)\n").unwrap();
+    assert!(verify_harness::repro_enabled(&p.store, &p.repo).is_err());
 }

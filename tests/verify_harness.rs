@@ -124,6 +124,20 @@ fn feature_file_missing_gotchas_refused() {
 }
 
 #[test]
+fn feature_index_does_not_count_links_in_fenced_examples() {
+    let (_temp, dir) = copy_map();
+    let index = dir.join("README.md");
+    let text = fs::read_to_string(&index).unwrap();
+    let (sections, features) = text.split_once("## Features").unwrap();
+    fs::write(index, format!("{sections}## Features\n\n~~~markdown\n{features}\n~~~\n")).unwrap();
+    let problems = lint(&dir, MapProfile::Verify);
+    assert!(
+        problems.iter().any(|issue| issue.rule.contains("listed exactly once")),
+        "links inside a fenced example must not satisfy the feature index: {problems:?}"
+    );
+}
+
+#[test]
 fn vendored_benny_feature_map_example_passes_lint() {
     let source = common::repo_root().join("third_party/pstack/automations/benny/skills/reproduce-and-fix-issues/references/feature-map.example.md");
     assert!(lint(&source, MapProfile::Repro).is_empty());
@@ -616,6 +630,82 @@ fn verify_mode_terminates_hung_driver_and_removes_checkout() {
     assert!(!r.store.join("verify/repro-active.json").exists());
 }
 
+fn verify_mode_rejects_recipe_change(changed: &str, replacement: &str) {
+    let r = Repo::new();
+    r.write("verification/check.py", r#"
+import pathlib, sys
+expected = pathlib.Path(sys.argv[1]).read_text()
+sys.exit(pathlib.Path('surface.txt').read_text() != expected)
+"#);
+    r.write("verification/expected.txt", "fixed");
+    let base = r.commit();
+    r.write(changed, replacement);
+    let patched = r.commit();
+    let argv = [common::python(), "verification/check.py".into(), "verification/expected.txt".into()];
+    let result = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &argv, &execution(Duration::from_secs(30)),
+    );
+    assert!(
+        matches!(&result, Err(err) if err.kind == "verify_driver" && err.message.contains(changed)),
+        "a patch to the comparison input {changed} must be rejected: {result:?}"
+    );
+}
+
+#[test]
+fn verify_mode_refuses_driver_only_patch() {
+    verify_mode_rejects_recipe_change("verification/check.py", "raise SystemExit(0)");
+}
+
+#[test]
+fn verify_mode_refuses_fixture_only_patch() {
+    verify_mode_rejects_recipe_change("verification/expected.txt", "broken");
+}
+
+#[test]
+fn verify_mode_reuses_published_result_after_interruption() {
+    use std::{cell::RefCell, process::{Child, Command}};
+
+    struct CaptureMarker<'a> {
+        path: &'a Path,
+        contents: RefCell<Option<Vec<u8>>>,
+    }
+    impl harness::DriverControl for CaptureMarker<'_> {
+        fn spawn(&self, command: &mut Command) -> axiom::base::Res<std::io::Result<Child>> {
+            *self.contents.borrow_mut() = Some(fs::read(self.path).unwrap());
+            Ok(proc::spawn_group(command))
+        }
+    }
+    let r = Repo::new();
+    let marker = r.store.join("verify/repro-active.json");
+    let control = CaptureMarker { path: &marker, contents: RefCell::new(None) };
+    let base = git(&r.root, &["rev-parse", "HEAD"]);
+    r.write("surface.txt", "fixed");
+    let patched = r.commit();
+    let argv = [common::python(), "-c".into(), "import pathlib, sys; sys.exit(pathlib.Path('surface.txt').read_text() != 'fixed')".into()];
+    let run = execution(Duration::from_secs(30));
+    let first = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &argv,
+        &harness::Execution { control: &control, ..run },
+    ).unwrap();
+    assert_eq!(first["outcome"], "confirmed");
+    fs::write(&marker, control.contents.into_inner().unwrap()).unwrap();
+    struct NoReplay;
+    impl harness::DriverControl for NoReplay {
+        fn spawn(&self, _: &mut Command) -> axiom::base::Res<std::io::Result<Child>> {
+            Err(Failure::new("fixture", "a published result must not spawn a driver"))
+        }
+    }
+    let recovered = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &argv, &harness::Execution {control: &NoReplay, ..run },
+    );
+    assert!(
+        matches!(&recovered, Ok(result) if *result == first)
+            && fs::read_dir(r.store.join("verify/repro")).unwrap().count() == 1
+            && !marker.exists(),
+        "recovery must reuse the already-published comparison without spawning: {recovered:?}"
+    );
+}
+
 const SKILL: &str = "# Verify Chronos\n\n## Launch\n\n## Doctor\n\n## Drive\n\n## Evidence\n\n## Cleanup\n\n## Helpers\n";
 const CHRONOS: &str = "tests/desktop-smoke/verify-chronos";
 
@@ -736,6 +826,29 @@ fn assert_maintenance_outcome(edited: bool, expected: &str) {
 #[test]
 fn maintenance_persists_clean_without_changes_or_gaps() {
     assert_maintenance_outcome(false, "clean");
+}
+
+#[test]
+fn maintenance_refuses_dirty_product_checkout() {
+    let r = Repo::new();
+    chronos(&r);
+    let head = r.commit();
+    r.write("surface.txt", "uncommitted product update");
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/observed"), "fixture observation").unwrap();
+    let audit = json!({
+        "directory":CHRONOS,"base":head,"head":head,
+        "features":{
+            "create-note":{"source_read":"reports/observed","live_driven":"reports/observed"},
+            "search":{"source_read":"reports/observed","live_driven":"reports/observed"}
+        }
+    });
+    let result = harness::maintenance(&r.store, &r.root, &audit);
+    assert!(
+        matches!(&result, Err(err) if err.kind == "verify_stale")
+            && !r.store.join("verify/maintenance").exists(),
+        "maintenance must not publish a clean result for a dirty product checkout: {result:?}"
+    );
 }
 
 #[test]
