@@ -31,7 +31,7 @@ fn routine(enabled: bool) -> Routine {
     Routine {
         id: "test".into(),
         project_dir: ".".into(),
-        wish: "test wish".into(),
+        wish: "Fix the test fixture".into(),
         enabled,
         schedule: Some(Schedule {
             every_minutes: 1,
@@ -913,7 +913,7 @@ fn start_is_accepted_during_quit() {
     };
     s.quit(true).unwrap();
     let start = client.start(StartRequest {
-        wish: "during quit".into(),
+        wish: "Investigate the shutdown fixture".into(),
         cwd: temp.path().to_string_lossy().into(),
         need_bytes: Some(u64::MAX),
         ..Default::default()
