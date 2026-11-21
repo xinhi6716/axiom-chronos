@@ -36,22 +36,22 @@ fn review_chart_rejects_model_actions_even_with_brackets() {
 
 #[test]
 fn review_sync_uses_the_parent_that_introduced_the_ledger() {
-    let (repo, mut record) = moved_fixture();
-    let old = repo.git(&["rev-parse", "HEAD~2"]);
-    record.previous_sync = Some(old.clone());
-    record.commits_read = vec![record.sync_commit.clone()];
-    record.rerun = record.as_is.clone();
-    record.broken_rerun = vec![("Fenced".into(), "breaks".into())];
+    let (repo, record) = fixture_with_model();
+    repo.write("src/lease.rs", "pub fn claim() { /* change */ }\n");
+    let advance = repo.commit("covered change");
+    let old = record.sync_commit;
     repo.write("tests/formal/sync.toml", &format!(
-        "[[model]]\nname = \"Lease\"\ncovered = [\"src/lease.rs\"]\nsync_commit = \"{}\"\n",
-        record.sync_commit
+        "[[model]]\nname = \"Lease\"\ncovered = [\"src/lease.rs\"]\nsync_commit = \"{advance}\"\nprevious_sync = \"{old}\"\noutcomes = [\"in_sync\"]\ncommits_read = [\"{advance}\"]\n[model.as_is]\nFenced = \"holds\"\n[model.rerun]\nFenced = \"holds\"\n[model.broken_rerun]\nFenced = \"breaks\"\n"
     ));
     repo.commit("publish advanced ledger");
     repo.git(&["switch", "-c", "official", &old]);
     repo.write("src/other.rs", "pub fn other() { /* official change */ }\n");
     repo.commit("official change without ledger");
     repo.git(&["merge", "--no-ff", "--no-edit", "main"]);
-    assert_eq!(refusal_code(&repo, &record), "accepted", "a second-parent import must retain the original sync advance and its evidence");
+    assert!(repo.git(&["ls-tree", "HEAD^1", "--", "tests/formal/sync.toml"]).is_empty());
+    let ledger = std::fs::read_to_string(repo.join("tests/formal/sync.toml")).expect("merged ledger");
+    let mut record = sync::parse(&ledger).expect("valid merged ledger").pop().expect("merged record");
+    assert_eq!(sync::validate(repo.path(), &record, &["Fenced"]), Ok(()), "a second-parent import must retain the original sync advance and its evidence");
     record.previous_sync = None;
     record.rerun.clear();
     assert_eq!(refusal_code(&repo, &record), "sync_move_without_rerun", "a second-parent import cannot hide a missing rerun");
