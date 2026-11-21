@@ -538,6 +538,7 @@ fn preview_corrupt_pdf_is_unavailable() {
     }
 }
 static OPEN_ENV: Mutex<()> = Mutex::new(());
+const OPENER_CHILD: &str = "desktop::ux::real::paper_accept::configured_opener_child";
 struct RestoreEnv(Option<std::ffi::OsString>);
 impl Drop for RestoreEnv {
     fn drop(&mut self) {
@@ -547,46 +548,68 @@ impl Drop for RestoreEnv {
         }
     }
 }
+
+fn wait_for_opener_file(path: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+#[ignore = "run only as the configured fake PDF opener"]
+fn configured_opener_child() {
+    let args: Vec<_> = std::env::args_os().collect();
+    let [_, exact, name, ignored, record_flag, record, pdf_flag, pdf] = args.as_slice() else {
+        return;
+    };
+    if exact != "--exact"
+        || name != OPENER_CHILD
+        || ignored != "--ignored"
+        || record_flag != "--skip"
+        || pdf_flag != "--skip"
+    {
+        return;
+    }
+    let record = Path::new(record);
+    let pdf = Path::new(pdf);
+    let pending = record.with_extension("pending");
+    let staged = record.with_extension("staged");
+    fs::write(&pending, pdf.to_str().unwrap()).unwrap();
+    fs::rename(pending, &staged).unwrap();
+    assert!(
+        wait_for_opener_file(&record.with_extension("publish")),
+        "the test did not release the staged opener record"
+    );
+    fs::rename(staged, record).unwrap();
+}
+
 #[test]
 fn open_pdf_uses_configured_opener() {
     let _guard = OPEN_ENV.lock().unwrap_or_else(|error| error.into_inner());
     let _restore = RestoreEnv(std::env::var_os("AXIOM_OPEN_CMD"));
     let r = Rig::new();
     let record = r.home.path().join("open-argv.txt");
-    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python.exe".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let recorder = r#"
-import pathlib, sys, time
-record = pathlib.Path(sys.argv[1])
-pending = record.with_suffix('.pending')
-publish = record.with_suffix('.publish')
-pending.write_text(sys.argv[2], encoding='utf-8')
-deadline = time.monotonic() + 5
-while not publish.exists():
-    if time.monotonic() >= deadline:
-        raise SystemExit('opener record was not released')
-    time.sleep(0.02)
-pending.replace(record)
-"#;
-    let argv = [python.as_str(), "-c", recorder, record.to_str().unwrap()];
+    let executable = std::env::current_exe().unwrap();
+    let argv = [
+        executable.to_str().unwrap(),
+        "--exact",
+        OPENER_CHILD,
+        "--ignored",
+        "--skip",
+        record.to_str().unwrap(),
+        "--skip",
+    ];
     std::env::set_var("AXIOM_OPEN_CMD", serde_json::to_string(&argv).unwrap());
     assert_eq!(r.paper.open_pdf(SESSION).unwrap_err().kind, "no_pdf");
     let pdf = r.pdf("pdf/sample.pdf");
     r.paper.open_pdf(SESSION).unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let wait_for = |path: &Path| {
-        while !path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        path.exists()
-    };
-    let staged = wait_for(&record.with_extension("pending"));
+    let staged = wait_for_opener_file(&record.with_extension("staged"));
     let unpublished = !record.exists();
     fs::write(record.with_extension("publish"), []).unwrap();
     assert!(
@@ -598,7 +621,7 @@ pending.replace(record)
         "the opener record must stay unpublished until the staged write is released"
     );
     assert!(
-        wait_for(&record),
+        wait_for_opener_file(&record),
         "the configured opener must publish its argument record"
     );
     assert_eq!(
