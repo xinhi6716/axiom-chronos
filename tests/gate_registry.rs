@@ -1449,6 +1449,7 @@ fn prompt_and_core_packet_budgets_are_registered() {
         ("engine/roles/self-check.md", 995),
         ("engine/roles/verifier.md", 216),
         ("engine/skills/research/SKILL.md", 3566),
+        ("engine/skills/wish/BATCH.md", 1260),
         ("engine/skills/wish/SKILL.md", 8072),
     ] {
         let caps: Vec<_> = entries(&data)
