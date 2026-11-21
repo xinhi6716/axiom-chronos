@@ -1,11 +1,11 @@
 {
   "mode": "change",
-  "surface": "Chronos desktop",
+  "surface": "desktop",
   "commands": {
     "launch": ["desk-drive", "--verify-context", "health", "relaunch"],
     "doctor": ["desk-drive", "--verify-context", "health", "doctor"],
     "drive": ["desk-drive", "--verify-context", "act", "key", "tab"],
-    "evidence": ["desk-drive", "--verify-context", "inspect", "screenshot", "@artifact"],
+    "evidence": ["desk-drive", "--verify-context", "inspect", "journey", "@artifact"],
     "cleanup": ["desk-drive", "--verify-context", "health", "cleanup"]
   },
   "artifact": "chronos.png",

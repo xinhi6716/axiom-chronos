@@ -2,6 +2,8 @@
 mod drive;
 #[path = "isolation_support/keys.rs"]
 mod keys;
+#[path = "isolation_support/session_watch.rs"]
+mod session_watch;
 
 #[cfg(windows)]
 #[path = "release_support/mod.rs"]
@@ -20,6 +22,135 @@ fn parsed(list: &[&str]) -> Result<Command, String> {
 }
 fn tool() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_desk-drive"))
+}
+
+#[test]
+fn shipped_driver_matches_desktop_surface() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    assert_eq!(spec["surface"], "desktop", "the desktop unit must select the shipped driver");
+}
+
+#[test]
+fn chronos_journey_contract_has_observed_end_state_and_effects() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    let run = tempfile::tempdir().unwrap();
+    let artifact = run.path().join(spec["artifact"].as_str().unwrap());
+    let result = drive::record_journey(&artifact, || Ok((100, 75, b"fake PNG".to_vec())));
+    assert!(result.is_ok(), "successful fake observation must emit journey JSON: {result:?}");
+    let evidence: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+    let end = evidence["end_state"].as_str().unwrap();
+    assert!(end.contains("100") && end.contains("75"), "end state must describe the observed frame");
+    assert_eq!(evidence["writes"].as_bool(), Some(false), "the Tab journey is read-only");
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"fake PNG");
+    assert!(drive::record_journey(&artifact, || Ok((100, 75, b"replacement".to_vec()))).is_err());
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"fake PNG", "an evidence retry must not replace the retained PNG");
+    assert_eq!(spec["commands"]["evidence"][2], "inspect");
+    assert_eq!(spec["commands"]["evidence"][3], "journey");
+    let absent = run.path().join("failed.png");
+    assert!(drive::record_journey(&absent, || Err("isolated observation failed".into())).is_err());
+    assert!(!absent.exists(), "failed observation cannot leave an artifact");
+}
+
+#[test]
+fn relaunch_never_uses_a_locked_stale_perf_log() {
+    let run = tempfile::tempdir().unwrap();
+    let old = run.path().join("perf.jsonl");
+    let records = b"{\"t\":\"first_frame\"}\n{\"t\":\"content_ready\"}\n";
+    std::fs::write(&old, records).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let _locked = options.open(&old).unwrap();
+    let first = drive::fresh_launch_dir(run.path());
+    assert!(first.is_ok(), "locked stale data must allow a fresh launch path: {first:?}");
+    let first = first.unwrap();
+    let second = drive::fresh_launch_dir(run.path()).unwrap();
+    assert_ne!(first.path(), second.path(), "two launches must have distinct log paths");
+    assert!(!first.path().join("perf.jsonl").exists());
+    assert_eq!(std::fs::read(&old).unwrap(), records);
+}
+
+#[test]
+fn session_watch_retains_a_violation_between_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("isolation-error");
+    let mut samples = [Ok(()), Err("transient foreground violation".to_owned()), Ok(())].into_iter();
+    let mut exited = [false, false, true].into_iter();
+    let result = session_watch::observe_until_exit(&record, || samples.next().unwrap(), || Ok(exited.next().unwrap()));
+    assert_eq!(
+        session_watch::read_optional(&record).ok().flatten().as_deref(), Some("transient foreground violation"),
+        "later evidence must be able to read a vanished violation from disk"
+    );
+    assert_eq!(result.unwrap_err(), "transient foreground violation");
+    #[cfg(windows)]
+    exercise_windowless_supervisor();
+}
+
+#[cfg(windows)]
+fn exercise_windowless_supervisor() {
+    use std::fs;
+    let run = tempfile::tempdir().unwrap();
+    let session_dir = run.path().join("desk-drive");
+    let fake = run.path().join("fake-chronos.cmd");
+    let stop = run.path().join("finish-fake");
+    struct Stop(std::path::PathBuf);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.0, []);
+        }
+    }
+    fs::write(&fake, format!("@echo off\r\nfor /L %%x in (1,1,1000000) do @if exist \"{}\" exit /b 0\r\n", stop.display())).unwrap();
+    let _stop = Stop(stop);
+    let command = |argv: &[&str]| axiom::base::proc::cmd(tool())
+        .arg("--session").arg(&session_dir).arg("--exe").arg(&fake).args(argv).output().unwrap();
+    let launched = command(&["navigate", "open", "mini"]);
+    assert!(launched.status.success(), "real CLI must supervise a windowless fake: {}",
+        String::from_utf8_lossy(&launched.stderr));
+    let session = drive::Session::load(&session_dir).unwrap();
+    let root = session.launch_dir(&session_dir).unwrap().unwrap();
+    fs::write(&session.perf_log, b"{\"t\":\"first_frame\"}\n{\"t\":\"content_ready\"}\n").unwrap();
+    let perf = command(&["perf", "record"]);
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    let fake_image = std::env::var_os("ComSpec").expect("cmd.exe path for the batch fixture");
+    let verify_stage = |stage: &str| {
+        let argv = spec["commands"][stage].as_array().unwrap();
+        axiom::base::proc::cmd(tool())
+            .env("AXIOM_VERIFY_OUT", run.path()).env("AXIOM_VERIFY_FEATURE", "mini")
+            .env("DESK_DRIVE_EXE", &fake_image)
+            .args(argv.iter().skip(1).map(|arg| arg.as_str().unwrap())).output().unwrap()
+    };
+    let drive_without_mini = verify_stage("drive");
+    let capture_without_mini = verify_stage("evidence");
+    fs::write(root.join("isolation-error"), "transient foreground violation").unwrap();
+    let evidence = verify_stage("evidence");
+    let cleanup = command(&["health", "cleanup"]);
+    assert!(perf.status.success(), "a separate command must reach the live supervisor: {}\nFake stderr: {}",
+        String::from_utf8_lossy(&perf.stderr),
+        fs::read_to_string(session_dir.join("evidence/stderr.log")).unwrap_or_default());
+    assert!(String::from_utf8_lossy(&perf.stdout).contains("content_ready: yes"));
+    let mut missing_mini_errors = Vec::new();
+    for (stage, output) in [("drive", drive_without_mini), ("evidence", capture_without_mini)] {
+        let error = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() || !error.contains("no visible Mini window") || !output.stdout.is_empty() {
+            missing_mini_errors.push(format!("{stage}: {error}"));
+        }
+    }
+    assert!(missing_mini_errors.is_empty(),
+        "the shipped drive and evidence commands must require the session's Mini window: {missing_mini_errors:?}");
+    assert!(!evidence.status.success() && String::from_utf8_lossy(&evidence.stderr).contains("transient foreground violation"),
+        "the shipped journey command must reject persisted window violations: {}", String::from_utf8_lossy(&evidence.stderr));
+    assert!(evidence.stdout.is_empty() && !run.path().join("chronos.png").exists());
+    assert!(!cleanup.status.success() && String::from_utf8_lossy(&cleanup.stderr).contains("transient foreground violation"));
+    assert!(!session_dir.join("session.json").exists());
+    assert!(session_dir.join("evidence/perf.jsonl").is_file());
+    assert!(root.join("monitor-done").is_file());
 }
 
 #[test]
@@ -194,6 +325,7 @@ fn session_in(dir: &std::path::Path) -> drive::Session {
         perf_log: dir.join("perf.jsonl"),
         stderr_log: dir.join("stderr.log"),
         place: "secondary".into(),
+        window_role: axiom::desktop::targets::place::WindowRole::Main,
     }
 }
 
@@ -311,7 +443,6 @@ fn relaunch_distinguishes_missing_from_corrupt_session() {
         "relaunch must treat a corrupt session as an error, not an empty slot: {result:?}");
 }
 
-#[cfg(windows)]
 #[test]
 fn prototype_cli_refuses_mismatched_scope_before_spawning() {
     let temp = tempfile::tempdir().unwrap();
@@ -327,13 +458,10 @@ fn prototype_cli_refuses_mismatched_scope_before_spawning() {
         "the real prototype command must reject a mismatched arena before spawning: {error}");
 }
 
-#[cfg(windows)]
 #[test]
 fn running_command_holds_the_session_lease() {
     let dir = tempfile::tempdir().unwrap();
-    let lease = std::fs::File::options().read(true).write(true).create_new(true)
-        .open(dir.path().join(".desk-drive.lock")).unwrap();
-    lease.lock().unwrap();
+    let lease = drive::session_lease(dir.path()).unwrap();
     let result = || {
         let output = axiom::base::proc::cmd(tool()).arg("--session").arg(dir.path())
             .args(["health", "cleanup"]).output().unwrap();

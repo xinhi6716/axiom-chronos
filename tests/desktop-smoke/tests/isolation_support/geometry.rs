@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+use axiom::desktop::targets::place::WindowRole;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub rect: (i32, i32, i32, i32),
@@ -54,6 +56,24 @@ pub struct WinInfo {
     pub rect: (i32, i32, i32, i32),
     pub visible: bool,
 }
+
+pub fn select_window(
+    windows: &[WinInfo], pid: u32, wanted: WindowRole,
+    role_of: impl Fn(usize) -> Option<WindowRole>,
+) -> Result<usize, String> {
+    let name = match wanted { WindowRole::Main => "main", WindowRole::Mini => "Mini" };
+    let mut matches = windows.iter().filter(|window| {
+        let (left, top, right, bottom) = window.rect;
+        window.pid == pid && window.visible && left < right && top < bottom
+            && role_of(window.hwnd) == Some(wanted)
+    });
+    match (matches.next(), matches.next()) {
+        (Some(window), None) => Ok(window.hwnd),
+        (None, _) => Err(format!("no visible {name} window for pid {pid}")),
+        _ => Err(format!("multiple visible {name} windows for pid {pid}")),
+    }
+}
+
 pub fn window_violations(
     windows: &[WinInfo],
     monitors: &[Monitor],

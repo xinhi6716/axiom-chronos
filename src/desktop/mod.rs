@@ -367,7 +367,10 @@ pub fn run(options: Options) -> i32 {
                     cx.spawn(async move |cx| {
                         // SetWindowPos can synchronously invoke gpui callbacks, so
                         // do not hold an App borrow while using the native HWND.
-                        let result = targets::place::verify_and_show(&chosen, selected_display_id, default_size, &displays, scale, &previous_windows);
+                        let result = targets::place::verify_and_show(
+                            &chosen, selected_display_id, default_size, &displays, scale, &previous_windows,
+                            targets::place::WindowRole::Main,
+                        );
                         let _ = cx.update(|cx| {
                             if let Err(error) = result {
                                 eprintln!("placement {placement_name} failed: {error}");

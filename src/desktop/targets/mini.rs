@@ -122,8 +122,9 @@ pub(crate) fn open_window(
   let scale = handle.update(cx, |_, window, _| window.scale_factor()).unwrap_or(1.);
   let displays = place::display_infos(cx);
   cx.spawn(async move |cx| {
-   let result = place::verify_and_show(&chosen, display_id, window_size, &displays, scale, &previous_windows)
-    .map_err(|error| Failure::new("window_open", format!("placement {chosen:?} failed: {error}")));
+   let result = place::verify_and_show(
+    &chosen, display_id, window_size, &displays, scale, &previous_windows, place::WindowRole::Mini,
+   ).map_err(|error| Failure::new("window_open", format!("placement {chosen:?} failed: {error}")));
    let _ = cx.update(|cx| finish_placement(handle, result, on_failure, cx));
   }).detach();
  }
