@@ -722,6 +722,8 @@ fn cli_uses_baseline_when_no_record_exists() {
 
 #[test]
 fn a_two_thousand_line_diff_takes_under_one_second() {
+    use std::time::Instant;
+
     let repo = Repo::new();
     repo.write("src/lib.rs", "pub mod a; pub mod b; pub mod z;\n");
     repo.write("src/b.rs", "pub fn run() {}\n");
