@@ -37,7 +37,10 @@ pub(super) fn execute(
         return (Err(Failure::new("cancelled", "request cancelled")), false);
     }
     let digest = match (&job.store, &job.repo) {
-        (Some(store), Some(repo)) => crate::orch::digest(store, repo, None).unwrap_or_default(),
+        (Some(store), Some(repo)) => match crate::orch::digest(store, repo, None) {
+            Ok(digest) => digest,
+            Err(error) => return (Err(error), false),
+        },
         _ => String::new(),
     };
     if job.cancel.load(Ordering::Acquire) {
@@ -134,5 +137,33 @@ mod tests {
         assert!(!called);
         assert_eq!(first.unwrap(), second.unwrap());
         assert_eq!(fake.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_corrupt_store_digest_does_not_call_or_fill_the_summary_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("units.tsv"), "broken unit header\n").unwrap();
+        let expected = crate::orch::digest(dir.path(), dir.path(), None).unwrap_err();
+        let fake = Arc::new(Fake::default());
+        let mut model: Option<Arc<dyn Model>> = None;
+        let cache = Mutex::new(Cache::new());
+        let job = Job {
+            session: "broken".into(),
+            revision: 1,
+            choice: Choice::Luna,
+            lang: Lang::En,
+            store: Some(dir.path().into()),
+            repo: Some(dir.path().into()),
+            events: vec![],
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let (result, called) = execute(&job, &cache, &mut model, &|| Ok(fake.clone()));
+        let empty_key = Request::new(&job.session, job.lang, "", &job.events).key(job.choice);
+        assert_eq!(
+            (result.err(), called, model.is_some(), fake.0.load(Ordering::SeqCst),
+             cache.lock().unwrap().get(empty_key).is_some()),
+            (Some(expected), false, false, 0, false),
+            "a corrupt units.tsv must return the digest error without building, calling or caching a model"
+        );
     }
 }

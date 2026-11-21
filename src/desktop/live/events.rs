@@ -4,7 +4,7 @@ use crate::desktop::{
     model::LogLine,
     ux::events::{EventSummary, Notice, NoticeAction, NoticeKind, Tone},
 };
-use crate::orch::events::Event;
+use crate::base::events::Event;
 use serde_json::Value;
 use std::collections::HashSet;
 

@@ -1,9 +1,9 @@
 use crate::{
-    base::{Failure, Res},
+    base::{self, Failure, Res},
     desktop::ux::seams::{
         Connection, Controller, Frame, SessionKind, SessionStream, WorkerSession,
     },
-    service::{client::Client, Snapshot, WireEvent},
+    service::{client::Client, protocol::{SteerMessage, SteerRequest}, steer, Snapshot, WireEvent},
 };
 use std::{
     collections::HashMap,
@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-const REASON: &str = "The service protocol does not support taking control or sending input.";
 /// While subscribed, the worker waits this long for an event before it checks its commands again.
 const EVENT_WAIT_MS: u64 = 100;
 /// After the connection is lost, the worker waits this long (or for a command) before it reconnects.
@@ -24,6 +23,7 @@ pub(super) struct Entry {
     closed: bool,
     log: Vec<String>,
     gap: Option<u64>,
+    ticket: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -39,6 +39,11 @@ impl State {
     #[cfg(test)]
     pub(super) fn force_cursor(&mut self, cursor: u64) {
         self.cursor = cursor;
+    }
+    #[cfg(test)]
+    pub(super) fn seed_live(&mut self, snapshot: &Snapshot) {
+        self.snapshot(snapshot);
+        self.connection = Some(Connection::Live);
     }
     pub(super) fn frames(&self, id: &str, after: u64) -> Res<Vec<Frame>> {
         let entry = self.entries.get(id)
@@ -64,8 +69,17 @@ impl State {
         for wish in &snapshot.wishes {
             let Some(id) = &wish.session else { continue };
             let previous = old.remove(id);
-            let (mut frames, previous_log, mut gap) =
-                previous.map(|e| (e.frames, e.log, e.gap)).unwrap_or_default();
+            let closed = wish.state == "ended";
+            let (mut frames, previous_log, mut gap, ticket) = previous
+                .map(|entry| {
+                    let ticket = if changed || closed || entry.session.run != wish.handle {
+                        None
+                    } else {
+                        entry.ticket
+                    };
+                    (entry.frames, entry.log, entry.gap, ticket)
+                })
+                .unwrap_or_default();
             let log: Vec<String> = wish
                 .log
                 .iter()
@@ -112,10 +126,10 @@ impl State {
                         kind: SessionKind::Terminal,
                     },
                     frames,
-                    closed: wish.state == "ended"
-                        || (wish.ended_at.is_some() && wish.state != "waiting_for_space"),
+                    closed,
                     log,
                     gap,
+                    ticket,
                 },
             );
         }
@@ -161,6 +175,8 @@ pub struct ServiceSessions {
     home: PathBuf,
     pub(super) state: Arc<Mutex<State>>,
     worker: Mutex<Option<(mpsc::Sender<Command>, JoinHandle<()>)>>,
+    steer_client: String,
+    steer_operation: Mutex<()>,
 }
 impl ServiceSessions {
     pub fn new(home: PathBuf) -> Self {
@@ -168,8 +184,23 @@ impl ServiceSessions {
             home,
             state: Arc::new(Mutex::new(State::default())),
             worker: Mutex::new(None),
+            steer_client: format!("desktop-{}", base::unique()),
+            steer_operation: Mutex::new(()),
         }
     }
+    fn steer(&self, request: SteerRequest) -> Res<crate::service::protocol::SteerReply> {
+        steer::request(&self.home, &SteerMessage { request, client: self.steer_client.clone() })
+    }
+
+    fn check_ticket(&self, id: &str, ticket: &str) -> Res<()> {
+        let state = self.state.lock().unwrap();
+        let entry = live_entry(&state, id)?;
+        if entry.ticket.as_deref() != Some(ticket) {
+            return Err(Failure::new("not_controller", "Control not granted"));
+        }
+        Ok(())
+    }
+
     fn start(&self) {
         let mut worker = self.worker.lock().unwrap();
         if worker.is_none() {
@@ -254,10 +285,30 @@ impl Drop for ServiceSessions {
             let _ = tx.send(Command::Stop);
             let _ = worker.join();
         }
+        let owned_sessions: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.ticket.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for wish in owned_sessions {
+            let _ = self.steer(SteerRequest::ReleaseToDaemon { wish });
+        }
     }
 }
-fn unsupported() -> Failure {
-    Failure::new("unsupported", REASON)
+fn live_entry<'a>(state: &'a State, id: &str) -> Res<&'a Entry> {
+    let entry = state.entries.get(id)
+        .ok_or_else(|| Failure::new("not_found", "Session not found"))?;
+    if entry.closed {
+        return Err(Failure::new("not_running", "Session has ended"));
+    }
+    if state.connection != Some(Connection::Live) {
+        return Err(Failure::new("service_unavailable", "Session is disconnected"));
+    }
+    Ok(entry)
 }
 impl SessionStream for ServiceSessions {
     fn sessions(&self) -> Vec<WorkerSession> {
@@ -287,19 +338,62 @@ impl SessionStream for ServiceSessions {
             None => Connection::Closed,
         }
     }
-    fn controller(&self, _: &str) -> Controller {
-        Controller::Refused {
-            reason: REASON.into(),
+    fn controller(&self, id: &str) -> Controller {
+        let state = self.state.lock().unwrap();
+        match state.entries.get(id).and_then(|entry| entry.ticket.clone()) {
+            Some(ticket) => Controller::You { ticket },
+            None => Controller::Worker,
         }
     }
-    fn request_takeover(&self, _: &str) -> Res<String> {
-        Err(unsupported())
+    fn request_takeover(&self, id: &str) -> Res<String> {
+        let _operation = self.steer_operation.lock().unwrap();
+        let (instance, handle) = {
+            let state = self.state.lock().unwrap();
+            let entry = live_entry(&state, id)?;
+            if entry.ticket.is_some() {
+                return Err(Failure::new("busy", "Control already granted"));
+            }
+            (state.instance.clone(), entry.session.run.clone())
+        };
+        self.steer(SteerRequest::AttachSteer { wish: id.into() })?;
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.instance == instance && state.connection == Some(Connection::Live) {
+                if let Some(entry) = state.entries.get_mut(id)
+                    .filter(|entry| !entry.closed && entry.session.run == handle)
+                {
+                    let ticket = base::unique();
+                    entry.ticket = Some(ticket.clone());
+                    return Ok(ticket);
+                }
+            }
+        }
+        let message = match self.steer(SteerRequest::ReleaseToDaemon { wish: id.into() }) {
+            Ok(_) => "The session changed during take-over".into(),
+            Err(error) => format!(
+                "The session changed during take-over. Could not release control: {}",
+                error.message
+            ),
+        };
+        Err(Failure::new("session_changed", message))
     }
-    fn send_input(&self, _: &str, _: &str, _: &str) -> Res<()> {
-        Err(unsupported())
+    fn send_input(&self, id: &str, ticket: &str, text: &str) -> Res<()> {
+        let _operation = self.steer_operation.lock().unwrap();
+        self.check_ticket(id, ticket)?;
+        let reply = self.steer(SteerRequest::InjectInterjection { wish: id.into(), text: text.into() })?;
+        if reply.interjection.is_none() {
+            return Err(Failure::new("protocol", "The service did not confirm the input"));
+        }
+        Ok(())
     }
-    fn hand_back(&self, _: &str, _: &str) -> Res<()> {
-        Err(unsupported())
+    fn hand_back(&self, id: &str, ticket: &str) -> Res<()> {
+        let _operation = self.steer_operation.lock().unwrap();
+        self.check_ticket(id, ticket)?;
+        self.steer(SteerRequest::ReleaseToDaemon { wish: id.into() })?;
+        if let Some(entry) = self.state.lock().unwrap().entries.get_mut(id) {
+            entry.ticket = None;
+        }
+        Ok(())
     }
     fn reconnect(&self, id: &str) -> Res<()> {
         self.start();
