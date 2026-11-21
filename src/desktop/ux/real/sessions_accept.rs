@@ -44,6 +44,24 @@ impl Fixture {
     fn home(&self) -> &Path {
         self.home.path()
     }
+    fn start_running_session(&self, text: &str) -> String {
+        let home = self.home();
+        let client = Client::connect(home).unwrap();
+        let handle = client.start(StartRequest {
+            wish: text.into(),
+            cwd: home.to_string_lossy().into_owned(),
+            ..Default::default()
+        }).unwrap();
+        let mut session = None;
+        wait(|| {
+            session = client.snapshot().unwrap().wishes.iter()
+                .find(|wish| wish.handle == handle)
+                .filter(|wish| wish.state == "running" && !wish.log.is_empty())
+                .and_then(|wish| wish.session.clone());
+            session.is_some()
+        });
+        session.unwrap()
+    }
     fn stop(&mut self) {
         if let Some(server) = self.server.take() {
             let r = server.quit(true);
@@ -435,21 +453,7 @@ fn unavailable_service_reports_lost_and_reconnect_is_bounded() {
 fn takeover_input_handback_use_steer_protocol() {
     let fixture = Fixture::new();
     let home = fixture.home();
-    let client = Client::connect(home).unwrap();
-    let handle = client.start(StartRequest {
-        wish: "test desktop steering".into(),
-        cwd: home.to_string_lossy().into_owned(),
-        ..Default::default()
-    }).unwrap();
-    let mut session = String::new();
-    wait(|| {
-        session = client.snapshot().unwrap().wishes.iter()
-            .find(|wish| wish.handle == handle)
-            .filter(|wish| wish.state == "running" && !wish.log.is_empty())
-            .and_then(|wish| wish.session.clone())
-            .unwrap_or_default();
-        !session.is_empty()
-    });
+    let session = fixture.start_running_session("test desktop steering");
     if crate::goal::load(home, &session).unwrap().is_none() {
         crate::goal::open(home, &session, "test desktop steering", home.to_str()).unwrap();
     }
@@ -481,4 +485,30 @@ fn takeover_input_handback_use_steer_protocol() {
 
     let next = second.request_takeover(&session).expect("hand back releases daemon ownership");
     second.hand_back(&session, &next).unwrap();
+}
+
+#[test]
+fn dropping_production_sessions_releases_all_steering_tickets() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let sessions = [
+        fixture.start_running_session("first desktop steering session"),
+        fixture.start_running_session("second desktop steering session"),
+    ];
+    let first = super::wiring::production(home, home).sessions.unwrap();
+    let second = super::wiring::production(home, home).sessions.unwrap();
+
+    for session in &sessions {
+        wait(|| first.connection(session) == Connection::Live);
+        wait(|| second.connection(session) == Connection::Live);
+        first.request_takeover(session).unwrap();
+        assert_eq!(second.request_takeover(session).unwrap_err().kind, "attached_elsewhere");
+    }
+    drop(first);
+
+    for session in &sessions {
+        let result = second.request_takeover(session);
+        assert!(result.is_ok(), "dropping the production seam releases steering for {session}: {result:?}");
+        second.hand_back(session, &result.unwrap()).unwrap();
+    }
 }
