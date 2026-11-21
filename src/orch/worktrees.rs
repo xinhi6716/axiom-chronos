@@ -59,6 +59,35 @@ fn worktree_cmd(repo: &Path, before: &[&str], path: &Path, after: &[&str]) -> Re
     checked(run(repo, &args)?)
 }
 
+fn worktree_lock(repo: &Path, path: &Path, identity: Option<&str>) -> Res<(bool, bool)> {
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut entries = listed.split("\0\0").filter(|entry| {
+        entry
+            .split('\0')
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+            .is_some_and(|dir| ledger::normalize(Path::new(dir)) == path)
+    });
+    let Some(entry) = entries.next() else {
+        return Ok((false, false));
+    };
+    let matches = identity.is_some_and(|id| {
+        entry
+            .split('\0')
+            .any(|field| field.strip_prefix("locked ") == Some(id))
+    });
+    Ok((true, matches && entries.next().is_none()))
+}
+
+fn checkout_marker(path: &Path) -> Res<Option<String>> {
+    let dir = git(path, &["rev-parse", "--absolute-git-dir"])?;
+    match fs::read_to_string(Path::new(&dir).join("locked")) {
+        Ok(marker) => Ok(Some(marker.trim_end().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io(error)),
+    }
+}
+
 fn commit(repo: &Path, reference: &str) -> Res<String> {
     git(
         repo,
@@ -69,6 +98,95 @@ fn commit(repo: &Path, reference: &str) -> Res<String> {
             &format!("{reference}^{{commit}}"),
         ],
     )
+}
+
+const CANDIDATE_MOVED: &str = "candidate_moved";
+
+fn require_direct_ref(repo: &Path, reference: &str, symbolic_kind: &str) -> Res<()> {
+    let query = ["symbolic-ref", "--quiet", reference].map(OsStr::new);
+    let out = run(repo, &query)?;
+    match out.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => Err(Failure::new(
+            symbolic_kind,
+            format!("symbolic branch {reference} is not eligible"),
+        )),
+        _ => checked(out).map(|_| ()),
+    }
+}
+
+fn candidate_ref(repo: &Path, branch: &str) -> Res<String> {
+    let reference = format!("refs/heads/{branch}");
+    git(repo, &["check-ref-format", &reference])?;
+    let namespace = if cfg!(windows) {
+        branch.to_ascii_lowercase()
+    } else {
+        branch.to_owned()
+    };
+    if namespace == "integration" || namespace.starts_with("integration/") {
+        return Err(Failure::new(
+            "integration_ref",
+            "integration cannot be queued as a writer branch",
+        ));
+    }
+    Ok(reference)
+}
+
+fn require_candidate_tip(repo: &Path, reference: &str, tip: &str) -> Res<()> {
+    require_direct_ref(repo, reference, CANDIDATE_MOVED)?;
+    match git(repo, &["show-ref", "--verify", "--hash", "--", reference]) {
+        Ok(actual) if actual == tip => Ok(()),
+        Ok(_) => Err(Failure::new(
+            CANDIDATE_MOVED,
+            format!("{reference} changed after queueing; verify its current tip"),
+        )),
+        Err(error) if error.kind == "git" => {
+            let out = run(repo, &["show-ref", "--exists", reference].map(OsStr::new))?;
+            match out.status.code() {
+                Some(0) => Err(error),
+                Some(2) => Err(Failure::new(
+                    CANDIDATE_MOVED,
+                    format!("{reference} was deleted after queueing"),
+                )),
+                _ => checked(out).map(|_| ()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn advance(
+    repo: &Path,
+    integration: &str,
+    reference: &str,
+    tip: &str,
+    pre_ref: &str,
+    head: &str,
+) -> Res<()> {
+    require_direct_ref(repo, integration, "integration_ref")?;
+    require_direct_ref(repo, reference, CANDIDATE_MOVED)?;
+    let mut git = base::proc::cmd("git")
+        .args(["update-ref", "--stdin"])
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let commands = format!(
+        "option no-deref\nverify {reference} {}\noption no-deref\nupdate {integration} {head} {}\n",
+        tip, pre_ref
+    );
+    let sent = git
+        .stdin
+        .take()
+        .ok_or_else(|| io("git update-ref stdin is unavailable"))
+        .and_then(|mut pipe| pipe.write_all(commands.as_bytes()).map_err(io));
+    if let Err(error) = checked(git.wait_with_output().map_err(io)?) {
+        require_candidate_tip(repo, reference, tip)?;
+        return Err(error);
+    }
+    sent
 }
 
 fn oid(value: &str) -> bool {
@@ -244,6 +362,23 @@ fn cargo_check(repo: &Path, target: &Path, space: &Space) -> Res<()> {
         return Err(Failure::new("build_red", text(&output.stderr)));
     }
     Ok(())
+}
+
+fn real_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+    crate::orch::validation::integration_gate(store, repo, tree).map_err(|error| {
+        let ci_failure = error
+            .message
+            .strip_prefix("CI failure for ")
+            .and_then(|message| message.split_once(" on "))
+            .is_some_and(|(candidate, _)| {
+                candidate.strip_prefix("tree:").unwrap_or(candidate) == tree
+            });
+        if error.kind == "integration_gate" && ci_failure {
+            Failure::new("gate_red", error.message)
+        } else {
+            error
+        }
+    })
 }
 
 fn merge(repo: &Path, tip: &str) -> Res<()> {
