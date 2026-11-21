@@ -78,10 +78,145 @@ fn open(
 }
 
 #[gpui_kit::test]
+fn palette_confirms_with_modified_enter(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for keys in ["shift-enter", "ctrl-enter"] {
+        let (window, state) = ux_support::open(cx, Lang::En, demo::state(), Screen::Run);
+        let palette = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+        cx.update_window(window, |_, w, cx| w.press(palette, cx)).unwrap();
+        ux_support::capture(cx, window);
+        cx.update_window(window, |_, w, cx| w.input("tiled sheets", cx)).unwrap();
+        ux_support::capture(cx, window);
+        cx.update_window(window, |_, w, cx| w.press(keys, cx)).unwrap();
+        ux_support::capture(cx, window);
+        let closed = cx.update_window(window, |_, w, _| w.try_find("palette-scrim").is_none()).unwrap();
+        if !closed || state.read_with(cx, |s, _| s.view) != Screen::Memory {
+            failures.push(keys);
+        }
+    }
+    assert!(failures.is_empty(), "modified Enter must open the selected memory and close the palette: {failures:?}");
+}
+
+fn run_with_fake_commands(test: &str) -> bool {
+    const CHILD: &str = "AXIOM_COMPOSER_FAKE_COMMAND_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return true;
+    }
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let source = sandbox.path().join("fake.rs");
+    std::fs::write(&source, r###"
+fn main() {
+    use std::io::Read;
+    let cli = std::env::args().collect::<Vec<_>>();
+    let program = std::env::current_exe().unwrap();
+    match program.file_stem().and_then(|name| name.to_str()) {
+        Some("claude") => {
+            assert_eq!(cli.get(1).map(String::as_str), Some("-p"));
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).unwrap();
+            assert!(input.ends_with("Original fallback wish"));
+            println!("{}", r#"{"goal":"Optimizer subprocess proposal","scope":"Scope","limits":"Limits","acceptance":"Accept","ambiguities":[]}"#);
+        }
+        Some("gh") => {
+            assert_eq!(&cli[1..], ["issue", "view", "42", "--repo", "acme/repo", "--json", "number,title,body,url,labels"]);
+            println!("{}", r#"{"number":42,"title":"GitHub subprocess issue","body":"Issue body","url":"https://github.com/acme/repo/issues/42","labels":[]}"#);
+        }
+        _ => panic!("unexpected fake command: {cli:?}"),
+    }
+}
+"###).unwrap();
+    let claude = sandbox.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    let gh = sandbox.path().join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+    let compiler = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compiled = axiom::base::proc::cmd(compiler)
+        .arg(&source)
+        .arg("-o")
+        .arg(&claude)
+        .current_dir(sandbox.path())
+        .output()
+        .expect("compile the fake commands");
+    assert!(compiled.status.success(), "fake command compilation: {}", String::from_utf8_lossy(&compiled.stderr));
+    std::fs::copy(&claude, &gh).unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .current_dir(sandbox.path())
+        .env(CHILD, test)
+        .env("PATH", sandbox.path())
+        .env("AXIOM_HOME", home)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("AXIOM_CLAUDE_CMD", serde_json::json!([claude]).to_string())
+        .env("AXIOM_AGY_CMD", serde_json::json!([claude]).to_string())
+        .env("AXIOM_CODEX_CMD", serde_json::json!([claude]).to_string())
+        .output()
+        .expect("run the action with fake commands in an isolated process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{test} in the isolated test process:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
+}
+
+fn wait_for_action(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    mut complete: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        ux_support::capture(cx, window);
+        if complete(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui_kit::test]
+fn optimizer_action_uses_default_subprocess(cx: &mut TestAppContext) {
+    if !run_with_fake_commands("optimizer_action_uses_default_subprocess") {
+        return;
+    }
+    let mut state = demo::state();
+    state.ux.seams.optimizer = None;
+    state.ux.composer_prefill = Some("Original fallback wish".into());
+    let (window, _) = open(cx, Lang::En, state);
+    click(cx, window, "optimizer-run");
+    let has_proposal = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, _| w.try_find("optimizer-adopt").is_some()).unwrap()
+    };
+    wait_for_action(cx, window, has_proposal);
+    assert!(has_proposal(cx), "Optimize with no runner seam must render the default Claude subprocess proposal");
+    click(cx, window, "optimizer-adopt");
+    assert!(value(cx, window, "composer-wish").contains("Optimizer subprocess proposal"));
+}
+
+#[gpui_kit::test]
+fn github_action_uses_default_subprocess(cx: &mut TestAppContext) {
+    if !run_with_fake_commands("github_action_uses_default_subprocess") {
+        return;
+    }
+    let mut state = demo::state();
+    state.ux.seams.github = None;
+    let (window, _) = open(cx, Lang::En, state);
+    click(cx, window, "github-import");
+    set(cx, window, "github-import-field", "acme/repo#42");
+    click(cx, window, "github-import-go");
+    let has_draft = |cx: &mut TestAppContext| value(cx, window, "composer-wish").contains("GitHub subprocess issue");
+    wait_for_action(cx, window, has_draft);
+    assert!(has_draft(cx), "GitHub Import with no runner seam must insert the default gh subprocess draft");
+}
+
+#[gpui_kit::test]
 fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContext) {
-    for (lang, summary, review) in [
-        (Lang::En, "7 rounds per phase · Every member is metered", "Argon reviews in every round"),
-        (Lang::ZhTw, "每階段 7 輪 · 每位成員皆計量", "Argon 每輪都會審查"),
+    let mut legacy_controls = Vec::new();
+    for (lang, summary, review, legacy_link) in [
+        (Lang::En, "7 rounds per phase · Every member is metered", "Argon reviews in every round", "Change budgets in Settings"),
+        (Lang::ZhTw, "每階段 7 輪 · 每位成員皆計量", "Argon 每輪都會審查", "到設定調整預算"),
     ] {
         let (window, _) = open(cx, lang, demo::state());
         cx.update(|cx| {
@@ -102,7 +237,18 @@ fn research_shows_rounds_and_metering_without_member_caps(cx: &mut TestAppContex
             visible.iter().any(|line| line.text == summary),
             "advanced research must show only configured rounds and member metering: {visible:?}"
         );
+        let legacy_text = visible.iter().any(|line| {
+            line.text.contains("Fable $") || line.text.contains(legacy_link)
+        });
+        let legacy_ids = cx.update_window(window, |_, w, _| {
+            ["composer-budget-summary", "composer-budget-settings"]
+                .into_iter().filter(|id| w.try_find(*id).is_some()).collect::<Vec<_>>()
+        }).unwrap();
+        if legacy_text || !legacy_ids.is_empty() {
+            legacy_controls.push((lang, legacy_text, legacy_ids));
+        }
     }
+    assert!(legacy_controls.is_empty(), "advanced research must hide the legacy cap summary and Settings link in both languages: {legacy_controls:?}");
 }
 
 #[gpui_kit::test]
@@ -133,13 +279,19 @@ fn evolve_target_opens_a_planned_notice(cx: &mut TestAppContext) {
         assert!(visible.iter().any(|line| line.text == notice
             && line.path.iter().any(|id| id == "dialog.evolve.prompt")),
             "the evolve dialog must show the localized 3.1 notice");
+        let (label, in_frame) = cx.update_window(window, |_, w, _| {
+            let action = w.find("action:dialog.evolve.confirm");
+            (
+                action.label().map(str::to_owned),
+                action.path().contains(&"dialog.evolve.prompt".into()),
+            )
+        }).unwrap();
         assert_eq!(
-            cx.update_window(window, |_, w, _| {
-                w.find("action:dialog.evolve.confirm").label().map(str::to_owned)
-            }).unwrap().as_deref(),
+            label.as_deref(),
             Some(close),
             "the evolve dialog action must acknowledge the notice"
         );
+        assert!(in_frame, "the registered evolve action must be inside the dialog frame footer");
         click(cx, window, "action:dialog.evolve.confirm");
         assert!(ux_support::capture(cx, window).iter().all(|line| line.text != notice),
             "acknowledging the evolve notice must close the dialog");

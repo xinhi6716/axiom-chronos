@@ -173,7 +173,7 @@ impl Composer {
         let configured = self.state.read(cx).ux.seams.optimizer.clone();
         let runner: Arc<dyn OptimizerRunner> = match optimizer_runner(configured) {
             Runner::Configured(runner) => runner,
-            Runner::Default(runner) => Arc::new(runner),
+            Runner::Default(_) => return,
         };
         let lang = *cx.global::<Lang>();
         self.panel.generation += 1;
@@ -244,7 +244,7 @@ impl Composer {
         let configured = self.state.read(cx).ux.seams.github.clone();
         let runner: Arc<dyn GhRunner> = match github_runner(configured) {
             Runner::Configured(runner) => runner,
-            Runner::Default(runner) => Arc::new(runner),
+            Runner::Default(_) => return,
         };
         self.panel.github_generation += 1;
         let generation = self.panel.github_generation;
