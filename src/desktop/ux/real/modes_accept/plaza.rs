@@ -55,6 +55,26 @@ fn plaza_leaves_home_unchanged() {
     assert!(changed.is_empty(), "Plaza must not write under home: {changed:?}");
 }
 
+#[test]
+fn new_plaza_replies_past_the_former_call_budget() {
+    let r = rig();
+    for _ in 0..21 {
+        r.engine
+            .plaza_send("active", &say("hello", vec![Speaker::Core]))
+            .unwrap();
+    }
+    assert_eq!(
+        r.provider.0.load(Ordering::SeqCst),
+        21,
+        "a new Plaza room must call the selected member for the 21st post"
+    );
+    let room = r.engine.plaza("active");
+    assert_eq!(room.messages.len(), 42);
+    let seat = room.seats.iter().find(|s| s.member == Speaker::Core).unwrap();
+    assert_eq!(seat.budget_usd, None);
+    assert!(seat.spent_usd.is_some_and(|usd| (usd - 0.21).abs() < 1e-9));
+}
+
 struct ToolProvider {
     project_file: std::path::PathBuf,
     saw_read: AtomicUsize,
