@@ -77,13 +77,14 @@ fn fixture_storage_policy_check_reports_missing_policy() {
 
 #[test]
 fn routine_dedup_and_promotion_reach_the_same_start_path() {
+    axiom::compose_routines();
     let home = common::temp();
     let project = common::temp();
     let (l, start) = launcher(home.path());
     let routine = Routine {
         id: "r1".into(),
         project_dir: project.path().into(),
-        wish: "Triage".into(),
+        wish: "Triage and fix the bug".into(),
         enabled: true,
         schedule: None,
         triggers: vec![Trigger {
