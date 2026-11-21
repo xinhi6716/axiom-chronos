@@ -35,16 +35,15 @@ struct SavedRuntime {
 }
 pub fn save_runtime(home: &Path, r: &Runtime) -> Res<u64> {
     r.validate()?;
-    let folder = home.join("settings");
-    let rank = base::locks::Rank::Routing;
-    let _lock = base::locks::file(&folder.join("runtime.lock"), rank, "save runtime settings", rank.deadline())?;
-    let previous = load_runtime(home)?.map_or(0, |(_, version)| version);
+    let previous = load_runtime(home).ok().flatten().map(|(_, version)| version).unwrap_or(0);
     let version = previous.checked_add(1).ok_or_else(|| Failure::new("codex_slots", "runtime version overflow"))?;
     let bytes = serde_json::to_vec(&serde_json::json!({
         "codex_max_parallel": r.codex_max_parallel,
         "codex_command": r.codex_command,
         "version": version,
     })).map_err(|e| Failure::new("codex_slots", e.to_string()))?;
+    let folder = home.join("settings");
+    fs::create_dir_all(&folder).map_err(failure)?;
     base::atomic_write(&folder.join("runtime.json"), &bytes).map_err(failure)?;
     Ok(version)
 }
