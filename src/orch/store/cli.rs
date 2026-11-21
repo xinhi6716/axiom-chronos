@@ -42,8 +42,17 @@ fn amend_map(store: &Path, repo: Option<&Path>, module: &str, amendment: &str) -
     if !problems.is_empty() {
         return Err(fail(format!("modules.md has problems: {}", problems.into_iter().map(|p| p.message).collect::<Vec<_>>().join("; "))));
     }
+    let map = crate::orch::parse_map(&draft).map_err(fail)?;
+    let amended = map.modules.iter().find(|entry| entry.id == module)
+        .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
+    let paths: Vec<_> = amended.paths.iter().chain(&amended.new_paths)
+        .map(|path| path.strip_suffix('/').map_or_else(|| path.clone(), |dir| format!("{dir}/**")))
+        .collect();
     let cwd = std::env::current_dir().map_err(io)?;
-    crate::orch::hooks::on_registry_change(repo.unwrap_or(&cwd), &serde_json::json!({"kind":"map_amend", "module":module, "text":amendment}))?;
+    crate::orch::hooks::on_registry_change(
+        repo.unwrap_or(&cwd),
+        &serde_json::json!({"op":"module_paths", "paths":paths}),
+    )?;
     write(store, "modules.md", &draft)
 }
 
