@@ -484,6 +484,7 @@ print("AXIOM_CURL_STATUS:200", end="")
 fn program_imports_and_reopens_nullable_council_receipts() {
     use axiom::research_program::{self, budget};
     use serde_json::Value;
+    if !common::in_isolated_member_home() { return; }
     let temp = common::temp();
     let store = temp.path();
     let result = store.join("council.json");

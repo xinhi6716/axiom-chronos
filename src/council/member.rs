@@ -410,14 +410,18 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let usage = turn_usage(answer, model);
-    let unknown = usage.usage_unknown;
-    let mut r = serde_json::to_value(usage).unwrap();
-    if unknown {
-        r["unpriced_tokens"] = Value::Null;
-    }
+    let mut r = receipt_value(turn_usage(answer, model));
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
+}
+
+pub(super) fn receipt_value(usage: crate::usage::receipt::UsageReceipt) -> Value {
+    let unknown = usage.usage_unknown;
+    let mut value: Value = usage.into();
+    if unknown {
+        value["unpriced_tokens"] = Value::Null;
+    }
+    value
 }
 
 pub(super) fn turn_usage(answer: &Answer, model: &str) -> crate::usage::receipt::UsageReceipt {

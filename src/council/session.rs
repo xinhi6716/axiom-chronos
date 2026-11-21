@@ -136,7 +136,7 @@ pub fn run_with_events(
                 crate::engine::budgets::record_receipt(
                     store,
                     crate::engine::budgets::Role::CouncilMember,
-                    &receipt.into(),
+                    &member::receipt_value(receipt),
                     "council",
                 )?;
             }

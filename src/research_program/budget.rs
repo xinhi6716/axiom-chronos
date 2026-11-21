@@ -3,7 +3,8 @@ use crate::research_program::history::{ProviderSpend, RunSummary};
 use crate::seams::{sha256_hex, ApprovalRequest, Decision, PersonApproval};
 pub use crate::usage::receipt::UsageReceipt;
 use crate::usage::receipt::count_or_unknown;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -24,7 +25,7 @@ pub struct BudgetState {
     pub run_id: String,
     pub initial_cap_usd: f64,
     pub spent: BTreeMap<String, MemberSpend>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "write_receipts", deserialize_with = "read_receipts")]
     pub receipts: Vec<UsageReceipt>,
     pub raises: Vec<RaiseReceipt>,
 }
@@ -78,11 +79,36 @@ fn lock(path: &Path) -> Res<File> {
     Ok(file)
 }
 
+fn receipt_value(receipt: &UsageReceipt) -> Value {
+    let mut value: Value = receipt.clone().into();
+    if receipt.usage_unknown {
+        value["unpriced_tokens"] = Value::Null;
+    }
+    value
+}
+
+fn decode_receipt(mut value: Value) -> Res<UsageReceipt> {
+    if value.get("unpriced_tokens") == Some(&Value::Null) && value["usage_unknown"] == true {
+        value["unpriced_tokens"] = 0_u64.into();
+    }
+    UsageReceipt::from_value(&value)
+}
+
+fn write_receipts<S: Serializer>(receipts: &[UsageReceipt], serializer: S) -> Result<S::Ok, S::Error> {
+    receipts.iter().map(receipt_value).collect::<Vec<_>>().serialize(serializer)
+}
+
+fn read_receipts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<UsageReceipt>, D::Error> {
+    Vec::<Value>::deserialize(deserializer)?.into_iter()
+        .map(|value| decode_receipt(value).map_err(serde::de::Error::custom))
+        .collect()
+}
+
 pub fn record_turn(store: &Path, provider: &str, receipt: &UsageReceipt, call: &str) -> Res<()> {
     use crate::{engine::{budgets::Role, kinds}, orch::events};
     let run_id = store.file_name().ok_or_else(|| Failure::new("invalid_argument", "store has no name"))?.to_string_lossy();
     Budget::open(&super::program_dir(store).join("budget.json"), &run_id, 0.0)?.charge_turn(provider, receipt)?;
-    let mut data = serde_json::to_value(receipt).map_err(|e| Failure::new("json", e.to_string()))?;
+    let mut data = receipt_value(receipt);
     data["role"] = serde_json::json!(Role::CouncilMember.name());
     data["call"] = serde_json::json!(call);
     data["member"] = serde_json::json!(provider);
@@ -104,7 +130,7 @@ pub fn record_council(store: &Path, path: &Path, call: &str) -> Res<()> {
     for round in saved["rounds"].as_array().into_iter().flatten() {
         for turn in round["turns"].as_array().into_iter().flatten() {
             if turn.get("model").is_none() { continue; }
-            let mut receipt = UsageReceipt::from_value(turn)?;
+            let mut receipt = decode_receipt(turn.clone())?;
             receipt.id = Some(format!("council:{}:{}:{}:{}", saved["key"], round["phase"], round["n"], turn["member"]));
             let member = turn["member"].as_str().unwrap_or("council");
             if member == "argon" {
