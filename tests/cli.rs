@@ -107,14 +107,13 @@ fn data_home_falls_back_to_axiom_home() {
 #[test]
 fn default_data_home_guard_reports_the_caller() {
     const PROBE: &str = "AXIOM_TEST_DEFAULT_HOME_PROBE";
-    if std::env::var_os(PROBE).is_some() {
-        if let Some(home) = std::env::var_os("AXIOM_TEST_EXPLICIT_DATA_HOME") {
-            assert_eq!(axiom::base::data_home().unwrap(), std::path::PathBuf::from(home));
-            return;
-        }
-        let line = line!() + 1;
-        let result = axiom::base::data_home();
-        let error = result.expect_err("test home guard must reject the implicit data home");
+    if let Some(probe) = std::env::var_os(PROBE) {
+        let (result, line) = if probe == "config" {
+            (axiom::base::axiom_home(), line!())
+        } else {
+            (axiom::base::data_home(), line!())
+        };
+        let error = result.expect_err("test home guard must reject this home resolution");
         assert_eq!(error.kind, "default_home_forbidden");
         assert!(
             error.message.replace('\\', "/").contains(&format!("tests/cli.rs:{line}:")),
@@ -122,29 +121,53 @@ fn default_data_home_guard_reports_the_caller() {
         );
         return;
     }
-    let profile = tempfile::tempdir().unwrap();
-    for (axiom_home, data_override) in [(None, None), (Some(""), None), (None, Some("AXIOM_DATA_HOME")), (None, Some("CLAUDE_PLUGIN_DATA"))] {
+    let profile = common::temp();
+    let explicit = common::temp();
+    let real_home = profile.path().join(".axiom");
+    let cases = [
+        ("unset", None, None),
+        ("empty", Some(std::path::PathBuf::new()), None),
+        ("user profile", Some(profile.path().into()), None),
+        ("default path", Some(real_home.clone()), None),
+        ("default subtree", Some(real_home.join("scratch")), None),
+        ("parent component", Some(profile.path().join("missing/../.axiom")), None),
+        ("data override", Some(explicit.path().into()), Some(("AXIOM_DATA_HOME", explicit.path()))),
+    ];
+    for resolver in ["config", "data"] {
+        for (label, home, data_override) in &cases {
+            check(resolver, label, home.as_deref(), *data_override, profile.path());
+        }
+    }
+    check("data", "plugin data points home", Some(explicit.path()), Some(("CLAUDE_PLUGIN_DATA", &real_home)), profile.path());
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(&real_home).unwrap();
+        let alias = explicit.path().join("alias");
+        std::os::unix::fs::symlink(&real_home, &alias).unwrap();
+        check("config", "symlink to default subtree", Some(&alias.join("scratch")), None, profile.path());
+    }
+
+    fn check(resolver: &str, label: &str, home: Option<&std::path::Path>, override_env: Option<(&str, &std::path::Path)>, profile: &std::path::Path) {
         let mut child = axiom::base::proc::cmd(std::env::current_exe().unwrap());
         child
             .args(["--exact", "default_data_home_guard_reports_the_caller"])
-            .env(PROBE, "1")
+            .env(PROBE, resolver)
             .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-            .env("HOME", profile.path())
-            .env("USERPROFILE", profile.path())
+            .env("HOME", profile)
+            .env("USERPROFILE", profile)
             .env_remove("AXIOM_DATA_HOME")
             .env_remove("CLAUDE_PLUGIN_DATA")
-            .env_remove("AXIOM_HOME")
-            .env_remove("AXIOM_TEST_EXPLICIT_DATA_HOME");
-        if let Some(home) = axiom_home {
+            .env_remove("AXIOM_HOME");
+        if let Some(home) = home {
             child.env("AXIOM_HOME", home);
         }
-        if let Some(variable) = data_override {
-            child.env(variable, profile.path()).env("AXIOM_TEST_EXPLICIT_DATA_HOME", profile.path());
+        if let Some((variable, path)) = override_env {
+            child.env(variable, path);
         }
         let output = child.output().unwrap();
         assert!(
             output.status.success(),
-            "guarded data home child for AXIOM_HOME={axiom_home:?} and override={data_override:?}: {}{}",
+            "guarded {resolver} home for {label}: {}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
