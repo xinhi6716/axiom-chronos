@@ -286,6 +286,60 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 }
 
 #[test]
+fn switched_wish_resumes_with_its_own_linked_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let tree = linked_worktree(tmp.path());
+    let session = CORE_ID;
+    let old = goal::open(&home, session, "original wish", tree.to_str()).unwrap();
+    let old_owner = Owner {
+        project: old.project.clone().unwrap(),
+        wish: old.wish_id.clone(),
+    };
+    storage::worktree::register(&home, &tree, &old_owner).unwrap().unwrap();
+    fs::write(tree.join("uncommitted.txt"), "keep this with the old wish").unwrap();
+    let interjections = axiom::engine::interjections::submit(&home, session, "a separate wish");
+    assert!(interjections.unwrap().is_some());
+    let switched = axiom::engine::interjections::classify(&home, session, "new_task").unwrap();
+    let out = cli(
+        &home,
+        &tree,
+        r#"
+import json, os, pathlib, sqlite3, sys
+if '--version' in sys.argv:
+    print('fixture 1.0.0')
+    sys.exit(0)
+home = pathlib.Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA'])
+with sqlite3.connect(home / 'storage' / 'ledger.sqlite3') as db:
+    owners = db.execute("SELECT wish FROM ledger_entries WHERE class='worktree'").fetchall()
+(home / 'switched.json').write_text(json.dumps([os.getcwd(), owners]))
+sys.stdin.readline()
+print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
+"#,
+    )
+    .args(["resume", session, "continue the new wish"])
+    .output()
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "the real resume command starts the new wish after a linked-worktree switch: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let observed: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("switched.json")).unwrap()).unwrap();
+    let next = Path::new(observed[0].as_str().unwrap());
+    assert_eq!(storage::ledger::normalize(next), storage::ledger::normalize(Path::new(switched.cwd.as_deref().unwrap())));
+    assert_ne!(next, tree);
+    assert!(!next.join("uncommitted.txt").exists());
+    assert_eq!(fs::read_to_string(tree.join("uncommitted.txt")).unwrap(), "keep this with the old wish");
+    let expected = Owner { project: old_owner.project.clone(), wish: switched.wish_id.clone() };
+    let ledger = Ledger::open(&home).unwrap();
+    assert_eq!(ledger.get(&tree).unwrap().unwrap().owner, old_owner);
+    assert_eq!(ledger.get(next).unwrap().unwrap().owner, expected);
+    assert!(observed[1].as_array().unwrap().contains(&serde_json::json!([switched.wish_id])));
+}
+
+#[test]
 fn fresh_worktree_wish_survives_a_process_spawn_error() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

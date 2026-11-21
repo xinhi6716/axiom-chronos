@@ -350,6 +350,38 @@ fn decision_text(store: &Path, repo: &Path) -> String {
 }
 
 #[test]
+fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
+    let (home, store) = fixture("finish client");
+    let repo = home.path().join("demo");
+    let git = |args: &[&str]| {
+        let out = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    fs::create_dir(repo.join("api")).unwrap();
+    fs::write(repo.join("api/item"), "verified revision").unwrap();
+    git(&["add", "api/item"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "verified"]);
+    fs::write(store.join("modules.md"), "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `check`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `check`\n").unwrap();
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tbuilt\t\t\t\tbriefs/a.md\nc\tclient\tpending\t\t\t\t\n").unwrap();
+    fs::create_dir(store.join("briefs")).unwrap();
+    fs::write(store.join("briefs/a.md"), "GOAL fix api\nSCOPE api/\nVERIFY check\n").unwrap();
+    assert_eq!(orch::unit_brief(&store, "a").unwrap().scope, ["api/"]);
+    let tree = orch::snapshot(&repo, &["api/".into()]);
+    assert!(!tree.is_empty());
+    fs::create_dir(store.join("reports")).unwrap();
+    fs::write(store.join("reports/a.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\naccept\tcheck\t0\t{tree}\t3\nreview\tgpt-review\t0\t{tree}\t4\n")).unwrap();
+    let recovered = decision_text(&store, &repo);
+    assert!(recovered.contains("- api [verified]"), "current evidence recovers the interrupted unit state\n{recovered}");
+    fs::write(repo.join("api/item"), "changed after review").unwrap();
+    let stale = decision_text(&store, &repo);
+    assert!(
+        stale.contains("- client [waiting api]") && !stale.contains("- api [verified]"),
+        "an interrupted state write cannot promote review evidence for changed files\n{stale}"
+    );
+}
+
+#[test]
 fn figure_it_out_packet_inlines_principles_before_phases() {
     let (home, store) = fixture("unmatched task");
     let packet = axiom::session::decision::prepare_packet(
