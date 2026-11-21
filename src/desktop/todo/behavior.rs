@@ -2,7 +2,7 @@ use super::*;
 impl Todo {
     pub fn new(state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.bind_keys([
-            KeyBinding::new("shift-f10", OpenChecklistMenu, Some(CHECKLIST_CONTEXT)),
+            KeyBinding::new("shift-f9", OpenChecklistMenu, Some(CHECKLIST_CONTEXT)),
             KeyBinding::new("menu", OpenChecklistMenu, Some(CHECKLIST_CONTEXT)),
         ]);
         cx.observe(&state, |this, _, cx| {

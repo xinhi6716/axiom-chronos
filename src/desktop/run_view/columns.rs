@@ -1,6 +1,7 @@
 //! The Run screen layout: brief, header, stage rail, the three columns and the control bar.
 use super::*;
 use crate::desktop::model::PanelState;
+use gpui_kit::base::TestSupportExt as _;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum PanelView { Skeleton, Empty, Content, Error { message: SharedString, keep_content: bool } }
@@ -167,7 +168,7 @@ impl Render for RunView {
             let left = cx.weak_entity();
             let right = cx.weak_entity();
             h_flex().size_full().min_h_0().overflow_hidden()
-                .child(div().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
+                .child(div().id("run.checklist").test_support().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
                 .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
                     let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
                 }))
@@ -175,7 +176,7 @@ impl Render for RunView {
                 .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
                     let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
                 }))
-                .child(div().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
+                .child(div().id("run.details").test_support().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
         } else {
             let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
             let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {

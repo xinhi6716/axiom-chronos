@@ -244,6 +244,63 @@ fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn an_approval_in_one_wish_keeps_another_wishs_live_overview(cx: &mut TestAppContext) {
+    use axiom::desktop::ux::{
+        activity::Projection,
+        events::{Notice, NoticeKind},
+    };
+
+    let mut s = clean();
+    let approvals = Arc::new(FakeApprovals::new(vec![card(&s, "approve")]));
+    s.ux.seams.approvals = Some(approvals.clone());
+    let mut other = s.runs[0].clone();
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    click(cx, w, "approval-approve");
+    press(cx, w, "enter");
+    assert_eq!(approvals.executions("approve"), 1, "record a real approval before switching wishes");
+    shows(cx, w, "approval-receipt", "Done: Publish: Report");
+
+    other.session = "other-live-wish".into();
+    other.status = axiom::desktop::model::RunStatus::Active;
+    other.units[0].state = axiom::desktop::model::UnitState::Running;
+    let session = other.session.clone();
+    state.update(cx, |s, cx| {
+        s.ux.activity.insert(session.clone(), Projection::default());
+        s.ux.notices.insert(session.clone(), vec![Notice {
+            key: "other-wish-scope".into(),
+            at_ms: None,
+            kind: NoticeKind::ScopeFailure {
+                unit: other.units[0].id.to_string(),
+                allowed: vec![],
+                outside: vec!["live-wish.txt".into()],
+                outside_count: 1,
+                ignored: vec![],
+            },
+        }]);
+        s.ux.seams.sessions = Some(Arc::new(FakeSessions::new(vec![WorkerSession {
+            id: "other-worker-session".into(),
+            run: session.to_string(),
+            unit: Some(other.units[0].id.to_string()),
+            title: "Other worker".into(),
+            kind: SessionKind::Terminal,
+        }])));
+        s.runs.push(other);
+        s.open_run(1, cx);
+    });
+    let lines = ux_support::capture(cx, w);
+    assert!(ux_support::shows(&lines, "who-running", "Working now"),
+        "another wish's approval receipt must leave the worker activity visible");
+    assert!(ux_support::shows(&lines, "watch-session", "Watch"));
+    assert!(ux_support::shows(&lines, "notice-scope-failure", "live-wish.txt"));
+    assert!(!ux_support::shows(&lines, "approval-receipt", "Done: Publish: Report"));
+    assert!(cx.update_window(w, |_, window, _| {
+        window.elements().iter().any(|element| element.path().contains(&"overview-board".into()))
+    }).unwrap(), "another wish's approval receipt must leave the board visible");
+    state.update(cx, |s, cx| s.open_run(0, cx));
+    shows(cx, w, "approval-receipt", "Done: Publish: Report");
+}
+
 fn failed_state() -> (AppState, Arc<FakeUnitActions>, String) {
     let mut s = clean();
     let run = s.run().unwrap();

@@ -14,9 +14,40 @@ use axiom::{
         },
     },
 };
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    env, ffi::OsString, fs,
+    rc::Rc,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+struct TestHome {
+    dir: tempfile::TempDir,
+    prior: Option<OsString>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        static HOME: Mutex<()> = Mutex::new(());
+        let lock = HOME.lock().unwrap_or_else(|err| err.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prior = env::var_os("AXIOM_HOME");
+        env::set_var("AXIOM_HOME", dir.path());
+        Self { dir, prior, _lock: lock }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        match &self.prior {
+            Some(prior) => env::set_var("AXIOM_HOME", prior),
+            None => env::remove_var("AXIOM_HOME"),
+        }
+    }
+}
 
 const NOW: i64 = 1_000_000;
 fn seed() -> AppState {
@@ -574,21 +605,9 @@ fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut Test
         desktop::data::faults::{self, Fault, FaultPlan},
     };
     use serde_json::json;
-    use std::{env, ffi::OsString, fs, time::{SystemTime, UNIX_EPOCH}};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    struct RestoreHome(Option<OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(prior) => env::set_var("AXIOM_HOME", prior),
-                None => env::remove_var("AXIOM_HOME"),
-            }
-        }
-    }
-
-    let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(env::var_os("AXIOM_HOME"));
-    env::set_var("AXIOM_HOME", home.path());
+    let home = TestHome::new();
     let wish = "w-1794742052141-5b5cb8";
     let current = "The selected Watch status";
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis())
@@ -606,7 +625,7 @@ fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut Test
         ("stale", None),
     ] {
         let project = format!("status-{case}");
-        let store = wish_store(home.path(), &project, Some(wish)).unwrap();
+        let store = wish_store(home.dir.path(), &project, Some(wish)).unwrap();
         fs::create_dir_all(&store).unwrap();
         let path = store.join("status.json");
         match case {
@@ -636,4 +655,160 @@ fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut Test
         assert!(has(cx, window, "action:run.make-wish"), "{case}: Run actions must remain usable");
         cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn run_restores_columns_from_layout_on_first_open(cx: &mut TestAppContext) {
+    let home = TestHome::new();
+    let desktop = home.dir.path().join("desktop");
+    fs::create_dir(&desktop).unwrap();
+    fs::write(desktop.join("layout.json"), r#"{"version":1,"panels":{"run.columns":[420,460]}}"#).unwrap();
+
+    let (w, _) = ux_support::open(cx, Lang::En, seed(), Screen::Run);
+    let widths = cx.update_window(w, |_, w, _| {
+        ["run.checklist", "run.details"].map(|id| f32::from(w.find(id).bounds().size.width))
+    }).unwrap();
+    assert_eq!(widths, [420.0, 460.0],
+        "first Run render must restore both widths from layout.json without legacy settings");
+}
+
+#[gpui_kit::test]
+fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        model::{Need, NeedKind},
+        settings::{self, FocusPanel, WindowMode},
+    };
+
+    let mut s = seed();
+    let run = &mut s.runs[s.current.unwrap()];
+    run.status = RunStatus::Blocked;
+    run.needs = vec![Need {
+        kind: NeedKind::Blocked,
+        title: "Approve the migration".into(),
+        note: "".into(),
+    }];
+    let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    for (name, mode) in [
+        ("Run", WindowMode::Full),
+        ("Graph focus", WindowMode::Focus(FocusPanel::Graph)),
+        ("Checklist focus", WindowMode::Focus(FocusPanel::Checklist)),
+    ] {
+        cx.update(|cx| settings::set_mode(mode, cx));
+        let lines = ux_support::capture(cx, w);
+        assert!(ux_support::shows(&lines, "run-brief-text", "Approve the migration"),
+            "{name}: the blocked Run brief must retain its AppState reason");
+        assert!(ux_support::shows(&lines, "run-status-feed", "status not available"),
+            "{name}: the Watch feed must independently report unavailable");
+    }
+}
+
+#[gpui_kit::test]
+fn checklist_shift_f10_opens_a_menu_and_escape_restores_focus(cx: &mut TestAppContext) {
+    let (w, _) = ux_support::open(cx, Lang::En, seed(), Screen::Run);
+    let press = |cx: &mut TestAppContext, key| {
+        cx.update_window(w, |_, w, cx| w.press(key, cx)).unwrap();
+        ux_support::capture(cx, w);
+    };
+    let focus = |cx: &mut TestAppContext| cx.update_window(w, |_, w, cx| w.focused(cx)).unwrap();
+    let in_checklist = |cx: &mut TestAppContext| cx.update_window(w, |_, w, _| {
+        w.context_stack().iter().any(|context| {
+            context.primary().is_some_and(|entry| entry.key.as_ref() == "ChecklistList")
+        })
+    }).unwrap();
+    assert!((0..60).any(|_| {
+        press(cx, "tab");
+        in_checklist(cx)
+    }), "Tab must reach the Checklist's focus scope");
+    let invoker = focus(cx).expect("the Checklist owns keyboard focus");
+    press(cx, "shift-f10");
+    ux_support::capture(cx, w);
+    ux_support::capture(cx, w);
+    let checklist_menu = cx.update_window(w, |_, w, _| {
+        w.try_find("popup-menu").is_some_and(|menu| menu.path().contains(&"todo-list".into()))
+    }).unwrap();
+    assert!(checklist_menu, "Shift+F10 must open the focused Checklist's popup menu");
+    assert_ne!(focus(cx), Some(invoker.clone()), "the popup takes keyboard focus");
+    press(cx, "escape");
+    assert!(!has(cx, w, "popup-menu"), "Escape closes the Checklist popup");
+    assert_eq!(focus(cx), Some(invoker), "Escape restores the invoking Checklist focus");
+}
+
+#[gpui_kit::test]
+fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut TestAppContext) {
+    use axiom::{base::wish_store, desktop::{i18n, theme, Shell, Store}, orch::watch};
+    use gpui_kit::{
+        base::Root,
+        component::{ThemeMode, WindowExt as _},
+        point, px, size, Bounds, WindowBounds, WindowOptions,
+    };
+    use serde_json::{json, Value};
+
+    let home = TestHome::new();
+    let wish = "w-1794742052141-5b5cb8";
+    let store = wish_store(home.dir.path(), "run-alert-history", Some(wish)).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    let history = |unit: &str| json!({
+        "key": unit, "unit": unit, "what": "dispatcher",
+        "why": "stall", "action": "inspect", "at_ms": 10,
+    });
+    let publish = |units: &[&str]| {
+        let rows: Vec<_> = units.iter().map(|unit| history(*unit).to_string()).collect();
+        fs::write(store.join("watch-events.jsonl"), rows.join("\n") + "\n").unwrap();
+        let path = watch::write_status(&store).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let alerts = status["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), units.len(), "Watch publishes every fixture incident");
+        assert!(alerts.windows(2).all(|pair| {
+            ["kind", "at_ms", "text"].iter().all(|field| pair[0][*field] == pair[1][*field])
+        }));
+    };
+    publish(&["unit-a", "unit-b"]);
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(Lang::En, cx);
+        cx.set_global(Store::open(true).unwrap());
+    });
+    let mut s = seed();
+    s.view = Screen::Run;
+    let run = &mut s.runs[s.current.unwrap()];
+    run.project = "run-alert-history".into();
+    s.ux.wish_ids.insert(run.session.clone(), wish.into());
+    let selected = s.current.unwrap();
+    let other = s.runs.iter().enumerate().find(|(i, _)| *i != selected).unwrap().0;
+    let state = cx.new(|_| s);
+    let (w, _) = cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            let shell = cx.new(|cx| Shell::new(state.clone(), false, window, cx));
+            cx.new(|cx| Root::new(shell, window, cx))
+        })
+    }).unwrap();
+    let notifications = |cx: &mut TestAppContext| {
+        ux_support::capture(cx, w);
+        ux_support::capture(cx, w);
+        cx.update_window(w, |_, w, cx| w.notifications(cx)).unwrap()
+    };
+    let reread = |cx: &mut TestAppContext| {
+        state.update(cx, |s, cx| s.open_run(other, cx));
+        ux_support::capture(cx, w);
+        state.update(cx, |s, cx| s.open_run(selected, cx));
+        notifications(cx)
+    };
+
+    let first = notifications(cx);
+    assert_eq!(first.len(), 2, "two distinct Watch incidents with identical display fields must each notify");
+    assert_eq!(reread(cx).as_ref(), first.as_ref(),
+        "polling unchanged Watch history must preserve the two original notifications");
+    publish(&["unit-a", "unit-b", "unit-c"]);
+    let updated = reread(cx);
+    assert_eq!(updated.len(), 3, "a new matching incident must add one notification");
+    assert!(first.iter().all(|old| updated.contains(old)), "the updated history must not replay old incidents");
 }
