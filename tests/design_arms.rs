@@ -1193,3 +1193,33 @@ fn typed_start_refuses_unresolved_rosters() {
         "typed calls require explicit resolved rosters: {result:?}");
     assert!(!case.run_dir().exists(), "unresolved policy is refused before the frame or any seat exists");
 }
+
+
+#[test]
+fn prototype_gate_keeps_incomplete_decisions_parked() {
+    use axiom::base::arena::{gate_unit, ArenaStage};
+
+    let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!([]));
+    with_unit(&case, "case");
+    let out = arena_fixture::closed_arena(&case.store(), "case", "case", "prototype",
+        &[("opus", "First interaction"), ("claude-fable-5-2", "Second interaction")], &[]);
+    assert!(out.status.success(), "prototype closes with labelled evidence: {}", detail(&out));
+    let complete = snapshot(&case, "case");
+    assert!(gate_unit(Some(&complete), "case", true, ArenaStage::Done).is_ok(),
+        "closed scratch-only decision passes the Done gate");
+    let path = case.run_dir().join("closed.json");
+    let closed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (merge_eligible, keep_decision) in [(false, false), (true, true)] {
+        let mut incomplete = closed.clone();
+        incomplete["merge_eligible"] = json!(merge_eligible);
+        if !keep_decision {
+            incomplete["synthesis"].as_object_mut().unwrap().remove("prototype");
+        }
+        fs::write(&path, incomplete.to_string()).unwrap();
+        let error = arena::active(&case.store(), "case")
+            .and_then(|active| gate_unit(active.as_ref(), "case", true, ArenaStage::Done))
+            .err();
+        assert_eq!(error.as_ref().map(|failure| failure.kind.as_str()), Some("prototype_decision_required"),
+            "incomplete prototype evidence stays parked by the shared rule: {error:?}");
+    }
+}
