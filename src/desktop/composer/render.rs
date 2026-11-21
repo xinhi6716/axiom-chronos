@@ -1,27 +1,15 @@
 use super::*;
 
 impl Composer {
-    pub(super) fn fill(&mut self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
-        let view = cx.entity().downgrade();
-        dialog
-            .w(px(DIALOG_W))
-            .overlay_closable(false)
-            .on_ok(|_, _, _| false)
-            .on_cancel(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.cancel(window, cx));
-                false
-            })
-            .entrance(motion::DIALOG_ENTRANCE)
-            .title(tr(cx, T, "New wish"))
-            .child(motion::settle_in(
-                "composer-form",
-                div()
-                    .id("dialog.composer.form")
-                    .p_1()
-                    .child(self.form(cx))
-                    .test_support(),
-            ))
-            .footer(self.footer(cx))
+    pub(super) fn dialog_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        motion::settle_in(
+            "composer-form",
+            div()
+                .id("dialog.composer.form")
+                .p_1()
+                .child(self.form(cx))
+                .test_support(),
+        )
     }
 
     fn label(&self, text: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -116,9 +104,9 @@ impl Composer {
                             .text_size(theme::font(theme::density(cx), TypeSize::Body))
                             .when_some(tip.clone(), |this, tip| {
                                 let tip: SharedString = tip.into();
-                                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                this.tooltip(move |window, cx| components::tooltip("composer-folder-path", tip.clone(), None, window, cx))
                             })
-                            .child(Icon::new(IconName::Folder).size(px(ICON_LARGE)).text_color(t.muted))
+                            .child(Icon::new("composer-folder-icon", IconName::Folder, &t).size(Step::Lg).color(IconColor::Muted))
                             .child(match tip {
                                 Some(path) => div()
                                     .flex_1()
@@ -132,11 +120,8 @@ impl Composer {
                             }),
                     )
                     .child(
-                        Button::new("composer-choose")
-                            .outline()
-                            .small()
-                            .icon(IconName::FolderOpen)
-                            .label(tr(cx, T, "Choose folder…"))
+                        Button::new("composer-choose", tr(cx, T, "Choose folder…"), &t)
+                            .leading_icon(IconName::FolderOpen)
                             .tooltip(tr(cx, T, "Choose the project folder"))
                             .track_focus(&self.choose_focus)
                             .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
@@ -151,11 +136,7 @@ impl Composer {
                         .children(recents.into_iter().enumerate().map(|(i, (name, path))| {
                             let tip = fill(tr(cx, T, "Open recent project: {}"), &[&path.display().to_string()]);
                             let selected = current.as_ref() == Some(&path);
-                            Button::new(("composer-recent", i))
-                                .outline()
-                                .xsmall()
-                                .min_h(theme::TARGET_MIN)
-                                .label(name)
+                            Button::new(("composer-recent", i), name, &t)
                                 .selected(selected)
                                 .tooltip(tip)
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_folder(Some(path.clone()), cx)))
@@ -178,10 +159,10 @@ impl Composer {
                 .px_2()
                 .py_1()
                 .rounded(theme::RADIUS)
-                .bg(t.review.opacity(0.12))
+                .bg(t.review.opacity(theme::superswitch_art::ALPHA_0_12))
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.review)
-                .child(div().pt(theme::space(theme::density(cx), Step::Xs)).child(Icon::new(IconName::TriangleAlert).size(px(ICON_MEDIUM))))
+                .child(div().pt(theme::space(theme::density(cx), Step::Xs)).child(Icon::new("composer-git-warning", IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning)))
                 .child(div().min_w_0().child(text))
                 .into_any_element()
         };
@@ -228,7 +209,7 @@ impl Composer {
                             .gap_1()
                             .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                             .text_color(t.muted)
-                            .child(Icon::new(IconName::Check).size(px(ICON_SMALL)).text_color(t.ok))
+                            .child(Icon::new("composer-git-clean", IconName::Check, &t).size(Step::Sm).color(IconColor::Success))
                             .child(tr(cx, T, "No uncommitted changes"))
                             .into_any_element(),
                     })
@@ -240,7 +221,7 @@ impl Composer {
                 .gap_1p5()
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.fail)
-                .child(Icon::new(IconName::CircleX).size(px(ICON_MEDIUM)))
+                .child(Icon::new("composer-git-missing", IconName::CircleX, &t).size(Step::Md).color(IconColor::Danger))
                 .child(tr(cx, T, "This folder does not exist."))
                 .into_any_element(),
         };
@@ -263,7 +244,8 @@ impl Composer {
                 div()
                     .relative()
                     // ux:begin composer-wish-id
-                    .child(div().id("composer-wish").child(Textarea::new(&self.wish).h(px(WISH_H)).readonly(self.panel.wish_locked())).test_support())
+                    .child(div().id("composer-wish").child(TextArea::new("composer-wish-editor", &self.wish, &t)
+                        .height(px(WISH_H)).read_only(self.panel.wish_locked())).test_support())
                     // ux:end composer-wish-id
                     .child({
                         // Measures how far down the window the wish box ends, so the list can stay inside it.
@@ -393,7 +375,7 @@ impl Composer {
                     this.accept_mention(Some(ix), window, cx);
                 }),
             )
-            .child(Icon::new(if folder { IconName::Folder } else { IconName::File }).size(px(ICON_MEDIUM)).text_color(t.muted))
+            .child(Icon::new(("composer-mention-kind", ix), if folder { IconName::Folder } else { IconName::File }, &t).size(Step::Md).color(IconColor::Muted))
             .child(
                 h_flex()
                     .min_w_0()
@@ -407,16 +389,20 @@ impl Composer {
 
     fn creative_row(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
+        let view = cx.weak_entity();
+        let state = tr(cx, T, if self.creative { "On" } else { "Off" });
         h_flex()
             .gap_2()
             .child(
-                Switch::new("composer-creative")
+                Toggle::new("composer-creative", state, &t)
                     .checked(self.creative)
                     .accessibility_label(tr(cx, T, "Creative"))
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.creative = *checked;
-                        cx.notify();
-                    })),
+                    .on_change(move |checked, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.creative = checked;
+                            cx.notify();
+                        });
+                    }),
             )
             .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).child(tr(cx, T, "Creative")))
             .child(div().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(tr(cx, T, "Let Chronos find one small, evidence-backed improvement.")))
@@ -425,6 +411,8 @@ impl Composer {
     fn research_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let look = self.research.look(motion::now(cx), self.state.read(cx).reduce_motion);
+        let view = cx.weak_entity();
+        let state = tr(cx, T, if self.research.is_on() { "On" } else { "Off" });
         let summary = self.research.is_on().then(|| match Self::research_rounds(cx) {
             Ok(rounds) => fill(
                 tr(cx, T, "{} rounds per phase · Every member is metered"),
@@ -474,19 +462,21 @@ impl Composer {
                                     .gap_1p5()
                                     .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                                     .text_color(t.review)
-                                    .child(Icon::new(IconName::TriangleAlert).size(px(ICON_SMALL)))
+                                    .child(Icon::new("composer-research-warning", IconName::TriangleAlert, &t).size(Step::Sm).color(IconColor::Warning))
                                     .child(text)
                             })),
                     )
                     .child(
-                        Switch::new("composer-research-switch")
+                        Toggle::new("composer-research-switch", state, &t)
                             .checked(self.research.is_on())
                             .accessibility_label(tr(cx, T, "Advanced research"))
                             .tooltip(tr(cx, T, "Advanced research"))
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.research.set(*checked, motion::now(cx));
-                                cx.notify();
-                            })),
+                            .on_change(move |checked, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.research.set(checked, motion::now(cx));
+                                    cx.notify();
+                                });
+                            }),
                     ),
             )
     }
@@ -501,13 +491,10 @@ impl Composer {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("composer-advanced")
-                            .ghost()
-                            .xsmall()
-                            .min_h(theme::TARGET_MIN)
+                        Button::new("composer-advanced", tr(cx, T, "Advanced"), &t)
+                            .variant(ButtonVariant::Ghost)
                             .tooltip(tr(cx, T, "Show or hide advanced options"))
-                            .icon(if self.advanced { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .label(tr(cx, T, "Advanced"))
+                            .leading_icon(if self.advanced { IconName::ChevronDown } else { IconName::ChevronRight })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.advanced = !this.advanced;
                                 cx.notify();
@@ -521,13 +508,13 @@ impl Composer {
                         .gap_2()
                         .pl_5()
                         .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).child(tr(cx, T, "Maximum turns")))
-                        .child(div().w(px(TURNS_INPUT_W)).child(Input::new(&self.turns).small()))
+                        .child(div().w(px(TURNS_INPUT_W)).child(TextField::new("composer-turns", &self.turns, &t)))
                         .child(div().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(tr(cx, T, "Leave blank for no limit."))),
                 )
             })
     }
 
-    fn footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let verdict = self.verdict(cx);
         let blocked = verdict.as_ref().err().copied();
@@ -536,7 +523,7 @@ impl Composer {
                 .gap_1p5()
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.fail)
-                .child(Icon::new(IconName::CircleAlert).size(px(ICON_MEDIUM)))
+                .child(Icon::new("composer-start-error", IconName::CircleAlert, &t).size(Step::Md).color(IconColor::Danger))
                 .child(tr(cx, T, "Not connected to a session, so this wish cannot start."))
                 .into_any_element()
         } else if let Some(blocked) = blocked {
@@ -544,7 +531,7 @@ impl Composer {
                 .gap_1p5()
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.muted)
-                .child(Icon::new(IconName::Info).size(px(ICON_MEDIUM)))
+                .child(Icon::new("composer-start-hint", IconName::Info, &t).size(Step::Md).color(IconColor::Muted))
                 .child(tr(cx, T, blocked))
                 .into_any_element()
         } else {
@@ -552,11 +539,12 @@ impl Composer {
                 .gap_1p5()
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.muted)
-                .child(Kbd::new(Keystroke::parse("ctrl-enter").expect("valid keystroke")))
+                .child(key_cap("ctrl-enter"))
                 .child(tr(cx, T, "Start"))
                 .into_any_element()
         };
-        DialogFooter::new()
+        h_flex()
+            .w_full()
             .justify_between()
             .gap_3()
             .child(div().flex_1().min_w_0().child(reason))
@@ -566,8 +554,7 @@ impl Composer {
                     .child(
                         div().id("action:composer.cancel").child(
                             div().id("action:dialog.composer.cancel").child(
-                                Button::new("composer-cancel")
-                                    .label(tr(cx, T, "Cancel"))
+                                Button::new("composer-cancel", tr(cx, T, "Cancel"), &t)
                                     .tooltip(tr(cx, T, "Cancel"))
                                     .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                             ).test_support(),
@@ -576,9 +563,8 @@ impl Composer {
                     .child(
                         div().id("action:composer.start").child(
                             div().id("action:dialog.composer.start").child(
-                                Button::new("composer-start")
-                                    .map(|b| theme::gold_leaf(b, &cx.tokens()))
-                                    .label(tr(cx, T, "Start"))
+                                Button::new("composer-start", tr(cx, T, "Start"), &t)
+                                    .gold_leaf()
                                     .tooltip(tr(cx, T, "Start"))
                                     .disabled(blocked.is_some())
                                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),

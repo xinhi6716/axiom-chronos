@@ -3,22 +3,21 @@
 use super::i18n::{fill, tr, Table};
 use super::model::facade::{
     settings::Store,
+    council::Members,
     work::{ask, Ask},
 };
-use super::model::*;
+use super::model::{AppState, Screen, WishRequest};
 use super::motion::{self, Driver};
 use super::palette::{self, in_area, key_cap, marked, Area};
-use super::superswitch::{self, Activation, Members};
-use super::theme::{self, Step, Tokened as _, TypeSize};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::input::{
-    Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
+use super::components::{
+    self, superswitch::{self, Activation}, Button, ButtonVariant, Icon, IconColor, TextArea,
+    TextField, Toggle,
 };
-use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _};
+use super::theme::{self, Step, Tokened as _, TypeSize};
+use gpui_kit::component::input::{
+    Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, TextareaState,
+};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, WindowExt as _};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -39,6 +38,8 @@ pub(super) use inputs::{
 };
 
 const T: Table = &[
+    ("On", "開啟"),
+    ("Off", "關閉"),
     ("Fix the Codex parallel limit in Settings.", "請到設定修正 Codex 並行上限。"),
     ("{} rounds per phase · Every member is metered", "每階段 {} 輪 · 每位成員皆計量"),
     ("Rounds must be positive whole numbers.", "輪數必須是大於 0 的整數。"),
@@ -105,9 +106,6 @@ const WISH_H: f32 = 132.;
 const DIALOG_W: f32 = 640.;
 const RESEARCH_CARD_MIN_H: f32 = 84.;
 const TURNS_INPUT_W: f32 = 96.;
-const ICON_SMALL: f32 = 12.;
-const ICON_MEDIUM: f32 = 13.;
-const ICON_LARGE: f32 = 14.;
 const DEMO_MIN_WIDTH: f32 = 1100.;
 const DEMO_MIN_HEIGHT: f32 = 700.;
 const DEMO_RESEARCH_DELAY_MS: u64 = 1500;
@@ -298,7 +296,19 @@ impl Composer {
                 let mut frames = Driver::new(this.state.read(cx).reduce_motion, cx);
                 frames.keep(this.research.wants_frame(frames.now(), frames.reduce()));
                 frames.finish(window);
-                this.fill(dialog, cx)
+                let invoking = cx.entity().downgrade();
+                dialog
+                    .w(px(DIALOG_W))
+                    .overlay_closable(false)
+                    .on_ok(|_, _, _| false)
+                    .on_cancel(move |_, window, cx| {
+                        let _ = invoking.update(cx, |this, cx| this.cancel(window, cx));
+                        false
+                    })
+                    .entrance(motion::DIALOG_ENTRANCE)
+                    .title(tr(cx, T, "New wish"))
+                    .child(this.dialog_body(cx))
+                    .footer(this.footer(cx))
             })
         });
     }
@@ -680,9 +690,12 @@ impl Render for Composer {
 
 // ux:begin composer-mods
 mod templates;
+mod adapter;
+#[cfg(test)]
+use adapter::git;
 mod optimizer;
 mod github;
-mod modes;
+mod mode_picker;
 mod panel;
 #[cfg(test)]
 mod ux_accept;

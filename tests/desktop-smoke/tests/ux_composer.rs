@@ -13,13 +13,13 @@ use axiom::desktop::{
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    div, px, AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _,
+    div, px, AnyWindowHandle, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _,
     Window, WindowOptions,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
-fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(window, |_, w, cx| w.click(id, cx))
         .unwrap();
     ux_support::capture(cx, window);
@@ -34,7 +34,7 @@ fn value(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> 
     })
     .unwrap()
 }
-fn set(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
+fn set(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>, text: &str) {
     click(cx, window, id);
     cx.update_window(window, |_, w, cx| {
         w.press("ctrl-a", cx);
@@ -42,6 +42,9 @@ fn set(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text:
     })
     .unwrap();
     ux_support::capture(cx, window);
+}
+fn set_github_reference(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    set(cx, window, (ElementId::from("github-import-field"), "input"), text);
 }
 fn wait_for(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
     for _ in 0..100 {
@@ -368,7 +371,7 @@ fn github_action_uses_default_subprocess(cx: &mut TestAppContext) {
     state.ux.seams.github = None;
     let (window, _) = open(cx, Lang::En, state);
     click(cx, window, "github-import");
-    set(cx, window, "github-import-field", "acme/repo#42");
+    set_github_reference(cx, window, "acme/repo#42");
     click(cx, window, "github-import-go");
     let has_draft = |cx: &mut TestAppContext| value(cx, window, "composer-wish").contains("GitHub subprocess issue");
     wait_for_action(cx, window, has_draft);
@@ -501,7 +504,7 @@ fn composer_workflows_in_both_languages(cx: &mut TestAppContext) {
         set(cx, window, "composer-wish", "must not replace original");
         assert_eq!(value(cx, window, "composer-wish"), "original");
         cx.update_window(window, |_, w, cx| {
-            w.click(("optimizer-answer", 0_usize), cx);
+            w.click((ElementId::from(("optimizer-answer", 0_usize)), "input"), cx);
             w.input("Chosen outcome", cx);
         })
         .unwrap();
@@ -534,7 +537,7 @@ fn composer_workflows_in_both_languages(cx: &mut TestAppContext) {
         click(cx, window, "ask-confirm");
         assert_ne!(value(cx, window, "composer-wish"), "keep this");
         click(cx, window, "github-import");
-        set(cx, window, "github-import-field", "acme/repo#42");
+        set_github_reference(cx, window, "acme/repo#42");
         click(cx, window, "github-import-go");
         for _ in 0..100 {
             ux_support::capture(cx, window);
@@ -557,7 +560,7 @@ fn composer_workflows_in_both_languages(cx: &mut TestAppContext) {
             ]
         );
         click(cx, window, "github-import");
-        set(cx, window, "github-import-field", "acme/repo#42");
+        set_github_reference(cx, window, "acme/repo#42");
         click(cx, window, "github-import-go");
         wait_for(cx, window, "github-import-error");
         assert!(ux_support::shows(
@@ -570,7 +573,7 @@ fn composer_workflows_in_both_languages(cx: &mut TestAppContext) {
             }
         ));
         for bad in ["acme/repo#42;pwd", "acme/repo#42&pwd", "acme/repo#$(pwd)"] {
-            set(cx, window, "github-import-field", bad);
+            set_github_reference(cx, window, bad);
             click(cx, window, "github-import-go");
         }
         assert_eq!(gh.calls().len(), 2);
@@ -652,7 +655,7 @@ fn start_submits_current_box_after_each_workflow(cx: &mut TestAppContext) {
             }
             "github" => {
                 click(cx, window, "github-import");
-                set(cx, window, "github-import-field", "acme/repo#42");
+                set_github_reference(cx, window, "acme/repo#42");
                 click(cx, window, "github-import-go");
                 for _ in 0..100 {
                     ux_support::capture(cx, window);

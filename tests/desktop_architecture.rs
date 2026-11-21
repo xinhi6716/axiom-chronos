@@ -561,6 +561,9 @@ fn component_widget(path: &[&str]) -> bool {
     if tail.is_empty() {
         return true;
     } // A glob can include widgets.
+    if matches!(tail, ["input", "Enter" | "Escape" | "MoveUp"]) {
+        return false;
+    }
     let non_widgets = [
         "h_flex",
         "v_flex",
@@ -962,6 +965,9 @@ mod classify {
     use super::*;
     #[test]
     fn component_state_and_index_are_not_widgets() {
+        for action in ["Enter", "Escape", "MoveUp"] {
+            assert!(!component_widget(&["gpui_kit", "component", "input", action]));
+        }
         assert!(!component_widget(&["gpui_kit", "component", "input", "TextareaState"]));
         assert!(!component_widget(&["gpui_kit", "component", "IndexPath"]));
         assert!(component_widget(&["gpui_kit", "component", "input", "Textarea"]));

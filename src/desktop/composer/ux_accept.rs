@@ -1,4 +1,4 @@
-use super::{github::*, modes::*, optimizer::*, templates::*};
+use super::{adapter::{claude_args, OPTIMIZE_TIMEOUT}, github::*, mode_picker::*, optimizer::*, templates::*};
 
 #[test]
 fn mention_demo_uses_a_neutral_project() {
