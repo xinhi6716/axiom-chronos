@@ -99,6 +99,9 @@ impl Shell {
    Opening::Page("research") => crate::desktop::targets::open(t, s, &self.state, window, cx),
    Opening::Screen(_) | Opening::Page(_) => Ok(()),
    Opening::Window("mini") => {
+    if crate::desktop::targets::place::installed(cx).is_none() {
+        return Err(unavailable(t, s));
+    }
     crate::desktop::targets::open(t, s, &self.state, window, cx)?;
     self.apply_wanted(window, cx);
     self.mini.as_ref().map(|_| ()).ok_or_else(|| unavailable(t, s))
