@@ -17,6 +17,8 @@ fn for_attempt(
 }
 use axiom::orch::receipts::*;
 mod common;
+#[path = "common/arena.rs"]
+mod arena_fixture;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
 
@@ -62,6 +64,9 @@ impl RunFixture {
             ),
         )
         .unwrap();
+        if settings.lines().any(|line| line == "RISK novel") || route.contains(" novel ") {
+            arena_fixture::close_design(&store, "u1");
+        }
         let log = temp.path().join("codex.log");
         let wrapper = temp.path().join("fake.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();

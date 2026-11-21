@@ -1,3 +1,6 @@
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
 use axiom::orch::*;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -1181,7 +1184,17 @@ fn dispatch_brief(store: &Path, unit: &str, verify: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn ensure_dispatch_arena(store: &Path, unit: &str) {
+    if unit_brief(store, unit).unwrap().risk.as_deref() == Some("novel")
+        && axiom::engine::arena::active(store, unit).unwrap().is_none()
+    {
+        arena_fixture::close_design(store, unit);
+    }
+}
+
 fn dispatch(bridge: &axiom::bridge::Bridge, repo: &Path, unit: &str) -> serde_json::Value {
+    let store = axiom::orch::store_for(repo.parent().unwrap(), "demo").unwrap();
+    ensure_dispatch_arena(&store, unit);
     let result = axiom::bridge::call(
         bridge,
         "codex_run",
@@ -1189,8 +1202,6 @@ fn dispatch(bridge: &axiom::bridge::Bridge, repo: &Path, unit: &str) -> serde_js
     )["structuredContent"]
         .clone();
     if result["state"] == "failed" {
-        let store = repo.parent().unwrap();
-        let store = axiom::orch::store_for(store, "demo").unwrap();
         let tree = axiom::orch::snapshot(repo, &["src/mod.py".into()]);
         fs::write(
             store.join(format!("reports/{unit}.verdict.json")),
@@ -1240,6 +1251,7 @@ fn parent_dispatch_after_interruption_uses_original_shared_brief() {
     let before = fs::read(&brief).unwrap();
     assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
     parent(&store, Tier::Sol, Effort::Xhigh, Risk::Novel);
+    ensure_dispatch_arena(&store, "origin");
     crash_add_fix(&store, &brief, "fix_brief", &["--routing", "astra/xhigh", "--reason", "recorded judgement"]);
     assert_ne!(fs::read(&brief).unwrap(), before, "shared brief rewrite must be reached");
     let result = dispatch(&bridge, &repo, "origin");
@@ -1317,6 +1329,7 @@ fn routing_receipt_io_failure_resumes_the_same_sol_round() {
         let gate = d.path().join("finish-turn");
         gate_worker(&origin, &gate);
         assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+        ensure_dispatch_arena(&store, "origin");
         let blocked = store.join("receipts").join(name);
         let stopped = std::thread::scope(|scope| {
             let run = scope.spawn(|| dispatch(&bridge, &repo, "origin"));
@@ -1368,6 +1381,7 @@ fn routing_receipt_failure_with_blocked_claim_write_resumes_the_checkpoint() {
     let brief = dispatch_brief(&store, "origin", "exit 1");
     gate_worker(&brief, &gate);
     assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
+    ensure_dispatch_arena(&store, "origin");
     let blocked = store.join("receipts/routing.jsonl");
     let log = dir.path().join("codex.log");
     let (stopped, claims) = std::thread::scope(|scope| {

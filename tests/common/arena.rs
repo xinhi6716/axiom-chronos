@@ -293,3 +293,9 @@ fn run_arena(
         .output()
         .unwrap()
 }
+
+pub fn close_design(store: &Path, unit: &str) {
+    let closed = closed_arena(store, unit, unit, "design",
+        &[("opus", "Keep the shared boundary"), ("claude-fable-5-2", "Split the boundary")], &[]);
+    assert!(closed.status.success(), "arena for {unit}: {}", String::from_utf8_lossy(&closed.stderr));
+}
