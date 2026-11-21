@@ -22,17 +22,16 @@ class Wait:
     exited: bool = False
 
 
-def record_wait(event, kind, waits):
-    at = event.get("ts_ms")
-    if type(at) is not int or not 0 <= at < 2**63:
-        raise ValueError("ts_ms must be a nonnegative i64")
+def record_wait(event, kind, at, waits):
     data = event.get("data")
     if not isinstance(data, dict):
         raise ValueError("wait data must be an object")
     wait_id, attempt = data.get("id"), data.get("attempt")
     if not all(isinstance(value, str) and value for value in (wait_id, attempt)):
         raise ValueError("wait id and attempt must be nonempty strings")
-    unit = event.get("unit")
+    if "unit" not in event:
+        raise ValueError("wait event is missing unit")
+    unit = event["unit"]
     if unit is not None and not isinstance(unit, str):
         raise ValueError("wait unit must be a string or null")
     key = (unit, wait_id, attempt)
@@ -59,18 +58,33 @@ def record_wait(event, kind, waits):
         wait.exited = True
 
 
+def unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def reject_json_constant(token):
+    raise ValueError(f"invalid JSON constant {token}")
+
+
 def replay(journal):
     digest = hashlib.sha256()
     waits = {}
     previous_seq = 0
+    previous_timestamp = 0
     with journal.open("rb") as stream:
         for line_number, raw in enumerate(stream, start=1):
             digest.update(raw)
             try:
-                event = json.loads(raw.decode("utf-8"))
-            except (UnicodeError, json.JSONDecodeError) as error:
-                raise ValueError(f"line {line_number}: invalid JSON") from error
-            try:
+                event = json.loads(
+                    raw.decode("utf-8"),
+                    object_pairs_hook=unique_json_object,
+                    parse_constant=reject_json_constant,
+                )
                 if not raw.endswith(b"\n"):
                     raise ValueError("missing event newline")
                 if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
@@ -80,10 +94,18 @@ def replay(journal):
                     raise ValueError("event sequence must increase within u64")
                 if seq != line_number:
                     raise ValueError("event sequence must be contiguous")
-                previous_seq = seq
+                at = event.get("ts_ms")
+                if type(at) is not int or not 0 <= at < 2**63:
+                    raise ValueError("ts_ms must be a nonnegative i64")
                 kind = event["kind"]
                 if kind in (START, FINISH, EXIT):
-                    record_wait(event, kind, waits)
+                    record_wait(event, kind, at, waits)
+                if at < previous_timestamp:
+                    raise ValueError("event timestamp moved backwards")
+                previous_seq = seq
+                previous_timestamp = at
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise ValueError(f"line {line_number}: invalid JSON") from error
             except ValueError as error:
                 raise ValueError(f"line {line_number}: {error}") from error
 
