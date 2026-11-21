@@ -7,6 +7,7 @@ mod workshop;
 mod extreme;
 pub mod research_budget;
 // p5b-cli end
+pub mod bench;
 mod launch;
 mod scaffold;
 mod storage;
@@ -757,7 +758,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         "status" => status::command(rest),
         "supervise" | "forensics" | "pause" | "resume" => scaffold::command(cmd, rest),
         "orch" => orch_command(rest),
-        "bench" => usage("bench: not implemented"),
+        "bench" => bench::command(rest),
         "memory" => memory_command(rest),
         "lint" => lint_command(rest),
         "usage" => usage_command(rest),
