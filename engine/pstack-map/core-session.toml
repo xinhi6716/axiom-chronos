@@ -134,6 +134,7 @@ tests = [
   { fn = "tests/interjection_receipts.rs::new_task_replays_each_persisted_prefix_before_publishing", first = "d783efee" },
   { fn = "tests/session.rs::switched_wish_resumes_with_its_own_linked_worktree", first = "4b54a50b" },
   { fn = "tests/session.rs::live_new_task_moves_the_first_followup_to_the_new_checkout", first = "3302b4c6" },
+  { fn = "tests/session.rs::background_result_before_new_task_preserves_unfinished_turn_usage", first = "f74f5dae" },
 ]
 
 [[entry]]

@@ -1,5 +1,26 @@
 use super::*;
 
+pub(super) fn settle_result(
+    store: Option<&Path>,
+    event: &Value,
+    model: &str,
+    previous_cost: &mut f64,
+    pending_turns: &AtomicUsize,
+) -> Res<()> {
+    if let Some(store) = store {
+        record_spend(store, event, model, *previous_cost)?;
+    }
+    if let Some(total) = event["total_cost_usd"].as_f64() {
+        *previous_cost = total;
+    }
+    if event["origin"]["kind"] != "task-notification" {
+        let _ = pending_turns.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_sub(1)
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn record_spend(store: &Path, event: &Value, model: &str, previous: f64) -> Res<()> {
     let models = event["modelUsage"].as_object().filter(|m| !m.is_empty());
     let tokens = |per_model: &str, aggregate: &str| match models {

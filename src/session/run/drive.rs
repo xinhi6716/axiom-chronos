@@ -422,22 +422,19 @@ fn drive_once(
                 }
                 Ok(Some(next)) => {
                     writer.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    let mut unsettled = pending_turns.load(Ordering::Relaxed);
                     tree.kill(&mut child);
                     close_session(store);
                     for bytes in received.into_iter().chain(rx) {
                         log.write_all(&bytes).map_err(failure)?;
                         if let Ok(event) = serde_json::from_slice::<Value>(&bytes) {
                             if event["type"] == "result" {
-                                super::output::record_spend(store, &event, &model, previous_cost)?;
-                                unsettled = unsettled.saturating_sub(1);
-                                if let Some(total) = event["total_cost_usd"].as_f64() {
-                                    previous_cost = total;
-                                }
+                                super::output::settle_result(
+                                    Some(store), &event, &model, &mut previous_cost, &pending_turns,
+                                )?;
                             }
                         }
                     }
-                    if unsettled > 0 {
+                    if pending_turns.load(Ordering::Relaxed) > 0 {
                         super::output::record_spend(store, &Value::Null, &model, previous_cost)?;
                     }
                     task = Some(next);
@@ -522,18 +519,12 @@ fn drive_once(
                     let _guard = writer.lock().unwrap_or_else(|e| e.into_inner());
                     let store = wish_store.clone().filter(|store| store.is_dir())
                         .or_else(|| session_store(&config.home, shared_session));
-                    if let Some(store) = store {
-                        if let Err(e) = super::output::record_spend(&store, &event, &model, previous_cost) {
-                            tree.kill(&mut child);
-                            break Err(e);
-                        }
+                    if let Err(e) = super::output::settle_result(
+                        store.as_deref(), &event, &model, &mut previous_cost, &pending_turns,
+                    ) {
+                        tree.kill(&mut child);
+                        break Err(e);
                     }
-                    if let Some(total) = event["total_cost_usd"].as_f64() {
-                        previous_cost = total;
-                    }
-                    let _ = pending_turns.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                        n.checked_sub(1)
-                    });
                 }
                 if let Err(e) = super::output::render(&mut renderer, &event, out, &config.home, shared_session) {
                     tree.kill(&mut child);
