@@ -34,7 +34,7 @@ fn first_frame_input_reaches_the_shell_and_is_reported(cx: &mut TestAppContext) 
         });
         let (window, _) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Shell::new(state, false, window, cx).with_launch(Instant::now()))
+                cx.new(|cx| Shell::new(state, false, window, cx).with_launch(Instant::now().into()))
             })
         }).expect("open the headless shell");
         cx.update_window(window, |_, w, cx| {

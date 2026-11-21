@@ -392,8 +392,9 @@ fn focus_panel_takes_precedence_over_research(cx: &mut TestAppContext) {
     press(cx, window, FOCUS);
     assert_focus(cx, window, &state, FocusPanel::Graph);
     assert!(!shown(cx, window, "research.page"), "Focus hides the open Research page");
+    press(cx, window, "escape");
     press(cx, window, FOCUS);
-    assert!(shown(cx, window, "research.page"), "leaving Focus returns to Research");
+    assert!(shown(cx, window, "research.page"), "Escape in Focus leaves Research open when returning");
 }
 
 #[gpui_kit::test]

@@ -135,7 +135,14 @@ impl Shell {
         // ux: end
         let mut seen = HashMap::new();
         run_alerts(&mut seen, &state.read(cx).runs);
+        let shell = cx.weak_entity();
+        let shell_window = window.window_handle();
         let subscriptions = vec![
+            App::intercept_keystrokes(cx, move |_, window, cx| {
+                if window.window_handle() == shell_window {
+                    let _ = shell.update(cx, |shell, cx| shell.skip_launch(cx));
+                }
+            }),
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.state_changed(window, cx)
             }),
@@ -325,7 +332,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn can_control_main_window(&self, cx: &App) -> bool {
+    pub(super) fn can_control_main_window(&self, cx: &App) -> bool {
         if !self.may_flash || crate::desktop::targets::place::installed(cx).is_some() {
             return false;
         }

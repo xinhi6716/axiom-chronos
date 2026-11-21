@@ -652,7 +652,7 @@ impl Shell {
         if self.asking_close && window.has_active_dialog(cx) {
             return;
         }
-        if self.applied_mode == WindowMode::Mini {
+        if self.applied_mode == WindowMode::Mini && self.can_control_main_window(cx) {
             window.activate_window();
         }
         self.asking_close = true;
@@ -721,7 +721,7 @@ impl Shell {
         self.asking_close = false;
         let was_mini = self.applied_mode == WindowMode::Mini;
         self.apply_wanted(window, cx);
-        if was_mini && self.applied_mode == WindowMode::Mini {
+        if was_mini && self.applied_mode == WindowMode::Mini && self.can_control_main_window(cx) {
             window.minimize_window();
         }
     }

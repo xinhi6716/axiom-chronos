@@ -77,7 +77,9 @@ impl Shell {
     }
 
     pub(super) fn escape_page(&mut self, _: &gpui_kit::component::input::Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if can_close_page(self.state.read(cx).ux.page.is_some(), self.palette.read(cx).overlay() != super::Overlay::Closed, self.dialog_open(window, cx)) {
+        let page_visible = !super::chrome(crate::desktop::settings::Store::current(cx).mode).force_run
+            && self.state.read(cx).ux.page.is_some();
+        if can_close_page(page_visible, self.palette.read(cx).overlay() != super::Overlay::Closed, self.dialog_open(window, cx)) {
             self.state.update(cx, |s, cx| s.close_page(cx));
         } else {
             cx.propagate();

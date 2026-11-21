@@ -243,21 +243,20 @@ pub struct Shell {
 
 impl Shell {
     /// Plays the launch over this window.
-    pub fn with_launch(mut self, launch: impl Into<Launch>) -> Self {
-        self.launch = launch.into();
+    pub fn with_launch(mut self, launch: Launch) -> Self {
+        self.launch = launch;
         self
     }
 
-    /// Any key or click during the launch ends it at once. Returns whether it was playing.
-    fn skip_launch(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Any key or click during the launch ends it at once.
+    fn skip_launch(&mut self, cx: &mut Context<Self>) {
         crate::desktop::perf::interactive(cx);
         // A held demo frame is a still picture: stray input must not end it.
         if !self.launch.playing(motion::now(cx)) || motion::is_frozen(cx) {
-            return false;
+            return;
         }
         self.launch.skip();
         cx.notify();
-        true
     }
 
     fn nav_item(
@@ -534,7 +533,7 @@ impl Render for Shell {
             self.hovered = None;
         }
         // ux: begin page host
-        let page = self.page(window, cx);
+        let page = if chrome.force_run { None } else { self.page(window, cx) };
         let page_open = page.is_some();
         let content = page.unwrap_or_else(|| self.screen(view, window, cx));
         // ux: end
@@ -623,9 +622,6 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::escape_page))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                this.skip_launch(cx);
-            }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| {
                 this.skip_launch(cx);
             }))
             .bg(tokens.canvas)
