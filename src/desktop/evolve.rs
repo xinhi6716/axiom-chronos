@@ -247,7 +247,7 @@ impl EvolvePanel {
                     .p(theme::space(d, Step::Xl)).shadow_lg().child(div().child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
                         .child(div().text_size(theme::font(d, TypeSize::Title)).font_medium().text_color(t.text).child(tr(cx, TEXT, "Check and improve this repository")))
                         .child(div().id("evolve-content").max_h(viewport.height - DIALOG_HEIGHT_RESERVE).overflow_y_scrollbar().child(body))
-                        ).footer(footer))))
+                        ).child(footer))))
     }
 }
 

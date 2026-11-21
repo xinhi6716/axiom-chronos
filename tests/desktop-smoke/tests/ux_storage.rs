@@ -96,6 +96,27 @@ fn storage_groups_render_only_measured_totals(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cleanup_confirmation_keeps_unmeasured_sizes_unknown(cx: &mut TestAppContext) {
+    let unmeasured = StorageItem { measured: false, bytes: 0, ..item("unmeasured", true) };
+    let fake = Arc::new(FakeStorage::new(vec![unmeasured], None));
+    let window = open_storage(cx, Lang::En, &fake);
+    for _ in 0..20 {
+        if shows(cx, window, "storage-row", "cache") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    click(cx, window, ("storage-item", 0_usize));
+    click(cx, window, "action:storage.preview");
+    for _ in 0..20 {
+        if shows(cx, window, "storage-confirm-label", "Delete 1 items") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    assert!(shows(cx, window, "storage-confirm-label", "Delete 1 items (unknown)"),
+        "cleanup confirmation must not show an unmeasured total as zero");
+}
+
+#[gpui_kit::test]
 fn settings_and_storage_faults_retry_without_hiding_quota(cx: &mut TestAppContext) {
     for panel in ["settings.page", "storage.page"] {
         for fault in [Fault::Corrupt, Fault::Panic] {
