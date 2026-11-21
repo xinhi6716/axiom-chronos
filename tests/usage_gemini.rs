@@ -902,6 +902,124 @@ fn extension_ledger_round_trips_null_and_out_of_range_counters() {
     assert_eq!(row.get("usd"), Some(&Value::Null));
 }
 
+fn extension_ledger_fixture(rows: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let path = usage::extensions::path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, rows).unwrap();
+    home
+}
+
+fn module_extension_usage(home: &std::path::Path) -> Value {
+    use axiom::workshop::{
+        api::Api,
+        host::{ModuleCtx, RequestHandler},
+        services::{FakeBackend, FakeRouter, FakeSlots, NoNetwork, Services},
+        DataDirs, Grants, Manifest, Panel,
+    };
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let backend = Arc::new(FakeBackend::default());
+    let api = Api::new(Services {
+        engine_home: home.into(),
+        slots: Arc::new(FakeSlots::default()),
+        claude: backend.clone(),
+        codex: backend,
+        router: Arc::new(FakeRouter::default()),
+        network: Arc::new(NoNetwork),
+    });
+    let manifest = Manifest {
+        name: "module".into(),
+        version: "1".into(),
+        entry: vec!["fake".into()],
+        permissions: Vec::new(),
+        max_parallel: 1,
+        panel: Panel { title: "Test".into(), description: "Ledger test".into() },
+    };
+    let ctx = ModuleCtx {
+        name: manifest.name.clone(),
+        dirs: DataDirs::new(home, &manifest.name),
+        grants: Grants::from_manifest(&manifest).unwrap(),
+        manifest,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let reply = api.handle(&ctx, json!({"v":1,"id":1,"method":"usage.get","params":{}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn extension_ledger_keeps_valid_meters_beside_unrepresentable_numbers() {
+    let home = extension_ledger_fixture(concat!(
+        r#"{"provider":"codex","module":"module","input_tokens":1e309,"cached_input_tokens":0,"output_tokens":7,"gpu_seconds":-1e309,"compute_units":4.5,"usd":2.5}"#, "\r\n",
+        r#"{"provider":"codex","module":"module","output_tokens":2,"usd":1e1000}"#, "\n",
+        r#"{"provider":"codex","module":"module","input_tokens":1e+,"output_tokens":99}"#, "\n",
+    ));
+    let row = module_extension_usage(home.path());
+    assert_eq!(
+        row["records"], 2,
+        "L21: exponent overflow must keep its receipt and malformed JSON must still be skipped"
+    );
+    assert_eq!(row["output_tokens"], 9);
+    assert_eq!(row["cached_input_tokens"], 0);
+    assert_eq!(row["compute_units"], 4.5);
+    for field in ["input_tokens", "gpu_seconds", "usd"] {
+        assert_eq!(row.get(field), Some(&Value::Null), "{field}");
+    }
+    assert_eq!(row["priced_usd"], 2.5);
+    assert_eq!(usage::extensions::read(home.path()).unwrap().1, 1);
+}
+
+#[test]
+fn extension_ledger_keeps_duplicate_meters_unknown() {
+    let home = extension_ledger_fixture(concat!(
+        r#"{"provider":"codex","module":"module","input_tokens":null,"input_\u0074okens":0,"cached_input_tokens":0,"output_tokens":7,"gpu_seconds":3,"gpu_seconds":3,"usd":2.5,"usd":0,"other":{"output_tokens":5,"output_tokens":6}}"#, "\n",
+    ));
+    let row = module_extension_usage(home.path());
+    assert_eq!(
+        row.get("input_tokens"), Some(&Value::Null),
+        "L21: a repeated meter must not turn unknown input into measured zero"
+    );
+    assert_eq!(row["records"], 1);
+    assert_eq!(row["cached_input_tokens"], 0);
+    assert_eq!(row["output_tokens"], 7);
+    assert_eq!(row.get("gpu_seconds"), Some(&Value::Null));
+    assert_eq!(row.get("usd"), Some(&Value::Null));
+}
+
+#[test]
+fn extension_ledger_preserves_the_first_append_after_an_unterminated_tail() {
+    use usage::extensions::{self, ExtRecord};
+
+    let prefix = "{\"provider\":\"codex\",\"module\":\"module\",\"output_tokens\":3}\r\n";
+    let complete = r#"{"provider":"codex","module":"module","output_tokens":5}"#;
+    let partial = r#"{"provider":"codex","module":"module","output_tokens":"#;
+    for (tail, prior_output, prior_rows, skipped) in [(partial, 3, 1, 1), (complete, 8, 2, 0)] {
+        let before = format!("{prefix}{tail}");
+        let home = extension_ledger_fixture(&before);
+        for output_tokens in [7, 11] {
+            extensions::append(
+                home.path(),
+                &ExtRecord {
+                    provider: "codex".into(),
+                    module: Some("module".into()),
+                    output_tokens,
+                    ..ExtRecord::default()
+                },
+            )
+            .unwrap();
+        }
+        let row = module_extension_usage(home.path());
+        assert_eq!(
+            row["output_tokens"], prior_output + 18,
+            "L21: restarting after an unterminated tail must keep the first new receipt"
+        );
+        assert_eq!(row["records"], prior_rows + 2);
+        assert_eq!(extensions::read(home.path()).unwrap().1, skipped);
+        assert!(fs::read(extensions::path(home.path())).unwrap().starts_with(before.as_bytes()));
+    }
+}
+
 #[test]
 fn usage_cost_extension_totals_keep_unpriced_records_unknown() {
     use usage::extensions::{self, ExtRecord, Tier};
