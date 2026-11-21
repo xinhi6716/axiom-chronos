@@ -1,0 +1,213 @@
+mod common;
+
+use axiom::{base::proc, setup, verify_harness};
+use serde_json::{json, Value};
+use std::{fs, path::{Path, PathBuf}, process::Output};
+
+struct Project {
+    temp: tempfile::TempDir,
+    repo: PathBuf,
+    store: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let temp = common::temp();
+        let repo = temp.path().join("repo");
+        let store = temp.path().join("orchestrate/project");
+        fs::create_dir_all(repo.join(".axiom")).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join("app.txt"), "fixture").unwrap();
+        git(&repo, &["add", "app.txt"]);
+        git(&repo, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base"]);
+        let setup = json!({"version":1,"steps":[{"id":"index","argv":["unused"]}]});
+        fs::write(repo.join(setup::MANIFEST), setup.to_string()).unwrap();
+        Self { temp, repo, store }
+    }
+
+    fn declare(&self, cleanup: &str, mode: &str, add_driver: bool) {
+        let script = self.repo.join("fixture.py");
+        fs::write(&script, format!(r#"
+import os, pathlib, sys
+out = pathlib.Path(os.environ['AXIOM_VERIFY_OUT'])
+stage = sys.argv[1]
+if stage == 'launch':
+    (out / 'app').write_text('ready')
+elif stage == 'doctor':
+    assert (out / 'app').read_text() == 'ready'
+elif stage == 'drive':
+    assert os.environ['AXIOM_VERIFY_FEATURE'] == 'open'
+    (out / 'action').write_text('open')
+elif stage == 'evidence':
+    assert (out / 'action').read_text() == 'open'
+    (out / 'proof.txt').write_text('opened the fixture')
+elif stage == 'cleanup':
+    (out / 'app').unlink()
+    {cleanup}
+"#)).unwrap();
+        let driver = |stage| json!([common::python(), "fixture.py", stage]);
+        let mut manifest = json!({
+            "mode":mode,"surface":"cli",
+            "features":{"open":{"name":"Open","purpose":"Open the fixture.","entry":"Run open."}},
+            "artifact":"proof.txt"
+        });
+        if add_driver {
+            manifest["commands"] = json!({
+                "launch":driver("launch"),"doctor":driver("doctor"),"drive":driver("drive"),
+                "evidence":driver("evidence"),"cleanup":driver("cleanup")
+            });
+        }
+        fs::write(self.repo.join(".axiom/verify-project.json"), manifest.to_string()).unwrap();
+    }
+
+    fn cli_setup(&self) -> Output {
+        proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .args(["orch", "setup", "start", "--repo"])
+            .arg(&self.repo)
+            .arg("--store")
+            .arg(&self.store)
+            .env("AXIOM_HOME", self.temp.path())
+            .output().unwrap()
+    }
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let out = proc::cmd("git").args(args).current_dir(path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn setup_without_verify_path_generates_and_proves_once() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let first = p.cli_setup();
+    let result = serde_json::from_slice::<Value>(&first.stdout).unwrap_or(Value::Null);
+    assert!(first.status.success() && result.as_array().is_some_and(|steps|
+        steps.iter().any(|s| s["id"] == "verify-harness" && s["state"] == "succeeded")
+    ), "CLI setup must execute the verify-harness builtin: {first:?}");
+    assert!(p.repo.join(".axiom/verify/SKILL.md").is_file());
+    let proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    let again = p.cli_setup();
+    assert!(again.status.success());
+    assert_eq!(verify_harness::proof(&p.store).unwrap(), Some(proof));
+    assert_eq!(fs::read_dir(p.store.join("verify/runs")).unwrap().count(), 1);
+}
+
+#[test]
+fn generated_skill_proof_run_recorded() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let result = verify_harness::setup(&p.store, &p.repo);
+    assert!(matches!(&result, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
+        "setup must record a passing proof: {result:?}");
+    let proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    let checks = proof["e04_proof"]["checks"].as_array().unwrap();
+    assert_eq!(checks.iter().map(|x| x["check"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["launch", "doctor", "drive", "evidence", "cleanup"]);
+    assert!(checks.iter().all(|x| x["status"] == "PASS"));
+    let artifact = p.store.join(proof["e04_proof"]["artifact"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "opened the fixture");
+    fs::write(&artifact, "changed").unwrap();
+    assert!(verify_harness::proof(&p.store).is_err(), "tampered proof must fail closed");
+}
+
+#[test]
+fn evidence_survives_cleanup() {
+    let p = Project::new();
+    p.declare("(out / 'proof.txt').unlink()", "change", true);
+    let recorded = verify_harness::setup(&p.store, &p.repo);
+    assert!(matches!(&recorded, Ok(Some(r)) if r["e04_proof"]["status"] == "FAIL"
+        && r.to_string().contains("evidence did not survive cleanup")),
+        "losing evidence must fail the proof: {recorded:?}");
+}
+
+#[test]
+fn generated_harness_must_have_launch_doctor_drive_evidence_cleanup() {
+    let p = Project::new();
+    p.declare("pass", "change", false);
+    let outcome = verify_harness::setup(&p.store, &p.repo);
+    assert!(matches!(&outcome, Ok(Some(r)) if r["e04_proof"]["status"] == "NOT_RUN"
+        && r["e05_limits"]["not_run"].as_array().is_some_and(|checks| checks.len() == 5)),
+        "every missing lifecycle tool must be recorded: {outcome:?}");
+    assert!(!p.repo.join(".axiom/verify").exists());
+}
+
+#[test]
+fn concurrent_setup_publishes_one_proof_and_repairs_missing_state() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let outcomes = std::thread::scope(|scope| {
+        let a = scope.spawn(|| verify_harness::setup(&p.store, &p.repo));
+        let b = scope.spawn(|| verify_harness::setup(&p.store, &p.repo));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert!(outcomes.iter().all(|o| matches!(o, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS")),
+        "concurrent setup must converge on one successful proof: {outcomes:?}");
+    assert_eq!(outcomes[0].as_ref().unwrap(), outcomes[1].as_ref().unwrap());
+    assert!(p.cli_setup().status.success());
+    fs::remove_file(p.store.join("setup/verify-harness.json")).unwrap();
+    assert!(p.cli_setup().status.success());
+    assert_eq!(fs::read_dir(p.store.join("verify/runs")).unwrap().count(), 1);
+}
+
+#[test]
+fn existing_e2e_is_detected_without_generating_a_skill() {
+    let p = Project::new();
+    fs::write(p.repo.join("playwright.config.ts"), "").unwrap();
+    let detected = verify_harness::detect(&p.repo);
+    assert!(matches!(detected, Some(h) if h.dir == p.repo),
+        "an existing project e2e entry must be detected");
+    assert!(p.cli_setup().status.success());
+    assert!(!p.repo.join(".axiom/verify").exists());
+}
+
+#[test]
+fn investigation_setup_never_generates_a_skill() {
+    let p = Project::new();
+    p.declare("pass", "investigation", true);
+    assert!(matches!(verify_harness::setup(&p.store, &p.repo), Ok(None)),
+        "an investigation has no generation offer");
+    assert!(!p.repo.join(".axiom/verify").exists());
+}
+
+#[test]
+fn maintain_routine_never_writes_outside_verify_dir() {
+    let p = Project::new();
+    let result = verify_harness::maintenance(&p.store, &p.repo, &json!({
+        "directory": "../outside", "base":"HEAD", "head":"HEAD","features":{}
+    }));
+    assert!(matches!(result, Err(e) if e.kind == "verify_scope"),
+        "maintenance must refuse a verify directory escaping the project");
+    assert!(!p.temp.path().join("outside").exists());
+}
+
+#[test]
+fn chronos_repo_maintain_enabled_after_proving_run() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    git(&p.repo, &["remote", "add", "origin", "https://github.com/xinhi6716/axiom-chronos.git"]);
+    let first = verify_harness::setup(&p.store, &p.repo);
+    assert!(matches!(&first, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
+        "fixture must publish a valid initial proof: {first:?}");
+    let target = p.repo.join("tests/desktop-smoke/verify-chronos");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::rename(p.repo.join(".axiom/verify"), &target).unwrap();
+    assert_eq!(verify_harness::maintenance_policy(&p.store, &p.repo, false).unwrap()["enabled"], false);
+    assert_eq!(verify_harness::setup(&p.store, &p.repo).unwrap().unwrap()["e04_proof"]["status"], "PASS");
+    assert_eq!(verify_harness::maintenance_policy(&p.store, &p.repo, false).unwrap()["enabled"], true);
+    git(&p.repo, &["remote", "set-url", "origin", "https://example.invalid/another/chronos.git"]);
+    assert_eq!(verify_harness::maintenance_policy(&p.store, &p.repo, false).unwrap()["enabled"], false);
+}
+
+#[test]
+fn generated_harness_feature_map_linted() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let first = verify_harness::setup(&p.store, &p.repo);
+    assert!(matches!(&first, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
+        "a valid generated feature map must prove before the negative control: {first:?}");
+    let entry = p.repo.join(".axiom/verify/features/open.md");
+    let broken = fs::read_to_string(&entry).unwrap().replace("## Gotchas", "## Wrong");
+    fs::write(entry, broken).unwrap();
+    assert!(matches!(verify_harness::setup(&p.store, &p.repo), Err(e) if e.kind == "verify_map"));
+}

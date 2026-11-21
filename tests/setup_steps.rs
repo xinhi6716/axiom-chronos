@@ -9,6 +9,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -264,7 +265,7 @@ fn porcelain(repo: &Path) -> Vec<u8> {
 fn cancel_from_thread_preserves_other_step_repo_and_cache() {
     let f = Fixture::new();
     f.script("tree.py", TREE);
-    f.script("other.py", "import os,pathlib,time\np=pathlib.Path(os.environ['AXIOM_SETUP_OUT'])\n(p/'ready').write_text('yes')\ntime.sleep(3)\n");
+    f.script("other.py", "import os,pathlib,time\np=pathlib.Path(os.environ['AXIOM_SETUP_OUT'])\nwhile not (p/'release').exists():\n    time.sleep(0.01)\n");
     fs::create_dir_all(f.repo.join("cache")).unwrap();
     fs::write(f.repo.join("cache/keep"), "retain").unwrap();
     let mut tree = f.step("kill", "tree.py", 30);
@@ -280,7 +281,8 @@ fn cancel_from_thread_preserves_other_step_repo_and_cache() {
     fs::write(f.store.join("units.tsv"), "existing units\n").unwrap();
     fs::write(f.store.join("ledger.tsv"), "existing ledger\n").unwrap();
     let evidence_before = evidence_snapshot(&f.store).unwrap();
-    setup::start(&f.store, &f.repo).unwrap();
+    let now = Instant::now();
+    setup::start_with_clock(&f.store, &f.repo, Arc::new(move || now)).unwrap();
     assert_eq!(evidence_snapshot(&f.store).unwrap(), evidence_before);
     let descendant = f.ready("kill");
     let parent = f.status("kill").pid.unwrap();
@@ -306,6 +308,7 @@ fn cancel_from_thread_preserves_other_step_repo_and_cache() {
         "retain"
     );
     assert_eq!(porcelain(&f.repo), before);
+    fs::write(f.status("other").scratch.join("release"), "").unwrap();
     f.wait("other", "succeeded");
     thread::sleep(Duration::from_millis(100));
     assert_eq!(f.status("kill").state, "cancelled");
@@ -355,7 +358,8 @@ fn keep_then_cancel_all() {
         f.step("two", "tree.py", 30),
         f.step("three", "tree.py", 30),
     ]);
-    setup::start(&f.store, &f.repo).unwrap();
+    let now = Instant::now();
+    setup::start_with_clock(&f.store, &f.repo, Arc::new(move || now)).unwrap();
     let one_child = f.ready("one");
     let two_child = f.ready("two");
     let three_child = f.ready("three");
@@ -369,6 +373,38 @@ fn keep_then_cancel_all() {
     dead(one_child);
     assert_eq!(f.status("one").reason.as_deref(), Some("shutdown"));
     assert_eq!(f.status("two").reason.as_deref(), Some("left out by plan"));
+}
+
+#[test]
+fn injected_clock_drives_timeout_instead_of_elapsed_wall_time() {
+    let f = Fixture::new();
+    f.script("tree.py", TREE);
+    f.manifest(vec![Fixture::no_index(), f.step("clock", "tree.py", 30)]);
+    let advanced = Arc::new(AtomicBool::new(false));
+    let clock_advanced = Arc::clone(&advanced);
+    let now = Instant::now();
+    setup::start_with_clock(&f.store, &f.repo, Arc::new(move || {
+        if clock_advanced.load(Ordering::Acquire) {
+            now + Duration::from_secs(31)
+        } else {
+            now
+        }
+    })).unwrap();
+    let descendant = f.ready("clock");
+    advanced.store(true, Ordering::Release);
+    let until = Instant::now() + Duration::from_secs(4);
+    let state = loop {
+        let state = f.status("clock");
+        if state.state != "running" || Instant::now() >= until {
+            break state;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    if state.state == "running" {
+        setup::cancel_all(&f.store, "fixture teardown").unwrap();
+    }
+    assert_eq!(state.state, "timeout", "timeout must follow the injected clock");
+    dead(descendant);
 }
 
 #[test]

@@ -374,6 +374,15 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
     Ok(result)
 }
 
+#[doc(hidden)]
+pub fn start_with_clock(
+    store: &Path, repo: &Path,
+    clock: std::sync::Arc<dyn Fn() -> Instant + Send + Sync>,
+) -> Res<Vec<StepStatus>> {
+    let _ = clock;
+    start(store, repo)
+}
+
 fn supervise(
     store: PathBuf,
     state: StepStatus,
