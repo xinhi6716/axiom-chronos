@@ -372,6 +372,93 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 }
 
 #[test]
+fn live_new_task_moves_the_first_followup_to_the_new_checkout() {
+    use axiom::bridge::server::{call, Bridge, Config as BridgeConfig};
+    use serde_json::{json, Value};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let tree = linked_worktree(tmp.path());
+    let child = cli(
+        &home,
+        &tree,
+        r#"
+import json, os, pathlib, sys, time
+if '--version' in sys.argv:
+    print('fixture 1.0.0')
+    sys.exit(0)
+home = pathlib.Path(os.environ['CLAUDE_PLUGIN_DATA'])
+prompt = json.loads(sys.stdin.readline())['message']['content']
+ready = home / 'ready.json'
+if not ready.exists():
+    session = sys.argv[sys.argv.index('--session-id') + 1]
+    goal = home / 'goals' / (session + '.json')
+    original = json.loads(goal.read_text())['wish_id']
+    print(json.dumps({'type':'system','subtype':'init','session_id':session,'model':'sonnet'}), flush=True)
+    ready.write_text(json.dumps({'session': session, 'wish': original}))
+    while json.loads(goal.read_text())['wish_id'] == original:
+        time.sleep(0.02)
+    print(json.dumps({'type':'result','subtype':'success','result':'old turn ended'}), flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    prompt = json.loads(line)['message']['content']
+(home / 'first-followup.json').write_text(json.dumps({'cwd':os.getcwd(),'prompt':prompt}))
+print(json.dumps({'type':'result','subtype':'success','result':'finished'}), flush=True)
+"#,
+    )
+    .args(["wish", "original wish"])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+
+    let ready = home.join("ready.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let original: Value = loop {
+        if let Some(ready) = fs::read(&ready).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            break ready;
+        }
+        if Instant::now() >= deadline {
+            let _ = base::proc::kill_pid_tree(child.id());
+            let out = child.wait_with_output().unwrap();
+            panic!("fake CLI did not receive the original wish: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let session = original["session"].as_str().unwrap();
+    let prompt = "new task: investigate a separate checkout";
+    let submitted = axiom::hook::handle(
+        &json!({"hook_event_name":"UserPromptSubmit", "session_id":session, "cwd":tree, "prompt":prompt}),
+        Some(&home),
+        true,
+    );
+    let bridge = Bridge::new(BridgeConfig::from_home(Some(home.clone())));
+    let classified = call(&bridge, "goal", &json!({"session":session,"classify":"new_task"}));
+    if submitted.is_none() || classified["isError"] == true {
+        let _ = base::proc::kill_pid_tree(child.id());
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(submitted.is_some(), "the ordinary owner hook submits the interjection");
+    assert_eq!(classified["isError"], false, "{classified}");
+    let switched = goal::load(&home, session).unwrap().unwrap();
+    assert_eq!(switched.wish, prompt);
+    let followup: Option<Value> = fs::read(home.join("first-followup.json"))
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+    let normalize = |v: &str| storage::ledger::normalize(Path::new(v));
+    assert_eq!(
+        followup.as_ref().and_then(|v| v["cwd"].as_str()).map(normalize),
+        switched.cwd.as_deref().map(normalize),
+        "the first action after classifying new_task runs in the new checkout: {followup:?}; {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(followup.unwrap()["prompt"].to_string().contains(prompt));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn fresh_worktree_wish_survives_a_process_spawn_error() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

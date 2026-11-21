@@ -156,6 +156,42 @@ fn cli_packet_inlines_a_wish_that_fits_with_the_decision() {
     assert!(packet.contains("PENDING DECISION:") && packet.trim_end().len() <= 4000);
 }
 
+fn cli_packet(home: &Path, store: &Path) -> String {
+    let output = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+        .current_dir(home)
+        .env("AXIOM_HOME", home)
+        .env_remove("AXIOM_DATA_HOME")
+        .env("CLAUDE_PLUGIN_DATA", home)
+        .args(["orch", "--store", store.to_str().unwrap(), "packet"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn cli_packet_reserves_open_gates_and_rulings_before_inlining_wish() {
+    let wish = "long wish line\n".repeat(230);
+    let (home, store) = fixture(&wish);
+    fs::write(store.join("adjudication.pending"), "Choose a migration boundary\n").unwrap();
+    fs::write(
+        store.join("gates.md"),
+        format!("# Gates\n\n## boundary\n- Question: Which boundary retains verified evidence? {}\n- Options: keep, move\n- Default: keep\n- Status: open\n", "detail ".repeat(44)),
+    )
+    .unwrap();
+    fs::create_dir(store.join("astra")).unwrap();
+    let ruling = "Keep the current verification boundary. ".repeat(9);
+    fs::write(store.join("astra/ruling.md"), &ruling).unwrap();
+    let text = cli_packet(home.path(), &store);
+    assert!(
+        text.contains("- open gate ") && text.contains(ruling.trim_end()),
+        "a long wish cannot crowd out an open gate or a current ruling\n{text}"
+    );
+    assert!(text.starts_with("WISH, file reference:"));
+    assert!(text.contains("PENDING DECISION: Choose a migration boundary"));
+    assert!(text.trim_end().len() <= 4000);
+}
+
 #[test]
 fn packet_reads_the_current_ruling() {
     let (_home, store) = fixture("apply the current ruling");
@@ -349,8 +385,7 @@ fn decision_text(store: &Path, repo: &Path) -> String {
     text
 }
 
-#[test]
-fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
+fn inherited_review_fixture() -> (tempfile::TempDir, PathBuf, String) {
     let (home, store) = fixture("finish the remaining work");
     let repo = home.path().join("demo");
     let git = |args: &[&str]| {
@@ -371,6 +406,13 @@ fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
     let tree = orch::snapshot(&repo, &["api/".into()]);
     assert!(!tree.is_empty());
     fs::create_dir(store.join("reports")).unwrap();
+    (home, store, tree)
+}
+
+#[test]
+fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
+    let (home, store, tree) = inherited_review_fixture();
+    let repo = home.path().join("demo");
     fs::write(store.join("reports/a.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\naccept\tcheck\t0\t{tree}\t3\nreview\tgpt-review\t0\t{tree}\t4\n")).unwrap();
     let recovered = decision_text(&store, &repo);
     assert!(recovered.contains("- api [verified]"), "current evidence recovers the interrupted unit state\n{recovered}");
@@ -379,6 +421,23 @@ fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
     assert!(
         stale.contains("- client [waiting api]") && !stale.contains("- api [verified]"),
         "an interrupted state write cannot promote review evidence for changed files\n{stale}"
+    );
+}
+
+#[test]
+fn cli_packet_rechecks_verified_evidence_in_the_wish_checkout() {
+    let (home, store, tree) = inherited_review_fixture();
+    let units = store.join("units.tsv");
+    let verified = fs::read_to_string(&units).unwrap().replace("\tapi\tbuilt\t", "\tapi\tverified\t");
+    fs::write(units, verified).unwrap();
+    fs::write(store.join("reports/a.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\naccept\tcheck\t0\t{tree}\t3\nreview\tgpt-review\t0\t{tree}\t4\n")).unwrap();
+    let current = cli_packet(home.path(), &store);
+    assert!(current.contains("- api [verified]") && !current.contains("- client [waiting api]"));
+    fs::write(home.path().join("demo/api/item"), "changed after review").unwrap();
+    let stale = cli_packet(home.path(), &store);
+    assert!(
+        stale.contains("- client [waiting api]") && !stale.contains("- api [verified]"),
+        "the public packet keeps dependents waiting after the wish checkout changes\n{stale}"
     );
 }
 
