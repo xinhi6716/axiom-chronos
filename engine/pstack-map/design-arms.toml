@@ -41,7 +41,7 @@ tests = [
 [[entry]]
 id = "PL-156"
 module = "design-arms"
-today = "absent"
+today = "partial"
 state = "planned"
 adds_change = true
 owner = "playbook-router + briefs + design-arms"
@@ -55,13 +55,12 @@ tests = [
 id = "PL-165"
 module = "design-arms"
 today = "absent"
-state = "planned"
+state = "mechanism"
 adds_change = true
-owner = "design-arms"
-remaining = "Validate reference entries as path or URL plus theme. The arena currently requires and records a nonempty references file before open-space launch."
 code = ["src/engine/arena.rs"]
 tests = [
   { fn = "tests/arena.rs::open_space_prototype_requires_references_before_arms", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::invalid_reference_entry_refused_before_any_runner_launch", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -80,7 +79,7 @@ tests = [
 [[entry]]
 id = "PR-05"
 module = "design-arms"
-today = "absent"
+today = "prompt only"
 state = "planned"
 adds_change = true
 owner = "scheduler + accept-gate + design-arms"
@@ -123,7 +122,7 @@ tests = [
 [[entry]]
 id = "SK-08"
 module = "design-arms"
-today = "absent"
+today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/engine/arena.rs"]
@@ -136,7 +135,7 @@ tests = [
 [[entry]]
 id = "GD-25"
 module = "design-arms"
-today = "absent"
+today = "partial"
 state = "planned"
 adds_change = true
 owner = "briefs + design-arms"
@@ -190,13 +189,12 @@ tests = [
 id = "GD-90"
 module = "design-arms"
 today = "absent"
-state = "planned"
+state = "mechanism"
 adds_change = true
-owner = "design-arms"
-remaining = "Partition rejection is tested. Add direct production coverage of rejecting rubric-graft close for RACE briefs."
 code = ["src/engine/arena.rs"]
 tests = [
   { fn = "tests/arena.rs::partitioned_task_refused_with_swarm_route", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::race_brief_rejects_rubric_graft_close", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
