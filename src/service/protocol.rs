@@ -1,6 +1,37 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SteerRequest {
+    AttachSteer { wish: String },
+    InjectInterjection { wish: String, text: String },
+    ReleaseToDaemon { wish: String },
+}
+
+impl SteerRequest {
+    pub fn wish(&self) -> &str {
+        match self {
+            Self::AttachSteer { wish }
+            | Self::InjectInterjection { wish, .. }
+            | Self::ReleaseToDaemon { wish } => wish,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerMessage {
+    #[serde(flatten)]
+    pub request: SteerRequest,
+    pub client: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SteerReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interjection: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StartRequest {
     pub wish: String,

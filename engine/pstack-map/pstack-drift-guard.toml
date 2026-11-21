@@ -1,0 +1,1237 @@
+pstack_version = "0.15.42"
+rulings = ["R13"]
+co_module_notes = [{ id = "PL-032", module = "ab-freeze", ruling = "R7", note = "Candidate-visible blinding is implemented by ab-freeze; evolve-loop owns the row entry. This note does not duplicate that entry." }]
+
+# Shared Pstack IDs have one canonical entry in the primary owner's fragment.
+# The Potato index owns PO-84's disposition. These links cover prose-lint's part.
+contributions = [
+  { id = "PM-41", module = "prose-lint", owner = "playbook-router", code = ["src/prose/formats.rs::reply_links", "src/prose/repo.rs::origin"], tests = [
+    { fn = "tests/prose_lint.rs::pr_reference_without_full_url_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::bare_issue_reference_flagged", first = "beta1-red" },
+  ] },
+  { id = "SK-13", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/digest.rs::check_claims"], tests = [
+    { fn = "tests/prose_lint.rs::narrator_preserves_confidence_tier", first = "beta1-red" },
+  ] },
+  { id = "SK-27", module = "prose-lint", owner = "watch", code = ["src/prose/digest.rs::run", "src/prose/visuals.rs::run"], tests = [
+    { fn = "tests/prose_lint.rs::narrator_omits_waiting_item_fails", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::mermaid_over_six_nodes_or_long_label_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::mermaid_without_edges_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::diagram_label_repeating_text_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::visible_unit_without_capture_needs_no_screenshot_yet", first = "beta1-red" },
+  ] },
+  { id = "SK-57", module = "prose-lint", owner = "pstack-gates", code = ["src/prose/style.rs::prose_sentences"], tests = [
+    { fn = "tests/prose_lint.rs::confidence_word_without_citation_flagged", first = "beta1-red" },
+  ] },
+  { id = "PO-84", module = "prose-lint", owner = "prose-lint", code = ["src/prose/formats.rs::docs", "src/prose/style.rs::run"], tests = [
+    { fn = "tests/prose_lint.rs::reference_doc_with_procedure_steps_flagged", first = "beta1-red" },
+    { fn = "tests/prose_lint.rs::unslop_rule_ids_detected", first = "beta1-red" },
+  ] },
+]
+
+[units]
+"skill:architect" = { rows = ["XC-01", "SK-01", "SK-02", "SK-05", "SK-06"], sha256 = "5bc0b705c0141a2d36af146440574eef5537f7d0a28853d476073f58bff6e5a0" }
+"skill:architect#start" = { rows = ["SK-01", "SK-02"], sha256 = "fb48ebce87f387189078e10b9bc7bad4594c1ad8e88321ff37b294589e449c3b" }
+"skill:architect#phase-a-ground-the-problem" = { rows = ["SK-01"], sha256 = "ca7c2ce364cfde3d13fa1b53e80738bd4bae8055bdbb143a101c76fdbaa60bb7" }
+"skill:architect#phase-b-sketch" = { rows = ["SK-02", "SK-03", "GD-85"], sha256 = "ca80cc945f35f7db60a422393360b60638a8f815f34e7ab508ed17edcd2a9367" }
+"skill:architect#phase-c-agree-opt-in" = { rows = ["SK-05", "SK-43"], sha256 = "ac2e5aaca5e8262ba29a97320765b0dbf679181ca0c559d4f8599f5984c04a03" }
+"skill:architect#phase-d-implement-against-the-sketch" = { rows = ["SK-05"], sha256 = "c588476507900f4c236f1959427f3bb6aea726375fe1d5823198020a61bc9e92" }
+"skill:architect#phase-e-scrap-when-the-architecture-is-wrong" = { rows = ["SK-06"], sha256 = "16dbcfbac5be27224946db2c1a1f54c9aeea5ef229ff76e57f7eda4dab1cd03e" }
+"skill:architect#outputs" = { rows = ["SK-02", "SK-04", "SK-05"], sha256 = "2cd7217269229049e62ad0498c78baf82a62419a3e3dcecd09f359a3a1976f27" }
+"skill:architect/references/design-red-flags.md" = { rows = ["SK-03"], sha256 = "eaa0e680dcb0dd263f06457a1b06b284a8088ebe5ea2eac8d988d1cfe9767e82" }
+"skill:architect/references/design-red-flags.md#shallow-module" = { rows = ["SK-03"], sha256 = "9e8294b88d34249c87b2a446e838b44c5d7a13be53cd52787e07687236cba4ef" }
+"skill:architect/references/design-red-flags.md#information-leakage" = { rows = ["SK-03"], sha256 = "67e3012cd96b3cd570a349280451725f56e1531cbee97bbca40c50dba0e7bdf1" }
+"skill:architect/references/design-red-flags.md#temporal-decomposition" = { rows = ["SK-03"], sha256 = "b4b280abac75fb174730c8093653d587bce253b95b7c5821fb96c1c03f44985c" }
+"skill:architect/references/design-red-flags.md#pass-through-method" = { rows = ["SK-03"], sha256 = "289f389efe3115c93b520ec2c8150bcbb06e161db75322cc66559c1ebb1bee6a" }
+"skill:architect/references/design-red-flags.md#split-ownership" = { rows = ["SK-03"], sha256 = "fac5c07cabb8cda13d0b0a0639f12147f5490565c66ee6bb5f53dd7f9665a635" }
+"skill:architect/references/design-red-flags.md#two-ways-to-do-one-task" = { rows = ["SK-03"], sha256 = "9c68d58f615048a9a989aff52590e1319070747b29f712fd763ede119d556e2d" }
+"skill:architect/references/design-red-flags.md#importable-internals" = { rows = ["SK-03"], sha256 = "944bd3e568cc1889504c9d5e4d1b576acb7c91c68f437e188891ef0015df3894" }
+"skill:architect/references/design-red-flags.md#hand-synced-list" = { rows = ["SK-03"], sha256 = "261688b31673b94a877c05826d9ae2d58f6fe0f9883a2b25454935dd8125f8cc" }
+"skill:architect/references/rationale-template.md" = { rows = ["SK-04"], sha256 = "e2f497cd356b48fc9273cc24bd6697598ee49e0512526e4ed34f51358a095e62" }
+"skill:architect/references/rationale-template.md#problem" = { rows = ["SK-04"], sha256 = "fddb1856a5ebffd05a4938295e3883f74d0b8ed4ef0cf1ced5b4fd890196b0d4" }
+"skill:architect/references/rationale-template.md#usage-caller-s-view" = { rows = ["SK-04"], sha256 = "eeb6ea1bae6386bd10231bb3440858f384d132d17f0264b84d27d3bef7978496" }
+"skill:architect/references/rationale-template.md#shape" = { rows = ["SK-04"], sha256 = "b48fa1130c9659fcd1a046125ac27a50068d103249352cfabaf3a87060c923c2" }
+"skill:architect/references/rationale-template.md#synthesis-decision" = { rows = ["SK-04"], sha256 = "1af907035bae2e559312268092b57368af3eef0c4db257918f2c74f29fc3af18" }
+"skill:architect/references/rationale-template.md#tradeoffs-accepted" = { rows = ["SK-04"], sha256 = "a899107c4b5c645e7fdb9da55c3acd1be1464a5dafc2ab86d88acfc2757457a2" }
+"skill:architect/references/rationale-template.md#alternatives-considered" = { rows = ["SK-04"], sha256 = "e6a1e579de4aa3586c68cfbc224d1a9c4f7252946e50f6bdfdce1ff738e0852b" }
+"skill:architect/references/rationale-template.md#open-questions-and-risks" = { rows = ["SK-04"], sha256 = "1676670b354daaedcf58c05f1883a3b89d4d7be33a106d1e5b1a2f38280b5985" }
+"skill:architect/references/rationale-template.md#next-implementation-step" = { rows = ["SK-04"], sha256 = "e31e03e780d9e4f62175b530b052f4cbcc5df911eca1e8bea561ba29c1d974d2" }
+"skill:architect/references/runner-prompt.md" = { rows = ["SK-02"], sha256 = "a8e4ba4cc8608ae6fca943a6130e9292994df66c76a905c6748502cd4e453eb7" }
+"skill:arena" = { rows = ["XC-01", "SK-07", "SK-08"], sha256 = "ab62d0285481fd10a89b47eea5c4f98c052fe46c4c09b15b7c3c11ad975f928f" }
+"skill:arena#phase-a-frame" = { rows = ["SK-07", "GD-85"], sha256 = "ed37d441ba7fb777e9211083a2946d0f25782c81f1ab4049d915608fcad8da26" }
+"skill:arena#phase-b-fan-out" = { rows = ["SK-07"], sha256 = "752cb7bbf4009d3b0ce1fd18f6595c79b9b6e1809f109dc31fc69aaca8fbde90" }
+"skill:arena#phase-c-cross-judge" = { rows = ["SK-08", "GD-85"], sha256 = "d638801db34f87f9ebada5d543bce897ab9789533f5da0c7a87e4c922f8ce794" }
+"skill:arena#phase-d-pick-a-base" = { rows = ["SK-07", "SK-08"], sha256 = "8a8fc4cf1b36cfd56eb749b1260f5194074900967d405d8029b8faff8c245d1b" }
+"skill:arena#phase-e-graft" = { rows = ["SK-07"], sha256 = "a007537299fbb6e840b37d18a29afaef2db36cc6158792651c6d5edce5a9ef4d" }
+"skill:arena#phase-f-verify" = { rows = ["SK-07"], sha256 = "5a5ea37599c474aebf1bd4b343e2fca9fcb62c1e1a3ca98ed31b82b24954b732" }
+"skill:arena#outputs" = { rows = ["SK-07", "SK-08"], sha256 = "3a6102f44cb66595d3bec836694ece5e7166eafabb1f47af1992ed991d01ab10" }
+"skill:automate-me" = { rows = ["XC-01", "SK-40"], sha256 = "1a006abd55560f232fadebba0347d4c8e19f187a626c443a46131e22b017ee8f" }
+"skill:automate-me#flow" = { rows = ["SK-40"], sha256 = "4814dc6df0b1123d862f85f8ddf6d1447a203a61ba1fa259c15280df24e1a502" }
+"skill:automate-me#0-check-for-an-existing-skill" = { rows = ["SK-40"], sha256 = "d3aa8376495d43f208464b35d82d376ea3d769c191965994e0de84915ed4fd4d" }
+"skill:automate-me#1-mine-their-history" = { rows = ["SK-40"], sha256 = "84cf76a77dd2d5f554bdd50a5b5bc756785e8d2ffa9a6390fb125cfeae3ef864" }
+"skill:automate-me#2-ask-the-user-directly" = { rows = ["SK-40"], sha256 = "7592571b96594af89a7708b6e332af74976db3c8ea22baa5ac7e41557967415f" }
+"skill:automate-me#3-cluster-findings" = { rows = ["SK-40"], sha256 = "87bdc4b3fde00fc88b59be9b531519f635ad623a8dccaf7fe9b15973ae81ab68" }
+"skill:automate-me#4-draft-the-skill" = { rows = ["SK-40"], sha256 = "6452afdc3cdfbf2672f5504d484b8c87361fe2e5933bee0ff63187cdf1434613" }
+"skill:automate-me#5-iterate-on-prose" = { rows = ["SK-40"], sha256 = "aeeeef7df277e7e5ae0ffef086621d26a5de4196b9d3281c2d838b2d7cd903c0" }
+"skill:automate-me#6-land-it" = { rows = ["SK-40"], sha256 = "7a09eba9c051e779b908f47d8fcc036f41b78981c666e22b9ddc083ebed332b6" }
+"skill:automate-me#guardrails" = { rows = ["SK-40"], sha256 = "acc32dbe92246d46567e58d6c5e13b264b1890e3a58d54d81b5a286725491caa" }
+"skill:automate-me#evaluation" = { rows = ["SK-40"], sha256 = "cf024eb23c96dbc671f66c0359cddb83169dc54fd5389c30c88e6ee5dcfbe85a" }
+"skill:automate-me#when-not-to-use" = { rows = ["SK-40"], sha256 = "3324912593c1d2e3598fec3a68206fe5167ce791fbd762fc6418db3560af71cc" }
+"skill:benchmark-checklist" = { rows = ["XC-01", "SK-17"], sha256 = "fea7fae471aa5d152d3534b95650aee90d59d3b3a2a0601ae4e339fb3a2c9e4b" }
+"skill:benchmark-checklist#before-you-run-anything" = { rows = ["SK-44"], sha256 = "6f5f90c860a7ff53695847ea4deaecc1ac66fa455cbef5d46bb85f7ef3d13071" }
+"skill:benchmark-checklist#the-questions" = { rows = ["SK-17", "GD-49"], sha256 = "1d136c24567301b5c77f684ad17ea770837f3787e1146531f9ec75fa5af42c2f" }
+"skill:benchmark-checklist#report" = { rows = ["SK-17"], sha256 = "b784233ce1f33403d6bd6b76bc330916cd2f567d90ed190b2329e10619428618" }
+"skill:benchmark-checklist#other-perf-material" = { rows = ["PL-040", "GD-37", "GD-49"], sha256 = "c04818699896c7eafffdf4ec3ae99259e1fc32814ddbc664102955d0146dd4ab" }
+"skill:blast-radius" = { rows = ["XC-01", "SK-10"], sha256 = "624fca27622acfd811959a509260ab5104399781272a90d3e980d5c7023ef830" }
+"skill:blast-radius#don-t-trust-your-own-writeup" = { rows = ["SK-10"], sha256 = "d5c4edbfd1c0a740a1008675c67921abc7490c509e6ffc69c65aff61bb4ca31f" }
+"skill:blast-radius#how-sure-are-you" = { rows = ["SK-10"], sha256 = "7313f14519f7574cbeb592ef20fc4712a46b85e012cac7a8ce83c05a6e6a5daf" }
+"skill:blast-radius#steps" = { rows = ["SK-10"], sha256 = "b976c20c50c11200d2335e201b321a67d226a83db581ad382dfb289a4f3503a3" }
+"skill:blast-radius#what-to-hand-back" = { rows = ["SK-10", "SK-45"], sha256 = "a744660f526fa75bfd3f9228edcc8315ad6376689b1beca4f82c18a64be00389" }
+"skill:bro" = { rows = ["XC-01", "SK-29"], sha256 = "f203bbb1e7ba4f5585f7de116ad9a404f8d267718cb0a7a2303b975c5a6f9d69" }
+"skill:correct" = { rows = ["XC-01", "SK-24"], sha256 = "b653b12cbbdf7664206467f9cb6b7746dc25669c198e505fb494584330cf46d1" }
+"skill:correct#find-the-mistake-classes" = { rows = ["SK-24"], sha256 = "0131f5e26fb7fd2b21583590323ea1ef21f8066d0de4e280b2805e27cf0d5d2e" }
+"skill:correct#fix-each-class-at-the-highest-level-that-works" = { rows = ["SK-24"], sha256 = "b339694b243275cba0d031743686725dbd1b6e8e0c665b245e1ac54c7a39a284" }
+"skill:correct#fix-and-prove" = { rows = ["SK-24"], sha256 = "b307e5ff866815015d98c6a1224b1978757ab11b718f9a60d83a6daa54931b0a" }
+"skill:correct#keep-the-rule-table" = { rows = ["SK-24"], sha256 = "b90dc5c99fbef532c72996a1ffc7a439d92dbd4c96e0e51eb277e7ac87a1f752" }
+"skill:create-formal-verification-skill" = { rows = ["XC-01", "SK-35"], sha256 = "b1ab0a888d8a94d0576d5153e7ae7a1fe623dfd5ac44b1292a4da904be91b7ea" }
+"skill:create-formal-verification-skill#choose-the-target-from-the-code" = { rows = ["SK-35", "GD-04"], sha256 = "73a47a99b91e51d9173fed8dbfc34830b9159903ea224ebcfd5876e1f2287e66" }
+"skill:create-formal-verification-skill#let-the-question-choose-the-tool" = { rows = ["SK-35", "SK-46"], sha256 = "c150343188e2ec2a95a328b820ca3ed0c4f0d0a2767496d732080bb4ef62e1ef" }
+"skill:create-formal-verification-skill#what-makes-it-good" = { rows = ["SK-35", "SK-36"], sha256 = "9a89f769661d7359842502bc09e3040f992e05ee3f59dec9f8e8bf3c4d2177db" }
+"skill:create-formal-verification-skill#generate-the-verify-skill" = { rows = ["SK-37", "SK-46", "GD-04"], sha256 = "f047c02819a73404e14026d3cd58eac6185d1c0c1f2b988ed27564388fc1bb21" }
+"skill:create-formal-verification-skill#prove-it-before-you-hand-off" = { rows = ["SK-46", "GD-04"], sha256 = "e248a5ce82e715f2d02b9d686e599ff147ecd09b8bb214704ff0862fe5fcc350" }
+"skill:create-formal-verification-skill#hand-off" = { rows = ["SK-46"], sha256 = "c18ae247f412f52759973962104e3655151e4e47cf79b5c43f1f49f520a84766" }
+"skill:create-verification-skill" = { rows = ["XC-01", "SK-33"], sha256 = "c496cb52d8c10271e0e366140b12eff1b6a36630cebc15c62fd86be64d7fc572" }
+"skill:create-verification-skill#1-interview-the-repo-not-the-user" = { rows = ["SK-33", "GD-03"], sha256 = "6a636d00903d247d7bd391d603661514cb341f846511e054babc27661d6dd292" }
+"skill:create-verification-skill#2-generate-the-skill" = { rows = ["SK-33", "GD-03"], sha256 = "0fee1f5b20825fad81dfccac63896ff3b24d46dd4b094d3a4bc87ebcf38ef17f" }
+"skill:create-verification-skill#3-seed-the-feature-map" = { rows = ["SK-47", "GD-03"], sha256 = "a908063883c630df81adceccf796126fafc549c487dd6cec3c48c9b947e08d09" }
+"skill:create-verification-skill#4-prove-the-generated-skill-before-handing-it-over" = { rows = ["SK-33", "GD-03"], sha256 = "15316ba271bf2733f9611759e8b1d6dccea390da8fc91160e1eb7a18b9828dcf" }
+"skill:create-verification-skill#5-offer-the-maintenance-loop" = { rows = ["SK-34"], sha256 = "a20efe1c49b420e9f53c52b6e551d837f072d2db8f469191e43dde6d72fd4d93" }
+"skill:create-verification-skill/references/feature-map-example" = { rows = ["SK-33"], sha256 = "da572f7f1379c3214e7ce3af0a382c36e4d04a5688bd1c807cfb89ae1356b4bd" }
+"skill:create-verification-skill/references/feature-map-example/create-note.md" = { rows = ["SK-33", "SK-47"], sha256 = "8752c69fe2e1ff8cb0d42b85fae3e89a99e61fe87c200a36d51ee604da8c4535" }
+"skill:create-verification-skill/references/feature-map-example/create-note.md#sub-features" = { rows = ["SK-47"], sha256 = "4fb5bc2b2171e2cf9e9c1bcc18a1baec96b09109586bb418f11876b72f27b232" }
+"skill:create-verification-skill/references/feature-map-example/create-note.md#how-to-get-to-it-user-pov" = { rows = ["SK-47"], sha256 = "94b9a0fb266668a6f10dfe0337752c5af237ec30d138abe3f63fde0c13fdc34d" }
+"skill:create-verification-skill/references/feature-map-example/create-note.md#driving-it-with-control-notes" = { rows = ["SK-47"], sha256 = "4c8ace38d6b1cfba596cc6e6d71e55cdcbe4716a72843da3fc304c49a449f28d" }
+"skill:create-verification-skill/references/feature-map-example/create-note.md#gotchas" = { rows = ["SK-47"], sha256 = "f315e066bf289f399e5415471ef656a83f0094d9bee7fe3007e0f70b079f9180" }
+"skill:create-verification-skill/references/feature-map-example/README.md" = { rows = ["SK-33", "SK-47"], sha256 = "e6d025499928c89b39df80108ed976c0be87120eb9bd15d851e5e5d91e7c6e65" }
+"skill:create-verification-skill/references/feature-map-example/README.md#baseline-preconditions" = { rows = ["SK-47"], sha256 = "4f1eae1ded8868c28a15c4aec2a4ad988fdc46502d91e96d2f73d8a51ff1f052" }
+"skill:create-verification-skill/references/feature-map-example/README.md#driving-conventions" = { rows = ["SK-47"], sha256 = "eee7e5a8f92164850fbae688c3e07014eb053637723bbaa18021e935f2327001" }
+"skill:create-verification-skill/references/feature-map-example/README.md#proof-and-skip-reporting" = { rows = ["SK-47"], sha256 = "a708efbef902d61a24c15c20c484108700421f98b227d3a6ee4c3d94aa991592" }
+"skill:create-verification-skill/references/feature-map-example/README.md#feature-entry-contract" = { rows = ["SK-47"], sha256 = "3e07bf91a3c0b7d0b5a2ffeb052804fa126c1db063b9047f77e75cbb9264b2a1" }
+"skill:create-verification-skill/references/feature-map-example/README.md#features" = { rows = ["SK-47"], sha256 = "cdfd5677f0ef9e495f26be166a96e1db491845be650e23c1b995f0b5873e4d97" }
+"skill:create-verification-skill/references/feature-map-example/search.md" = { rows = ["SK-33", "SK-47"], sha256 = "e6b504775ae7bc281ca33da67fc177f2a506691c0bebba6faca9081cafb856bc" }
+"skill:create-verification-skill/references/feature-map-example/search.md#sub-features" = { rows = ["SK-47"], sha256 = "6e0db9228365d9de3ef47c14d3b1e2a3f6d18c5f5ffbf81cb0aa8463df3e0662" }
+"skill:create-verification-skill/references/feature-map-example/search.md#how-to-get-to-it-user-pov" = { rows = ["SK-47"], sha256 = "e402432487d70dd578caf6b52df6086c226b05094588e01f5005052836152d0c" }
+"skill:create-verification-skill/references/feature-map-example/search.md#driving-it-with-control-notes" = { rows = ["SK-47"], sha256 = "3fb05ae623046c891de73f0227ab59527b8f0a1192b81c3aea6c09a19d928beb" }
+"skill:create-verification-skill/references/feature-map-example/search.md#gotchas" = { rows = ["SK-47"], sha256 = "fa0be0fbb543a6a5648aabf0b3bc241feeb60f051e1870a9ef7e9d9aed3d7ef7" }
+"skill:figure-it-out" = { rows = ["XC-01", "SK-14"], sha256 = "1e815ab903625d17d093dc8893c1694a4046dc70a2c760b125aa4b12e2eb6dc8" }
+"skill:figure-it-out#start" = { rows = ["PM-32", "SK-14"], sha256 = "4820a575e5b116c4edc6016e4cf92382648b68d4e07e3530535a517eb92c5ca9" }
+"skill:figure-it-out#phase-a-frame" = { rows = ["SK-14"], sha256 = "559631c8938cc42ce94f4caafe7bc78c90823a31fcc27a9fc7a61e44303a52c2" }
+"skill:figure-it-out#phase-b-design-the-workflow" = { rows = ["SK-02", "SK-14"], sha256 = "94051bece03dbe8996822e462e27794093a3b5341e3b9a75e4c22a7bc2df26d6" }
+"skill:figure-it-out#phase-c-run-the-loop" = { rows = ["PL-042", "SK-14"], sha256 = "5c63ff4752b4971f8718d199d0ffc96af493dec17fcce75997c28673c9596251" }
+"skill:figure-it-out#phase-d-keep-the-audit-trail" = { rows = ["SK-22", "SK-23"], sha256 = "71bf3bdbce92bd3d3fc6d478359dd9b07f8ce80d55606c1374da5ce557943232" }
+"skill:figure-it-out#phase-e-verify-and-hand-back" = { rows = ["SK-14", "SK-24"], sha256 = "94eeb55d8a482c7a60b0d49c8e744450c80a69bb9dcd91cdc539295fb99c410a" }
+"skill:how" = { rows = ["XC-01", "SK-11"], sha256 = "38de7198c30124073c591d1106a3d8410a5f66b5e7ba11a651e648e95c0f5591" }
+"skill:how#1-explain" = { rows = ["SK-48"], sha256 = "a363e4f7d61320027aba8659e23ba3b038e0476e02f32bb5b31653bc7663dd23" }
+"skill:how#2-present" = { rows = ["SK-48"], sha256 = "6aad5ba8d6e82b0eb51df384f61c004aa1b7a0f954576d20f6677567b363bd58" }
+"skill:in-your-own-words" = { rows = ["XC-01", "SK-30"], sha256 = "d2f983ad2d0b8fc56621bfb14a5ff8fef980ad1a6bb2d8e223610a263728e02f" }
+"skill:interrogate" = { rows = ["XC-01", "SK-18"], sha256 = "a146d8fd834a0473309ca89592b211c8a8f1f6cc4254e5441fcd0e7527887142" }
+"skill:interrogate#frame" = { rows = ["SK-18", "SK-30"], sha256 = "45156728410474aaf6122a2dd56c77a16da1b50c34670a81a6d05bbd2a02050d" }
+"skill:interrogate#fan-out" = { rows = ["SK-18"], sha256 = "a2f29cb6442a316d26a3f3d56715bdf924027b0a4f25725221b0d39b7015df17" }
+"skill:interrogate#verify" = { rows = ["SK-18"], sha256 = "40bcf18d6c082d689ab3d5b8a75963cb74fc68ad0cb9998ece3027c74abb88da" }
+"skill:interrogate#output" = { rows = ["SK-18"], sha256 = "8ec3e28b7e11b2b9c1af76bb3be591b553ea9593c8406e64e0a70533f792b2cb" }
+"skill:ketchup" = { rows = ["XC-01", "SK-27"], sha256 = "7edd969fd0c803f96d0b76d52cb37a1f253de8c365e4b4e4ab3ae552f792ae1b" }
+"skill:ketchup#gather-what-changed" = { rows = ["SK-27"], sha256 = "eda7d49232caec8f2815b5a7c2a699eaf5582f0cfec99b6232c90499aa417306" }
+"skill:ketchup#write-the-reply" = { rows = ["SK-27"], sha256 = "6e30a28d7ab8ad77c5741a6eafdf90b9ff7b2f18798cf075117310a7a211bdc6" }
+"skill:ketchup#visuals" = { rows = ["SK-27", "SK-28"], sha256 = "38c58aeb30c2ea2bc5c99abdad1523fd33e6df7ecb4bd81158bc6e779259a5fe" }
+"skill:ketchup-video" = { rows = ["SK-28"], sha256 = "55edd2ec3b8e6e1e8a63a5be07593b5765c085a5d23e945ff798e13a2dd67a27" }
+"skill:ketchup-video#slides" = { rows = ["SK-28"], sha256 = "459d8a07e8f78886c3b7bbbb0c148f166f0f5517330cc31ca80fe5659ed0cca5" }
+"skill:ketchup-video#subtitles" = { rows = ["SK-28"], sha256 = "fc547b3f797344d440895113610461b85fc224dbe1b1ae7e5178c2f66593511a" }
+"skill:ketchup-video#render" = { rows = ["SK-28"], sha256 = "cfd97aac65354123b6985357770a9e4878e6d83ce494949d31fe1327cc5ca123" }
+"skill:maintain-formal-verification-skill" = { rows = ["XC-01", "SK-36"], sha256 = "4e6905a5a6d1deefca740b97edcb2d865eaeedc2a07dbc7e6cabaedc0495e0b1" }
+"skill:maintain-formal-verification-skill#outcomes" = { rows = ["SK-36", "SK-49"], sha256 = "c45ba715fddad73e2bbf0a3331f7bfbeba114ab182da4d27f44c7b02c0894127" }
+"skill:maintain-formal-verification-skill#edit-scope" = { rows = ["SK-49"], sha256 = "f20f15e70c0c6302aa772b069f11901a680caf920f4e0a4c9374dd54db81ea56" }
+"skill:maintain-formal-verification-skill#pass" = { rows = ["SK-36", "SK-49"], sha256 = "15466fc917ea0f18db3f55e5a4cbd21de925ca61e79bb4777b282290aa1f257a" }
+"skill:maintain-formal-verification-skill#report" = { rows = ["SK-49"], sha256 = "27048193b41d9615d3549ac69dd0963b56516f9cfb644b5496b69677d2a7c01a" }
+"skill:maintain-verification-skill" = { rows = ["XC-01", "SK-34"], sha256 = "feb129f97ae2de4e959da18b0203654af0891e1e3b73dc7773a3de93e34833be" }
+"skill:maintain-verification-skill#outcomes" = { rows = ["SK-34"], sha256 = "b2ca815788beb0e688039d6e10ef6249d42b363b82c37d090e4e5f16007e344a" }
+"skill:maintain-verification-skill#edit-scope" = { rows = ["SK-50"], sha256 = "0327162fad769ffa43b5f388241184660ac2bb6084fe6bc1d49eba9487ef4bd2" }
+"skill:maintain-verification-skill#pass" = { rows = ["SK-34", "SK-50"], sha256 = "fc6f71ce6e0bd70d7f448b0b75b00c766da29522fc727d68510e380d6bbbf077" }
+"skill:make-bot-ui" = { rows = ["SK-42"], sha256 = "96b5ff80cde929249715bcf30834a53b4f226d7dc453de010e86f242778ca1d0" }
+"skill:make-bot-ui#create-the-webhook-routine" = { rows = ["SK-42"], sha256 = "0e3d63eb0c708ae9ce3d23440ad86aaf7739c2dbe97cf0ac7ef8acdf99ea1991" }
+"skill:make-bot-ui#copy-the-url-and-the-sender-key" = { rows = ["SK-42"], sha256 = "43a8afcfadf315d40d34f7cd37dc2eef6a29509fa76c17d92f5f40c9c7ae0a33" }
+"skill:make-bot-ui#request-the-sender-key" = { rows = ["SK-42"], sha256 = "44926865ccfbb051a4a6cb2c6e3ea2f1b5b057c10bce3298b49e75adadf45870" }
+"skill:make-bot-ui#host-the-page-on-this-computer" = { rows = ["SK-42"], sha256 = "f3d8b22bde668f8b89f921d2cab0c3d561b692606f01acda9f8eed723c30ab43" }
+"skill:make-bot-ui#put-the-page-on-the-tailnet" = { rows = ["SK-42"], sha256 = "d0183a7b34f1be67785568d1f43a60fa8827a77513fc457e69fe6c73c257bd89" }
+"skill:make-bot-ui#handle-the-webhook-wake" = { rows = ["SK-42"], sha256 = "3d4c9bc6934133f52a82941a2d1b17bc3ee1f76cacdda2fa3b31fa6a95923e09" }
+"skill:no-comments" = { rows = ["XC-01", "SK-21"], sha256 = "dac0b5ef8ced3cf38dbc5fb9601ce7d3c3c0e972bc5da981e57ef0512246adcf" }
+"skill:no-comments#scope" = { rows = ["SK-21", "AG-01"], sha256 = "6b7aee72873106f794cfd52d173f17c9816a5f04453e0eff7be4c8f72cf3c842" }
+"skill:no-comments#steps" = { rows = ["SK-21", "AG-01", "GD-43"], sha256 = "b4a4f667413e34d633df6475cf927cbdef9dc3009089d6549fc63cfe4c950e62" }
+"skill:poteto-help" = { rows = ["XC-01", "SK-41"], sha256 = "d49c65625af140a53594108dcfcb016d2a6bdc5bd889f615477bf62924ef2820" }
+"skill:poteto-help#find-out-what-they-need" = { rows = ["SK-41", "GD-86"], sha256 = "4e8ff65d1f3c8d6f29da6e815ee88abfd18bd0ed8c5ecf3f2b1d87cd32daebbb" }
+"skill:poteto-help#get-set-up" = { rows = ["SK-41", "GD-86"], sha256 = "f488d49d35c758d423aac3c8b723de3a0f3b3e986b18f360ac5eb6080cc8c163" }
+"skill:poteto-help#start-a-task-with-poteto-mode" = { rows = ["SK-41", "GD-86"], sha256 = "e69ac6facd1f34a67748b403a7dec17dbb5f11ec1c424429914fff5ce98ca41b" }
+"skill:poteto-help#pick-a-skill" = { rows = ["SK-41", "GD-86"], sha256 = "8816d95df172cafcd6c78da8856f2675489154afb5f2ba1eb372173d88162e56" }
+"skill:poteto-help#playbooks-and-principles" = { rows = ["SK-41", "GD-86"], sha256 = "8cfbc6112dd13492b7d7799bad4154da7af6692c4ad7147790dc1585cbc8f96d" }
+"skill:poteto-help#fix-a-run-that-went-wrong" = { rows = ["SK-41", "GD-86"], sha256 = "9dae7d676344d069d837fdebb0d5182f204663ea7da318e9e4deef7fdc2aedcd" }
+"skill:poteto-help#make-pstack-my-own" = { rows = ["SK-41", "GD-86"], sha256 = "d8b5e2f03e7b6815af42443082410a39d3d1d92fe119f5c735023d6e3980e4f1" }
+"skill:poteto-help#reply" = { rows = ["SK-41", "GD-86"], sha256 = "3a7c0002bda22a50bd5d7055da0061443aa6c4dc9268c8ec31f34f99694df9af" }
+"skill:poteto-help/references/prompting.md" = { rows = ["SK-41"], sha256 = "2fedd2efe5333bb4d505e792b1bb92f9e3c1ccd62c7df43d3a2f664b915424a9" }
+"skill:poteto-help/references/prompting.md#put-in" = { rows = ["SK-41"], sha256 = "136097c7b6f517e319069fef77ede4b845ec7dc26276b0ae8da1a6569f65e2b0" }
+"skill:poteto-help/references/prompting.md#leave-out" = { rows = ["SK-41"], sha256 = "415d2fc99acc676ca0673e02943ba362cff675aa1601ea8cdb03c137d7ecd5b1" }
+"skill:poteto-help/references/prompting.md#load-the-context-first" = { rows = ["SK-41"], sha256 = "1e0d84832d2207b748ccdcb9410d8717235fb973ec50f8c6af95d16455e6cb89" }
+"skill:poteto-help/references/prompting.md#design-before-the-plan" = { rows = ["SK-41"], sha256 = "445e320cbf4e984bcc692b60a9ba6c7038f3a21c1a2515154abbca2a51a74b50" }
+"skill:poteto-help/references/prompting.md#follow-up-short" = { rows = ["SK-41"], sha256 = "2dc63e40618163107866f787a496ff197f06c38ae89c341f6eb8aaa9bf0068da" }
+"skill:poteto-help/references/prompting.md#before-stepping-away" = { rows = ["SK-41"], sha256 = "6c77ce981d31d85362bd6600c1470752056625672eaa9f69658aea9697cc1bb2" }
+"skill:poteto-help/references/prompting.md#steer-in-one-line" = { rows = ["SK-41"], sha256 = "c25a33656fcf23c6aac9dc00d60aa975fc3035892787646899ecdaf5ffa69ab8" }
+"skill:poteto-help/references/recipes.md" = { rows = ["SK-41"], sha256 = "b7d2369b6862a9920d79d66c0ab11881152a353cfb6d9cea71bcc8a9d38eadb5" }
+"skill:poteto-help/references/recipes.md#understand" = { rows = ["SK-41"], sha256 = "aa2ca85a55b721994b0539b509e5b530cf20df3e8a756f9b5813486afadca0b9" }
+"skill:poteto-help/references/recipes.md#build" = { rows = ["SK-41"], sha256 = "76433390e899f17acec40bcf402e1596156c6a1ea356b383e2e6056c9b73422b" }
+"skill:poteto-help/references/recipes.md#design-and-plan" = { rows = ["SK-41"], sha256 = "daf122d1dc6e31c4a3079dbb2ff5d2d29120e473c1e554677479914e89e4ed3f" }
+"skill:poteto-help/references/recipes.md#review-and-ship" = { rows = ["SK-41"], sha256 = "a451be655b02852fde026098ea2320ceb829f91a8321d344f8e339a3434925c5" }
+"skill:poteto-help/references/recipes.md#away-and-back" = { rows = ["SK-41"], sha256 = "aaa6e8c03d90faed73e559ac6744891f3c0f042513c46fa69865b61a7e5c2040" }
+"skill:poteto-mode" = { rows = ["XC-01", "AG-02"], sha256 = "098fbad94b3749a9f6ee46db51d7154cbf8499a3a8a040dab086cf43d31fb141" }
+"skill:poteto-mode#non-negotiables" = { rows = ["PM-01", "PM-03", "PM-04", "PM-05", "PM-06", "PM-07", "PM-08", "PM-09", "PM-10", "PM-11", "PM-12", "PM-13", "PM-14", "PM-15", "PM-16", "PM-17", "PM-18", "PM-19", "PM-20", "PM-21", "PM-35"], sha256 = "f53bd899582ee00fecdc1a06314e5317046572c4162e64a46b464004c238d34f" }
+"skill:poteto-mode#principles" = { rows = ["PM-34"], sha256 = "ab33dbdb4a065ed263778ba3d82b39807d5b2aa07d3c8a27b28bc31830e65958" }
+"skill:poteto-mode#principles.laziness-protocol" = { rows = ["PM-34", "PR-13"], sha256 = "2ae40344dc27c30b81bae126666cdc35fe82ebb53b1adfbf59867a64b6bb81a6" }
+"skill:poteto-mode#principles.foundational-thinking" = { rows = ["PM-34", "PR-09"], sha256 = "cc44d8683bfa48c0ca6e293e53e0dfc4f129548f7fb1710de5be6aea325e9d07" }
+"skill:poteto-mode#principles.redesign-from-first-principles" = { rows = ["PM-34", "PR-21"], sha256 = "e4548f75046b3a279e45dfd454d3d7a0afe2e6c07608fe2ecac2dd8178501c5e" }
+"skill:poteto-mode#principles.attack-the-premise" = { rows = ["PM-34", "PR-01"], sha256 = "ab2010bef995213456df10c6e06606069e4961b72db53d7db9912962e70f3785" }
+"skill:poteto-mode#principles.subtract-before-you-add" = { rows = ["PM-34", "PR-25"], sha256 = "185731cefbce35032ed7655309780333276b75cfa24d664333b88bdaaf7de0d7" }
+"skill:poteto-mode#principles.minimize-reader-load" = { rows = ["PM-34", "PR-16"], sha256 = "2d86855756d95af75fd2b49855904df95346864f7ef679b47183b13c2b1a252b" }
+"skill:poteto-mode#principles.outcome-oriented-execution" = { rows = ["PM-34", "PR-19"], sha256 = "2d2ca0f6e1074b3b01aa34f0c7ecaa2fe83d2846cc70224a7358a158e3de5d11" }
+"skill:poteto-mode#principles.experience-first" = { rows = ["PM-34", "PR-06"], sha256 = "a2b0422617fabdc724a5a1935c755d247ba12f3db12e31584c1a01291dfa4469" }
+"skill:poteto-mode#principles.exhaust-the-design-space" = { rows = ["PM-34", "PR-05"], sha256 = "f2ebb711da4c9b39c50aabcafcbda5bad6b159c761e0373bf36245a1fed55ab7" }
+"skill:poteto-mode#principles.build-the-lever" = { rows = ["PM-34", "PR-03"], sha256 = "fb85bacee3432b8c032a69b5583e9fbc7bf54facde1eda749919de25ff99f8be" }
+"skill:poteto-mode#principles.model-the-domain" = { rows = ["PM-34", "PR-17"], sha256 = "d698a60beef8e39270df12e896136dc08550018756f2728fda9a672f29504ca9" }
+"skill:poteto-mode#principles.boundary-discipline" = { rows = ["PM-34", "PR-02"], sha256 = "1c9d75b513d4a51985e54f81e9807eaddcca7cefd3fe503b58c55f2e136e9672" }
+"skill:poteto-mode#principles.type-system-discipline" = { rows = ["PM-34", "PR-28"], sha256 = "5342410a17ddbcf8411a273c5ae5468692d16fb1631e00a3a7a9b587a5db92a5" }
+"skill:poteto-mode#principles.make-operations-idempotent" = { rows = ["PM-34", "PR-14"], sha256 = "f8d0948af6171e6071aa1f2439b84a7a0befb2f35ff74bc1319292081fb7a44b" }
+"skill:poteto-mode#principles.migrate-callers-then-delete-legacy" = { rows = ["PM-34", "PR-15"], sha256 = "f0ab9b26c1a1842910b7d224ef30dbe7fcbed4e63f04b054c2cf22f958e08d06" }
+"skill:poteto-mode#principles.separate-before-serializing-shared-state" = { rows = ["PM-34", "PR-22"], sha256 = "988a8aff71539cb0c84c7384790871f1a930ac5c8828b53df60ee3bcd653488e" }
+"skill:poteto-mode#principles.prove-it-works" = { rows = ["PM-34", "PR-20"], sha256 = "0292e0c6d7902c030e2b2da772e8f57f03f7c403296b73ef13e898622b05d1fc" }
+"skill:poteto-mode#principles.fix-root-causes" = { rows = ["PM-34", "PR-08"], sha256 = "9b53707b38d7dafe84e36d59313baea8fb752180146a612e63a2ac48cbfbb80f" }
+"skill:poteto-mode#principles.sequence-work-into-verifiable-units" = { rows = ["PM-34", "PR-23"], sha256 = "18bc0833d6c40ea73d3a54ffde519f8d04f8050c0a23d80fc3b6cb2eced3de3b" }
+"skill:poteto-mode#principles.test-behavior-not-implementation" = { rows = ["PM-34", "PR-26"], sha256 = "06f04b0900c2df0e574c51d5c5b14c371c90b921a7f18d240d60f2c0a2557006" }
+"skill:poteto-mode#principles.explain-the-number" = { rows = ["PM-34", "PR-07"], sha256 = "766f7fd74b00a4d6b4fbc838d1c6a8293561f711ccbbc13625fa2545d98e6e17" }
+"skill:poteto-mode#principles.guard-the-context-window" = { rows = ["PM-34", "PR-12"], sha256 = "74bba2b48ed77c9b1f73307abab8dac49b24754a7109293bd560f1d526606823" }
+"skill:poteto-mode#principles.never-block-on-the-human" = { rows = ["PM-34", "PR-18"], sha256 = "568761b80ac8d524cffe9767c0f20357ee92ce714f2aabe65e2a772be2c63e47" }
+"skill:poteto-mode#principles.encode-lessons-in-structure" = { rows = ["PM-34", "PR-04"], sha256 = "cf90ca9965b089f0fa96a8750b8f2e814e90f13b2226f7728224b0d18cb743b7" }
+"skill:poteto-mode#autonomy" = { rows = ["PM-22"], sha256 = "5ff122d56dcc7df1d9384563dbf0cdbaa2cd239aa0c7e3c4aa3e295be01bb551" }
+"skill:poteto-mode#autonomy.just-do-it" = { rows = ["PM-22"], sha256 = "a0564ec4e12c3ca18567e358de21b4ad6aee3937d96a1cc3e62714e88a13f2db" }
+"skill:poteto-mode#autonomy.always-pause" = { rows = ["PM-22"], sha256 = "2710ed3116932959cb6e2b8621d4dad1cd5e76b4dfc270e3d81464a61a85fc02" }
+"skill:poteto-mode#autonomy.session-overrides" = { rows = ["PM-23"], sha256 = "955e6737807a1a992ff9eecabe216e8fc94eb30e63174e670248cdab3d1d066f" }
+"skill:poteto-mode#autonomy.no-is-an-acceptable-answer" = { rows = ["PM-24"], sha256 = "9301f95b7d4509271ca328fb0306c0313f44c90b8616f919a85f6266317d29cc" }
+"skill:poteto-mode#subagents" = { rows = ["PM-28", "PM-29", "PM-30"], sha256 = "207f862702aea81a62c72ec4035101b1d51ab899dac9ffa4fbd3e2af84d1d802" }
+"skill:poteto-mode#subagents.use-subagent-type-poteto-agent" = { rows = ["PM-25", "AG-02"], sha256 = "3032aecc5a266635eea78042d214120bf631e10565580ae1a37723d95924cd77" }
+"skill:poteto-mode#subagents.defaults-for-every-task-call" = { rows = ["PM-26", "SK-39", "GD-85"], sha256 = "0fc3143ff6eb8473da06216a0c1e8424c47f55592f36035b370381d03a4e9861" }
+"skill:poteto-mode#subagents.match-the-model-to-the" = { rows = ["PM-27", "SK-07", "SK-39", "GD-85"], sha256 = "994b4bb7a7d1d4b7ba12790f3e4575da66c65057e9c52cd2a0ea29c8d3fbb244" }
+"skill:poteto-mode#subagents.fresh-subagents-by-default" = { rows = ["PM-30"], sha256 = "6caa14d946b566c9ffabe69db9eb2640132c6976a8f163876d4badbb2cee2b15" }
+"skill:poteto-mode#writing-the-reply" = { rows = ["PM-31", "PM-41"], sha256 = "a012e367b4952d8db1d685bc20c83f5a5352df72590f235a2fc8726b928ec446" }
+"skill:poteto-mode#writing-the-reply.short-declarative-sentences" = { rows = ["PM-31"], sha256 = "42e294a6933079284b1a53dc8b0887a514c44dafb605eb4b769fd6ee741cd704" }
+"skill:poteto-mode#writing-the-reply.no-long-dash-character-anywhere" = { rows = ["PM-10", "PM-31", "SK-20"], sha256 = "33ae916f0a3627b204e54d039ce5b73fa32ef4cdefc47c66ed8d7e1de70f3a84" }
+"skill:poteto-mode#writing-the-reply.a-colon-as-a-mid" = { rows = ["PM-10", "PM-31", "SK-20"], sha256 = "cf8137548d6541247e1ef09ed5aef21fced1266be57bd85b286cb326ca7270d9" }
+"skill:poteto-mode#writing-the-reply.terse-is-not-an-excuse" = { rows = ["PM-31", "PM-41"], sha256 = "0d1877ea5725c58af141ba29ee0d483712dbc1e974176bf5ea7fb0f7230efb0c" }
+"skill:poteto-mode#writing-the-reply.frame-impact-for-the-consumer" = { rows = ["PM-31"], sha256 = "ce89414d99df1a39e4da0796fef8ac82829a5e564bb80a2eaf284a4bb2af802e" }
+"skill:poteto-mode#writing-the-reply.never-fabricate-a-link-citation" = { rows = ["PM-31"], sha256 = "5043f5f23b8fac186804f3ce95b9fd6217b0cbe2b9f7ab4ed04bdebdb9869be8" }
+"skill:poteto-mode#writing-the-reply.every-claim-carries-its-evidence" = { rows = ["PM-31"], sha256 = "1a2385ac328bcb4735b02bb92dfcc5577504daf65ee5142e628a01402498d30b" }
+"skill:poteto-mode#comments" = { rows = ["PM-13", "PM-31"], sha256 = "195ad87dbd282674abe492578937a7ffb59cda880f702dfc39993a14e8ac365e" }
+"skill:poteto-mode#playbooks" = { rows = ["PM-32", "PM-33", "SK-14"], sha256 = "52ac9ca0cf8fa2c5b06f7acaf89725c0a657108e34ab692df208dd6075a3a1c8" }
+"skill:poteto-mode#playbooks.investigation" = { rows = ["PM-33"], sha256 = "4b1b3e6ac128e986efa99b6386b7f96bddb7624e039f5b7f21843c511429d49c" }
+"skill:poteto-mode#playbooks.bug-fix" = { rows = ["PM-33"], sha256 = "69ba782780cd51999e21494bbe035b1635c74c6592e609726c928f9fa1cbc4ff" }
+"skill:poteto-mode#playbooks.perf-issue" = { rows = ["PM-33"], sha256 = "4fde2b9b48910dd03d71948c5186d064482dc005e7ee64beb3a421c2bd04aca1" }
+"skill:poteto-mode#playbooks.hillclimb" = { rows = ["PM-33"], sha256 = "8dc5dc702c948ee4f203687a7aeb1d3aee263af78d00c993b4ee888898151524" }
+"skill:poteto-mode#playbooks.runtime-forensics" = { rows = ["PM-33"], sha256 = "16c2242dc15d2419573a94d02cb8d27d248f857af45671fb29a4e7d4b4f0e2ef" }
+"skill:poteto-mode#playbooks.trace-forensics" = { rows = ["PM-33"], sha256 = "08f1304e7d37a94c0652c81efaef541963b05d6847bc94cda631ab4d6f5c30ad" }
+"skill:poteto-mode#playbooks.feature" = { rows = ["PM-33"], sha256 = "125ef963b599d4ad734e7ce4206158a3f9d81e309f9db4bcb82982d1730870f2" }
+"skill:poteto-mode#playbooks.refactoring" = { rows = ["PM-33"], sha256 = "2dc3f36d7c5c3ca8209707a8d2cbee77327c9c321a87bb3baaa2ad6864079b19" }
+"skill:poteto-mode#playbooks.prototype" = { rows = ["PM-33"], sha256 = "638b8e0b1f709ae7027313798f4530e1962e85ff386e9269e0a5789a29c7ebe7" }
+"skill:poteto-mode#playbooks.visual-parity" = { rows = ["PM-33"], sha256 = "68bb509a32b42baf2a985e76959ff0f8b21755b3bcbd1c088777b0f6c98597b7" }
+"skill:poteto-mode#playbooks.authoring-or-modifying-a-skill" = { rows = ["PM-33"], sha256 = "b105cc966524f5c69b7ed58ae8060b5f3dc0e717b836810baf47bb3d9cdc9668" }
+"skill:poteto-mode#playbooks.eval" = { rows = ["PM-33"], sha256 = "e23305ced54ed3774cf888387a6d6e0ad45d492e02b50ef7458acdd99f1c6f27" }
+"skill:poteto-mode#playbooks.babysit" = { rows = ["PM-33"], sha256 = "5b7f1da727bab13a889a7b9a09e61e03db3de0660471c5dd887fe1e78911f2e0" }
+"skill:poteto-mode#playbooks.shipping" = { rows = ["PM-33"], sha256 = "37f67b9284de83b165236a55f0cc24519a143b27e7512d4653aad9d6323d6d53" }
+"skill:poteto-mode#playbooks.autonomous-run" = { rows = ["PM-33"], sha256 = "6ad4de1b978a27c550af291cc67638a645250274ae3117dcacb8e7813a20c25e" }
+"skill:poteto-mode#playbooks.orchestrate" = { rows = ["PM-33"], sha256 = "d5babe6631f17e3614db284ddb7f8f91065a819e3d48c081290b6c8c357e4b50" }
+"skill:poteto-mode#playbooks.autopilot-full" = { rows = ["PM-33"], sha256 = "2fd79a3ecad521ff8f80931dd99baf28e8d8f8cfa7b9af14232310c09dc4aa09" }
+"skill:poteto-mode#playbooks.autopilot-stack" = { rows = ["PM-33"], sha256 = "058ace5c3a31f173e7edbed4ddef0b7780f749c586151a852963b3c1164eeef4" }
+"skill:poteto-mode#playbooks.session-pickup" = { rows = ["PM-33"], sha256 = "c94c93e0528d1c6fed83dea3e4f0fe630b904dbed04ea51381fa2bd3f6322dc8" }
+"skill:poteto-mode#playbooks.pause-safely" = { rows = ["PM-33"], sha256 = "6d974f628380fbac56a55c4fb87b7891db898120cf4b6cd7e2cb6ef0de0e1fec" }
+"skill:poteto-mode#playbooks.multi-phase-or-multi-pr" = { rows = ["PM-33"], sha256 = "3313869329b4fe4048d57e53dae47602d294fac4e0cef9b1a805c0fdf69ba6c7" }
+"skill:poteto-mode#playbooks.worktree-and-simulator-cleanup" = { rows = ["PM-33"], sha256 = "d2fe1913b7574c2579d5bb60417776bae2900bd1eac85e4b81a12786237ba8b1" }
+"skill:poteto-mode#playbooks.opening-a-pr" = { rows = ["PM-33"], sha256 = "5ea3cb294be58310682c85fd8c07428c13e242082a84ee90e3a02854a68eefe1" }
+"playbook:authoring-a-skill" = { rows = ["PL-001"], sha256 = "53ce5e2faf44464a3bea3646eaaab9046b448811bd0b17e4322e1396c7c9a23e" }
+"playbook:authoring-a-skill#authoring-or-modifying-a-skill" = { rows = ["PM-33", "PL-001"], sha256 = "713f6155d4946a0d4bd4b16a8cff1421da58b121cde08197c97518a58562cfb8" }
+"playbook:authoring-a-skill#1" = { rows = ["PL-001", "PK-07"], sha256 = "5d843d6b7ff8e863a8c55c472104d0d5c593f21034007e7d97fdd474eb695f3c" }
+"playbook:authoring-a-skill#2" = { rows = ["PL-001"], sha256 = "74fd78961d18dced30b9b62e93db252435a67b7d57cdbc9eb8a8eed630fc269c" }
+"playbook:authoring-a-skill#3" = { rows = ["PL-001"], sha256 = "741aad9da0fc3b876ddfa449031719d4707c33195707a91e7c6592c85d594837" }
+"playbook:authoring-a-skill#4" = { rows = ["PL-167"], sha256 = "315f551e3a445ab86d220b1ccc87ab95e9c96f931b1c5b1cc93bbc504d89a811" }
+"playbook:authoring-a-skill#note-1" = { rows = ["PL-001", "PR-04"], sha256 = "adca9353c9d616025bc858cdd845ca910f7358c1fe6925e52b5127b40fd85977" }
+"playbook:authoring-a-skill#reply" = { rows = ["PL-134"], sha256 = "19f29233eae1e91971792d3374babdc3d586737f9d52cfca11423d66332627db" }
+"playbook:autonomous-run" = { rows = ["PM-23", "PL-002"], sha256 = "51f16a64b8c9c164b69c9919550966c1cc68d7cf9386950619aa68d85c85f95f" }
+"playbook:autonomous-run#autonomous-run" = { rows = ["PM-23", "PM-33", "PL-002"], sha256 = "709291f4ded12a7af278b1a0d2dbbb149c9ea4612b1093c00bc630e8c9dedc76" }
+"playbook:autonomous-run#1" = { rows = ["PL-002"], sha256 = "0c31300b520db897104165775787a0219de0b3fc5c4b707555695242b3a9cbb2" }
+"playbook:autonomous-run#2" = { rows = ["PL-003"], sha256 = "9881277f22dc53e10ebc6d49006e54b56b58ee07cf1614885a8ad80a05b68085" }
+"playbook:autonomous-run#3" = { rows = ["PL-004"], sha256 = "da5a91bfb9a15dd19a7efa7a4f79932cadaf527efd35ae78f793d458de176925" }
+"playbook:autonomous-run#4" = { rows = ["PL-005"], sha256 = "8f5ef512f6c2545d3038e1ea3fbea9118a89919b1f49a62c7fecec43a2c2ee9a" }
+"playbook:autonomous-run#5" = { rows = ["PL-006"], sha256 = "c55d5f8a07ac52592720e9e74a4078503c8b400800381d1f48abe8e7dd643ec8" }
+"playbook:autonomous-run#6" = { rows = ["PL-007"], sha256 = "873b23555949ed886b89fb71b20a6ca71c10f2cdb51ac92e54a5227f329e7441" }
+"playbook:autonomous-run#reply" = { rows = ["PL-135"], sha256 = "179d6f0ac8f28ac81c7a2ed49d1603280be1ebe0975f024064c2bcdd2bb74f15" }
+"playbook:autopilot-full" = { rows = ["PL-009", "PL-011"], sha256 = "501aef4e534a7d2373d2098775f80407b25ced3fe5979300f6cea4da535004af" }
+"playbook:autopilot-full#autopilot-full" = { rows = ["PM-33", "PL-009", "PL-011"], sha256 = "516eaf5b0e27892387c3230833b76cedee63253dbf4b283e6c15c66f1c46c68d" }
+"playbook:autopilot-full#note-1" = { rows = ["PL-011", "PL-017"], sha256 = "650e87f81046d236f4ed0108fe7c570b5cd7f7cfc2e2abcd5f8574f6b284105c" }
+"playbook:autopilot-full#1" = { rows = ["PL-008"], sha256 = "0afd1154ee8760861f216bc4ff18555aaf465a3020cc186f50353ec4e86bd97d" }
+"playbook:autopilot-full#2" = { rows = ["PL-009"], sha256 = "9b891d3f8a9f0e580212f6555b0c0dd98738eabac6b710180d4817b93e8c97c0" }
+"playbook:autopilot-full#3" = { rows = ["PL-010"], sha256 = "f7b254fa16d1f60f62836ae66a45bd4a0c6eda56571c541f1e67fcdd4d1621e7" }
+"playbook:autopilot-full#4" = { rows = ["PL-011"], sha256 = "1dd3c23c08b0acd318ffbc550df729da5ee7fa74a7ea28ef95b2d76a23811f97" }
+"playbook:autopilot-full#5" = { rows = ["PL-012"], sha256 = "60c4d84b38d1c6c047922d606d6146e176d844e01d5634464867c8be83505513" }
+"playbook:autopilot-full#6" = { rows = ["PL-013", "PL-014"], sha256 = "0925ddec30db0210cc6f88263d22c9025a15e8288c6cc4addb94653500e1eba3" }
+"playbook:autopilot-full#7" = { rows = ["PL-015"], sha256 = "599433ae684a16af89e1d793920bb5e0857881500deee8b505db9e8c814c2c29" }
+"playbook:autopilot-full#reply" = { rows = ["PL-136"], sha256 = "0d1fe040a8b7b58789ece2141797e4b4a47ac53a9c5ade8ef954a2eb5194b9c1" }
+"playbook:autopilot-stack" = { rows = ["PL-016"], sha256 = "a082afeda28e8f43d205dad3ec66f026150ab1925b516aaab622f192baf9fe08" }
+"playbook:autopilot-stack#autopilot-stack" = { rows = ["PM-33", "PL-016"], sha256 = "7a47df94077569a1c3789f0ec34fa9c55471941d5813070317f8fbdce3570fb6" }
+"playbook:autopilot-stack#1" = { rows = ["PL-016"], sha256 = "657b2089a1c5236a0a11b4a2e333bc230a1c15ac4d9f8aaeaa3f3687b3e950f9" }
+"playbook:autopilot-stack#2" = { rows = ["PL-017"], sha256 = "024f6532ece78121e7d43865b84675cb66c37a8a16d23af22219d03ca9afc5bc" }
+"playbook:autopilot-stack#reply" = { rows = ["PL-137"], sha256 = "ea8b00287133e54fbc9d205222cca6262a5bebcbaec27e085a9806421e9e2c4c" }
+"playbook:babysit" = { rows = ["PM-16", "PL-018"], sha256 = "5f3c5e7b22f269d588cefc16df889f111e08246a8de0da1c763675f5ce6da6b9" }
+"playbook:babysit#babysit" = { rows = ["PM-16", "PM-33", "PL-018"], sha256 = "fe710142be28ce7c0b3c31e0649122dab300f013ec6b548fac47c45cc267b1e8" }
+"playbook:babysit#note-1" = { rows = ["PM-16"], sha256 = "d6905743b925810911fd7859f6000b59597d056a285c00f4b39f4856399a523d" }
+"playbook:babysit#1" = { rows = ["PL-018"], sha256 = "15c623a810d013b923b0bcd8f38bbb0aa0745283195c51718475d9f5ca91902e" }
+"playbook:babysit#2" = { rows = ["PL-019"], sha256 = "9024a18193e765acfd41e2096c390af7bb7a2e2e78f4d31da525014ff4ee6c71" }
+"playbook:babysit#3" = { rows = ["PL-020"], sha256 = "2e6b50c2a83ae9fb9104b08095e5c8dc57f92b67a1b8746c771c4730a50f5bb9" }
+"playbook:babysit#4" = { rows = ["PL-021"], sha256 = "aa4ae3e2cb0f74c83e2971762d4d37cc6d683d6979420771dc299d5611650513" }
+"playbook:babysit#5" = { rows = ["PL-022"], sha256 = "b53e1344ffa8863343e6844b0f0b929d28e108e72140b5453f19db16ecdf7785" }
+"playbook:babysit#6" = { rows = ["PL-023"], sha256 = "81016462d3e8d7341876fa99dbff7b4db2902e457e9ec570ab73f75858710a44" }
+"playbook:babysit#7" = { rows = ["PL-024"], sha256 = "16cbd580d0f3e95c370d1f57060629bb90f0170e86c133ca61174c927c9b7bce" }
+"playbook:babysit#8" = { rows = ["PL-025"], sha256 = "42ed0739a3aa7c29ad233295373b984d77599f0b04867f4825cc2863bc4f2ceb" }
+"playbook:babysit#9" = { rows = ["PL-026"], sha256 = "e0ad2933906c1b6f306e6741865f740e1c1cfd177ccf5bab4cb596395a3324bb" }
+"playbook:babysit#note-2" = { rows = ["PM-16", "PL-026"], sha256 = "365d50e42dcf6cd9fdf5a424ad545b0baec3fe6a2a3701349fc019ce1297a90b" }
+"playbook:bug-fix" = { rows = ["PM-28", "PL-029"], sha256 = "3134ecf4931a4253912843e3980047b1683f3aa384165e062097b13587bca000" }
+"playbook:bug-fix#bug-fix" = { rows = ["PM-28", "PM-33", "PL-029"], sha256 = "3fc9e850497cac25cecd9e46875747ed4f73ff96e1dd4e7b9e493df22dff5da8" }
+"playbook:bug-fix#note-1" = { rows = ["PL-004", "PL-028"], sha256 = "6a4d6e5f2d16fe43c652ea146a5e395f024eb06716a827467de8d83709de8f0f" }
+"playbook:bug-fix#1" = { rows = ["PL-027"], sha256 = "537cb8336044c0dc0167523173e5f2910e6fa2163888f7bf9c5d3b71fb80c1e2" }
+"playbook:bug-fix#2" = { rows = ["PL-028", "SK-48", "SK-12"], sha256 = "dd6c2d6b21b98c1b371cdd539a70eaced4e84c8e9639fb4b976d884fb23ba4ae" }
+"playbook:bug-fix#3" = { rows = ["PL-029"], sha256 = "49b4e3ae13ad601d654c942ffdc01171ce90ad3df1effa05dd2e8a73d29dd494" }
+"playbook:bug-fix#4" = { rows = ["PL-030"], sha256 = "2bda1ead9cea24d1d9f2f9b32b4c091bfc97b550eda8a6785eb580c4e22893f0" }
+"playbook:bug-fix#5" = { rows = ["PL-031"], sha256 = "27ca7d1af5f4932a80179fa53b35659c93a7a217be58e7e3704efeef39e23c3b" }
+"playbook:bug-fix#6" = { rows = ["PL-167"], sha256 = "500c69edcf1befeb16278bfe7963084c24827e5855a727b1ddc7db62e34b546f" }
+"playbook:bug-fix#reply" = { rows = ["PL-138"], sha256 = "2b41ae474b550ffb9e2eb53c5baad9278392b9ce906db6f5a97ebc75dc65380d" }
+"playbook:eval" = { rows = ["PL-033"], sha256 = "ae2f99e8517f0e4304b9e253dc8955b2a387e2d1459e88584ca9cbaa2fd1f810" }
+"playbook:eval#eval" = { rows = ["PM-33", "PL-033"], sha256 = "468f597e354b894f70a2740fc561f7790342070fef3e764ebd23564a5cb82f05" }
+"playbook:eval#non-negotiables-for-blinding" = { rows = ["PL-032"], sha256 = "a0f66630c9e56becbe2cca69813b68807db4acf8c736f57d5214e76d3506ada0" }
+"playbook:eval#1" = { rows = ["PL-033"], sha256 = "fea91cfe388e908624fdb634f17bf90d177155ec79566722bebcaedcf1f45bec" }
+"playbook:eval#2" = { rows = ["PL-033"], sha256 = "47be4bc6f9345a15ec240aff8003744574a770e8b0a22060e254a3753263b5d8" }
+"playbook:eval#3" = { rows = ["PL-032", "PL-033"], sha256 = "a322f856a37adcadf9b2aa1d6e68e9958f0572fa3b0d78595c2138c02f032035" }
+"playbook:eval#4" = { rows = ["PL-033"], sha256 = "fa2f8e0295fc297fee5465fc12c545dffaceb5849f46e7f5d63033a09912e31b" }
+"playbook:eval#5" = { rows = ["PL-033"], sha256 = "0ad758e6fcbff884c5723d533ec2ef44322a17e3277a3a1f5cd725beb55d480f" }
+"playbook:eval#6" = { rows = ["PL-034"], sha256 = "7ff0527e812b86bd34b09e45b8680dfd67efac496dcab539220bd913eff2822b" }
+"playbook:eval#7" = { rows = ["PL-033"], sha256 = "6589566ef237d4e41281f396eeb76123461b9760f6eab9b48268e07ccc28cd86" }
+"playbook:eval#reply" = { rows = ["PL-139"], sha256 = "fec269ad97499e5a6ce7d61d5bab1d2e9f86001ced9f4d80510f93b82bf15e59" }
+"playbook:feature" = { rows = ["PL-036"], sha256 = "3f622b44e0809a495e1189ddd46be7628094448940406b3f05e0e0055c0fd24b" }
+"playbook:feature#feature" = { rows = ["PM-33", "PL-036"], sha256 = "602598db8a6622080463aee0c52309ca01996f51680bcca4a94de7d49147d699" }
+"playbook:feature#1" = { rows = ["PL-155"], sha256 = "66d6d6dd4327678765848f9cfc9e5f966b6d5b7d6582ea6138b80d042e44a03e" }
+"playbook:feature#2" = { rows = ["PL-156"], sha256 = "af77b1a3517b644ea79769728f555c943644d64e92d68db3918f6b9faec7f71b" }
+"playbook:feature#3" = { rows = ["PL-035"], sha256 = "353baa29538afd4b21b854565a990a5b77007e84683b63786a089d2be1c84f26" }
+"playbook:feature#4" = { rows = ["PL-036"], sha256 = "d95315c3e830d01a2fa5f0f513f2e9d1d31eb12358a9d681f6bdb04f45284578" }
+"playbook:feature#5" = { rows = ["PL-037"], sha256 = "763ff5742085e308774b2ef8748e2acd24e5ac135cfb7185ed0dd1d46acb09de" }
+"playbook:feature#6" = { rows = ["PL-037"], sha256 = "66eb9034e61cfd70fb0b759d6094c84522a1fef6e92eea187fd0d67d02f6ea51" }
+"playbook:feature#7" = { rows = ["PL-157"], sha256 = "656671dcb730f778ba99a23bb1a56ba9bcefa0928f60006c47e91828e1cb0fb8" }
+"playbook:feature#8" = { rows = ["PL-167"], sha256 = "dac759481293ef1efa25fe51ccb34e916538dde33d8080cd1cf663f6a6a3b0e8" }
+"playbook:feature#note-1" = { rows = ["PL-038"], sha256 = "251a83f6120115b2b9c8efc90fabb5a0cd6c18c7242f29af30caf317191b02c7" }
+"playbook:feature#reply" = { rows = ["PL-140"], sha256 = "a4759e2087fad928aceed8545a377e23feb80e01b3a0a1c74a1a79db6b0e678d" }
+"playbook:hillclimb" = { rows = ["PL-039"], sha256 = "67e9f03f8d70bf9c2d3d57861683cac69c82dc81cf3523f8d4e3aada9c1707d7" }
+"playbook:hillclimb#hillclimb" = { rows = ["PM-33", "PL-039"], sha256 = "9830b08619560f8f81e8614d87f1df3e03ea479c6d1ae86cf32eb815c43b8eae" }
+"playbook:hillclimb#note-1" = { rows = ["PL-042"], sha256 = "fd4680f61f0bb20e24a06fba85091a01e63622c34595067986a73acec461b7a4" }
+"playbook:hillclimb#1" = { rows = ["PL-039", "SK-48"], sha256 = "28cda070f69269609c3e564ba4de8cf7ee10eb9f8a8534422c459feb2afaa63c" }
+"playbook:hillclimb#2" = { rows = ["PL-040"], sha256 = "4eeb56b0364d5c0758a357b0bc7e2011671718214a60248f0720ebf29380b893" }
+"playbook:hillclimb#3" = { rows = ["PL-041"], sha256 = "3a299455d948f8408d7fbf51d3950713bdb5c2990a1dd8acc0a1f5692a7dd3b1" }
+"playbook:hillclimb#4" = { rows = ["PL-158"], sha256 = "c4f95cb5ebbe46a31cec87452a0ba05b85c31df439c2e7b4f0b2966090be2bb0" }
+"playbook:hillclimb#5" = { rows = ["PL-042"], sha256 = "83279983f492fa98e63b0adf53992ebaddd9c3b8eec724b81d9dfed99e2e6d97" }
+"playbook:hillclimb#6" = { rows = ["PL-043"], sha256 = "aea4768322b9dd6e2c6103850ca242420992dbb851a8897c943e4225b97880e8" }
+"playbook:hillclimb#7" = { rows = ["PL-043"], sha256 = "c4a90203a85c232e2571a8c855869e9bd26e8ed67e14a3152d8206bafd3fc4ab" }
+"playbook:hillclimb#8" = { rows = ["PL-159"], sha256 = "aaa963323c0a0e2987615b5669f947d6f9cbde342849a01b63200c793ea6b53d" }
+"playbook:hillclimb#reply" = { rows = ["PL-141"], sha256 = "30183d424019431972a5d178d16cc148a31f7c1b3a0b5d33c2e6f0c6b22e615a" }
+"playbook:investigation" = { rows = ["PL-044"], sha256 = "e539504ae193d775305db014537934265e4206c3d781dda913ec4e9410a1c499" }
+"playbook:investigation#investigation" = { rows = ["PM-33", "PL-044"], sha256 = "be488530a9544888fb735cf1c027a0e0992a28902b7a0162dbbb57115b5f30ff" }
+"playbook:investigation#note-1" = { rows = ["PL-044"], sha256 = "3d89f5304bf533712edd7a5ac3db68a95b4c78321bdec48e26faa52d92ba990e" }
+"playbook:investigation#1" = { rows = ["PL-045"], sha256 = "a5bb3f926da66b57eee7f6f09a6f947e95b56a826eeec099ae92f48cc358327f" }
+"playbook:investigation#2" = { rows = ["PM-09"], sha256 = "e2ba33981273cd1ee16363573f512c1b9d7eba738fb386b15c9b1e5f22703a86" }
+"playbook:investigation#3" = { rows = ["PL-045"], sha256 = "1f9ed58075d327ddfaf10d8771811cddcf41443ec86461bbc0f308d4f4164c95" }
+"playbook:investigation#4" = { rows = ["PM-10"], sha256 = "5fb83e54952b0ba5da82216d73a71affa59eafe26547c75743929d7532a6d867" }
+"playbook:investigation#note-2" = { rows = ["PL-046"], sha256 = "585938b3639c5263eb8e749fdf372646a2f9871747e2899e7356f3ba1ab2760c" }
+"playbook:investigation#reply" = { rows = ["PL-047", "PL-142"], sha256 = "7a2fa63e2c565d2eb6258f29ab79aea58d85cce4e94376a0b2137075bb061880" }
+"playbook:multi-phase-plan" = { rows = ["PL-051"], sha256 = "47a48b4e3da0e5d8653d4d63b64c28f1ab97071ae173eb061df4e43de9a694ca" }
+"playbook:multi-phase-plan#multi-phase-or-multi-pr-plan" = { rows = ["PM-33", "PL-051"], sha256 = "c83665dc14ec01536f98b3be976bfd2840fad3bf36f3eb6bffefcadc64555d38" }
+"playbook:multi-phase-plan#1" = { rows = ["PL-048"], sha256 = "a9071182a4ba163f10e12f3543b1b8d49aa2852f22738c669872b079fb5fe7f9" }
+"playbook:multi-phase-plan#2" = { rows = ["PL-049"], sha256 = "cfcf7b516371ae85d8e6cce1cb314af40f4bf8a30e9f21e30d7e48aeed1b27a9" }
+"playbook:multi-phase-plan#3" = { rows = ["PL-050"], sha256 = "06e74c6c1a4cf9458ab86fc1f18f81bb0b18babd9613e62e51f67393eef0e4ed" }
+"playbook:multi-phase-plan#4" = { rows = ["PL-051"], sha256 = "3bcae424bccf4ed4a7a4502f70c749c71d8e4fb3a50f31cff430e5d379acfde6" }
+"playbook:multi-phase-plan#5" = { rows = ["PL-052"], sha256 = "1e86f4f8e90bc8048027568b2bc0ecd6bb5bc38b45aca6c27d47272781663f61" }
+"playbook:multi-phase-plan#6" = { rows = ["PL-053"], sha256 = "59b134e683ef92c0ba68f7bf4c1753cab10521136698bafc52d50d7625f724cf" }
+"playbook:multi-phase-plan#7" = { rows = ["PL-054"], sha256 = "786b6e8ba33e85743b69ec3f35bc66047c15a49459de1c7dc8ba91311ea401c3" }
+"playbook:multi-phase-plan#verification" = { rows = ["PL-055"], sha256 = "aef34d176c074139391822644f192187075efc22debae920be2c5c8f199e9650" }
+"playbook:multi-phase-plan#control-skill" = { rows = ["PM-14", "PL-067"], sha256 = "badec09370bc9a8f873ee9df0f6ba3a079cf0eef34ad5394a4aba78246961238" }
+"playbook:multi-phase-plan#code-1" = { rows = ["PL-056", "PL-057", "PL-058", "PL-059", "PL-060", "PL-061", "PL-062", "PL-063", "PL-064", "PL-065", "PL-066", "PL-067"], sha256 = "9833747dbab07b32f560660d85c01a12d53308bdf70a47682f04976c506cfcfb" }
+"playbook:multi-phase-plan#how-to-read-this" = { rows = ["PM-36", "PL-055"], sha256 = "42aa43cee811da39ac72460385c5727fd5f53143cb28f2a7dc35b8eb9e741ef5" }
+"playbook:multi-phase-plan#program-checklist" = { rows = ["PL-059", "PL-060", "PL-061"], sha256 = "4918c067018dcc41a64462bdc7ae5c6eb622b576e27146f8667406ca72608835" }
+"playbook:multi-phase-plan#arm-the-program" = { rows = ["PL-054", "PL-059", "PL-060"], sha256 = "9b5332b5d30fea72e0a29487b344e60a5cd4648938fc28cf965cdb2f0b39b54c" }
+"playbook:multi-phase-plan#spawn-owners" = { rows = ["PL-009", "PL-058", "PL-061"], sha256 = "8b7daba4e571bfba1d72eebf5f6a46988e61ce63155b01e611f906c237dd8a2e" }
+"playbook:multi-phase-plan#pr-mechanics-for-every-pr" = { rows = ["PM-40", "PL-062", "SK-21"], sha256 = "bef6d5dd0112c9d26f9ac1d5fed39325eae9035c8bfc0e44db7f11776a82b8c0" }
+"playbook:multi-phase-plan#verdict-and-merge-for-every-pr" = { rows = ["PL-063", "PL-064", "PL-065"], sha256 = "f395a72147b629af7801a460a61ebc658fd888cbf468c663d3fcbd03946d217c" }
+"playbook:multi-phase-plan#boot-recipe-for-every-live-lane" = { rows = ["PL-056", "PL-067"], sha256 = "9b32f4676552989e6e4b9eef0596e13d4377c1088a437ae82a03a25688ba2af9" }
+"playbook:multi-phase-plan#task-as-a-verb-phrase-pr-id" = { rows = ["PM-36", "PL-051", "PL-055", "PL-056", "PL-057", "PL-058", "PL-065"], sha256 = "bee8e16441ba82ce6dfa4ac76f298934da11188c39669da1eac23ada725768bb" }
+"playbook:multi-phase-plan#close-the-program" = { rows = ["PL-055", "PL-143"], sha256 = "a8ec2a444d5002c240a099c80a02395f32ce3bd0ce0d7846284b340322d85ddc" }
+"playbook:multi-phase-plan#appendix-a-prototype-evidence" = { rows = ["PL-049"], sha256 = "c975ff324347d414877262fbaa2343b19638eb811e9b4c96e7d94642af81ed07" }
+"playbook:multi-phase-plan#appendix-b-alternatives-rejected" = { rows = ["PL-066"], sha256 = "04a111b51bc2e7c3876a687a682dbd2a362f368f67dfa8c49995056ea9e3f903" }
+"playbook:multi-phase-plan#appendix-c-risks" = { rows = ["PL-066"], sha256 = "5de981e5d870427c36e084a69a08cb00e9de47fa04142f2f072edc5346eacb02" }
+"playbook:multi-phase-plan#appendix-d-links-and-reading-list" = { rows = ["PM-35", "SK-22"], sha256 = "a361d51e384f3147f0aa05a3614843ed1573c6a9e613b1b9f616a929e6fba7e8" }
+"playbook:multi-phase-plan#reply" = { rows = ["PL-143"], sha256 = "903622ec94bc9e1906dd02217bf3c13d7ca506254148b6657d21a8a78beb8e50" }
+"playbook:opening-a-pr" = { rows = ["PL-167"], sha256 = "d7a01215a97cba81e929eb6ba94cb02926c123f1d90deb52e36fb18e1c1470d4" }
+"playbook:opening-a-pr#opening-a-pr" = { rows = ["PM-33", "PL-167"], sha256 = "b40409e9ae90825a4b29a0488347614c2e641353205b7befff473c34a2f80fa5" }
+"playbook:opening-a-pr#worktree" = { rows = ["PL-068"], sha256 = "49969656b7a96ca5e659663fd4c4908b50b50c9202bde43df33f03866f348ec8" }
+"playbook:opening-a-pr#commits" = { rows = ["PL-069"], sha256 = "e6a46862f31c0c12e0453f9760c973c6e80637d48ef851bf275ef1d4a5f5020e" }
+"playbook:opening-a-pr#prs" = { rows = ["PM-12", "PM-13", "PL-070"], sha256 = "9a4d7f564f091a45463c854d88728fe818720de1e164bd84cd99cd762f6eabfe" }
+"playbook:opening-a-pr#titles" = { rows = ["PM-11", "PL-070"], sha256 = "e4af859f2cc58a980bdc04d4e646c963c2551ede4f1555f18601bc8645e1cd15" }
+"playbook:opening-a-pr#descriptions" = { rows = ["PL-070"], sha256 = "6bbc06adf9e50a8ca2c2d5d3a59b0b308694005c80e85b3cd66a89a96180da26" }
+"playbook:opening-a-pr#note-1" = { rows = ["PL-070"], sha256 = "f9a45d2c01529519204cf7814e5e84907a6938d473641e3ed009375a63ef45d4" }
+"playbook:opening-a-pr#forge" = { rows = ["PL-071"], sha256 = "7a494de77b468b2f23fb37009925c173833058164e0c2f094a62e40dfeee661c" }
+"playbook:opening-a-pr#built-in-pr-tool" = { rows = ["PL-071"], sha256 = "f2b7704e75038b8c84781ed89f848c1880a1d315035953e341f642129d9a9a61" }
+"playbook:opening-a-pr#size-and-stacks" = { rows = ["PL-072"], sha256 = "7d528790b7d1c1028d5957bbf80d30c15d92c14dc9bf379d2f9a21eb1fbbf98f" }
+"playbook:opening-a-pr#readiness" = { rows = ["PL-073"], sha256 = "1013f994677b860289de85b9d0d83e7b90289193acac8c5ac48e9829a4d78e48" }
+"playbook:opening-a-pr#babysit" = { rows = ["PL-074"], sha256 = "ad5bd02e1fe32343affe5edf5f46aced3e429f2b97546cc0c279b5c4889f05a1" }
+"playbook:opening-a-pr#note-2" = { rows = ["PL-074"], sha256 = "f032890e6908a93399c513d10a6beace101ba110f99d9fba86d3ba2dda9f4070" }
+"playbook:orchestrate" = { rows = ["PL-075"], sha256 = "0313ae07d1449b6aa784e88404c02aa24cd7d0fdc1f0c00194336dd30d98b1f3" }
+"playbook:orchestrate#orchestrate" = { rows = ["PM-33", "PL-075"], sha256 = "c6f0d53f114b6393d5529f7c9a71313ee11c0c899baed5d789a6a0e0955bc42d" }
+"playbook:orchestrate#note-1" = { rows = ["PL-076"], sha256 = "651cc273413482424599048b983ca3661c6bbdea30cc62914bdedb0d996764f5" }
+"playbook:orchestrate#one-owner-per-pr" = { rows = ["PL-077"], sha256 = "62ccb366f72178cb8c2f0edc01f14afa4d26724e079bc13314dd8f012aa3ca6f" }
+"playbook:orchestrate#a-fresh-worker-for-each" = { rows = ["PL-078"], sha256 = "8bd14d2b496abe8a5f183542e3643d95c23b4bc258b56de40b1104d831d0990b" }
+"playbook:orchestrate#a-sub-coordinator-only-when" = { rows = ["PL-079"], sha256 = "ee625cc74c8b0c68f7ef4f93756054e546f31d7a495c5e0b65ac4a61a42f8c02" }
+"playbook:orchestrate#fork-when-new-work-needs" = { rows = ["PL-080"], sha256 = "f28f1d8fdda31f7c8b8e311c6ae9f4e101283792e60ffc39ce04ad099d8c04a6" }
+"playbook:orchestrate#each-pr-gets-a-verifier" = { rows = ["PL-081"], sha256 = "99632db4dcd3f0bc2fc05927408943b036150b4ad2f1eb73ef13752ab6bc260e" }
+"playbook:orchestrate#start-with-one-unit" = { rows = ["PL-082"], sha256 = "13291088ac6c6d262f22a648335de62f59ec6506c783bf775fdf57d97f336716" }
+"playbook:orchestrate#each-kickoff-names-the-evidence" = { rows = ["PL-083"], sha256 = "8b6814f4e2ebcf3cdd8d8060720c02fb61eada6d8ef579974e37871d5b6badbf" }
+"playbook:orchestrate#read-the-diff-or-the" = { rows = ["PL-084"], sha256 = "fe250a6966410ec088769f09c65b84a34386161d9d87d1d55541d77bb088b0da" }
+"playbook:orchestrate#send-back-work-that-drifts" = { rows = ["PL-085"], sha256 = "c6889f7af01d26bc43de157f73aad808f74c36e7be18c71ba5905d282b0ede3e" }
+"playbook:orchestrate#check-a-pr-s-live" = { rows = ["PL-086"], sha256 = "502ae84b5474d7fc7b40ca7f017e84460e65bbaa4b1babcb4f0eb50c2f2c8bde" }
+"playbook:orchestrate#stop-or-replace-a-worker" = { rows = ["PL-087"], sha256 = "354f5a29b2a7ba674b63f470ceef64520de762add88d3b2babd434f840843f1f" }
+"playbook:orchestrate#ask-the-user-only-for" = { rows = ["PL-088"], sha256 = "a7494e71c35a69b63f0e766f18893deb045b2a180f29f6ad867b8f6e76b6c54e" }
+"playbook:orchestrate#reply" = { rows = ["PL-144"], sha256 = "f401fca6fe298d384ab7c582e5efb3e63e74c7cc1c941da94a06e4edf1ef1c93" }
+"playbook:pause-safely" = { rows = ["PL-089"], sha256 = "6ce8ef12ec5361335febe322563fef2f29d40faf4c2c6d87170d54a1e7ba7029" }
+"playbook:pause-safely#pause-safely" = { rows = ["PM-33", "PL-089"], sha256 = "509da62f0dad29b08996830b309a5d0d2142f959bb494c31b228b1cf4e324428" }
+"playbook:pause-safely#1" = { rows = ["PL-090"], sha256 = "35b81d94e1ba22404d65f9f0db106733acb436c26625d4c4366b0602c378751c" }
+"playbook:pause-safely#2" = { rows = ["PL-091"], sha256 = "00b70b445ed561a08d85cc4829c318b21b0b77f1ac6003532f6cff4b914f76e2" }
+"playbook:pause-safely#3" = { rows = ["PL-092"], sha256 = "8238a53fc2e9e2a6bdc95b6a03a63bfb6b8a2357cfd69df33bc2a8306d6e1dcb" }
+"playbook:pause-safely#4" = { rows = ["PL-093"], sha256 = "a358a88c58e4ef0618a8f364f4cb1e3561d452fb5cd45dbcf530bf40b1c38635" }
+"playbook:pause-safely#reply" = { rows = ["PL-145"], sha256 = "ce571f2c30aa05e243bd9509e6001aa43db682cfa71a2f5715490d87aad2952a" }
+"playbook:perf-issue" = { rows = ["PL-094"], sha256 = "b64408f9d421d7fe53bf56b458f1bd00fb712d7fd7ec42891eccd1ce573939c5" }
+"playbook:perf-issue#perf-issue" = { rows = ["PM-33", "PL-094"], sha256 = "cbd0c7ad0fb3eef47fc78b4cc588d10ca04be82060e14e3eda4ed35438920571" }
+"playbook:perf-issue#1" = { rows = ["PL-094"], sha256 = "0946f68c2b90a24f0645669d0b0f96b6160a6bacc2d2b1f92c8197c83e45da02" }
+"playbook:perf-issue#2" = { rows = ["PL-095", "SK-48"], sha256 = "127f141aad6d66aa7678c043fe96f2f61d41b58d92c44eae8c850ec5bbb14f6f" }
+"playbook:perf-issue#3" = { rows = ["PL-096"], sha256 = "9b9b3e9e811e19664c907429d5ac6180183a83b2b9689cc489792d3f6be3aca7" }
+"playbook:perf-issue#4" = { rows = ["PL-097"], sha256 = "8c515783fb03fe64ada88d4d16ab85456a23090e40491a25b598173f1254440e" }
+"playbook:perf-issue#5" = { rows = ["PL-098"], sha256 = "0d803ba42eee81a8cb2b5cf09d57fd12788b8530feda7cfca8cbb4ab852a3bf3" }
+"playbook:perf-issue#6" = { rows = ["PL-167"], sha256 = "500c69edcf1befeb16278bfe7963084c24827e5855a727b1ddc7db62e34b546f" }
+"playbook:perf-issue#note-1" = { rows = ["PM-33", "PL-039"], sha256 = "304a387177144e45725e317c3edfa3fe22fedd59261950491f5106bff3464523" }
+"playbook:perf-issue#reply" = { rows = ["PL-146"], sha256 = "14384f07dcbc5594f18ac40e82cc6fd824ee892e4f951506b7f8cf66654b360f" }
+"playbook:prototype" = { rows = ["PL-099"], sha256 = "1b7b9248908743350200c39692412dfd948debcd88d4161acd21e032cc0886a1" }
+"playbook:prototype#prototype" = { rows = ["PM-33", "PL-099"], sha256 = "66d69fe873674c96acd828dd09aa81ce6a55114796492edf3ac74d1ee660d5e0" }
+"playbook:prototype#note-1" = { rows = ["PL-099"], sha256 = "c6fbc696f5bca9ca83dd776a892add264936f044f22538336c9c522bff3bce1e" }
+"playbook:prototype#1" = { rows = ["PL-099"], sha256 = "5eaeb556357a785df01a27bf7cf1f1718bce2c91a18fdec76537d6a366d5a3c6" }
+"playbook:prototype#2" = { rows = ["PL-165"], sha256 = "c007869a7f1a8a36d9d5afad5aaf4d8dc0b7024ba4a1f88b3c3ea937fc659123" }
+"playbook:prototype#3" = { rows = ["PL-099"], sha256 = "01ff27bd96baf47e7fef64c3ee2f0819cc834acb02d772c2e915e7d58b637f09" }
+"playbook:prototype#4" = { rows = ["PL-166"], sha256 = "96dbb3e4e4d5705037858d56586d3a9bbcc9a688ac254161ce797be285f56794" }
+"playbook:prototype#5" = { rows = ["PL-100"], sha256 = "c483c6e9d10e62f7bd9179c0e1138f2a3f9fb00779d7d75b3e2b8bcb82d660b5" }
+"playbook:prototype#6" = { rows = ["PL-100"], sha256 = "0d5b7b605abb7d2f58bde204acf428b38f307e20094e79f2501144b9c4fedf37" }
+"playbook:prototype#reply" = { rows = ["PL-147"], sha256 = "11261aa4fc20ed173e798da2edf56bef406558a0c2d84dc32bcff690aef3cb92" }
+"playbook:refactoring" = { rows = ["PL-101"], sha256 = "aed3b59502f5e08671e1f0b53ceedb8be09387bf806c97b4c25d0b62bb2370dc" }
+"playbook:refactoring#refactoring" = { rows = ["PM-33", "PL-101"], sha256 = "bda9b8a660a48ff9de8214f4447c54afce854b51e9266b92aa870aa1459535cc" }
+"playbook:refactoring#note-1" = { rows = ["PL-168"], sha256 = "41c853402087b2e0c2bf291e684864cc41e41c449be7fefa85239d530cbc0941" }
+"playbook:refactoring#1" = { rows = ["PL-101", "SK-48"], sha256 = "66147aba7952a6dd124270381700584d46c6a1dfbe2969c1058a232f84ff3904" }
+"playbook:refactoring#2" = { rows = ["PL-102"], sha256 = "3a277379ab55586ba6ed3d99c451b69e3de5b7bf23c64655fd91e47833212c77" }
+"playbook:refactoring#3" = { rows = ["PL-163"], sha256 = "c7028ea3f8505987a434daeec2bca52a4157b409f2dde4ff69ee446b9f2ca639" }
+"playbook:refactoring#4" = { rows = ["PL-103"], sha256 = "a29054a152412b5f79795cb38da4a37eb87dddbad73c79ca673dd130688c2d9d" }
+"playbook:refactoring#5" = { rows = ["PL-104"], sha256 = "10e0894e18c300538b851119d4abe28d15d74d5c8157a9226b26b945a3b8489e" }
+"playbook:refactoring#6" = { rows = ["PL-104"], sha256 = "ccfc5284a5ddeb46bfe541736424a5e5279f46f8e33b4443863f74d00dc9d3bb" }
+"playbook:refactoring#7" = { rows = ["PL-102"], sha256 = "2a185fb1d49a2ab2c2d0771331387115f73da8adff6c6f6e930cb616e5bd5ec2" }
+"playbook:refactoring#8" = { rows = ["PL-164"], sha256 = "89b976c07ae62b34b73b7dc9b6657a3c2cdfe3a05f1793ca8cff520b44dcdcb7" }
+"playbook:refactoring#reply" = { rows = ["PL-148"], sha256 = "6d4ad07697148a13f1ff585eab1623d4a7f91b775f49ab33d647ecea0f69dbdc" }
+"playbook:runtime-forensics" = { rows = ["PL-109"], sha256 = "153f42b5ff58fd41d3e19fc2fafdf995df78e8ad94ad9cf66f5f5e4c12c87cb1" }
+"playbook:runtime-forensics#runtime-forensics" = { rows = ["PM-33", "PL-109"], sha256 = "4de81477902fd85efedb90721b67298513ce4fc5995fd05719846c94c74318a4" }
+"playbook:runtime-forensics#1" = { rows = ["PL-105"], sha256 = "2e80c5d8b76048cf488709ebca079e27d06fd5cb8a18a63cf1f7fdec5e51496c" }
+"playbook:runtime-forensics#2" = { rows = ["PL-106"], sha256 = "9da527ae742945cfd4a07142759047485a6bd266e11136227c27dcc708b396d8" }
+"playbook:runtime-forensics#3" = { rows = ["PL-107"], sha256 = "0009caff2c8e218d50b5cdee2553795ae3838547cad088352693261aa9d76455" }
+"playbook:runtime-forensics#4" = { rows = ["PL-108"], sha256 = "aa7f5377d706dde875d070ac15395979b803f7cce01abd3a03b5767ffc7c1d80" }
+"playbook:runtime-forensics#5" = { rows = ["PL-109"], sha256 = "f9acb149a56926e90da88fe10ce3920271f5af8c87655064d1a33316bed0ba22" }
+"playbook:runtime-forensics#reply" = { rows = ["PL-149"], sha256 = "c654f3c3ba6b8d48efd2a51346b849abecde32266c88bcb065984cbe20dbe217" }
+"playbook:session-pickup" = { rows = ["PL-111"], sha256 = "d5112ad0a67422fa0d56a3b5274a107bf56a2276bc630bc04422b59e001c5170" }
+"playbook:session-pickup#session-pickup" = { rows = ["PM-33", "PL-111"], sha256 = "55ac7719520866a50e381b6610df10d2a61a34bf4a9d43ae51e6506707cf2c72" }
+"playbook:session-pickup#1" = { rows = ["PL-110"], sha256 = "ea6ad083ee354f034dedf5fbcf6340cf1d6fc5a3ffa74c4ead7531c9383f6ec2" }
+"playbook:session-pickup#2" = { rows = ["PL-111"], sha256 = "17842bc31c29f62f285b06f5d2809024148ba1f04495e58518b1afd320693fcb" }
+"playbook:session-pickup#3" = { rows = ["PL-112"], sha256 = "4654c1d9002c096b7ea989567699dbfd9efb3fac7407a0f2f9653c0af9c76433" }
+"playbook:session-pickup#4" = { rows = ["PL-113"], sha256 = "73918964aa4324b83192dcd0ae6ce235047b6f379ca2fd0f3cc4dec037f5f52f" }
+"playbook:session-pickup#5" = { rows = ["PL-114"], sha256 = "6d69f4a55d0316e6c0e6e6e96c53a1092cbee4dd68baa99a5cca41f2b63ce492" }
+"playbook:session-pickup#reply" = { rows = ["PL-150"], sha256 = "647411aa5a520a4381392cccf098b82f3878914fba877207ca58fff6c6802732" }
+"playbook:shipping" = { rows = ["PL-115"], sha256 = "4f26273dd75a853999e071ba1bec5af252f13c416748f8fd0f8d6cc2518a9422" }
+"playbook:shipping#shipping" = { rows = ["PM-33", "PL-115"], sha256 = "c74396e6e0150bfc4a3fc87e9e534852477b1575d843e80193c9ae3e575170b6" }
+"playbook:shipping#1" = { rows = ["PL-115"], sha256 = "761770e008610e84177ba8e70024e4ab41bd90b47f2c1a158f937a6d82ebcd40" }
+"playbook:shipping#2" = { rows = ["PL-116"], sha256 = "e8f58f671300779df8c307cb0f2d255eecd969adfc68ad72516c4ecf0a533b6d" }
+"playbook:shipping#3" = { rows = ["PL-117"], sha256 = "c07086656c83eb438e7a6333131fe61a3474ed33082deea059e418bfff26f9d6" }
+"playbook:shipping#4" = { rows = ["PL-118"], sha256 = "2c4ebbfa1974a7384d4dd98c5888bbb6a7e88abe3cb0bf9d7dceb366cd335dce" }
+"playbook:shipping#5" = { rows = ["PL-119"], sha256 = "e56ecca735630acb88d410eb3bd273496be991921d83c4a2818a50498536b646" }
+"playbook:shipping#6" = { rows = ["PL-120"], sha256 = "6e6dad15e369d2df72124818f92f97df8fc12d8cbc9564588b85c67b0e9e685b" }
+"playbook:shipping#reply" = { rows = ["PL-151"], sha256 = "af588d2d55353dac810bca86c34174e9c87018cb16df3b59f542b3286e08c8ad" }
+"playbook:trace-forensics" = { rows = ["PL-162"], sha256 = "23c9338e07a4cba45915e94992eb34d16857d0d47807acd5370e3b87c7bef993" }
+"playbook:trace-forensics#trace-forensics" = { rows = ["PM-33", "PL-162"], sha256 = "9a0cd7f952011c1a5eed81c76c9271174d8d8d3f8f37c05c8cb6b488adfa93ff" }
+"playbook:trace-forensics#note-1" = { rows = ["PL-160"], sha256 = "42e712d9cd51a74f75d3e0ad33405c99620ab3298d6cfa8d0b398532dc2c7889" }
+"playbook:trace-forensics#1" = { rows = ["PL-160"], sha256 = "707bd25b742333f7101fe883cc995581f35417ea625b9929333468c6875eb96c" }
+"playbook:trace-forensics#2" = { rows = ["PL-121"], sha256 = "54eb46bc911f34ffe74c7bbb78da24796cc3b03046fd1d4b4ec779adc568d2df" }
+"playbook:trace-forensics#3" = { rows = ["PL-161"], sha256 = "cc5a2bbf69b3da1a952e1104634f87c240e7b3e3ce67e572484bcf74a69164bf" }
+"playbook:trace-forensics#4" = { rows = ["PL-122"], sha256 = "0b2f6cfaa7216b850c69d8d0e8b4622bce793830ee3d8a37b59ab1f2573de8d0" }
+"playbook:trace-forensics#5" = { rows = ["PL-123"], sha256 = "43ab161a520a4bab554441d7615930f37ab3a41bce844ba6a6421a46445b671b" }
+"playbook:trace-forensics#6" = { rows = ["PL-162"], sha256 = "ca8bc4b43f2cdd98930a5d340faa3fec0b2fe8d0aed1e005fe488cfab77f6dfd" }
+"playbook:trace-forensics#reply" = { rows = ["PL-152"], sha256 = "b189dcb65ab4e33a9abc83934b918d7b8019fa3cc7bc983f6eac8f5bc58cd85e" }
+"playbook:visual-parity" = { rows = ["PL-124"], sha256 = "6d32a617db6455599f52b0ef5d7f97f5253f63d33c2e1d643e4ec67837c3fa09" }
+"playbook:visual-parity#visual-parity" = { rows = ["PM-33", "PL-124"], sha256 = "a5de682730b2ff4408d645ed03a8cf5dd7112cdde74dab639655486768a579b1" }
+"playbook:visual-parity#1" = { rows = ["PL-124"], sha256 = "d359e342c12df90976db0d290699e8be4d4e999b90b4ea3b2560ba8eb1f195ab" }
+"playbook:visual-parity#2" = { rows = ["PL-125"], sha256 = "8fc35ea59045587c48d18f870fe5183fd51230012a6b9eacaf08bed0df984d98" }
+"playbook:visual-parity#3" = { rows = ["PL-126"], sha256 = "b0648fda21fc058d62a3f03dcf8a4731ef1c63a5ccc2bb56ec3f9eaad8f204a9" }
+"playbook:visual-parity#4" = { rows = ["PL-127"], sha256 = "e9893eb2563d00af2767188f49955e659946a1346ec4aee1b6414d1ace0763f8" }
+"playbook:visual-parity#5" = { rows = ["PL-167"], sha256 = "619a5607c2ee4d482514d38bcd78bf9323834f5259da516f13f77a9f58d3b152" }
+"playbook:visual-parity#reply" = { rows = ["PL-153"], sha256 = "95cc055723054c47583f15afade5e0a8a75efe2394ed067af808120691912bd4" }
+"playbook:worktree-cleanup" = { rows = ["PL-128"], sha256 = "ec1e79c32f7b20315157a4ed55b12fdef8201252f6dee508b1382ce143151778" }
+"playbook:worktree-cleanup#worktree-and-simulator-cleanup" = { rows = ["PM-33", "PL-128"], sha256 = "4eb0abbe223f28563fbc3877e1dcbc98d0a586092d965b4569bcc74e5a6a66e4" }
+"playbook:worktree-cleanup#1" = { rows = ["PL-128"], sha256 = "0234e25e1cbafff83f0afb9be42dd9e7c0165ba8606378b8d2f9fb487fad8fdb" }
+"playbook:worktree-cleanup#2" = { rows = ["PL-129"], sha256 = "7f5b9c816372ea70098662d1c197725ab6a31927a6a363a531506c9e18b3760d" }
+"playbook:worktree-cleanup#3" = { rows = ["PL-130"], sha256 = "a736b22fc0ddaf4e50536f7ea2e03670c387d992b2b0c514c3f0615bf36dc098" }
+"playbook:worktree-cleanup#4" = { rows = ["PL-131"], sha256 = "c3e49d0e6bb8ec63845f2322e9bb74bf866b968393f16828832dc7225457de34" }
+"playbook:worktree-cleanup#5" = { rows = ["PL-132"], sha256 = "b20082f00a434d3cfd2c8ed29d05093adab85720b9cfc65a68131b6edf683e52" }
+"playbook:worktree-cleanup#6" = { rows = ["PL-133"], sha256 = "c3526aeec0374ad3f8a4af36752f0f22a25d1c992bcb1838b1cef97852f86f99" }
+"playbook:worktree-cleanup#note-1" = { rows = ["PL-131"], sha256 = "d84adb4f6e39cbf704269453e866fb11d745cccd1a2f56cc544d7fc3853805af" }
+"playbook:worktree-cleanup#reply" = { rows = ["PL-154"], sha256 = "1a4346fb99ba6bb2d4190d39195af4a2ff58a372102f3c32ee01557e5f22e243" }
+"skill:poteto-mode/references/bugbot-triage.md" = { rows = ["PM-40"], sha256 = "0ace79be55c7149ffa7c65977f6fa215991d238f90ce1da540233fbf079f1a94" }
+"skill:poteto-mode/references/bugbot-triage.md#decision-rubric" = { rows = ["PM-40"], sha256 = "53012e850c7ba0512d7e7db2f4187a00236bc4a4731b45244f6ad07ce6a7f366" }
+"skill:poteto-mode/references/bugbot-triage.md#learned-pattern-format" = { rows = ["PM-40", "PM-43"], sha256 = "4d3b49998984f6b2e87d376e2407cb10ca6e7a0a8904b138bb4a96cc5929fb45" }
+"skill:poteto-mode/references/bugbot-triage.md#short-pattern-name" = { rows = ["PM-40", "PM-43"], sha256 = "1733547eb5af0a8486f1dc9d2ad3af7c667783f7aed37e96d7ad449e271ce24b" }
+"skill:poteto-mode/references/bugbot-triage.md#recurring-skip-candidates" = { rows = ["PM-43"], sha256 = "79503c706427b22420e38b2236bc332201ece15da6be27356bf8b6b0e3e4459e" }
+"skill:poteto-mode/references/bugbot-triage.md#intentional-ui-or-design-system-visual-changes" = { rows = ["PM-43"], sha256 = "fa82ecbce404b70d0f9af7cbd38a7cbdeea1cc2d368944222a3d5d085ebe68e4" }
+"skill:poteto-mode/references/bugbot-triage.md#upstack-or-stack-local-usage-bugbot-cannot-see" = { rows = ["PM-43"], sha256 = "c11ee3d1ca442066a52b1bd814841b8e4298f498081f998bc1d53e8f19c2ebdc" }
+"skill:poteto-mode/references/bugbot-triage.md#temporary-duplication-during-parallel-implementation" = { rows = ["PM-43"], sha256 = "7eb77b45095d809c4c12191291c8fe342bca60c3511c773dd3b3724684dbc366" }
+"skill:poteto-mode/references/bugbot-triage.md#existing-framework-or-component-invariant-covers-the-warning" = { rows = ["PM-43"], sha256 = "74e9ac66a0b3fd5376634cb6bd6fa88079d81f99483d5a00d47c83b8212ae73b" }
+"skill:poteto-mode/references/bugbot-triage.md#owner-declared-follow-up-or-deferred-cleanup" = { rows = ["PM-43"], sha256 = "eb4cdf916577982c271e39f1ed99a37f40d61723e9bd8f7e7943d441b3a47ddc" }
+"skill:poteto-mode/references/bugbot-triage.md#self-withdrawn-or-explicit-false-positive-rule-comments" = { rows = ["PM-43"], sha256 = "52f48ca05a475ea3d2e37054d789ab603bbabc7123c981a0609d4e1ccc500f3a" }
+"skill:poteto-mode/references/bugbot-triage.md#ask-by-default" = { rows = ["PM-40", "PM-43"], sha256 = "f88bdbce9645ee570d8b65ce49d34cf49aa9a39439a17fd025dc5b2d70e64138" }
+"skill:poteto-mode/references/bugbot-triage.md#candidate-learnings-from-recent-babysits" = { rows = ["PM-43"], sha256 = "62adc1ba977d278cdcb707494ea7a41d0b50a62a29c5c7a326f7eea4c10b4f16" }
+"skill:poteto-mode/references/bugbot-triage.md#manual-reimplementations-of-native-browser-behavior" = { rows = ["PM-43"], sha256 = "603e8981a7a73f5e77f22cfaee64aa1d886272759527166d7632297f552f7975" }
+"skill:poteto-mode/references/bugbot-triage.md#contract-test-drift-claims-are-cheaply-verifiable-run-the-test-first" = { rows = ["PM-43"], sha256 = "6bbc3f34fda0421a7e18c23dd80b45a14e4de89a9a5673b9ca29159711738b2f" }
+"skill:poteto-mode/references/bugbot-triage.md#stale-security-review-finding-already-fixed-later-in-the-same-pr" = { rows = ["PM-43"], sha256 = "e951859334324dc6401b3b3b2c736f2b70611eed0d7ce91b27aaa0aae8a5dea0" }
+"skill:poteto-mode/references/bugbot-triage.md#widening-a-deliberately-narrow-error-condition-would-mask-the-real-error" = { rows = ["PM-43"], sha256 = "2595cda70bb7f75a35ed0d81d69ba050cf8d1a2276f582238f5111ed8a44f89a" }
+"skill:poteto-mode/scripts/bootstrap.ts" = { rows = ["PM-39"], sha256 = "ccd2ed08fd9da9d0d942e5f2491cfc74bb92d8a08fa51755e0da1ac8de287361" }
+"skill:poteto-mode/scripts/bun.lock" = { rows = ["PM-39", "PM-42"], sha256 = "667d9cf7222e9aae3fa42a4be383e657784216e9df115da02227fbc5ac7bbe46" }
+"skill:poteto-mode/scripts/check-plan.mjs" = { rows = ["PM-36", "PM-42"], sha256 = "e3d4e9ca638c6fb4a2b52c434c17c7af30da4fdd44605ccfe9906f82fe37b555" }
+"skill:poteto-mode/scripts/check-plan.test.ts" = { rows = ["PM-36", "PM-42"], sha256 = "848d321f2b76299d1b2d7bb46c929dbaebef08ca4ba8669dbe09d1d5c86f96e2" }
+"skill:poteto-mode/scripts/package.json" = { rows = ["PM-39", "PM-42"], sha256 = "c9db6bb9362c6e319e395b358b113ebc72ab06b6c5e3a095093f6ebfdafe1c57" }
+"skill:poteto-mode/scripts/watch-pr" = { rows = ["PM-37", "PM-42"], sha256 = "14ea93f37c02268764adc7a125f70739bfa65a0f45366aecaa83ed7e5a700aae" }
+"skill:poteto-mode/scripts/watch-pr/**" = { rows = ["PM-37", "PM-42"], sha256 = "14ea93f37c02268764adc7a125f70739bfa65a0f45366aecaa83ed7e5a700aae" }
+"skill:poteto-mode/scripts/worktree-audit.sh" = { rows = ["PM-38"], sha256 = "06be04b38346ded24ce761d373726f98cd9b9737f20ec98214e88b5f08f521b8" }
+"principle:attack-the-premise" = { rows = ["PR-01"], sha256 = "add7b4f27bc58123d341117596c5821d1242ad7a95e7e1a10c7d7de67cf73966" }
+"principle:boundary-discipline" = { rows = ["PR-02"], sha256 = "ba74348b1b345b5d64141ab6568a14db3a246e326a2deee00e1f44cefe1af800" }
+"principle:build-the-lever" = { rows = ["PR-03"], sha256 = "757e3a24cbd4b780b604d5c6b8c56c9ece93af153c83c430f051df43bc52966e" }
+"principle:encode-lessons-in-structure" = { rows = ["PR-04"], sha256 = "e3a3363620a88b04ab7208290a9b3d042affbaedc112f74dfb9c8579a541d16e" }
+"principle:exhaust-the-design-space" = { rows = ["PR-05"], sha256 = "bf955b7b0cf560fc6f85579fb48bfeb10de64524216ba3da196e2cb0b64918a7" }
+"principle:experience-first" = { rows = ["PR-06"], sha256 = "0852c852c755b0540b7caaec25cc88311a7d3c8bcd557e04a7180fd720d7945e" }
+"principle:explain-the-number" = { rows = ["PR-07"], sha256 = "0ad2b5bee073d483ce57528282bbcc42a62926ea99ea63ef43463347a7017284" }
+"principle:fix-root-causes" = { rows = ["PR-08"], sha256 = "1d217e95cc0eff581d5a874888be5a8f49e6d4673775c2429bad720f445e8ad5" }
+"principle:foundational-thinking" = { rows = ["PR-09", "PR-10", "PR-11"], sha256 = "47382d6c5217a1b6373d6a31acacf03e179ea663ad5840497b215a8aa9a68f88" }
+"principle:guard-the-context-window" = { rows = ["PR-12"], sha256 = "f95659ba920f514961218458d6cfb436cb6d938d8cfeef8cc0ddfad507ff4a19" }
+"principle:laziness-protocol" = { rows = ["PR-13"], sha256 = "1c37535bb25932298e3ee4d55d6ecd9be4796150a6049c34d6805a612a17e9c0" }
+"principle:make-operations-idempotent" = { rows = ["PR-14"], sha256 = "87c0d0ce7444973b4d5da11693ca418302977374a8d02cde5a23f03e3df0ea5f" }
+"principle:migrate-callers-then-delete-legacy-apis" = { rows = ["PR-15"], sha256 = "f4e080f4f04e944f6c6cf0e545614db20bc34fa8dd75b6d1d6cca286e6dc8bdb" }
+"principle:minimize-reader-load" = { rows = ["PR-16"], sha256 = "e55c0286b6e2e510e79fe153c078bdd856e701becd34e01c6ba30cb377ab98ef" }
+"principle:model-the-domain" = { rows = ["PR-17"], sha256 = "af3c1f47b5744cefe6683f0add1381f794f8220692ea22aa59f426967d998e89" }
+"principle:never-block-on-the-human" = { rows = ["PR-18"], sha256 = "5beee5685ceac5971caa62570968c9617b9bef400122f1a3d650cfc3cfa76989" }
+"principle:outcome-oriented-execution" = { rows = ["PR-19"], sha256 = "b3add587683263602e0ac6a28cb70ed98d2503d3a7e5ddf5de091490c0865b48" }
+"principle:prove-it-works" = { rows = ["PR-20"], sha256 = "e31d18752e004725446708d44e4e2f9061156f082cadd286e5f2de4390efa2fc" }
+"principle:prove-it-works#script-the-check-when-you-can" = { rows = ["PR-20"], sha256 = "c2def596bd12098893eef7f13789a14c939a62f432536f40b7b2f2750acdfe47" }
+"principle:redesign-from-first-principles" = { rows = ["PR-21"], sha256 = "e258e8418febb9b46f6f4a617d8030dc6ced69cc1a247d5ecc2e797e37377fe5" }
+"principle:separate-before-serializing-shared-state" = { rows = ["PR-22"], sha256 = "4dfbb535f8ecbf09d62459c77ef0f8367490bc866ebeabfd13453a15af6b62a2" }
+"principle:sequence-verifiable-units" = { rows = ["PR-23", "PR-24"], sha256 = "8c83299f234f5757aec644cd6052956a6baf65da0173621508d97e45147135f9" }
+"principle:subtract-before-you-add" = { rows = ["PR-25"], sha256 = "1e1ad4692c73035df5630542f99c900ab5a1285714cbf83d94f0b946a8015673" }
+"principle:test-behavior-not-implementation" = { rows = ["PR-26", "PR-27"], sha256 = "00f5377567e46f2ab270f23b941c4a0a251cbedfbce1cc3ee0449792e9372f03" }
+"principle:type-system-discipline" = { rows = ["PR-28"], sha256 = "609fbb254014fbbdb6879d5a017cc0c134f405b87befe941e83351f406a8118a" }
+"skill:recall" = { rows = ["XC-01", "SK-26", "SK-56"], sha256 = "46ac75f7f54956308aabad5368ede3f92fd0e11308917616d77d07849ddcf8df" }
+"skill:recall#output-contract" = { rows = ["SK-26"], sha256 = "267765d5c8e5dd6da83d5b7013fe4a4eb93c92b9a733b7a51e279d9f57f20aa0" }
+"skill:reflect" = { rows = ["XC-01", "SK-25"], sha256 = "7240bd2c173c889239e689c4031a3946e3b0fec0c34319b5630956a2bba23a45" }
+"skill:reflect#1-locate-the-active-transcript" = { rows = ["SK-25"], sha256 = "842f37aa4c9e060e6f7d753344de59b3fa3e99a302a8a891efba2fd2bb7d9db3" }
+"skill:reflect#2-spawn-three-reviewers-in-parallel" = { rows = ["SK-25"], sha256 = "0a1be45733b4f0c08a02d608947b80516f95249f2ee9d908975faa124bcdee41" }
+"skill:reflect#3-synthesize" = { rows = ["SK-25", "SK-51"], sha256 = "f62b4fae8fe6abf00da5d8da1f96bb52f90f1145011b5e52ef9b0d427c11eeae" }
+"skill:reflect#4-structural-enforcement-check" = { rows = ["SK-25"], sha256 = "10af5f24906291deafc5a88e6ff01d9e25c84ede5395ae242e5eb1a0c52ead79" }
+"skill:reflect#5-apply" = { rows = ["SK-25"], sha256 = "51c8f573a42e9d3bd5aa8fd2bb092a237f274e1cc02698fe309b8d53bc10a03d" }
+"skill:reflect#6-summarize-for-the-user" = { rows = ["SK-51"], sha256 = "cc9d8a3d10dc00a1534ad196d3b764ec60e8f208dd4f1ebc288ba1cbaf6cd841" }
+"skill:reflect/references/divergent-reviewer.md" = { rows = ["SK-25"], sha256 = "81ccdbc02ffc7498eb96435763fa89c6eb10a137a61d243df9548f05f597a29f" }
+"skill:reflect/references/divergent-reviewer.md#scope-to-skills-and-tools-the-session-actually-used" = { rows = ["SK-51"], sha256 = "b4dea0e0c8e9fc5f55fc30bca267f9123d653c17c94ca0406c331b0c9c37a015" }
+"skill:reflect/references/judgment-reviewer.md" = { rows = ["SK-25"], sha256 = "2a05bbbee6313b78aa567b4ac2f78e104615a23827ae1aefa8a58d7f7b2ceccf" }
+"skill:reflect/references/judgment-reviewer.md#scope-to-skills-and-tools-the-session-actually-used" = { rows = ["SK-51"], sha256 = "68709a71abdd7ccce95196b312d307071cbd2f36f897ccbd2d52324ddf8191e5" }
+"skill:reflect/references/synthesizer.md" = { rows = ["SK-25"], sha256 = "47390f16ad69e7b82238dc7374536e5bf6d6431bc3e07cda64c4b9700464a2c7" }
+"skill:reflect/references/synthesizer.md#accepted" = { rows = ["SK-25", "SK-51"], sha256 = "c9afd4ebd2979d8437e36a5d32d16e47f4ce391bb7a8a8a5a7cf25f07adab2d1" }
+"skill:reflect/references/synthesizer.md#rejected" = { rows = ["SK-25", "SK-51"], sha256 = "72687b26bde15b346428fbe1cc97a60c78b4007194b60af55b4f11859eba8dc7" }
+"skill:reflect/references/synthesizer.md#backlog" = { rows = ["SK-25", "SK-51"], sha256 = "8467881344f97db2feafc70148cf4b7a921fc119a7abf963e7c5e691f1cfd6cc" }
+"skill:reflect/references/tooling-reviewer.md" = { rows = ["SK-25"], sha256 = "514cdfbe3751d7b727bf9dc116c3c79fb28b111ab53ecd3a1812130a91c1be2a" }
+"skill:reflect/references/tooling-reviewer.md#lens-addition-agent-self-sufficiency" = { rows = ["SK-51"], sha256 = "549d31b45f8d3b1790e11c664bed90f736e4b6ce8cbe26e853c1922910d1bf9b" }
+"skill:reflect/references/tooling-reviewer.md#scope-to-skills-and-tools-the-session-actually-used" = { rows = ["SK-51"], sha256 = "dbec0699c675c109916094af3d96eed33f2f4e9f26b26882468ca15b6b4ab170" }
+"skill:setup-pstack" = { rows = ["XC-01", "SK-39"], sha256 = "575d9665aaad12d1b5fd6b099ed1cfafba3291fcaceb9c09bf96932cdd4ba1a5" }
+"skill:setup-pstack#steps" = { rows = ["SK-39"], sha256 = "3855f1dc184a686dcdbf4f87ab5b11e25d37f4cc798505d83158e4def2a4b79e" }
+"skill:setup-pstack#1-detect-available-models" = { rows = ["SK-39", "GD-85"], sha256 = "1bc5f7dc036c11222173eedf202a48c715330fbda121e47611f563a0641ffac6" }
+"skill:setup-pstack#2-load-current-state" = { rows = ["SK-39"], sha256 = "f2cba48375eea1b4648fb17cc416935ea37039fd81585a9c029ba7ae21902db6" }
+"skill:setup-pstack#3-budget-map-and-confirm" = { rows = ["SK-39", "GD-02", "GD-05", "GD-85"], sha256 = "2f96595e241720b3136de1736837e0666e5fc2132b824775aee88cb68d0fd6b0" }
+"skill:setup-pstack#4-validate" = { rows = ["SK-39", "GD-85"], sha256 = "29e48e6d25b6963b59913e8d67f1cd65909e3784d270ce1cf0259927db9b3b14" }
+"skill:setup-pstack#5-write-the-rule" = { rows = ["SK-39"], sha256 = "421e1d31ba815c1c7125da4476ea9abb7f173bc335d92d5aaf42e534306416d4" }
+"skill:setup-pstack#6-confirm" = { rows = ["SK-39"], sha256 = "4f9f59912400bdc43b27a08c7bf9488c534951113654327d616177de1155cde8" }
+"skill:setup-pstack#7-offer-a-verification-skill-optional" = { rows = ["SK-39", "GD-03"], sha256 = "f251159229b9459c52e91a4dcfeb0770bfdd7c30dc4ca4c6faf28cdeca509f00" }
+"skill:setup-pstack#8-offer-a-formal-verification-skill-optional" = { rows = ["SK-39", "GD-04"], sha256 = "0e4ea6f2c621a973e35a06146be4943260830e803f7658c8147470b69598b083" }
+"skill:sharpen" = { rows = ["XC-01", "SK-31"], sha256 = "2b30f4cff1385bc987f49ad8f3d2cd7c9ae0a635fa18bdcfa36241a10ff5c74e" }
+"skill:show-me-your-work" = { rows = ["XC-01", "SK-22", "SK-23"], sha256 = "745c9f20e03cc6b0a34e8fcbaf51a9292d0dd505c3e0137c6092c1e0d53a5d0a" }
+"skill:show-me-your-work#the-format" = { rows = ["SK-22"], sha256 = "98bd5b8504090660ed095957312ed5fd37a8b1193fc2e0a04d1e17a0eff0d748" }
+"skill:show-me-your-work#logging-a-row" = { rows = ["SK-22"], sha256 = "2b34ba4c852d0920e0170bf378c2540385ed86f335cf891574537fe43f30788c" }
+"skill:show-me-your-work#where-it-lives" = { rows = ["SK-22"], sha256 = "3e3a1b4a3f5ef5a6b1bebfda9887aba335a8e31c2041af1dc96cb091f1f526ea" }
+"skill:show-me-your-work#rules" = { rows = ["SK-22"], sha256 = "429797160bbb869e7b812400ae3979c0bfb2a1ccf85b7f215ecd4e206418bba2" }
+"skill:show-me-your-work#audit-the-log-against-the-transcript" = { rows = ["SK-23"], sha256 = "f5a57f1df506a1f4cb19af93fe4bf65e7812a3969fc26dd23b7067fb27ea30d3" }
+"skill:show-me-your-work#cross-model-review-of-the-trail" = { rows = ["SK-23"], sha256 = "09e22b70c407b708724d184849926da505f3eac315fe108b126a2fc6e6a94c13" }
+"skill:show-me-your-work#reviewing-the-trail" = { rows = ["SK-22"], sha256 = "b5be9fd8911ff8198e7520005fe95baa0ff251484930870153092d93d88c8152" }
+"skill:show-me-your-work#composing-this-skill" = { rows = ["SK-22"], sha256 = "f91f589d47d87cf16a06d7a22e83394ebaaee079a6a6e87ae132cb174c54d9af" }
+"skill:show-me-your-work/references/decision-log-template.tsv" = { rows = ["SK-22"], sha256 = "6779378006a2f5225e8c06deb84f1d913fb532041ebbb6e50d94600bfe3f4b76" }
+"skill:show-me-your-work/scripts/log.sh" = { rows = ["SK-22"], sha256 = "a65a4bc5fb7cdeadbdb7b7ff1ca4682f4d9c42420942b2977cd17b46c4ac338e" }
+"skill:statechart" = { rows = ["XC-01", "SK-37"], sha256 = "5608100141486295e0aba6c22a5f9e9ba56385ca77662e503323efaea4220eae" }
+"skill:statechart#run" = { rows = ["SK-37", "SK-52"], sha256 = "69aa3f3023021e4f1946b2d88083ae2a5b1da750d808c3118d8c14d82da03a1a" }
+"skill:statechart#write-the-spec" = { rows = ["SK-35", "SK-37"], sha256 = "b8993421ddaee260ca3a685f3319b451af673809418f39550084583765fd61ea" }
+"skill:statechart#pick-the-chart" = { rows = ["SK-37"], sha256 = "087ab020c9581fa1fef5e00fbeda3d3ca8dca68bded0688a05060fc2c50a0b40" }
+"skill:statechart#read-the-report" = { rows = ["SK-37", "SK-52"], sha256 = "5ef861eacdfc57ef0222976682a10ad09a8b816160e37c40b4a59e5fc83043a7" }
+"skill:statechart#show-the-chart" = { rows = ["SK-37", "SK-52"], sha256 = "16c44fba47868350248db59b077d0dc0d6d9c41f936b6fbdb7770a65524c481c" }
+"skill:statechart#hand-off" = { rows = ["SK-35", "SK-37"], sha256 = "5863595634ab1040bd25ea88fa594b6a21d85cb81cab1e333b1dc453ae41d0f3" }
+"skill:statechart/references/render.md" = { rows = ["SK-37"], sha256 = "908d13811e225d775e529fb1c95864776ad425c4b7445cf730dd4b524a7bd66d" }
+"skill:statechart/references/render.md#colors" = { rows = ["SK-37", "SK-52"], sha256 = "cbbc497bffb7b6409ef4e9dbe9aed9dce04278d5dc045bdcb759f47b8bfcfee0" }
+"skill:statechart/scripts/**" = { rows = ["SK-37", "SK-52"], sha256 = "73855df7148edad2f6efbf565f7a2f3e66db577faa540cf2c7050081ade3e725" }
+"skill:statechart/scripts/backends" = { rows = ["SK-37"], sha256 = "27c405d11035ada478a8a8f2a2568e2d476fc7dd30f6ceb9372ee5429e916363" }
+"skill:statechart/scripts/frontends" = { rows = ["SK-37"], sha256 = "3816c42df632b29f80f39904271060acecff3cbb21706358230dacb3e0aac7bf" }
+"skill:statechart/scripts/ir.ts" = { rows = ["SK-37"], sha256 = "5602beca4e4ac08421cfa07e4da989f0e75439f1d136cc923226909e771dc7ff" }
+"skill:statechart/scripts/package.json" = { rows = ["SK-37"], sha256 = "2c36842f391275b0f343a38947560adee155fab4a744eacef1e595e9f07c4e3d" }
+"skill:statechart/scripts/passes" = { rows = ["SK-37"], sha256 = "a6760323316fc6a3d7bc0e0454f1a42934dc403d616b577dd17c4a571a0d30d0" }
+"skill:statechart/scripts/pipeline.ts" = { rows = ["SK-37"], sha256 = "8aa8d9295ab6762f7f2ffae91a0aee98b1a1314747c875edba4598fdab8ed543" }
+"skill:statechart/scripts/run.ts" = { rows = ["SK-37"], sha256 = "751d97cfde3c241bfeed8913fc74a7a7cbc6acd3829e37a441016af3eb78f0e0" }
+"skill:statechart/scripts/statechart" = { rows = ["SK-37"], sha256 = "aeffb7077850fd4c225e3d18049ca6ed7b988cf48e88cd8463526a7feaa74d13" }
+"skill:statechart/scripts/statechart.ts" = { rows = ["SK-37"], sha256 = "1c653f05d0cd0f3298455701f36e3d7d1f837f93e6e642f7c20afb5d613c2d12" }
+"skill:statechart/scripts/test" = { rows = ["SK-37", "SK-52"], sha256 = "2ffd95144dfa0a8fe1c8ae75dba1971ad7d2a211ce09c96f8bae4a028637c814" }
+"skill:statechart/scripts/test/corpus/Counter/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "b78da7a476666bccf77f61b8f7dd495880e418f3857304c8d6e2f3bd13a51442" }
+"skill:statechart/scripts/test/corpus/CounterAction/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "eacbfcdb558197bb504229e9b06d7ffc75f538b26028062c621ebf7c81fcaba6" }
+"skill:statechart/scripts/test/corpus/CounterAction/report.md#notfour-breaks" = { rows = ["SK-52"], sha256 = "284def27810b3d356b35134912f5f2919a9eb8246575b6f13c527046c6552d38" }
+"skill:statechart/scripts/test/corpus/CounterAction/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterDeadlock/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "eacbfcdb558197bb504229e9b06d7ffc75f538b26028062c621ebf7c81fcaba6" }
+"skill:statechart/scripts/test/corpus/CounterDeadlock/report.md#nodeadlock-breaks" = { rows = ["SK-52"], sha256 = "917bf578211e873e126e38e91e251136b182da7e4e419b1d73a3d804994a183e" }
+"skill:statechart/scripts/test/corpus/CounterFan/report.md#notdone-breaks" = { rows = ["SK-52"], sha256 = "c7938627292307d15c2bdec43c4821ec6f22bdc8b7d5ef24a5d8195d88697275" }
+"skill:statechart/scripts/test/corpus/CounterFan/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterGuard/report.md#typeok-breaks" = { rows = ["SK-52"], sha256 = "d4ab6b60407dbb155498601e9867dde44968953787ae2514ddddc648fdc9cd24" }
+"skill:statechart/scripts/test/corpus/CounterGuard/report.md#rules-not-checked" = { rows = ["SK-52"], sha256 = "c345c827ae251b44c3f42501419648c069320fe0e6319ef3068f85299a279ba6" }
+"skill:statechart/scripts/test/corpus/CounterInitPast/report.md#notnine-breaks" = { rows = ["SK-52"], sha256 = "bb9a934f40cb47ce958787043ae343a7851b3ff1de0083c8f1ccff44adcdf8d4" }
+"skill:statechart/scripts/test/corpus/CounterInitPast/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterInitPastHolds/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "5d64f2e72aeebc44519efaa2c1fd0c3b40ba67c7bc943e85cf33d70950f90eb2" }
+"skill:statechart/scripts/test/corpus/CounterInstance/report.md#reachesthree-breaks" = { rows = ["SK-52"], sha256 = "74def4a15d06d780b151535dd0f6847e5cbe048f591dfcb397892947909cfbca" }
+"skill:statechart/scripts/test/corpus/CounterInstance/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterJump/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "7475174ff4b32670c7d1ca1de08aabb40e37b5a60d2dca7a104048f0da4323c2" }
+"skill:statechart/scripts/test/corpus/CounterJump/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterLoop/report.md#reachesthree-breaks" = { rows = ["SK-52"], sha256 = "74d641592bca59720a45e15a02fa988c2d77c2a409f005cedea53cb4d9fcc6f6" }
+"skill:statechart/scripts/test/corpus/CounterLoop/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterOrder/report.md#nodeadlock-breaks" = { rows = ["SK-52"], sha256 = "6624cfcbaeaa7481675f9c9f087c4977bf6d7d1db73ba96cf1e35b9b831e0c6b" }
+"skill:statechart/scripts/test/corpus/CounterOrder/report.md#even-breaks" = { rows = ["SK-52"], sha256 = "a37a9bb76243d0ec163ed150fb634e7b9bc5454c26c2af0cda057366ee55ef9d" }
+"skill:statechart/scripts/test/corpus/CounterRules/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "6e015c7edc45ed7e25df7675e86c0ebe6dedc4ec94d3679b7ed0f9d33c5261bc" }
+"skill:statechart/scripts/test/corpus/CounterRules/report.md#atmosttwo-breaks" = { rows = ["SK-52"], sha256 = "7e17714e62b0e12b70fb8f2854bf1a150f810abae10803898dde45ecfdc5d0bf" }
+"skill:statechart/scripts/test/corpus/CounterRules/report.md#nottwo-breaks" = { rows = ["SK-52"], sha256 = "e91bf800b7b6dbc070de2d638467140033e56f630ee8dd7df1715c8201abd0ea" }
+"skill:statechart/scripts/test/corpus/CounterRules/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterStart/report.md#typeok-breaks" = { rows = ["SK-52"], sha256 = "dff653399eb95b1cfdf153f7b3abf760c6a156b549b5f2f7af276b302fcbc489" }
+"skill:statechart/scripts/test/corpus/CounterStart/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterStop/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "c25cc11d167bd3a9347db9e38fcd03558e7cbe8a6fdf80882050e34e346a9945" }
+"skill:statechart/scripts/test/corpus/CounterTie/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "a57ca036c20341ec8c55a4fa41eddcef0118df4d858c239f5c1b1580dd0d6316" }
+"skill:statechart/scripts/test/corpus/CounterTie/report.md#notodd-breaks" = { rows = ["SK-52"], sha256 = "a5112d4d177d079ef967ee9cf5a1805402712d6b2d930a47cb5934bd6437c53a" }
+"skill:statechart/scripts/test/corpus/CounterTie/report.md#notfive-breaks" = { rows = ["SK-52"], sha256 = "0ca285826aa476d2522db8cdaa2ba97bad0d783b4f04b0e4615978b7f4121f60" }
+"skill:statechart/scripts/test/corpus/CounterTie/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterTieInGraph/report.md#oneorthree-breaks" = { rows = ["SK-52"], sha256 = "4e822f4b78a51e7cf39930af7a97a7adce7f53735f78983cccc7487dc6aea7bf" }
+"skill:statechart/scripts/test/corpus/CounterTieInGraph/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/CounterView/report.md#notodd-breaks" = { rows = ["SK-52"], sha256 = "bda3a408ca9cddcba466828c3b6a2dd06c5a1ba15e3f3bd8c349e1f3b9a7b1e5" }
+"skill:statechart/scripts/test/corpus/CounterView/report.md#notthree-breaks" = { rows = ["SK-52"], sha256 = "cff7eee2cfb34e61212e408e4a728edbcd237e8ecd17e7ad825f8670d3de19b6" }
+"skill:statechart/scripts/test/corpus/CounterView/report.md#notfive-breaks" = { rows = ["SK-52"], sha256 = "393a01271e663374d7818e4a969dffcddf96cad9b7312578903d08d1e6432f0c" }
+"skill:statechart/scripts/test/corpus/CounterView/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "97fe25799a3dbe573508ec9def1620f9e81dee2b8c7ba662630a038e11422993" }
+"skill:statechart/scripts/test/corpus/DieHard/report.md#notsolved-breaks" = { rows = ["SK-52"], sha256 = "d16e0cdfe48f97fd41a630c6d4b1a0dc93e37e2ce38d04eab2d88c08579e2583" }
+"skill:statechart/scripts/test/corpus/DieHard/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "c25cc11d167bd3a9347db9e38fcd03558e7cbe8a6fdf80882050e34e346a9945" }
+"skill:statechart/scripts/test/corpus/FirstRule/report.md#notone-breaks" = { rows = ["SK-52"], sha256 = "b81f5aeb1943df1b910c40ae4c99a0cfc74df9cde775ee042f475708075af13d" }
+"skill:statechart/scripts/test/corpus/FirstRule/report.md#notoneorthree-breaks" = { rows = ["SK-52"], sha256 = "788a4c820ecf3d992a6d514b661ebb7620f804ac2802644db2c8e14ee729f1dc" }
+"skill:statechart/scripts/test/corpus/FirstRule/report.md#alsonotone-breaks" = { rows = ["SK-52"], sha256 = "e91c0c0593e06bebe386a7238d783d01be05dcc2737f240c4a30a53dfd39231a" }
+"skill:statechart/scripts/test/corpus/FirstRule/report.md#nodeadlock-breaks" = { rows = ["SK-52"], sha256 = "fdfe883fa2e9b9abbc860977c66b5535e0d66a8a75fd8b5eb2448e8489bfc35b" }
+"skill:statechart/scripts/test/corpus/HiddenClock/report.md#endsatzero-breaks" = { rows = ["SK-52"], sha256 = "d145f8a6b4cdf5f98ebc8fe59158ae68deb434cae3feae32cb8c950d95369fe9" }
+"skill:statechart/scripts/test/corpus/Login/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "c25cc11d167bd3a9347db9e38fcd03558e7cbe8a6fdf80882050e34e346a9945" }
+"skill:statechart/scripts/test/corpus/LoginGuarded/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "8ae02e69c7de9e496e67c56745168abc9d74936d16d6f105251ca3359db6c74b" }
+"skill:statechart/scripts/test/corpus/LoginParallel/report.md#signedinwhilelocked-breaks" = { rows = ["SK-52"], sha256 = "64adacbde331d774b8f3c71bda7ef30001dff388fa2a01261004407fdf6237cf" }
+"skill:statechart/scripts/test/corpus/LoginParallel/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "c25cc11d167bd3a9347db9e38fcd03558e7cbe8a6fdf80882050e34e346a9945" }
+"skill:statechart/scripts/test/corpus/MediaPlayer/report.md#loudwhenstopped-breaks" = { rows = ["SK-52"], sha256 = "e494f546533ebe068e5724ef7a0bdbc72ccadba06ba1445fbb34fb2e99f1e257" }
+"skill:statechart/scripts/test/corpus/MediaPlayer/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "ad065f83b9dd23249101b33a3f8728aeac6b11bda5dfe75ec01d29949555d7fd" }
+"skill:statechart/scripts/test/corpus/MediaPlayerFixed/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "0925a746fd0fb55321bc5e6e0c6e60cd207a5b8602c8f8a9feb7e3eb7bf76c92" }
+"skill:statechart/scripts/test/corpus/MediaPlayerProps/report.md#eventuallyplays-breaks" = { rows = ["SK-52"], sha256 = "319ac7993b0cc9ba7fc60359312c7a0de4a5096881c4b1ecf8cc9cf6a26cab5b" }
+"skill:statechart/scripts/test/corpus/MediaPlayerProps/report.md#quietwhenstopped-breaks" = { rows = ["SK-52"], sha256 = "ef24d7ebc265d14c2c93204481575f044ee8306edf47fd104d31ed0e76326bff" }
+"skill:statechart/scripts/test/corpus/MediaPlayerProps/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "ce91ab1f751b05132f6df0d2cea85d13af7b0e8b271c482117845290c1dd5b43" }
+"skill:statechart/scripts/test/corpus/PickWorker/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "999cd019ee5999f85734bc47816dd6461038fc364d9892d7022b2fcf1b793d20" }
+"skill:statechart/scripts/test/corpus/Shadow/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "19fcfe7f5935bf7b2057cda80cf18cc581b971b0323fb807c9810dd4672328a0" }
+"skill:statechart/scripts/test/corpus/SpacedNames/report.md#going-breaks" = { rows = ["SK-52"], sha256 = "cb80cb9d94652939f939e0f5afa80a3562cd7c987a6516b1859dbc4156594601" }
+"skill:statechart/scripts/test/corpus/SpacedNames/report.md#nodeadlock-breaks" = { rows = ["SK-52"], sha256 = "d66d7323f2183ff7f816a29edfd9fe7a2c6b4874dc85cd525f6e3ab7000353e1" }
+"skill:statechart/scripts/test/corpus/TwoPhase/report.md#tcconsistent-breaks" = { rows = ["SK-52"], sha256 = "8247cfc6ecfc40b490a5a25fe5e9e06b9cb25e57acbea0fd1d203fe3aa8d1dc0" }
+"skill:statechart/scripts/test/corpus/TwoPhase/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "1785a02d3d74ee572477069c9f13d03ad6a9b667b7432fd894a49f94b359dc7a" }
+"skill:statechart/scripts/test/corpus/TwoPhaseFixed/report.md#rules-that-hold" = { rows = ["SK-52"], sha256 = "286b3bc4ffa705dbffeb2f93e6e5437ecade3c0107d8c2834786e733d99d3c9d" }
+"skill:statechart/scripts/test/corpus/TypeGuard/report.md#typeok-breaks" = { rows = ["SK-52"], sha256 = "5b1b4f6d4a58627936643388a363dd48ea794d6c3b0db82c481ac1d0defe6949" }
+"skill:statechart/scripts/test/corpus/TypeGuard/report.md#rules-not-checked" = { rows = ["SK-52"], sha256 = "10e992aa643a2088f38802c387567808680e17e668ea5e8082ea641e60c88f30" }
+"skill:statechart/scripts/test/corpus/UserNoDeadlock/report.md#nodeadlock-breaks" = { rows = ["SK-52"], sha256 = "1e94043a305368ac50521db10453a2dced0f3d7928187603ed4d7c5d60f950bb" }
+"skill:statechart/scripts/test/corpus/UserNoDeadlock/report.md#checkdeadlock-breaks" = { rows = ["SK-52"], sha256 = "899092c60756bc7d0d1653d7a999f2d4237b17d470c9d583333e09469e94e1f1" }
+"skill:statechart/scripts/tsconfig.json" = { rows = ["SK-37"], sha256 = "6bb2af53f7b251328e6117cd4fb761468dc4d4b96085d31a19304ccb73c32cc1" }
+"skill:statechart/scripts/worker.ts" = { rows = ["SK-37"], sha256 = "1f18ed5ef806982e05e8a40fc217e88257700b28b63cb4acbd647872f85f782b" }
+"skill:swarm" = { rows = ["XC-01", "SK-09"], sha256 = "95e83cec10953b7d4633db8468c1ad01795051549681e19c02c8004ae439e50b" }
+"skill:swarm#start" = { rows = ["SK-09"], sha256 = "39540fe15760d3079c6b2a5ddad807265ab8dfa0ac5c7e05fc014b13a49992bd" }
+"skill:swarm#phase-a-frame" = { rows = ["SK-09", "GD-02", "SK-39"], sha256 = "2bc05be123d252357ca8720c19a01adf25b3a320c1e5f66c6abd2df57486d9b4" }
+"skill:swarm#phase-b-fan-out" = { rows = ["SK-09", "GD-02", "SK-39", "PK-06"], sha256 = "76c9a4f5a9aea18a684454981d90ec337bd24004dd0a687269803874a3b94504" }
+"skill:swarm#phase-c-aggregate" = { rows = ["SK-09"], sha256 = "cea5905fbbb9b17c43fda0a81a1dcc5095a485670e70608866d214ccb19d7a92" }
+"skill:swarm#phase-d-report" = { rows = ["SK-09"], sha256 = "511f014a51dc718bdbb20e71a87538acde14e2971a2456ee60f5066d0c08613a" }
+"skill:tdd" = { rows = ["XC-01", "SK-15", "SK-16"], sha256 = "c02e9f3077f6e5d65b2fd008a0a3cc2d694dc3964005f3691fbf291210c8fc82" }
+"skill:tdd#workflow" = { rows = ["SK-15", "SK-16"], sha256 = "154217243a069f1fa61f719dc76760c565cd44d1cd84c5665a0a7b4854ce0ae5" }
+"skill:tdd#if-a-failing-test-is-impractical" = { rows = ["SK-16"], sha256 = "02237f985035074e63e69d6a1a0b1218d0b5842c08c796011682fb0e50b3af74" }
+"skill:tdd#guardrails" = { rows = ["SK-15"], sha256 = "e9929c044d90f407fcf92c99aa48e2845e129e9ad605ff0ea1df7c6ff5434ebe" }
+"skill:tdd#final-response" = { rows = ["PL-138", "SK-15"], sha256 = "c57329a1c2e0a2eedbb7851c03b36a2175102612a204623887bad0c46882627f" }
+"skill:teach" = { rows = ["XC-01", "SK-32"], sha256 = "9ac3165264db640371387d999a11ba726b56c02a39bd8b5fbecb315d140a2484" }
+"skill:technical-writing" = { rows = ["XC-01", "SK-19"], sha256 = "b4144c8927daaf5fd92de1fd9051225f92c1e40799df544b2f5546b9cae4ca91" }
+"skill:technical-writing#vary-the-rhythm" = { rows = ["SK-53"], sha256 = "129c1f8f64e1dfe95b2c9a3c11d736858b54a9297d01e8b1954a7b94423741b1" }
+"skill:technical-writing#pick-the-mode-first-di-taxis" = { rows = ["SK-53"], sha256 = "b5086c177c56f8e328cc625efc8066315123613e3787a09f81ecc5cff6c9b900" }
+"skill:technical-writing#write-sentences-to-the-reader-google-developer-style" = { rows = ["SK-53"], sha256 = "c1309d723dbcdde94ad0789f1d0a8f876c8055eb44e0f14121f62e70a1195fa5" }
+"skill:technical-writing#make-statements-load-one-at-a-time-ste-rules" = { rows = ["SK-19", "SK-53"], sha256 = "d9b0daf20c3a01056f038f94a33ce8825e4d73439af7372d4844e29b2677a159" }
+"skill:technical-writing#leave-no-sentence-open-to-two-readings-global-english" = { rows = ["SK-19", "SK-53"], sha256 = "2ec8c3359dc303c30a1b62a09a81e4a4fdebc46c91c2278c95d7a7b3e62ddbdb" }
+"skill:technical-writing#voice-and-repo-specifics" = { rows = ["SK-19", "SK-20", "SK-53"], sha256 = "23f78056caf9a997ce7c3da67329750e2517653bd7fe3e31038567b7b631bfb4" }
+"skill:technical-writing#worked-example" = { rows = ["SK-53"], sha256 = "9552bd7e6c595a329e318bcad7904ac28505ce9275239f7b89d2f14823c73632" }
+"skill:typescript-best-practices" = { rows = ["XC-01", "SK-38"], sha256 = "9a2082e092237f67ccf367c0f7faaea1065cc4a7756a60d8a2d53697d81a43ff" }
+"skill:typescript-best-practices/references/patterns.md" = { rows = ["SK-38"], sha256 = "b9cac24212494ff0df301bbbb7062fac3939cda5c89cdc29d251d15eb6e77c91" }
+"skill:typescript-best-practices/references/patterns.md#branded-types" = { rows = ["SK-54"], sha256 = "33305be3441abe91216d16641fde04b320e7595240372e1705184f0a0df556d8" }
+"skill:typescript-best-practices/references/patterns.md#discriminated-unions" = { rows = ["SK-54"], sha256 = "c0d97e660d3ec1edc044562edf4a9b68ea075a50631b165a4fb4b4fe9bef9265" }
+"skill:typescript-best-practices/references/patterns.md#constructive-modeling" = { rows = ["SK-54"], sha256 = "b3dde710142f0afaf58e2088bca2205b8b66844832da122e966f318779f7e913" }
+"skill:typescript-best-practices/references/patterns.md#simplest-total-type" = { rows = ["SK-54"], sha256 = "c0e77239b937c72504156070aa6695c57a80feabe19385d778a696d7d18a404c" }
+"skill:typescript-best-practices/references/patterns.md#unknown-over-any" = { rows = ["SK-38", "SK-54"], sha256 = "bf510dd387c6b37bb334e7dbf47642d3aa53bfa070aad5af1f5e3a2b68794eb7" }
+"skill:typescript-best-practices/references/patterns.md#schemas-before-hand-rolled-guards" = { rows = ["SK-54"], sha256 = "9b33fcd8e058447fb2616a3c856c444ac5546b690230328b077a9d9619bfd7fb" }
+"skill:typescript-best-practices/references/patterns.md#no-as-casts" = { rows = ["SK-38", "SK-54"], sha256 = "65a1739750410c5a6bd319076b284a560a08a58dc286754d42dec2be1b9937db" }
+"skill:typescript-best-practices/references/patterns.md#narrowing-hierarchy" = { rows = ["SK-54"], sha256 = "5dc43efc2882275b1f0bf7dc8a9e9d5a2e6f418a5ba4d4bfe250fce7e35090b8" }
+"skill:typescript-best-practices/references/patterns.md#type-guards" = { rows = ["SK-54"], sha256 = "d19057c896e3cb4ef478e60c98b40da23290af3d9d213db780c7e08e3611e5b9" }
+"skill:typescript-best-practices/references/patterns.md#exhaustiveness" = { rows = ["SK-54"], sha256 = "bfb53c3a5a31103e374723fe7e7db08927486e3e83748b47449ead80b23d66c0" }
+"skill:typescript-best-practices/references/patterns.md#satisfies-over-as" = { rows = ["SK-38", "SK-54"], sha256 = "e3fb147b266f78246e6269046b9234d5d22a2541dbceb54679de197600357a8b" }
+"skill:typescript-best-practices/references/patterns.md#boundary-validation" = { rows = ["SK-54"], sha256 = "cce48447c3fa3e2ddde859e825ac852bcf428437727e8ec82c5e2dab6da70f78" }
+"skill:typescript-best-practices/references/patterns.md#schema-derived-types" = { rows = ["SK-54"], sha256 = "7fe282b926d08a3ab9e6bd1b3b90c4ad3d960ec36ff8c61f8648eb09c7b1de90" }
+"skill:typescript-best-practices/references/patterns.md#object-args" = { rows = ["SK-54"], sha256 = "698c8c64ac5f2405a4b6824df44ba33fed0ffb942c8d24a038f901bd8e65723f" }
+"skill:unslop" = { rows = ["XC-01", "SK-20"], sha256 = "8fe7783a127d87fc6086e973b20a64e7dd747aef601c1cfc2047155a64fe1943" }
+"skill:unslop#patterns-to-detect-and-fix" = { rows = ["SK-20", "SK-55"], sha256 = "c8bc8f79f8b0d52a108a9d6e70e1b87dc930214585f9406cfeadb53ea5e13104" }
+"skill:unslop#content" = { rows = ["SK-55"], sha256 = "46381d9fe2351c498d5cf73746be0916f61cef747a3545ce79d5d6547b0d5263" }
+"skill:unslop#language" = { rows = ["SK-20", "SK-55"], sha256 = "021ad890471dbd84bf4a3c2c854255962084628dc364ecea55d7200b9b4bed68" }
+"skill:unslop#style" = { rows = ["SK-20", "SK-55"], sha256 = "2e837f4d8b92e6dde4f26eaa7ff57381d43744e5e5a3889b7df5313b2b8f36ab" }
+"skill:unslop#communication-artifacts" = { rows = ["SK-20"], sha256 = "4923948e6f93cf3078b0a1a7c3b848d1dd5a57e3d3c054be6916c5ce8162cd7a" }
+"skill:unslop#filler" = { rows = ["SK-20", "SK-55"], sha256 = "fde2c3ff5ccbea18c6b1b5d5b752a7e5392a7249c8cc424febaef33e58deb268" }
+"skill:unslop#jargon" = { rows = ["SK-20"], sha256 = "8e3df394d2c1b263d3a5cf729a77eb951bf4a8bb54da23d1358227249b4a6a9a" }
+"skill:unslop#plain-speech" = { rows = ["SK-19", "SK-55"], sha256 = "c55d565ab876bd7ef76716a725a14e0c8c6e44370880664095fefbfae65a8a6f" }
+"skill:why" = { rows = ["XC-01", "SK-12", "SK-13", "SK-56", "SK-57", "SK-58"], sha256 = "fed42b062b8defd37ccd454bc7b6369b1b768c6ee8d651cc75e411077573b2be" }
+"agent:comment-sicko" = { rows = ["AG-01"], sha256 = "9322d0edb5660dbb376df365585d210d3ff792ed8cfb98fd538bf8c367438c88" }
+"agent:poteto-agent" = { rows = ["AG-02"], sha256 = "6e4d6678dd7b43ea516e2be05927e422cf94a3e21fe7eae0cb2cebf735ec4b91" }
+"automation:benny" = { rows = ["AU-01"], sha256 = "3a1b7b30c7cfcab03655d704e35d6ea1b072c509a658fa78c7195efe81756447" }
+"automation:benny/FOR_AGENTS.md" = { rows = ["AU-01", "AU-07"], sha256 = "c2d758f2605d755f8a094da04335426ba4fe4306c7f7f662ddaf9fc63a532a92" }
+"automation:benny/FOR_AGENTS.md#what-i-want-to-automate" = { rows = ["AU-01", "AU-07"], sha256 = "5f54a6fc302d721848fa1b045b0eb433a96ef3c147fd580e0e9fb329c821f4ac" }
+"automation:benny/FOR_AGENTS.md#automation-1-triage-issue-reports" = { rows = ["AU-02", "AU-04"], sha256 = "45f17f1eaff93d028eefaae0b9ed2246f240299f935d5c4e5d7d9746376af9dd" }
+"automation:benny/FOR_AGENTS.md#automation-2-reproduce-and-fix-confirmed-bugs" = { rows = ["AU-03", "AU-05"], sha256 = "3dc54ab23d71e7a5c3df7e613a5953dd1c3d898070feb97fe65a49074cc01d6e" }
+"automation:benny/FOR_AGENTS.md#shared-rules" = { rows = ["AU-01", "AU-02", "AU-04", "AU-05"], sha256 = "cbb24b7df9795a2ae623b6e2f2553955be947b91141bac311cdecf73930684e4" }
+"automation:benny/FOR_AGENTS.md#my-configuration" = { rows = ["AU-01", "AU-07"], sha256 = "db829f582e13cc63d4aea653d3ec8c84f5ae8f8e330fd52e543297f0b369f9c3" }
+"automation:benny/FOR_AGENTS.md#for-the-agent" = { rows = ["AU-01", "AU-07"], sha256 = "6db22230f49381d2f4ee6b9be5a21ed026356532552576df3af9e5bd75f1e875" }
+"automation:benny/README.md" = { rows = ["AU-01", "AU-07"], sha256 = "f997cf7e2b5dbe267180b65481729bb31dbd52165103428eb3efc3e8729648dd" }
+"automation:benny/README.md#set-it-up" = { rows = ["AU-01", "AU-07"], sha256 = "74679835a4b4df9355f99e697f43c9a381712a11c1cfad164600d56f502a3366" }
+"automation:benny/reproduce-and-fix-issues" = { rows = ["AU-03"], sha256 = "05b8d99bc2a04f56d587b75163edf5eb97e5b870f56ee85870fc64e2fbc51892" }
+"automation:benny/reproduce-and-fix-issues#hard-safety-rules" = { rows = ["AU-03", "AU-05"], sha256 = "e5804456bb0a6230c7f9d4fb261ca42a99f79ff9d2a0bc71af14c54ebc04a826" }
+"automation:benny/reproduce-and-fix-issues#1-freeze-source-coordinates" = { rows = ["AU-05"], sha256 = "d4362cabae99e78a2d6040f8e8275c2d3f1c7beec9b2aa92742faf5e88fe1469" }
+"automation:benny/reproduce-and-fix-issues#2-wait-for-the-triage-contract" = { rows = ["AU-05"], sha256 = "631d26201287546beeff872d2dce8f64f585984f98835bd2ebc682a560755a7a" }
+"automation:benny/reproduce-and-fix-issues#3-apply-ownership-and-fix-artifact-gates" = { rows = ["AU-03", "AU-05"], sha256 = "3991730cb34ecdddf6702a38a9560a6296f7c4a344f0212b472db269649020a3" }
+"automation:benny/reproduce-and-fix-issues#someone-is-explicitly-fixing-it" = { rows = ["AU-05"], sha256 = "3b0c0f01398abef2cf6adb54574c2fe9125e5592f87b4d605ca1c7c07088450e" }
+"automation:benny/reproduce-and-fix-issues#a-fix-artifact-already-exists" = { rows = ["AU-03", "AU-06"], sha256 = "4c64e79081d272ba156c14590d6d3777e781d8f05496d0fd9edb15967f684359" }
+"automation:benny/reproduce-and-fix-issues#4-open-an-optional-operations-thread" = { rows = ["AU-05"], sha256 = "82fc19032576e9b43334761985733a6ea4998433d55fcaf033f79c7b1ce80192" }
+"automation:benny/reproduce-and-fix-issues#5-load-and-check-the-control-adapter" = { rows = ["AU-06"], sha256 = "898be9a0e53135750a893e65d1fdbc627c4347dd8ea0694eb8ea40869af2c4b2" }
+"automation:benny/reproduce-and-fix-issues#6-study-the-report" = { rows = ["AU-03", "AU-05"], sha256 = "8d9ee7f006118ba417daca7acbf77e7942d6151af8046b5bcc0c80e15bee764e" }
+"automation:benny/reproduce-and-fix-issues#7-reproduce" = { rows = ["AU-03"], sha256 = "03fde856008f7c89fa7a61ab698a5ee8639f7c17cab4ee296dbb1b619c8ffa88" }
+"automation:benny/reproduce-and-fix-issues#8-capture-and-review-evidence" = { rows = ["AU-03", "AU-06"], sha256 = "bc155f52247276b6535077d71e16945388bcaa57e57d9d5afdada10cf125b6a1" }
+"automation:benny/reproduce-and-fix-issues#9-report-the-repro-outcome" = { rows = ["AU-05"], sha256 = "548ab9e1ad71f93ad6012ab60527c7b19e9f15705bf237561ff01aa426702589" }
+"automation:benny/reproduce-and-fix-issues#10-verify-an-existing-fix" = { rows = ["AU-03", "AU-06"], sha256 = "926ab4694d309bf20fe610405b6d8badcf59bd37b94aa40c777af93f745418d9" }
+"automation:benny/reproduce-and-fix-issues#11-qualify-a-bounded-fix" = { rows = ["AU-05"], sha256 = "530809ea71d7183ea7021d09785f2e785b96ee50305d38e2e0a850af9683083c" }
+"automation:benny/reproduce-and-fix-issues#12-root-cause-and-implement" = { rows = ["PR-08", "AU-03"], sha256 = "edf07dd91f371d955b26055446c4a38071609ba90cde020d448cde8e525ece79" }
+"automation:benny/reproduce-and-fix-issues#13-prove-the-fix" = { rows = ["AU-03"], sha256 = "13ed07c911d8469908267150ea095f6c330eb4cd9fa2cac210e05b5c467af793" }
+"automation:benny/reproduce-and-fix-issues#14-open-a-draft-pull-request" = { rows = ["AU-05"], sha256 = "674e8195adfddf36d01ef12e3ea8f7b728a2a18698c6b86f446eab1de4567bdb" }
+"automation:benny/reproduce-and-fix-issues#15-follow-ups-and-cleanup" = { rows = ["AU-05", "AU-06"], sha256 = "3260debace71cfb9dc90a3ce7bbb2d176534b4d954f36cf60810e2fb18070237" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md" = { rows = ["AU-06"], sha256 = "446bf7d2e34114a8de31590aa64a9b81705c3033df464efae52f4d8c34e7bbc0" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#required-capabilities" = { rows = ["AU-06"], sha256 = "25b2bf86aacab1a3e75a092a332e19a4fb832ef9814133d2411b0936a1760814" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#bring-up" = { rows = ["AU-06"], sha256 = "1366cee515cda7ebc47646a2a804a6d7a5420cbec78967f3ad2d9f01f7539bee" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#drive-ui" = { rows = ["AU-06"], sha256 = "464ed9e8f0cbc688df53c295ad575643659d961514569286c41415ba37b31610" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#drive-mapped-features-and-states" = { rows = ["AU-06"], sha256 = "395fd4be1404ac6e5dcd600f5690bdd41fe38ad55de06b32b6b8987038566fe8" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#inspect-state" = { rows = ["AU-06"], sha256 = "dbab23032f93fc0d765c9a1da9542f3176afd2b46973939d868ff1930308004f" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#screenshot" = { rows = ["AU-06"], sha256 = "d8f2963d1d67f6de2b659a2ce1e3ec9455cf0334e7f1efd7f4aadefbf3d3b138" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#recording" = { rows = ["AU-06"], sha256 = "a526adc64a36afbea9c31fe68a4b10a0e198cc224531150c2fa1260af24334c7" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#cleanup" = { rows = ["AU-06"], sha256 = "e9c874dec15747a6978317745e86e6e548a0f0e649012e7a52edda7c7f794ff3" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#adapter-behavior" = { rows = ["AU-06"], sha256 = "6bd2ab8d02535e2382539f521bf17922a827196a2eed3d54883f1f0b6e7c3026" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#environment-translation" = { rows = ["AU-06"], sha256 = "1341899420cd252efff13ac923bfe440de7727cad0ddba801c83ed1d00b96b73" }
+"automation:benny/skills/reproduce-and-fix-issues/references/control-adapter.md#setup-check" = { rows = ["AU-06"], sha256 = "ee70bbe2565e6b4654f464f4bf22cf1d1899550d3beb35fd943a0c69ade10571" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md" = { rows = ["AU-06"], sha256 = "216b95c17c9d082bd99099ce19303d9cea6e671c5ea7a17e9b2509486d4b1c73" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#per-feature-template" = { rows = ["AU-06"], sha256 = "11eaf903e50f0ee38b42170eb68cfa7802bcdc75426fe1c8fcad8a39a5f8ef20" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#feature-name" = { rows = ["AU-06"], sha256 = "89ebbfc505a50f378ea9ce637bc7f51d662b3021a5f3011a132f0d98a3550de2" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#fictional-example" = { rows = ["AU-06"], sha256 = "f8dc8699058e05c9f94b8b8da79188387436eade516f38e3a34903115cffc248" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#sign-in" = { rows = ["AU-06"], sha256 = "2d907af5568fe1c8d383448fedce49f55d5a56156c9c7985cbbf408157aaff93" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#item-list-and-detail" = { rows = ["AU-06"], sha256 = "ac57b46521079550b969ba7fb2e7a1649901e137e9e5f68338b7eae0707c2e40" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#item-editor" = { rows = ["AU-06"], sha256 = "99994b88caa9eb64644e4b9b9ccda5bb418c6090558e842b7b35b3766eb08c1c" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#settings" = { rows = ["AU-06"], sha256 = "3c5f5f11fb901473818cafc01463b59474ec3d77cd2dfbebb453969f155b3717" }
+"automation:benny/skills/reproduce-and-fix-issues/references/feature-map.example.md#completeness-checklist" = { rows = ["AU-06"], sha256 = "d302d612a4b3a732045acfea812b5b4601e70c5f2678e6b11a0f396ea7f673b9" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md" = { rows = ["AU-03", "AU-06"], sha256 = "fcf35e5dfe3bb305130c18ccb4bbea1cf036aa2b3afa57bc9f5164526786ba02" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#qualify-the-artifact" = { rows = ["AU-06"], sha256 = "7f72c72311b47e4c21d9e19615f8bda67a2ea88ddd23e99ac0a6277919415907" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#protect-the-working-tree" = { rows = ["AU-06"], sha256 = "5965b8a2db827912106d17535b3d847ba3d7a36f003e4ef4a515ac001f9b5646" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#measure-the-baseline" = { rows = ["AU-06"], sha256 = "1a8684e467bfc03abc7b4eb969693148ade5f35946e0e48a739296c7c0bc9889" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#measure-the-patched-build" = { rows = ["AU-06"], sha256 = "f868dd582045d87727cbc674019aa852ceacfec61f80afad4740bf910dbb7dec" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#outcomes" = { rows = ["AU-06"], sha256 = "c6a16241547a587502e13eeb62bd62a4e0d4f9bf5da6a9976b51124c87def092" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#confirmed" = { rows = ["AU-06"], sha256 = "cd34c47c0e369618d9b6c78c047b9dd31b61026ed5bec92c3662c7d209778bdc" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#insufficient-fix" = { rows = ["AU-06"], sha256 = "068154f7fe5e2ff77b043b6180963b76158dc9967a23431250d23d7abbaff361" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#inconclusive" = { rows = ["AU-06"], sha256 = "71f8ab9918ab50dc4dd45642b7a61d41ae9aeb7b25d30738d0e50bf484e8e622" }
+"automation:benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md#cleanup" = { rows = ["AU-06"], sha256 = "ec58f4b3f80e59a3337aec10846aad44ac07d0a35bed82532534511a27400f11" }
+"automation:benny/setup-benny" = { rows = ["AU-01"], sha256 = "fa7dda2094935b5515c4d83239a0bf6572507ad3b894c91a223c4dd4cf681a2b" }
+"automation:benny/setup-benny#1-copy-the-pack-and-enable-shared-pstack-skills" = { rows = ["AU-01", "AU-07"], sha256 = "5f5786f9f5f6f478c8409a55874d79efa56abed24ed6f5c3a2e749c68d3a4c67" }
+"automation:benny/setup-benny#2-adapt-the-configuration" = { rows = ["AU-01", "AU-07"], sha256 = "b2b67ca8f9692f4b23b429f61c0f2a6fe21dae3dd4298ab8f4d7598873128ef1" }
+"automation:benny/setup-benny#3-fill-the-required-choices" = { rows = ["AU-01", "AU-07"], sha256 = "7d484afb64f2967e6a2f08da4e450fd71954c7fcffd64a84c9b547763ea36e33" }
+"automation:benny/setup-benny#4-check-integration-capabilities" = { rows = ["AU-01"], sha256 = "d2bf5ce74979cf4f5983e79389e15d164cbd88da97ebee3cb77a81c1c76f4b4f" }
+"automation:benny/setup-benny#5-prepare-the-routing-map" = { rows = ["AU-04"], sha256 = "98b1cd2752a023902d867b450a39d5103f5d9ff653438934bb34852774c25d59" }
+"automation:benny/setup-benny#6-verify-the-control-adapter" = { rows = ["AU-01", "AU-06"], sha256 = "8ef4e654da327fccbfb704db1d53d96c4c835c70319db140fd2cc4f1a7e21587" }
+"automation:benny/setup-benny#7-prepare-the-live-automations" = { rows = ["AU-01"], sha256 = "1e77e51f44c9249b25e435bab1d05bde483161697fe37400f74e215443ca730a" }
+"automation:benny/setup-benny#first-time-creation" = { rows = ["AU-01"], sha256 = "11b5b2102a7b78295ede955a4dea68479bce2469161f897cc9e23a1966247fd6" }
+"automation:benny/setup-benny#existing-automations" = { rows = ["AU-01"], sha256 = "bcbb493967be14722e5655bad641a3ce7d75cb132d8b487eee9afddaacd59311" }
+"automation:benny/setup-benny#creation-boundary" = { rows = ["AU-01", "AU-04"], sha256 = "c64c70402ca9c848359944dee57d8e3c1dbcbd354b00d8253fb02b7cabae912a" }
+"automation:benny/setup-benny#8-test-thread-safety" = { rows = ["AU-01", "AU-02", "AU-04", "AU-05"], sha256 = "3839205b2c71a258fe3c6d9276c47beebc6bce78366ab8cedf07cf531e3a53bf" }
+"automation:benny/triage-issue-reports" = { rows = ["AU-02"], sha256 = "b3699e6f72b8c4d538121adfb3a89aa4adc96579ce3e29a5993d23de922ba876" }
+"automation:benny/triage-issue-reports#hard-safety-rules" = { rows = ["AU-02", "AU-04"], sha256 = "212353771c014cb9f3d6c4112a68453b45d93c1754909f82901537e7c512d9d3" }
+"automation:benny/triage-issue-reports#1-freeze-source-coordinates" = { rows = ["AU-04"], sha256 = "59107dc46ff45e3c8790eb9d8b29a1362a449372c8c7c5da5e9e6859cf81f3d1" }
+"automation:benny/triage-issue-reports#2-read-the-whole-report" = { rows = ["AU-02"], sha256 = "698729e9acb156c5a743ddf96e13518137004f78ba5374ec8f35603e700b30a5" }
+"automation:benny/triage-issue-reports#3-trace-cause-before-routing" = { rows = ["AU-02"], sha256 = "81406aa0b23bd38e8ab58f4f8a7a1a6829e63f9f8aad0f32ec748f71bf537143" }
+"automation:benny/triage-issue-reports#4-classify" = { rows = ["AU-02", "AU-04"], sha256 = "f2d8ecad2db38647011c50976255bf01c494b431187f9f608d74cf4b1eec2887" }
+"automation:benny/triage-issue-reports#bug" = { rows = ["AU-04"], sha256 = "8b188fc5810e1623b0d6a4b13205930465a38044eccc2788072e0cbe8b53def9" }
+"automation:benny/triage-issue-reports#performance" = { rows = ["AU-04"], sha256 = "4c2bafb6ec15ae4c8b73fd41a2a2ccf17419ba92d47b5378e3207bde7a6e51a0" }
+"automation:benny/triage-issue-reports#feature-request" = { rows = ["AU-04"], sha256 = "60a11b1140e62a89891819eaf36821bab5297b2216baadbdef0b3a8b29fb071e" }
+"automation:benny/triage-issue-reports#question-or-feedback" = { rows = ["AU-04"], sha256 = "1fd1d60fbe61b739d26fbbb0e4462e07bd307f2c27530d5a223d909fdef9c36f" }
+"automation:benny/triage-issue-reports#reroute" = { rows = ["AU-04"], sha256 = "d5e8301888eadc2a1a1cf95a52a7dbd61c129f82574e9b1cda1a168a851aab16" }
+"automation:benny/triage-issue-reports#5-apply-configured-routing" = { rows = ["AU-04"], sha256 = "faba1a3f1dd807f241129d462cfec7e16fcb94c7b2a645cfcddefbbdc6989c68" }
+"automation:benny/triage-issue-reports#6-use-the-issue-tracker-adapter" = { rows = ["AU-02", "AU-04"], sha256 = "77e30fa548a41c7de6d36f22132912fab9dd5390c285c77840675e7539569415" }
+"automation:benny/triage-issue-reports#7-dedupe" = { rows = ["AU-02", "AU-04"], sha256 = "350e1133a50d899160d70390f146e6eb5baca1061caa28b356f72500afb622b8" }
+"automation:benny/triage-issue-reports#8-decide-whether-to-create" = { rows = ["AU-04"], sha256 = "96e7720b325519b89c3fafaef600e5b17e45b465a8b17e7e7e77c41410086906" }
+"automation:benny/triage-issue-reports#9-post-one-verdict" = { rows = ["AU-02", "AU-04"], sha256 = "a6237bdbdc8b34abdf0ce250861673afe0d4e94bad0922d9975692fbe1df36e2" }
+"automation:benny/triage-issue-reports#10-watch-one-follow-up-window" = { rows = ["AU-04"], sha256 = "aa0833da00783b4985951b5f2175a9efda1f839fe8ce55b3e809cafb7e8482eb" }
+"automation:benny/skills/triage-issue-reports/references/routing.example.md" = { rows = ["AU-04"], sha256 = "f6a4ca95a03ed6ba716eb2f691bb1880fdc9523ddf5606084e3f5824649d6daf" }
+"automation:benny/skills/triage-issue-reports/references/routing.example.md#rules" = { rows = ["AU-04"], sha256 = "87726c5b19ea86ef0dbf7bd18d8b34b2424fa2d722b7ce1b9df4bc8710373bc7" }
+"automation:benny/templates/configuration.example.yaml" = { rows = ["AU-01", "AU-07"], sha256 = "13e24b4ce9b9a0913916e85fe3b080b88d45f8e55dccfe8ae38e0751a997b6f5" }
+"automation:benny/templates/reproduce-automation-prompt.md" = { rows = ["AU-07"], sha256 = "10741cc256c6753edda936696940d7676f8e3bebb517776afd2a320278f70d64" }
+"automation:benny/templates/triage-automation-prompt.md" = { rows = ["AU-07"], sha256 = "b77e7348589564f5db33eb9b4831d92755005d11254046371a25b2b3984a624d" }
+"guide:01-setup" = { rows = ["GD-87"], sha256 = "161d65fe1d4ac832c8af8170244a2ed2be21f3ffb21d2269830470f02ab987a2" }
+"guide:01-setup#install-the-plugin" = { rows = ["GD-87"], sha256 = "640253e8a396a518a8af1ed5ad49b9f334f0153d1e57e1ccde36aa699b3597d7" }
+"guide:01-setup#pick-your-models" = { rows = ["SK-39", "GD-02", "GD-85"], sha256 = "a1496b51af66e2556bda7bd2a830ba787ce112be7c5799121fca4aedd57802d4" }
+"guide:01-setup#accept-the-verification-offers-or-don-t" = { rows = ["GD-03", "GD-04"], sha256 = "8318d0377f37d554a44dc9d0053a703ab1a83c2f84f5273bd74b462e8d19c171" }
+"guide:01-setup#keep-the-cost-in-check" = { rows = ["GD-05", "SK-39", "GD-85"], sha256 = "3d5ceac9132bc8660db9f2c8b72038287fdf9c5b75326ca060947ee0c57b64ab" }
+"guide:01-setup#run-your-first-task" = { rows = ["GD-06", "GD-07"], sha256 = "7aa9509462f16b972c5b5c1bc6a40849ca7f70f2d062db21edb8af4ccf0ec480" }
+"guide:02-poteto-mode" = { rows = ["GD-08"], sha256 = "4ca90fa41b7b7316e00f98f0eacdc1c3bac00dbcb0b0e7c9c265c87650077013" }
+"guide:02-poteto-mode#what-happens-to-your-prompt" = { rows = ["GD-08"], sha256 = "9b01f75df85218d5dad80f092efb90221ab7f755b4a65a448d0087d51f43b224" }
+"guide:02-poteto-mode#say-the-goal-not-the-ceremony" = { rows = ["GD-06", "GD-09"], sha256 = "7eadd7d0b5369c65c90eb61829429e956787da4377cea87504ea9116a2172cd5" }
+"guide:02-poteto-mode#what-goes-in-a-prompt" = { rows = ["GD-09", "GD-10", "GD-11"], sha256 = "765acf3b19c928afb511300c65808c657151ce5a14e7b35b849f279895f97711" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.the-goal" = { rows = ["GD-09"], sha256 = "de8c9f8144d66452a962fc85773e8814e46c6e147e141e9122fa126e37643db5" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.the-done-check" = { rows = ["GD-09"], sha256 = "8effabfbcdc0210faae2aafe50bf981028188fb4c9e06e8c8852eae7c91d902c" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.the-proof-you-want-to" = { rows = ["GD-09"], sha256 = "8d7162facc5b6f1b6d5a3b8a0d68bb3140539015b7170745f7b16e0052e80041" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.what-you-already-know" = { rows = ["GD-09"], sha256 = "7f3d9f8eb1826dd33c66db40f5011404b1ac1882c3dab47d77eea5f4603664a2" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.the-real-constraints" = { rows = ["GD-09"], sha256 = "bfb1c344591d7f4ac896b8614a7004f294b2ea189063df9b59abb1457ae51551" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.the-how" = { rows = ["GD-16"], sha256 = "7b3ddb7814a3e4a85b297f43025571690df73beeb0ab9c3c715fa9f6df607d57" }
+"guide:02-poteto-mode#what-goes-in-a-prompt.your-theory-of-the-cause" = { rows = ["GD-10"], sha256 = "1fbde4ee5f6d87e7ffaf55d102caed5201fc624f821f298abf53181d45666bac" }
+"guide:02-poteto-mode#follow-up-short" = { rows = ["GD-12"], sha256 = "4e7be9629ff71eda3562865826ed604a4132f59fd983c11d54c77342feb22984" }
+"guide:02-poteto-mode#switch-tasks-with-new-task" = { rows = ["GD-13"], sha256 = "69bd5ea57b1bf925f76c9d8ba291657d6548646d690adb8f465b8fc9743c1c20" }
+"guide:02-poteto-mode#give-parallel-work-its-own-machine" = { rows = ["GD-14", "GD-15"], sha256 = "a709c6679c2f832b36720885334eb97d66bae8f86e26cde7f96132d9eeef22b9" }
+"guide:02-poteto-mode#leave-it-running" = { rows = ["GD-88"], sha256 = "a7357975bbbb638e361d5acbb1d8b3f7b7af89fcaf642ee92ace6dcb0789c5f7" }
+"guide:02-poteto-mode#leave-it-running.pitfall" = { rows = ["GD-16"], sha256 = "9f3c2e8b9210e87cb2e152b5bdb9dd2c494fe19bfba682a28599e33427202d55" }
+"guide:03-understand" = { rows = ["GD-17"], sha256 = "908ef6f6e17da4a45dcaec143de0f9670537b2134e8b94a22eca02622f89a1f0" }
+"guide:03-understand#start-with-a-read-only-investigation" = { rows = ["PL-045", "GD-17"], sha256 = "25c9ab0ed6ae1b0aa9a055284e5ec53b6bc285a811214b590e5909b8fd7ec290" }
+"guide:03-understand#trace-behavior-with-how" = { rows = ["GD-18"], sha256 = "75f1b9d1f6ffd475ce533b04b3de1646d835f90c804e881cd5d859a48a5a1865" }
+"guide:03-understand#dig-up-history-with-why" = { rows = ["GD-19"], sha256 = "a6bb38c0732b508d64b2bdf3ecb43c6774f7ef8e208603468564d3d38752efbc" }
+"guide:03-understand#actually-understand-it-with-teach" = { rows = ["GD-20"], sha256 = "101b28fa6b002ca29c2fa9289aa4c698468b939961c7c457b25a034be580c552" }
+"guide:03-understand#rebuild-your-own-context-with-recall" = { rows = ["GD-21"], sha256 = "a46a9759ac171837040bcebeb2cf667f61bb5957503c90919244c9eabe3a484a" }
+"guide:03-understand#take-over-prior-work-with-session-pickup" = { rows = ["GD-22"], sha256 = "4f985a5e7c236ba5affc5e96dabe3688723e41771e7e475c65f5e3cb0c9c0630" }
+"guide:03-understand#take-over-prior-work-with-session-pickup.pitfall" = { rows = ["GD-18"], sha256 = "fba117e1f2ddc8183ed8640be612c7dfcd2aa4e3a66356de98273152dd88c1e8" }
+"guide:04-design" = { rows = ["GD-23"], sha256 = "f5abacbd71debb95462738448c0b81cd3bf9aa90d21734832fa819f02ea66983" }
+"guide:04-design#settle-the-shape-with-architect" = { rows = ["SK-01", "SK-02", "SK-43", "GD-23", "GD-24"], sha256 = "eab02251cc8100e8b14aa9efda73383285b7b2694c9c68aaace30721864b6357" }
+"guide:04-design#fan-out-attempts-with-arena" = { rows = ["GD-25"], sha256 = "fb28a38557f6db9f590328f152770015ccb79a4b897adaac08291963995b845d" }
+"guide:04-design#cover-slices-and-races-with-swarm" = { rows = ["GD-26"], sha256 = "218b8167e9389bfa54f7dc902fa57bd07a1ad26a1fabf882c98267f8d67fbe3f" }
+"guide:04-design#break-it-with-interrogate" = { rows = ["GD-27"], sha256 = "eb9bdd0fd15bd6b9fd0aed7e77ec0b53b16dc3712acc20be06019a648caf3f65" }
+"guide:04-design#prototype-instead-of-debating" = { rows = ["GD-28", "GD-33"], sha256 = "b21206d886325bc8c89180a75b30f68b35959104c8e4299699b1f2c4a97ca97e" }
+"guide:04-design#write-the-readme-first-for-shared-code" = { rows = ["GD-29"], sha256 = "3b446d1201b05b720460528ee1506668b03b4f0eadff151c494b178e49ba17ba" }
+"guide:04-design#plan-after-the-design-settles" = { rows = ["GD-30", "GD-31"], sha256 = "ff5e4aec9ab7ed8bc81a0ef0573aac01aaa5cfcf757a66df8bcbb9f54b78b670" }
+"guide:04-design#how-much-design-work-does-a-task-deserve" = { rows = ["GD-32"], sha256 = "431f70a7e67526b6325fac1ba32d11cefaa9e38e6bf10218b1ea0eb75398b788" }
+"guide:05-build-and-clean" = { rows = ["GD-34"], sha256 = "5f5e9a433c837627d251e0707de8238fea3ff4bb9de2c2d0577b66b2d3aa88b8" }
+"guide:05-build-and-clean#prompt-each-build-playbook-with-what-you-know" = { rows = ["GD-34", "GD-35", "GD-36", "GD-37", "GD-38", "GD-39"], sha256 = "03e2a9fd2d60f0cea937507c75e08c2281dd42bb272fad5475ad429f2f934c70" }
+"guide:05-build-and-clean#write-the-failing-test-first-with-tdd" = { rows = ["GD-40"], sha256 = "6f5ec56dca653ebb893e0c15b8ad4532520eb877bf5aea102a2c346fa332177f" }
+"guide:05-build-and-clean#load-the-typescript-rules-by-name" = { rows = ["GD-41"], sha256 = "9d3dc127ea8ef17fdbd30c104923464fe3d5ad03f7bb0b4c5ccb48f6d2660fc7" }
+"guide:05-build-and-clean#clean-before-you-commit" = { rows = ["GD-42", "GD-44"], sha256 = "5be13bdcbb6c6485eda158c70923982183a8b3aa9d013928d23cf6dfcde9b8bb" }
+"guide:05-build-and-clean#strip-the-comments-with-no-comments" = { rows = ["AG-01", "GD-43"], sha256 = "119e9ace0591309150c8233c120a17542b7b29dee085c326305dd71af6914ae7" }
+"guide:05-build-and-clean#strip-the-comments-with-no-comments.pitfall" = { rows = ["GD-42"], sha256 = "128481928f94a836f1c49f4790e10a7c22890edbabd9739d64afde8b54e9ecfe" }
+"guide:06-verify-and-ship" = { rows = ["GD-45"], sha256 = "0a20eab637bbfc5fb1e38f7f59ef7d6e8657ea8efe076f2366091059921517d0" }
+"guide:06-verify-and-ship#state-the-finish-condition-up-front" = { rows = ["GD-45", "GD-46", "GD-47", "GD-48"], sha256 = "d6ee7f555521e02e8b8966a1ec1f190d03c52de8ce444fef292fad0a7d91394a" }
+"guide:06-verify-and-ship#vet-a-measured-number-with-benchmark-checklist" = { rows = ["GD-49"], sha256 = "b67595435dd20c07e34658cb712704f4eeb76a93ca4fa7b01ccce6f29c4a2450" }
+"guide:06-verify-and-ship#create-a-project-verification-skill" = { rows = ["GD-50", "GD-51"], sha256 = "2da1f4e49b2df1a02a41c709aabbe2b4f40a0b8531af9a87aba8b11505987da0" }
+"guide:06-verify-and-ship#keep-the-verification-skill-honest" = { rows = ["GD-52"], sha256 = "1d2b45550880304c1a906f8bfbbb20ae9a7d747915e2ddbbebefee9777e3f54a" }
+"guide:06-verify-and-ship#prove-a-property-with-a-formal-verification-skill" = { rows = ["GD-53"], sha256 = "3e7e90812b518a7effa57a1f60593b92d1a2324d164f01ad257a4d4eca619221" }
+"guide:06-verify-and-ship#show-the-behavior-as-a-statechart" = { rows = ["GD-54"], sha256 = "22eb8cf0dca60e56efb2a766b406a41261265008db055f13485024c5968ab85a" }
+"guide:06-verify-and-ship#open-the-pr" = { rows = ["GD-55"], sha256 = "f124b2a6c160808643b112d073d2a7f1244f1c3bb23743540aa5f90dc553ff2d" }
+"guide:06-verify-and-ship#drive-the-pr-to-merge-ready-with-babysit" = { rows = ["GD-56"], sha256 = "1c8a0220b054c1b8fd3a74221862741586eeb5298e0accfea059e7dcf8b9c82d" }
+"guide:06-verify-and-ship#land-the-stack-with-shipping" = { rows = ["GD-57"], sha256 = "1869139e52548f8214c563f02d5128a6b5516362b1e43c401b2af973beb87745" }
+"guide:07-overnight" = { rows = ["GD-58"], sha256 = "497e5bd65f223624239bcbdf0d602b221c8fb454b14393c3ff20269d19c15735" }
+"guide:07-overnight#earn-the-trust-before-the-loop" = { rows = ["GD-58", "GD-69"], sha256 = "2dfa87b206758ae9b5e8964f9beb6b4926c5cf68c4941f79a51b5d6584abf23e" }
+"guide:07-overnight#the-overnight-contract" = { rows = ["GD-59", "GD-65"], sha256 = "90efd529a598cb5703b434bb4706635b6daa5ce537772d4f35b56e386f83369b" }
+"guide:07-overnight#what-the-loop-does-all-night" = { rows = ["GD-61"], sha256 = "69cbb01f49a408af2b2c55f4f6e96fe2bdb72c582d34a9e995221870829973dc" }
+"guide:07-overnight#the-morning-audit" = { rows = ["GD-62", "GD-63", "GD-64"], sha256 = "a6950380bc76c7d6b351ae4eff394ccf8e9d4551f49b4053149d563ea69573ae" }
+"guide:07-overnight#when-the-night-holds-a-queue-not-a-task" = { rows = ["GD-66", "GD-67", "GD-68"], sha256 = "0e5a0f8b70bbf293ca8491fc2610c389543d80bbe1600d484541c56295b681a1" }
+"guide:07-overnight#run-many-projects-in-parallel" = { rows = ["GD-68", "GD-71"], sha256 = "107caa154249ff776ba60ff3d2a45e75e8cd2ffc9060ee23b7c264c4bfbf4d69" }
+"guide:07-overnight#let-loops-start-themselves" = { rows = ["GD-69", "GD-70"], sha256 = "a02531eb2beb2ef43f9faadc1022b0faa6f5d097b253ef9e41af8b5eba6be84d" }
+"guide:07-overnight#let-loops-start-themselves.pitfall" = { rows = ["GD-60"], sha256 = "5fc6a80915f1865bb2485fab38560fb4bcaa4dc9fba8784121c59668995ee6a9" }
+"guide:08-principles" = { rows = ["GD-73"], sha256 = "a9b96a1edbdc0becfeca90e68e487d63f589f410e27e51a10af50bf6b3ab6d20" }
+"guide:08-principles#steering-in-practice" = { rows = ["GD-73"], sha256 = "cbe7ade35f9bf281f4e14e8bcd2a884e18c55f3dd58be908df9cc3071f0c1ff5" }
+"guide:08-principles#the-24-briefly" = { rows = ["GD-72"], sha256 = "caa9689688de1af7dd9b5a0bd69f29a1b13170d772914c528c62eaf749cef21a" }
+"guide:09-make-it-yours" = { rows = ["GD-74"], sha256 = "6ca7201c8d04232c05910dd6aad0854f256026c9ef3a7113ffc5355181ad2050" }
+"guide:09-make-it-yours#generate-your-own-mode-with-automate-me" = { rows = ["GD-74"], sha256 = "dbdcb6e343d6e70a799d1b682344ed6a04b8113a05b69c6071c3651bcbcc1ca3" }
+"guide:09-make-it-yours#capture-a-session-s-lessons-with-reflect" = { rows = ["GD-75"], sha256 = "87207ed0a90e65c57525f1820c6258ff9012b700baa1a04a22da95a9d75d49ec" }
+"guide:09-make-it-yours#fix-the-environment-with-correct" = { rows = ["GD-76"], sha256 = "3e73e995a379c7c561d7402001a5165151441823a9b6ac94f095529b1fd62fc7" }
+"guide:09-make-it-yours#author-a-focused-skill" = { rows = ["GD-77"], sha256 = "40203557efaa6904ad2e0c2be6082322f450404336c4871c989333f585b82010" }
+"guide:09-make-it-yours#write-docs-to-a-standard-with-technical-writing" = { rows = ["GD-78"], sha256 = "b61fbee47e50484dd5b62c1e43f1917485bdad7198d6de72a6279f76d239f9ce" }
+"guide:09-make-it-yours#test-a-skill-change-blind" = { rows = ["GD-79"], sha256 = "202dcaa9ad75d7a712210788e030a44b6c5197381d23ca973b4612121eb26830" }
+"guide:09-make-it-yours#build-a-bot-ui-with-make-bot-ui" = { rows = ["GD-80"], sha256 = "7e9cf5c2cb22c206c67c149f0768218128b351a3d727607a70a8b40f84a21a42" }
+"guide:09-make-it-yours#build-a-bot-ui-with-make-bot-ui.pitfall" = { rows = ["GD-81"], sha256 = "0b62ecddb545ed917991a2c33929fa67b54f2a8e8d74580021d00325e9add2f7" }
+"guide:10-recipes-and-pitfalls" = { rows = ["GD-82"], sha256 = "decf090c5ccb195ec06f705d2523a380d6c24149f20f83aa5a38a94314646859" }
+"guide:10-recipes-and-pitfalls#understand-an-unfamiliar-subsystem" = { rows = ["GD-18", "GD-19"], sha256 = "872e119bcc72b173619367d1db1eabaa9fcb3a2d8cc2fe5b91e32d6cbf7a4abc" }
+"guide:10-recipes-and-pitfalls#restate-a-noisy-report-before-touching-code" = { rows = ["GD-10"], sha256 = "3de8803ffd99aa68d7cda14ff3c95aa7aff317287e2f624e8d452c1b1baac0ea" }
+"guide:10-recipes-and-pitfalls#sharpen-a-prompt-before-you-send-it" = { rows = ["GD-11"], sha256 = "29500ea42bf6b927a6e48ec48b7c6d417662035048a95007b0b0bf98e21c518d" }
+"guide:10-recipes-and-pitfalls#prototype-before-you-pick" = { rows = ["GD-28"], sha256 = "11f6c4c48390fa54a6c63daca34c13d4c2c47df33c57f67502bddd253bbfd72f" }
+"guide:10-recipes-and-pitfalls#turn-a-settled-design-into-a-plan" = { rows = ["GD-30"], sha256 = "c15b9de0a3a9c48eb78366e219a45b7fd9df187fcee39989af6cf9e5a5b1b4ff" }
+"guide:10-recipes-and-pitfalls#get-a-second-opinion-on-a-design" = { rows = ["GD-89"], sha256 = "4d188749996d0b40d638664dbef18a8256847533a4e33a20df16046be53ce1c0" }
+"guide:10-recipes-and-pitfalls#check-independent-slices-in-parallel" = { rows = ["GD-26"], sha256 = "2119dc7fe287355192ce17e3af386c946ff0734ea86872c88680c7e98a8a85d1" }
+"guide:10-recipes-and-pitfalls#review-a-branch-skeptically" = { rows = ["GD-27"], sha256 = "a9a61ff689b776239fe20b0954050debd544ed408da49eb4ad02c8af0881fe5b" }
+"guide:10-recipes-and-pitfalls#fix-a-bug-through-a-failing-test" = { rows = ["GD-40"], sha256 = "832661225fd6f455ee57ff29a3ca81ace78d5a309521cacfcb1b9b4e0f9d1ce1" }
+"guide:10-recipes-and-pitfalls#repro-and-fix-a-report-with-proof" = { rows = ["GD-83"], sha256 = "ff39fc9fde22a419abf1b666bd2e70ded6b3cd775fa0c7639e0bc8b88ab9b839" }
+"guide:10-recipes-and-pitfalls#prove-a-property-tests-rarely-reach" = { rows = ["GD-53"], sha256 = "09ff473beace2e94b72fb6ba350d13ae4c9fd85537ac5e0e11935812d21beb2a" }
+"guide:10-recipes-and-pitfalls#vet-a-number-before-you-post-it" = { rows = ["GD-49"], sha256 = "5c416f00a3f20093cdd85617df04ee572da4b22fddd3091e7f54e24a45332207" }
+"guide:10-recipes-and-pitfalls#stop-correcting-the-same-mistake" = { rows = ["GD-76"], sha256 = "06725100ae029677db45f97b5108ae9d601c0f6104b13c7a2ac898dc3e3bf458" }
+"guide:10-recipes-and-pitfalls#ask-how-without-starting-the-work" = { rows = ["GD-86"], sha256 = "f96fcfc660f4806e85d27a395bd15101bbbd9314a236ec199b0c355f4dd02c61" }
+"guide:10-recipes-and-pitfalls#keep-a-run-honest-while-you-re-away" = { rows = ["GD-59", "GD-62"], sha256 = "6baa348baf3a7fa4dea3b48b6d726ace41095a7da1b61ac1bb7fa0f712ab769c" }
+"guide:10-recipes-and-pitfalls#redirect-a-drifting-run" = { rows = ["GD-82"], sha256 = "bef06085770a852e7df0e15dbf020f133a2db755d6a836d1f2b7a2f19dd2e6da" }
+"guide:10-recipes-and-pitfalls#get-the-reply-in-plain-words" = { rows = ["SK-29", "GD-84"], sha256 = "47c354cf617362004857791608c83367b6ce33af5e3b2ad01bebc50de7794b32" }
+"guide:10-recipes-and-pitfalls#catch-up-on-a-chat-you-left-running" = { rows = ["SK-27", "SK-28", "GD-64"], sha256 = "277279af1e0865a1458060426ae1a418e3923ae4cc0f8766d5073ce12138d87a" }
+"guide:10-recipes-and-pitfalls#the-pitfalls" = { rows = ["GD-85"], sha256 = "7cd0d32a63f9d07638ba3a5e3faddf96d1d35ea8a0022fc4a4a2e9f90f051b8d" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.enumerating-skills-in-the-prompt" = { rows = ["GD-16"], sha256 = "20f12d7e9eab40602d4314c594aba708991466a3d6dfdb028e01a484d80d24e3" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.a-vague-finish-condition" = { rows = ["GD-60"], sha256 = "1bad3222f89561b747d47bc27b082ac800261a34c0bfeecc2c93b796b9c67987" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.leading-with-your-theory-of" = { rows = ["GD-10"], sha256 = "8d770fcac1718bde57a362147c9e3e8f5a0a34f7fb89e26d5919e206557e5d20" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.taking-the-first-design" = { rows = ["GD-28"], sha256 = "f3765e97d6ee643aa135c64e4d6d6279ccfc40bf446c443c68ecc002ec4d5510" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.polishing-an-abstract-plan" = { rows = ["GD-33"], sha256 = "dac831754e38a6b1f1f829fa8bc52b627c6ed8ed67f5c5955b9a1ecd4bf560a2" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.parallel-agents-in-one-worktree" = { rows = ["GD-14"], sha256 = "13ff7439a40dd52427fde0c2e3dbc42a554c93ef3e9699f4d14e3421dfed8472" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.looping-before-you-trust-the" = { rows = ["GD-58"], sha256 = "99d73b37e34455f0501c1b67e7876bb1a489e0488a79bd66290fe0564ea8dde5" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.trusting-an-unvetted-number" = { rows = ["GD-49"], sha256 = "3c7256e7b4ac9e32635be6289e8893c5a8d82a6000ce26bc887ddc78c876f7fd" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.correcting-the-same-mistake-by" = { rows = ["GD-76"], sha256 = "1069d6004ef66e69be999305cb39a0d1098f1308564ebebd3569e3996d2b3040" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.using-arena-for-coverage" = { rows = ["GD-90"], sha256 = "da9c9faa3e07f5bf0513aced0ac056690d459f4e7833551815d76ac2a03ce99a" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.accepting-every-review-comment" = { rows = ["GD-27"], sha256 = "6f149ad609ace03c11c1f88ad764d339d1af50b723e15a14e2fb4a054f235ff5" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.treating-auto-as-a-model" = { rows = ["GD-85"], sha256 = "2cc94d7d97c7cf652ab1fc6bb91f5bcc1f05ed452880ca09bdd57dbc1002952d" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.reporting-success-off-a-green" = { rows = ["GD-45"], sha256 = "bfb78223879c1535b2f35bb46f66747fa2c25e6002b09c7ba998a21f6a7c0661" }
+"guide:10-recipes-and-pitfalls#the-pitfalls.writing-a-skill-md-freehand" = { rows = ["GD-77"], sha256 = "6887e20427d0f4f8cc9f9c89d0b9c082c32987cbfed8dbd3066afada4a034be0" }
+"guide:README" = { rows = ["GD-01", "GD-86"], sha256 = "10c83d952bdedd6396b8034d8572181bb952e48ecf63bd173ecc789ddf9a9968" }
+"guide:README#if-you-only-remember-one-thing" = { rows = ["GD-01"], sha256 = "7c262858d1d352336949b7c4d9e3afe9e1bac7bb5adc83c1e88cfb564e2c5709" }
+"package:docs/harness/claude-code.md" = { rows = ["PK-01"], sha256 = "adc08e42edeae667f800b6fec07c0d5250a253cf4a70524c853ae75ac6bd31b9" }
+"package:docs/harness/claude-code.md#tools" = { rows = ["PK-01"], sha256 = "7663f10a6017aec097dcc371d1031d725ae6df53d12f32b9d9e61584648499cd" }
+"package:docs/harness/claude-code.md#subagent-fields" = { rows = ["PK-02"], sha256 = "ddd53e5690b4d4a593283a1ed04e44fdaff1167a11aa33a719a5780e5bc34306" }
+"package:docs/harness/claude-code.md#models" = { rows = ["PK-03"], sha256 = "dccd51be0556f9844c3d54f53ea9b69e11f9ac49c1ed49d894b7a21c85b24668" }
+"package:docs/harness/claude-code.md#setup-pstack" = { rows = ["PK-04"], sha256 = "dccbc10096fd4c9b4adfaf19176d556e11c3c3c5d207dbd1e9df184162a54a7e" }
+"package:docs/harness/claude-code.md#paths" = { rows = ["PK-05"], sha256 = "81dab68aa5761ec4dabfff9afcc5d46546e785a33cb281fbaf47687b08fc5ca6" }
+"package:docs/harness/claude-code.md#cursor-only-features" = { rows = ["PK-06"], sha256 = "4d962fbfad5cf830c3575dd5be5bf826f56181ef1773974b9551dfe91ba9a319" }
+"package:README.md" = { rows = ["PM-06", "PM-29"], sha256 = "09b9de74390af4233caecd25dc89a29ccdba27fa71b6930ee888e78d3c7ba2ab" }
+"package:README.md#install" = { rows = ["GD-87", "PK-10"], sha256 = "16bf4e57159f811a4b357c25dc8f9db7429ca8052d84e0d457b35525522161e2" }
+"package:README.md#get-started" = { rows = ["PM-33", "SK-39", "SK-41"], sha256 = "dde7f3c285f776d9ada97f74c6b60b65e94b48debab0693a84d171828a3cb8cf" }
+"package:README.md#usage" = { rows = ["PM-33", "GD-07"], sha256 = "9ec5e1d1e65d280db3b02d72f47fa131f089dfba5e34dbdea047e91bc2779892" }
+"package:README.md#usage.just-use-poteto-mode" = { rows = ["PM-31", "PM-32", "PM-33", "PL-003", "GD-07"], sha256 = "55bf72ca3a1b9ec41d85f4f4ab3274854f6048c6171e0c62683ccfa6ff725c78" }
+"package:README.md#skills" = { rows = ["PK-15"], sha256 = "4c1488702da0a3550b7edb294a869a37d50292ed026d2969e2caf7b8e247e12e" }
+"package:README.md#skills.examples" = { rows = ["PK-15"], sha256 = "2e729889f64883adbd80b7fd1c2c0b567dd15ce6502934a7def138ad1ca6ce9f" }
+"package:README.md#the-poteto-agent-and-comment-sicko-subagents" = { rows = ["AG-01", "AG-02"], sha256 = "00ffebe61452536b96b6c36176fec7a0cfbef35c20eb526487156ff36bccd820" }
+"package:README.md#principles" = { rows = ["PM-34", "GD-72"], sha256 = "4070e462336e9a2f98dbe8a95e3bcc53225a3771190127cc14c4c23e01fb97c2" }
+"package:README.md#not-shipped-here" = { rows = ["PK-07"], sha256 = "a096d7f654933fcd289e3ce34e6419b481f5ff7e30fab254db601562474a562b" }
+"package:README.md#why-are-there-no-planning-skills" = { rows = ["PK-08"], sha256 = "1997eaae8b9e2957e2872e70de54317bf2afc41577ee859bf4de8e09b56e0e21" }
+"package:README.md#make-it-yours" = { rows = ["SK-39", "SK-40", "GD-74"], sha256 = "aaff9f971c8ace455c5f571095460a50073c2eef0babab11952733271fe297fc" }
+"package:README.md#automations" = { rows = ["AU-01"], sha256 = "06a47f699ea388b116afbac283587f45f478425eda5f9f41ae1a5a73304a9914" }
+"package:README.md#license" = { rows = ["PK-09"], sha256 = "d6ead4a120036ff90fd2665ec1befd9687c25d2074e932f8f59eecddca113de8" }
+"package:.gitignore" = { rows = ["PK-13"], sha256 = "8ffe9de56bd30c1a95cd945262d6e3ac355ada4111551dde41f67851b9f1fc55" }
+"package:LICENSE" = { rows = ["PK-09"], sha256 = "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e" }
+"package:plugin.json" = { rows = ["PK-10"], sha256 = "007b81ad0923dee703af12393223d2af358740006ef086c499b2017b1acff8e3" }
+"package:.cursor-plugin/plugin.json" = { rows = ["PK-11"], sha256 = "4b0f620c54b2ef28f89808d3e37ba74949bc24f9d5e05081f4a76ec4e3a942f6" }
+"package:assets/logo.png" = { rows = ["PK-12"], sha256 = "54d1461c40729f8ed8d2b46ee39e52d9941588a2b90dd285db962e1659714176" }
+"package:docs/guide/images/design.jpg" = { rows = ["PK-14"], sha256 = "6f2af8d8eabb14bd4bd9ddc4dfa72c0e385fcd8604b0b290e7c0e09a36b4c198" }
+"package:docs/guide/images/overnight.jpg" = { rows = ["PK-14"], sha256 = "fd75fb51cb85d2a20e1c18e219259ef55fe8eb398187981cc632f7237337b630" }
+"package:docs/guide/images/recipes.jpg" = { rows = ["PK-14"], sha256 = "9fa2d51b476635712737795ddef81806efaa0086bb3bfa9f9f45695d9ab0f8e8" }
+"package:docs/guide/images/router.jpg" = { rows = ["PK-14"], sha256 = "daeb9b9aa2b31ed6d991534854175a453806f9843772c702faf29098cffd7f7a" }
+"package:docs/guide/images/understanding.jpg" = { rows = ["PK-14"], sha256 = "c6b815adbfa975135bb95efc75802a8a11dd610af3c9b677cd69e6e122bb7c8e" }
+"package:docs/guide/images/verification.jpg" = { rows = ["PK-14"], sha256 = "65037dd8da9252de1ba831f5d097a13b07022e90e76f52f17f61825ae31cd0b7" }
+
+[external]
+deslop = ["PM-12"]
+control-cli = ["PM-14"]
+control-ui = ["PM-14"]
+create-skill = ["PL-001"]
+autopilot = ["PL-023"]
+
+[[entry]]
+id = "XC-02"
+module = "pstack-drift-guard"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tools/pstack/validate.rs::check_tree", "tools/pstack/validate.rs::check_release", "tools/pstack/enumerate.rs::enumerate"]
+tests = [
+  { fn = "tests/pstack_drift.rs::fixture_extra_heading_fails_names_unit", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_drift.rs::fixture_markdown_only_entry_is_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_drift.rs::fixture_release_rejects_wrong_commit_and_dirty_tree", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PK-10"
+module = "pstack-drift-guard"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tools/pstack/guard.rs::upstream_check", "tools/pstack/validate.rs::check_tree"]
+tests = [
+  { fn = "tests/pstack_drift.rs::fixture_version_mismatch_plugin_json_fails", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_drift.rs::fixture_upstream_newer_fails_with_message", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PK-11"
+module = "pstack-drift-guard"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tools/pstack/validate.rs::check_tree"]
+tests = [
+  { fn = "tests/pstack_drift.rs::fixture_version_mismatch_cursor_manifest_fails", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "The upstream plugin roots are reference metadata; Chronos installs its selected shipped skills through its own plugin manifest.", evidence = ["engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PK-07"
+module = "pstack-drift-guard"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["tools/pstack/validate.rs::check_tree", "tools/pstack/validate.rs::check_release"]
+tests = [
+  { fn = "tests/pstack_drift.rs::fixture_external_skills_require_named_row_links", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PM-42"
+module = "pstack-drift-guard"
+today = "absent"
+state = "planned"
+pending_owner = "briefs"
+adds_change = true
+code = ["tools/pstack/validate.rs::validate_port", "src/orch/watch.rs", "src/orch/brief_gate.rs::pre_review_lint"]
+tests = [
+  { fn = "tests/pstack_drift.rs::fixture_pm42_requires_sha_linked_rust_ports", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_rendering_and_main_behaviors", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_closed_enums_and_bugbot_pagination", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_context_stack_and_fake_gh_fork_identity", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_readiness_truth_table_and_snapshot_planning", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_tier_major_stack_and_draft_gate", first = "beta1-red" },
+  { fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines", first = "beta1-red" },
+  { fn = "tests/brief_gate.rs::pstack_check_plan", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-02"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "planned"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
+tests = [
+  { fn = "tests/models_policy.rs::budget_dial_moves_effort_not_spend", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-16"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "A wish does not invoke individual skills. Explicit wish markers provide overrides instead of listing skills in prompts.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "GD-80"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Chronos has no Grok Bot integration or webhook trigger; its desktop and routines provide the supported surfaces.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PK-03"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "planned"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
+tests = [
+  { fn = "tests/models_policy.rs::unavailable_slug_gives_notice_not_fallback", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PK-08"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "The owner research-first workflow plans every wish and checks its plan by machine. The scaffold is compiling specification and small changes skip the architect with a reason.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PK-12"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "The upstream logo is retained byte-identically as reference but never installed or displayed; Chronos uses its own branding.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PK-13"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "The upstream gitignore is a byte-identical reference file only; the Chronos repository owns its ignore rules.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PK-14"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Guide illustrations are reference-only files carrying no independent behavioral rule and are never installed in the engine plugin.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PL-072"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Chronos uses narrow units and modules within one release PR rather than five stacked PRs.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PM-39"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Upstream bootstrap and package dependencies are vendored reference bytes only and never executed or installed. PB-8 replaces the upstream script suites with Rust ports.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "SK-28"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Chronos reports through its desktop and CLI. A subtitled video renderer would add a media toolchain without improving a decision.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "SK-42"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = [
+]
+deviation = { reason = "Chronos has no Cursor or Grok Bot webhook routines; the skill depends on those services and their secret-request cards.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PL-124"
+module = "pstack-drift-guard"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["tests/desktop-smoke/tests/png_support/ready.rs::capture_when_ready", "tests/ui_baseline.rs"]
+tests = [
+  { fn = "tests/ui_baseline.rs::baseline_is_valid", first = "pre-existing" },
+  { fn = "tests/ui_baseline.rs::rejects_invalid_baselines", first = "pre-existing" },
+  { fn = "tests/desktop-smoke/tests/png_capture.rs::waits_for_content_ready", first = "beta1-red", platforms = ["windows"] },
+]
+
+[[entry]]
+id = "PL-067"
+module = "pstack-drift-guard"
+today = "mechanism"
+state = "mechanism"
+adds_change = true
+code = ["tests/desktop-smoke/tests/isolation.rs", "tests/desktop-smoke/tests/png_support/ready.rs::capture_when_ready"]
+tests = [
+  { fn = "tests/desktop-smoke/tests/isolation.rs::harness_uses_only_isolated_launch_and_posted_input", first = "pre-existing", platforms = ["windows"] },
+  { fn = "tests/desktop-smoke/tests/png_capture.rs::waits_for_content_ready", first = "beta1-red", platforms = ["windows"] },
+]
+
+[[rust_port]]
+upstream = "skills/poteto-mode/scripts/watch-pr/cli.test.ts"
+sha256 = "e58e3c386f88e26b3e8a9e8255c97f33fdda05b818321f34be4f72305a54c01c"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack"
+state = "ported"
+
+[[rust_port]]
+upstream = "skills/poteto-mode/scripts/watch-pr/github.test.ts"
+sha256 = "da9cc0c62989e75559d98375c75b28945d7e6c2e9c888fbc06e210964ebdf44e"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_github_checks_fallback_and_rollup_mapping"
+state = "ported"
+
+[[rust_port]]
+upstream = "skills/poteto-mode/scripts/watch-pr/policy.test.ts"
+sha256 = "a029d5b13754fa07db818bea764dd970d2c0d60987fd8ded5bfcac78ddcecddc"
+port = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_policy_queued_stack_cadence_and_deadlines"
+state = "ported"
+
+[[rust_port]]
+upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
+sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
+port = "tests/brief_gate.rs::pstack_check_plan"
+state = "planned"
+pending_owner = "briefs"

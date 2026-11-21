@@ -95,7 +95,7 @@ pub fn open_shell(
         gpui_kit::init(cx);
         theme::apply(mode, None, cx);
         i18n::set(lang, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut state = demo::state();
     state.ux.research = seams;

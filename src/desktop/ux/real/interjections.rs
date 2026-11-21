@@ -226,6 +226,13 @@ impl EngineInterjections {
         files
     }
 }
+impl EngineInterjections {
+    fn lock_outbox(&self) -> Res<crate::orch::StoreLock> {
+        crate::base::locks::Rank::InterjectionOutbox
+            .for_store_lock(|| crate::orch::lock_store(&self.dir()))
+    }
+}
+
 impl Interjections for EngineInterjections {
     fn send(&self, d: &Draft) -> Res<Receipt> {
         let _gate = self.gate.lock().unwrap();
@@ -234,7 +241,7 @@ impl Interjections for EngineInterjections {
         }
         // The store lock serializes separate adapters as well as threads.
         std::fs::create_dir_all(self.dir()).map_err(io)?;
-        let _lock = crate::orch::lock_store(&self.dir())?;
+        let _lock = self.lock_outbox()?;
         let mut file = self.load(&d.session)?;
         if file.entries.iter().any(|e| e.client_id == d.client_id) {
             let events = self.events(&d.session);
@@ -268,7 +275,7 @@ impl Interjections for EngineInterjections {
     }
     fn receipt(&self, client_id: &str) -> Option<Receipt> {
         let _gate = self.gate.lock().unwrap();
-        let _lock = crate::orch::lock_store(&self.dir()).ok()?;
+        let _lock = self.lock_outbox().ok()?;
         for path in self.files() {
             let Ok(bytes) = std::fs::read(path) else {
                 continue;
@@ -294,7 +301,7 @@ impl Interjections for EngineInterjections {
         if std::fs::create_dir_all(self.dir()).is_err() {
             return vec![];
         }
-        let Ok(_lock) = crate::orch::lock_store(&self.dir()) else {
+        let Ok(_lock) = self.lock_outbox() else {
             return vec![];
         };
         let Ok(mut file) = self.load(session) else {

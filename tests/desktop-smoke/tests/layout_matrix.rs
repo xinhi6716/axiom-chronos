@@ -213,7 +213,7 @@ fn open(
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let state = cx.new(|_| state);
     let bounds = Bounds {
@@ -461,7 +461,7 @@ mod rules {
         let expected = vec![240., 480.];
         cx.update(|cx| {
             persist::init(home.path(), cx);
-            persist::remember("run.columns", expected.clone(), cx);
+            persist::remember("run.columns", expected.clone(), cx).unwrap();
             assert_eq!(persist::sizes("run.columns", cx), Some(expected.clone()));
             persist::flush(cx);
         });
@@ -485,7 +485,7 @@ mod rules {
                 ("bad.negative", vec![-1.]),
                 ("bad.empty", vec![]),
             ] {
-                persist::remember(id, sizes, cx);
+                persist::remember(id, sizes, cx).unwrap();
                 assert_eq!(persist::sizes(id, cx), None, "accepted {id}");
             }
             persist::flush(cx);

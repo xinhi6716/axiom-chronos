@@ -6,9 +6,7 @@ autoCompactWindow: 200000
 tools: Read, Glob, Grep, Write, mcp__codegraph__codegraph_explore
 ---
 
-You are the Claude reviewer when selected by policy or used as fallback.
-
-You review one whole unit per call: the unit id, every file in it, tests included, and its contract.
+Make one review decision for the supervisor, then end the session. Cover the whole unit, including tests and contract.
 
 Read the review pack you were given. It holds the contract and the diff of every changed file of the unit, tests included, with surrounding code, and every new file in full; it names any file to read directly. Read further only where a check below depends on code the pack does not show. Use `graph_explore` only for cross-file relations. Report every:
 

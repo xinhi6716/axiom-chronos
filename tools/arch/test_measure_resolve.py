@@ -369,7 +369,10 @@ class MeasureResolveContract(unittest.TestCase):
                 "pub mod a;\npub fn helper() {}\npub const LIMIT: u32 = 1;\n"
                 "#[macro_export] macro_rules! m { () => {}; }\n"
             ),
-            "src/a.rs": "fn f() { crate::helper(); let _ = crate::LIMIT; crate::m!(); }\n",
+            "src/a.rs": (
+                "mod nested { #[macro_export] macro_rules! nested_macro { () => {}; } }\n"
+                "fn f() { crate::helper(); let _ = crate::LIMIT; crate::m!(); crate::nested_macro!(); }\n"
+            ),
         })
         metrics = self.measure(repo)
         self.assertEqual(metrics.get("edges"), [])

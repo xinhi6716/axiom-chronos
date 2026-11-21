@@ -36,11 +36,21 @@ fn cut(text: &str) -> String {
     result
 }
 
+fn readiness(store: &Path) -> Res<(String, serde_json::Value)> {
+    let scan = lifecycle::Scan::new(store)?;
+    let ids = scan.ready()?;
+    let waiting = scan.waiting()?;
+    let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
+    for w in waiting {
+        text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
+    }
+    Ok((text, serde_json::json!({"ready": ids, "waiting": waiting})))
+}
+
 pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     let cmd = args.first()?.as_str();
     if ![
         "supervise", "packet", "decide", "premise", "defect",
-        "policy",
         "ready",
         "verify",
         "accept",
@@ -55,8 +65,8 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         "waive",
         "schedule",
         "activity",
-        "setup",
         "selfcheck",
+        "setup",
     ]
     .contains(&cmd)
     {
@@ -76,6 +86,10 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         };
         let has = |name: &str| args.iter().any(|s| s == name);
         match cmd {
+            "setup" => {
+                let value = super::ext::setup(store, args)?;
+                Ok((0, value.to_string(), value))
+            }
             "supervise" => {
                 let value = match args.get(1).map(String::as_str) {
                     Some("start") => serde_json::json!(super::supervise::start(store, Path::new(option("--repo")?))?),
@@ -91,8 +105,14 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 Ok((0, text.clone(), serde_json::json!(text)))
             }
             "decide" => {
-                let row = serde_json::from_str(args.get(1).ok_or_else(|| invalid("missing JSON"))?)
-                    .map_err(|e| invalid(&format!("invalid JSON: {e}")))?;
+                let row = match args {
+                    [_, phase, decision, why, evidence, result] if !phase.starts_with("--") =>
+                        serde_json::json!({"phase":phase, "decision":decision, "why":why, "evidence":evidence, "result":result}),
+                    [_, input] => serde_json::from_str(input).map_err(|e| invalid(&format!("invalid JSON: {e}")))?,
+                    [_, first, ..] if first.starts_with("--") =>
+                        serde_json::json!({"phase":option("--phase")?, "decision":option("--decision")?, "why":option("--reason")?, "evidence":option("--evidence")?, "result":option("--result")?}),
+                    _ => return Err(invalid("expected decide <phase> <decision> <why> <evidence> <result>, named flags, or a JSON row")),
+                };
                 super::decide::decide(store, &row)?;
                 Ok((0, String::new(), serde_json::Value::Null))
             }
@@ -110,15 +130,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             "selfcheck" => Err(invalid(
                 "selfcheck runs a Codex self-check: call it through the bridge orch tool, orch [\"selfcheck\", <unit>, \"--repo\", <dir>]",
             )),
-            "policy" => {
-                let policy = match args {
-                    [_, sub] if sub == "show" => crate::engine::policy::load(store)?,
-                    [_, sub, key, value] if sub == "set" => crate::engine::policy::set(store, key, value)?,
-                    _ => return Err(invalid("expected policy show or policy set <key> <value>")),
-                };
-                let value = serde_json::to_value(policy).expect("policy serializes");
-                Ok((0, serde_json::to_string_pretty(&value).unwrap(), value))
-            }
             "schedule" => {
                 use super::lifecycle::scheduler;
                 let sub = args.get(1).map(String::as_str).unwrap_or("");
@@ -205,22 +216,6 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     .unwrap_or_else(|| value.to_string());
                 Ok((0, text, value))
             }
-            "setup" => {
-                let ids: Vec<String> = args.iter().skip(2).cloned().collect();
-                let statuses = match args.get(1).map(String::as_str) {
-                    Some("start") => crate::setup::start(store, Path::new(option("--repo")?))?,
-                    Some("status") => crate::setup::status(store)?,
-                    Some("keep") if !ids.is_empty() => crate::setup::keep(store, &ids)?,
-                    Some("cancel") => crate::setup::cancel(
-                        store,
-                        if ids.is_empty() { None } else { Some(&ids) },
-                        "cancelled by core",
-                    )?,
-                    _ => return Err(invalid("expected setup start, status, keep or cancel")),
-                };
-                let value = serde_json::to_value(statuses).unwrap();
-                Ok((0, value.to_string(), value))
-            }
             "report" => {
                 let repo = Path::new(option("--repo")?);
                 let module = if args.iter().any(|s| s == "--module") {
@@ -289,21 +284,8 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 ))
             }
             "ready" => {
-                let ids = ready_units(store)?;
-                let waiting = waiting_units(store)?;
-                let mut text: String = if ids.is_empty() {
-                    "(none ready)".into()
-                } else {
-                    ids.join("\n")
-                };
-                for w in &waiting {
-                    text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
-                }
-                Ok((
-                    0,
-                    text,
-                    serde_json::json!({"ready": ids, "waiting": waiting}),
-                ))
+                let (text, value) = readiness(store)?;
+                Ok((0, text, value))
             }
             "verify" => {
                 let repo = Path::new(option("--repo")?);
@@ -316,15 +298,19 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 }
                 let result = record_verify(store, unit, repo)?;
                 let (pack, pack_error) = if result.exit_code == 0 {
-                    match review_pack(store, unit, repo) {
+                    lifecycle::pins_after_verify(store, unit, repo, None)?;
+                    match hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo) {
                         Ok(info) => (Some(info.path), None),
                         Err(err) => (None, Some(err.message)),
                     }
                 } else {
                     (None, None)
                 };
-                let next = next_step_for(store, unit)?;
-                let state = derive_state(&evidence(store, unit)?, needs_accept(store, unit)?);
+                let scan = lifecycle::Scan::new(store)?;
+                let next = scan.next_step(unit)?;
+                let row = scan.units().iter().find(|u| u.id == *unit)
+                    .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+                let state = scan.state(row)?;
                 let output_file = store.join("reports").join(format!("{unit}.verify.txt"));
                 let mut value = summary::summary(
                     Some(result.exit_code),
@@ -354,10 +340,10 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             }
             "accept" | "fulltest" => {
                 let repo = Path::new(option("--repo")?);
-                if cmd == "fulltest" && has("--platform") {
-                    let platform = option("--platform")?;
-                    if !["windows", "linux"].contains(&platform) { return Err(invalid("--platform must be windows or linux")); }
-                    let value = super::validation::fulltest(store, repo, Some(platform))?;
+                if cmd == "fulltest" && (has("--platform") || !["--command","--external","--exit","--log"].iter().any(|s| has(s))) {
+                    let platform = has("--platform").then(|| option("--platform")).transpose()?;
+                    if platform.is_some_and(|p| !["windows", "linux"].contains(&p)) { return Err(invalid("--platform must be windows or linux")); }
+                    let value = super::validation::fulltest(store, repo, platform)?;
                     return Ok((0, value.to_string(), value));
                 }
                 let (name, result) = if cmd == "accept" {
@@ -468,7 +454,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     }
                 })?;
                 let v = parse_verdict(&data)?;
-                crate::laya::router::observe_verdict(store, &v); // laya-shadow
+                crate::seams::observe_verdict(store, &serde_json::from_str(&data).map_err(|e| invalid(&e.to_string()))?);
                 let reviewed_unit = &v.unit;
                 if *reviewed_unit != units[0] {
                     return Err(invalid(&format!(
@@ -509,16 +495,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     base::atomic_write(&default_path, data.as_bytes())
                         .map_err(|e| Failure::new("io", e.to_string()))?;
                 }
-                let ids = ready_units(store)?;
-                let waiting = waiting_units(store)?;
-                let mut ready_text = if ids.is_empty() {
-                    "(none ready)".into()
-                } else {
-                    ids.join("\n")
-                };
-                for w in &waiting {
-                    ready_text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
-                }
+                let (ready_text, mut value) = readiness(store)?;
                 let mut text = format!("{}\t{}\n{ready_text}", rows[0].0, rows[0].1);
                 let serious: Vec<_> = v.findings.iter().filter(|f| f.is_serious()).collect();
                 if !serious.is_empty() {
@@ -529,11 +506,9 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                     text.push_str(&format!("\n  {}", cut(&format!("#{} {severity} {} {}: {}", f.number, f.check, f.location, f.evidence))));
                     serde_json::json!({"number":f.number,"severity":severity,"check":f.check,"location":f.location,"evidence":cut(&f.evidence)})
                 }).collect();
-                Ok((
-                    0,
-                    text,
-                    serde_json::json!({"states": rows, "ready": ids, "waiting": waiting, "findings":findings}),
-                ))
+                value["states"] = serde_json::json!(rows);
+                value["findings"] = serde_json::json!(findings);
+                Ok((0, text, value))
             }
             "waive" => {
                 let unit = args

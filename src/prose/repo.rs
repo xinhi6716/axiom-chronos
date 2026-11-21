@@ -2,12 +2,19 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
 };
 
 use super::{text::*, Hit};
 
+static COMMAND: OnceLock<fn(&str) -> Command> = OnceLock::new();
+
+pub(crate) fn install_command_factory(factory: fn(&str) -> Command) {
+    let _ = COMMAND.set(factory);
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let output = COMMAND.get()?("git")
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -45,7 +52,8 @@ fn name_exists(name: &str, root: &Path, source: Option<&Path>) -> Result<bool, S
     if name.contains(['/', '\\']) {
         return Ok(false);
     }
-    let mut rg = Command::new("rg");
+    let command = COMMAND.get().ok_or("repo commands are not installed")?;
+    let mut rg = command("rg");
     rg.args([
         "--no-config",
         "--color",

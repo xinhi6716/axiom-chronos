@@ -66,7 +66,7 @@ fn hook_processes_record_every_prompt() {
         .map(|i| {
             let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
                 .arg("hook")
-                .env("AXIOM_DATA_HOME", t.path())
+                .env("AXIOM_HOME", t.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -142,7 +142,7 @@ fn the_mode_is_declared_only_once_under_contention() {
 
 #[test]
 fn one_round_of_questions_survives_parallel_tool_calls() {
-    let ask = json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[{}]}});
+    let ask = json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"class":"preference","questions":[{}]}});
     for _ in 0..100 {
         let t = tempfile::tempdir().unwrap();
         goal::open(t.path(), "s", "wish", None).unwrap();

@@ -214,8 +214,8 @@ impl DecisionObserver for PanicObserver {
 fn helpers_are_best_effort_and_do_not_change_decisions() {
     let _guard = GLOBAL.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("AXIOM_DATA_HOME");
-    unsafe { std::env::set_var("AXIOM_DATA_HOME", home.path()) };
+    let old = std::env::var_os("CLAUDE_PLUGIN_DATA");
+    unsafe { std::env::set_var("CLAUDE_PLUGIN_DATA", home.path()) };
     let fake = Arc::new(FakeObserver::default());
     install_override(Some(fake.clone()));
     let goal = goal::open(home.path(), "session", "wish", None).unwrap();
@@ -283,9 +283,9 @@ fn helpers_are_best_effort_and_do_not_change_decisions() {
     install_override(None);
     unsafe {
         if let Some(v) = old {
-            std::env::set_var("AXIOM_DATA_HOME", v);
+            std::env::set_var("CLAUDE_PLUGIN_DATA", v);
         } else {
-            std::env::remove_var("AXIOM_DATA_HOME");
+            std::env::remove_var("CLAUDE_PLUGIN_DATA");
         }
     }
 }
