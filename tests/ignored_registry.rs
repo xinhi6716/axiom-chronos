@@ -546,16 +546,14 @@ fn every_ignore_registered() {
 fn owned_files_resolved_without_beta1_reasons() {
     let repo = common::repo_root();
     let found = scan_tree(&repo).expect("real tree must scan cleanly");
-    for (file, test) in [
-        ("tests/graph_seed_words.rs", "print_after"),
-        ("tests/scheduler_wall_clock.rs", "scheduler_wall_clock_development"),
-    ] {
+    for (file, test) in [("tests/graph_seed_words.rs", "print_after")] {
         assert!(!found.iter().any(|i| i.file == file && i.test == test), "{file}::{test} must be enabled by default (not #[ignore])");
     }
     let reconciled = reconcile(&repo).expect("registry must reconcile real tree");
     for (file, test) in [
         ("tests/graph_ab_live.rs", "live_graph_ab"),
         ("tests/graph_seed_words.rs", "write_baseline"),
+        ("tests/scheduler_wall_clock.rs", "scheduler_wall_clock_development"),
         ("tests/resume_201.rs", "heldout_rram_copy"),
         ("tests/desktop-smoke/tests/ux_before.rs", "a0_record_before"),
     ] {

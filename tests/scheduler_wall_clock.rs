@@ -436,6 +436,7 @@ fn scheduler_wall_clock_acceptance() {
     compare(24000, 200, true);
 }
 #[test]
+#[ignore = "short 900ms/60ms local developer timing probe; scheduler_wall_clock_acceptance runs the always-on acceptance gate"]
 fn scheduler_wall_clock_development() {
     let _guard = setup();
     compare(900, 60, false);

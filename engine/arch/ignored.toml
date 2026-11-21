@@ -674,6 +674,14 @@ resolution = "manual_runner"
 runner = "release step on owner host with held-out store (cargo test --locked --offline --test resume_201 -- --ignored --exact heldout_rram_copy); evidence: accept-gate full evidence"
 
 [[ignore]]
+file = "tests/scheduler_wall_clock.rs"
+test = "scheduler_wall_clock_development"
+reason = "short 900ms/60ms local developer timing probe; scheduler_wall_clock_acceptance runs the always-on acceptance gate"
+owner = "arch-ignores"
+resolution = "manual_runner"
+runner = "manual quiet-machine developer probe (cargo test --locked --offline --test scheduler_wall_clock -- --ignored --exact scheduler_wall_clock_development); evidence: stdout T/N ratio and saved dev-*.events.jsonl"
+
+[[ignore]]
 file = "tests/self_check.rs"
 test = "quality_evidence_for_verify"
 reason = "subprocess for the self-check VERIFY fixture"
