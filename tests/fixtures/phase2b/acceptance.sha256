@@ -3,3 +3,4 @@ b06ad93a6c046aa71503ec76ba3dd5b21596030ea260846b430ad20956273b2d phase 11: fixtu
 bd8c24002e770323fddc4c0448bba3bac5575af322f1884c9721596057523ecc int4: f12cb6a3 uses the composed attempt-bound proof fixture for adjudication; all four acceptance names and outcomes retained
 9d5288c4fac9f7a3778ec84cc170a21f90270c7365989dd30641d99a5651a22f AM-2026-11-21-68 pins cab6a01d's explicit-home fixture under AM-45(a), preserving the four acceptance test names and assertions
 0d310500b1a9e526e5028030ab5f8c81ffe21b90527c8a03d44287d98b9d3ece AM-2026-11-21-72 guarded temp-home fixtures; names and assertions unchanged
+9e08d8ad4e9ccc8ba8cc79879a320957df511e1f02ccab8c494f059f1df84f9d AM-2026-11-21-124 pins int6 d00821a2: bind the adjudicator thread to RPC event order when Windows timestamps tie; all four acceptance cases and assertions retained
