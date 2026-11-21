@@ -185,6 +185,11 @@ pub(super) fn sort_costs(rows: &mut [CostRow]) {
 pub(super) fn add_usage_details(summary: &mut Summary, usage: &Usage) {
     summary.unpriced |= !usage.unpriced().is_empty();
     summary.incomplete |= !usage.incomplete().is_empty();
+    if usage.models.is_empty() {
+        summary.input.add(None);
+        summary.cached.add(None);
+        summary.output.add(None);
+    }
     for model in &usage.models {
         summary.input.add(model.input);
         summary.cached.add(model.cached);

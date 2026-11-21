@@ -484,7 +484,6 @@ impl DoctorView {
                     .checked(settings::login_start(self.state.read(cx)))
                     .on_change(move |on, _, cx| state.update(cx, |state, cx| { settings::set_login_start(state, on); cx.notify(); }))
             }))
-            .child(preference_row(&t, d, "Intervening preference", None, div()))
             .child(preference_row(&t, d, tr(cx, T, "Mini window always on top"), Some(tr(cx, T, "Keeps the mini window above other windows.")), {
                 let state = self.state.clone();
                 Toggle::new("mini-on-top", tr(cx, T, "Mini window always on top"), &t).checked(prefs.mini_on_top).on_change(move |on, _, cx| {

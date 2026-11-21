@@ -265,13 +265,20 @@ fn context_row(ix: usize, row: &ContextRow, _scale: f32, all_runs: bool, cx: &Ap
 }
 
 fn context_chart(contexts: &[ContextRow], cx: &App) -> viz::ChartSpec {
-    let mut peaks = viz::Series::new(contexts.len());
-    let mut warning = viz::Series::new(contexts.len());
+    let mut peaks = viz::Series::new(contexts.len() * 4);
+    let mut warning = viz::Series::new(2);
+    let slot_width = 10;
     for (index, row) in contexts.iter().enumerate() {
-        peaks.push(index as i64, row.peak as f64);
-        warning.push(index as i64, CONTEXT_WARNING_TOKENS as f64);
+        let start = index as i64 * slot_width;
+        let height = row.peak as f64;
+        peaks.push(start + 2, 0.);
+        peaks.push(start + 3, height);
+        peaks.push(start + 7, height);
+        peaks.push(start + 8, 0.);
     }
-    viz::ChartSpec { kind: viz::ChartKind::Bar, series: vec![
+    warning.push(0, CONTEXT_WARNING_TOKENS as f64);
+    warning.push(contexts.len() as i64 * slot_width, CONTEXT_WARNING_TOKENS as f64);
+    viz::ChartSpec { kind: viz::ChartKind::Line, series: vec![
         (tr(cx, TEXT, "Peak context").to_owned(), peaks),
         (tr(cx, TEXT, "Warning line {limit}").replace("{limit}", &fmt_limit()), warning),
     ] }
@@ -285,6 +292,9 @@ fn context_panel(summary: &Summary, all_runs: bool, cx: &App) -> Div {
         return content.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
             .child(tr(cx, TEXT, "No agent has reported its context size yet.")));
     }
+    let spec = context_chart(&summary.contexts, cx);
+    content = content.child(div().id("usage-context-chart").test_support()
+        .child(viz::chart("usage-context-plot", &spec, &t, d)));
     content.children(summary.contexts.iter().enumerate().map(|(ix, row)| context_row(ix, row, 1., all_runs, cx)))
 }
 

@@ -65,7 +65,8 @@ impl Restore {
 pub(super) fn model_label(model: &str) -> String {
     let lower = model.to_ascii_lowercase();
     for (key, label) in [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable"),
-        ("hydrogen", "Hydrogen"), ("astra", "Astra"), ("argon", "Argon"), ("terra", "terra"), ("sol", "sol"), ("luna", "luna")] {
+        ("hydrogen", "Hydrogen"), ("astra", "Astra"), ("argon", "Argon"), ("neon", "Neon"),
+        ("terra", "terra"), ("sol", "sol"), ("luna", "luna")] {
         if lower.split('-').any(|part| part == key) { return label.to_owned(); }
     }
     model.to_owned()
