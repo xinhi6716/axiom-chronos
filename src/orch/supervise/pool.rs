@@ -137,18 +137,23 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     decisions.observe(&event);
                 }
                 for (unit, entry) in &mut journal.entries {
-                    if entry.stage != Stage::Interrupted || tasks.0.contains_key(unit) {
+                    if !entry.needs_adjudication() || tasks.0.contains_key(unit) {
                         continue;
                     }
                     if decisions.resolved_cut(unit, &entry.lease) {
-                        if entry.writer.is_some() {
+                        if entry.stage == Stage::Interrupted && entry.writer.is_some() {
                             n.release_writer(store, repo, unit)?;
                         }
                         if state::release(store, unit, entry)? {
                             entry.stage = Stage::Released;
                         }
                     } else if reported_cuts.insert(entry.lease.fence) {
-                        adjudicate_cut(store, unit, &entry.lease, entry.message.as_deref())?;
+                        super::decisions::request_adjudication(
+                            store,
+                            unit,
+                            &entry.lease,
+                            entry.message.as_deref(),
+                        )?;
                     }
                 }
                 decisions.adjudications(store)?;
@@ -242,16 +247,15 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                         }
                         if launched == free {
                             if !prepared.contains_key(&unit) {
-                                let next = n.brief(store, &unit)?;
+                                let next = n.brief(store, &unit).ok();
                                 prepared.insert(unit, next);
                             }
                             break;
                         }
-                        let brief = n.brief(store, &unit)?;
-                        let brief = prepared
-                            .remove(&unit)
-                            .filter(|cached| cached == &brief)
-                            .unwrap_or(brief);
+                        let cached = prepared.remove(&unit).flatten();
+                        let brief = n.brief(store, &unit).map(|brief| {
+                            cached.filter(|cached| cached == &brief).unwrap_or(brief)
+                        });
                         let Some(lease) = state::claim(store, &unit, &owner, now_ms(store)?)?
                         else {
                             continue;
@@ -272,7 +276,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                             let result =
                                 cycle::observed(store, &unit, Some(&lease.attempt_id), || {
                                     unit_cycle(
-                                        store, repo, n, home, resources, &unit, &brief, &lease,
+                                        store, repo, n, home, resources, &unit, brief, &lease,
                                         &task.stop, free,
                                     )
                                 });
@@ -342,7 +346,7 @@ fn unit_cycle(
     home: &Path,
     resources: &Resources,
     unit: &str,
-    input: &str,
+    input: Res<String>,
     lease: &Lease,
     stop: &AtomicBool,
     free: impl Fn(),
@@ -352,7 +356,8 @@ fn unit_cycle(
     let mut opened = false;
     let mut writer = None;
     let result = (|| {
-        super::preflight(&[("brief", input)])?;
+        let input = input?;
+        super::preflight(&[("brief", &input)])?;
         state::transition(store, unit, lease, stage, Stage::PrepareWriter, None)?;
         stage = Stage::PrepareWriter;
         let mut seat = None;
@@ -360,7 +365,7 @@ fn unit_cycle(
             let w = n.writer_for(store, repo, unit)?;
             writer = Some(w.clone());
             seat = Some(WriterSeat::new(&resources.writers, &w.path)?);
-            n.check_brief(store, &w.module, input)?;
+            n.check_brief(store, &w.module, &input)?;
             state::writer_ready(store, unit, lease, w.clone())?;
             stage = Stage::Worker;
             Ok(w.path)
@@ -381,7 +386,7 @@ fn unit_cycle(
                 resources,
                 w,
                 begin,
-                input,
+                &input,
                 stop,
                 &mut |model, effort, reason| {
                     n.open(
@@ -543,13 +548,25 @@ fn settle(
         Err(e) if e.kind == "interrupted" && stage == Stage::Claimed => {
             (Stage::Held, AttemptEnd::Interrupted)
         }
-        Err(e) if matches!(e.kind.as_str(), "interrupted" | "codex_exited") => {
+        Err(e) if e.kind == "interrupted" => {
             (Stage::Interrupted, AttemptEnd::Interrupted)
         }
         Err(e) if e.kind == "timeout" => (Stage::Interrupted, AttemptEnd::Timeout),
         Err(_) => (Stage::Failed, AttemptEnd::Failed),
     };
-    let message = result.as_ref().err().map(|e| e.message.clone());
+    let retryable = security.is_none()
+        && result.as_ref().is_err_and(|e| {
+            (matches!(stage, Stage::Worker | Stage::Verify)
+                && matches!(e.kind.as_str(), "codex_rpc" | "transport" | "codex_exited"))
+                || (stage == Stage::Verify && e.kind == "verify_failed")
+        });
+    let message = result.as_ref().err().map(|e| {
+        if target == Stage::Failed && !retryable {
+            e.to_string()
+        } else {
+            e.message.clone()
+        }
+    });
     state::transition(store, unit, lease, stage, Stage::Settling, message.clone())?;
     if let Some(error) = &security {
         state::set_stopped(store, true)?;
@@ -566,37 +583,15 @@ fn settle(
     {
         n.release_writer(store, repo, unit)?;
     }
-    if target == Stage::Interrupted {
-        adjudicate_cut(store, unit, lease, message.as_deref())?;
+    if target == Stage::Failed {
+        state::record_failure(store, unit, lease, retryable, message)?;
+    } else {
+        if target == Stage::Interrupted {
+            super::decisions::request_adjudication(store, unit, lease, message.as_deref())?;
+        }
+        state::transition(store, unit, lease, Stage::Settling, target, message)?;
     }
-    state::transition(store, unit, lease, Stage::Settling, target, message)?;
     security.map_or(Ok(()), Err)
-}
-
-fn adjudicate_cut(store: &Path, unit: &str, lease: &Lease, message: Option<&str>) -> Res<()> {
-    let id = format!("interrupted/{}", lease.attempt_id);
-    let event = json!({"id":id,"role":"adjudicator","attempt":lease.attempt_id,"fence":lease.fence,"reason":message});
-    match orch::events::append_if(
-        store,
-        "adjudication_pending",
-        None,
-        Some(unit),
-        event,
-        |rows| {
-            if rows
-                .iter()
-                .any(|r| r.kind == "adjudication_pending" && r.data["id"] == id)
-            {
-                Err(Failure::new("already_pending", "interruption was reported"))
-            } else {
-                Ok(())
-            }
-        },
-    ) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind == "already_pending" => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 fn worker(
@@ -707,9 +702,10 @@ fn worker(
         })
     });
     if let Err(error) = &implementation {
-        if error.kind == codex::version::PROTOCOL_MISMATCH
-            && (error.message.contains("Raw error: turn/start: missing turn id")
-                || error.message.contains("Raw error: turn/start: missing result"))
+        if error.kind == "interrupted"
+            || (error.kind == codex::version::PROTOCOL_MISMATCH
+                && (error.message.contains("Raw error: turn/start: missing turn id")
+                    || error.message.contains("Raw error: turn/start: missing result")))
         {
             release.3 = false;
             let mut reason = error.message.clone();
@@ -730,7 +726,7 @@ fn worker(
         lifecycle::suspend_claim(store, unit, &attempt)?;
         release.3 = false;
         return Err(Failure::new(
-            "codex_exited",
+            "interrupted",
             "Codex exited during a submitted turn; outcome requires adjudication",
         ));
     }
@@ -752,6 +748,9 @@ fn worker(
     lifecycle::checkpoint_worker(store, unit, &attempt, Some(&report))?;
     verifying()?;
     let finished = cycle::finish(store, unit, &attempt, repo, role, &req.model, &report)?;
+    if report["status"] != "completed" {
+        return Err(cycle::reported_worker_failure(&report));
+    }
     if finished.verify_exit != Some(0) || !finished.outside_scope.is_empty() {
         return Err(Failure::new(
             "verify_failed",

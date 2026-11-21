@@ -59,6 +59,8 @@ pub(super) struct Entry {
     pub stage: Stage,
     pub message: Option<String>,
     #[serde(default)]
+    retryable_failure: bool,
+    #[serde(default)]
     pub writer: Option<Writer>,
     #[serde(default)]
     pub receipt_open: bool,
@@ -66,6 +68,12 @@ pub(super) struct Entry {
     pub usage: Usage,
     #[serde(default)]
     pub completed: Vec<Stage>,
+}
+
+impl Entry {
+    pub fn needs_adjudication(&self) -> bool {
+        self.stage == Stage::Interrupted || (self.stage == Stage::Failed && !self.retryable_failure)
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -159,7 +167,7 @@ pub(super) fn set_stopped(store: &Path, stopped: bool) -> Res<()> {
 }
 
 pub(super) fn release_ready(store: &Path, unit: &str, entry: &Entry) -> Res<bool> {
-    if !matches!(entry.stage, Stage::Done | Stage::Failed) {
+    if !matches!(entry.stage, Stage::Done | Stage::Failed) || entry.needs_adjudication() {
         return Ok(false);
     }
     let rows = crate::orch::evidence(store, unit)?;
@@ -211,6 +219,7 @@ pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Op
                 lease: lease.clone(),
                 stage: Stage::Claimed,
                 message: None,
+                retryable_failure: false,
                 writer: None,
                 receipt_open: false,
                 usage: Usage::default(),
@@ -288,6 +297,20 @@ pub(super) fn writer_ready(store: &Path, unit: &str, lease: &Lease, writer: Writ
     })
 }
 
+pub(super) fn record_failure(
+    store: &Path,
+    unit: &str,
+    lease: &Lease,
+    retryable: bool,
+    message: Option<String>,
+) -> Res<()> {
+    checkpoint(store, unit, lease, Stage::Settling, |entry| {
+        entry.stage = Stage::Failed;
+        entry.retryable_failure = retryable;
+        entry.message = message;
+    })
+}
+
 pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(String, Entry)>> {
     update(store, |j| {
         let mut changed = false;
@@ -333,7 +356,9 @@ pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(Str
                 } else {
                     Stage::Interrupted
                 };
-                entry.message = Some("lease expired".into());
+                if entry.message.is_none() {
+                    entry.message = Some("lease expired".into());
+                }
                 changed = true;
             }
         }

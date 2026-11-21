@@ -156,6 +156,34 @@ fn cut(event: &Event) -> Option<(String, String, u64)> {
     (event.data["id"] == format!("interrupted/{attempt}")).then(|| (unit, attempt.into(), fence))
 }
 
+pub(super) fn request_adjudication(
+    store: &Path,
+    unit: &str,
+    lease: &state::Lease,
+    message: Option<&str>,
+) -> Res<()> {
+    let id = format!("interrupted/{}", lease.attempt_id);
+    let event = json!({"id":id,"role":"adjudicator","attempt":lease.attempt_id,"fence":lease.fence,"reason":message});
+    match events::append_if(
+        store,
+        "adjudication_pending",
+        None,
+        Some(unit),
+        event,
+        |rows| {
+            if rows.iter().any(|r| r.kind == "adjudication_pending" && r.data["id"] == id) {
+                Err(Failure::new("already_pending", "adjudication was requested"))
+            } else {
+                Ok(())
+            }
+        },
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == "already_pending" => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn limit() -> Res<usize> {
     match std::env::var("AXIOM_CLAUDE_MAX_PARALLEL") {
         Err(std::env::VarError::NotPresent) => Ok(4),

@@ -201,7 +201,7 @@ pub(crate) fn tests_first(
     )?;
     if report["error"]["kind"] == "codex_exited" {
         return Err(Failure::new(
-            "codex_exited",
+            "interrupted",
             "Codex exited during the tests-first turn",
         ));
     }
@@ -209,15 +209,32 @@ pub(crate) fn tests_first(
         return Err(Failure::new("interrupted", "tests-first turn interrupted"));
     }
     if report["status"] != "completed" {
-        return Err(Failure::new(
-            "red_invalid",
-            "matrix tests-first worker did not complete",
-        ));
+        let error = reported_worker_failure(&report);
+        return if error.kind == "worker_failed" {
+            Err(Failure::new("red_invalid", error.message))
+        } else {
+            Err(error)
+        };
     }
     progress("matrix RED start");
     let red = lifecycle::record_red(store, unit, attempt, repo);
     progress("matrix RED end");
     red
+}
+
+pub(super) fn reported_worker_failure(report: &Value) -> Failure {
+    let error = &report["error"];
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("Codex worker did not complete");
+    if error["code"] == 403 || message.contains("403 Forbidden") {
+        return Failure::new("security_403", message);
+    }
+    match error["kind"].as_str() {
+        Some("transport") => Failure::new("transport", message),
+        Some(kind) => Failure::new("worker_failed", format!("{kind}: {message}")),
+        None => Failure::new("worker_failed", message),
+    }
 }
 
 pub(crate) fn implement(
