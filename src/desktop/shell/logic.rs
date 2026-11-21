@@ -581,27 +581,7 @@ impl Shell {
                 record_change(&self.state, prior, SettingPrior::MiniOnTop(on), cx);
             }
             Command::Undo => self.undo(window, cx),
-            // ux: begin commands
-            // --- research workspace (phase 9) ---
-            Command::Research => self
-                .state
-                .update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Research, cx)),
-            // --- end research workspace (phase 9) ---
-            Command::Storage => self
-                .state
-                .update(cx, |s, cx| s.open_page(crate::desktop::ux::Page::Storage, cx)),
-            Command::Chat | Command::QuickTask | Command::Plaza => {
-                use crate::desktop::ux::seams::ModeKind;
-                let mode = match command {
-                    Command::Chat => ModeKind::Chat,
-                    Command::QuickTask => ModeKind::QuickTask,
-                    _ => ModeKind::Plaza,
-                };
-                self.state.update(cx, |s, cx| {
-                    s.ux.composer_prefill = None;
-                    s.open_mode(mode, None, cx);
-                });
-            }
+            Command::Page(page) => self.state.update(cx, |state, cx| page.open_from_palette(state, cx)),
             Command::UsageForWish => self.state.update(cx, |s, cx| {
                 let wish = s
                     .run()

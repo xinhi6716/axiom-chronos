@@ -1,6 +1,8 @@
 use super::*;
 use super::shortcuts::Global;
+use crate::desktop::model::facade::keys::{registered_pages, PageEntry};
 use crate::desktop::model::facade::work::unread_count;
+pub(in crate::desktop) use crate::desktop::model::facade::keys::Command;
 
 const SCORE_MATCH: i32 = 16;
 const BONUS_START: i32 = 10;
@@ -177,29 +179,6 @@ pub(in crate::desktop) fn marked(text: SharedString, positions: &[usize], strong
 // What the palette searches
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::desktop) enum Command {
-    // --- research workspace (phase 9) ---
-    Research,
-    // --- end research workspace (phase 9) ---
-    NewWish,
-    Open(Screen),
-    ToggleTheme,
-    ToggleLanguage,
-    Stop,
-    Resume,
-    Shortcuts,
-    Focus(FocusPanel),
-    FullWindow,
-    Mini,
-    ToggleDensity,
-    ToggleOnTop,
-    Undo,
-    // ux: begin commands
-    Storage, Chat, QuickTask, Plaza, UsageForWish, CompareUsage, MarkAllRead, ExtremeOn, ExtremeOff,
-    // ux: end
-}
-
 /// Where choosing a result goes. Runs, modules and units are named by id, so a refresh that
 /// reorders them between the search and the choice still lands on the right one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,6 +251,7 @@ pub(in crate::desktop) enum IconKind {
     Keys,
     Goal,
     Module,
+    Page(PageEntry),
 }
 
 impl IconKind {
@@ -291,6 +271,7 @@ impl IconKind {
             IconKind::Keys => IconName::Asterisk,
             IconKind::Goal => IconName::Star,
             IconKind::Module => IconName::Network,
+            IconKind::Page(page) => page.palette_icon(),
         }
     }
 }
@@ -368,13 +349,10 @@ pub(in crate::desktop) fn index(state: &AppState, lang: Lang, dark: bool, prefs:
         items.push(command(title, target, icon, keys, lang));
     }
     items.push(command("Keyboard shortcuts", Command::Shortcuts, IconKind::Keys, Some(keys_of(Global::Shortcuts)), lang));
-    // --- research workspace (phase 9) ---
-    if state.ux.research.research_home.is_some() { items.push(command("Research workbench", Command::Research, IconKind::Module, None, lang)); }
-    // --- end research workspace (phase 9) ---
-    // ux: begin commands
-    if state.ux.seams.storage.is_some() { items.push(command("Storage", Command::Storage, IconKind::Settings, None, lang)); }
-    if state.ux.seams.modes.is_some() {
-        for (title, target, icon) in [("Chat",Command::Chat,IconKind::Run),("Quick task",Command::QuickTask,IconKind::Goal),("Plaza",Command::Plaza,IconKind::Module)] { items.push(command(title,target,icon,None,lang)); }
+    for page in registered_pages() {
+        if let Some(title) = page.palette_title(state) {
+            items.push(command(title, Command::Page(page), IconKind::Page(page), None, lang));
+        }
     }
     if state.run().is_some() { items.push(command("Usage for this wish",Command::UsageForWish,IconKind::Usage,None,lang)); }
     if state.ux.usage_sessions.iter().map(|s| &s.wish).collect::<std::collections::HashSet<_>>().len() >= 2 { items.push(command("Compare usage",Command::CompareUsage,IconKind::Usage,None,lang)); }

@@ -187,7 +187,7 @@ fn palette_only_offers_research_when_configured() {
     let find = |s: &crate::desktop::model::AppState, lang| {
         palette::index(s, lang, true, &UxPrefs::default())
             .into_iter()
-            .find(|item| item.target == Target::Command(Command::Research))
+            .find(|item| matches!(item.target, Target::Command(Command::Page(page)) if page.kind == "research"))
     };
     assert!(find(&state, Lang::En).is_none());
     state.ux.research.research_home = Some("research".into());

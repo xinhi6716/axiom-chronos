@@ -205,19 +205,22 @@ fn context_menu_actions_have_effects_and_translated_labels() {
 }
 #[test]
 fn ux_commands_follow_seams_and_data() {
+    use crate::desktop::model::facade::keys::registered_pages;
     use crate::desktop::{ux::prefs::UxPrefs, wishes::read_state::{change_mark, ReadAction}};
     let mut state = demo::state();
     let mut prefs = UxPrefs::default();
+    let page = |kind| Command::Page(registered_pages().into_iter().find(|page| page.kind == kind).unwrap());
+    let modes = [page("storage"), page("chat"), page("quick"), page("plaza")];
     let commands = |s: &AppState, p: &UxPrefs| index(s, Lang::En, true, p).into_iter().filter_map(|i| match i.target { Target::Command(c) => Some(c), _ => None }).collect::<Vec<_>>();
     state.ux.seams.storage = None; state.ux.seams.modes = None;
     state.ux.usage_sessions.clear(); state.current = None; state.runs.clear();
     let c = commands(&state, &prefs);
-    for missing in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::CompareUsage,Command::MarkAllRead,Command::ExtremeOff] { assert!(!c.contains(&missing), "{missing:?}"); }
+    for missing in modes.into_iter().chain([page("routine"), Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOff]) { assert!(!c.contains(&missing), "{missing:?}"); }
     assert!(c.contains(&Command::ExtremeOn));
     state = demo::state();
     state.ux.seams = crate::desktop::ux::Seams::demo();
     let c = commands(&state, &prefs);
-    for present in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::CompareUsage,Command::MarkAllRead,Command::ExtremeOn] { assert!(c.contains(&present), "{present:?}"); }
+    for present in modes.into_iter().chain([Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOn]) { assert!(c.contains(&present), "{present:?}"); }
     prefs.extreme = true;
     for r in &state.runs { change_mark(r, &mut prefs, ReadAction::MarkRead); }
     let c = commands(&state, &prefs);
@@ -227,7 +230,7 @@ fn ux_commands_follow_seams_and_data() {
     let one = state.ux.usage_sessions[0].wish.clone();
     for s in &mut state.ux.usage_sessions { s.wish = one.clone(); }
     assert!(!commands(&state,&prefs).contains(&Command::CompareUsage));
-    for target in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::ExtremeOff] {
+    for target in modes.into_iter().chain([Command::UsageForWish, Command::ExtremeOff]) {
         let find = |lang| index(&state,lang,true,&prefs).into_iter().find(|i| i.target == Target::Command(target)).unwrap().title;
         assert_ne!(find(Lang::En),find(Lang::ZhTw));
     }

@@ -35,6 +35,7 @@ pub(super) const T: Table = &[
     // --- end research workspace (phase 9) ---
     // ux: begin commands
     ("Storage", "儲存空間"), ("Chat", "對話"), ("Quick task", "快速任務"), ("Plaza", "廣場討論"),
+    ("Routine", "例行任務"),
     ("Usage for this wish", "這個願望的用量"), ("Compare usage", "比較用量"), ("Mark all read", "全部標為已讀"),
     ("Extreme mode on", "開啟極限模式"), ("Extreme mode off", "關閉極限模式"),
     // ux: end
