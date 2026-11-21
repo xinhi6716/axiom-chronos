@@ -1,5 +1,5 @@
 use crate::{
-    base,
+    base, codegraph,
     codex::{self, Verdict},
 };
 use std::{
@@ -296,6 +296,22 @@ fn plugin() -> Vec<Check> {
         .collect()
 }
 
+fn codegraph() -> Check {
+    let detail = match base::on_path(codegraph::NAME) {
+        None => "not on PATH (optional; runs work without it)".to_string(),
+        Some(path) if std::env::current_dir().is_ok_and(|dir| codegraph::indexed(&dir)) => {
+            format!("{path} (this directory has .codegraph/, so runs here use it)")
+        }
+        Some(path) => format!("{path} (no .codegraph/ here; `codegraph init` turns it on)"),
+    };
+    Check {
+        label: "codegraph",
+        ok: true,
+        required: false,
+        detail,
+    }
+}
+
 /// Every environment check. This starts programs, so never call it on a UI thread.
 pub(crate) fn checks() -> Vec<Check> {
     let mut checks = vec![
@@ -312,6 +328,7 @@ pub(crate) fn checks() -> Vec<Check> {
         sqlite(),
         state(),
         graph_index(),
+        codegraph(),
         agy(),
     ];
     checks.extend(plugin());

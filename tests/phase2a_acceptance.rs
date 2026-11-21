@@ -150,7 +150,11 @@ fn pressure_cleanup_frees_only_safe_classes() {
         .as_millis() as i64;
     let mut paths = Vec::new();
     for class in Class::ALL {
-        let path = home.join(class.as_str());
+        let path = if class == Class::EngineCopy {
+            home.join("engine/obsolete")
+        } else {
+            home.join(class.as_str())
+        };
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("content"), class.as_str()).unwrap();
         let meta = if class == Class::BuildCache {
@@ -163,7 +167,7 @@ fn pressure_cleanup_frees_only_safe_classes() {
         paths.push((class, path));
     }
     // The newest non-current engine is retained; seed a newer copy so the tested one is obsolete.
-    let previous = home.join("engine-previous");
+    let previous = home.join("engine/previous");
     fs::create_dir_all(&previous).unwrap();
     fs::write(previous.join("content"), "previous").unwrap();
     ledger

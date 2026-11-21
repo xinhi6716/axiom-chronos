@@ -282,12 +282,12 @@ class MeasureResolveContract(unittest.TestCase):
         self.assertEqual(metrics.get("edges"), [])
 
     def test_r05_real_repository_binary_uses(self):
-        """R05: the real tree resolves and reports Chronos calls on lines 9, 11, 12."""
+        """R05: the real tree resolves and reports Chronos entry-point calls."""
         metrics = self.measure(REPOSITORY)
         rows = self.rows(metrics, "bin_uses")
         for line, module, symbol in (
-            (9, "cli", "cli::main"), (11, "desktop", "desktop::parse_options"),
-            (12, "desktop", "desktop::run"),
+            (11, "cli", "cli::main"), (13, "desktop", "desktop::parse_options"),
+            (14, "desktop", "desktop::run"),
         ):
             self.assertIn(
                 {"file": "src/bin/chronos.rs", "line": line, "module": module, "symbol": symbol},

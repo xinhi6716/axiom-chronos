@@ -115,7 +115,7 @@ fn routing_never_produces_legacy_role() {
 
 #[test]
 fn for_attempt_ignores_worker_setting() {
-    let routing = read(&root().join("src/codex/routing.rs"));
+    let routing = read(&root().join("src/orch/brief_gate.rs"));
     assert!(!worker_read(for_attempt_body(&routing)), "worker setting read");
     let bad = "pub fn for_attempt() { let m = settings.models\n .worker.get(x); }\nfn other() {}";
     assert!(worker_read(for_attempt_body(bad)));
