@@ -169,8 +169,9 @@ pub(super) fn awaiting_worker_result(store: &Path, unit: &str) -> Res<bool> {
     };
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
-    Ok(checkpoint.stage == "claimed")
+    Ok(checkpoint.unit == unit && checkpoint.pid == std::process::id() && checkpoint.stage == "claimed")
 }
+
 fn owned_checkpoint(store: &Path, unit: &str, attempt: &str) -> Res<Checkpoint> {
     check_owner(store, unit, attempt)?;
     let cp = read_checkpoint(store, unit)?;
