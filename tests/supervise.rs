@@ -484,11 +484,19 @@ impl PoolFixture {
     }
 
     fn reject_first_implementation_rpc(&self) {
+        self.respond_to_first_implementation_rpc(json!({
+            "error": {"code": -32603, "message": "fixture implementation transport failure"}
+        }));
+    }
+
+    fn respond_to_first_implementation_rpc(&self, response: Value) {
         let wrapper = self.temp.path().join("fake_request_failure.py");
+        fs::write(wrapper.with_extension("json"), response.to_string()).unwrap();
         fs::write(&wrapper, r#"import json, runpy, sys
 from pathlib import Path
 
 rejected = Path(__file__).with_suffix('.rejected')
+response = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 class Requests:
     def reconfigure(self, **args):
         sys.__stdin__.reconfigure(**args)
@@ -497,7 +505,7 @@ class Requests:
             row = json.loads(line)
             if row.get('method') == 'turn/start' and not row['params']['input'][0]['text'].startswith('TESTS-FIRST') and not rejected.exists():
                 rejected.touch()
-                print(json.dumps({'id': row['id'], 'error': {'code': -32603, 'message': 'fixture implementation transport failure'}}), flush=True)
+                print(json.dumps({'id': row['id'], **response}), flush=True)
             else:
                 yield line
 sys.stdin = Requests()
@@ -679,6 +687,48 @@ fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
     let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
     assert_eq!(evidence.iter().filter(|row| row.kind == "run").count(), 1);
     assert_eq!(evidence.iter().filter(|row| row.kind == "verify").count(), 1);
+}
+
+#[test]
+fn forbidden_implementation_rpc_stops_the_supervisor() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.respond_to_first_implementation_rpc(json!({
+        "error": {"code": 403, "message": "access refused"}
+    }));
+    let (_, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "failed");
+    assert!(
+        result.is_err_and(|e| e.kind == "security_403"),
+        "a 403 RPC response must stop the supervisor with a security alert"
+    );
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 1);
+    assert!(axiom::orch::events::read_events(&f.store, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "supervisor_alert" && e.data["kind"] == "security_403"));
+}
+
+#[test]
+fn unacknowledged_implementation_rpc_requires_adjudication() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.respond_to_first_implementation_rpc(json!({"result": {"turn": {"status": "inProgress"}}}));
+    let (last, result) = f.run_until(|s| {
+        matches!(s["steps"]["u0"]["stage"].as_str(), Some("failed" | "interrupted"))
+    });
+    result.unwrap();
+    assert_eq!(
+        last["steps"]["u0"]["stage"], "interrupted",
+        "a submitted RPC without a turn ID must require adjudication before retry: {last}"
+    );
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.starts.len(), 1);
+    assert_eq!(calls.settlements[0].1, AttemptEnd::Interrupted);
+    let lease = &last["steps"]["u0"]["lease"];
+    assert!(axiom::orch::events::read_events(&f.store, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "adjudication_pending"
+            && e.data["attempt"] == lease["attempt_id"]
+            && e.data["fence"] == lease["fence"]));
 }
 
 #[test]
