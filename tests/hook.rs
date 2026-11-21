@@ -115,6 +115,45 @@ fn notification_and_no_goal_prompt() {
     assert!(call(h, &prompt("hello")).is_some());
 }
 #[test]
+fn follow_up_blocks_when_its_store_cannot_be_written() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "store path occupied").unwrap();
+
+    let follow_up = prompt("Revise the plan");
+    let blocked = call(h, &follow_up).unwrap_or_default();
+    assert_eq!(
+        blocked["decision"], "block",
+        "a follow-up must be blocked if its wish store cannot be written"
+    );
+    assert!(blocked["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("could not save the interjection") && reason.contains("io:")));
+    assert!(goal::load(h, "s").unwrap().unwrap().amendments.is_empty());
+
+    std::fs::remove_file(store).unwrap();
+    let reply = call(h, &follow_up).unwrap();
+    assert!(reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .is_some_and(|context| context.contains("ij-1")));
+    let g = goal::load(h, "s").unwrap().unwrap();
+    assert_eq!(g.amendments, ["Revise the plan"]);
+    let receipts = axiom::engine::interjections::receipts(
+        &axiom::orch::store_for_goal(h, &g).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, "ij-1");
+    assert_eq!(
+        receipts[0].states.iter().map(|(state, _)| state.as_str()).collect::<Vec<_>>(),
+        ["interjection_sent", "interjection_received"]
+    );
+}
+#[test]
 fn stop_reason_pending_only() {
     let d = tempfile::tempdir().unwrap();
     let h = d.path();
@@ -367,6 +406,39 @@ fn unreadable_handoff_refuses_dispatch_before_recording_it() {
     std::fs::remove_dir(map).unwrap();
     assert_eq!(call_dispatch()["hookSpecificOutput"]["permissionDecision"], "allow");
     assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+}
+
+#[test]
+fn foreground_dispatch_validates_module_map_without_pending_handoffs() {
+    for repair in [Some("## a\n"), None] {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+        goal::set_mode(h, "s", "change").unwrap();
+        let store = axiom::orch::store_for_goal(h, &g).unwrap();
+        let map = store.join("modules.md");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(&map, "OUT OF SCOPE invalid").unwrap();
+        assert!(axiom::orch::pending_handoffs(&store).unwrap().is_empty());
+
+        let dispatch = dispatch("Agent");
+        let reply = call(h, &dispatch).unwrap_or_default();
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], "deny",
+            "foreground dispatch must validate the map even with no handoff"
+        );
+        assert!(denial(Some(reply)).contains("Could not read the dispatcher module map"));
+        assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+
+        match repair {
+            Some(valid) => std::fs::write(&map, valid).unwrap(),
+            None => std::fs::remove_file(&map).unwrap(),
+        }
+        let reply = call(h, &dispatch).unwrap();
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow");
+        assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+    }
 }
 
 #[test]

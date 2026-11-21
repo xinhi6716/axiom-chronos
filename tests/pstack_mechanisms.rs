@@ -461,6 +461,35 @@ fn registered_prompt_caps_fail_closed() {
 }
 
 #[test]
+fn registered_batch_cap_is_required_and_enforced() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let mut registry = installed_registry(&plugin);
+    let rows = registry["entries"].as_array_mut().unwrap();
+    rows.retain(|row| row["scope"] != json!(["engine/skills/wish/BATCH.md"]));
+    assert_eq!(
+        check_prompt_caps(&plugin, &registry),
+        Err("missing cap: engine/skills/wish/BATCH.md".into()),
+        "the installed batch prompt must require its own registry cap"
+    );
+
+    let batch = plugin.join("skills/wish/BATCH.md");
+    let prompt = fs::read_to_string(&batch).unwrap().replace("\r\n", "\n");
+    registry["entries"].as_array_mut().unwrap().push(json!({
+        "id": "prompt.wish-batch", "kind": "prompt_cap",
+        "asserts": {"quantity": "prompt_bytes", "bound": "max"},
+        "scope": ["engine/skills/wish/BATCH.md"], "value": prompt.len()
+    }));
+    assert_eq!(check_prompt_caps(&plugin, &registry), Ok(()));
+    fs::write(batch, format!("{prompt}x")).unwrap();
+    assert!(
+        check_prompt_caps(&plugin, &registry)
+            .is_err_and(|e| e.contains("exceeds cap: engine/skills/wish/BATCH.md")),
+        "the batch cap must reject one excess LF byte"
+    );
+}
+
+#[test]
 fn prompt_restating_code_enforced_rule_fails() {
     let home = tempfile::tempdir().unwrap();
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
@@ -480,10 +509,20 @@ fn prompt_restating_code_enforced_rule_fails() {
             .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")),
         "must detect a restatement of the installed lock-order rule"
     );
+    for wording in [
+        "Acquire the store lock before the claims lock.",
+        "Acquire the claims lock only after the store lock.",
+    ] {
+        assert!(
+            check_prompt_rules(path, wording, &registry)
+                .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")),
+            "must detect lock-order restatements with lock nouns: {wording}"
+        );
+    }
     assert_eq!(
         check_prompt_rules(
             path,
-            "Summarize store updates. Before continuing, inspect claims.",
+            "Summarize store updates. Before continuing, inspect claims. Describe the store lock before describing the claims lock.",
             &registry
         ),
         Ok(()),
@@ -517,6 +556,58 @@ fn prompt_restating_code_enforced_rule_fails() {
         check_prompt_rules(path, instruction, &registry)
             .is_err_and(|e| e.contains("failure_example")),
         "judgment rules must supply a failure example"
+    );
+}
+
+#[test]
+fn prompt_wording_pins_with_expected_string_bindings_are_refused() {
+    let source = r#"
+        const PROMPT: &str = include_str!("../engine/DISPATCH.md");
+        const EXPECTED: &str = "the expected text";
+        #[test]
+        fn local_string() {
+            let expected: &str = "the expected text";
+            let alias = expected;
+            assert_eq!(PROMPT, alias);
+        }
+        #[test]
+        fn string_constant() { assert!(EXPECTED != PROMPT); }
+        #[test]
+        fn shadowed_string() {
+            let expected = "the expected text";
+            let expected = generate_expected_contract();
+            assert_eq!(PROMPT, expected);
+        }
+        #[test]
+        fn ordinary_literal() {
+            let expected = "ok";
+            assert_eq!(run_workflow(), expected);
+        }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        prompt_wording_tests(source, &installed_registry(&plugin)),
+        ["local_string", "string_constant"],
+        "an expected string stored in a binding must still count as a wording pin"
+    );
+}
+
+#[test]
+fn batch_prompt_wording_pins_are_refused_in_isolation() {
+    let source = r#"
+        #[test]
+        fn batch_only() {
+            let batch = fs::read_to_string(root.join("skills/wish/BATCH.md")).unwrap();
+            assert!(batch.contains("pinned wording"));
+        }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        prompt_wording_tests(source, &installed_registry(&plugin)),
+        ["batch_only"],
+        "a wording test that only reads the installed batch prompt must be detected"
     );
 }
 
