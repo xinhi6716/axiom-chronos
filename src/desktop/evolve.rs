@@ -7,7 +7,7 @@ use super::theme;
 use super::components::{Button, DialogFrame};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _};
+use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _, WindowExt as _};
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,8 @@ const DIALOG_HEIGHT_RESERVE: Pixels = super::components::LOG_OVERSCAN;
 
 const TEXT: i18n::Table = &[
     ("Auto-evolve", "自動演進"),
+    ("Planned (3.1)", "預計於 3.1 推出"),
+    ("Close", "關閉"),
     ("Check and improve this repository", "檢查並改善此儲存庫"),
     ("Checking for issues…", "正在檢查問題…"),
     ("Starting…", "正在啟動…"),
@@ -260,16 +262,44 @@ impl Render for EvolvePanel {
         let t = cx.tokens();
         let dialog = self.open.then(|| self.dialog(window, cx).into_any_element());
         div().child(Button::new("evolve-open", tr(cx, TEXT, "Auto-evolve"), &t).gold_leaf()
-            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))))
+            .on_click(cx.listener(|this, _, window, cx| open_evolve_dialog(&this.state, window, cx))))
             .children(dialog.map(|dialog| deferred(dialog).with_priority(gpui_kit::base::POPUP_PRIORITY)))
     }
 }
 
-pub(crate) fn open_evolve_dialog(state: &Entity<AppState>, _: &mut Window, cx: &mut App) {
-    state.update(cx, |state, cx| {
-        state.scene = Some("evolve".into());
-        state.set_view(super::model::Screen::Usage, cx);
-        cx.notify();
+pub(crate) fn open_evolve_dialog(_: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, |dialog, _, cx| {
+        let tokens = cx.tokens();
+        let notice = tr(cx, TEXT, "Planned (3.1)");
+        dialog
+            .title(tr(cx, TEXT, "Auto-evolve"))
+            .close_button(false)
+            .on_ok(|_, _, _| false)
+            .child(
+                div()
+                    .id("dialog.evolve.prompt")
+                    .test_support()
+                    .child(DialogFrame::new("evolve-notice-frame", &tokens)
+                    .child(
+                        div()
+                            .id("evolve-planned-notice")
+                            .child(notice.test_text(notice))
+                            .test_support(),
+                    )
+                    .footer(
+                        div()
+                            .id("action:dialog.evolve.cancel")
+                            .child(
+                                Button::new(
+                                    "action:dialog.evolve.confirm",
+                                    tr(cx, TEXT, "Close"),
+                                    &tokens,
+                                )
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .test_support(),
+                    )),
+            )
     });
 }
 

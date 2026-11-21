@@ -1,16 +1,7 @@
 use super::*;
-use crate::desktop::components::{Button, DialogFrame, Tokened as _};
 use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
-use crate::desktop::i18n::{tr, Table};
-use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::{div, App, Entity, InteractiveElement as _, ParentElement as _, Window};
-
-const EVOLVE_NOTICE: Table = &[
-    ("Auto-evolve", "自動演進"),
-    ("Planned (3.1)", "預計於 3.1 推出"),
-    ("Close", "關閉"),
-];
+use crate::desktop::evolve::open_evolve_dialog;
+use gpui_kit::{App, Entity, Window};
 
 const TARGETS: &[(&str, Opening)] = &[
     ("palette", Opening::Overlay("palette")),
@@ -79,44 +70,8 @@ pub(crate) fn open(
         Opening::Dialog("interjection") if state.read(cx).run().is_some() => {
             open_interjection_dialog(state, window, cx);
         }
-        Opening::Dialog("evolve") => open_evolve_notice(window, cx),
+        Opening::Dialog("evolve") => open_evolve_dialog(state, window, cx),
         _ => return Err(unavailable(target, capture)),
     }
     Ok(())
-}
-
-fn open_evolve_notice(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
-        let tokens = cx.tokens();
-        let notice = tr(cx, EVOLVE_NOTICE, "Planned (3.1)");
-        dialog
-            .title(tr(cx, EVOLVE_NOTICE, "Auto-evolve"))
-            .close_button(false)
-            .on_ok(|_, _, _| false)
-            .child(
-                div()
-                    .id("dialog.evolve.prompt")
-                    .test_support()
-                    .child(DialogFrame::new("evolve-notice-frame", &tokens)
-                    .child(
-                        div()
-                            .id("evolve-planned-notice")
-                            .child(notice.test_text(notice))
-                            .test_support(),
-                    )
-                    .footer(
-                        div()
-                            .id("action:dialog.evolve.cancel")
-                            .child(
-                                Button::new(
-                                    "action:dialog.evolve.confirm",
-                                    tr(cx, EVOLVE_NOTICE, "Close"),
-                                    &tokens,
-                                )
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .test_support(),
-                    )),
-            )
-    });
 }
