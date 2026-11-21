@@ -19,14 +19,22 @@ pub fn place(monitors: &[Monitor]) -> Place {
         Place::Offscreen
     }
 }
+pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
+    if monitors.iter().filter(|monitor| monitor.primary).count() != 1 {
+        return Err("no_display: could not identify the primary display".into());
+    }
+    Ok(place(monitors))
+}
 pub fn place_args(p: Place) -> [&'static str; 2] {
-    [
-        "--place",
-        match p {
-            Place::Secondary => "secondary",
-            Place::Offscreen => "offscreen",
-        },
-    ]
+    ["--place", p.name()]
+}
+impl Place {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Secondary => "secondary",
+            Self::Offscreen => "offscreen",
+        }
+    }
 }
 pub fn monitor_of(monitors: &[Monitor], rect: (i32, i32, i32, i32)) -> Option<&Monitor> {
     monitors

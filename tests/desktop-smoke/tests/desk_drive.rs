@@ -23,6 +23,70 @@ fn tool() -> PathBuf {
 }
 
 #[test]
+fn shipped_chronos_feature_map_passes_lint() {
+    use axiom::verify_harness::feature_map::{lint, MapProfile};
+    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
+    let feature_map = skill.join("features");
+    let index = std::fs::read_to_string(feature_map.join("README.md")).unwrap();
+    assert!(
+        index.lines().any(|line| line == "## Feature entry contract"),
+        "the shipped index must define the SK-47 feature entry contract"
+    );
+    let issues = lint(&feature_map, MapProfile::Verify);
+    assert!(
+        issues.is_empty(),
+        "the shipped map must pass the verify-harness lint: {:?}",
+        issues.iter().map(|issue| (&issue.file, &issue.rule)).collect::<Vec<_>>()
+    );
+    let driver = std::fs::read(skill.join("driver.json"));
+    assert!(driver.is_ok(), "the shipped verification skill must declare a driver: {driver:?}");
+    let driver: serde_json::Value = serde_json::from_slice(&driver.unwrap()).unwrap();
+    for (section, keys) in [
+        ("commands", &["launch", "doctor", "drive", "evidence", "cleanup"][..]),
+        ("adapter", &["bring_up", "drive_ui", "drive_feature", "inspect_state", "screenshot", "record", "cleanup"][..]),
+    ] {
+        let commands = driver[section].as_object().unwrap();
+        assert_eq!(commands.len(), keys.len(), "exact {section} roster");
+        for key in keys {
+            let command = commands[*key].as_array().unwrap();
+            assert_eq!(command[0], "desk-drive", "{key} must call the real driver");
+            assert_eq!(command[1], "--verify-context", "{key} must use the scoped verification context");
+            let argv = command[2..].iter().map(|arg| arg.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            assert!(drive::parse(&argv).is_ok(), "{key} must bind a real desk-drive command: {argv:?}");
+        }
+    }
+    assert_eq!(driver["artifact"], "chronos.png");
+    assert_eq!(driver["harmless_feature"], "usage");
+    let features = driver["features"].as_object().expect("the verification engine requires feature metadata");
+    let files: std::collections::BTreeSet<_> = std::fs::read_dir(&feature_map).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+        .filter(|name| name != "README")
+        .collect();
+    assert_eq!(features.keys().cloned().collect::<std::collections::BTreeSet<_>>(), files);
+    for feature in features.values() {
+        for field in ["name", "purpose", "entry"] {
+            assert!(feature[field].as_str().is_some_and(|value| !value.trim().is_empty()), "missing feature {field}");
+        }
+    }
+}
+
+#[test]
+fn verify_cli_requires_explicit_run_context() {
+    let output = axiom::base::proc::cmd(tool())
+        .env_remove("AXIOM_VERIFY_OUT")
+        .env_remove("AXIOM_VERIFY_FEATURE")
+        .args(["--verify-context", "health", "cleanup"])
+        .output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("AXIOM_VERIFY_OUT"),
+        "verify CLI must refuse missing run output before touching any session: {error}"
+    );
+}
+
+#[test]
 fn cli_lists_six_groups_without_eval() {
     let (code, stdout, stderr) = drive::run_tool(&tool(), &["groups"]).expect("run desk-drive groups");
     assert_eq!(code, 0, "groups must succeed: {stderr}");
@@ -170,6 +234,15 @@ fn perf_summary_reports_readiness_and_counts() {
 }
 
 #[test]
+fn perf_summary_reports_unknown_latency_without_samples() {
+    let absent = drive::perf_summary("{\"t\":\"pixel\",\"latency_us\":null}\n");
+    assert!(absent.contains("pixel_latency_max_us: unknown"),
+        "a missing latency sample must remain unknown: {absent}");
+    let zero = drive::perf_summary("{\"t\":\"pixel\",\"latency_us\":0}\n");
+    assert!(zero.contains("pixel_latency_max_us: 0"), "a measured zero is a valid sample: {zero}");
+}
+
+#[test]
 fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let session = session_in(dir.path());
@@ -208,6 +281,69 @@ fn cleanup_stops_only_the_recorded_process_and_keeps_evidence() {
     let error = drive::cleanup_session(failing.path(), &|_, _| Err("cannot stop".into())).expect_err("a process that will not stop is an error");
     assert!(error.contains("cannot stop"), "{error}");
     assert!(failing.path().join("session.json").exists(), "a failed stop must keep the session so cleanup can be retried");
+}
+
+#[test]
+fn cleanup_refuses_session_paths_outside_the_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("run");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut session = session_in(&dir);
+    session.home = outside.clone();
+    session.save(&dir).unwrap();
+    let attempted = std::cell::Cell::new(false);
+    let result = drive::cleanup_session(&dir, &|_, _| {
+        attempted.set(true);
+        Ok(())
+    });
+    assert!(result.is_err() && !attempted.get() && outside.is_dir(),
+        "cleanup must reject a foreign home before stopping a process or removing its files: {result:?}");
+}
+
+#[test]
+fn relaunch_distinguishes_missing_from_corrupt_session() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(drive::Session::load_optional(dir.path()), Ok(None));
+    std::fs::write(dir.path().join("session.json"), b"invalid JSON").unwrap();
+    let result = drive::Session::load_optional(dir.path());
+    assert!(matches!(result, Err(ref error) if error.contains("not valid JSON")),
+        "relaunch must treat a corrupt session as an error, not an empty slot: {result:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn prototype_cli_refuses_mismatched_scope_before_spawning() {
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let fake = temp.path().join("fake.exe");
+    std::fs::write(&fake, b"fake").unwrap();
+    let output = axiom::base::proc::cmd(tool()).arg("--session").arg(&scratch)
+        .arg("--exe").arg(&fake)
+        .args(["inspect", "prototype", "arena-2", "first", "first.png"]).output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && error.contains("scratch directory does not belong"),
+        "the real prototype command must reject a mismatched arena before spawning: {error}");
+}
+
+#[cfg(windows)]
+#[test]
+fn running_command_holds_the_session_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let lease = std::fs::File::options().read(true).write(true).create_new(true)
+        .open(dir.path().join(".desk-drive.lock")).unwrap();
+    lease.lock().unwrap();
+    let result = || {
+        let output = axiom::base::proc::cmd(tool()).arg("--session").arg(dir.path())
+            .args(["health", "cleanup"]).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let blocked = result();
+    assert!(blocked.contains("session_busy"),
+        "a concurrent desk-drive process must refuse to mutate a leased session: {blocked}");
+    drop(lease);
+    assert!(result().contains("no desk-drive session"), "dropping the lease permits a retry");
 }
 
 #[test]
