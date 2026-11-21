@@ -272,6 +272,7 @@ fn a_stale_source_is_noticed_while_the_database_is_unchanged() {
     let project = rig._dir.path().join("src-project");
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("a.txt"), "one").unwrap();
+    crate::compose_graph();
     Memory::open(&home).unwrap();
     let db = rusqlite::Connection::open(home.join("memory/memory.db")).unwrap();
     let files =

@@ -4,7 +4,7 @@ use crate::desktop::ux::seams::BackgroundService;
 use crate::{
     app::{self, Poller, Snapshot},
     base::{self, Failure, Res},
-    cli::doctor,
+    service::diagnostics as doctor,
     evolve::{
         self,
         digest::{self, Digest},

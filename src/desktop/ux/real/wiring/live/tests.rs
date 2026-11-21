@@ -239,6 +239,7 @@ impl Rig {
 }
 
 pub(super) fn memory_entries(home: &Path) -> (i64, i64) {
+    crate::compose_graph();
     Memory::open(home).unwrap();
     let db = rusqlite::Connection::open(home.join("memory/memory.db")).unwrap();
     let insert = |title: &str| {
