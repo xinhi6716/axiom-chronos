@@ -467,7 +467,8 @@ fn writer_impl(
         worktree::mark_writer(&path, &branch_ref)?;
     } else if !writer_checkout(&ctx, &storage, &path, &branch_ref)?
         || (!worktree::marked_writer(&path, &branch_ref)?
-            && !restore_legacy_writer(store, &path, unit, &branch, &branch_ref)?)
+            && !restore_legacy_writer(store, &path, unit, &branch, &branch_ref,
+                existing.as_ref().and_then(|entry| entry.meta["writer_base"].as_str()))?)
     {
         return Err(Failure::new(
             "ownership_conflict",
@@ -608,6 +609,7 @@ fn restore_legacy_writer(
     unit: &str,
     branch: &str,
     branch_ref: &str,
+    writer_base: Option<&str>,
 ) -> Res<bool> {
     let data = match fs::read_to_string(store.join("writer-attempts").join(format!("{unit}.jsonl")))
     {
@@ -624,12 +626,22 @@ fn restore_legacy_writer(
             && row["branch"] == branch
             && row["path"] == json!(path)
             && row["head"] == head
+            && row["attempt_id"].as_str().is_some_and(|id| base::require_slug("attempt", id).is_ok())
     };
     let mut rows = data.lines().rev().map(serde_json::from_str::<Value>);
     let Some(latest) = rows.next().transpose().map_err(io)?.filter(matches) else {
         return Ok(false);
     };
     let reflog = git(path, &["reflog", "show", "--format=%H%x09%gs", "HEAD"])?;
+    if let Some(base) = writer_base.filter(|base| oid(base) && *base != head) {
+        let mut history = reflog.lines().filter_map(|line| line.split_once('\t'));
+        let committed_here = history.by_ref().any(|(sha, action)| {
+            sha == head && (action.starts_with("commit: ") || action.starts_with("commit (amend): "))
+        });
+        if committed_here && history.any(|(sha, _)| sha == base) && ancestor(path, base, &head)? {
+            return worktree::mark_writer(path, branch_ref).map(|()| true);
+        }
+    }
     for row in std::iter::once(Ok(latest)).chain(rows) {
         let row = row.map_err(io)?;
         if !matches(&row) {
