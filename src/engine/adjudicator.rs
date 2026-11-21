@@ -182,7 +182,11 @@ pub(crate) fn adjudicate_from(
     for item in &evidence {
         pack.push_str(&format!("\n[{}] {}", item.id, item.text));
     }
-    let schema = json!({"type":"object","properties":{"decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"}},"required":["decision","reason","evidence"],"additionalProperties":false});
+    let schema = json!({"type":"object","properties":{
+        "decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"},
+        "confidence":{"enum":["direct","inferred","unknown"]},"quote":{"type":"string"},"searched":{"type":"array","items":{"type":"string"}},
+        "why_answer":{"type":"object"}
+    },"required":["decision","reason","evidence"],"additionalProperties":false});
     let call = EngineCall {
         role: Role::Adjudicator,
         case: case.name(),

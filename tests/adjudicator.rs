@@ -184,8 +184,11 @@ fn direct_claim_without_resolving_quote_refused() {
         "confidence":"direct","quote":"> \"never written\" - capture.log"
     }));
     fs::write(f.repo.join("capture.log"), "observed behavior").unwrap();
-    assert!(matches!(f.run(&needs(), item(), false), Outcome::Person { .. }),
+    let result = f.run(&needs(), item(), false);
+    assert!(matches!(result, Outcome::Person { .. }),
         "a direct claim needs a quote that resolves in the reviewed record");
+    assert!(f.events().iter().any(|event| event.kind == "adjudication_failed"
+        && event.data["error"] == "direct claim requires a resolving quote"));
 }
 
 #[test]
@@ -193,8 +196,11 @@ fn unknown_claim_without_searched_refused() {
     let f = Fixture::new(json!({
         "decision":"pass","reason":"unknown","evidence":["E1"],"confidence":"unknown"
     }));
-    assert!(matches!(f.run(&needs(), item(), false), Outcome::Person { .. }),
+    let result = f.run(&needs(), item(), false);
+    assert!(matches!(result, Outcome::Person { .. }),
         "an unknown claim must identify the sources searched");
+    assert!(f.events().iter().any(|event| event.kind == "adjudication_failed"
+        && event.data["error"] == "unknown claim requires searched sources"));
 }
 
 #[test]
