@@ -159,17 +159,7 @@ pub fn for_attempt(
     let settings = crate::engine::policy::effective_models(home, store)?;
     let model = match explicit_model {
         Some(m) => m.to_owned(),
-        None => {
-            let name = format!("{:?}", tier.unwrap()).to_lowercase();
-            if matches!(
-                rule,
-                Rule::RiskRubric | Rule::FixEscalation | Rule::PlanException
-            ) {
-                server.resolve_default_model(&name)?
-            } else {
-                server.resolve_model(&name)?
-            }
-        }
+        None => server.resolve_default_model(&format!("{:?}", tier.unwrap()).to_lowercase())?,
     };
     check_floor(tier, &model)?;
     let snapshot = RoutingSnapshot {

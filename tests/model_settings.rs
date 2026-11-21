@@ -146,7 +146,7 @@ fn default_worker_refuses_legacy_only_catalog() {
     let brief = axiom::orch::parse::parse_brief(
         "GOAL test\nSCOPE src/a\nVERIFY test\nRISK trivial\n",
     ).unwrap();
-    let result = for_attempt(&server(d.path()), None, d.path(), "u", "a", "terra", &brief, None);
+    let result = for_attempt(&server(d.path(), "gpt-6.1-sol"), None, d.path(), "u", "a", "terra", &brief, None);
     assert_eq!(
         result.as_ref().err().map(|e| e.kind.as_str()),
         Some("model_not_found"),
@@ -246,12 +246,13 @@ fn production_defaults_have_no_legacy_codex_ids() {
     assert!(stale.is_empty(), "legacy Codex IDs in production defaults: {stale:?}");
 }
 
-fn server(d: &std::path::Path) -> axiom::codex::rpc::AppServer {
+fn server(d: &std::path::Path, catalog: &str) -> axiom::codex::rpc::AppServer {
     let w = d.join("wrapper.py");
-    std::fs::write(&w,"import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+    std::fs::write(&w, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     axiom::codex::rpc::AppServer::new(vec![
         common::python(),
         w.to_string_lossy().into_owned(),
+        catalog.into(),
         common::repo_root()
             .join("tests/fakes/fake_codex.py")
             .to_string_lossy()
@@ -285,21 +286,21 @@ fn legacy_worker_override_ignored() {
     p.models = Some(models);
     p.version = 1;
     save(d.path(), &p).unwrap();
-    let s = server(d.path());
+    let s = server(d.path(), "gpt-6.2-sol");
     let r = attempt(&s, d.path(), "a");
-    assert_eq!(r.model, "gpt-6.1-sol");
+    assert_eq!(r.model, "gpt-6.2-sol");
     assert_eq!(r.settings_version.as_deref(), Some("policy:1"));
 }
 #[test]
 fn started_attempt_keeps_snapshot() {
     let d = tempfile::tempdir().unwrap();
     set(d.path(), "models.core.build", "first").unwrap();
-    let s = server(d.path());
+    let s = server(d.path(), "gpt-6.2-sol");
     let a = attempt(&s, d.path(), "a");
     set(d.path(), "models.core.build", "second").unwrap();
     assert_eq!(attempt(&s, d.path(), "a"), a);
     let b = attempt(&s, d.path(), "b");
-    assert_eq!(b.model, "gpt-6.1-sol");
+    assert_eq!(b.model, "gpt-6.2-sol");
     assert_eq!(b.settings_version.as_deref(), Some("policy:2"));
 }
 #[test]
@@ -313,8 +314,8 @@ fn worker_none_removes() {
     set(d.path(), "models.worker.sol", "none").unwrap();
     assert!(load(d.path()).unwrap().models.unwrap().worker.is_empty());
     assert_eq!(
-        attempt(&server(d.path()), d.path(), "b").model,
-        "gpt-6.1-sol"
+        attempt(&server(d.path(), "gpt-6.2-sol"), d.path(), "b").model,
+        "gpt-6.2-sol"
     );
 }
 #[test]

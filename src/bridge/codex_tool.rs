@@ -659,22 +659,24 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             effort: name(json!(snapshot.effort)),
             risk: name(json!(snapshot.risk)),
             model_assigned: snapshot.model.clone(),
-            model_used: Some(
-                report["model"]
-                    .as_str()
-                    .unwrap_or(&snapshot.model)
-                    .to_owned(),
-            ),
+            model_used: Some(report["model"].as_str().unwrap_or(&snapshot.model).to_owned()),
             rule: name(json!(snapshot.rule)).unwrap_or_default(),
             reason: snapshot.reason.clone(),
             settings_version: snapshot.settings_version.clone(),
         };
-        if orch::receipts::read_routing(root).is_ok_and(|rows| {
-            !rows
-                .iter()
-                .any(|r| r.unit == record.unit && r.attempt == record.attempt)
-        }) {
-            let _ = orch::receipts::record_routing(root, &record);
+        let persisted = orch::store::with_lock(root, false, || {
+            let rows = orch::receipts::read_routing(root)?;
+            let mut matching = rows.iter().filter(|r| r.unit == record.unit && r.attempt == record.attempt);
+            match matching.next() {
+                None => orch::receipts::record_routing(root, &record),
+                Some(previous) if previous == &record && matching.next().is_none() => Ok(()),
+                Some(_) => Err(Failure::new("routing_mismatch", "routing receipts disagree with the checkpoint")),
+            }
+        });
+        if let Err(error) = persisted {
+            guard.0 = None;
+            orch::lifecycle::suspend_claim(root, &record.unit, &record.attempt)?;
+            return Err(error);
         }
     }
     if let Some(root) = &store {
@@ -699,7 +701,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     && e.data["attempt_id"] == attempt_id && e.data["call"] == "codex_run");
             if !recorded {
                 orch::events::append_event(root, crate::engine::kinds::ROLE_SPEND, None, unit,
-                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input.unwrap_or(0),"output_tokens":output.unwrap_or(0),"call":"codex_run","attempt_id":attempt_id}))?;
+                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}))?;
             }
             Ok(())
         })?;

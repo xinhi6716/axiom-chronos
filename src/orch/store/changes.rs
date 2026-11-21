@@ -117,6 +117,152 @@ pub(super) enum FixPlan {
         updated: String,
     },
 }
+
+const PENDING_FIX: &str = ".fix-pending.json";
+
+#[derive(Deserialize, Serialize)]
+struct FixUndo {
+    unit: String,
+    brief: PathBuf,
+    brief_before: String,
+    brief_after: String,
+    evidence_before: Option<Vec<u8>>,
+    routing_before: Option<Vec<u8>>,
+}
+
+fn fix_evidence_path(store: &Path, unit: &str) -> PathBuf {
+    store.join("reports").join(format!("{unit}.evidence.tsv"))
+}
+
+fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io(error)),
+    }
+}
+
+fn restore_file(path: &Path, before: Option<&[u8]>) -> Res<()> {
+    if read_optional(path)?.as_deref() == before {
+        return Ok(());
+    }
+    match before {
+        Some(bytes) => base::atomic_write(path, bytes).map_err(io),
+        None => std::fs::remove_file(path).map_err(io),
+    }
+}
+
+pub(super) fn recover_pending_fix(store: &Path) -> Res<()> {
+    let path = store.join(PENDING_FIX);
+    let Some(bytes) = read_optional(&path)? else {
+        return Ok(());
+    };
+    let undo: FixUndo = serde_json::from_slice(&bytes)
+        .map_err(|error| Failure::new("invalid_fix_transaction", error.to_string()))?;
+    base::require_slug("unit id", &undo.unit)?;
+    if !read_units(store)?.iter().any(|unit| unit.id == undo.unit) {
+        if undo.brief_after != undo.brief_before
+            && read_optional(&undo.brief)?.as_deref() == Some(undo.brief_after.as_bytes())
+        {
+            base::atomic_write(&undo.brief, undo.brief_before.as_bytes()).map_err(io)?;
+        }
+        restore_file(
+            &crate::codex::routing::fix_record_path(store, &undo.unit),
+            undo.routing_before.as_deref(),
+        )?;
+        restore_file(&fix_evidence_path(store, &undo.unit), undo.evidence_before.as_deref())?;
+    }
+    std::fs::remove_file(path).map_err(io)
+}
+
+pub(super) fn completed_fix(
+    store: &Path,
+    rows: &[Unit],
+    row: &Unit,
+    old: &str,
+    explicit: Option<(crate::codex::routing::Tier, crate::codex::routing::Effort)>,
+    reason: Option<&str>,
+) -> Res<Option<crate::codex::routing::FixRecord>> {
+    use crate::codex::routing::{self, Rule};
+    if !rows.iter().any(|u| u.id == row.id && u.track == row.track && u.brief == row.brief)
+        || !rows.iter().any(|u| u.id == old && u.superseded_by() == Some(row.id.as_str()))
+    {
+        return Ok(None);
+    }
+    let Some(record) = routing::read_fix(store, &row.id)? else {
+        return Ok(None);
+    };
+    let matches_route = match explicit {
+        Some((tier, effort)) => record.rule == Rule::PlanException
+            && (record.tier, record.effort) == (tier, effort)
+            && reason.is_some_and(|reason| reason.trim() == record.reason),
+        None => record.rule == Rule::FixEscalation,
+    };
+    Ok((matches_route && record.unit == row.id && record.parent == old
+        && fixed_unit(store, &row.id)?.as_deref() == Some(old))
+        .then_some(record))
+}
+
+fn fix_crash_point(step: &str) {
+    if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").as_deref() == Ok(step) {
+        std::process::exit(86);
+    }
+}
+
+pub(super) fn commit_fix(
+    store: &Path,
+    row: &Unit,
+    rows: &[Unit],
+    record: &crate::codex::routing::FixRecord,
+    brief_before: String,
+    brief_after: String,
+) -> Res<()> {
+    use crate::codex::routing;
+    crate::orch::evidence(store, &row.id)?;
+    let pending = store.join(PENDING_FIX);
+    let undo = FixUndo {
+        unit: row.id.clone(),
+        brief: PathBuf::from(&row.brief),
+        brief_before,
+        brief_after,
+        evidence_before: read_optional(&fix_evidence_path(store, &row.id))?,
+        routing_before: read_optional(&routing::fix_record_path(store, &row.id))?,
+    };
+    let bytes = serde_json::to_vec(&undo)
+        .map_err(|error| Failure::new("invalid_fix_transaction", error.to_string()))?;
+    base::atomic_write(&pending, &bytes).map_err(io)?;
+    fix_crash_point("fix_prepared");
+    let result = (|| {
+        crate::orch::append_evidence_locked(store, &row.id, &crate::orch::Evidence {
+            kind: crate::orch::FIXES_KIND.into(),
+            command: record.parent.clone(),
+            exit_code: 0,
+            commit: String::new(),
+            ts: base::now_iso(),
+        })?;
+        fix_crash_point("fix_evidence");
+        routing::write_fix(store, record)?;
+        fix_crash_point("fix_routing");
+        if undo.brief_after != undo.brief_before {
+            if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_FAIL_FIX_BRIEF_WRITE").as_deref() == Ok("1") {
+                return Err(io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected fix brief write failure",
+                )));
+            }
+            base::atomic_write(&undo.brief, undo.brief_after.as_bytes()).map_err(io)?;
+        }
+        fix_crash_point("fix_brief");
+        save_units(store, rows)
+    })();
+    if let Err(error) = result {
+        recover_pending_fix(store)?;
+        return Err(error);
+    }
+    fix_crash_point("fix_units");
+    std::fs::remove_file(pending).map_err(io)
+}
+
 /// Every check of `unit add <row> --fixes <old>` on `rows` except the readiness scan, in the
 /// order the command makes them. It writes nothing.
 #[derive(PartialEq)]

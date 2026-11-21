@@ -56,15 +56,21 @@ fn codex_call(
         ),
         _ => None,
     };
-    budgets::record(
-        store,
-        c.role,
-        &model,
-        usd,
-        input.unwrap_or(0),
-        output.unwrap_or(0),
-        c.case,
-    )?;
+    if let (Some(input), Some(output)) = (input, output) {
+        budgets::record(store, c.role, &model, usd, input, output, c.case)?;
+    } else {
+        let receipt = serde_json::json!({
+            "model": model,
+            "usd": usd,
+            "usage_unknown": true,
+            "input_tokens": input,
+            "cached_input_tokens": cached,
+            "uncached_input_tokens": input.zip(cached).and_then(|(i, c)| i.checked_sub(c)),
+            "output_tokens": output,
+            "unpriced_tokens": null,
+        });
+        budgets::record_receipt(store, c.role, &receipt, c.case)?;
+    }
     if report["status"] != "completed" {
         return Err(Failure::new(
             report["error"]["kind"].as_str().unwrap_or("codex_call"),

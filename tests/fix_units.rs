@@ -879,6 +879,19 @@ fn routing_receipt_io_failure_resumes_the_same_sol_round() {
         assert_eq!(calls.lines().filter(|line| {
             serde_json::from_str::<serde_json::Value>(line).unwrap()["method"] == "turn/start"
         }).count(), 1, "{name}: recovery must not run the worker again");
+
+        if name == "routing.lock" {
+            let fix = dispatch_brief(&store, "fix", "exit 1");
+            let out = add(&store, "fix", &fix, Some("origin"), false);
+            assert_eq!(out.exit_code, 0, "{}", out.stderr);
+            let failed = dispatch(&bridge, &repo, "fix");
+            assert_eq!(failed["state"], "failed", "{failed}");
+            let next = dispatch_brief(&store, "next", "echo ok");
+            let out = add(&store, "next", &next, Some("fix"), false);
+            assert_eq!(out.exit_code, 0, "{}", out.stderr);
+            let record = routing::read_fix(&store, "next").unwrap().unwrap();
+            assert_eq!(record.tier, Tier::Astra, "the recovered Sol failure must count once for escalation");
+        }
     }
 }
 
