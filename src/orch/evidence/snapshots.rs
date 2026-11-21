@@ -233,7 +233,7 @@ impl PublicationFence {
     }
 
     pub(super) fn with_lock<T>(&self, store: &Path, mut publish: impl FnMut() -> Res<T>) -> Res<T> {
-        use crate::orch::store::{with_lock, with_lock_until, LOCK_TIMEOUT};
+        use crate::orch::store::{try_with_lock, with_lock, with_lock_until, LOCK_TIMEOUT};
 
         let Some(converted) = &self.converted else {
             return with_lock(store, false, publish);
@@ -244,7 +244,7 @@ impl PublicationFence {
             if scoped_snapshots(&converted.repo, converted.scopes.iter())? != converted.trees {
                 return Err(candidate_changed());
             }
-            match with_lock_until(store, Instant::now(), || Ok(publish())) {
+            match try_with_lock(store, || Ok(publish())) {
                 Ok(outcome) => return outcome,
                 Err(error) if error.kind == LOCK_TIMEOUT && Instant::now() < deadline => {
                     with_lock_until(store, deadline, || Ok(()))?;
