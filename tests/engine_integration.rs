@@ -1253,7 +1253,11 @@ fn selected_pstack_skill_reaches_the_production_review_pack() {
     let verify = orch::record_verify(&f.store, "one", &f.repo);
     assert!(
         matches!(&verify, Ok(run) if run.exit_code == 0),
-        "the real VERIFY command must pass before packing: {verify:?}"
+        "the real VERIFY command must pass before packing: {}",
+        verify
+            .as_ref()
+            .map(|run| run.output.clone())
+            .unwrap_or_else(|error| error.to_string())
     );
     let pack = orch::report::review_pack(&f.store, "one", &f.repo);
     assert!(
@@ -1388,6 +1392,129 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     assert!(
         exit.is_some_and(|status| status.success()),
         "the restarted supervisor must release its locks: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn fresh_checkout_claims_its_first_unit_after_system_registration() {
+    use axiom::storage::{ledger::Ledger, worktree, Owner};
+    let f = Fixture::new();
+    let checkout = f.home.join("first-checkout");
+    f.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "new-checkout",
+        checkout.to_str().unwrap(),
+    ]);
+    let system = Owner {
+        project: "_chronos".into(),
+        wish: None,
+    };
+    let initial = worktree::register(&f.home, &checkout, &system)
+        .unwrap()
+        .unwrap();
+    let project = Owner {
+        project: "demo".into(),
+        wish: Some(WISH.into()),
+    };
+    let assigned = worktree::register(&f.home, &checkout, &project);
+    assert!(matches!(&assigned, Ok(Some(entry)) if entry.id == initial.id && entry.owner == project),
+        "the first goal registration must take over its fresh checkout without ownership_conflict: {assigned:?}");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "pending", &brief("src/lib.rs", ""));
+    let claim = orch::begin_unit(&f.store, "one", "sol", &checkout, false);
+    let attempt = match claim {
+        Ok(orch::Begin::Run { attempt_id, .. }) => attempt_id,
+        Ok(orch::Begin::Reused) => panic!("first checkout cannot reuse a previous claim"),
+        Err(error) => panic!("first checkout must claim its unit: {error}"),
+    };
+    let stored = Ledger::open(&f.home)
+        .unwrap()
+        .get(&checkout)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.owner, project,
+        "the actual first claim must keep the goal's ledger ownership"
+    );
+    orch::abort_unit(&f.store, "one", &attempt).unwrap();
+}
+
+#[test]
+fn real_slop_finding_reaches_the_worker_before_verify() {
+    let f = Fixture::new();
+    let gate = f.home.join("slop");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/", &format!("FAKE_GATE {}", gate.display())),
+    );
+    let mut supervisor = f.supervisor(1);
+    let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
+        if supervisor.0.try_wait().unwrap().is_some() {
+            return Some(None);
+        }
+        if f.turns().is_empty() {
+            return None;
+        }
+        orch::supervise::status(&f.store).unwrap()["steps"]["one"]["writer"]["path"]
+            .as_str()
+            .map(|p| Some(PathBuf::from(p)))
+    })
+    .flatten();
+    if let Some(writer) = &writer {
+        fs::write(
+            writer.join("src/lib.rs"),
+            "pub fn fixture() {} // added narrative\n",
+        )
+        .unwrap();
+    }
+    fs::write(&gate, "release first turn").unwrap();
+    let observed = writer.as_ref().and_then(|_| {
+        wait_until(Instant::now() + Duration::from_secs(30), || {
+            let turns = f.turns();
+            let status = orch::supervise::status(&f.store).unwrap();
+            let terminal = status["steps"]["one"]["stage"]
+                .as_str()
+                .is_some_and(|s| matches!(s, "failed" | "done" | "interrupted"));
+            (turns.len() > 1 || terminal || supervisor.0.try_wait().unwrap().is_some())
+                .then_some(turns)
+        })
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        writer.is_some(),
+        "the real supervisor must start the candidate writer: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        observed
+            .as_ref()
+            .is_some_and(|turns| turns.iter().skip(1).any(|row| {
+                row["params"]["input"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs"))
+            })),
+        "real S01 correction must reach the fake worker on a subsequent turn: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        !orch::evidence(&f.store, "one")
+            .unwrap()
+            .iter()
+            .any(|row| row.kind == "verify"),
+        "unfixed slop must not reach VERIFY"
+    );
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the supervisor must stop after the lint check: {}",
         f.supervisor_diagnostics()
     );
 }
