@@ -52,7 +52,7 @@ fn valid() -> Value {
 
 #[test]
 fn investigation_is_concurrent_independent_and_validates() {
-    let temp = common::temp();
+    let temp = tempfile::Builder::new().prefix("plan-").tempdir().unwrap();
     let cwd = temp.path().join("project");
     let dir = temp.path().join("results");
     fs::create_dir(&cwd).unwrap();
@@ -85,18 +85,18 @@ fn investigation_is_concurrent_independent_and_validates() {
         assert_eq!(call.stage, "investigate");
         assert_eq!(call.schema, investigation::findings_schema());
         assert!(call.timeout_s > 0);
-        let inputs = format!("{} {:?}", call.prompt, call.readable)
+        let relative_readable: Vec<_> = call
+            .readable
+            .iter()
+            .map(|path| path.strip_prefix(temp.path()).unwrap().to_string_lossy())
+            .collect();
+        let inputs = format!("{} {}", call.prompt, relative_readable.join("\n"))
             .replace('\\', "/")
             .to_lowercase();
         assert!(!inputs.contains("plan"));
         assert!(!inputs.contains("astra/"));
         for member in ["one", "two", "three"] {
-            assert!(!inputs.contains(
-                &dir.join(member)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase()
-            ));
+            assert!(!inputs.contains(&format!("results/{member}")));
         }
         assert_eq!(call.out_dir, dir.join(&call.member));
         assert_eq!(
