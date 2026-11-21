@@ -647,6 +647,11 @@ fn worktree_storage_uses_only_lower_layer_imports() {
         "an upward import inside a brace group must be found"
     );
     assert_eq!(
+        upward_refs("use crate::{ /* rationale */ orch::events };"),
+        ["crate::orch::events"],
+        "a block comment must not hide a grouped upward import"
+    );
+    assert_eq!(
         upward_refs("fn f() {\n    let _ = crate::orch::events::emit;\n}\n"),
         ["crate::orch::events::emit"],
         "an upward path outside a use item must be found"
