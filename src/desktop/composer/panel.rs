@@ -149,13 +149,7 @@ impl Composer {
         )
     }
     fn run_optimizer(&mut self, original: String, window: &mut Window, cx: &mut Context<Self>) {
-        let runner: Arc<dyn OptimizerRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .optimizer
-            .clone()
+        let runner = self.state.read(cx).ux.seams.optimizer.clone()
             .unwrap_or_else(|| Arc::new(optimizer::ClaudeOptimizer));
         let lang = *cx.global::<Lang>();
         self.panel.generation += 1;
@@ -223,13 +217,7 @@ impl Composer {
                 return;
             }
         };
-        let runner: Arc<dyn GhRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .github
-            .clone()
+        let runner = self.state.read(cx).ux.seams.github.clone()
             .unwrap_or_else(|| Arc::new(github::RealGh));
         self.panel.github_generation += 1;
         let generation = self.panel.github_generation;

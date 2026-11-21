@@ -1,7 +1,10 @@
 //! The New wish dialog: choose a project, say what you want, start. Typing `@` in the wish offers
 //! the project's files and folders, so a wish can name exactly what it is about.
-use super::control::{ask, Ask};
 use super::i18n::{fill, tr, Table};
+use super::model::facade::{
+    settings::Store,
+    work::{ask, Ask},
+};
 use super::model::*;
 use super::motion::{self, Driver};
 use super::palette::{self, in_area, key_cap, marked, Area};
@@ -28,11 +31,22 @@ use std::time::Duration;
 mod inputs;
 mod render;
 use inputs::*;
+#[allow(unused_imports)]
+pub(super) use inputs::{
+    asks_before_discarding, glob, listing_from_files, mention_at, mention_insert,
+    mention_span_for, parse_status, parse_turns, rank_paths, recent_projects, request,
+    validate, walk, Blocked, FolderCheck, Head, IgnoreRules, Listing, PathHit, Ready,
+};
 
 const T: Table = &[
     ("Fix the Codex parallel limit in Settings.", "請到設定修正 Codex 並行上限。"),
+    ("{} rounds per phase · Every member is metered", "每階段 {} 輪 · 每位成員皆計量"),
+    ("Rounds must be positive whole numbers.", "輪數必須是大於 0 的整數。"),
+    #[cfg(test)]
     ("Fable ${} · Astra {} · Argon {} tokens · {} rounds/phase", "Fable ${} · Astra {} · Argon {} tokens · 每階段 {} 輪"),
+    #[cfg(test)]
     ("Change budgets in Settings", "到設定調整預算"),
+    #[cfg(test)]
     ("Fix advanced research budgets in Settings.", "請到設定修正進階研究預算。"),
     ("Choose folder…", "選擇資料夾…"),
     ("Choose the project folder", "選擇專案資料夾"),
@@ -70,8 +84,8 @@ const T: Table = &[
     ("Not connected to a session, so this wish cannot start.", "目前沒有連上工作階段，無法開始這個願望。"),
     ("Advanced research", "高級研究"),
     (
-        "Astra and Fable discuss the plan, then Argon reviews once. Objections get a reply before the core rules.",
-        "Astra 與 Fable 討論計畫，Argon 接著審查一次；有異議先答辯，再由核心裁決。",
+        "Astra and Fable discuss the plan. Argon reviews in every round. Objections get a reply before the core rules.",
+        "Astra 與 Fable 討論計畫。Argon 每輪都會審查。有異議時先答辯，再由核心裁決。",
     ),
     ("agy is not installed, so the council will run with fewer members: without Argon.", "沒有安裝 agy，議會會少一位成員：沒有 Argon。"),
     ("claude is not installed, so the council will run with fewer members: without Fable.", "沒有安裝 claude，議會會少一位成員：沒有 Fable。"),
@@ -100,6 +114,9 @@ const TURNS_INPUT_W: f32 = 96.;
 const ICON_SMALL: f32 = 12.;
 const ICON_MEDIUM: f32 = 13.;
 const ICON_LARGE: f32 = 14.;
+const DEMO_MIN_WIDTH: f32 = 1100.;
+const DEMO_MIN_HEIGHT: f32 = 700.;
+const DEMO_RESEARCH_DELAY_MS: u64 = 1500;
 /// The list's header, footer and padding, which sit outside its scrolling rows.
 const MENTION_CHROME: f32 = 84.;
 /// Kept between the list and the window's bottom edge.
@@ -137,7 +154,6 @@ pub struct Composer {
     probe: Option<Task<()>>,
     creative: bool,
     research: Activation,
-    preserve_for_settings: bool,
     /// Which council members this machine can run; `None` until the background look finishes.
     members: Option<Members>,
     members_probe: Option<Task<()>>,
@@ -210,7 +226,6 @@ impl Composer {
             probe: None,
             creative: false,
             research: Activation::default(),
-            preserve_for_settings:false,
             members: None,
             members_probe: None,
             advanced: false,
@@ -248,7 +263,6 @@ impl Composer {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Every new wish starts with the council off; it is never carried over or remembered.
         self.research = Activation::default();
-        if std::mem::take(&mut self.preserve_for_settings) { self.look_for_members(cx); return; }
         self.creative = false;
         self.look_for_members(cx);
         self.advanced = false;
@@ -484,10 +498,24 @@ impl Composer {
         .detach();
     }
 
-    fn verdict(&self, cx: &App) -> Result<Ready, Blocked> {
-        if super::settings::Store::current(cx).codex_limit().is_err() { return Err(Blocked::BadCodexLimit); }
-        if self.research.is_on() && super::settings::Store::current(cx).council_budgets.validate().is_err() { return Err(Blocked::BadBudgets); }
+    fn research_rounds(cx: &App) -> Result<u64, &'static str> {
+        Store::current(cx)
+            .council_budgets
+            .rounds
+            .parse::<std::num::NonZeroU64>()
+            .map(std::num::NonZeroU64::get)
+            .map_err(|_| "Rounds must be positive whole numbers.")
+    }
+
+    fn verdict(&self, cx: &App) -> Result<Ready, &'static str> {
+        if Store::current(cx).codex_limit().is_err() {
+            return Err(Blocked::BadCodexLimit.reason());
+        }
+        if self.research.is_on() {
+            Self::research_rounds(cx)?;
+        }
         validate(self.folder.is_some(), &self.check, &self.wish.read(cx).value(), &self.turns.read(cx).value())
+            .map_err(Blocked::reason)
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -498,9 +526,15 @@ impl Composer {
             cx.notify();
             return;
         }
-        let budgets=super::settings::Store::current(cx).council_budgets.validate().unwrap_or_default();
-        let mut request = request(cwd, ready, self.creative, &self.research, budgets);
-        request.codex_max_parallel = super::settings::Store::current(cx).codex_limit().ok();
+        let request = WishRequest {
+            cwd,
+            wish: ready.wish,
+            creative: self.creative,
+            max_turns: ready.max_turns,
+            advanced_research: self.research.is_on(),
+            council_budgets: None,
+            codex_max_parallel: Store::current(cx).codex_limit().ok(),
+        };
         self.state.update(cx, |s, cx| {
             s.set_view(Screen::Run, cx);
             s.start_wish(request, cx);
@@ -533,12 +567,12 @@ impl Composer {
         let Some(scene) = self.state.read(cx).scene.clone() else { return };
         let Some(scene) = scene.strip_prefix("compose") else { return };
         let scene = scene.strip_suffix("-min").map_or(scene, |base| {
-            window.resize(size(px(1100.), px(700.)));
+            window.resize(size(px(DEMO_MIN_WIDTH), px(DEMO_MIN_HEIGHT)));
             base
         });
         self.state.update(cx, |s, _| s.composing = true);
         self.sync(window, cx);
-        let wish = "把 RRAM 讀取流程改成背景批次，保留每一頁的引用。";
+        let wish = "把文件匯整改成背景批次，保留每一頁的引用。";
         let fill = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.wish.update(cx, |s, cx| s.set_value(wish, window, cx));
         };
@@ -548,7 +582,7 @@ impl Composer {
             "-dirty" => {
                 fill(self, window, cx);
                 self.probe = None;
-                self.check = FolderCheck::Repo { head: Head::Branch("r6/ui-control".into()), changes: 3 };
+                self.check = FolderCheck::Repo { head: Head::Branch("sample-edits".into()), changes: 3 };
             }
             "-clean" => {
                 fill(self, window, cx);
@@ -583,7 +617,7 @@ impl Composer {
                 // Shows the dialog off for a moment, then turns the switch on as a click would.
                 fill(self, window, cx);
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    cx.background_executor().timer(Duration::from_millis(DEMO_RESEARCH_DELAY_MS)).await;
                     let _ = this.update(cx, |this, cx| {
                         this.research.set(true, motion::now(cx));
                         cx.notify();
@@ -609,9 +643,17 @@ impl Composer {
                 }
             }
             "-at" => {
-                // Points the dialog at this source tree and types the start of a file name.
                 let text = "讓指令面板先列出名稱完全相同的結果，參考 @desk";
-                self.set_folder(Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))), cx);
+                let folder = demo_mention_folder();
+                let entries = ["desktop/", "desktop/layout.md", "desktop/notes.md"];
+                self.folder = Some(folder.clone());
+                self.probe = None;
+                self.files_task = None;
+                self.check = FolderCheck::Repo { head: Head::Branch("main".into()), changes: 0 };
+                self.files = Files::Ready(folder, Arc::new(Listing {
+                    entries: entries.into_iter().map(str::to_owned).collect(),
+                    truncated: false,
+                }));
                 self.wish.update(cx, |s, cx| {
                     s.set_value(text, window, cx);
                     s.set_selected_range(text.len()..text.len(), cx);
@@ -629,6 +671,10 @@ impl Composer {
         }
         cx.notify();
     }
+}
+
+fn demo_mention_folder() -> PathBuf {
+    PathBuf::from("/demo/sample-lab")
 }
 
 impl Render for Composer {
